@@ -115,6 +115,13 @@ EOF
         fails=1
     fi
     rm -rf "$run"
+    run=$(mktemp -d)
+    if ! XDG_SESSION_ID=self-test RUNTIME_DIRECTORY=$run PUNKTFUNK_SEAT_OWNER='' \
+        PUNKTFUNK_SEAT_OWN_ACCOUNT='' timeout 60 bash "$0" --self-test-serve; then
+        echo "seat-session self-test: the seat doesn't end with its desktop" >&2
+        fails=1
+    fi
+    rm -rf "$run"
     [[ $fails == 0 ]] && echo "seat-session self-test: ok"
     exit "$fails"
 fi
@@ -424,6 +431,85 @@ start_plasmashell() {
     SHELL_PID=$!
 }
 
+# Runs the host, restarting it with a backoff, for as long as the desktop lives. Waits on both, so
+# a desktop that ends stops the host and ends the seat with the desktop's status: a logout (0)
+# leaves the unit stopped for the next connect to start afresh; a crash lets Restart= start it.
+# PUNKTFUNK_SEAT_HEADLESS tells the owner's host it runs here, not at the desk, so Game Mode is
+# its own.
+serve() {
+    local delay=1 started host status ended
+    while alive; do
+        started=$SECONDS
+        PUNKTFUNK_SEAT_HEADLESS=1 PUNKTFUNK_MGMT_TOKEN="$TOKEN" "$HOST" serve &
+        host=$!
+        ended=
+        wait -n -p ended "$host" ${KWIN_PID:+"$KWIN_PID"}
+        status=$?
+        if [[ -n $KWIN_PID && $ended == "$KWIN_PID" ]]; then
+            echo "seat-session: the desktop ended with $status; stopping the host" >&2
+            kill -TERM "$host" 2>/dev/null
+            wait "$host" 2>/dev/null
+            return "$status"
+        fi
+        echo "seat-session: host exited with $status; restarting in ${delay}s" >&2
+        # This loop outlives the host, so systemd won't reap what a dead host started. Its
+        # gamescope would keep Steam's single instance from the next one. Exact names:
+        # gamescopereaper takes Steam down with it. A person's own gamescope may be the one at
+        # the desk.
+        [[ -z "$OWN" ]] && pkill -KILL -u "$(id -u)" -x 'gamescope(-wl)?' 2>/dev/null
+        ((SECONDS - started > 60)) && delay=1
+        # A background sleep, so SIGTERM interrupts the wait instead of queueing behind it.
+        sleep "$delay" &
+        wait -n "$!" ${KWIN_PID:+"$KWIN_PID"}
+        ((delay = delay * 2 > 30 ? 30 : delay * 2))
+    done
+    # The desktop ended between hosts: bash still holds its status.
+    [[ -n $KWIN_PID ]] && wait "$KWIN_PID" 2>/dev/null && return 0
+    status=$?
+    echo "seat-session: the compositor exited with $status" >&2
+    return $((status ? status : 1))
+}
+
+# `seat-session --self-test-serve`, which --self-test runs: with a fake desktop and host, a logout
+# stops the host and ends the seat with 0, a crash with the desktop's code, and a host that exits
+# on its own starts again while the desktop lives.
+if [[ ${1-} == --self-test-serve ]]; then
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    printf '#!/bin/sh\necho $$ >>"%s/hosts"\nexec sleep "${PF_TEST_HOST_FOR:-60}"\n' "$dir" \
+        >"$dir/host"
+    chmod 755 "$dir/host"
+    HOST=$dir/host TOKEN='' OWN=1
+    case_fails=0
+    check() {
+        # $1: what the desktop does, $2: the seat's expected status, $3: hosts expected.
+        : >"$dir/hosts"
+        bash -c "$1" &
+        KWIN_PID=$!
+        serve 2>/dev/null
+        local status=$? pid count
+        count=$(wc -l <"$dir/hosts")
+        if [[ $status != "$2" ]]; then
+            echo "seat-session self-test: '$1' ended the seat with $status, not $2" >&2
+            case_fails=1
+        fi
+        if ((count < $3)); then
+            echo "seat-session self-test: '$1' started $count hosts, not $3" >&2
+            case_fails=1
+        fi
+        while read -r pid; do
+            if kill -0 "$pid" 2>/dev/null; then
+                echo "seat-session self-test: '$1' left host $pid running" >&2
+                case_fails=1
+            fi
+        done <"$dir/hosts"
+    }
+    check 'sleep 1; exit 0' 0 1
+    check 'sleep 1; exit 3' 3 1
+    PF_TEST_HOST_FOR=0.2 check 'sleep 2; exit 0' 0 2
+    exit "$case_fails"
+fi
+
 # `seat-session --self-test-desktop`, which --self-test runs: a KWin that exits while it starts
 # ends the seat without gamescope, and with it leaves gamescope the environment it found.
 if [[ ${1-} == --self-test-desktop ]]; then
@@ -508,25 +594,7 @@ fi
 install_switch_commands
 start_desktop
 
-# The host restarts on its own, backing off while it fails, for as long as the desktop lives. A
-# desktop that dies ends the seat and the unit's Restart= starts it over. PUNKTFUNK_SEAT_HEADLESS
-# tells the owner's host it runs here, not at the desk, so Game Mode is its own.
-delay=1
-while alive; do
-    started=$SECONDS
-    PUNKTFUNK_SEAT_HEADLESS=1 PUNKTFUNK_MGMT_TOKEN="$TOKEN" "$HOST" serve &
-    wait $!
-    echo "seat-session: host exited with $?; restarting in ${delay}s" >&2
-    # This loop outlives the host, so systemd won't reap what a dead host started. Its gamescope
-    # would keep Steam's single instance from the next one. Exact names: gamescopereaper takes
-    # Steam down with it. A person's own gamescope may be the one at the desk.
-    [[ -z "$OWN" ]] && pkill -KILL -u "$(id -u)" -x 'gamescope(-wl)?' 2>/dev/null
-    ((SECONDS - started > 60)) && delay=1
-    # A background sleep, so SIGTERM interrupts the wait instead of queueing behind it.
-    sleep "$delay" &
-    wait $!
-    ((delay = delay * 2 > 30 ? 30 : delay * 2))
-done
-echo "seat-session: the compositor exited" >&2
+serve
+status=$?
 stop_runner
-exit 1
+exit "$status"
