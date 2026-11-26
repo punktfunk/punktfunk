@@ -1,0 +1,9 @@
+==> Detected opensuse-tumbleweed → zypper (guide: https://docs.punktfunk.unom.io/docs/opensuse)
+==> Uninstalling the host (https://docs.punktfunk.unom.io/docs/uninstall)
+  + systemctl --user disable --now punktfunk-host punktfunk-web punktfunk-scripting 2>/dev/null || true
+  + sudo zypper --non-interactive remove punktfunk punktfunk-web punktfunk-scripting
+  + sudo rm -f /etc/zypp/repos.d/punktfunk.repo
+
+  Punktfunk was removed. Kept for a reinstall: ~/.config/punktfunk, the punktfunk, punktfunk-door
+  and punktfunk-update groups, and your firewall rules.
+  To remove those too, use the commands on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts

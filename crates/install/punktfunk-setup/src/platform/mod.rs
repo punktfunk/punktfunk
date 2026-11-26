@@ -81,6 +81,7 @@ pub fn backend(family: Family) -> &'static dyn PkgBackend {
     match family {
         Family::Apt => &Apt,
         Family::Dnf => &Dnf,
+        Family::Zypper => &Zypper,
         Family::Pacman => &Pacman,
         Family::Sysext => &Sysext,
         Family::Steamos => &Steamos,
@@ -244,21 +245,97 @@ impl PkgBackend for Dnf {
     }
 
     fn current_channel(&self, paths: &BasePaths, _run: &dyn CommandRunner) -> Option<Channel> {
-        let text = paths.read(&paths.etc("yum.repos.d/punktfunk.repo"))?;
-        let canary = text
-            .lines()
-            .any(|l| l.starts_with("baseurl=") && l.contains("-canary"));
-        Some(if canary {
-            Channel::Canary
-        } else {
-            Channel::Stable
-        })
+        rpm_repo_channel(paths, "yum.repos.d/punktfunk.repo")
     }
 
     fn installed_pf(&self, run: &dyn CommandRunner) -> Vec<String> {
-        run.probe("rpm", &["-qa", "--qf", "%{NAME} ", "punktfunk*"])
-            .map(|o| o.stdout.split_whitespace().map(str::to_string).collect())
-            .unwrap_or_default()
+        rpm_installed(run)
+    }
+}
+
+/// The channel an rpm repo file under `/etc` points at: a `-canary` group in its `baseurl`.
+fn rpm_repo_channel(paths: &BasePaths, repo_file: &str) -> Option<Channel> {
+    let text = paths.read(&paths.etc(repo_file))?;
+    let canary = text
+        .lines()
+        .any(|l| l.starts_with("baseurl=") && l.contains("-canary"));
+    Some(if canary {
+        Channel::Canary
+    } else {
+        Channel::Stable
+    })
+}
+
+fn rpm_installed(run: &dyn CommandRunner) -> Vec<String> {
+    run.probe("rpm", &["-qa", "--qf", "%{NAME} ", "punktfunk*"])
+        .map(|o| o.stdout.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+struct Zypper;
+
+impl PkgBackend for Zypper {
+    fn base_pkgs(&self) -> Vec<&'static str> {
+        vec!["punktfunk", "punktfunk-web", "punktfunk-scripting"]
+    }
+
+    /// The key import, the repo heredoc rejoined into one command, then the refresh that
+    /// trusts the repo's own key. Canary is the same file on the `-canary` group.
+    fn write_repo(&self, _facts: &Facts, choices: &Choices) -> Vec<Step> {
+        let (repo, _) = split_at("opensuse", "sudo zypper install");
+        let open = repo
+            .iter()
+            .position(|l| l.ends_with("<<'REPO'"))
+            .expect("the opensuse entry opens a repo heredoc");
+        let close = repo
+            .iter()
+            .position(|l| l == "REPO")
+            .expect("the opensuse entry closes its heredoc");
+        let mut file = repo[open..=close].join("\n");
+        if choices.channel == Channel::Canary {
+            file = file.replace(
+                "/rpm/opensuse-tumbleweed",
+                "/rpm/opensuse-tumbleweed-canary",
+            );
+        }
+        let mut steps: Vec<Step> = repo[..open].iter().map(Step::run).collect();
+        steps.push(Step::run(file));
+        steps.extend(repo[close + 1..].iter().map(Step::run));
+        steps
+    }
+
+    fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
+        let (_, install) = split_at("opensuse", "sudo zypper install");
+        let mut steps = self.write_repo(facts, choices);
+        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps
+    }
+
+    /// `install` covers up and missing; `dist-upgrade --from` is what walks a version back down.
+    fn switch(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
+        let mut steps = self.install(facts, choices);
+        steps.push(Step::run("sudo zypper dist-upgrade --from punktfunk"));
+        steps
+    }
+
+    fn uninstall(&self, facts: &Facts) -> Vec<Step> {
+        let mut steps = vec![Step::run(UNIT_TEARDOWN)];
+        if !facts.installed_pf.is_empty() {
+            steps.push(Step::run(format!(
+                "sudo zypper remove {}",
+                facts.installed_pf.join(" ")
+            )));
+        }
+        steps.push(Step::run("sudo rm -f /etc/zypp/repos.d/punktfunk.repo"));
+        steps
+    }
+
+    fn current_channel(&self, paths: &BasePaths, _run: &dyn CommandRunner) -> Option<Channel> {
+        rpm_repo_channel(paths, "zypp/repos.d/punktfunk.repo")
+    }
+
+    fn installed_pf(&self, run: &dyn CommandRunner) -> Vec<String> {
+        rpm_installed(run)
     }
 }
 
@@ -686,6 +763,23 @@ mod tests {
         assert_eq!(
             install,
             ["sudo dnf install punktfunk punktfunk-web punktfunk-scripting"]
+        );
+
+        let (repo, install) = split_at("opensuse", "sudo zypper install");
+        assert_eq!(repo.len(), 13, "key import, the heredoc, the refresh");
+        assert!(repo[0].starts_with("sudo rpm --import "), "{:?}", repo[0]);
+        assert_eq!(
+            repo[1],
+            "sudo tee /etc/zypp/repos.d/punktfunk.repo >/dev/null <<'REPO'"
+        );
+        assert_eq!(repo[11], "REPO");
+        assert_eq!(
+            repo[12],
+            "sudo zypper --gpg-auto-import-keys refresh punktfunk"
+        );
+        assert_eq!(
+            install,
+            ["sudo zypper install punktfunk punktfunk-web punktfunk-scripting"]
         );
 
         assert_eq!(

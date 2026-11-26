@@ -34,6 +34,7 @@ pub const BINARIES: [(&str, &str); 3] = [
 pub enum Family {
     Apt,
     Dnf,
+    Zypper,
     Pacman,
     Sysext,
     /// No package at all: SteamOS has a read-only `/usr`, so the host is compiled on the
@@ -49,6 +50,7 @@ impl Family {
         match self {
             Family::Apt => "apt",
             Family::Dnf => "dnf",
+            Family::Zypper => "zypper",
             Family::Pacman => "pacman",
             Family::Sysext => "sysext",
             Family::Steamos => "on-device build",
@@ -58,7 +60,10 @@ impl Family {
 
     /// Native `punktfunk-client` in the host repo; otherwise the client is a user-scope flatpak.
     pub fn has_native_client(self) -> bool {
-        matches!(self, Family::Apt | Family::Dnf | Family::Pacman)
+        matches!(
+            self,
+            Family::Apt | Family::Dnf | Family::Zypper | Family::Pacman
+        )
     }
 
     /// Every host install puts the console on the box: the package lines name it and the
@@ -379,6 +384,7 @@ impl Family {
         match self {
             Family::Apt => Some("sudo apt install libnss3-tools"),
             Family::Dnf | Family::Sysext => Some("sudo dnf install nss-tools"),
+            Family::Zypper => Some("sudo zypper install mozilla-nss-tools"),
             Family::Pacman | Family::Steamos => Some("sudo pacman -S nss"),
             Family::Flatpak => None,
         }
@@ -423,6 +429,11 @@ fn detect_family(os: &OsRelease, run: &dyn CommandRunner) -> Result<Detected, Pu
             "arch"
         };
         return Ok((Family::Pacman, page, None));
+    }
+    // By id, not `like suse`: the registry has a group for Tumbleweed only. Leap and the
+    // read-only spins (MicroOS, Aeon, Kalpa) get the client flatpak like any unknown distro.
+    if os.id == "opensuse-tumbleweed" {
+        return Ok((Family::Zypper, "opensuse", None));
     }
     Ok((
         Family::Flatpak,
@@ -664,6 +675,22 @@ mod tests {
     fn nixos_punts_before_anything_else() {
         let r = FakeRunner::new();
         assert_eq!(detect_family(&os("nixos", "", ""), &r), Err(Punt::NixOs));
+    }
+
+    // By id: `ID_LIKE=suse` also names Leap and the read-only spins, which have no group.
+    #[test]
+    fn tumbleweed_is_zypper_and_other_suse_boxes_get_the_flatpak() {
+        let r = FakeRunner::new();
+        let tumbleweed = os("opensuse-tumbleweed", "opensuse suse", "20261124");
+        let (family, page, punt) = detect_family(&tumbleweed, &r).unwrap();
+        assert_eq!((family, page), (Family::Zypper, "opensuse"));
+        assert!(punt.is_none());
+
+        for id in ["opensuse-leap", "opensuse-microos", "aeon"] {
+            let (family, _, punt) = detect_family(&os(id, "suse opensuse", "16.0"), &r).unwrap();
+            assert_eq!(family, Family::Flatpak, "{id}");
+            assert!(matches!(punt, Some(Punt::Unsupported(_))), "{id}");
+        }
     }
 
     // SteamOS says `ID_LIKE=arch`, so it has to be tested before the arch family or a Deck
