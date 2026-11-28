@@ -165,6 +165,8 @@ struct LibraryView: View {
     /// Cover-art loader (the same paired identity + host pinning as the list fetch, reused across
     /// every poster in the grid). Built alongside `games` in `load()`; dropped on disappear.
     @State private var artLoader: (any LibraryArtSource)?
+    /// Compact is a phone, or an iPad window as narrow as one: `gridMetrics` fits it three covers.
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #if os(iOS) || os(visionOS) || os(macOS)
     /// The plain grid's hardware-keyboard cursor (a game id), and the grid width the column count
     /// is derived from. nil until the first arrow press, so a touch user never sees a selection
@@ -482,8 +484,8 @@ struct LibraryView: View {
             if !rows.recent.isEmpty {
                 row(section) {
                     ForEach(rows.recent) { game in
-                        tile(game, caption: PlayStatsText.lastPlayed(game.stats), scope: "recent")
-                            .frame(width: rowTileWidth)
+                        rowTile(
+                            tile(game, caption: PlayStatsText.lastPlayed(game.stats), scope: "recent"))
                     }
                 }
             }
@@ -491,7 +493,7 @@ struct LibraryView: View {
             if !rows.favorites.isEmpty {
                 row(section) {
                     ForEach(rows.favorites) { game in
-                        tile(game, scope: "favorites").frame(width: rowTileWidth)
+                        rowTile(tile(game, scope: "favorites"))
                     }
                 }
             }
@@ -499,7 +501,7 @@ struct LibraryView: View {
             if !rows.launchers.isEmpty {
                 row(section) {
                     ForEach(rows.launchers) { game in
-                        tile(game, scope: "launchers").frame(width: rowTileWidth)
+                        rowTile(tile(game, scope: "launchers"))
                     }
                 }
             }
@@ -518,7 +520,7 @@ struct LibraryView: View {
             sectionHeader(section.label)
                 .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: Self.rowSpacing) {
+                LazyHStack(alignment: .top, spacing: gridMetrics.spacing) {
                     content()
                 }
                 .padding(.horizontal)
@@ -560,19 +562,36 @@ struct LibraryView: View {
         return LibrarySectionLayout(stored: sectionsRaw)
     }
 
-    /// A row's poster width: the grid's column minimum, so a row's posters match the grid's. On a
-    /// TV a row's cards are larger than the grid's, with room around them for the focused one.
+    /// A row's tile at the grid's column width: with the grid's gap between them, a row's
+    /// posters stand on the grid's columns. On a TV a row's cards are larger than the grid's,
+    /// with room around them for the focused one.
+    private func rowTile(_ tile: some View) -> some View {
+        #if os(tvOS)
+        tile.frame(width: 280)
+        #else
+        let metrics = gridMetrics
+        return tile.containerRelativeFrame(.horizontal) { width, _ in
+            LibraryGridNav.fit(
+                width: width, minimum: metrics.minimum, spacing: metrics.spacing).width
+        }
+        #endif
+    }
+
+    /// The grid's column minimum and its gap, both ways and between a row's tiles. A compact
+    /// width takes a smaller minimum and a tighter gap, three covers across a phone. A TV's gap
+    /// leaves a focused card room to grow.
+    private var gridMetrics: (minimum: CGFloat, spacing: CGFloat) {
+        #if os(tvOS)
+        (220, 40)
+        #else
+        sizeClass == .compact ? (100, 12) : (130, 18)
+        #endif
+    }
+
     #if os(tvOS)
-    private var rowTileWidth: CGFloat { 280 }
-    private static let rowSpacing: CGFloat = 40
     private static let rowLift: CGFloat = 20
-    /// The grid's gap both ways: a row's, which leaves a focused card room to grow.
-    private static let gridSpacing: CGFloat = rowSpacing
     #else
-    private var rowTileWidth: CGFloat { 132 }
-    private static let rowSpacing: CGFloat = 14
     private static let rowLift: CGFloat = 0
-    private static let gridSpacing: CGFloat = 18
     #endif
 
     private var favoriteIDs: [String] {
@@ -646,21 +665,16 @@ struct LibraryView: View {
             columns: columnCount)
     }
 
-    /// How many columns `.adaptive(minimum:spacing:)` fits into the measured width — the same
-    /// arithmetic the layout does, so up/down move exactly one visual row rather than a guess.
-    /// Falls back to one column before the first measurement lands.
+    /// The grid's column count at its measured width, so up/down move exactly one visual row.
+    /// One column before the first measurement lands.
     private var columnCount: Int {
-        let minimum: CGFloat = 130 // matches `columns` below on iOS/macOS
-        let spacing: CGFloat = 18
-        // The VStack's `.padding()` is inside the measured width, so take it back off.
-        let usable = gridWidth - 32
-        guard usable > 0 else { return 1 }
-        return max(1, Int((usable + spacing) / (minimum + spacing)))
+        LibraryGridNav.fit(
+            width: gridWidth, minimum: gridMetrics.minimum, spacing: gridMetrics.spacing).count
     }
     #endif
 
     private func tiles(_ entries: [GameEntry]) -> some View {
-        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
+        LazyVGrid(columns: columns, spacing: gridMetrics.spacing) {
             ForEach(entries) { game in
                 tile(game, caption: sortCaption(game))
             }
@@ -945,13 +959,8 @@ struct LibraryView: View {
     }
 
     private var columns: [GridItem] {
-        #if os(tvOS)
-        let minW: CGFloat = 220
-        #else
-        let minW: CGFloat = 130
-        #endif
-        // Top-aligned like the shelves: a two-line title must not lift its poster above the row.
-        return [GridItem(.adaptive(minimum: minW), spacing: Self.gridSpacing, alignment: .top)]
+        // Top-aligned like the shelves: a TV's two-line title must not lift its poster.
+        [GridItem(.adaptive(minimum: gridMetrics.minimum), spacing: gridMetrics.spacing, alignment: .top)]
     }
 
     private func errorState(_ text: String) -> some View {
