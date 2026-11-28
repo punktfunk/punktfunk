@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sat, 28 Nov 2026 11:21:46 +0100
+Subject: [PATCH 56/56] punktfunk: stamp pfhdr44
+
+An older gamescope refuses --output-size-mm and does not start, so the
+host passes the size only from this level.
+---
+ src/meson.build | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/meson.build b/src/meson.build
+index 64a9b77..2527120 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -236,7 +236,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
+ #   +pfhdr41 — …and an HDR P010 capture writes full range when its consumer names it
+ #   +pfhdr42 — …and the WSI layer corrects Proton's fullscreen hack for a game that is not BGRA8
+ #   +pfhdr43 — …and a key injected over EIS carries its modifiers
+-version_tag = vcs_tag + '+pfhdr43' + ' (' + compiler_name + ' ' + compiler_version + ')'
++#   +pfhdr44 — …and the headless display takes the size of the screen it is shown on
++version_tag = vcs_tag + '+pfhdr44' + ' (' + compiler_name + ' ' + compiler_version + ')'
+ 
+ gamescope_version_conf = configuration_data()
+ gamescope_version_conf.set('VCS_TAG', version_tag)

@@ -18,7 +18,8 @@ runs one. Install the host first: [Bazzite](/docs/bazzite) or [SteamOS (Host)](/
 - Controllers, including a virtual Steam Deck pad when you are in the
   [`punktfunk` group](#the-punktfunk-group).
 - With [`punktfunk-gamescope`](#hdr-on-gamescope): HDR, the real resolution and refresh rate in
-  Steam, the performance overlay, and your keyboard layout.
+  Steam, Steam's interface [sized for your device's screen](/docs/virtual-displays#persistent-scaling),
+  the performance overlay, and your keyboard layout.
 
 ## The Game Mode tile
 
