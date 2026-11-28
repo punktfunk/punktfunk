@@ -150,7 +150,7 @@ fn tree_within(target: &NetTarget, depth: u32, cap: usize) -> Result<NetTree, Ne
         let meta = std::fs::metadata(&real)?;
         let dir = meta.is_dir();
         let free_bytes = dir
-            .then(|| crate::library::downloads::free_bytes(&target.path.join("")))
+            .then(|| crate::hostsys::files::free_bytes(&target.path.join("")))
             .flatten();
         let root = NetStat {
             kind: if dir { NetKind::Dir } else { NetKind::File },
@@ -349,7 +349,7 @@ fn resolve(path: &Path, root: &Path) -> Result<PathBuf, NetError> {
 
 /// Refused unless the file `f` is open on lies inside `root`, whatever path opened it.
 fn held(f: &File, root: &Path) -> Result<(), NetError> {
-    match crate::library::final_path_of(f) {
+    match crate::hostsys::files::final_path_of(f) {
         Some(real) if inside(&real, root) => Ok(()),
         _ => Err(NetError::NotGranted),
     }

@@ -662,7 +662,7 @@ pub fn fill_free<'a>(games: impl IntoIterator<Item = &'a mut GameEntry>) {
                 (!provider.is_empty() && access.may_write(&provider, Path::new(&target))).then(
                     || match network {
                         true => None,
-                        false => free_bytes(Path::new(&target)),
+                        false => crate::hostsys::files::free_bytes(Path::new(&target)),
                     },
                 )
             });
@@ -671,47 +671,6 @@ pub fn fill_free<'a>(games: impl IntoIterator<Item = &'a mut GameEntry>) {
             None => install.target = None,
         }
     }
-}
-
-#[cfg(unix)]
-pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c` is a NUL-terminated path that outlives the call, and `s` is writable storage
-    // for one `statvfs`, which the call fills completely when it returns 0.
-    if unsafe { libc::statvfs(c.as_ptr(), s.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: the call returned 0, so it initialised `s`.
-    let s = unsafe { s.assume_init() };
-    // The field widths differ by platform: a cast one needs is a no-op on another.
-    #[allow(clippy::unnecessary_cast)]
-    Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
-}
-
-#[cfg(windows)]
-pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
-    use windows::core::HSTRING;
-    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let mut free: u64 = 0;
-    // SAFETY: `HSTRING` is a valid path that outlives the call; `free` is a live local.
-    // The API retains neither.
-    unsafe {
-        GetDiskFreeSpaceExW(
-            &HSTRING::from(path.as_os_str()),
-            Some(&mut free),
-            None,
-            None,
-        )
-    }
-    .ok()?;
-    Some(free)
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn free_bytes(_path: &Path) -> Option<u64> {
-    None
 }
 
 #[cfg(test)]
