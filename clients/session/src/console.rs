@@ -1583,27 +1583,7 @@ impl ServiceState {
         let here: Vec<(u16, String)> = (rows.iter().map(|r| (r.port, r.fp_hex.clone())))
             .chain(self.discovered.values().map(|d| (d.port, d.fp_hex.clone())))
             .collect();
-        let known = trust::KnownHosts::load();
-        let (keys, hosts): (Vec<String>, Vec<trust::KnownHost>) = rows
-            .iter()
-            .map(|r| {
-                // A discovered-only row has no addresses to fall back on.
-                let prev_addrs = known
-                    .hosts
-                    .iter()
-                    .find(|h| r.saved && !r.fp_hex.is_empty() && h.fp_hex == r.fp_hex)
-                    .map(|h| h.prev_addrs.clone())
-                    .unwrap_or_default();
-                let host = trust::KnownHost {
-                    addr: r.addr.clone(),
-                    port: r.port,
-                    fp_hex: r.fp_hex.clone(),
-                    prev_addrs,
-                    ..Default::default()
-                };
-                (r.key.clone(), host)
-            })
-            .unzip();
+        let (keys, hosts) = sweep_asks(rows, &trust::KnownHosts::load());
         let probed = self.probed.clone();
         // Dropped with the closure: the thread ending, panicking or never starting all free the pass.
         struct Idle(Arc<AtomicBool>);
@@ -1687,6 +1667,30 @@ impl ServiceState {
             trust::local::is_this_device,
         )
     }
+}
+
+/// What a sweep asks for each row: its key, and the host probed for it, at the row's address
+/// with the addresses a saved pin left behind.
+fn sweep_asks(rows: &[HostRow], known: &trust::KnownHosts) -> (Vec<String>, Vec<trust::KnownHost>) {
+    rows.iter()
+        .map(|r| {
+            // A discovered-only row has no addresses to fall back on.
+            let prev_addrs = known
+                .hosts
+                .iter()
+                .find(|h| r.saved && !r.fp_hex.is_empty() && h.fp_hex == r.fp_hex)
+                .map(|h| h.prev_addrs.clone())
+                .unwrap_or_default();
+            let host = trust::KnownHost {
+                addr: r.addr.clone(),
+                port: r.port,
+                fp_hex: r.fp_hex.clone(),
+                prev_addrs,
+                ..Default::default()
+            };
+            (r.key.clone(), host)
+        })
+        .unzip()
 }
 
 /// The console home's rows: saved hosts in store order, each followed by its pinned
