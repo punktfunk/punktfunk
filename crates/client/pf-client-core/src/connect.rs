@@ -233,6 +233,19 @@ pub enum TrustRoute {
     NeedsPairing,
 }
 
+impl TrustRoute {
+    /// Whether a pairing surface on this route may send a request for access beside the PIN.
+    /// A request names the fingerprint the host must show, so a host without one that parses
+    /// pairs by PIN. A changed fingerprint may be an impostor and pairs by PIN alone.
+    pub fn offers_request(&self, host: &HostTarget) -> bool {
+        let parses = host
+            .pin()
+            .and_then(punktfunk_core::fp::parse_hex32)
+            .is_some();
+        *self != TrustRoute::FingerprintChanged && parses
+    }
+}
+
 /// The connect trust gate. `advertised_fp` is [`HostTarget::asked`] and follows
 /// [`KnownHosts::resolve_index`]: `None` is a typed address and takes the record pinned
 /// there; `Some("")` is a saved card without a pin ([`HostTarget::from`] a placeholder) and
@@ -804,11 +817,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// Whether a pairing surface may send a request for access, by route and host. The rule: a
-    /// request names the fingerprint the host must show, so a host without one that parses
-    /// pairs by PIN (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380).
-    /// The GTK shell offers a request only in its dialog for a host that needs pairing. The
-    /// WinUI pair page offers one for any parseable pin, after a changed fingerprint too: an
+    /// Whether a pairing surface may send a request for access, by route and host
+    /// ([`TrustRoute::offers_request`]): a host without a pin that parses pairs by PIN
+    /// (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
+    /// reads the rule in its dialog for a host that needs pairing, the only one with a request.
+    /// The WinUI pair page reads it and still offers one after a changed fingerprint: an
     /// accident (P2). The console's pair screen offers one for any pin; its own run fixes it.
     #[test]
     fn pairing_offer_table() {
@@ -820,11 +833,11 @@ pub(crate) mod tests {
         fn parses(t: &HostTarget) -> bool {
             t.pin().and_then(crate::trust::parse_hex32).is_some()
         }
-        // The rule, then the formula each surface reads today: GTK, WinUI, the console.
+        // The rule, then the formula each surface reads: GTK, WinUI, the console.
         let offers: [fn(&TrustRoute, &HostTarget) -> bool; 4] = [
-            |r, t| *r != FingerprintChanged && parses(t),
-            |r, t| *r == NeedsPairing && parses(t),
-            |_, t| parses(t),
+            |r, t| r.offers_request(t),
+            |r, t| *r == NeedsPairing && r.offers_request(t),
+            |r, t| r.offers_request(t) || *r == FingerprintChanged && parses(t),
             |_, t| !t.pin_or_empty().is_empty(),
         ];
         const T: bool = true;

@@ -172,7 +172,7 @@ fn link_msg(req: ConnectRequest, wake: bool, here: bool) -> AppMsg {
 impl AppModel {
     /// Opens the surface [`trust_route`] picks: the stored pin dials, a changed fingerprint
     /// gets the PIN dialog, a new `pair=optional` host gets the TOFU offer, and anything
-    /// else gets delegated approval or PIN.
+    /// else gets delegated approval, where the route offers a request, or PIN.
     pub(super) fn connect(&mut self, req: ConnectRequest, sender: &ComponentSender<Self>) {
         let key = req.card_key();
         if self.flights.busy(&key) {
@@ -185,6 +185,7 @@ impl AppModel {
             req.host.port,
             req.pair_optional,
         );
+        let offers = route.offers_request(&req.host);
         match route {
             TrustRoute::Pinned(fp_hex) => self.ask_profile(req, fp_hex, false, sender),
             TrustRoute::FingerprintChanged => {
@@ -205,6 +206,7 @@ impl AppModel {
                     self.flights.of(&key).waiting.clone(),
                     self.identity.clone(),
                     req,
+                    offers,
                 );
             }
         }

@@ -226,13 +226,15 @@ pub fn pin_dialog(
 }
 
 /// A fresh host that requires pairing: "Request access" (wait for the operator to click
-/// Approve in the host's console — delegated approval) or the PIN ceremony.
+/// Approve in the host's console — delegated approval) or the PIN ceremony. `offers` is the
+/// route's `TrustRoute::offers_request`: without it, Request access pairs by PIN.
 pub fn approval_dialog(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
     waiting_slot: WaitingSlot,
     identity: (String, String),
     req: ConnectRequest,
+    offers: bool,
 ) {
     let dialog = adw::AlertDialog::new(
         Some(client::pair_required_title()),
@@ -260,6 +262,7 @@ pub fn approval_dialog(
             waiting_slot.clone(),
             identity.clone(),
             req.clone(),
+            offers,
         ),
         "pin" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}
@@ -318,15 +321,16 @@ pub(super) fn present_wait(
 /// saves the request's host as paired, with its MACs, and never starts a stream.
 ///
 /// The pin is the advertised fingerprint (defence against an impostor while we wait), so a
-/// manually-typed host, which has none, pairs with a PIN instead.
+/// host the route offers no request for (`offers`), a typed one among them, pairs with a PIN.
 fn request_access(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
     waiting_slot: WaitingSlot,
     identity: (String, String),
     req: ConnectRequest,
+    offers: bool,
 ) {
-    if req.host.pin().and_then(trust::parse_hex32).is_none() {
+    if !offers {
         sender.input(AppMsg::Toast(desktop::desktop_pair_no_advert().into()));
         sender.input(AppMsg::Pair(req));
         return;

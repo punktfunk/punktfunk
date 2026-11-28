@@ -1,11 +1,13 @@
 //! The SPAKE2 PIN pairing screen: the host is armed and displays a 4-digit PIN; proving
 //! knowledge of it pins the host's certificate (and registers ours) with no offline-guessable
-//! transcript. Also offers the no-PIN "request access" (delegated-approval) alternative.
+//! transcript. Also offers the no-PIN "request access" (delegated-approval) alternative where
+//! the target's trust route allows one.
 
 use super::connect::{connect, request_access};
 use super::style::*;
 use super::{Screen, Svc};
-use crate::trust;
+use crate::trust::{self, KnownHosts};
+use pf_client_core::orchestrate::{trust_route, TrustRoute};
 use pf_l10n::{client, common, desktop};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -150,9 +152,19 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .into(),
         hstack((pair_btn, cancel_btn)).spacing(8.0).into(),
     ];
-    // A request names the fingerprint the host must show. A typed address has none, so it
-    // pairs by PIN, which proves the host.
-    if target.host.pin().and_then(trust::parse_hex32).is_some() {
+    // The target's trust route decides whether a request may go out. A changed fingerprint
+    // is offered one here too, though the route pairs it by PIN alone.
+    let (host, known) = (&target.host, KnownHosts::load());
+    let route = trust_route(
+        &known,
+        host.asked(),
+        &host.addr,
+        host.port,
+        target.pair_optional,
+    );
+    let changed = route == TrustRoute::FingerprintChanged
+        && host.pin().and_then(trust::parse_hex32).is_some();
+    if route.offers_request(host) || changed {
         rows.push(
             muted(pal, client::pair_no_pin_hint())
                 .font_size(12.0)
