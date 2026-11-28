@@ -95,7 +95,7 @@ impl Status {
         }
     }
 
-    /// The host answers, so the dot beside the sentence is lit.
+    /// The host answers: what the Online group and a wake's gate ask.
     pub fn live(&self) -> bool {
         matches!(
             self,
