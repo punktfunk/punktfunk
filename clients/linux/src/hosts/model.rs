@@ -9,6 +9,7 @@ use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{BoundPreset, Targets};
 use pf_client_core::host_list::HostEntry;
 use pf_client_core::host_order::{self, Arrangeable};
+use pf_client_core::host_status::Found;
 pub use pf_client_core::host_status::{Phase, Status};
 use pf_client_core::profiles::ProfilePick;
 use std::collections::HashMap;
@@ -51,8 +52,8 @@ pub enum CardKind {
         /// This device's own host: a click opens its library, and nothing streams it.
         local: bool,
     },
-    /// Found on the network and not saved. `pair_optional`: the host offers trust on first use.
-    Discovered { pair_optional: bool },
+    /// Found on the network and not saved: whether a click pairs first, and its tile.
+    Discovered(Found),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -228,9 +229,7 @@ pub fn discovered_cards(
             os: e.os.clone(),
             chip: None,
             screen: None,
-            kind: CardKind::Discovered {
-                pair_optional: e.pair_optional,
-            },
+            kind: CardKind::Discovered(Found::of(e.pair_optional, e.online)),
             request: request_of(e),
             last_used: None,
         })

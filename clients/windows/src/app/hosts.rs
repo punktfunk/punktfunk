@@ -8,12 +8,11 @@ use super::library::open_library;
 use super::style::*;
 use super::{lucide, saved, AsyncSetState, Svc, Target};
 use crate::trust::{HostEdit, KnownHosts, Settings};
-use pf_client_core::connect::CardKey;
 use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, BoundPreset, DisplayTarget, Pick, Targets};
 use pf_client_core::host_list::{self, HostEntry};
 use pf_client_core::host_order::{self, Arrangeable};
-use pf_client_core::host_status::Status;
+use pf_client_core::host_status::{Found, Status};
 use pf_client_core::orchestrate::HostTarget;
 use pf_client_core::trust::KnownHost;
 use pf_fluent::{Palette, Token};
@@ -940,7 +939,8 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
 }
 
 /// A host found on this network and not saved, its line its address: the one fact the
-/// section's title doesn't give. A click saves and connects it, through the trust gate. Its
+/// section's title doesn't give, after "Pairing required" and a lock unless its advert offers
+/// trust on first use ([`Found`]). A click saves and connects it, through the trust gate. Its
 /// tile reads asleep while it does not answer the probe sweep.
 fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
@@ -950,14 +950,12 @@ fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
         ..Target::default()
     };
     let address = format!("{}:{}", e.host.addr, e.host.port);
-    let pairs =
-        (props.hosts.values()).any(|d| CardKey::of_advert(d) == e.key && d.pair == "required");
-    let words = muted(pal, found_line(pairs, &address))
+    let found = Found::of(e.pair_optional, e.online);
+    let words = muted(pal, found_line(found.pairs, &address))
         .font_size(12.0)
         .text_trimming(TextTrimming::CharacterEllipsis)
         .vertical_alignment(VerticalAlignment::Center);
-    // A lock: a click pairs before it connects.
-    let line: View = match pairs {
+    let line: View = match found.pairs {
         true => Grid::new()
             .children((
                 lucide::mark("lock")
@@ -975,7 +973,7 @@ fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
     let face = Face {
         name: &e.host.name,
         os: &e.os,
-        tile: found_status(e.online).tile(false),
+        tile: found.tile,
         line,
         star: false,
         profile: None,
@@ -987,14 +985,6 @@ fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
         move || initiate(&svc.ctx, target.clone(), &svc.set_screen, &svc.set_status)
     };
     host_card(pal, face, click, None, None)
-}
-
-/// An unsaved host's status for its tile: it answered the last sweep, or it did not.
-fn found_status(answered: bool) -> Status {
-    match answered {
-        true => Status::Online,
-        false => Status::Offline,
-    }
 }
 
 /// A found card's line: its address, after "Pairing required" when a click `pairs` first.

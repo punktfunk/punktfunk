@@ -1,5 +1,6 @@
-//! What a saved host's card says under its name: one sentence from the probe sweep, this
-//! device's own session and what the host has up. The GTK and WinUI host cards share it.
+//! What a host's card says under its name: for a saved host one sentence from the probe sweep,
+//! this device's own session and what the host has up, and for a found one whether a click
+//! pairs first ([`Found`]). The GTK and WinUI host cards share it.
 
 use crate::trust::KnownHost;
 use pf_l10n::client;
@@ -38,6 +39,30 @@ pub enum Tile {
     Asleep,
     /// Found on the network, or not paired yet: a tinted outline.
     Outline,
+}
+
+/// A found card: a host on the network that no saved record matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The card's line leads with "Pairing required" and a lock: a click pairs first. Only an
+    /// advert that says `optional` offers trust on first use instead.
+    pub pairs: bool,
+    /// An outline while the host answers the sweep where it advertises, asleep while not.
+    pub tile: Tile,
+}
+
+impl Found {
+    /// `pair_optional`: the advert says `optional`. `answered`: the host answered the last sweep.
+    pub fn of(pair_optional: bool, answered: bool) -> Found {
+        Found {
+            pairs: !pair_optional,
+            tile: if answered {
+                Tile::Outline
+            } else {
+                Tile::Asleep
+            },
+        }
+    }
 }
 
 impl Status {
@@ -181,6 +206,19 @@ mod tests {
             Tile::Asleep,
             "asleep beats unpaired"
         );
+    }
+
+    /// A found card pairs first unless its advert says `optional`, an advert with no pairing
+    /// word included (P5), and draws asleep while its host does not answer.
+    #[test]
+    fn a_found_card_pairs_unless_it_trusts_first_use() {
+        let found = |optional, answered| {
+            let f = Found::of(optional, answered);
+            (f.pairs, f.tile)
+        };
+        assert_eq!(found(false, true), (true, Tile::Outline));
+        assert_eq!(found(true, true), (false, Tile::Outline));
+        assert_eq!(found(false, false), (true, Tile::Asleep));
     }
 
     /// This device's own host says so while it answers; offline it never offers a wake, and
