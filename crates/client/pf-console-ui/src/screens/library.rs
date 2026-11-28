@@ -1048,13 +1048,7 @@ impl LibraryScreen {
         !self.embedded && !self.quiet
     }
 
-    /// The sort says something a card can caption: when it was played, or for how long.
-    fn sort_captions(&self) -> bool {
-        use crate::collate::SortKey;
-        matches!(self.sort, SortKey::Recent | SortKey::PlayTime)
-    }
-
-    /// The caption the sort gives `g`, if it has one to give.
+    /// The figure the sort gives `g` for its meta line, if it has one to give.
     fn sort_caption(&self, g: &LibraryGame) -> Option<String> {
         use crate::collate::SortKey;
         let s = g.stats.as_ref()?;
@@ -1189,13 +1183,13 @@ impl LibraryScreen {
                 canvas.translate((-cx, -cy));
                 let art = this.art.get(&game.id);
                 let desk = (game.id == crate::library::DESKTOP_ID).then(|| this.desktop_caption());
-                let caption = this.sort_caption(game);
+                let stat = this.sort_caption(game);
+                let meta = card::meta(game, &this.host.name, stat.as_deref());
                 let card = card::Card {
                     game,
                     art,
                     title: desk.as_deref().unwrap_or(&game.title),
-                    host: &this.host,
-                    caption: caption.as_deref(),
+                    meta: &meta,
                     focused: focused && !this.quiet,
                 };
                 let dim = this.dim(focused);
@@ -1375,7 +1369,7 @@ impl LibraryScreen {
             shape,
             cw,
             ch,
-            card_h: ch + card::text_h(self.sort_captions()) * k,
+            card_h: ch + card::text_h() * k,
             pitch_x,
             gap_y: ROW_GAP * k,
             grid_w: cols as f64 * pitch_x - GRID_GAP * k * fit,
@@ -1551,8 +1545,9 @@ impl LibraryScreen {
         );
     }
 
-    /// What the title band says for the focus: the title and, on the grid, where it comes
-    /// from — `Store · Platform`, or `Store · Launcher`, drawn as the data and message read.
+    /// What the title band says for the focus: the title and where it comes from, `Store ·
+    /// Platform` or `Store · Launcher`, drawn as the data and message read. A coverflow's
+    /// covers carry no text, so the band is the one place that names the store there.
     fn title_band(&self, ctx: &Ctx) -> card::TitleBand<'static> {
         let note = self.stale.note();
         let game = match self.zone {
@@ -1565,9 +1560,8 @@ impl LibraryScreen {
             (None, Some(g)) => Some(g.title.clone()),
             (None, None) => None,
         };
-        let grid = self.view_mode == LibraryView::Grid || self.zone != Zone::Grid;
         let subtitle = game
-            .filter(|g| grid && g.id != crate::library::DESKTOP_ID)
+            .filter(|g| g.id != crate::library::DESKTOP_ID)
             .map(|g| {
                 let store = store_label(&g.store);
                 match (g.launcher, g.platform.as_deref().map(str::trim)) {
@@ -1678,9 +1672,7 @@ impl LibraryScreen {
         let centred = !self.sectioned();
         let strip = El::paint(move |canvas, r| {
             if let Some(label) = heading {
-                let (size, track) = (14.0 * k, 1.1 * k);
-                let tw = f64::from(fonts.measure(label, W::SemiBold, size))
-                    + track * label.chars().count().saturating_sub(1) as f64;
+                let tw = f64::from(fonts.measure(label, W::SemiBold, 14.0 * k));
                 let x = match centred {
                     true => f64::from(r.center_x()) - tw / 2.0,
                     false => f64::from(r.left),
@@ -1780,8 +1772,7 @@ impl LibraryScreen {
             }
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
-        // The cover's alpha, so a neighbour's badges fade with it.
-        card::store_badge(canvas, ui, fonts, game, crect, k, true, alpha);
+        // The cover's alpha, so a neighbour's badge fades with it.
         if game.running {
             card::running_badge(canvas, fonts, crect, k, alpha);
         }
