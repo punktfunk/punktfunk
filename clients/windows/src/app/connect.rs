@@ -4,6 +4,7 @@
 //! (delegated-approval) flow parks an identified connect until the operator approves it.
 
 use super::profiles;
+use super::rules::reentry;
 use super::style::*;
 use super::{AppCtx, AsyncSetState, Screen, Svc, Target};
 use crate::trust::{self, KnownHosts};
@@ -266,7 +267,8 @@ fn connect_with(
 /// into screens. The child never connects unpinned: a stored or ceremony pin, else the
 /// advertised fingerprint (TOFU, saved once ready proves the host holds it); no fingerprint
 /// routes to the PIN ceremony. One [`ConnectAttempt`] reads its ready and its exit;
-/// `opts.unlock` rides the child's stdin, and a locked profile's refusal reopens the prompt.
+/// `opts.unlock` rides the child's stdin. A wake, a profile redial and an unlock prompt
+/// re-enter with the dial's title ([`reentry`]).
 fn connect_spawn(
     ctx: &Arc<AppCtx>,
     target: &Target,
@@ -394,19 +396,13 @@ fn connect_spawn(
                             ss.call(Screen::Pair);
                         }
                         ExitRoute::RedialProfile { id, msg } => {
-                            let target = Target {
-                                launch: retry_launch.clone(),
-                                ..target.clone()
-                            };
+                            let target = reentry(&target, retry_launch.clone());
                             let give_up = forget_then(msg);
                             redial_profile(&ctx2, target, pin, id, &ss, &st, give_up);
                         }
                         ExitRoute::ForgetProfileThen(msg) => forget_then(msg)(),
                         ExitRoute::Unlock { id, error, sent } => {
-                            let target = Target {
-                                launch: retry_launch.clone(),
-                                ..target.clone()
-                            };
+                            let target = reentry(&target, retry_launch.clone());
                             let (ctx, t, ss2, st2, id2) = (
                                 ctx2.clone(),
                                 target.clone(),
@@ -426,7 +422,10 @@ fn connect_spawn(
                                 &ctx2, target, pin, id, error, sent, &ss, &st, go,
                             );
                         }
-                        ExitRoute::Wake => wake_and_connect(&ctx2, target.clone(), &ss, &st),
+                        ExitRoute::Wake => {
+                            let target = reentry(&target, retry_launch.clone());
+                            wake_and_connect(&ctx2, target, &ss, &st)
+                        }
                     }
                 }
             }
