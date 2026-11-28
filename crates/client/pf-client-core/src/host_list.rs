@@ -19,6 +19,7 @@ pub fn same_host(k: &crate::trust::KnownHost, d: &DiscoveredHost) -> bool {
     same_pin(&k.fp_hex, &d.fp_hex).unwrap_or(k.addr == d.addr && k.port == d.port)
 }
 
+#[derive(Debug)]
 pub enum DiscoveryEvent {
     /// Appeared or refreshed (new address, pairing, …).
     Resolved(DiscoveredHost),
@@ -27,20 +28,38 @@ pub enum DiscoveryEvent {
     },
 }
 
-/// Folded advert map, keyed by [`DiscoveredHost::key`]: one entry per host, however many
-/// instance names it advertises under.
-pub type Adverts = BTreeMap<String, DiscoveredHost>;
+/// The adverts on the LAN, one per [`DiscoveredHost::key`] however many instance names a host
+/// advertises under, in key order. Only [`Adverts::fold`] changes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Adverts {
+    by_key: BTreeMap<String, DiscoveredHost>,
+}
 
-/// Refresh wins (newer address). Removal drops by mDNS fullname, not `key`.
-pub fn fold(adverts: &mut Adverts, event: DiscoveryEvent) {
-    match event {
-        DiscoveryEvent::Resolved(host) => {
-            adverts.insert(host.key.clone(), host);
-        }
-        DiscoveryEvent::Removed { fullname } => {
-            adverts.retain(|_, h| h.fullname != fullname);
+impl Adverts {
+    /// Refresh wins (newer address). Removal drops by mDNS fullname, not `key`.
+    pub fn fold(&mut self, event: DiscoveryEvent) {
+        match event {
+            DiscoveryEvent::Resolved(host) => {
+                self.by_key.insert(host.key.clone(), host);
+            }
+            DiscoveryEvent::Removed { fullname } => {
+                self.by_key.retain(|_, h| h.fullname != fullname);
+            }
         }
     }
+
+    pub fn values(&self) -> impl Iterator<Item = &DiscoveredHost> {
+        self.by_key.values()
+    }
+
+    pub fn into_values(self) -> impl Iterator<Item = DiscoveredHost> {
+        self.by_key.into_values()
+    }
+}
+
+/// [`Adverts::fold`] as a free function, the name Android's JNI poll calls.
+pub fn fold(adverts: &mut Adverts, event: DiscoveryEvent) {
+    adverts.fold(event);
 }
 
 #[cfg(test)]
@@ -133,7 +152,7 @@ pub(crate) mod tests {
 
     #[test]
     fn refreshed_advert_supersedes_the_earlier_one() {
-        let mut adverts = Adverts::new();
+        let mut adverts = Adverts::default();
         fold(
             &mut adverts,
             DiscoveryEvent::Resolved(host("id-1", "desk._punktfunk._udp.local.", "192.168.1.9")),
@@ -151,6 +170,10 @@ pub(crate) mod tests {
                 "192.168.1.30",
             )),
         );
+        // The old name's goodbye finds nothing to drop: the advert carries the new name now.
+        adverts.fold(DiscoveryEvent::Removed {
+            fullname: "desk._punktfunk._udp.local.".into(),
+        });
         let out: Vec<DiscoveredHost> = adverts.into_values().collect();
         assert_eq!(out.len(), 1, "same key must not render twice");
         assert_eq!(out[0].addr, "192.168.1.30", "the newest advert wins");
@@ -158,7 +181,7 @@ pub(crate) mod tests {
 
     #[test]
     fn removal_drops_the_advert_it_names() {
-        let mut adverts = Adverts::new();
+        let mut adverts = Adverts::default();
         fold(
             &mut adverts,
             DiscoveryEvent::Resolved(host("id-1", "desk._punktfunk._udp.local.", "192.168.1.9")),

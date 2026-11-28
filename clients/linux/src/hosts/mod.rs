@@ -13,7 +13,7 @@ mod model;
 pub mod picture;
 pub mod speed;
 
-use crate::discovery::{self, DiscoveredHost, DiscoveryEvent};
+use crate::discovery::{self, Adverts, DiscoveredHost, DiscoveryEvent};
 use crate::store::{Changed, Store};
 use crate::trust::{self, HostEdit, KnownHost, KnownHosts, Settings};
 use adw::prelude::*;
@@ -143,7 +143,7 @@ pub struct HostsPage {
     identity: (String, String),
     nav: adw::NavigationView,
     sender: relm4::Sender<HostsMsg>,
-    adverts: HashMap<String, DiscoveredHost>,
+    adverts: Adverts,
     /// Each live advert's stream port and pin, for the sweep to ask at loopback whether it is
     /// this device's own host. Rewritten on every rebuild.
     advert_pins: Rc<std::cell::RefCell<Vec<(u16, String)>>>,
@@ -174,11 +174,8 @@ struct PageWidgets {
 
 #[derive(Debug)]
 pub enum HostsMsg {
-    /// A resolved mDNS advert (also the CI scenes' injection path).
-    Advert(DiscoveredHost),
-    AdvertRemoved {
-        fullname: String,
-    },
+    /// An mDNS advert came or went (also the CI scenes' injection path).
+    Discovery(DiscoveryEvent),
     /// Re-render: the store changed, or the console handed the window back.
     Refresh,
     /// Re-query mDNS *and* re-render — the header's Refresh button. After a while `mdns-sd`
@@ -366,12 +363,7 @@ impl SimpleComponent for HostsPage {
             let sender = sender.clone();
             glib::spawn_future_local(async move {
                 while let Ok(event) = rx.recv().await {
-                    match event {
-                        DiscoveryEvent::Resolved(h) => sender.input(HostsMsg::Advert(h)),
-                        DiscoveryEvent::Removed { fullname } => {
-                            sender.input(HostsMsg::AdvertRemoved { fullname })
-                        }
-                    }
+                    sender.input(HostsMsg::Discovery(event));
                 }
             });
         }
@@ -424,7 +416,7 @@ impl SimpleComponent for HostsPage {
             store,
             nav,
             sender: sender.input_sender().clone(),
-            adverts: HashMap::new(),
+            adverts: Adverts::default(),
             advert_pins,
             probed: HashMap::new(),
             sessions: HashMap::new(),
@@ -448,13 +440,11 @@ impl SimpleComponent for HostsPage {
 
     fn update(&mut self, msg: HostsMsg, sender: ComponentSender<Self>) {
         match msg {
-            HostsMsg::Advert(h) => {
-                self.learn(&h);
-                self.adverts.insert(h.key.clone(), h);
-                self.rebuild();
-            }
-            HostsMsg::AdvertRemoved { fullname } => {
-                self.adverts.retain(|_, a| a.fullname != fullname);
+            HostsMsg::Discovery(ev) => {
+                if let DiscoveryEvent::Resolved(h) = &ev {
+                    self.learn(h);
+                }
+                self.adverts.fold(ev);
                 self.rebuild();
             }
             HostsMsg::Refresh => self.rebuild(),

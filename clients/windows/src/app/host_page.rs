@@ -12,7 +12,7 @@ use super::speed::SpeedState;
 use super::style::*;
 use super::{lucide, saved, Screen, Svc, Target};
 use crate::trust::{HostEdit, KnownHosts, Settings};
-use pf_client_core::discovery::DiscoveredHost;
+use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, ScreenRow};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::host_status::Status;
@@ -33,7 +33,7 @@ const FIELD_WIDTH_NARROW: f64 = 180.0;
 pub(crate) struct HostPageProps {
     pub(crate) svc: Svc,
     pub(crate) who: HostRef,
-    pub(crate) hosts: Vec<DiscoveredHost>,
+    pub(crate) hosts: Adverts,
     /// Saved hosts the probe sweep reached, keyed by `KnownHost::card_key`.
     pub(crate) probed: HashMap<String, bool>,
     /// Bumped when a store write changes what the page shows.

@@ -1,6 +1,7 @@
 //! The CI screenshot scenes: one mock-populated scene per run, captured by the app itself.
 
 use crate::app::AppModel;
+use crate::discovery::DiscoveryEvent::Resolved;
 use crate::hosts::{ConnectRequest, HostsMsg};
 use gtk::glib;
 use gtk::prelude::*;
@@ -78,18 +79,18 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         // Saved hosts come from the seeded known-hosts store; on top, inject synthetic
         // adverts through the same path the mDNS stream feeds.
         "hosts" | "02-hosts" => {
-            let _ = hosts.send(HostsMsg::Advert(mock_advert(
+            let _ = hosts.send(HostsMsg::Discovery(Resolved(mock_advert(
                 "mock-online",
                 "Living Room PC",
                 "192.168.1.42",
                 "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00",
-            )));
-            let _ = hosts.send(HostsMsg::Advert(mock_advert(
+            ))));
+            let _ = hosts.send(HostsMsg::Discovery(Resolved(mock_advert(
                 "mock-new",
                 "steamdeck",
                 "192.168.1.77",
                 "00aabbccddeeff112233445566778899a0b1c2d3e4f5061728394a5b6c7d8e9f",
-            )));
+            ))));
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
         }
         // The first saved host's page, its host answering.

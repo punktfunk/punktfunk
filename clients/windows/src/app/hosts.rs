@@ -8,7 +8,7 @@ use super::library::open_library;
 use super::style::*;
 use super::{lucide, saved, AsyncSetState, Svc, Target};
 use crate::trust::{HostEdit, KnownHosts, Settings};
-use pf_client_core::discovery::DiscoveredHost;
+use pf_client_core::discovery::{Adverts, DiscoveredHost};
 use pf_client_core::display_targets::{self, BoundPreset, DisplayTarget, Pick, Targets};
 use pf_client_core::host_order::{self, Arrangeable};
 use pf_client_core::host_status::Status;
@@ -76,7 +76,7 @@ impl HostRef {
 #[derive(Clone)]
 pub(crate) struct HostsProps {
     pub(crate) svc: Svc,
-    pub(crate) hosts: Vec<DiscoveredHost>,
+    pub(crate) hosts: Adverts,
     /// Saved hosts proven reachable by the periodic QUIC probe, keyed by `KnownHost::card_key` —
     /// the whole of a lit tile. A routed host (Tailscale/VPN) that never advertises reads
     /// Online here, and a sleeping one whose advert has not aged out yet reads Offline.
@@ -617,11 +617,11 @@ impl Arrangeable for SavedCard<'_> {
 /// its own actions, its screens and what it has up. Called on the list's own refresh, gated by
 /// each cache's TTL, so a menu is BUILT from a settled answer: rows that appeared while a menu
 /// was open would land under a cursor already moving.
-pub(super) fn keep_warm(k: &KnownHost, adverts: &[DiscoveredHost], online: bool) {
+pub(super) fn keep_warm(k: &KnownHost, adverts: &Adverts, online: bool) {
     // Name, wake MAC(s), OS chain (so the mark survives going offline), management port, and
     // its address as a place the probe sweep asks. No disk write when unchanged.
     if let Some(a) = adverts
-        .iter()
+        .values()
         .find(|h| pf_client_core::discovery::same_host(k, h))
     {
         crate::trust::learn_from_advert(&k.fp_hex, &k.addr, k.port, a);
@@ -962,7 +962,7 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
 fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a DiscoveredHost> {
     let mut found: Vec<&DiscoveredHost> = props
         .hosts
-        .iter()
+        .values()
         .filter(|h| {
             !known
                 .hosts

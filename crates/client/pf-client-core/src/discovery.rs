@@ -175,7 +175,7 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
 pub fn discover_for(timeout: Duration) -> Vec<DiscoveredHost> {
     let (rx, _rescan) = browse();
     let deadline = Instant::now() + timeout;
-    let mut adverts = Adverts::new();
+    let mut adverts = Adverts::default();
     while Instant::now() < deadline {
         while let Ok(event) = rx.try_recv() {
             fold(&mut adverts, event);
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn addresses_sort_numerically() {
-        let mut adverts = Adverts::new();
+        let mut adverts = Adverts::default();
         for (i, addr) in ["192.168.1.20", "192.168.1.9", "192.168.1.100"]
             .into_iter()
             .enumerate()

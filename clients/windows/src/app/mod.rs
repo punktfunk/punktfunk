@@ -50,7 +50,7 @@ mod unlock;
 use crate::trust::{KnownHosts, Settings};
 use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
-use pf_client_core::discovery::{self, DiscoveredHost};
+use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
 use pf_client_core::orchestrate::{self, HostTarget};
 use pf_client_core::settings::GamepadUi;
@@ -289,7 +289,7 @@ pub(crate) enum Msg {
     Status(String),
     /// A status line that reports no failure, cleared after [`NOTE_LIFE`].
     Note((String, InfoBarSeverity)),
-    Hosts(Vec<DiscoveredHost>),
+    Hosts(Adverts),
     Probed(HashMap<String, bool>),
     Hud(Box<stream::HudSample>),
     Speed(SpeedState),
@@ -390,7 +390,7 @@ pub(crate) struct Shell {
     status_severity: InfoBarSeverity,
     /// Clears a note. Any later status write drops it, which cancels the clear.
     note_timer: Option<ComponentTimer>,
-    hosts: Vec<DiscoveredHost>,
+    hosts: Adverts,
     /// Saved-host reachability, keyed by `KnownHost::card_key`, from the probe sweep.
     probed: HashMap<String, bool>,
     hud: stream::HudSample,
@@ -487,7 +487,7 @@ impl Component for Shell {
             status: String::new(),
             status_severity: InfoBarSeverity::Error,
             note_timer: None,
-            hosts: Vec::new(),
+            hosts: Adverts::default(),
             probed: HashMap::new(),
             hud: stream::HudSample::default(),
             speed: SpeedState::Running,
@@ -1165,17 +1165,19 @@ fn open_start_screen(svc: &Svc) {
 /// The app's single LAN browse: installs its rescan handle and mirrors the live advert list
 /// into `set_hosts` from a worker thread, and its pins into `Shared::advert_pins`. A saved
 /// host stays on the page from the trust store when its advert goes.
-fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Vec<DiscoveredHost>>) {
+fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>) {
     let (rx, rescan) = discovery::browse();
     *ctx.shared.rescan.lock().unwrap() = Some(rescan);
     let shared = ctx.shared.clone();
     std::thread::spawn(move || {
-        let mut acc: Vec<DiscoveredHost> = Vec::new();
+        let mut adverts = Adverts::default();
         while let Ok(event) = rx.recv_blocking() {
-            rules::fold_advert(&mut acc, event);
-            *shared.advert_pins.lock().unwrap() =
-                acc.iter().map(|a| (a.port, a.fp_hex.clone())).collect();
-            set_hosts.call(acc.clone());
+            adverts.fold(event);
+            *shared.advert_pins.lock().unwrap() = adverts
+                .values()
+                .map(|a| (a.port, a.fp_hex.clone()))
+                .collect();
+            set_hosts.call(adverts.clone());
         }
     });
 }

@@ -5,7 +5,6 @@
 
 use super::{Dest, Screen};
 use pf_client_core::deeplink::{self, DeepLink};
-use pf_client_core::discovery::{DiscoveredHost, DiscoveryEvent};
 use pf_l10n::client;
 
 /// Whether something holds the shell, so a controller connecting waits for the next first pad
@@ -51,21 +50,6 @@ pub(super) fn gate_link(url: &str, screen: &Screen, session_running: bool) -> Li
         Err(e) => LinkGate::Refuse(e.message()),
         Ok(_) if busy => LinkGate::Hold(client::link_session_running().into()),
         Ok(link) => LinkGate::Plan(link),
-    }
-}
-
-/// Fold one discovery event into the live advert list: a refresh replaces its host in place
-/// (one entry per `key`), a goodbye or TTL expiry drops the advert by its mDNS `fullname`.
-pub(super) fn fold_advert(acc: &mut Vec<DiscoveredHost>, event: DiscoveryEvent) {
-    match event {
-        DiscoveryEvent::Resolved(h) => {
-            if let Some(e) = acc.iter_mut().find(|e| e.key == h.key) {
-                *e = h;
-            } else {
-                acc.push(h);
-            }
-        }
-        DiscoveryEvent::Removed { fullname } => acc.retain(|e| e.fullname != fullname),
     }
 }
 
@@ -225,78 +209,6 @@ mod tests {
             assert!(console_waits(&s, true, false));
             assert!(console_waits(&s, false, true));
         }
-    }
-
-    fn host(key: &str, fullname: &str, addr: &str) -> DiscoveredHost {
-        DiscoveredHost {
-            key: key.into(),
-            fullname: fullname.into(),
-            name: key.into(),
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: String::new(),
-            pair: "required".into(),
-            mgmt_port: None,
-            mac: Vec::new(),
-            os: String::new(),
-            wire: Vec::new(),
-        }
-    }
-
-    fn addrs(acc: &[DiscoveredHost]) -> Vec<(&str, &str)> {
-        acc.iter()
-            .map(|h| (h.key.as_str(), h.addr.as_str()))
-            .collect()
-    }
-
-    #[test]
-    fn adverts_fold_by_key_and_drop_by_fullname() {
-        let mut acc = Vec::new();
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.1", "10.0.0.1")),
-        );
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("b", "b.1", "10.0.0.2")),
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.1"), ("b", "10.0.0.2")]);
-
-        // A refresh keeps the host's place and takes the new address.
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.1", "10.0.0.9")),
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.9"), ("b", "10.0.0.2")]);
-
-        // The same host under a new instance name replaces the old advert; the old name's
-        // goodbye then finds nothing to drop.
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.2", "10.0.0.9")),
-        );
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "a.1".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.9"), ("b", "10.0.0.2")]);
-
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "a.2".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("b", "10.0.0.2")]);
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "gone".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("b", "10.0.0.2")]);
     }
 
     const VALID: &str = "punktfunk://connect/Desk";
