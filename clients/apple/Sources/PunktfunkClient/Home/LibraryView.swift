@@ -165,6 +165,8 @@ struct LibraryView: View {
     /// Cover-art loader (the same paired identity + host pinning as the list fetch, reused across
     /// every poster in the grid). Built alongside `games` in `load()`; dropped on disappear.
     @State private var artLoader: (any LibraryArtSource)?
+    /// Compact is a phone, or an iPad window as narrow as one: `gridMetrics` fits it three covers.
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #if os(iOS) || os(visionOS) || os(macOS)
     /// The plain grid's hardware-keyboard cursor (a game id), and the grid width the column count
     /// is derived from. nil until the first arrow press, so a touch user never sees a selection
@@ -482,8 +484,8 @@ struct LibraryView: View {
             if !rows.recent.isEmpty {
                 row(section) {
                     ForEach(rows.recent) { game in
-                        tile(game, caption: PlayStatsText.lastPlayed(game.stats), scope: "recent")
-                            .frame(width: rowTileWidth)
+                        rowTile(
+                            tile(game, caption: PlayStatsText.lastPlayed(game.stats), scope: "recent"))
                     }
                 }
             }
@@ -491,7 +493,7 @@ struct LibraryView: View {
             if !rows.favorites.isEmpty {
                 row(section) {
                     ForEach(rows.favorites) { game in
-                        tile(game, scope: "favorites").frame(width: rowTileWidth)
+                        rowTile(tile(game, scope: "favorites"))
                     }
                 }
             }
@@ -499,7 +501,7 @@ struct LibraryView: View {
             if !rows.launchers.isEmpty {
                 row(section) {
                     ForEach(rows.launchers) { game in
-                        tile(game, scope: "launchers").frame(width: rowTileWidth)
+                        rowTile(tile(game, scope: "launchers"))
                     }
                 }
             }
@@ -518,7 +520,7 @@ struct LibraryView: View {
             sectionHeader(section.label)
                 .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: Self.rowSpacing) {
+                LazyHStack(alignment: .top, spacing: gridMetrics.spacing) {
                     content()
                 }
                 .padding(.horizontal)
@@ -560,19 +562,36 @@ struct LibraryView: View {
         return LibrarySectionLayout(stored: sectionsRaw)
     }
 
-    /// A row's poster width: the grid's column minimum, so a row's posters match the grid's. On a
-    /// TV a row's cards are larger than the grid's, with room around them for the focused one.
+    /// A row's tile at the grid's column width: with the grid's gap between them, a row's
+    /// posters stand on the grid's columns. On a TV a row's cards are larger than the grid's,
+    /// with room around them for the focused one.
+    private func rowTile(_ tile: some View) -> some View {
+        #if os(tvOS)
+        tile.frame(width: 280)
+        #else
+        let metrics = gridMetrics
+        return tile.containerRelativeFrame(.horizontal) { width, _ in
+            LibraryGridNav.fit(
+                width: width, minimum: metrics.minimum, spacing: metrics.spacing).width
+        }
+        #endif
+    }
+
+    /// The grid's column minimum and its gap, both ways and between a row's tiles. A compact
+    /// width takes a smaller minimum and a tighter gap, three covers across a phone. A TV's gap
+    /// leaves a focused card room to grow.
+    private var gridMetrics: (minimum: CGFloat, spacing: CGFloat) {
+        #if os(tvOS)
+        (220, 40)
+        #else
+        sizeClass == .compact ? (100, 12) : (130, 18)
+        #endif
+    }
+
     #if os(tvOS)
-    private var rowTileWidth: CGFloat { 280 }
-    private static let rowSpacing: CGFloat = 40
     private static let rowLift: CGFloat = 20
-    /// The grid's gap both ways: a row's, which leaves a focused card room to grow.
-    private static let gridSpacing: CGFloat = rowSpacing
     #else
-    private var rowTileWidth: CGFloat { 132 }
-    private static let rowSpacing: CGFloat = 14
     private static let rowLift: CGFloat = 0
-    private static let gridSpacing: CGFloat = 18
     #endif
 
     private var favoriteIDs: [String] {
@@ -646,21 +665,16 @@ struct LibraryView: View {
             columns: columnCount)
     }
 
-    /// How many columns `.adaptive(minimum:spacing:)` fits into the measured width — the same
-    /// arithmetic the layout does, so up/down move exactly one visual row rather than a guess.
-    /// Falls back to one column before the first measurement lands.
+    /// The grid's column count at its measured width, so up/down move exactly one visual row.
+    /// One column before the first measurement lands.
     private var columnCount: Int {
-        let minimum: CGFloat = 130 // matches `columns` below on iOS/macOS
-        let spacing: CGFloat = 18
-        // The VStack's `.padding()` is inside the measured width, so take it back off.
-        let usable = gridWidth - 32
-        guard usable > 0 else { return 1 }
-        return max(1, Int((usable + spacing) / (minimum + spacing)))
+        LibraryGridNav.fit(
+            width: gridWidth, minimum: gridMetrics.minimum, spacing: gridMetrics.spacing).count
     }
     #endif
 
     private func tiles(_ entries: [GameEntry]) -> some View {
-        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
+        LazyVGrid(columns: columns, spacing: gridMetrics.spacing) {
             ForEach(entries) { game in
                 tile(game, caption: sortCaption(game))
             }
@@ -713,7 +727,7 @@ struct LibraryView: View {
             game: game, artLoader: artLoader, selected: isKeyCursor(game),
             isRunning: shelf.running[game.id] != nil,
             badge: TileBadge.forTitle(game.install, download: shelf.downloads[game.id]),
-            caption: caption, host: host, frameID: frameID, artRound: shelf.artRound)
+            caption: caption, hostName: shelfTitle, frameID: frameID, artRound: shelf.artRound)
     }
 
     /// A title's own acts, one level below a host card's (design §2.5).
@@ -899,13 +913,12 @@ struct LibraryView: View {
         perform(pending.act, on: pending.game)
     }
 
-    /// What a tile says under its title for the active sort (design P6): when it was last
-    /// played under Recent, how long under Most played, nothing otherwise.
+    /// What ends a tile's second line for the active sort (design P6): when it was last played
+    /// under Recent, how long under Most played, nothing otherwise.
     private func sortCaption(_ game: GameEntry) -> String? {
         switch sort {
-        // Blank, not nil, for a title with nothing recorded: its tile keeps the caption line.
-        case .recent: return PlayStatsText.lastPlayed(game.stats) ?? ""
-        case .playTime: return PlayStatsText.playTime(game.stats) ?? ""
+        case .recent: return PlayStatsText.lastPlayed(game.stats)
+        case .playTime: return PlayStatsText.playTime(game.stats)
         default: return nil
         }
     }
@@ -941,18 +954,12 @@ struct LibraryView: View {
         #endif
         return Text(text)
             .font(.geist(size, .semibold, relativeTo: .caption))
-            .tracking(1.1)
             .foregroundStyle(.secondary)
     }
 
     private var columns: [GridItem] {
-        #if os(tvOS)
-        let minW: CGFloat = 220
-        #else
-        let minW: CGFloat = 130
-        #endif
-        // Top-aligned like the shelves: a two-line title must not lift its poster above the row.
-        return [GridItem(.adaptive(minimum: minW), spacing: Self.gridSpacing, alignment: .top)]
+        // Top-aligned, like the shelves.
+        [GridItem(.adaptive(minimum: gridMetrics.minimum), spacing: gridMetrics.spacing, alignment: .top)]
     }
 
     private func errorState(_ text: String) -> some View {
@@ -1182,8 +1189,9 @@ enum ShotLibraryPhase {
 }
 #endif
 
-/// One poster tile. Steam vs custom is marked with a badge; the art walks the candidate URLs
-/// (portrait → header → hero) and finally a text placeholder.
+/// One poster tile: the cover with the title's state on it, the title, and a line for where it
+/// is from. The art walks the candidate URLs (portrait → header → hero) and finally a text
+/// placeholder.
 struct GameCard: View {
     let game: GameEntry
     let artLoader: (any LibraryArtSource)?
@@ -1196,10 +1204,10 @@ struct GameCard: View {
     var isRunning = false
     /// The title's files when they aren't simply installed: downloading, paused, failed, missing.
     var badge: TileBadge? = nil
-    /// A line under the title for what the current sort or section is about.
+    /// What the current sort or row says about the title: its last play, its play time.
     var caption: String? = nil
-    /// The host the title is on, named under the title with its OS mark.
-    var host: StoredHost? = nil
+    /// The shelf's host, named under its desktop tile: that tile is from no store.
+    var hostName: String? = nil
     /// The key the poster publishes its rect under (`TileFrames`); the entry's id when nil.
     var frameID: String? = nil
     /// The shelf's art round (`PosterImage.round`).
@@ -1208,7 +1216,9 @@ struct GameCard: View {
     #if os(tvOS)
     @Environment(\.isFocused) private var focused
     private static let titleSize: CGFloat = 22
+    private static let titleWeight = BrandFont.Weight.semibold
     private static let captionSize: CGFloat = 19
+    private static let lineGap: CGFloat = 4
     /// The card's inset round the cover, and the cover's corners: the card's less that inset, so
     /// the two curves run parallel.
     private static let cardPadding: CGFloat = 12
@@ -1216,7 +1226,9 @@ struct GameCard: View {
     private static let coverRadius: CGFloat = cardRadius - cardPadding
     #else
     private static let titleSize: CGFloat = 12
+    private static let titleWeight = BrandFont.Weight.medium
     private static let captionSize: CGFloat = 11
+    private static let lineGap: CGFloat = 2
     /// The poster's corners; the Vision Pro's hover highlight runs concentric with them.
     static let coverRadius: CGFloat = 10
     #endif
@@ -1228,21 +1240,10 @@ struct GameCard: View {
         // launcher's placeholder mark would draw white on the white card.
         VStack(alignment: .leading, spacing: 12) {
             poster
-            VStack(alignment: .leading, spacing: 4) {
-                Text(game.title)
-                    .font(.geist(Self.titleSize, .semibold, relativeTo: .caption))
-                    .lineLimit(2, reservesSpace: true)
-                hostLine
-                if let caption {
-                    Text(caption)
-                        .font(.geist(Self.captionSize, relativeTo: .caption2))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1, reservesSpace: true)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            text
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(focused ? Color.black : Color.primary)
         .padding(Self.cardPadding)
@@ -1253,36 +1254,32 @@ struct GameCard: View {
         #else
         VStack(alignment: .leading, spacing: 6) {
             poster
-            Text(game.title)
-                .font(.geist(Self.titleSize, relativeTo: .caption))
-                // Two lines held for every title, so every tile in a row stands the same height.
-                .lineLimit(2, reservesSpace: true)
-                .foregroundStyle(.secondary)
-            hostLine
-            if let caption {
-                Text(caption)
-                    .font(.geist(Self.captionSize, relativeTo: .caption2))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1, reservesSpace: true)
-            }
+            text
         }
         #endif
     }
 
-    /// The host the title is on: its OS mark and name.
-    @ViewBuilder private var hostLine: some View {
-        if let host {
-            HStack(spacing: 6) {
-                if let mark = osIconImage(for: host.osChain) {
-                    mark.resizable().scaledToFit()
-                        .frame(width: Self.captionSize, height: Self.captionSize)
-                }
-                Text(host.displayName)
-                    .lineLimit(1)
-            }
-            .font(.geist(Self.captionSize, relativeTo: .caption2))
-            .foregroundStyle(.secondary)
+    /// Two lines under every cover, both always filled, so every tile stands the same height
+    /// under every sort. A cut title is whole in Details, and in its tooltip where there is one.
+    private var text: some View {
+        VStack(alignment: .leading, spacing: Self.lineGap) {
+            Text(game.title)
+                .font(.geist(Self.titleSize, Self.titleWeight, relativeTo: .caption))
+                .lineLimit(1)
+                #if !os(tvOS)
+                .help(game.title)
+                #endif
+            Text(meta)
+                .font(.geist(Self.captionSize, relativeTo: .caption2))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
+    }
+
+    /// Where the title is from; the host's own desktop tile names the host.
+    private var meta: String {
+        if game.id == LibraryCollation.desktopID, let hostName { return hostName }
+        return game.tileMeta(stat: caption)
     }
 
     private var poster: some View {
@@ -1298,10 +1295,6 @@ struct GameCard: View {
                         .strokeBorder(.tint, lineWidth: 3)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                StoreBadge(label: game.badgeLabel, isLauncher: game.isLauncher)
-            }
-            // Opposite corner from the store badge so the two never collide on a narrow tile.
             .overlay(alignment: .topTrailing) {
                 if isRunning { RunningBadge() } else if let badge { FilesBadge(badge: badge) }
             }

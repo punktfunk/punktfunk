@@ -118,7 +118,7 @@ internal fun HostDetailScreen(
 
                 SettingsGroup {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        HostTile(host.name, os, filled = host.fpHex.isNotEmpty(), size = 64.dp)
+                        HostTile(host.name, os, state = status.tile(host.fpHex.isNotEmpty()), size = 64.dp)
                         Spacer(Modifier.width(16.dp))
                         Column {
                             Text(

@@ -6,6 +6,7 @@
 //! caption 12 in the secondary text colour.
 
 use super::lucide;
+pub(crate) use pf_client_core::host_status::Tile;
 use pf_fluent::{Palette, Token};
 use pf_l10n::common;
 use windows_reactor::*;
@@ -452,17 +453,21 @@ pub(crate) fn notice_page(
         .into()
 }
 
-/// The fill of a host that is not paired: grey enough for the white mark on either theme.
-const UNPAIRED_FILL: Color = Color {
+/// A host tile's corner radius, as a share of its side.
+pub(crate) const TILE_CORNER: f64 = 0.18;
+
+/// The fill of a host that doesn't answer: grey enough for the white mark on either theme.
+const ASLEEP_FILL: Color = Color {
     a: 255,
     r: 118,
     g: 118,
     b: 118,
 };
 
-/// A host's tile: its OS mark on the accent, or on grey while it is not paired. A host that
-/// advertises no OS chain shows the first letter of its name.
-pub(crate) fn host_tile(pal: &Palette, name: &str, os: &str, paired: bool, size: f64) -> Border {
+/// A host's tile in `state`: lit on the accent, asleep on grey, an outline as half the accent
+/// inside a ring of it. The OS marks are white (`os_icons`), so every ground stays dark enough
+/// to carry one. A host that advertises no OS chain shows the first letter of its name.
+pub(crate) fn host_tile(pal: &Palette, name: &str, os: &str, state: Tile, size: f64) -> Grid {
     // The marks bake white for these fills; see `os_icons`.
     let face: View = match super::os_icons::image(os) {
         Some(mark) => Image::new()
@@ -486,22 +491,29 @@ pub(crate) fn host_tile(pal: &Palette, name: &str, os: &str, paired: bool, size:
                 .vertical_alignment(VerticalAlignment::Center);
             // Not AccentText: that is accent-coloured text for normal surfaces, unreadable
             // on an accent fill.
-            match paired {
-                true => label.foreground(pal.get(Token::TextOnAccent)),
-                false => label.foreground(Color::rgb(255, 255, 255)),
+            match state {
+                Tile::Lit => label.foreground(pal.get(Token::TextOnAccent)),
+                _ => label.foreground(Color::rgb(255, 255, 255)),
             }
             .into()
         }
     };
-    let tile = Border::new()
-        .content(face)
-        .corner_radius(size * 0.18)
-        .width(size)
-        .height(size);
-    match paired {
-        true => tile.background(ThemeBrush::Accent),
-        false => tile.background(UNPAIRED_FILL),
-    }
+    let radius = size * TILE_CORNER;
+    let ground = Border::new().corner_radius(radius);
+    let layers: Vec<View> = match state {
+        Tile::Lit => vec![ground.background(ThemeBrush::Accent).into(), face],
+        Tile::Asleep => vec![ground.background(ASLEEP_FILL).into(), face],
+        Tile::Outline => vec![
+            ground.background(ThemeBrush::Accent).opacity(0.5).into(),
+            Border::new()
+                .corner_radius(radius)
+                .border_brush(ThemeBrush::Accent)
+                .border_thickness(uniform(1.5))
+                .into(),
+            face,
+        ],
+    };
+    Grid::new().children(layers).width(size).height(size)
 }
 
 /// A circle of `size` carrying `label`: a profile's initials on its accent, or on the app accent
@@ -552,8 +564,6 @@ pub(crate) enum Pill {
     Info,
     Good,
     Neutral,
-    /// Over artwork: white on [`ART_SCRIM`].
-    OnArt,
 }
 
 /// The veil behind a badge drawn over artwork. A cover is any colour, so a theme fill gives
@@ -569,7 +579,6 @@ pub(crate) fn pill(pal: &Palette, label: &str, kind: Pill) -> Border {
         Pill::Info => tokens(Token::SystemAttentionBackground, Token::SystemAttention),
         Pill::Good => tokens(Token::SystemSuccessBackground, Token::SystemSuccess),
         Pill::Neutral => tokens(Token::SubtleFill, Token::SecondaryText),
-        Pill::OnArt => (ART_SCRIM.into(), ART_INK.into()),
     };
     Border::new()
         .content(

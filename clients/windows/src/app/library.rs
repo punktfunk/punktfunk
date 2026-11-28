@@ -18,9 +18,7 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState, Dest, Msg, Screen, Shell, Svc, Target};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
-use pf_client_core::library::{
-    self, badge_label, initials, store_label, GameEntry, LibraryError, DESKTOP_ID,
-};
+use pf_client_core::library::{self, initials, store_label, GameEntry, LibraryError, DESKTOP_ID};
 use pf_client_core::library_layout as layout;
 use pf_client_core::library_rows::{self as rows, Caption, Row, Tile};
 use pf_client_core::orchestrate::HostTarget;
@@ -34,10 +32,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use windows_reactor::*;
 
-/// Poster metrics: the narrowest a grid column gets, a row tile's width, the gap, and the 2:3
-/// portrait ratio.
+/// Poster metrics: the narrowest a grid column gets, the gap, and the 2:3 portrait ratio.
 const POSTER_MIN_WIDTH: f64 = 150.0;
-const BAND_POSTER_WIDTH: f64 = 150.0;
 const POSTER_GAP: f64 = 14.0;
 const POSTER_RATIO: f64 = 1.5;
 /// A Desktops tile.
@@ -857,8 +853,21 @@ fn poster_face(cx: &RowCx, g: Option<&GameEntry>, width: f64) -> View {
     }
 }
 
-/// One poster tile `width` wide: the face with its badges, the title under it, and a caption
-/// line where the row has one. A button, so it takes focus and Enter; its menu opens on a
+/// A mark veiled on the cover at `h`, `v`: white alone vanishes on a placeholder's light fill.
+fn veiled(mark: &str, h: HorizontalAlignment, v: VerticalAlignment) -> Border {
+    Border::new()
+        .content(lucide::mark(mark).font_size(12.0).foreground(ART_INK))
+        .background(ART_SCRIM)
+        .corner_radius(11.0)
+        .padding(uniform(5.0))
+        .horizontal_alignment(h)
+        .vertical_alignment(v)
+        .margin(uniform(6.0))
+}
+
+/// One poster tile `width` wide: the face with its state badges, then two lines, the same
+/// under every sort: the title, cut at its end and whole in the tooltip, and where it is from
+/// with the sort's figure. A button, so it takes focus and Enter; its menu opens on a
 /// right-click and from the overflow button, a SIBLING so a click on it never also plays.
 /// The overflow sits beside the title: a button's menu opens above it, and from there it
 /// covers this tile's cover rather than the page header.
@@ -868,100 +877,59 @@ fn poster(cx: &Rc<RowCx>, tile: Tile, caption: Caption, width: f64) -> View {
         Tile::Game(i) => cx.games.get(i),
         Tile::Desktop => None,
     };
-    let title = match game {
-        Some(g) => g.title.clone(),
-        None => client::lib_desktop().to_string(),
+    let (title, meta) = match game {
+        Some(g) => (g.title.clone(), caption.meta(g, cx.now_ms)),
+        // The desktop is the shelf's host.
+        None => (client::lib_desktop().to_string(), cx.shelf.label.clone()),
     };
     // The button pads 11 px each side of its content.
     let face_w = width - 22.0;
     let mut layers: Vec<View> = vec![poster_face(cx, game, face_w)];
-    let on_art = game.is_some_and(|g| cx.art.contains_key(&g.id));
     if let Some(g) = game {
-        // `Pill::Info` rather than a solid accent fill: white-on-bright is unreadable here.
-        let kind = match (on_art, g.is_launcher()) {
-            (true, _) => Pill::OnArt,
-            (false, true) => Pill::Info,
-            (false, false) => Pill::Neutral,
-        };
-        layers.push(
-            pill(pal, badge_label(&g.store, g.platform.as_deref()), kind)
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .vertical_alignment(VerticalAlignment::Top)
-                .margin(uniform(6.0))
-                .into(),
-        );
         if cx.running.contains_key(&g.id) {
             layers.push(
                 pill(pal, client::lib_badge_running(), Pill::Good)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Top)
                     .margin(uniform(6.0))
                     .into(),
             );
         }
-        if cx.favorites.contains(&g.id) && !cx.hidden_view {
-            // Veiled on a placeholder too: white alone vanishes on its light fill.
+        // What the host sets for the title: the sentence is the badge's tooltip.
+        if let Some(line) = g.overrides.as_ref().and_then(library::host_line) {
+            let (h, v) = (HorizontalAlignment::Left, VerticalAlignment::Bottom);
             layers.push(
-                Border::new()
-                    .content(lucide::mark("heart").font_size(12.0).foreground(ART_INK))
-                    .background(ART_SCRIM)
-                    .corner_radius(11.0)
-                    .padding(uniform(5.0))
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .vertical_alignment(VerticalAlignment::Bottom)
-                    .margin(uniform(6.0))
-                    .into(),
+                veiled("sliders-horizontal", h, v)
+                    .automation_name(&line)
+                    .tooltip(line),
             );
+        }
+        if cx.favorites.contains(&g.id) && !cx.hidden_view {
+            let (h, v) = (HorizontalAlignment::Right, VerticalAlignment::Bottom);
+            layers.push(veiled("heart", h, v).into());
         }
     }
     let framed = Border::new()
         .content(Grid::new().children(layers))
         .corner_radius(6.0)
-        .border_brush(match game.is_some_and(GameEntry::is_launcher) {
-            true => ThemeBrush::Accent,
-            false => ThemeBrush::CardStroke,
-        })
+        .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0));
-    let mut below: Vec<View> = vec![
+    // Room for the overflow button beside both lines.
+    let room = if game.is_some() { 26.0 } else { 2.0 };
+    let below: Vec<View> = vec![
         framed.into(),
         text(&title)
             .font_size(12.0)
-            .text_wrapping(TextWrapping::Wrap)
+            .font_weight(FontWeight::MEDIUM)
             .text_trimming(TextTrimming::CharacterEllipsis)
-            .max_lines(2)
-            // Room for the overflow button beside it.
-            .margin(edges(
-                2.0,
-                6.0,
-                if game.is_some() { 26.0 } else { 2.0 },
-                0.0,
-            ))
+            .margin(edges(2.0, 6.0, room, 0.0))
+            .into(),
+        muted(pal, &meta)
+            .font_size(11.0)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .margin(edges(2.0, 1.0, room, 0.0))
             .into(),
     ];
-    // Every tile of a captioned row keeps the line, so its rows are one height.
-    if caption != Caption::None {
-        let said = game.and_then(|g| caption.text(g, cx.now_ms));
-        below.push(
-            muted(pal, said.as_deref().unwrap_or("\u{a0}"))
-                .font_size(11.0)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .margin(edges(2.0, 1.0, 2.0, 0.0))
-                .into(),
-        );
-    }
-    // What the host sets for the title, one line.
-    if let Some(line) = game
-        .and_then(|g| g.overrides.as_ref())
-        .and_then(library::host_line)
-    {
-        below.push(
-            muted(pal, line)
-                .font_size(11.0)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .margin(edges(2.0, 1.0, 2.0, 0.0))
-                .into(),
-        );
-    }
     let click = {
         let (cx, game) = (cx.clone(), game.cloned());
         move || match &game {
@@ -1025,7 +993,7 @@ fn desktop_tile(cx: &Rc<RowCx>, i: usize) -> View {
     };
     let body = Grid::new()
         .children((
-            host_tile(pal, &d.name, &d.os, true, 28.0)
+            host_tile(pal, &d.name, &d.os, super::style::Tile::Lit, 28.0)
                 .opacity(if d.online { 1.0 } else { 0.55 })
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .vertical_alignment(VerticalAlignment::Top),
@@ -1069,7 +1037,8 @@ fn band(tiles: Vec<View>, gap: f64) -> View {
 }
 
 /// One row of the list. A poster's button pads itself, so posters sit edge to edge and the
-/// gap between two is their paddings.
+/// gap between two is their paddings. A band's posters take the grid's column width, so a
+/// band stands on the grid's columns.
 fn row_view(cx: &Rc<RowCx>, row: &Row) -> View {
     match row {
         Row::Heading(label) => text(label)
@@ -1086,7 +1055,7 @@ fn row_view(cx: &Rc<RowCx>, row: &Row) -> View {
         Row::Band { tiles, caption } => band(
             tiles
                 .iter()
-                .map(|t| poster(cx, *t, *caption, BAND_POSTER_WIDTH + 22.0))
+                .map(|t| poster(cx, *t, *caption, cx.tile_w))
                 .collect(),
             0.0,
         ),

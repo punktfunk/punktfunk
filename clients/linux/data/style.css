@@ -1,23 +1,34 @@
-/* The shell's styles on top of libadwaita: host cards, pills and pips, the quick-action
-   ring's editor, preset swatches, library posters. Colours come from libadwaita's named
+/* The shell's styles on top of libadwaita: host cards, pills, the quick-action ring's
+   editor, preset swatches, library posters. Colours come from libadwaita's named
    palette, so dark mode and the Omarchy recolour reach them; the ring's scrim and the
    swatches are literals on purpose. */
-.pf-host-card { padding: 12px 8px 12px 14px; }
-/* The default host's star, a disc on the tile's corner so it reads over any OS mark. */
-.pf-star { color: @accent_color; background: @card_bg_color; border-radius: 999px;
-           padding: 2px; margin: -2px; }
-/* The FlowBoxChild draws the hover/selection highlight AROUND the card (it wraps it
-   with its own padding), so its corners must run concentric with the card's 12px —
-   radius = card radius + the child's padding ring. */
-.pf-host-grid > flowboxchild { border-radius: 15px; }
+/* A host card's tile sits 12px in from three sides, a found host's dashed border counted, and
+   the card's corners are the tile's 8px plus that 12px. */
+.pf-host-card { padding: 12px 8px 12px 12px; border-radius: 20px; outline-offset: -1px; }
+.pf-discovered { padding: 11px 7px 11px 11px; border: 1px dashed alpha(currentColor, 0.35); }
+/* Under the pointer the card's fill (`.card.activatable`) and its edge lift, so the
+   FlowBoxChild around it draws no halo of its own. */
+.pf-host-card:not(.pf-discovered):hover { outline: 1px solid alpha(currentColor, 0.15); }
+.pf-discovered:hover { border-color: alpha(currentColor, 0.5); }
+.pf-host-grid > flowboxchild:hover,
+.pf-host-grid > flowboxchild:active { background: none; box-shadow: none; }
+.pf-host-grid > flowboxchild:active > .pf-host-card {
+  background-image: image(alpha(currentColor, 0.08)); }
+/* The child's focus ring wraps the card in its 3px padding: 20 + 3. */
+.pf-host-grid > flowboxchild { border-radius: 23px; }
+/* The tile: lit while the host answers and is paired, grey while it sleeps, an accent
+   outline until it is paired. */
+.pf-host-tile { min-width: 48px; min-height: 48px; border-radius: 8px; }
+.pf-host-tile.pf-lit { background: @accent_bg_color; color: @accent_fg_color; }
+.pf-host-tile.pf-asleep { background: alpha(currentColor, 0.1); }
+.pf-host-tile.pf-outline { background: alpha(@accent_bg_color, 0.14); color: @accent_color;
+                           box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.45); }
+.pf-star { color: @accent_color; }
 .pf-pill { font-size: 0.72em; font-weight: bold; padding: 2px 10px; border-radius: 999px;
            color: alpha(currentColor, 0.8); background: alpha(currentColor, 0.1); }
 .pf-pill.pf-green { color: @success_color; background: alpha(@success_color, 0.15); }
 .pf-pill.pf-accent { color: @accent_color; background: alpha(@accent_color, 0.15); }
 .pf-pill.pf-neutral { color: alpha(currentColor, 0.75); background: alpha(currentColor, 0.12); }
-.pf-pip { min-width: 8px; min-height: 8px; border-radius: 999px;
-          background: alpha(currentColor, 0.35); }
-.pf-pip.pf-online { background: @success_color; }
 /* An overridden row in preset scope: an accent dot in the prefix, so which settings this
    preset changes is legible at a glance without reading every value. */
 .pf-override-dot { min-width: 8px; min-height: 8px; border-radius: 999px;
@@ -54,23 +65,24 @@
 .pf-swatch-pink   { background: #d16d9e; }
 .pf-swatch-slate  { background: #77767b; }
 .pf-swatch-on { outline: 2px solid @accent_color; outline-offset: 2px; }
-.pf-discovered { border: 1px dashed alpha(currentColor, 0.35); }
 .pf-poster { border-radius: 10px; background: alpha(currentColor, 0.08); }
 .pf-poster-monogram { font-size: 2.4em; font-weight: bold; color: alpha(currentColor, 0.45); }
-.pf-store-badge { color: white; background: rgba(0, 0, 0, 0.55); }
+/* A pill on a cover says the title's state, legible over any art. */
+.pf-cover-pill { color: white; background: rgba(0, 0, 0, 0.55); }
+/* A poster's title, over its meta line. */
+.pf-tile-title { font-weight: 500; }
 /* The Library's rows are plain rows, and a poster tile is its art: no padding, so a row of n
-   tiles is n·150 plus the gaps. */
+   tiles is n columns plus the gaps. */
 .pf-tile { padding: 0; }
 /* A title its profile hides, dimmed; it lifts under the pointer or focus. */
 .pf-hidden-title > * { opacity: 0.45; }
 .pf-hidden-title:hover > *, .pf-hidden-title:focus-visible > * { opacity: 0.8; }
 .pf-desktop-tile { padding: 12px; }
 /* Launcher entries (design D4) open the launcher itself. They rarely have poster art, so an
-   art-less one must not read as a game whose cover failed to load: accent face, the launcher
-   named instead of a title monogram, and an accent badge. */
+   art-less one must not read as a game whose cover failed to load: accent face, and the
+   launcher named instead of a title monogram. */
 .pf-poster.pf-launcher { background: alpha(@accent_color, 0.18); }
 .pf-poster-launcher-name { font-size: 1.15em; font-weight: bold; color: alpha(currentColor, 0.85); }
 /* The brand mark when we ship one for this launcher — same ink as the name it replaces, so the
    two fallback rungs read as one design rather than two. */
 .pf-poster-launcher-mark { color: alpha(currentColor, 0.85); }
-.pf-store-badge.pf-launcher { color: white; background: @accent_color; }

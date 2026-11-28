@@ -28,14 +28,33 @@ use crate::screens::profiles::{ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use crate::widgets::{button, button_w, BUTTON_H};
+use pf_client_core::host_status::{Status, Tile};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use skia_safe::{Canvas, Color4f, MaskFilter, PathBuilder, RRect, Rect};
+use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 
 const TILE_W: f64 = 340.0;
 const TILE_H: f64 = 92.0;
 const TILE_GAP: f64 = 24.0;
-const TILE_CORNER: f64 = 20.0;
+/// The square badge at a card's start, and its corners.
 const BADGE: f64 = 52.0;
+const BADGE_CORNER: f64 = 14.0;
+/// A card's inset round its badge, the same on the badge's three free sides.
+const PAD: f64 = (TILE_H - BADGE) / 2.0;
+/// The card's corners: the badge's plus the padding between them, so the curves run parallel.
+const TILE_CORNER: f64 = BADGE_CORNER + PAD;
+/// The name and the line under it: sizes, and baselines from the card's centre. Both stand
+/// inside the badge's height, so a taller text block never pushes the badge off its inset.
+const NAME_SIZE: f64 = 21.0;
+const LINE_SIZE: f64 = 14.0;
+const NAME_BASE: f64 = -3.0;
+const LINE_BASE: f64 = 20.0;
+/// The preset chip at the end of a card's line: text size, height, and the room the
+/// sentence before it always keeps.
+const CHIP_SIZE: f64 = 12.0;
+const CHIP_H: f64 = 20.0;
+const SENTENCE_MIN: f64 = 48.0;
+/// The default host's star after its name.
+const STAR: f64 = 16.0;
 /// How much the focused card grows over its neighbours.
 const FOCUS_LIFT: f64 = 0.04;
 /// Air above the row: the plate's outset and a breath.
@@ -604,7 +623,8 @@ impl ScreenView for HomeScreen {
         }
     }
 
-    /// The focused tile as a screen reader speaks it: the name, then the line under it.
+    /// The focused tile as a screen reader speaks it: the name, then what the card draws
+    /// round it — the line, the preset, the star and who plays.
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         if let Some(shelf) = self.shelf() {
             return shelf.announcement(ctx);
@@ -618,15 +638,21 @@ impl ScreenView for HomeScreen {
         }
         let say = |(title, sub): (&str, &str)| format!("{title}, {sub}");
         Some(match self.slot(hosts) {
-            Slot::Host(h) => match h.remembered() {
-                Some(p) => format!(
-                    "{}, {}, {}",
-                    h.name,
-                    status(ctx.ui, h).0,
-                    pf_l10n::client::hostcard_playing_as(&p.display_name)
-                ),
-                None => format!("{}, {}", h.name, status(ctx.ui, h).0),
-            },
+            Slot::Host(h) => {
+                let s = host_status(h);
+                let mut say = format!("{}, {}", h.name, status(ctx.ui, h, &s).0);
+                if let Some((p, _)) = preset(h, &s) {
+                    say += &format!(", {}", p.name);
+                }
+                if is_default(h, default_key(hosts, ctx.settings)) {
+                    say += &format!(", {}", pf_l10n::client::hostcard_default_host());
+                }
+                if let Some(p) = h.remembered() {
+                    let who = pf_l10n::client::hostcard_playing_as(&p.display_name);
+                    say += &format!(", {who}");
+                }
+                say
+            }
             Slot::AddHost => say(action_text(ActionTile::AddHost)),
             Slot::Rescan => say(action_text(ActionTile::Rescan)),
         })
@@ -779,6 +805,7 @@ impl ScreenView for HomeScreen {
         let mut row = El::scroll(strip, Axis::Horizontal)
             .group(Group::Row)
             .child(El::column().place(Rect::from_xywh(0.0, 0.0, content_w as f32, 1.0)));
+        let default = default_key(ctx.hosts, ctx.settings);
         for i in 0..len {
             let f = 1.0 - (i as f64 - self.anim.pos).abs().min(1.0);
             let ent = self
@@ -807,14 +834,15 @@ impl ScreenView for HomeScreen {
             let node = if off {
                 El::column()
             } else {
+                let slot = slot_at(i, ctx.hosts);
                 let look = TileLook {
                     tile,
                     center: (cx, cy),
                     scale,
                     fade: ent.fade,
                     k,
+                    starred: matches!(slot, Slot::Host(h) if is_default(h, default)),
                 };
-                let slot = slot_at(i, ctx.hosts);
                 // The first card of each band carries its name above it.
                 let caption = match (&slot, i.checked_sub(1).map(|j| slot_at(j, ctx.hosts))) {
                     (Slot::Host(h), prev) if captions => {
@@ -948,6 +976,8 @@ struct TileLook {
     /// Entrance fade.
     fade: f64,
     k: f64,
+    /// The default host's card: a star after its name.
+    starred: bool,
 }
 
 impl TileLook {
@@ -958,6 +988,7 @@ impl TileLook {
             scale,
             fade,
             k,
+            starred,
         } = *self;
         canvas.save();
         canvas.translate((cx as f32, cy as f32));
@@ -970,7 +1001,7 @@ impl TileLook {
             crate::theme::save_layer_alpha(canvas, bounds, fade as f32);
         }
         match slot {
-            Slot::Host(h) => draw_host_tile(canvas, ui, fonts, h, tile, k),
+            Slot::Host(h) => draw_host_tile(canvas, ui, fonts, h, starred, tile, k),
             Slot::AddHost => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::AddHost),
             Slot::Rescan => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::Rescan),
         }
@@ -981,71 +1012,192 @@ impl TileLook {
     }
 }
 
-/// A card: the badge, then what the host is doing over its name, a lock while OK would
-/// pair first, and the face of the profile it remembers.
-fn draw_host_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow, rect: Rect, k: f64) {
+/// A card: the badge in its state ([`Status::tile`]) with the remembered profile's face on
+/// its corner, then the name, the default host's star after it, over one line
+/// ([`draw_line`]). A host that doesn't answer steps back: its name takes the quieter ink.
+#[allow(clippy::too_many_arguments)]
+fn draw_host_tile(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    h: &HostRow,
+    starred: bool,
+    rect: Rect,
+    k: f64,
+) {
     let stroke = if h.saved {
         PanelStroke::Plain(0.08)
     } else {
         PanelStroke::EdgeDashed
     };
     crate::theme::panel(canvas, ui, rect, TILE_CORNER as f32, None, stroke, k as f32);
-    let pad = 20.0 * k;
+    let status = host_status(h);
+    let tile = tile_of(h, &status);
     let cy = f64::from(rect.center_y());
-    let l = f64::from(rect.left) + pad;
-    draw_badge(
-        canvas,
-        ui,
-        fonts,
-        &h.name,
-        &h.os,
-        h.saved,
-        l,
+    let (l, top, side) = (
+        f64::from(rect.left) + PAD * k,
         cy - BADGE * k / 2.0,
-        k,
+        BADGE * k,
     );
-    let tx = l + (BADGE + 16.0) * k;
-    let mut right = f64::from(rect.right) - pad;
-    if !h.paired {
-        draw_lock(canvas, ui, right - 11.0 * k, cy - 9.0 * k, k);
-        right -= 23.0 * k;
-    }
+    draw_badge(canvas, ui, fonts, &h.name, &h.os, tile, l, top, k);
     if let Some(pick) = h.remembered() {
-        let r = 17.0 * k;
-        let cx = (right - r) as f32;
-        super::profiles::draw_pick(canvas, ui, fonts, Some(pick), cx, cy as f32, r);
-        right -= 2.0 * r + 10.0 * k;
+        // Over the badge's top-right corner, ringed off it.
+        let (r, at) = (side * 0.19, side * 0.13);
+        let (fx, fy) = ((l + side - at) as f32, (top + at) as f32);
+        canvas.draw_circle((fx, fy), (r + 2.0 * k) as f32, &fill(ui.on_accent()));
+        super::profiles::draw_pick(canvas, ui, fonts, Some(pick), fx, fy, r);
     }
-    let max_w = right - tx;
-    let (line, ink) = status(ui, h);
-    let sub_base = cy - 7.0 * k;
-    let mut x = tx;
-    if h.online || !h.running.is_empty() {
-        let r = 3.5 * k;
-        let dot = ((x + r) as f32, (sub_base - 4.6 * k) as f32);
-        canvas.draw_circle(dot, r as f32, &fill(ui.live()));
-        x += 2.0 * r + 6.0 * k;
+    let tx = l + side + 16.0 * k;
+    let w = f64::from(rect.right) - PAD * k - tx;
+    let ink = match tile {
+        Tile::Asleep => ui.fg(0.6),
+        Tile::Lit | Tile::Outline => ui.fg(1.0),
+    };
+    let (size, base) = (NAME_SIZE * k, cy + NAME_BASE * k);
+    let star = if starred { (STAR + 6.0) * k } else { 0.0 };
+    fonts.draw_clipped(canvas, &h.name, tx, base, W::Bold, size, ink, w - star);
+    if starred {
+        let end = f64::from(fonts.measure(&h.name, W::Bold, size)).min(w - star);
+        let sx = tx + end + star - STAR * k / 2.0;
+        let mark = crate::icons::Icon(pf_client_core::lucide::STAR);
+        let (sx, sy, box_px) = (sx as f32, (base - size * 0.36) as f32, (STAR * k) as f32);
+        crate::icons::draw_icon(canvas, mark, sx, sy, box_px, k as f32, ui.accent(1.0));
     }
-    fonts.draw_clipped(
-        canvas,
-        &line,
-        x,
-        sub_base,
-        W::SemiBold,
-        14.0 * k,
-        ink,
-        tx + max_w - x,
+    draw_line(canvas, ui, fonts, h, &status, tx, cy + LINE_BASE * k, w, k);
+}
+
+/// A card's line at baseline `base`, `w` wide from `x`: a lock first while OK would pair,
+/// the words ([`status`]), and the preset chip whole at the end. The words shorten first.
+#[allow(clippy::too_many_arguments)]
+fn draw_line(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    h: &HostRow,
+    s: &Status,
+    x: f64,
+    base: f64,
+    w: f64,
+    k: f64,
+) {
+    let mut from = x;
+    if !h.paired {
+        draw_lock(canvas, ui, x, base - 13.0 * k, k);
+        from += 17.0 * k;
+    }
+    let mut end = x + w;
+    if let Some((p, prominent)) = preset(h, s) {
+        let most = end - from - SENTENCE_MIN * k;
+        end -= draw_chip(canvas, ui, fonts, p, prominent, (end, base), most, k) + 8.0 * k;
+    }
+    let (line, ink) = status(ui, h, s);
+    if end - from >= LINE_SIZE * k {
+        let size = LINE_SIZE * k;
+        fonts.draw_clipped(
+            canvas,
+            &line,
+            from,
+            base,
+            W::SemiBold,
+            size,
+            ink,
+            end - from,
+        );
+    }
+}
+
+/// The preset chip ending at `right` on the line at `base`: a dot and the name in the
+/// preset's colour on a wash of it, stronger on a pinned card. At most `most` wide, where
+/// its name is cut. Its width.
+#[allow(clippy::too_many_arguments)]
+fn draw_chip(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    p: &crate::model::PresetChip,
+    prominent: bool,
+    (right, base): (f64, f64),
+    most: f64,
+    k: f64,
+) -> f64 {
+    let tint = accent_color(ui, p.accent.as_deref());
+    let weight = if prominent { W::Bold } else { W::SemiBold };
+    let size = CHIP_SIZE * k;
+    let (pad, dot) = (7.0 * k, size * 0.55);
+    let lead = pad + dot + 5.0 * k;
+    let tw = f64::from(fonts.measure(&p.name, weight, size)).min(most - lead - pad);
+    let cw = lead + tw.max(0.0) + pad;
+    let (h, cy, left) = (CHIP_H * k, base - LINE_SIZE * k * 0.36, right - cw);
+    let r = Rect::from_xywh(left as f32, (cy - h / 2.0) as f32, cw as f32, h as f32);
+    let wash = Color4f::new(tint.r, tint.g, tint.b, if prominent { 0.24 } else { 0.12 });
+    canvas.draw_rrect(
+        RRect::new_rect_xy(r, r.height() / 2.0, r.height() / 2.0),
+        &fill(wash),
     );
-    fonts.draw_clipped(
-        canvas,
-        &h.name,
-        tx,
-        cy + 18.0 * k,
-        W::Bold,
-        21.0 * k,
-        ui.fg(1.0),
-        max_w,
-    );
+    let at = ((left + pad + dot / 2.0) as f32, cy as f32);
+    canvas.draw_circle(at, (dot / 2.0) as f32, &fill(tint));
+    if tw > 0.0 {
+        let tb = cy + size * 0.36;
+        fonts.draw_clipped(canvas, &p.name, left + lead, tb, weight, size, tint, tw);
+    }
+    cw
+}
+
+/// The preset a card's chip names, and whether it is the card's own (a pinned card) rather
+/// than the host's binding. This device's own host streams nothing, so binds none.
+fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChip, bool)> {
+    match (&h.pin, &h.bound_preset) {
+        (Some(p), _) => Some((p, true)),
+        (None, Some(b)) if *s != Status::Here => Some((b, false)),
+        _ => None,
+    }
+}
+
+/// The shared status for a saved card ([`Status::of`], from what the row carries). Home never
+/// draws over a stream, so there is no session phase.
+fn host_status(h: &HostRow) -> Status {
+    if !h.online {
+        match h.can_wake && !h.local {
+            true => Status::OfflineWakes,
+            false => Status::Offline,
+        }
+    } else if !h.paired {
+        Status::NotPaired
+    } else if !h.running.is_empty() {
+        Status::Playing(h.running.clone())
+    } else if h.local {
+        Status::Here
+    } else {
+        Status::Online
+    }
+}
+
+/// A card's badge state: a found host's is an outline, a saved one's its status's.
+fn tile_of(h: &HostRow, s: &Status) -> Tile {
+    match h.saved {
+        true => s.tile(h.paired),
+        false => Tile::Outline,
+    }
+}
+
+/// The key of the card a bare launch opens on: the stored default where it names a paired
+/// host's own card, else the only such card ([`pf_client_core::start::default_host`]).
+fn default_key<'a>(hosts: &'a [HostRow], s: &pf_client_core::trust::Settings) -> Option<&'a str> {
+    let usable = || super::profiles::paired_hosts(hosts).filter(|h| !h.fp_hex.is_empty());
+    let want = s.default_host.as_deref().filter(|w| !w.is_empty());
+    if let Some(h) = want.and_then(|w| usable().find(|h| h.id.as_deref() == Some(w))) {
+        return Some(&h.key);
+    }
+    let mut usable = usable();
+    match (usable.next(), usable.next()) {
+        (Some(h), None) => Some(&h.key),
+        _ => None,
+    }
+}
+
+/// `h` is the default host's own card, as [`default_key`] named it.
+fn is_default(h: &HostRow, default: Option<&str>) -> bool {
+    h.pin.is_none() && default == Some(h.key.as_str())
 }
 
 /// What stands where the games would when the focused card has none to show.
@@ -1060,40 +1212,38 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
     })
 }
 
-/// A card's one status line and its ink: what the host is doing, whether OK will reach
-/// it, the preset a pinned or bound card connects with, and the screen it streams unless that
-/// is the default, the bound preset's when it decides
-/// ([`pf_client_core::display_targets::Targets::card_line_under`]). This device's own host,
-/// awake, is "This device", which streams nothing.
-fn status(ui: &Frame, h: &HostRow) -> (String, Color4f) {
-    if let Some(p) = &h.pin {
-        return (p.name.clone(), accent_color(ui, p.accent.as_deref()));
+/// The words of a card's line and their ink. A saved card's: the status sentence `s`, then
+/// the screen it streams unless that is the default, the bound preset's when it decides
+/// ([`pf_client_core::display_targets::Targets::card_line_under`]); "This device" streams
+/// nothing. A found card's: its address, after "Pairing required" while OK pairs first.
+/// Green is for a game up and nothing else.
+fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
+    let quiet = ui.fg(0.7);
+    if !h.saved {
+        let line = match h.paired {
+            true => format!("{}:{}", h.addr, h.port),
+            false => format!(
+                "{} \u{b7} {}:{}",
+                pf_l10n::client::hostcard_status_pairing_required(),
+                h.addr,
+                h.port
+            ),
+        };
+        return (line, quiet);
     }
-    let (base, ink) = if !h.running.is_empty() {
-        return (
-            pf_l10n::client::hostcard_status_playing(&h.running),
-            ui.live(),
-        );
-    } else if h.local && h.online {
-        let here = pf_l10n::client::hostcard_status_this_device();
-        return (here.into(), ui.live());
-    } else if !h.saved {
-        (pf_l10n::client::hostcard_status_found(), ui.fg(0.7))
-    } else if !h.paired {
-        (pf_l10n::client::hostcard_status_not_paired(), ui.fg(0.7))
-    } else if h.online {
-        (pf_l10n::client::hostcard_status_online(), ui.live())
-    } else if h.can_wake {
-        (pf_l10n::client::hostcard_status_offline_wakes(), ui.fg(0.7))
-    } else {
-        (pf_l10n::client::hostcard_status_offline(), ui.fg(0.7))
+    let mut line = s.sentence();
+    let screen = (h.screens.as_ref())
+        .filter(|_| *s != Status::Here)
+        .and_then(|t| t.card_line_under(h.screen_preset()));
+    if let Some(screen) = screen {
+        line.push_str(" \u{b7} ");
+        line.push_str(&screen);
+    }
+    let ink = match s {
+        Status::Playing(_) => ui.live(),
+        _ => quiet,
     };
-    let screen = (h.screens.as_ref()).and_then(|s| s.card_line_under(h.screen_preset()));
-    let parts: Vec<String> = std::iter::once(base.to_string())
-        .chain(h.bound_preset.as_ref().map(|b| b.name.clone()))
-        .chain(screen)
-        .collect();
-    (parts.join(" \u{b7} "), ink)
+    (line, ink)
 }
 
 /// `#RRGGBB` accent, or the card's ink. A malformed value falls back.
@@ -1135,6 +1285,8 @@ fn action_text(kind: ActionTile) -> (&'static str, &'static str) {
     }
 }
 
+/// A trailing action in a host card's shape: a dashed card, a quiet badge with its mark,
+/// and its title over the line that says what it does.
 fn draw_action_tile(
     canvas: &Canvas,
     ui: &Frame,
@@ -1152,12 +1304,13 @@ fn draw_action_tile(
         PanelStroke::EdgeDashed,
         k as f32,
     );
-    let pad = 20.0 * k;
+    let pad = PAD * k;
     let cy = f64::from(rect.center_y());
     let l = f64::from(rect.left) + pad;
     let side = BADGE * k;
     let badge = Rect::from_xywh(l as f32, (cy - side / 2.0) as f32, side as f32, side as f32);
-    let rr = RRect::new_rect_xy(badge, (14.0 * k) as f32, (14.0 * k) as f32);
+    let corner = (BADGE_CORNER * k) as f32;
+    let rr = RRect::new_rect_xy(badge, corner, corner);
     canvas.draw_rrect(rr, &fill(ui.fg(0.14)));
     canvas.draw_rrect(rr, &stroke(ui.fg(0.35), k.max(1.0) as f32));
     let (bcx, bcy) = (l + side / 2.0, cy);
@@ -1206,30 +1359,25 @@ fn draw_action_tile(
     let (title, sub) = action_text(kind);
     let tx = l + side + 16.0 * k;
     let max_w = f64::from(rect.right) - pad - tx;
+    let (name, line) = (cy + NAME_BASE * k, cy + LINE_BASE * k);
+    let ink = ui.fg(1.0);
+    fonts.draw_clipped(canvas, title, tx, name, W::Bold, NAME_SIZE * k, ink, max_w);
+    let ink = ui.fg(0.6);
     fonts.draw_clipped(
         canvas,
         sub,
         tx,
-        cy - 7.0 * k,
+        line,
         W::SemiBold,
-        14.0 * k,
-        ui.fg(0.6),
-        max_w,
-    );
-    fonts.draw_clipped(
-        canvas,
-        title,
-        tx,
-        cy + 18.0 * k,
-        W::Bold,
-        21.0 * k,
-        ui.fg(1.0),
+        LINE_SIZE * k,
+        ink,
         max_w,
     );
 }
 
-/// The host's badge: a white tile with its OS mark, else its initial, in the accent. A host
-/// not saved yet gets a quiet outline instead. Decorative: the name beside it states the host.
+/// The host's badge with its OS mark, else its initial, in `tile`'s state: lit is the accent
+/// with the mark in on-accent ink, asleep a grey face with the mark in quieter ink, outline
+/// an accent line round an accent wash. Decorative: the name beside it states the host.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_badge(
     canvas: &Canvas,
@@ -1237,29 +1385,24 @@ pub(crate) fn draw_badge(
     fonts: &Fonts,
     name: &str,
     os: &str,
-    filled: bool,
+    tile: Tile,
     x: f64,
     y: f64,
     k: f64,
 ) {
     let side = BADGE * k;
     let badge = Rect::from_xywh(x as f32, y as f32, side as f32, side as f32);
-    let rr = RRect::new_rect_xy(badge, (14.0 * k) as f32, (14.0 * k) as f32);
-    let ink = if filled {
-        let mut glow = fill(Color4f::new(1.0, 1.0, 1.0, 0.35));
-        glow.set_mask_filter(MaskFilter::blur(
-            skia_safe::BlurStyle::Normal,
-            (6.0 * k) as f32,
-            None,
-        ));
-        canvas.draw_rrect(rr, &glow);
-        canvas.draw_rrect(rr, &fill(Color4f::new(1.0, 1.0, 1.0, 1.0)));
-        ui.accent(1.0)
-    } else {
-        canvas.draw_rrect(rr, &fill(ui.fg(0.14)));
-        canvas.draw_rrect(rr, &stroke(ui.fg(0.35), k.max(1.0) as f32));
-        ui.fg(0.9)
+    let corner = (BADGE_CORNER * k) as f32;
+    let rr = RRect::new_rect_xy(badge, corner, corner);
+    let (face, ink) = match tile {
+        Tile::Lit => (ui.accent(1.0), ui.on_accent()),
+        Tile::Asleep => (ui.fg(0.14), ui.fg(0.6)),
+        Tile::Outline => (ui.accent(0.14), ui.accent(1.0)),
     };
+    canvas.draw_rrect(rr, &fill(face));
+    if tile == Tile::Outline {
+        canvas.draw_rrect(rr, &stroke(ui.accent(0.45), k.max(1.0) as f32));
+    }
     // ~54% of the badge so the mark sits on it, not cropped to it. `os_mark`
     // letterboxes a non-square master.
     let mark = 28.0 * k;
@@ -1342,14 +1485,17 @@ mod tests {
         pf_client_core::trust::Settings::default()
     }
 
+    fn line(h: &HostRow) -> String {
+        status(&Frame::default(), h, &host_status(h)).0
+    }
+
     /// The card names a monitor this device streams, or its role when that is not the only
     /// screen; the default adds nothing, as a host without the route adds nothing.
     #[test]
     fn a_card_says_which_screen_it_streams() {
         use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};
-        let ui = Frame::default();
         let plain = host("a", true, true, false);
-        assert_eq!(status(&ui, &plain).0, "Online");
+        assert_eq!(line(&plain), "Online");
         let tv = Target {
             id: "HDMI-A-1".into(),
             label: "LG TV".into(),
@@ -1363,18 +1509,148 @@ mod tests {
             }),
             ..plain
         };
-        assert_eq!(status(&ui, &screened).0, "Online \u{b7} Streams LG TV");
+        assert_eq!(line(&screened), "Online \u{b7} Streams LG TV");
         screened.screens.as_mut().unwrap().yours = None;
-        assert_eq!(status(&ui, &screened).0, "Online");
+        assert_eq!(line(&screened), "Online");
         let role = |yours| RoleInfo {
             yours,
             host_default: Role::Only,
             offered: Role::ALL.to_vec(),
         };
         screened.screens.as_mut().unwrap().role = Some(role(Some(Role::Second)));
-        assert_eq!(status(&ui, &screened).0, "Online \u{b7} Second screen");
+        assert_eq!(line(&screened), "Online \u{b7} Second screen");
         screened.screens.as_mut().unwrap().role = Some(role(None));
-        assert_eq!(status(&ui, &screened).0, "Online");
+        assert_eq!(line(&screened), "Online");
+    }
+
+    /// The badge carries the state: lit while a paired host answers, asleep while it doesn't,
+    /// an outline until it is paired or while it is only found. Only a game up reads green.
+    #[test]
+    fn the_badge_says_whether_the_host_answers() {
+        let tile = |h: &HostRow| tile_of(h, &host_status(h));
+        assert_eq!(tile(&host("a", true, true, false)), Tile::Lit);
+        assert_eq!(tile(&host("a", true, false, true)), Tile::Asleep);
+        assert_eq!(tile(&host("a", false, true, false)), Tile::Outline);
+        let found = HostRow {
+            saved: false,
+            ..host("a", true, true, false)
+        };
+        assert_eq!(tile(&found), Tile::Outline);
+        assert_eq!(
+            line(&host("a", true, false, true)),
+            "Offline \u{b7} wakes on connect"
+        );
+        let ui = Frame::default();
+        let playing = HostRow {
+            running: "Hades".into(),
+            ..host("a", true, true, false)
+        };
+        let ink = |h: &HostRow| status(&ui, h, &host_status(h)).1;
+        assert_eq!(line(&playing), "Playing Hades");
+        assert_eq!(ink(&playing), ui.live());
+        assert_ne!(ink(&host("a", true, true, false)), ui.live());
+    }
+
+    /// A found card's line is its address, after "Pairing required" while OK pairs first;
+    /// a preset sits apart from the sentence, the card's own on a pinned card.
+    #[test]
+    fn a_found_card_shows_its_address_and_a_preset_stands_apart() {
+        let found = HostRow {
+            saved: false,
+            ..host("a", false, true, false)
+        };
+        assert_eq!(line(&found), "Pairing required \u{b7} 10.0.0.9:9777");
+        let paired = HostRow {
+            paired: true,
+            ..found
+        };
+        assert_eq!(line(&paired), "10.0.0.9:9777");
+        let chip = |name: &str| crate::model::PresetChip {
+            id: name.into(),
+            name: name.into(),
+            accent: None,
+            bitrate_kbps: None,
+            host_screen: None,
+        };
+        let bound = HostRow {
+            bound_preset: Some(chip("Couch")),
+            ..host("a", true, true, false)
+        };
+        assert_eq!(line(&bound), "Online");
+        let s = host_status(&bound);
+        assert_eq!(
+            preset(&bound, &s).map(|(p, own)| (&*p.name, own)),
+            Some(("Couch", false))
+        );
+        let pinned = HostRow {
+            pin: Some(chip("4K")),
+            ..bound
+        };
+        assert_eq!(line(&pinned), "Online");
+        assert_eq!(
+            preset(&pinned, &s).map(|(p, own)| (&*p.name, own)),
+            Some(("4K", true))
+        );
+    }
+
+    /// The star goes to the stored default where it names a paired host's own card, else to
+    /// the only paired card, and to no pinned card.
+    #[test]
+    fn the_default_hosts_card_carries_the_star() {
+        let mut settings = ctx_settings();
+        let with_id = |key: &str| HostRow {
+            id: Some(format!("id-{key}")),
+            ..host(key, true, true, false)
+        };
+        let one = [with_id("a"), host("b", false, true, false)];
+        assert_eq!(
+            default_key(&one, &settings),
+            Some("a"),
+            "the only paired host"
+        );
+        let two = [with_id("a"), with_id("b")];
+        assert_eq!(default_key(&two, &settings), None, "two and no choice");
+        settings.default_host = Some("id-b".into());
+        assert_eq!(default_key(&two, &settings), Some("b"));
+        let pinned = HostRow {
+            pin: Some(crate::model::PresetChip {
+                id: "p".into(),
+                name: "4K".into(),
+                accent: None,
+                bitrate_kbps: None,
+                host_screen: None,
+            }),
+            ..with_id("b")
+        };
+        assert!(is_default(&two[1], Some("b")));
+        assert!(!is_default(&pinned, Some("b")));
+    }
+
+    /// The badge sits at the same inset on its three free sides, the card's corners run
+    /// with its own, and the name, the line and the chip stand inside the badge's height.
+    #[test]
+    fn a_card_keeps_its_text_inside_the_badge() {
+        assert_eq!(2.0 * PAD + BADGE, TILE_H);
+        assert_eq!(TILE_CORNER, BADGE_CORNER + PAD);
+        let fonts = crate::theme::build_fonts().unwrap();
+        let span = |w: W, size: f64, base: f64| {
+            let (_, m) = fonts.font(w, size).metrics();
+            (base + f64::from(m.ascent), base + f64::from(m.descent))
+        };
+        let half = BADGE / 2.0;
+        let name = span(W::Bold, NAME_SIZE, NAME_BASE);
+        let words = span(W::SemiBold, LINE_SIZE, LINE_BASE);
+        let chip_mid = LINE_BASE - LINE_SIZE * 0.36;
+        let chip = (chip_mid - CHIP_H / 2.0, chip_mid + CHIP_H / 2.0);
+        assert!(name.0 >= -half, "the name stands in the badge: {name:?}");
+        assert!(
+            words.1 <= half && chip.1 <= half,
+            "the line stands in it: {words:?} {chip:?}"
+        );
+        assert!(
+            name.1 <= words.0 && name.1 <= chip.0,
+            "{name:?} {words:?} {chip:?}"
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! thousands without building a widget per title.
 
 use crate::collate::{self, GroupBy, GroupKey, SortKey};
-use crate::library::{GameEntry, DESKTOP_ID};
+use crate::library::{badge_label, GameEntry, DESKTOP_ID};
 use crate::library_layout::Section;
 use pf_l10n::client;
 
@@ -43,6 +43,26 @@ impl Caption {
             }),
             _ => None,
         }
+    }
+
+    /// The whole line under `g`'s title: where it is from, then [`Caption::text`].
+    pub fn meta(self, g: &GameEntry, now_ms: u64) -> String {
+        tile_meta(g, self.text(g, now_ms).as_deref())
+    }
+}
+
+/// The line under a poster's title: "Launcher" or the badge's word, then `stat` after a dot
+/// where the sort or the row has one for this title. Both lines under a poster are always
+/// filled, so every tile stands the same height.
+pub fn tile_meta(g: &GameEntry, stat: Option<&str>) -> String {
+    let origin = if g.is_launcher() {
+        client::lib_launcher()
+    } else {
+        badge_label(&g.store, g.platform.as_deref())
+    };
+    match stat {
+        Some(stat) if !stat.is_empty() => format!("{origin} \u{b7} {stat}"),
+        _ => origin.to_string(),
     }
 }
 

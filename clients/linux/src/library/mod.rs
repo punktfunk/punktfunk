@@ -69,6 +69,8 @@ pub struct View {
     pub desktops: RefCell<Vec<Desktop>>,
     /// The grid's columns: every grid row has this many slots.
     pub columns: Cell<usize>,
+    /// A grid column's width and the gap between columns, at the canvas's width ([`grid`]).
+    pub column: Cell<(i32, i32)>,
     pub art: Rc<art::Art>,
     pub sender: relm4::Sender<LibraryMsg>,
     /// The name of the profile this shelf plays as, while the box lets this device hide its
@@ -239,6 +241,7 @@ impl SimpleComponent for LibraryPage {
             selected: RefCell::default(),
             desktops: RefCell::default(),
             columns: Cell::new(4),
+            column: Cell::new((poster::NATURAL_W, tile::GAP)),
             art: Rc::default(),
             sender: sender.input_sender().clone(),
             hides: RefCell::default(),
@@ -612,13 +615,22 @@ fn connect(req: ConnectRequest) -> LibraryOutput {
     }
 }
 
-/// How many columns a list `width` wide holds at the natural poster width: n posters take
-/// n·`NATURAL_W` + (n−1)·`GAP`, and the row's margins (8 a side) take one more `GAP`. The
-/// posters stretch into whatever is left.
-fn columns_for(width: f64) -> usize {
-    (width / f64::from(poster::NATURAL_W + tile::GAP))
-        .floor()
-        .max(1.0) as usize
+/// The grid on a list `width` wide: its column count, a column's width and the gap. A row's
+/// margins take 8 a side; n posters take n·`NATURAL_W` + (n−1)·`GAP` and stretch into what is
+/// left. A width that holds fewer than three is a phone's: three across from `MIN_W`, with
+/// `COMPACT_GAP`.
+fn grid(width: i32) -> (usize, i32, i32) {
+    let usable = width - 16;
+    let fit = |min: i32, gap: i32| ((usable + gap) / (min + gap)).max(1);
+    let (n, gap) = match fit(poster::NATURAL_W, tile::GAP) {
+        n if n >= 3 => (n, tile::GAP),
+        _ => (
+            fit(poster::MIN_W, tile::COMPACT_GAP).min(3),
+            tile::COMPACT_GAP,
+        ),
+    };
+    let column = ((usable - (n - 1) * gap) / n).max(poster::MIN_W);
+    (n as usize, column, gap)
 }
 
 /// The rows in a scrolled window. The canvas reports its content width as the horizontal page
@@ -633,7 +645,7 @@ fn row_scroller(
         .build();
     let (sender, last) = (sender.clone(), Cell::new(0usize));
     scrolled.hadjustment().connect_page_size_notify(move |adj| {
-        let n = columns_for(adj.page_size());
+        let (n, _, _) = grid(adj.page_size() as i32);
         if n != last.replace(n) {
             sender.input(LibraryMsg::Columns(n));
         }
@@ -1374,7 +1386,7 @@ impl LibraryPage {
 
 #[cfg(test)]
 mod tests {
-    use super::{columns_for, failure, LibraryError};
+    use super::{failure, grid, LibraryError};
 
     /// A host's name reaches the error page as text, not as markup.
     #[test]
@@ -1384,13 +1396,25 @@ mod tests {
         assert!(!said.contains('<'));
     }
 
-    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus 8 each side, and must fit.
+    /// A row of n tiles is n·150 plus n−1 gaps of 16 plus 8 each side, and must fit. Below
+    /// three of those, a phone's width holds three from 100 with gaps of 12.
     #[test]
     fn columns_fit_the_width() {
-        for n in 1..12usize {
-            let need = (n * 150 + (n - 1) * 16 + 16) as f64;
-            assert_eq!(columns_for(need), n);
-            assert_eq!(columns_for(need - 1.0), (n - 1).max(1));
+        for n in 3..12usize {
+            let need = (n * 150 + (n - 1) * 16 + 16) as i32;
+            assert_eq!(grid(need), (n, 150, 16));
+            assert_eq!(grid(need - 1).0, (n - 1).max(3));
+        }
+        assert_eq!(grid(360), (3, 106, 12), "three across the narrowest window");
+        assert_eq!(grid(340), (3, 100, 12));
+        assert_eq!(grid(339).0, 2);
+        for width in 340..2400 {
+            let (n, column, gap) = grid(width);
+            let n = n as i32;
+            assert!(
+                n * column + (n - 1) * gap <= width - 16,
+                "{width} overflows"
+            );
         }
     }
 }

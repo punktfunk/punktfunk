@@ -13,6 +13,19 @@ final class LibraryGridNavTests: XCTestCase {
     private let nav = LibraryGridNav(
         sections: [["L0", "L1"], ["T0", "T1", "T2", "T3", "T4"]], columns: 3)
 
+    func testFitIsTheAdaptiveGridsArithmetic() {
+        // A phone's compact width takes three covers, from the narrowest to the widest.
+        let phone = LibraryGridNav.fit(width: 390, minimum: 100, spacing: 12)
+        XCTAssertEqual(phone.count, 3)
+        XCTAssertEqual(phone.width, (358 - 24) / 3, accuracy: 0.001)
+        XCTAssertEqual(LibraryGridNav.fit(width: 375, minimum: 100, spacing: 12).count, 3)
+        XCTAssertEqual(LibraryGridNav.fit(width: 440, minimum: 100, spacing: 12).count, 3)
+        // A regular width keeps the larger minimum.
+        XCTAssertEqual(LibraryGridNav.fit(width: 1024, minimum: 130, spacing: 18).count, 6)
+        // Nothing measured yet.
+        XCTAssertEqual(LibraryGridNav.fit(width: 0, minimum: 130, spacing: 18).count, 1)
+    }
+
     func testFirstPressSelectsTheFirstTile() {
         XCTAssertEqual(nav.move(from: nil, .right), "L0")
         XCTAssertEqual(nav.move(from: nil, .down), "L0")

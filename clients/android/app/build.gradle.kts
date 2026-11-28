@@ -128,6 +128,8 @@ dependencies {
     // Fold posture for the tabletop split (FoldSplit.kt) — there is no framework API for a hinge,
     // WindowInfoTracker is the platform's only source for one.
     implementation("androidx.window:window:1.5.1")
+    // The platform's width breakpoints (TouchLibrary.kt); already in the APK through window.
+    implementation("androidx.window:window-core:1.5.1")
 
     // A profile's unlock key signs only behind BiometricPrompt (ProfileUnlock.kt). The prompt
     // needs a FragmentActivity; Fragment 1.3+ is what delivers Activity Result callbacks there.
