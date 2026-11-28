@@ -821,8 +821,8 @@ pub(crate) mod tests {
     /// ([`TrustRoute::offers_request`]): a host without a pin that parses pairs by PIN
     /// (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
     /// reads the rule in its dialog for a host that needs pairing, the only one with a request.
-    /// The WinUI pair page reads it and still offers one after a changed fingerprint: an
-    /// accident (P2). The console's pair screen offers one for any pin; its own run fixes it.
+    /// The WinUI pair page reads it on every route (P2). The console's pair screen offers one
+    /// for any pin, after a changed fingerprint too: an accident its own run fixes (P2).
     #[test]
     fn pairing_offer_table() {
         use TrustRoute::*;
@@ -830,14 +830,11 @@ pub(crate) mod tests {
         let desk = HostTarget::from(&host("Desk", "10.0.0.2", "1", &pin));
         let odd = HostTarget::from(&host("Odd", "10.0.0.4", "4", "zz"));
         let typed = HostTarget::typed("".into(), "10.0.0.2".into(), 9777);
-        fn parses(t: &HostTarget) -> bool {
-            t.pin().and_then(crate::trust::parse_hex32).is_some()
-        }
         // The rule, then the formula each surface reads: GTK, WinUI, the console.
         let offers: [fn(&TrustRoute, &HostTarget) -> bool; 4] = [
             |r, t| r.offers_request(t),
             |r, t| *r == NeedsPairing && r.offers_request(t),
-            |r, t| r.offers_request(t) || *r == FingerprintChanged && parses(t),
+            |r, t| r.offers_request(t),
             |_, t| !t.pin_or_empty().is_empty(),
         ];
         const T: bool = true;
@@ -845,7 +842,7 @@ pub(crate) mod tests {
         let (pinned, tofu) = (Pinned(pin.clone()), OfferTofu(pin.clone()));
         for (case, route, target, want) in [
             ("paired again", pinned.clone(), &desk, [T, F, T, T]),
-            ("changed", FingerprintChanged, &desk, [F, F, T, T]),
+            ("changed", FingerprintChanged, &desk, [F, F, F, T]),
             ("first-use trust", tofu, &desk, [T, F, T, T]),
             ("needs pairing", NeedsPairing, &desk, [T, T, T, T]),
             ("typed", NeedsPairing, &typed, [F, F, F, F]),

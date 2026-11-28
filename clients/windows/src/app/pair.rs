@@ -7,7 +7,7 @@ use super::connect::{connect, request_access};
 use super::style::*;
 use super::{Screen, Svc};
 use crate::trust::{self, KnownHosts};
-use pf_client_core::orchestrate::{trust_route, TrustRoute};
+use pf_client_core::orchestrate::trust_route;
 use pf_l10n::{client, common, desktop};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -152,8 +152,8 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .into(),
         hstack((pair_btn, cancel_btn)).spacing(8.0).into(),
     ];
-    // The target's trust route decides whether a request may go out. A changed fingerprint
-    // is offered one here too, though the route pairs it by PIN alone.
+    // The target's trust route decides whether a request may go out: a typed host and a
+    // changed fingerprint pair by PIN alone.
     let (host, known) = (&target.host, KnownHosts::load());
     let route = trust_route(
         &known,
@@ -162,9 +162,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
         host.port,
         target.pair_optional,
     );
-    let changed = route == TrustRoute::FingerprintChanged
-        && host.pin().and_then(trust::parse_hex32).is_some();
-    if route.offers_request(host) || changed {
+    if route.offers_request(host) {
         rows.push(
             muted(pal, client::pair_no_pin_hint())
                 .font_size(12.0)
