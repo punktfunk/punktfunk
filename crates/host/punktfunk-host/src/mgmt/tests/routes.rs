@@ -296,6 +296,11 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // so the overview and decide routes admit neither lane.
         ("POST", "/api/v1/plugin-access/requests", true, false),
         ("GET", "/api/v1/plugin-access/requests", true, false),
+        // A plugin's files in its own network grants, on its own token alike; never a device's.
+        ("GET", "/api/v1/plugin-access/net/tree", true, false),
+        ("GET", "/api/v1/plugin-access/net/file", true, false),
+        ("PUT", "/api/v1/plugin-access/net/file", true, false),
+        ("POST", "/api/v1/plugin-access/net/change", true, false),
         ("GET", "/api/v1/plugin-access", false, false),
         // A managed emulator's program is what a plugin's launch template points at; installing is
         // the operator's, like every install.
@@ -872,6 +877,10 @@ fn every_route_has_a_side_on_the_door() {
         ("GET", "/api/v1/plugin-access", false),
         ("GET", "/api/v1/plugin-access/requests", false),
         ("POST", "/api/v1/plugin-access/requests", false),
+        ("GET", "/api/v1/plugin-access/net/tree", false),
+        ("GET", "/api/v1/plugin-access/net/file", false),
+        ("PUT", "/api/v1/plugin-access/net/file", false),
+        ("POST", "/api/v1/plugin-access/net/change", false),
         ("POST", "/api/v1/plugin-access/{plugin}/decide", false),
         ("POST", "/api/v1/plugin-access/{plugin}/release", false),
         ("GET", "/api/v1/store/catalog", false),

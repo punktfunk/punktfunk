@@ -635,6 +635,11 @@ pub(crate) fn plugin_may_access(method: &Method, path: &str) -> bool {
         // overview and `/plugin-access/{}/decide` are deliberately absent here.
         (&Method::GET, "/api/v1/plugin-access/requests"),
         (&Method::POST, "/api/v1/plugin-access/requests"),
+        // A plugin's files in its own network grants, which the host opens for it.
+        (&Method::GET, "/api/v1/plugin-access/net/tree"),
+        (&Method::GET, "/api/v1/plugin-access/net/file"),
+        (&Method::PUT, "/api/v1/plugin-access/net/file"),
+        (&Method::POST, "/api/v1/plugin-access/net/change"),
         (&Method::PUT, "/api/v1/plugins/{}"),
         (&Method::DELETE, "/api/v1/plugins/{}"),
         (&Method::GET, "/api/v1/plugins/{}/ui/attach"),

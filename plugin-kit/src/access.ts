@@ -23,6 +23,8 @@ const pathOf = (entry: string | AccessRequestPath): string =>
 export interface AccessRequestOutcome {
 	readonly path: string;
 	readonly outcome: string;
+	/** A share the host opens for the plugin: reach it through `folderFor(outcome)`. */
+	readonly network?: boolean;
 }
 
 /** Each kind of failed request is logged once per process, not on every poll. */
@@ -187,11 +189,15 @@ const post = (
 		);
 	});
 
-/** Folders unusable now. Inside a sandbox, missing may mean merely unbound, so ask the host. */
+/**
+ * Folders unusable now. Inside a sandbox, missing may mean merely unbound, so ask the host. On
+ * Windows it may be a drive the signed-in person mapped, which the plugin's account never sees.
+ */
 export const unreachable = <T extends string | AccessRequestPath>(
 	dirs: ReadonlyArray<T>,
 ): T[] => {
-	const sandboxed = !!process.env.PUNKTFUNK_MGMT_UNIX;
+	const sandboxed =
+		!!process.env.PUNKTFUNK_MGMT_UNIX || process.platform === "win32";
 	const seen = new Map<string, T>();
 	for (const entry of dirs) {
 		const dir = expand(pathOf(entry));

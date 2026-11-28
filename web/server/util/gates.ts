@@ -116,6 +116,8 @@ const OWN_LANE =
 	"the person's own seat host takes it on their session, and runs it as their account";
 const RESEALS =
 	"a setting, a label, or a Windows password the caller already holds: no command, device or identity in it";
+const PLUGIN_ONLY =
+	"acts for a plugin's own token alone: the host answers the console's bearer 403";
 
 export const GATES: readonly Route[] = [
 	gated("POST", "actions/{id}"),
@@ -186,6 +188,8 @@ export const GATES: readonly Route[] = [
 	open("POST", "native/pending/{id}/deny", NARROWS),
 	gated("POST", "pair/pin"),
 	open("POST", "plugin-access/requests", REPORT),
+	open("POST", "plugin-access/net/change", PLUGIN_ONLY),
+	open("PUT", "plugin-access/net/file", PLUGIN_ONLY),
 	ownLane(
 		onlyWhen(
 			allows,

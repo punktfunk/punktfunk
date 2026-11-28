@@ -436,8 +436,15 @@ export const PendingAccess: FC<{
 										</div>
 										{row.spelled && (
 											<div className="break-all text-xs text-muted-foreground">
-												{m.plugin_access_via_link({ path: row.spelled })}
+												{row.network
+													? m.plugin_access_via_drive({ path: row.spelled })
+													: m.plugin_access_via_link({ path: row.spelled })}
 											</div>
+										)}
+										{row.network && (
+											<p className="text-xs text-muted-foreground">
+												{m.plugin_access_network_note()}
+											</p>
 										)}
 										<Mode write={row.write} files={row.files} />
 									</>
@@ -615,6 +622,12 @@ export const RecordedAccess: FC<{
 							<div className="min-w-0 flex-1">
 								<span className="break-all font-mono">{grant.path}</span>{" "}
 								<Mode write={grant.write} files={grant.files} />
+								{grant.network && (
+									<span className="text-xs text-muted-foreground">
+										{" · "}
+										{m.plugin_access_network_grant()}
+									</span>
+								)}
 							</div>
 							<Button
 								variant="ghost"

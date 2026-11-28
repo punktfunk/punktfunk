@@ -61,14 +61,14 @@ impl Scanner {
         if spec.exe.is_none() && spec.install_dir.is_none() && spec.process_name.is_none() {
             return Vec::new();
         }
-        let exe = spec
-            .exe
-            .as_deref()
-            .map(|e| e.canonicalize().unwrap_or_else(|_| e.to_path_buf()));
-        let dir = spec
-            .install_dir
-            .as_deref()
-            .map(|d| d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
+        // A plugin names these hints. Only one on a local disk is resolved: resolving a share
+        // would sign this host in to whatever server the hint names.
+        let real = |p: &Path| match crate::library::on_local_disk(p) {
+            true => p.canonicalize().unwrap_or_else(|_| p.to_path_buf()),
+            false => p.to_path_buf(),
+        };
+        let exe = spec.exe.as_deref().map(real);
+        let dir = spec.install_dir.as_deref().map(real);
 
         let mut out = Vec::new();
         for (pid, ..) in processes() {

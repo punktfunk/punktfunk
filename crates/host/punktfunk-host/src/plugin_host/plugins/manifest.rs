@@ -147,9 +147,19 @@ impl PluginManifest {
     }
 
     /// The most specific root ([`Self::roots`]) that holds `candidate`, spelled as `candidate`
-    /// spells it. A path off a local disk (a Windows share or device) is refused before anything
-    /// opens it. See [`root_in`].
+    /// spells it, or the network grant that holds it, as its plain UNC path. Both are judged
+    /// before anything opens the path, a network one by its spelling alone; another path off a
+    /// local disk (a device) holds nothing. See [`root_in`].
     pub fn root_of(&self, candidate: &Path) -> Option<PathBuf> {
+        self.root_of_in(candidate, &AccessStore::open(home_of(&self.id)))
+    }
+
+    /// [`Self::root_of`] with the network grants in `store`.
+    fn root_of_in(&self, candidate: &Path, store: &AccessStore) -> Option<PathBuf> {
+        let raw = candidate.to_string_lossy();
+        if let Some(net) = store.net_grant_for(&self.id, &raw, false) {
+            return Some(net.root);
+        }
         if !on_local_disk(candidate) {
             return None;
         }
@@ -161,7 +171,8 @@ impl PluginManifest {
     /// writable when `write`, that holds its real path, and that path, both canonical. The path
     /// as spelled lies in such a root too. The host opens it beneath that root without following
     /// a link ([`crate::emulators::handover`]): one the plugin plants reaches nothing. Only roots
-    /// the runner binds count, so on Windows a declared root under `~` is none.
+    /// the runner binds count, so on Windows a declared root under `~` is none, nor is a network
+    /// grant.
     pub fn reaches(&self, candidate: &Path, write: bool) -> Option<(PathBuf, PathBuf)> {
         if !on_local_disk(candidate) {
             return None;
@@ -334,7 +345,9 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 }
 
 /// Does `value` match `kind`? Length is capped here too: every value ends up as one argv element.
-/// A path is absolute and on a local disk ([`on_local_disk`]), judged before anything opens it.
+/// A path is absolute and on a local disk ([`on_local_disk`]), or a share in its plain spelling
+/// (`\\server\share\…`), judged before anything opens it. A share passes by shape alone: only a
+/// network grant confines it ([`PluginManifest::root_of`]), and this host never opens it.
 pub fn param_ok(kind: ParamKind, value: &str) -> bool {
     if value.is_empty() || value.chars().any(char::is_control) {
         return false;
@@ -355,11 +368,25 @@ pub fn param_ok(kind: ParamKind, value: &str) -> bool {
         }
         ParamKind::Digits => value.len() <= 32 && value.bytes().all(|b| b.is_ascii_digit()),
         ParamKind::Path => {
-            value.len() <= 4096 && Path::new(value).is_absolute() && on_local_disk(Path::new(value))
+            let local = Path::new(value).is_absolute() && on_local_disk(Path::new(value));
+            value.len() <= 4096 && (local || plain_share(value))
         }
         // Handled above, before the leading-dash refusal.
         ParamKind::Args => true,
     }
+}
+
+/// `\\server\share\…` with a folder or file below the share, in backslashes: never the device
+/// forms (`\\?\UNC\…`, `\\.\…`), a climbing segment or a pattern.
+fn plain_share(value: &str) -> bool {
+    use super::netpath;
+    value.starts_with(r"\\")
+        && !value.starts_with(r"\\?")
+        && !value.starts_with(r"\\.")
+        && !value.contains('/')
+        && netpath::unc(value).is_some_and(|unc| {
+            !netpath::unsafe_path(&unc) && unc.trim_start_matches('\\').split('\\').count() >= 3
+        })
 }
 
 /// [`granted_roots`] against a chosen store dir, so a test never opens the real config.
@@ -784,21 +811,55 @@ mod manifest_tests {
         assert!(m.reaches(&root.join("link"), false).is_none());
     }
 
-    /// A share or a device is refused before anything opens it.
+    /// A share is a path by its plain spelling alone, and no manifest root confines one: only a
+    /// network grant does. A device spelling, a share root, a climb or a pattern is no path.
     #[test]
-    fn a_share_is_no_path() {
+    fn a_share_is_a_path_only_a_network_grant_confines() {
         let unc = r"\\attacker\share\g.sfc";
-        assert!(!param_ok(ParamKind::Path, unc));
+        assert!(param_ok(ParamKind::Path, unc));
         assert!(!manifest(&[r"\\attacker\share"]).confines(Path::new(unc)));
+        for p in [
+            r"\\?\UNC\attacker\share\g.sfc",
+            r"\\.\pipe\g",
+            r"\\?\GLOBALROOT\Device\Mup\attacker\share\g.sfc",
+            r"\\attacker\share",
+            r"\\attacker\share\..\other\g.sfc",
+            r"\\attacker\share\*.sfc",
+        ] {
+            assert!(!param_ok(ParamKind::Path, p), "{p}");
+        }
         #[cfg(windows)]
         {
             for p in [unc, r"\\?\UNC\attacker\share\g.sfc", r"\\.\pipe\g"] {
                 assert!(!on_local_disk(Path::new(p)), "{p}");
-                assert!(!param_ok(ParamKind::Path, p), "{p}");
             }
             assert!(on_local_disk(Path::new(r"C:\Games\g.sfc")));
             assert!(on_local_disk(Path::new(r"\\?\C:\Games\g.sfc")));
             assert!(param_ok(ParamKind::Path, r"C:\Games\g.sfc"));
+        }
+    }
+
+    /// A launch path under a network grant is confined in the spelling the plugin used and in
+    /// its UNC spelling, by spelling alone; the host never opens one for a plugin.
+    #[test]
+    fn a_network_grant_confines_a_launch_path_by_its_spelling() {
+        use super::super::netpath::{Drive, FakeNet};
+        let tmp = tempfile::tempdir().unwrap();
+        let net = FakeNet::default();
+        net.map('Z', Drive::Share(r"\\nas\games".into()));
+        net.answer(r"\\nas\games\roms", Ok(r"\\nas\games\roms"));
+        let store = AccessStore::open(tmp.path().to_path_buf()).with_net(std::sync::Arc::new(net));
+        let m = manifest(&[]);
+        store
+            .grant(&m.id, Path::new(r"Z:\roms"), false, "cli")
+            .unwrap();
+        let root = Some(PathBuf::from(r"\\nas\games\roms"));
+        for spelled in [r"Z:\roms\snes\x.sfc", r"\\nas\games\roms\snes\x.sfc"] {
+            assert_eq!(m.root_of_in(Path::new(spelled), &store), root, "{spelled}");
+            assert!(m.reaches(Path::new(spelled), false).is_none(), "{spelled}");
+        }
+        for outside in [r"\\nas\games\other\x.sfc", r"Z:\roms\..\other\x.sfc"] {
+            assert_eq!(m.root_of_in(Path::new(outside), &store), None, "{outside}");
         }
     }
 

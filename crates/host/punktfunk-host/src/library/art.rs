@@ -293,7 +293,8 @@ fn art_path_is_confined(path: &Path) -> bool {
 }
 
 /// Containment half of [`art_path_is_confined`] on an already-resolved path (`canonicalize` or
-/// [`final_path_of`]). The read path must judge the object it opened, not the path it was asked.
+/// [`crate::hostsys::files::final_path_of`]). The read path must judge the object it opened,
+/// not the path it was asked.
 /// Both config dirs are refused: this host's, and on a seat the box's, which holds its secrets.
 fn resolved_art_path_is_confined(real: &Path) -> bool {
     for config in [pf_paths::config_dir(), pf_paths::seat::library_dir()] {
@@ -445,7 +446,7 @@ pub fn local_art_bytes(path: &str) -> Option<(Vec<u8>, String)> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
     let mut f = open.open(p).ok()?;
-    let real = plat::final_path_of(&f)?;
+    let real = crate::hostsys::files::final_path_of(&f)?;
     // The extension was the requested path's; a symlink named `.tga` can point anywhere.
     if !has_image_extension(&real) || !resolved_art_path_is_confined(&real) {
         tracing::debug!(

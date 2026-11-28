@@ -237,6 +237,15 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     ("GET", "/api/v1/plugin-access", Scope::ProfileExec),
     ("GET", "/api/v1/plugin-access/requests", Scope::ProfileExec),
     ("POST", "/api/v1/plugin-access/requests", Scope::ProfileExec),
+    // A plugin's files, which the host opens as the desk user for the plugin's code.
+    ("GET", "/api/v1/plugin-access/net/tree", Scope::ProfileExec),
+    ("GET", "/api/v1/plugin-access/net/file", Scope::ProfileExec),
+    ("PUT", "/api/v1/plugin-access/net/file", Scope::ProfileExec),
+    (
+        "POST",
+        "/api/v1/plugin-access/net/change",
+        Scope::ProfileExec,
+    ),
     (
         "POST",
         "/api/v1/plugin-access/{plugin}/decide",

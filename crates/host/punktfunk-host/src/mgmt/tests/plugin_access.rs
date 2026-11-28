@@ -381,3 +381,113 @@ async fn plugin_access_refusals_and_reason_sanitizing() {
         .collect();
     assert!(reasons.iter().any(|r| r.chars().count() == 120));
 }
+
+/// `\\nas\games\roms` in a query.
+const NET_ROOT: &str = "%5C%5Cnas%5Cgames%5Croms";
+
+/// One well-formed call to each network-folder route.
+fn net_calls() -> Vec<axum::http::Request<Body>> {
+    let put = format!("/api/v1/plugin-access/net/file?path={NET_ROOT}%5Ca.sfc&offset=0");
+    vec![
+        get_req(&format!("/api/v1/plugin-access/net/tree?path={NET_ROOT}")),
+        get_req(&format!(
+            "/api/v1/plugin-access/net/file?path={NET_ROOT}%5Ca.sfc"
+        )),
+        axum::http::Request::put(put).body(Body::from("x")).unwrap(),
+        json_req(
+            Method::POST,
+            "/api/v1/plugin-access/net/change",
+            serde_json::json!({ "op": "mkdir", "path": r"\\nas\games\roms\new" }),
+        ),
+    ]
+}
+
+/// The network-folder routes act for one plugin: the shared runner token and the operator's
+/// carry none, and get 403.
+#[tokio::test]
+async fn net_routes_need_a_plugin_s_own_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_access(test_state(), dir.path());
+    for token in ["plugin-secret", "test-secret"] {
+        for req in net_calls() {
+            let uri = req.uri().clone();
+            let (s, _) = send(&app, with_bearer(req, token)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{token} {uri}");
+        }
+    }
+}
+
+/// Off Windows no path is a network path: each route answers a bare 404, which the kit reads as
+/// a host without network folders. A request it can't read answers 400 first.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn net_routes_answer_a_bare_404_off_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_access(test_state(), dir.path());
+    for req in net_calls() {
+        let uri = req.uri().clone();
+        let (s, body) = send(&app, with_bearer(req, "demo-secret")).await;
+        assert_eq!(
+            (s, body.get("code")),
+            (StatusCode::NOT_FOUND, None),
+            "{uri}"
+        );
+    }
+    let change = |body: serde_json::Value| {
+        let req = json_req(Method::POST, "/api/v1/plugin-access/net/change", body);
+        with_bearer(req, "demo-secret")
+    };
+    let path = r"\\nas\games\roms\a";
+    for req in [
+        change(serde_json::json!({ "op": "rename", "path": path })),
+        change(serde_json::json!({ "op": "chmod", "path": path })),
+        change(serde_json::json!({ "op": "mkdir" })),
+        with_bearer(get_req("/api/v1/plugin-access/net/tree"), "demo-secret"),
+        with_bearer(
+            axum::http::Request::put(format!("/api/v1/plugin-access/net/file?path={NET_ROOT}"))
+                .body(Body::from("x"))
+                .unwrap(),
+            "demo-secret",
+        ),
+    ] {
+        let uri = req.uri().clone();
+        assert_eq!(send(&app, req).await.0, StatusCode::BAD_REQUEST, "{uri}");
+    }
+}
+
+/// A chunk of 8 MiB passes the body limit and one byte more doesn't, on the router each
+/// plugin's pipe serves too.
+#[tokio::test]
+async fn a_chunk_is_at_most_8_mib() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_access(test_state(), dir.path());
+    let put = |len: usize| {
+        let uri = format!("/api/v1/plugin-access/net/file?path={NET_ROOT}%5Ca.sfc&offset=0");
+        let req = axum::http::Request::put(uri)
+            .body(Body::from(vec![0u8; len]))
+            .unwrap();
+        with_bearer(req, "demo-secret")
+    };
+    let max = crate::plugins::netfs::MAX_CHUNK;
+    assert_ne!(send(&app, put(max)).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        send(&app, put(max + 1)).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
+
+/// A plugin called `net` still reaches its decision: the literal `net` routes beside it take
+/// nothing from `{plugin}`.
+#[tokio::test]
+async fn a_plugin_called_net_keeps_its_decision_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app_access(test_state(), dir.path());
+    let decide = json_req(
+        Method::POST,
+        "/api/v1/plugin-access/net/decide",
+        serde_json::json!({ "path": "/never/asked", "decision": "allow" }),
+    );
+    let (s, body) = send(&app, decide).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "there is no pending request for that path");
+}

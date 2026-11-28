@@ -63,7 +63,8 @@ pub(super) fn current_process_session_id() -> Result<u32> {
 /// The first token is read as `CreateProcess` reads it: quoted, else up to the
 /// first space. `None` for a non-absolute token (`explorer.exe <uri>`,
 /// `cmd.exe /c …`) or a directory that is gone — both keep the inherited cwd
-/// rather than failing the spawn.
+/// rather than failing the spawn. A directory off the host's own disks, a share
+/// or a mapped drive, is looked for as the signed-in user, never as this host.
 fn exe_dir(cmdline: &str) -> Option<PathBuf> {
     let rest = cmdline.trim_start();
     let exe = Path::new(match rest.strip_prefix('"') {
@@ -74,7 +75,9 @@ fn exe_dir(cmdline: &str) -> Option<PathBuf> {
         return None;
     }
     let dir = exe.parent()?;
-    dir.is_dir().then(|| dir.to_path_buf())
+    let seen = (crate::library::on_local_disk(dir) && dir.is_dir())
+        || crate::plugins::as_desk_user(|| dir.is_dir()).unwrap_or(false);
+    seen.then(|| dir.to_path_buf())
 }
 
 /// Spawns `cmdline` as the signed-in user of this process's WTS session on

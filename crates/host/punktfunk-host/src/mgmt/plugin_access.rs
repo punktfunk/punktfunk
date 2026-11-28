@@ -9,6 +9,7 @@
 use super::shared::*;
 use crate::events::{emit, EventKind};
 use crate::plugins::access::{with_listeners, AskedPath, Decision, Mutation, PluginAccessSnapshot};
+use crate::plugins::netpath::NetRefusal;
 use axum::Extension;
 
 /// How long a decision waits for a folder's ACL before it answers. A large Windows tree takes
@@ -68,11 +69,17 @@ pub(crate) struct AccessRequest {
     pub reason: Option<String>,
 }
 
-/// One path's answer: `granted`, `pending`, `denied`, or `refused:<rule>`.
+/// One path's answer: `granted`, `pending`, `denied`, `refused:<rule>`, or `unreachable`: a
+/// drive letter nobody is signed in on the host to resolve.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AccessPathOutcome {
     pub path: String,
     pub outcome: String,
+    /// A network folder: the host reaches it as the person signed in on the host, and the
+    /// plugin only through the host.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub network: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -118,8 +125,33 @@ const FORM_INVALID: &str =
 /// A sentence for the person: the code of its host message `apierr_<code>`, and its English.
 type Said = (&'static str, &'static str);
 
+/// The sentence for a network folder the operator's yes, or a plugin's call, couldn't reach.
+pub(super) fn net_said(refusal: NetRefusal) -> (StatusCode, Said) {
+    match refusal {
+        NetRefusal::SignedOut => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ("net_signed_out", "Nobody is signed in on the host, so the network folder can't be checked. Sign in on the host, then try again."),
+        ),
+        NetRefusal::Offline => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            ("net_unreachable", "The network folder didn't answer. Check that the computer sharing it is on, then try again."),
+        ),
+        NetRefusal::NotFolder => (
+            StatusCode::BAD_REQUEST,
+            ("net_not_folder", "That path isn't a folder on the network share"),
+        ),
+    }
+}
+
 /// [`store_err`] on the console's lane: one sentence for the person, the cause to the log.
 fn console_store_err(e: std::io::Error, (code, text): Said) -> Response {
+    let refusal = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<NetRefusal>());
+    if let Some(&refusal) = refusal {
+        let (status, (code, text)) = net_said(refusal);
+        return api_error_coded(status, code, text);
+    }
     match e.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => store_err(e, text),
         _ => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, code, text, &e),
@@ -141,11 +173,13 @@ fn store_err(e: std::io::Error, what: &str) -> Response {
 }
 
 /// The caller's plugin id; `None` is the shared runner token, which carries no identity.
-fn caller_id(who: Option<Extension<crate::mgmt::auth::PluginIdentity>>) -> Option<String> {
+pub(super) fn caller_id(
+    who: Option<Extension<crate::mgmt::auth::PluginIdentity>>,
+) -> Option<String> {
     who.map(|Extension(w)| w.0)
 }
 
-fn no_identity() -> Response {
+pub(super) fn no_identity() -> Response {
     api_error(
         StatusCode::FORBIDDEN,
         "folder access requests need a plugin's own token — the shared runner token carries no identity",
@@ -200,6 +234,7 @@ pub(crate) async fn request_plugin_access(
         let refused = |rule: &str| crate::plugins::access::RequestOutcome {
             path: emulator.clone(),
             outcome: format!("refused:{rule}"),
+            network: false,
         };
         let outcome = match crate::emulators::offered(emulator) {
             Ok(true) => match st
@@ -223,6 +258,7 @@ pub(crate) async fn request_plugin_access(
             let refused = |rule: &str| crate::plugins::access::RequestOutcome {
                 path: core.clone(),
                 outcome: format!("refused:{rule}"),
+                network: false,
             };
             let outcome = if !crate::emulators::valid_core(core) {
                 refused("bad_core")
@@ -278,6 +314,7 @@ pub(crate) async fn request_plugin_access(
                 outcomes.push(crate::plugins::access::RequestOutcome {
                     path: crate::plugins::access::port_path(port),
                     outcome: "refused:unsupported".into(),
+                    network: false,
                 });
                 continue;
             }
@@ -305,6 +342,7 @@ pub(crate) async fn request_plugin_access(
             .map(|o| AccessPathOutcome {
                 path: o.path,
                 outcome: o.outcome,
+                network: o.network,
             })
             .collect::<Vec<_>>(),
     )
@@ -374,7 +412,9 @@ pub(crate) async fn get_plugin_access(State(st): State<Arc<MgmtState>>) -> Respo
 /// A folder that takes longer answers 202 and lists its walk until the record lands. On a seat
 /// host the grant is for its own runner: a folder the seat's account can't list is refused, and
 /// on Windows that account places the folder's access. On a person's own account only that person
-/// decides, and an emulator or core install is refused, as it is to a Windows seat's person.
+/// decides, and an emulator or core install is refused, as it is to a Windows seat's person. A
+/// network folder is checked as the person signed in on the host, and a share that stays silent
+/// past the wait answers 503, never 202.
 #[utoipa::path(
     post,
     path = "/plugin-access/{plugin}/decide",
@@ -390,6 +430,7 @@ pub(crate) async fn get_plugin_access(State(st): State<Arc<MgmtState>>) -> Respo
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = FORBIDDEN, description = "Not reachable on the plugin or device lane, or an install on a person's own account", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "The decision could not be recorded", body = ApiError),
+        (status = SERVICE_UNAVAILABLE, description = "A network folder couldn't be checked: nobody is signed in on the host, or the share didn't answer", body = ApiError),
     )
 )]
 pub(crate) async fn decide_plugin_access(
@@ -427,8 +468,10 @@ pub(crate) async fn decide_plugin_access(
             let (plugin, path, form) = (plugin.clone(), req.path.clone(), req.form.clone());
             store(Box::new(move |st| {
                 let path = std::path::Path::new(&path);
+                // A network path is never stat'ed as this host; the grant probes it.
+                let network = st.access.names_network(&plugin, &path.to_string_lossy());
                 let dir = match path.parent() {
-                    Some(parent) if path.is_file() => parent,
+                    Some(parent) if !network && path.is_file() => parent,
                     _ => path,
                 };
                 match &form {
