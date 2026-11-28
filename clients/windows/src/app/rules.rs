@@ -1,7 +1,7 @@
 //! The shell's decisions as plain functions over plain data: what holds the console back, how a
-//! link meets the shell, how an advert changes the host list, where Back leads, how the pane
-//! sits, what a key does. `mod.rs` owns the reactor wiring and calls these, so a table test pins
-//! each rule without a window.
+//! link meets the shell, what a detour re-enters with, where Back leads, how the pane sits, what
+//! a key does. `mod.rs` owns the reactor wiring and calls these, so a table test pins each rule
+//! without a window.
 
 use super::{Dest, Screen};
 use pf_client_core::deeplink::{self, DeepLink};
