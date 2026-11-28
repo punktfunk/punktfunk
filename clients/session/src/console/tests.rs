@@ -332,10 +332,10 @@ fn a_row_key_finds_its_record() {
     assert_eq!(index_for_key(&known, &fp('c')), None);
 }
 
-/// A row whose record keeps its address is asked like a host that moves: at the addresses it
-/// left too, so it can read Online while its saved address is dead. An accident (B2).
+/// A row whose record keeps its address is probed as that record, so it is asked there alone
+/// and reads Offline while that address is dead (B2).
 #[test]
-fn a_kept_address_is_asked_where_it_left() {
+fn a_kept_address_is_asked_alone() {
     let kept = trust::KnownHost {
         keep_addr: true,
         prev_addrs: vec!["10.0.0.7".into()],
@@ -348,7 +348,7 @@ fn a_kept_address_is_asked_where_it_left() {
     assert_eq!(keys, [fp('a')]);
     assert_eq!(
         (asked[0].addr.as_str(), asked[0].keep_addr),
-        ("10.0.0.2", false)
+        ("10.0.0.2", true)
     );
     assert_eq!(asked[0].prev_addrs, ["10.0.0.7"]);
 }

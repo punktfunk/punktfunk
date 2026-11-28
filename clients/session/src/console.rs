@@ -1669,25 +1669,19 @@ impl ServiceState {
     }
 }
 
-/// What a sweep asks for each row: its key, and the host probed for it, at the row's address
-/// with the addresses a saved pin left behind.
+/// What a sweep asks for each row: its key, and the host probed for it. A saved row is probed
+/// as its record, so `probe_known` asks a kept address alone; any other row at its address.
 fn sweep_asks(rows: &[HostRow], known: &trust::KnownHosts) -> (Vec<String>, Vec<trust::KnownHost>) {
     rows.iter()
         .map(|r| {
-            // A discovered-only row has no addresses to fall back on.
-            let prev_addrs = known
-                .hosts
-                .iter()
-                .find(|h| r.saved && !r.fp_hex.is_empty() && h.fp_hex == r.fp_hex)
-                .map(|h| h.prev_addrs.clone())
-                .unwrap_or_default();
-            let host = trust::KnownHost {
+            let record =
+                (index_for_key(known, &r.key).filter(|_| r.saved)).map(|i| known.hosts[i].clone());
+            let host = record.unwrap_or_else(|| trust::KnownHost {
                 addr: r.addr.clone(),
                 port: r.port,
                 fp_hex: r.fp_hex.clone(),
-                prev_addrs,
                 ..Default::default()
-            };
+            });
             (r.key.clone(), host)
         })
         .unzip()
