@@ -10,7 +10,7 @@ use super::{AppCtx, AsyncSetState, Screen, Svc, Target};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
     self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute,
-    HostTarget, Reading, TrustRoute, Woken,
+    HostTarget, TrustRoute, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
@@ -577,10 +577,7 @@ fn wake_and_connect(
 
     let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     std::thread::spawn(move || {
-        let woken = wake_and_wait(&target.host, Reading::Advert, |_| {
-            !cancel.load(Ordering::SeqCst)
-        });
-        match woken {
+        match wake_and_wait(&target.host, |_| !cancel.load(Ordering::SeqCst)) {
             Woken::At(host) => initiate(&ctx, Target { host, ..target }, &ss, &st),
             Woken::TimedOut => ss.call(Screen::WakeParked),
             // Cancel already returned the UI to the host list.
@@ -710,7 +707,7 @@ pub(crate) fn request_access_page(
 }
 
 /// The cancelable "Waking…" screen (Wake-on-LAN wait-until-up flow): a spinner + guidance while the
-/// poll loop waits for the woken host to reappear on mDNS, plus a Cancel that returns to the host
+/// poll loop waits for the woken host to answer, plus a Cancel that returns to the host
 /// list and trips the shared cancel flag so the poll loop stops re-sending and tears down.
 pub(crate) fn waking_page(
     pal: &Palette,

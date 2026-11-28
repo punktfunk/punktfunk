@@ -8,7 +8,7 @@ use crate::hosts::ConnectRequest;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
-use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Reading, Woken};
+use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +34,7 @@ pub fn wake_and_connect(
     let (tx, rx) = async_channel::bounded(1);
     let host = req.host.clone();
     std::thread::spawn(move || {
-        let woken = wake_and_wait(&host, Reading::Advert, |_| !cancel.load(Ordering::SeqCst));
+        let woken = wake_and_wait(&host, |_| !cancel.load(Ordering::SeqCst));
         let _ = tx.send_blocking(woken);
     });
     let (window, sender) = (window.clone(), sender.clone());

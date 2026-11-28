@@ -526,6 +526,7 @@ impl Service {
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
                     wake_cancel: None,
+                    woken: WokenSlot::default(),
                     pair_gen: Arc::new(AtomicU64::new(0)),
                     rescan: None,
                     stores: Stores::default(),
@@ -566,6 +567,7 @@ struct ServiceState {
     last_probe: Option<Instant>,
     /// Cancels the active wake thread (it owns the model's wake status).
     wake_cancel: Option<Arc<AtomicBool>>,
+    woken: WokenSlot,
     /// Bumped per pairing. A ceremony the player left still persists, but only the
     /// newest one writes the shared phase.
     pair_gen: Arc<AtomicU64>,
@@ -577,6 +579,27 @@ struct ServiceState {
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
+}
+
+/// A woken host's online status on its way from its wake thread to the shell. The shell dials
+/// the row the status names and reads the rows before the status each frame, so the status
+/// goes out one service pass after the rows that carry the address the host answered at.
+#[derive(Default)]
+struct WokenSlot {
+    /// Written by the wake thread once the store holds the address the host answered at.
+    from_wake: Arc<Mutex<Option<WakeStatus>>>,
+    /// Taken in the last pass, whose rows carry its address.
+    held: Option<WakeStatus>,
+}
+
+impl WokenSlot {
+    /// One service pass: the status the published rows already carry, and whether a new one
+    /// came, which needs this pass to publish rows.
+    fn pass(&mut self) -> (Option<WakeStatus>, bool) {
+        let ready = self.held.take();
+        self.held = self.from_wake.lock().unwrap().take();
+        (ready, self.held.is_some())
+    }
 }
 
 /// The saved hosts and the preset catalog as last read. Each is read again only when its file
@@ -633,6 +656,17 @@ impl ServiceState {
                 dirty = true;
                 self.handle(cmd);
                 self.stores.forget();
+            }
+
+            // A wake that ended online: its rows go out first, its status a pass later. A
+            // cancelled wake's status goes nowhere.
+            let (online, fresh) = self.woken.pass();
+            if let Some(w) = online.filter(|_| self.wake_cancel.is_some()) {
+                self.console.set_wake(Some(w));
+            }
+            if fresh {
+                self.stores.forget();
+                dirty = true;
             }
 
             let probe_due = self
@@ -1467,7 +1501,16 @@ impl ServiceState {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
-        spawn_wake(self.console.clone(), row, macs, then_connect, req, cancel);
+        let woken = self.woken.from_wake.clone();
+        spawn_wake(
+            self.console.clone(),
+            woken,
+            row,
+            macs,
+            then_connect,
+            req,
+            cancel,
+        );
     }
 
     fn set_pin(&self, key: String, preset_id: String, pin: bool) {
@@ -1834,11 +1877,13 @@ fn build_rows(
     rows
 }
 
-/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`], probing the row's
-/// address. The thread reports each tick under `req`; the shell reads `online`/`timed_out`
-/// and acts.
+/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`] for the row's host.
+/// The thread reports each tick under `req`; the shell reads `online`/`timed_out` and acts.
+/// A woken host's address is saved, and its online status goes to `woken` for `run` to send
+/// after the rows that carry it.
 fn spawn_wake(
     console: ConsoleShared,
+    woken: Arc<Mutex<Option<WakeStatus>>>,
     row: HostRow,
     macs: Vec<String>,
     then_connect: bool,
@@ -1856,25 +1901,34 @@ fn spawn_wake(
     std::thread::Builder::new()
         .name("punktfunk-wake".into())
         .spawn(move || {
-            orchestrate::wake_and_wait(&host, orchestrate::Reading::Probe, |tick| {
+            let status = |seconds: u64, timed_out, online| WakeStatus {
+                req: req.clone(),
+                key: row.key.clone(),
+                name: row.name.clone(),
+                seconds: seconds as u32,
+                timed_out,
+                online,
+                then_connect,
+            };
+            let mut seconds = 0;
+            let ended = orchestrate::wake_and_wait(&host, |tick| {
                 // A cancelled thread stops; a tick already in flight lands on no card, as the
                 // shell closed this wake's before it sent `CancelWake`.
                 if cancel.load(Ordering::SeqCst) {
                     return false;
                 }
-                // Awake → the shell connects and cancels; timed out → the card waits for Try
-                // Again / Cancel. Either ends this thread; a retry spawns a fresh one.
-                console.set_wake(Some(WakeStatus {
-                    req: req.clone(),
-                    key: row.key.clone(),
-                    name: row.name.clone(),
-                    seconds: tick.seconds as u32,
-                    timed_out: tick.outcome == Some(WakeOutcome::TimedOut),
-                    online: tick.outcome == Some(WakeOutcome::Online),
-                    then_connect,
-                }));
+                // Timed out → the card waits for Try Again / Cancel; a retry spawns a fresh
+                // thread.
+                seconds = tick.seconds;
+                let timed_out = tick.outcome == Some(WakeOutcome::TimedOut);
+                console.set_wake(Some(status(seconds, timed_out, false)));
                 true
             });
+            if let orchestrate::Woken::At(at) = ended {
+                // The pin answered there, so the card moves, unless it keeps its address.
+                trust::rekey_addr(&row.fp_hex, &at.addr, at.port);
+                *woken.lock().unwrap() = Some(status(seconds, false, true));
+            }
         })
         .ok();
 }

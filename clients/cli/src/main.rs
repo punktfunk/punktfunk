@@ -24,8 +24,7 @@ mod cli {
     use pf_client_core::deeplink::{self, DeepLink, HostResolution};
     use pf_client_core::display_targets::{self, BoundPreset, Pick, RowKind, Targets};
     use pf_client_core::orchestrate::{
-        self, ConnectOutcome, ConnectPlan, PlanOutcome, Reading, SessionEvent, Woken,
-        WAKE_TIMEOUT_SECS,
+        self, ConnectOutcome, ConnectPlan, PlanOutcome, SessionEvent, Woken, WAKE_TIMEOUT_SECS,
     };
     use pf_client_core::presets::PresetsFile;
     use pf_client_core::profiles::{self, ListedProfile};
@@ -1098,7 +1097,7 @@ from the config directory for a true factory reset."
             return OK;
         }
         let mut seconds = 0;
-        let woken = orchestrate::wake_and_wait(&host.into(), Reading::Probe, |tick| {
+        let woken = orchestrate::wake_and_wait(&host.into(), |tick| {
             seconds = tick.seconds;
             true
         });
@@ -1765,15 +1764,16 @@ from the config directory for a true factory reset."
         }
     }
 
-    /// Wake if needed, then run the session — supervising it, or becoming it under `--exec`.
+    /// Wake if needed, then run the session where the host answered — supervising it, or
+    /// becoming it under `--exec`.
     ///
     /// `persist_paired` records the host as *paired* when the child reports ready. Only
     /// `launch --request-access` passes true: there, the host parked the connect until an
     /// operator approved this device, so `Ready` IS the approval arriving. Every other launch
     /// records nothing, which is correct: a plain connect proves reachability, not a new trust
     /// decision.
-    fn run_plan(plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
-        let Some(fp) = plan.host.pin() else {
+    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
+        let Some(fp) = plan.host.pin().map(str::to_string) else {
             eprintln!(
                 "{} has no pinned fingerprint — punktfunk pair {}",
                 shown(&plan.host.name),
@@ -1786,15 +1786,17 @@ from the config directory for a true factory reset."
             && !trust::probe_one(
                 &plan.host.addr,
                 plan.host.port,
-                fp,
+                &fp,
                 Duration::from_millis(900),
             )
         {
             eprintln!("waking {}…", shown(&plan.host.name));
-            let woken = orchestrate::wake_and_wait(&plan.host, Reading::Probe, |_| true);
-            if !matches!(woken, Woken::At(_)) {
-                eprintln!("{} didn't come online", shown(&plan.host.name));
-                return CONNECT_FAILED;
+            match orchestrate::wake_and_wait(&plan.host, |_| true) {
+                Woken::At(host) => plan.host = host,
+                _ => {
+                    eprintln!("{} didn't come online", shown(&plan.host.name));
+                    return CONNECT_FAILED;
+                }
             }
         }
         if let Some(p) = &plan.preset {
@@ -1825,7 +1827,7 @@ from the config directory for a true factory reset."
                     // is what we are about to rewrite, and the session proved the host holds
                     // exactly this identity by completing a pinned handshake against it.
                     if persist_paired {
-                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, fp, true) {
+                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, &fp, true) {
                             eprintln!("couldn't save the host: {e:#}");
                         }
                     }

@@ -428,6 +428,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
         wake_cancel: None,
+        woken: WokenSlot::default(),
         pair_gen: Arc::default(),
         rescan: None,
         stores: Stores::default(),
@@ -634,6 +635,34 @@ fn the_console_opens_where_the_target_or_the_policy_says() {
     let e = console_entry(None, &known, false, policy("stream"));
     assert!(matches!(e.entry, ConsoleEntry::Stream(ref r) if r.name == "Desk"));
     assert!(e.label.is_none() && e.seed.is_none());
+}
+
+/// A woken host's online status reaches the shell one pass after it came: that pass publishes
+/// rows carrying the address the host answered at, and the shell dials the row it names.
+#[test]
+fn a_woken_status_follows_the_rows_that_carry_its_address() {
+    let mut slot = WokenSlot::default();
+    let online = WakeStatus {
+        req: RequestKey {
+            host: fp('a'),
+            epoch: 1,
+        },
+        key: fp('a'),
+        name: "Desk".into(),
+        seconds: 12,
+        timed_out: false,
+        online: true,
+        then_connect: true,
+    };
+    assert_eq!(slot.pass(), (None, false));
+    *slot.from_wake.lock().unwrap() = Some(online.clone());
+    assert_eq!(slot.pass(), (None, true), "the rows go out first");
+    assert_eq!(
+        slot.pass(),
+        (Some(online), false),
+        "the status a pass later"
+    );
+    assert_eq!(slot.pass(), (None, false));
 }
 
 /// The shell's titles keep what the host set for each, so the hold and the settings rows
