@@ -804,6 +804,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whether a pairing surface may send a request for access, by route and host. The rule: a
+    /// request names the fingerprint the host must show, so a host without one that parses
+    /// pairs by PIN (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380).
+    /// The GTK shell offers a request only in its dialog for a host that needs pairing. The
+    /// WinUI pair page offers one for any parseable pin, after a changed fingerprint too: an
+    /// accident (P2). The console's pair screen offers one for any pin; its own run fixes it.
+    #[test]
+    fn pairing_offer_table() {
+        use TrustRoute::*;
+        let pin = "ab".repeat(32);
+        let desk = HostTarget::from(&host("Desk", "10.0.0.2", "1", &pin));
+        let odd = HostTarget::from(&host("Odd", "10.0.0.4", "4", "zz"));
+        let typed = HostTarget::typed("".into(), "10.0.0.2".into(), 9777);
+        fn parses(t: &HostTarget) -> bool {
+            t.pin().and_then(crate::trust::parse_hex32).is_some()
+        }
+        // The rule, then the formula each surface reads today: GTK, WinUI, the console.
+        let offers: [fn(&TrustRoute, &HostTarget) -> bool; 4] = [
+            |r, t| *r != FingerprintChanged && parses(t),
+            |r, t| *r == NeedsPairing && parses(t),
+            |_, t| parses(t),
+            |_, t| !t.pin_or_empty().is_empty(),
+        ];
+        const T: bool = true;
+        const F: bool = false;
+        let (pinned, tofu) = (Pinned(pin.clone()), OfferTofu(pin.clone()));
+        for (case, route, target, want) in [
+            ("paired again", pinned.clone(), &desk, [T, F, T, T]),
+            ("changed", FingerprintChanged, &desk, [F, F, T, T]),
+            ("first-use trust", tofu, &desk, [T, F, T, T]),
+            ("needs pairing", NeedsPairing, &desk, [T, T, T, T]),
+            ("typed", NeedsPairing, &typed, [F, F, F, F]),
+            ("typed, pinned there", pinned, &typed, [F, F, F, F]),
+            ("unparseable pin", NeedsPairing, &odd, [F, F, F, T]),
+        ] {
+            let got = offers.map(|offers| offers(&route, target));
+            assert_eq!(got, want, "{case}: rule, GTK, WinUI, console");
+        }
+    }
+
     /// Every exit routes one way on every shell: a rejected pin always repairs, a profile
     /// refusal redials once, a locked profile prompts, and only an armed dial that failed wakes.
     #[test]
