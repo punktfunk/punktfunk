@@ -20,15 +20,6 @@ final class LibraryCollationTests: XCTestCase {
             .appendingPathComponent("shared/library-collate-vectors.json")
     }
 
-    func testTileMetaNamesTheOriginThenTheStat() {
-        XCTAssertEqual(entry("a", "A").tileMeta(stat: nil), "Steam")
-        XCTAssertEqual(entry("a", "A").tileMeta(stat: ""), "Steam", "a blank stat adds no dot")
-        XCTAssertEqual(
-            entry("a", "A", store: "custom", platform: "Wii").tileMeta(stat: "14 hr"),
-            "Wii \u{b7} 14 hr")
-        XCTAssertEqual(entry("a", "A", launcher: true).tileMeta(stat: "14 hr"), "Launcher \u{b7} 14 hr")
-    }
-
     private func entry(
         _ id: String, _ title: String, store: String = "steam", platform: String? = nil,
         launcher: Bool = false
@@ -218,6 +209,13 @@ final class LibraryCollationTests: XCTestCase {
         struct BrowsableCase: Decodable { let name: String; let ids: [String]?; let expect: Bool }
         struct OrderCase: Decodable { let name: String; let titles: [String]; let expect: [String] }
         struct BadgeCase: Decodable { let store: String; let platform: String?; let out: String }
+        struct MetaCase: Decodable {
+            let store: String
+            let platform: String?
+            let launcher: Bool
+            let stat: String?
+            let out: String
+        }
 
         let version: Int
         let library: [GameEntry]
@@ -225,6 +223,7 @@ final class LibraryCollationTests: XCTestCase {
         let titleOrder: [OrderCase]
         let storeLabels: [String: String]
         let badgeLabels: [BadgeCase]
+        let tileMeta: [MetaCase]
         let sortKeys: [SortKeyCase]
         let cases: [Case]
         let filtered: [FilteredCase]
@@ -236,6 +235,7 @@ final class LibraryCollationTests: XCTestCase {
             case titleOrder = "title_order"
             case storeLabels = "store_labels"
             case badgeLabels = "badge_labels"
+            case tileMeta = "tile_meta"
             case sortKeys = "sort_keys"
             case worthBrowsing = "worth_browsing"
         }
@@ -285,6 +285,10 @@ final class LibraryCollationTests: XCTestCase {
         }
         for c in file.badgeLabels {
             XCTAssertEqual(entry("x", "X", store: c.store, platform: c.platform).badgeLabel, c.out, "badgeLabel(\(c.store), \(c.platform ?? "nil"))")
+        }
+        for c in file.tileMeta {
+            let game = entry("x", "X", store: c.store, platform: c.platform, launcher: c.launcher)
+            XCTAssertEqual(game.tileMeta(stat: c.stat), c.out, "tileMeta(\(c))")
         }
         for c in file.sortKeys {
             XCTAssertEqual(LibrarySortKey(stored: c.stored).stored, c.key, "parse(\(c.stored))")

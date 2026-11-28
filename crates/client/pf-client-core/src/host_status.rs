@@ -29,6 +29,17 @@ pub enum Status {
     Offline,
 }
 
+/// A host card's tile. It carries what a presence dot would: every client draws these three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    /// The host answers and is paired: the brand fill.
+    Lit,
+    /// The host doesn't answer: grey, its name in quieter ink.
+    Asleep,
+    /// Found on the network, or not paired yet: a tinted outline.
+    Outline,
+}
+
 impl Status {
     /// `here`: the host is this device's own, which never wakes from here.
     pub fn of(
@@ -71,6 +82,16 @@ impl Status {
             Status::NotPaired => client::hostcard_status_not_paired().into(),
             Status::OfflineWakes => client::hostcard_status_offline_wakes().into(),
             Status::Offline => client::hostcard_status_offline().into(),
+        }
+    }
+
+    /// What the card's tile says. `paired`: the record holds the host's fingerprint.
+    pub fn tile(&self, paired: bool) -> Tile {
+        match self {
+            Status::Offline | Status::OfflineWakes => Tile::Asleep,
+            Status::NotPaired => Tile::Outline,
+            _ if paired => Tile::Lit,
+            _ => Tile::Outline,
         }
     }
 
@@ -140,6 +161,26 @@ mod tests {
         );
         assert!(Status::NotPaired.live());
         assert!(!Status::OfflineWakes.live());
+    }
+
+    #[test]
+    fn a_tile_says_whether_the_host_answers() {
+        assert_eq!(Status::Online.tile(true), Tile::Lit);
+        assert_eq!(Status::Playing("Hades".into()).tile(true), Tile::Lit);
+        assert_eq!(Status::Connecting.tile(true), Tile::Lit);
+        assert_eq!(Status::Offline.tile(true), Tile::Asleep);
+        assert_eq!(Status::OfflineWakes.tile(true), Tile::Asleep);
+        assert_eq!(Status::NotPaired.tile(false), Tile::Outline);
+        assert_eq!(
+            Status::Connecting.tile(false),
+            Tile::Outline,
+            "a first connect stays an outline"
+        );
+        assert_eq!(
+            Status::Offline.tile(false),
+            Tile::Asleep,
+            "asleep beats unpaired"
+        );
     }
 
     /// This device's own host says so while it answers; offline it never offers a wake, and

@@ -573,6 +573,20 @@ mod tests {
                 "badge_label({store:?}, {platform:?})"
             );
         }
+        for case in file["tile_meta"].as_array().expect("tile_meta") {
+            let g = game(
+                "x",
+                "X",
+                case["store"].as_str().expect("store"),
+                case["platform"].as_str(),
+                case["launcher"].as_bool().expect("launcher"),
+            );
+            assert_eq!(
+                crate::library_rows::tile_meta(&g, case["stat"].as_str()),
+                case["out"].as_str().expect("out"),
+                "tile_meta({case})"
+            );
+        }
         for case in file["sort_keys"].as_array().expect("sort_keys") {
             let stored = case["stored"].as_str().expect("stored");
             assert_eq!(
