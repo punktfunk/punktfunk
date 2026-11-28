@@ -25,6 +25,7 @@ pub mod audio_vitals;
 #[cfg(desktop)]
 pub mod audio_rt;
 // mDNS browse of `_punktfunk._udp`. Android folds the same events behind its JNI poll.
+// Re-exports `host_list`.
 #[cfg(all(
     feature = "discovery",
     any(
@@ -38,6 +39,9 @@ pub mod audio_rt;
 pub mod discovery;
 #[cfg(desktop)]
 pub mod gamepad;
+// The advert fold and the saved-host match, without mDNS, so every target folds the same way.
+#[cfg(portable)]
+pub mod host_list;
 // The pad decisions without SDL (routing, feedback, DualSense packets), so their tests run on the Mac too.
 #[cfg(all(test, target_vendor = "apple"))]
 #[path = "gamepad"]
