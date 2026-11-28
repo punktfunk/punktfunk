@@ -41,7 +41,7 @@ pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> S
     .into()
 }
 
-/// User-facing sentence for a failed [`pair_with_host`](super::pair_with_host). Crypto is a
+/// User-facing sentence for a failed [`pair_and_save`](super::pair_and_save). Crypto is a
 /// wrong PIN; do not report a dead path or a disarmed host as one.
 pub fn pair_error_message(err: &punktfunk_core::PunktfunkError) -> String {
     use punktfunk_core::PunktfunkError as E;

@@ -483,18 +483,19 @@ pub(crate) fn open_console(
 
 /// The no-PIN "request access" flow: ask the host, which parks the request until the operator
 /// approves this device in its console (or web UI), under a cancelable "waiting" screen.
-/// Approval saves the host as paired, so later connects are silent. It never starts a stream.
+/// Approval saves the target's host as paired, with its MACs, so later connects are silent.
+/// Only a link's request goes on to stream.
 pub(crate) fn request_access(props: &Svc, target: &Target) {
     let ctx = &props.ctx;
     // The request names the advertised certificate, so an impostor cannot answer while we wait.
     // A typed host has none and pairs by PIN; the pair page offers a request only with one.
-    let Some(pin) = target.host.pin().and_then(trust::parse_hex32) else {
+    if target.host.pin().and_then(trust::parse_hex32).is_none() {
         props
             .set_status
             .call(desktop::desktop_pair_no_advert().to_string());
         props.set_screen.call(Screen::Pair);
         return;
-    };
+    }
     // A fresh cancel flag per request, where the waiting screen's Cancel button reads it.
     let cancel = Arc::new(AtomicBool::new(false));
     *ctx.shared.cancel.lock().unwrap() = Some(cancel.clone());
@@ -509,36 +510,24 @@ pub(crate) fn request_access(props: &Svc, target: &Target) {
         target.clone(),
     );
     std::thread::spawn(move || {
-        let result = trust::request_access_to_host(
-            &target.host.addr,
-            target.host.port,
-            &ctx.identity,
-            pin,
-            &trust::device_name(),
-            Some(cancel.clone()),
-        );
+        let device = trust::device_name();
+        let asked = Some(cancel.clone());
+        let result = trust::request_access_and_save(&target.host, &ctx.identity, &device, asked);
         if cancel.load(Ordering::SeqCst) {
             return;
         }
-        let fp = match result {
-            Ok(fp) => fp,
+        let paired = match result {
+            Ok(paired) => paired,
             Err(e) => {
                 st.call(trust::access_error_message(&e));
                 ss.call(Screen::Home);
                 return;
             }
         };
-        let paired = trust::save_paired(
-            &target.host.name,
-            &target.host.addr,
-            target.host.port,
-            fp,
-            &target.host.mac,
-        );
         // Only a link's request streams; `connect` clears the status line, so a save error
         // goes after it.
         if target.from_link {
-            connect(&ctx, &target, Some(fp), &ss, &st);
+            connect(&ctx, &target, Some(paired.fp), &ss, &st);
             if let Err(e) = paired.saved {
                 st.call(client::pair_saved_failed(format!("{e:#}")));
             }

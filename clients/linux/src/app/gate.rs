@@ -130,8 +130,8 @@ pub fn tofu_dialog(
 
 /// The SPAKE2 ceremony: the host is armed and displays a 4-digit PIN; proving knowledge
 /// of it pins the host's certificate (and registers ours) with no offline-guessable
-/// transcript. Success persists the host as paired, and streams only when `then_connect`
-/// (a link that asked to connect), as the profile the link's `as=` named.
+/// transcript. Success saves the request's host as paired, with its MACs, and streams only
+/// when `then_connect` (a link that asked to connect), as the profile the link's `as=` named.
 pub fn pin_dialog(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
@@ -180,26 +180,24 @@ pub fn pin_dialog(
         let req = req.clone();
         let identity = identity.clone();
         let sender = sender.clone();
-        let (tx, rx) = async_channel::bounded::<Result<[u8; 32], String>>(1);
+        let (tx, rx) = async_channel::bounded::<Result<trust::Paired, String>>(1);
         let device = name_entry.text().trim().to_string();
         let name = if device.is_empty() {
             glib::host_name().to_string()
         } else {
             device
         };
-        let (host, port) = (req.host.addr.clone(), req.host.port);
+        let host = req.host.clone();
         std::thread::spawn(move || {
             // Cause-specific wording (wrong PIN vs not-armed vs unreachable vs a typed host
             // rejection) — never blame the PIN for a dead network path.
-            let result = trust::pair_with_host(&host, port, &identity, &pin, &name)
+            let result = trust::pair_and_save(std::slice::from_ref(&host), &identity, &pin, &name)
                 .map_err(|e| trust::pair_error_message(&e));
             let _ = tx.send_blocking(result);
         });
         glib::spawn_future_local(async move {
             match rx.recv().await {
-                Ok(Ok(fp)) => {
-                    let paired =
-                        trust::save_paired(&req.host.name, &req.host.addr, req.host.port, fp, &[]);
+                Ok(Ok(paired)) => {
                     sender.input(AppMsg::Toast(match &paired.saved {
                         Ok(()) if then_connect => desktop::desktop_pair_paired_connecting().into(),
                         Ok(()) => client::pair_paired(&req.host.name),
@@ -317,7 +315,7 @@ pub(super) fn present_wait(
 
 /// The no-PIN "request access" flow: ask the host, which parks the request until the
 /// operator approves it in the console, under a cancelable "waiting" dialog. Approval
-/// saves the host as paired and never starts a stream.
+/// saves the request's host as paired, with its MACs, and never starts a stream.
 ///
 /// The pin is the advertised fingerprint (defence against an impostor while we wait), so a
 /// manually-typed host, which has none, pairs with a PIN instead.
@@ -328,11 +326,11 @@ fn request_access(
     identity: (String, String),
     req: ConnectRequest,
 ) {
-    let Some(pin) = req.host.pin().and_then(trust::parse_hex32) else {
+    if req.host.pin().and_then(trust::parse_hex32).is_none() {
         sender.input(AppMsg::Toast(desktop::desktop_pair_no_advert().into()));
         sender.input(AppMsg::Pair(req));
         return;
-    };
+    }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let waiting = {
         let cancel = cancel.clone();
@@ -348,17 +346,11 @@ fn request_access(
     };
 
     let (tx, rx) = async_channel::bounded(1);
-    let (host, port) = (req.host.addr.clone(), req.host.port);
+    let host = req.host.clone();
     let asked = cancel.clone();
     std::thread::spawn(move || {
-        let r = trust::request_access_to_host(
-            &host,
-            port,
-            &identity,
-            pin,
-            &trust::device_name(),
-            Some(asked),
-        );
+        let device = trust::device_name();
+        let r = trust::request_access_and_save(&host, &identity, &device, Some(asked));
         let _ = tx.send_blocking(r);
     });
     let sender = sender.clone();
@@ -375,13 +367,8 @@ fn request_access(
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        // `persist_on_ready` keeps what the advert taught, the wake MACs among it.
         let msg = match result {
-            Ok(fp) => match pf_client_core::orchestrate::persist_on_ready(
-                &req.host,
-                &trust::hex(&fp),
-                true,
-            ) {
+            Ok(paired) => match paired.saved {
                 Ok(()) => client::pair_paired(&req.host.name),
                 Err(e) => client::pair_saved_failed(format!("{e:#}")),
             },

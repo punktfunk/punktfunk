@@ -19,7 +19,7 @@
 use crate::session_main::{
     arg_flag, arg_value, fullscreen_mode, parse_host_port, session_params, stats_tier, window_pos,
 };
-use pf_client_core::connect::CardKey;
+use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, PadReading};
 use pf_client_core::orchestrate::{
     self, emit, exit, SessionLine, WakeOutcome, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
@@ -826,13 +826,12 @@ impl ServiceState {
                 pin,
                 device_name,
                 req,
-            } => self.run_pairing(
-                addr,
-                port,
-                req,
-                trust::pair_error_message,
-                move |a, p, id| trust::pair_with_host(a, p, id, &pin, &device_name),
-            ),
+            } => {
+                let at = self.listed_at(&addr, port);
+                self.run_pairing(req, trust::pair_error_message, move |id| {
+                    trust::pair_and_save(&at, id, &pin, &device_name)
+                })
+            }
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -840,20 +839,15 @@ impl ServiceState {
                 device_name,
                 req,
             } => {
-                let pin = trust::parse_hex32(&fp_hex);
-                self.run_pairing(
-                    addr,
-                    port,
-                    req,
-                    trust::access_error_message,
-                    // The console offers a request only for a host that advertised a fingerprint.
-                    move |a, p, id| match pin {
-                        Some(pin) => {
-                            trust::request_access_to_host(a, p, id, pin, &device_name, None)
-                        }
-                        None => Err(punktfunk_core::PunktfunkError::InvalidArg("fingerprint")),
-                    },
-                )
+                // A request pins `fp_hex`, so the host that answers is named before it goes out.
+                let at = self.listed_at(&addr, port);
+                let Some(host) = trust::answered_as(&at, &fp_hex).map(|h| h.dialing(&fp_hex))
+                else {
+                    return;
+                };
+                self.run_pairing(req, trust::access_error_message, move |id| {
+                    trust::request_access_and_save(&host, id, &device_name, None)
+                })
             }
             ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
             ConsoleCmd::UpdateHost {
@@ -1365,28 +1359,42 @@ impl ServiceState {
             .ok();
     }
 
-    /// Run one pairing (`ask`: the PIN ceremony or a request access) on its own thread and
-    /// report it under `req` as Busy, then Paired or Failed. A later pairing makes this
-    /// answer stale.
+    /// Each host the list shows at `addr:port`, as its row names it, then the bare address,
+    /// which names an identity no row holds. A pairing there saves the one that answered
+    /// ([`trust::answered_as`]): both OS installs of a dual-boot box sit at one address, and
+    /// the first row is not necessarily the one that answers. A host not yet saved carries its
+    /// advert's MACs; a saved one carries none, so the store keeps its own.
+    fn listed_at(&mut self, addr: &str, port: u16) -> Vec<HostTarget> {
+        let rows = self.rows();
+        let mac = |r: &HostRow| match r.saved {
+            true => Vec::new(),
+            false => (self.discovered.values())
+                .find(|d| trust::same_pin(&d.fp_hex, &r.fp_hex) == Some(true))
+                .map_or_else(Vec::new, |d| d.mac.clone()),
+        };
+        (rows.into_iter())
+            .filter(|r| r.addr == addr && r.port == port)
+            .map(|r| {
+                let mac = mac(&r);
+                let mut host = HostTarget::typed(r.name, r.addr, r.port).dialing(&r.fp_hex);
+                host.mac = mac;
+                host
+            })
+            .chain([HostTarget::typed(addr.into(), addr.into(), port)])
+            .collect()
+    }
+
+    /// Run one pairing (`ask`: the PIN ceremony or a request access, each with its save) on
+    /// its own thread and report it under `req` as Busy, then Paired or Failed. A later
+    /// pairing makes this answer stale.
     fn run_pairing(
         &mut self,
-        addr: String,
-        port: u16,
         req: RequestKey,
         wording: fn(&punktfunk_core::PunktfunkError) -> String,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<[u8; 32], punktfunk_core::PunktfunkError>
+        ask: impl FnOnce(&(String, String)) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
             + Send
             + 'static,
     ) {
-        // What the list calls each identity at this address (advert or store), picked
-        // once the ceremony says which one answered: both OS installs of a dual-boot
-        // box sit here, and the first row is not necessarily this one.
-        let named: Vec<(String, String)> = self
-            .rows()
-            .into_iter()
-            .filter(|r| r.addr == addr && r.port == port)
-            .map(|r| (r.fp_hex, r.name))
-            .collect();
         let console = self.console.clone();
         let say = move |phase| {
             console.set_pair(PairStatus {
@@ -1402,15 +1410,8 @@ impl ServiceState {
             .name("punktfunk-pair".into())
             .spawn(move || {
                 let current = || pair_gen.load(Ordering::SeqCst) == generation;
-                match ask(&addr, port, &identity) {
-                    Ok(fp) => {
-                        let fp_hex = trust::hex(&fp);
-                        let name = named
-                            .iter()
-                            .find(|(f, _)| *f == fp_hex)
-                            .or_else(|| named.iter().find(|(f, _)| f.is_empty()))
-                            .map_or_else(|| addr.clone(), |(_, n)| n.clone());
-                        let paired = trust::save_paired(&name, &addr, port, fp, &[]);
+                match ask(&identity) {
+                    Ok(paired) => {
                         if !current() {
                             return;
                         }

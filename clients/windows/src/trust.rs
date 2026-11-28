@@ -11,6 +11,5 @@
 pub use pf_client_core::trust::{
     access_error_message, device_code, device_name, grouped, hex, learn_from_adverts,
     load_or_create_identity, pair_and_save, pair_error_message, parse_hex32,
-    request_access_to_host, save_paired, sweep, HostEdit, KnownHosts, Presence, Settings,
-    PROBE_INTERVAL,
+    request_access_and_save, sweep, HostEdit, KnownHosts, Presence, Settings, PROBE_INTERVAL,
 };

@@ -61,13 +61,10 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
                 std::thread::spawn(move || {
                     let current = || ctx3.shared.pair_gen.load(Ordering::SeqCst) == generation;
                     match trust::pair_and_save(
-                        &target3.host.addr,
-                        target3.host.port,
+                        std::slice::from_ref(&target3.host),
                         &ctx3.identity,
                         &pin,
                         &trust::device_name(),
-                        &target3.host.name,
-                        &target3.host.mac,
                     ) {
                         Ok(paired) => {
                             if !current() {

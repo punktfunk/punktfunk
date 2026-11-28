@@ -24,7 +24,8 @@ mod cli {
     use pf_client_core::deeplink::{self, DeepLink, HostResolution};
     use pf_client_core::display_targets::{self, BoundPreset, Pick, RowKind, Targets};
     use pf_client_core::orchestrate::{
-        self, ConnectOutcome, ConnectPlan, PlanOutcome, SessionEvent, Woken, WAKE_TIMEOUT_SECS,
+        self, ConnectOutcome, ConnectPlan, HostTarget, PlanOutcome, SessionEvent, Woken,
+        WAKE_TIMEOUT_SECS,
     };
     use pf_client_core::presets::PresetsFile;
     use pf_client_core::profiles::{self, ListedProfile};
@@ -748,7 +749,8 @@ from the config directory for a true factory reset."
             }
         };
         let name = value(args, "--name").unwrap_or_else(trust::device_name);
-        let paired = trust::pair_and_save(&addr, port, &identity, &pin, &name, &addr, &[]);
+        let host = HostTarget::typed(addr.clone(), addr.clone(), port);
+        let paired = trust::pair_and_save(&[host], &identity, &pin, &name);
         report_paired(
             &addr,
             port,
@@ -801,8 +803,8 @@ from the config directory for a true factory reset."
         if let Some(code) = trust::device_code(&identity) {
             eprintln!("device code: {code}");
         }
-        let paired = trust::request_access_to_host(addr, port, &identity, pin, &name, None)
-            .map(|fp| trust::save_paired(addr, addr, port, fp, &[]));
+        let host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&trust::hex(&pin));
+        let paired = trust::request_access_and_save(&host, &identity, &name, None);
         report_paired(
             addr,
             port,
