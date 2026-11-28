@@ -933,7 +933,7 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
         });
 }
 
-/// The discovered hosts no saved record matches, by name.
+/// The discovered hosts no saved record matches, by name whatever its case.
 fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a DiscoveredHost> {
     let mut found: Vec<&DiscoveredHost> = props
         .hosts
@@ -945,7 +945,8 @@ fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a Discover
                 .any(|k| pf_client_core::discovery::same_host(k, h))
         })
         .collect();
-    found.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+    // Stable over the adverts' key order, which breaks a tie.
+    found.sort_by_key(|h| h.name.to_lowercase());
     found
 }
 

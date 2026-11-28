@@ -211,8 +211,9 @@ pub fn saved_bands(
     bands
 }
 
-/// Adverts that match no saved host, by name. A saved host's advert shows as its card. A card
-/// reads Online only when `online` says its host answered the last sweep at its card key.
+/// Adverts that match no saved host, by name whatever its case. A saved host's advert shows as
+/// its card. A card reads Online only when `online` says its host answered the last sweep at
+/// its card key.
 pub fn discovered_cards<'a>(
     adverts: impl Iterator<Item = &'a DiscoveredHost>,
     hosts: &[KnownHost],
@@ -222,7 +223,8 @@ pub fn discovered_cards<'a>(
     let mut fresh: Vec<&DiscoveredHost> = adverts
         .filter(|a| !hosts.iter().any(|k| discovery::same_host(k, a)))
         .collect();
-    fresh.sort_by(|a, b| a.name.cmp(&b.name).then(a.key.cmp(&b.key)));
+    // Stable over the adverts' key order, which breaks a tie.
+    fresh.sort_by_key(|a| a.name.to_lowercase());
     fresh
         .into_iter()
         .map(|a| {
@@ -363,6 +365,12 @@ mod tests {
         assert_eq!(cards[0].name, "new");
         assert!(cards[0].request.pair_optional);
         assert_eq!(cards[0].status, Status::Online);
+
+        // By name whatever its case, as `clients/shared/host-row-vectors.json` lists them.
+        let adverts = [advert("Zed", "12"), advert("new", "ef")];
+        let cards = discovered_cards(adverts.iter(), &[], &sessions, &|_| true);
+        let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["new", "Zed"]);
     }
 
     /// An unsaved host that did not answer the sweep stays listed and reads Offline (P4); a
