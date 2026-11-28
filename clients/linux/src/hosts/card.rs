@@ -493,7 +493,7 @@ mod tests {
 
     fn card(status: Status, kind: CardKind, screen: Option<&str>) -> CardModel {
         CardModel {
-            key: "k".into(),
+            key: super::super::ConnectRequest::default().card_key(),
             name: "Desk".into(),
             address: "10.0.0.2:9777".into(),
             os: String::new(),

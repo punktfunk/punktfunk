@@ -2,6 +2,7 @@
 //! adverts and connects teach them.
 
 use super::{config_dir, load_json_or_default, read_json, write_atomic};
+use crate::connect::CardKey;
 use crate::host_list::{same_host, Adverts};
 use crate::presets::{PresetsFile, StreamPreset};
 use anyhow::Result;
@@ -153,14 +154,9 @@ impl Default for KnownHost {
 }
 
 impl KnownHost {
-    /// The key a host card and its probe result go by: the pin, else `addr:port`. A bare
-    /// `fp_hex` is empty for every unpaired placeholder, so they would all share one key.
-    pub fn card_key(&self) -> String {
-        if self.fp_hex.is_empty() {
-            format!("{}:{}", self.addr, self.port)
-        } else {
-            self.fp_hex.clone()
-        }
+    /// The key this host's card and its probe result go by ([`CardKey::of`]).
+    pub fn card_key(&self) -> CardKey {
+        CardKey::of(self)
     }
 
     /// Learned mgmt port, else the compiled-in default. Library/art calls must use this, not
@@ -1076,7 +1072,7 @@ mod tests {
             port: 9777,
             ..Default::default()
         };
-        assert_eq!(placeholder("10.0.0.2").card_key(), "10.0.0.2:9777");
+        assert_eq!(placeholder("10.0.0.2").card_key().as_str(), "10.0.0.2:9777");
         assert_ne!(
             placeholder("10.0.0.2").card_key(),
             placeholder("10.0.0.3").card_key()
@@ -1085,7 +1081,7 @@ mod tests {
             fp_hex: "ab".repeat(32),
             ..placeholder("10.0.0.2")
         };
-        assert_eq!(pinned.card_key(), "ab".repeat(32));
+        assert_eq!(pinned.card_key().as_str(), "ab".repeat(32));
     }
 
     /// 64-hex fingerprint of one repeated digit — readable and distinct per letter.

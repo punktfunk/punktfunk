@@ -25,7 +25,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub use crate::connect::{
-    exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at,
+    exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
     ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget, SessionError, TrustRoute, WakeOutcome,
     WakeTick, WakeWait, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
 };

@@ -248,7 +248,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
 /// A probe sweep that found the first saved host, the rest asleep.
 fn mock_online(ctx: &ShotCtx) -> pf_client_core::trust::Presence {
     let first = ctx.store.hosts().hosts.first().map(|k| k.card_key());
-    first.into_iter().collect()
+    pf_client_core::trust::Presence::as_if_swept(first)
 }
 
 /// The mock game set for the `library` scene: mixed stores exercising the badge set,

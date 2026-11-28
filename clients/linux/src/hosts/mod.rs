@@ -21,6 +21,7 @@ pub(crate) use card::os_icon_name;
 use gtk::{gio, glib};
 pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
+use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{self, Pick};
 use pf_client_core::host_order;
 use pf_client_core::orchestrate::HostTarget;
@@ -50,13 +51,9 @@ pub struct ConnectRequest {
 }
 
 impl ConnectRequest {
-    /// The key the page tracks an in-flight connect under (the card that swaps its avatar for
-    /// a spinner): the pin, else the address, as [`KnownHost::card_key`] keys the card.
-    pub fn card_key(&self) -> String {
-        self.host.pin().map_or_else(
-            || format!("{}:{}", self.host.addr, self.host.port),
-            str::to_string,
-        )
+    /// The key the page tracks an in-flight connect under: the key of the card it came from.
+    pub fn card_key(&self) -> CardKey {
+        CardKey::of_target(&self.host)
     }
 }
 
@@ -94,7 +91,7 @@ pub enum Act {
     SwitchProfile(ConnectRequest),
     SendLogs(ConnectRequest),
     /// End the stream from the host of this [`ConnectRequest::card_key`].
-    Disconnect(String),
+    Disconnect(CardKey),
     /// One of the host's own actions (`design/host-actions.md` §7); `danger` asks first.
     HostAction {
         req: ConnectRequest,
@@ -149,7 +146,7 @@ pub struct HostsPage {
     /// Who answered the last sweep as themselves.
     presence: trust::Presence,
     /// This device's sessions, by card key.
-    sessions: HashMap<String, Phase>,
+    sessions: HashMap<CardKey, Phase>,
     /// What is on screen; a build equal to it redraws nothing.
     drawn: Option<(Vec<Band>, Vec<CardModel>, Vec<Preset>)>,
     detail: Option<detail::DetailPage>,
@@ -183,7 +180,7 @@ pub enum HostsMsg {
     Probed(trust::Presence),
     /// This device's session with the card of `ConnectRequest::card_key`; `None` when it
     /// ended.
-    SetSession(String, Option<Phase>),
+    SetSession(CardKey, Option<Phase>),
     ShowError(String),
     ClearError,
     ShowAddHost,
@@ -198,7 +195,7 @@ pub enum HostsMsg {
 pub enum HostsOutput {
     Connect(ConnectRequest),
     /// End the stream from this card key's host.
-    Disconnect(String),
+    Disconnect(CardKey),
     /// A one-line confirmation for the window's toast overlay.
     Toast(String),
     WakeConnect(ConnectRequest),

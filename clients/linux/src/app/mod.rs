@@ -191,7 +191,7 @@ pub enum AppMsg {
     ShowAbout,
     ShowAddHost,
     /// End this card key's stream the way its window does, or every stream with `None`.
-    Disconnect(Option<String>),
+    Disconnect(Option<pf_client_core::connect::CardKey>),
     Toast(String),
     /// A title left the Library's shelf: the line, with Undo for the title's id.
     Hidden(String, String),
@@ -643,7 +643,7 @@ impl SimpleComponent for AppModel {
             AppMsg::ShowAbout => crate::settings::show_about(&self.window),
             AppMsg::ShowAddHost => self.hosts.emit(HostsMsg::ShowAddHost),
             AppMsg::Disconnect(key) => {
-                self.flights.terminate(key.as_deref(), DISCONNECT_GRACE);
+                self.flights.terminate(key.as_ref(), DISCONNECT_GRACE);
                 self.show_streams();
             }
             AppMsg::Toast(msg) => self.toast(&msg),

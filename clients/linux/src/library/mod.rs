@@ -894,7 +894,7 @@ impl LibraryPage {
         let (mut shelves, mut desktops) = (Vec::new(), Vec::new());
         for k in self.store.hosts().hosts.iter().filter(|k| k.paired) {
             let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
-            let key = k.id.clone().unwrap_or_else(|| k.card_key());
+            let key = k.id.clone().unwrap_or_else(|| k.card_key().as_str().into());
             let req = ConnectRequest {
                 host: HostTarget::from(k),
                 ..ConnectRequest::default()
@@ -1164,7 +1164,10 @@ impl LibraryPage {
                 search: &self.search,
                 columns: self.columns,
                 desktops: (view.desktops.borrow().iter())
-                    .map(|d| format!("{}\0{}\0{}\0{}", d.req.card_key(), d.name, d.os, d.playing))
+                    .map(|d| {
+                        let key = d.req.card_key();
+                        format!("{}\0{}\0{}\0{}", key.as_str(), d.name, d.os, d.playing)
+                    })
                     .collect(),
                 own_desktop: !view.here.get(),
             })

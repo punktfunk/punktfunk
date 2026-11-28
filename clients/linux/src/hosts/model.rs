@@ -5,6 +5,7 @@
 use super::ConnectRequest;
 use crate::discovery::{self, DiscoveredHost};
 use crate::trust::{KnownHost, Settings};
+use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{BoundPreset, Targets};
 use pf_client_core::host_order::{self, Arrangeable};
 pub use pf_client_core::host_status::{Phase, Status};
@@ -56,8 +57,8 @@ pub enum CardKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardModel {
-    /// Unique among the cards: the host's key, then a pinned card's preset id.
-    pub key: String,
+    /// Unique among the cards: the host's key, or a pinned card's.
+    pub key: CardKey,
     pub name: String,
     /// `addr:port`, for the card's tooltip.
     pub address: String,
@@ -113,9 +114,9 @@ pub struct Band {
 /// The live state beside the store.
 pub struct Live<'a> {
     /// Whether the host of a card key answered the last sweep as itself.
-    pub online: &'a dyn Fn(&str) -> bool,
+    pub online: &'a dyn Fn(&CardKey) -> bool,
     /// This device's sessions by card key, and how far each got.
-    pub sessions: &'a HashMap<String, Phase>,
+    pub sessions: &'a HashMap<CardKey, Phase>,
     /// What a host has up, by fingerprint; empty when nothing is.
     pub playing: &'a dyn Fn(&str) -> String,
     /// The host's Screen answer, by fingerprint.
@@ -165,7 +166,7 @@ pub fn saved_bands(
             let preset = chip.and_then(Preset::bound);
             CardModel {
                 key: match pinned {
-                    Some(p) => format!("{}\u{0}{}", k.card_key(), p.id),
+                    Some(p) => k.card_key().pinned(&p.id),
                     None => k.card_key(),
                 },
                 name: k.name.clone(),
@@ -215,8 +216,8 @@ pub fn saved_bands(
 pub fn discovered_cards<'a>(
     adverts: impl Iterator<Item = &'a DiscoveredHost>,
     hosts: &[KnownHost],
-    sessions: &HashMap<String, Phase>,
-    online: &dyn Fn(&str) -> bool,
+    sessions: &HashMap<CardKey, Phase>,
+    online: &dyn Fn(&CardKey) -> bool,
 ) -> Vec<CardModel> {
     let mut fresh: Vec<&DiscoveredHost> = adverts
         .filter(|a| !hosts.iter().any(|k| discovery::same_host(k, a)))
@@ -280,7 +281,7 @@ mod tests {
 
     fn bands(hosts: &[KnownHost], presets: &[Preset], s: &Settings) -> Vec<Band> {
         let live = Live {
-            online: &|key| key == "ab",
+            online: &|key| key.as_str() == "ab",
             sessions: &HashMap::new(),
             playing: &|fp| {
                 if fp == "ab" {
@@ -403,9 +404,9 @@ mod tests {
             host("Den", "10.0.0.3", "cd"),
             host("Lab", "10.0.0.4", "ef"),
         ];
-        let sessions: HashMap<String, Phase> = [
-            ("ab".to_string(), Phase::Streaming),
-            ("cd".to_string(), Phase::Connecting),
+        let sessions: HashMap<CardKey, Phase> = [
+            (hosts[0].card_key(), Phase::Streaming),
+            (hosts[1].card_key(), Phase::Connecting),
         ]
         .into_iter()
         .collect();
@@ -482,7 +483,7 @@ mod tests {
         )
         .unwrap();
         let sessions = HashMap::new();
-        let cards = |online: &dyn Fn(&str) -> bool| {
+        let cards = |online: &dyn Fn(&CardKey) -> bool| {
             let live = Live {
                 online,
                 sessions: &sessions,
@@ -495,7 +496,7 @@ mod tests {
                 .remove(0)
                 .cards
         };
-        let awake = cards(&|key| key == "ab");
+        let awake = cards(&|key| key.as_str() == "ab");
         assert_eq!(awake.len(), 1, "no pinned card");
         assert_eq!(awake[0].status, Status::Here);
         assert_eq!((&awake[0].chip, &awake[0].screen), (&None, &None));

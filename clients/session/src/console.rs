@@ -19,6 +19,7 @@
 use crate::session_main::{
     arg_flag, arg_value, fullscreen_mode, parse_host_port, session_params, stats_tier, window_pos,
 };
+use pf_client_core::connect::CardKey;
 use pf_client_core::gamepad::{is_steam_deck, PadReading};
 use pf_client_core::orchestrate::{
     self, emit, exit, SessionLine, WakeOutcome, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
@@ -415,22 +416,6 @@ pub fn run(target: Option<&str>) -> u8 {
     }
 }
 
-/// A console row key → its index in the known-hosts store. The key is the pinned
-/// fingerprint when there is one, else `addr:port` (see the row builder) — which names
-/// the placeholder there, never a record pinned at that address. A pinned CARD's key
-/// carries the preset id past a NUL, dropped here: a card sends the key it shows.
-fn index_for_key(known: &trust::KnownHosts, key: &str) -> Option<usize> {
-    let key = key.split('\0').next().unwrap_or(key);
-    known
-        .hosts
-        .iter()
-        .position(|h| !h.fp_hex.is_empty() && h.fp_hex == key)
-        .or_else(|| {
-            let (addr, port) = key.rsplit_once(':')?;
-            known.placeholder_at(addr, port.parse().ok()?)
-        })
-}
-
 fn host_display_name(name: &str, addr: &str) -> String {
     if name.trim().is_empty() {
         addr.to_string()
@@ -444,10 +429,18 @@ fn host_display_name(name: &str, addr: &str) -> String {
 /// the refresh tick fills both in once the host answers. This device's own host is so from
 /// the first verdict this process has.
 fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
+    let typed = || {
+        CardKey::of_target(&orchestrate::HostTarget {
+            addr: addr.into(),
+            port,
+            ..Default::default()
+        })
+    };
     HostRow {
         key: k
-            .filter(|h| !h.fp_hex.is_empty())
-            .map_or_else(|| format!("{addr}:{port}"), |h| h.fp_hex.clone()),
+            .map_or_else(typed, trust::KnownHost::card_key)
+            .as_str()
+            .into(),
         id: k.and_then(|h| h.id.clone()),
         name: k
             .map(|h| host_display_name(&h.name, &h.addr))
@@ -561,7 +554,7 @@ struct ServiceState {
     discovered: discovery::Adverts,
     /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
     /// Written by the sweep's thread.
-    swept: Arc<Mutex<(trust::Presence, Option<String>)>>,
+    swept: Arc<Mutex<(trust::Presence, Option<CardKey>)>>,
     probe_inflight: Arc<AtomicBool>,
     /// When the last sweep ran; `None` runs one on the next tick. Never an instant in the
     /// past: Windows' clock starts at boot, and subtracting past it panics.
@@ -758,7 +751,9 @@ impl ServiceState {
                 fp_hex,
                 id,
             } => self.wake_profile(addr, mgmt, fp_hex, id),
-            ConsoleCmd::SetProfile { key, profile } => self.set_profile(key, profile),
+            ConsoleCmd::SetProfile { key, profile } => {
+                self.set_profile(CardKey::parse(&key), profile)
+            }
             ConsoleCmd::SendLogs {
                 addr,
                 mgmt,
@@ -866,14 +861,14 @@ impl ServiceState {
                 name,
                 addr,
                 port,
-            } => self.update_host(key, name, addr, port),
-            ConsoleCmd::ForgetHost { key } => self.forget_host(key),
-            ConsoleCmd::UnpairHost { key } => self.unpair_host(key),
+            } => self.update_host(CardKey::parse(&key), name, addr, port),
+            ConsoleCmd::ForgetHost { key } => self.forget_host(CardKey::parse(&key)),
+            ConsoleCmd::UnpairHost { key } => self.unpair_host(CardKey::parse(&key)),
             ConsoleCmd::Wake {
                 key,
                 then_connect,
                 req,
-            } => self.wake(key, then_connect, req),
+            } => self.wake(CardKey::parse(&key), then_connect, req),
             // The shell closed the card as it sent this; a `Wake` behind it in the same drain
             // has already raised the next one.
             ConsoleCmd::CancelWake => {
@@ -932,14 +927,16 @@ impl ServiceState {
                 key,
                 preset_id,
                 pin,
-            } => self.set_pin(key, preset_id, pin),
+            } => self.set_pin(CardKey::parse(&key), preset_id, pin),
             ConsoleCmd::BindPreset {
                 key,
                 game,
                 preset_id,
-            } => self.bind_preset(key, game, preset_id),
-            ConsoleCmd::SetClipboard { key, on } => self.set_clipboard(key, on),
-            ConsoleCmd::SetKeepAddress { key, on } => self.set_keep_address(key, on),
+            } => self.bind_preset(CardKey::parse(&key), game, preset_id),
+            ConsoleCmd::SetClipboard { key, on } => self.set_clipboard(CardKey::parse(&key), on),
+            ConsoleCmd::SetKeepAddress { key, on } => {
+                self.set_keep_address(CardKey::parse(&key), on)
+            }
         }
     }
 
@@ -1458,7 +1455,7 @@ impl ServiceState {
 
     /// Edited in place, never removed and re-added: the pin, the learned MACs, the pinned
     /// cards and the preset binding hang off this record. A blank name is no edit.
-    fn update_host(&mut self, key: String, name: String, addr: String, port: u16) {
+    fn update_host(&mut self, key: CardKey, name: String, addr: String, port: u16) {
         let edit = trust::HostEdit::typed(name, addr, port);
         let found = self.edit_host(&key, "edit", |h| {
             h.apply_edit(&edit);
@@ -1469,13 +1466,13 @@ impl ServiceState {
         }
     }
 
-    fn forget_host(&mut self, key: String) {
-        match orchestrate::forget_host(|known| index_for_key(known, &key)) {
+    fn forget_host(&mut self, key: CardKey) {
+        match orchestrate::forget_host(|known| known.index_of_key(&key)) {
             Ok(Some(gone)) => {
                 tracing::info!(name = %gone.name, addr = %gone.addr, "host forgotten")
             }
             Ok(None) => {
-                tracing::warn!(%key, "forget for an unknown host — ignoring");
+                tracing::warn!(key = key.as_str(), "forget for an unknown host — ignoring");
                 return;
             }
             Err(e) => self.save_failed(&e),
@@ -1485,23 +1482,23 @@ impl ServiceState {
         self.last_probe = None;
     }
 
-    fn unpair_host(&self, key: String) {
-        match orchestrate::unpair_host(|known| index_for_key(known, &key)) {
+    fn unpair_host(&self, key: CardKey) {
+        match orchestrate::unpair_host(|known| known.index_of_key(&key)) {
             Ok(Some(host)) => tracing::info!(name = %host.name, "host unpaired"),
-            Ok(None) => tracing::warn!(%key, "unpair for an unknown host — ignoring"),
+            Ok(None) => tracing::warn!(key = key.as_str(), "unpair for an unknown host — ignoring"),
             Err(e) => self.save_failed(&e),
         }
     }
 
-    fn wake(&mut self, key: String, then_connect: bool, req: RequestKey) {
+    fn wake(&mut self, key: CardKey, then_connect: bool, req: RequestKey) {
         if let Some(c) = self.wake_cancel.take() {
             c.store(true, Ordering::SeqCst);
         }
-        let Some(row) = self.rows().into_iter().find(|r| r.key == key) else {
+        let Some(row) = self.rows().into_iter().find(|r| r.key == key.as_str()) else {
             return;
         };
         let known = trust::KnownHosts::load();
-        let macs = index_for_key(&known, &row.key)
+        let macs = (known.index_of_key(&key))
             .map(|i| known.hosts[i].mac.clone())
             .unwrap_or_default();
         if macs.is_empty() {
@@ -1531,7 +1528,7 @@ impl ServiceState {
         );
     }
 
-    fn set_pin(&self, key: String, preset_id: String, pin: bool) {
+    fn set_pin(&self, key: CardKey, preset_id: String, pin: bool) {
         // Presentation only (client-settings-profiles.md §5.2a): order = card order,
         // appended at the end; never touches `preset_id` (the default binding).
         // Idempotent, so a repeated press inside one refresh window can't double-pin.
@@ -1547,7 +1544,7 @@ impl ServiceState {
         // the pin screen reflect the new card within the same service pass.
     }
 
-    fn bind_preset(&self, key: String, game: Option<String>, preset_id: Option<String>) {
+    fn bind_preset(&self, key: CardKey, game: Option<String>, preset_id: Option<String>) {
         // The BINDING half of the preset pair — `KnownHost::preset_id` for the
         // host, `game_presets` for one title. `SetPin` above is the presentation
         // half and never touches either; this never touches the pins. Same store
@@ -1568,7 +1565,7 @@ impl ServiceState {
 
     /// The profile this device plays as on a saved host (`KnownHost::profile`). Same store
     /// discipline as `set_pin`; the next rows carry it to the card.
-    fn set_profile(&self, key: String, profile: Option<profiles::ProfilePick>) {
+    fn set_profile(&self, key: CardKey, profile: Option<profiles::ProfilePick>) {
         self.edit_host(&key, "profile pick", |h| {
             let changed = h.profile != profile;
             h.profile = profile;
@@ -1576,7 +1573,7 @@ impl ServiceState {
         });
     }
 
-    fn set_clipboard(&self, key: String, on: bool) {
+    fn set_clipboard(&self, key: CardKey, on: bool) {
         // Per-host clipboard trust (`KnownHost::clipboard_sync`) — the host
         // menu's toggle. Same store discipline as `set_pin`.
         self.edit_host(&key, "clipboard toggle", |h| {
@@ -1587,7 +1584,7 @@ impl ServiceState {
     }
 
     /// The host menu's Keep this address (`KnownHost::keep_addr`).
-    fn set_keep_address(&self, key: String, on: bool) {
+    fn set_keep_address(&self, key: CardKey, on: bool) {
         self.edit_host(&key, "keep-address toggle", |h| {
             let changed = h.keep_addr != on;
             h.keep_addr = on;
@@ -1605,7 +1602,7 @@ impl ServiceState {
         InFlight::run(&self.probe_inflight, move || {
             swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
             let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
-            swept.lock().unwrap().1 = up.map(|s| s.key);
+            swept.lock().unwrap().1 = up.map(|s| CardKey::parse(&s.key));
         });
     }
 
@@ -1614,14 +1611,14 @@ impl ServiceState {
     /// record. `true` when it matched one.
     fn edit_host(
         &self,
-        key: &str,
+        key: &CardKey,
         what: &str,
         f: impl FnOnce(&mut trust::KnownHost) -> bool,
     ) -> bool {
         let mut found = false;
         let saved = trust::KnownHosts::update_if(|known| {
-            let Some(h) = index_for_key(known, key).and_then(|i| known.hosts.get_mut(i)) else {
-                tracing::warn!(%key, "{what} for an unknown host — ignoring");
+            let Some(h) = known.index_of_key(key).and_then(|i| known.hosts.get_mut(i)) else {
+                tracing::warn!(key = key.as_str(), "{what} for an unknown host — ignoring");
                 return None;
             };
             found = true;
@@ -1647,7 +1644,7 @@ impl ServiceState {
     fn refresh_host_state(&self, rows: &[HostRow]) {
         let row = |h: &trust::KnownHost| {
             let key = h.card_key();
-            (rows.iter()).find(|r| r.saved && r.pin.is_none() && r.key == key)
+            (rows.iter()).find(|r| r.saved && r.pin.is_none() && r.key == key.as_str())
         };
         library::refresh_host_state(
             &self.stores.known.hosts,
@@ -1665,7 +1662,7 @@ impl ServiceState {
             &self.stores.known,
             &self.stores.catalog,
             &self.discovered,
-            |key| presence.online(key) || seed_up.as_deref() == Some(key),
+            |key| presence.online(key) || seed_up.as_ref() == Some(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
         )
@@ -1683,7 +1680,7 @@ fn build_rows(
     known: &trust::KnownHosts,
     catalog: &pf_client_core::presets::PresetsFile,
     discovered: &discovery::Adverts,
-    answered: impl Fn(&str) -> bool,
+    answered: impl Fn(&CardKey) -> bool,
     seed: Option<&HostRow>,
     here: impl Fn(&str) -> bool,
 ) -> Vec<HostRow> {
@@ -1700,16 +1697,12 @@ fn build_rows(
         .hosts
         .iter()
         .flat_map(|h| {
-            let key = if h.fp_hex.is_empty() {
-                format!("{}:{}", h.addr, h.port)
-            } else {
-                h.fp_hex.clone()
-            };
+            let key = h.card_key();
             let advert = discovered.values().find(|d| discovery::same_host(h, d));
             let online = answered(&key);
             let local = here(&h.fp_hex);
             let row = HostRow {
-                key: key.clone(),
+                key: key.as_str().into(),
                 id: h.id.clone(),
                 name: host_display_name(&h.name, &h.addr),
                 addr: h.addr.clone(),
@@ -1772,7 +1765,7 @@ fn build_rows(
                 .resolved_pins(catalog)
                 .into_iter()
                 .map(|p| HostRow {
-                    key: pf_console_ui::model::pinned_key(&key, &p.id),
+                    key: key.pinned(&p.id).as_str().into(),
                     pin: Some(chip(p)),
                     bound_preset: None,
                     ..row.clone()
@@ -1786,14 +1779,10 @@ fn build_rows(
         .values()
         .filter(|d| !known.hosts.iter().any(|h| discovery::same_host(h, d)))
         .map(|d| {
-            let key = if d.fp_hex.is_empty() {
-                format!("{}:{}", d.addr, d.port)
-            } else {
-                d.fp_hex.clone()
-            };
+            let key = CardKey::of_advert(d);
             let online = answered(&key);
             HostRow {
-                key,
+                key: key.as_str().into(),
                 // Discovered, not saved: no store record, so no id to point at.
                 id: None,
                 name: host_display_name(&d.name, &d.addr),
@@ -1832,7 +1821,7 @@ fn build_rows(
             .any(|r| r.addr == seed.addr && r.port == seed.port)
         {
             let mut seed = seed.clone();
-            seed.online = answered(&seed.key);
+            seed.online = answered(&CardKey::parse(&seed.key));
             rows.push(seed);
         }
     }

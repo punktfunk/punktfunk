@@ -4,6 +4,7 @@
 #[cfg(any(desktop, test))]
 use super::KnownHosts;
 use super::{hex, rekey_addr, same_pin, KnownHost};
+use crate::connect::CardKey;
 #[cfg(any(desktop, test))]
 use crate::host_list::{same_host, Adverts};
 use punktfunk_core::client::NativeClient;
@@ -17,31 +18,29 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// How often a front-end sweeps; a sleeping host shows Offline within one cycle.
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(12);
 
-/// Who answered a sweep as themselves, by card key: [`KnownHost::card_key`] for a saved host,
-/// the same rule for an advert. A front-end reads [`sweep`]'s; a screenshot scene or a test
-/// collects one from the card keys it stands in as answered.
+/// Who answered a sweep as themselves, by [`CardKey`]. A front-end draws [`sweep`]'s.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Presence {
-    online: BTreeSet<String>,
+    online: BTreeSet<CardKey>,
 }
 
 impl Presence {
+    /// A presence that stands in for a sweep in which the hosts of `answered` answered, for a
+    /// screenshot scene or a test. Nothing that draws a real host list builds one.
+    pub fn as_if_swept(answered: impl IntoIterator<Item = CardKey>) -> Presence {
+        Presence {
+            online: answered.into_iter().collect(),
+        }
+    }
+
     /// Whether the host of this card key answered as itself.
-    pub fn online(&self, key: &str) -> bool {
+    pub fn online(&self, key: &CardKey) -> bool {
         self.online.contains(key)
     }
 
     /// Whether the host of this advert answered as itself where it advertises.
     pub fn advert_online(&self, a: &DiscoveredHost) -> bool {
-        self.online(&advert_key(a))
-    }
-}
-
-impl FromIterator<String> for Presence {
-    fn from_iter<I: IntoIterator<Item = String>>(keys: I) -> Presence {
-        Presence {
-            online: keys.into_iter().collect(),
-        }
+        self.online(&CardKey::of_advert(a))
     }
 }
 
@@ -66,7 +65,7 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
         let saved_up = probe_known(&saved, timeout);
         (saved_up, fresh_up.join().unwrap_or_default())
     });
-    let keys = (saved.iter().map(KnownHost::card_key)).chain(fresh.into_iter().map(advert_key));
+    let keys = (saved.iter().map(CardKey::of)).chain(fresh.into_iter().map(CardKey::of_advert));
     let online = keys.zip(saved_up.into_iter().chain(fresh_up));
     Presence {
         online: online.filter_map(|(key, up)| up.then_some(key)).collect(),
@@ -84,15 +83,6 @@ fn sweep_asks<'a>(
     let matched = |a: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, a));
     let fresh = (adverts.values()).filter(|a| !matched(a));
     (saved.collect(), fresh.collect())
-}
-
-/// An advert's card key, by the rule of [`KnownHost::card_key`]: the pin, else `addr:port`.
-fn advert_key(a: &DiscoveredHost) -> String {
-    if a.fp_hex.is_empty() {
-        format!("{}:{}", a.addr, a.port)
-    } else {
-        a.fp_hex.clone()
-    }
 }
 
 /// Probe several hosts in parallel — wall-clock is ~one `timeout`, not the sum. Result
@@ -312,11 +302,11 @@ mod tests {
     #[test]
     fn an_advert_is_present_only_when_its_key_answered() {
         let mut a = crate::host_list::tests::host("den", "den.local.", "10.0.0.5");
-        let up: Presence = [a.fp_hex.clone()].into_iter().collect();
+        let up = Presence::as_if_swept([CardKey::parse(&a.fp_hex)]);
         assert!(up.advert_online(&a));
         assert!(!Presence::default().advert_online(&a));
         a.fp_hex.clear();
-        let typed: Presence = ["10.0.0.5:9777".to_string()].into_iter().collect();
+        let typed = Presence::as_if_swept([CardKey::parse("10.0.0.5:9777")]);
         assert!(
             typed.advert_online(&a),
             "an advert with no pin goes by its address"

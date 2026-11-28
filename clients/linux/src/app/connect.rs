@@ -1,6 +1,7 @@
 //! The connect flow: the trust gate, the session child's life, deep links and the console.
 
 use super::*;
+use pf_client_core::connect::CardKey;
 use pf_l10n::{client, common, desktop};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -50,19 +51,19 @@ impl Flight {
 /// each with one session at most.
 #[derive(Default)]
 pub(super) struct Flights {
-    pub(super) hosts: BTreeMap<String, Flight>,
+    pub(super) hosts: BTreeMap<CardKey, Flight>,
     /// The console or a speed test runs. The console owns the screen and the pads, a speed
     /// test owns the link, so neither shares the shell with a connect.
     alone: bool,
 }
 
 impl Flights {
-    pub(super) fn of(&mut self, key: &str) -> &mut Flight {
-        self.hosts.entry(key.to_string()).or_default()
+    pub(super) fn of(&mut self, key: &CardKey) -> &mut Flight {
+        self.hosts.entry(key.clone()).or_default()
     }
 
     /// `key`'s host can't take a connect now.
-    pub(super) fn busy(&self, key: &str) -> bool {
+    pub(super) fn busy(&self, key: &CardKey) -> bool {
         self.alone || self.hosts.get(key).is_some_and(Flight::busy)
     }
 
@@ -72,7 +73,7 @@ impl Flights {
     }
 
     /// Takes `key`'s slot for something that ends on its own. `false`: it is taken.
-    pub(super) fn hold(&mut self, key: &str) -> bool {
+    pub(super) fn hold(&mut self, key: &CardKey) -> bool {
         let free = !self.busy(key);
         if free {
             self.of(key).slot = Slot::Held;
@@ -81,7 +82,7 @@ impl Flights {
     }
 
     /// Frees a slot [`Flights::hold`] took.
-    pub(super) fn release(&mut self, key: &str) {
+    pub(super) fn release(&mut self, key: &CardKey) {
         let flight = self.of(key);
         if matches!(flight.slot, Slot::Held) {
             flight.slot = Slot::Free;
@@ -101,7 +102,7 @@ impl Flights {
 
     /// Ends `key`'s session, or every session with `None`. `terminate` records our own end on
     /// the child's handle, so an escalated kill does not read as a crash.
-    pub(super) fn terminate(&self, key: Option<&str>, grace: Duration) {
+    pub(super) fn terminate(&self, key: Option<&CardKey>, grace: Duration) {
         for (at, flight) in &self.hosts {
             if let (true, Slot::Session(child, _)) = (key.is_none_or(|k| k == at), &flight.slot) {
                 child.terminate(grace);
@@ -513,34 +514,35 @@ impl AppModel {
 mod tests {
     use super::*;
 
+    fn key(s: &str) -> CardKey {
+        CardKey::parse(s)
+    }
+
     /// A slot has one owner: a second taker is refused, and `release` frees only what `hold`
     /// took.
     #[test]
     fn the_slot_has_one_owner() {
-        let mut flights = Flights::default();
-        assert!(flights.hold("a"));
-        assert!(!flights.hold("a"));
-        flights.release("a");
-        assert!(!flights.busy("a"));
+        let (mut flights, a) = (Flights::default(), key("a"));
+        assert!(flights.hold(&a));
+        assert!(!flights.hold(&a));
+        flights.release(&a);
+        assert!(!flights.busy(&a));
 
-        flights.of("a").slot = Slot::Session(CancelHandle::default(), None);
-        assert!(!flights.hold("a"));
-        flights.release("a");
-        assert!(
-            flights.busy("a"),
-            "a session's slot is not `hold`'s to free"
-        );
+        flights.of(&a).slot = Slot::Session(CancelHandle::default(), None);
+        assert!(!flights.hold(&a));
+        flights.release(&a);
+        assert!(flights.busy(&a), "a session's slot is not `hold`'s to free");
     }
 
     /// A stream takes its own host only: a second host dials beside it.
     #[test]
     fn hosts_connect_side_by_side() {
-        let mut flights = Flights::default();
-        flights.of("a").slot = Slot::Session(CancelHandle::default(), Some("A".into()));
-        assert!(flights.busy("a"));
-        assert!(!flights.busy("b"));
-        assert!(flights.hold("b"));
-        flights.release("b");
+        let (mut flights, a, b) = (Flights::default(), key("a"), key("b"));
+        flights.of(&a).slot = Slot::Session(CancelHandle::default(), Some("A".into()));
+        assert!(flights.busy(&a));
+        assert!(!flights.busy(&b));
+        assert!(flights.hold(&b));
+        flights.release(&b);
         assert!(flights.any(), "the stream still runs");
     }
 
@@ -548,15 +550,15 @@ mod tests {
     /// until they end.
     #[test]
     fn the_console_and_a_speed_test_run_alone() {
-        let mut flights = Flights::default();
+        let (mut flights, a) = (Flights::default(), key("a"));
         assert!(flights.hold_alone());
         assert!(!flights.hold_alone());
-        assert!(flights.busy("a"));
-        assert!(!flights.hold("a"));
+        assert!(flights.busy(&a));
+        assert!(!flights.hold(&a));
         flights.release_alone();
         assert!(!flights.any());
 
-        flights.of("a").slot = Slot::Session(CancelHandle::default(), None);
+        flights.of(&a).slot = Slot::Session(CancelHandle::default(), None);
         assert!(!flights.hold_alone(), "a stream keeps the shell shared");
     }
 
@@ -565,13 +567,14 @@ mod tests {
     #[test]
     fn the_banner_follows_each_stream() {
         let mut flights = Flights::default();
-        for (key, name) in [("a", Some("Alpha")), ("b", Some("Beta")), ("c", None)] {
-            flights.of(key).slot = Slot::Session(CancelHandle::default(), name.map(str::to_string));
+        for (at, name) in [("a", Some("Alpha")), ("b", Some("Beta")), ("c", None)] {
+            let session = Slot::Session(CancelHandle::default(), name.map(str::to_string));
+            flights.of(&key(at)).slot = session;
         }
         assert_eq!(flights.streams(), (vec!["Alpha", "Beta"], false));
         assert_eq!(flights.live_sessions(), 3, "the dial counts for the button");
 
-        flights.terminate(Some("a"), Duration::ZERO);
+        flights.terminate(Some(&key("a")), Duration::ZERO);
         assert_eq!(flights.streams(), (vec!["Beta"], true));
         assert_eq!(flights.live_sessions(), 2);
         flights.terminate(None, Duration::ZERO);

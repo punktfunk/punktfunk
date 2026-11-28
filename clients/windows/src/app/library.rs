@@ -58,12 +58,15 @@ pub(crate) struct Shelf {
     profile: Option<String>,
 }
 
-/// A shelf's key from its host and preset, the same wherever a shelf is named.
+/// A shelf's key from its host and preset, the same wherever a shelf is named: the record's id,
+/// else its card key.
 pub(crate) fn shelf_key(host: &HostTarget, preset: Option<&str>) -> String {
-    let record = host.id.clone().unwrap_or_else(|| match &host.fp_hex {
-        Some(fp) if !fp.is_empty() => fp.clone(),
-        _ => format!("{}:{}", host.addr, host.port),
-    });
+    let card = || {
+        pf_client_core::connect::CardKey::of_target(host)
+            .as_str()
+            .into()
+    };
+    let record = host.id.clone().unwrap_or_else(card);
     match preset.filter(|p| !p.is_empty()) {
         Some(preset) => format!("{record}/{preset}"),
         None => record,

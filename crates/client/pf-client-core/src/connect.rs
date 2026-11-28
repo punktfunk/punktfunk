@@ -1,14 +1,77 @@
 //! The connect decisions every front-end shares, with no process, session pump or cache
-//! behind them (`design/client-architecture-split.md`): the dial target ([`HostTarget`]), the
-//! trust gate before a dial ([`trust_route`]), the route after an exit ([`exit_route`],
-//! [`ConnectAttempt`]), how a session exit reads ([`ConnectOutcome`]), the wake cadence
-//! ([`WakeWait`]) and where a waking host is asked and dialed ([`wake_asks`], [`woken_at`],
-//! pinned by `clients/shared/wake-vectors.json`).
+//! behind them (`design/client-architecture-split.md`): the key a host's card goes by
+//! ([`CardKey`]), the dial target ([`HostTarget`]), the trust gate before a dial
+//! ([`trust_route`]), the route after an exit ([`exit_route`], [`ConnectAttempt`]), how a
+//! session exit reads ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking
+//! host is asked and dialed ([`wake_asks`], [`woken_at`], pinned by
+//! `clients/shared/wake-vectors.json`).
 //!
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
 
-use crate::trust::{KnownHost, KnownHosts};
+use crate::trust::{same_pin, KnownHost, KnownHosts};
+use punktfunk_core::discovery::DiscoveredHost;
+
+/// The key a host's card, its presence and its connect go by: the pin, else `addr:port`, so
+/// unpinned records at two addresses never share one. A pinned-preset card's key is its host's
+/// key, a NUL, then the preset id, as `clients/shared/console-vectors.json` holds it. Only the
+/// constructors here build one: the console writes [`CardKey::as_str`] into its rows and takes
+/// a command's key back with [`CardKey::parse`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CardKey(String);
+
+impl CardKey {
+    fn by(pin: &str, addr: &str, port: u16) -> CardKey {
+        match pin.is_empty() {
+            true => CardKey(format!("{addr}:{port}")),
+            false => CardKey(pin.to_string()),
+        }
+    }
+
+    /// A saved record's key.
+    pub fn of(h: &KnownHost) -> CardKey {
+        CardKey::by(&h.fp_hex, &h.addr, h.port)
+    }
+
+    /// The key of the card a dial target came from.
+    pub fn of_target(t: &HostTarget) -> CardKey {
+        CardKey::by(t.pin().unwrap_or_default(), &t.addr, t.port)
+    }
+
+    /// The key of an advert's card, while no saved host matches it.
+    pub fn of_advert(d: &DiscoveredHost) -> CardKey {
+        CardKey::by(&d.fp_hex, &d.addr, d.port)
+    }
+
+    /// The key of this host's card for the preset `preset_id`.
+    pub fn pinned(&self, preset_id: &str) -> CardKey {
+        CardKey(format!("{}\u{0}{preset_id}", self.0))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// A key as a console row or command carries it.
+    pub fn parse(s: &str) -> CardKey {
+        CardKey(s.to_string())
+    }
+}
+
+impl KnownHosts {
+    /// Index of the record a card key names: the record pinned to it ([`same_pin`]), else the
+    /// placeholder at its `addr:port`, never a record pinned at that address. A pinned-preset
+    /// card's key names its host.
+    pub fn index_of_key(&self, key: &CardKey) -> Option<usize> {
+        let host = key.0.split('\0').next().unwrap_or_default();
+        (self.hosts.iter())
+            .position(|h| same_pin(&h.fp_hex, host) == Some(true))
+            .or_else(|| {
+                let (addr, port) = host.rsplit_once(':')?;
+                self.placeholder_at(addr, port.parse().ok()?)
+            })
+    }
+}
 
 /// Dial target as values. A plan-holder has no [`KnownHost`] in hand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -568,16 +631,8 @@ pub(crate) mod tests {
             fp_hex: fp.into(),
             ..crate::host_list::tests::host("den", "den.local.", "10.0.0.5")
         };
-        // The formulas the GTK shell's request, the sweep and the console's rows write today.
-        let of_target = |t: &HostTarget| {
-            (t.pin()).map_or_else(|| format!("{}:{}", t.addr, t.port), str::to_string)
-        };
-        let of_advert = |d: &DiscoveredHost| match d.fp_hex.is_empty() {
-            true => format!("{}:{}", d.addr, d.port),
-            false => d.fp_hex.clone(),
-        };
-        let pinned = |key: &str, preset: &str| format!("{key}\u{0}{preset}");
-        let card = |h: &KnownHost| of_target(&HostTarget::from(h));
+        let card = |h: &KnownHost| CardKey::of_target(&HostTarget::from(h));
+        let of_target = |t: HostTarget| CardKey::of_target(&t);
         let night = format!("{pin}\u{0}night");
         for (shape, got, want) in [
             ("pinned record", desk.card_key(), pin.as_str()),
@@ -586,54 +641,52 @@ pub(crate) mod tests {
             ("unpinned card", card(&typed), "10.0.0.2:9777"),
             (
                 "advert",
-                of_target(&at("10.0.0.5", Some(&pin))),
+                of_target(at("10.0.0.5", Some(&pin))),
                 pin.as_str(),
             ),
             (
                 "advert, no pin",
-                of_target(&at("10.0.0.5", None)),
+                of_target(at("10.0.0.5", None)),
                 "10.0.0.5:9777",
             ),
-            ("typed", of_target(&at("10.0.0.9", None)), "10.0.0.9:9777"),
-            ("advert's own", of_advert(&advert(&pin)), pin.as_str()),
+            ("typed", of_target(at("10.0.0.9", None)), "10.0.0.9:9777"),
+            (
+                "advert's own",
+                CardKey::of_advert(&advert(&pin)),
+                pin.as_str(),
+            ),
             (
                 "advert's own, no pin",
-                of_advert(&advert("")),
+                CardKey::of_advert(&advert("")),
                 "10.0.0.5:9777",
             ),
             (
                 "pinned-preset card",
-                pinned(&desk.card_key(), "night"),
+                desk.card_key().pinned("night"),
                 &night,
             ),
         ] {
-            assert_eq!(got, want, "{shape}");
+            assert_eq!(got.as_str(), want, "{shape}");
         }
         let raw = include_str!("../../../../clients/shared/console-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         for case in file["pinned_key"].as_array().expect("pinned_key cases") {
             let s = |k: &str| case[k].as_str().expect("a string");
-            assert_eq!(pinned(s("host"), s("preset")), s("key"));
+            assert_eq!(
+                CardKey::parse(s("host")).pinned(s("preset")).as_str(),
+                s("key")
+            );
         }
 
-        // The console's lookup of a key a command carries back.
-        let index_of = |key: &str| {
-            let key = key.split('\0').next().unwrap_or(key);
-            (known.hosts.iter())
-                .position(|h| !h.fp_hex.is_empty() && h.fp_hex == key)
-                .or_else(|| {
-                    let (addr, port) = key.rsplit_once(':')?;
-                    known.placeholder_at(addr, port.parse().ok()?)
-                })
-        };
         for (key, want) in [
             (desk.card_key(), Some(0)),
             (typed.card_key(), Some(1)),
-            (pinned(&other, "night"), Some(2)),
-            ("10.0.0.3:9777".into(), None), // a pin is saved there, no placeholder
-            ("ef".repeat(32), None),
+            (CardKey::parse(&other).pinned("night"), Some(2)),
+            (CardKey::parse("10.0.0.3:9777"), None), // a pin is saved there, no placeholder
+            (CardKey::parse(&"ef".repeat(32)), None),
         ] {
-            assert_eq!(index_of(&key), want, "{key:?}");
+            let back = CardKey::parse(key.as_str());
+            assert_eq!(known.index_of_key(&back), want, "{key:?}");
         }
     }
 

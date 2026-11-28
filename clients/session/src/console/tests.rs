@@ -62,7 +62,7 @@ fn rows_of(
         &trust::KnownHosts { hosts },
         catalog,
         &adverts(list),
-        |key| up.contains(&key),
+        |key| up.contains(&key.as_str()),
         seed,
         |_| false,
     )
@@ -307,28 +307,6 @@ fn a_seed_stays_until_the_store_or_an_advert_covers_it() {
     );
     assert_eq!(advertised.len(), 1);
     assert!(!advertised[0].saved);
-}
-
-/// A row key names a pinned record by its fingerprint and a placeholder by `addr:port`; a
-/// pinned record at that address is another identity. A card's key carries its preset past
-/// a NUL, which the lookup drops.
-#[test]
-fn a_row_key_finds_its_record() {
-    let known = trust::KnownHosts {
-        hosts: vec![
-            saved("Pinned", "10.0.0.2", &fp('a')),
-            saved("Typed", "10.0.0.2", ""),
-            saved("Other", "10.0.0.3", &fp('b')),
-        ],
-    };
-    assert_eq!(index_for_key(&known, &fp('a')), Some(0));
-    assert_eq!(index_for_key(&known, "10.0.0.2:9777"), Some(1));
-    assert_eq!(
-        index_for_key(&known, &pinned_key(&fp('b'), "night")),
-        Some(2)
-    );
-    assert_eq!(index_for_key(&known, "10.0.0.3:9777"), None);
-    assert_eq!(index_for_key(&known, &fp('c')), None);
 }
 
 /// The rows every client builds from its saved and discovered hosts, from the vector file the
