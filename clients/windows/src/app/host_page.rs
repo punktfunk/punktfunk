@@ -17,7 +17,7 @@ use pf_client_core::display_targets::{self, ScreenRow};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::host_status::Status;
 use pf_client_core::orchestrate::{self, HostTarget};
-use pf_client_core::start::{self, StartIn};
+use pf_client_core::start::StartIn;
 use pf_client_core::trust::KnownHost;
 use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop, host};
@@ -373,7 +373,7 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         body.extend(screen_groups(svc, k, &target, &presets, online));
     }
     body.extend(connection_group(page, props, k, &target, &msgs));
-    body.extend(pairing_group(svc, k, &known, &settings, &target, &msgs));
+    body.extend(pairing_group(svc, k, &settings, &target, &msgs));
     body.extend(power_group(svc, k, &target, online, &msgs));
     // The upload authenticates with the paired identity, to a host that answers.
     let logs = action_row(
@@ -760,12 +760,11 @@ fn connection_group(
     group(pal, client::hostcard_section_connection(), rows, None)
 }
 
-/// Whether this device is paired with the host, and what follows from it: the default host,
-/// who plays, and unpairing.
+/// Whether this device is paired with the host, and what follows from it: the default host as
+/// the player chose it, who plays, and unpairing.
 fn pairing_group(
     svc: &Svc,
     k: &KnownHost,
-    known: &KnownHosts,
     settings: &Settings,
     target: &Target,
     msgs: &Callback<PageMsg>,
@@ -807,9 +806,7 @@ fn pairing_group(
         ),
     ];
     if k.paired {
-        // The host Start in opens on: the explicit pointer, or the only paired host unasked.
-        let default = start::default_host(settings, known)
-            .is_some_and(|i| known.hosts[i].id == k.id && k.id.is_some());
+        let default = hosts::chose_default(settings, k);
         let record = k.id.clone();
         rows.push(row(
             pal,

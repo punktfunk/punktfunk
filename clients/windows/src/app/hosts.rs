@@ -205,6 +205,12 @@ pub(super) fn connect_saved(svc: &Svc, target: Target, online: bool) {
     }
 }
 
+/// Whether `k` is the default host the player chose: the saved pointer names it. With one paired
+/// host and nothing chosen there is none, though Start in opens that host.
+pub(super) fn chose_default(settings: &Settings, k: &KnownHost) -> bool {
+    k.id.is_some() && settings.default_host == k.id
+}
+
 /// Whether `host` is this device's own host, by the probe sweep's loopback ask.
 pub(super) fn is_here(host: &HostTarget) -> bool {
     (host.pin()).is_some_and(pf_client_core::trust::local::is_this_device)
@@ -1076,14 +1082,10 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
             .collect();
         host_order::arrange(&mut cards, &settings);
         let grouping = host_order::grouping(&settings);
-        // The host Start in opens on: the explicit pointer, or the only paired host.
-        let default = pf_client_core::start::default_host(&settings, &known)
-            .and_then(|i| known.hosts[i].id.clone());
         let mut bands: Vec<(Option<host_order::Band>, Vec<View>)> = Vec::new();
         for c in &cards {
             let band = host_order::band_of(c, grouping);
-            let is_default = default.is_some() && c.host.id == default;
-            let card = saved_card(props, c, &presets, is_default);
+            let card = saved_card(props, c, &presets, chose_default(&settings, c.host));
             match bands.last_mut() {
                 Some((b, cards)) if *b == band => cards.push(card),
                 _ => bands.push((band, vec![card])),
@@ -1307,6 +1309,21 @@ mod tests {
         // A pinned card: library, link, the separator, unpin.
         assert_eq!(labels(&pinned_menu_rows(&host(true, false, false))), 4);
         assert_eq!(labels(&pinned_menu_rows(&host(false, false, false))), 3);
+    }
+
+    /// The star and the host page's switch mark the host the player chose, never the only paired
+    /// host nobody chose (B8), nor a record without an id.
+    #[test]
+    fn the_default_is_the_host_a_player_chose() {
+        let k = host(true, false, false);
+        assert!(!chose_default(&Settings::default(), &k), "nothing chosen");
+        let chosen = Settings {
+            default_host: k.id.clone(),
+            ..Settings::default()
+        };
+        assert!(chose_default(&chosen, &k));
+        let old = KnownHost { id: None, ..k };
+        assert!(!chose_default(&Settings::default(), &old));
     }
 
     /// A card's second line is one text: the status, then what follows it after a dot. A
