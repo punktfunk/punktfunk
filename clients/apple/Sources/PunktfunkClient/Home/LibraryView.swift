@@ -727,7 +727,7 @@ struct LibraryView: View {
             game: game, artLoader: artLoader, selected: isKeyCursor(game),
             isRunning: shelf.running[game.id] != nil,
             badge: TileBadge.forTitle(game.install, download: shelf.downloads[game.id]),
-            caption: caption, frameID: frameID, artRound: shelf.artRound)
+            caption: caption, hostName: shelfTitle, frameID: frameID, artRound: shelf.artRound)
     }
 
     /// A title's own acts, one level below a host card's (design §2.5).
@@ -1206,6 +1206,8 @@ struct GameCard: View {
     var badge: TileBadge? = nil
     /// What the current sort or row says about the title: its last play, its play time.
     var caption: String? = nil
+    /// The shelf's host, named under its desktop tile: that tile is from no store.
+    var hostName: String? = nil
     /// The key the poster publishes its rect under (`TileFrames`); the entry's id when nil.
     var frameID: String? = nil
     /// The shelf's art round (`PosterImage.round`).
@@ -1267,11 +1269,17 @@ struct GameCard: View {
                 #if !os(tvOS)
                 .help(game.title)
                 #endif
-            Text(game.tileMeta(stat: caption))
+            Text(meta)
                 .font(.geist(Self.captionSize, relativeTo: .caption2))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
+    }
+
+    /// Where the title is from; the host's own desktop tile names the host.
+    private var meta: String {
+        if game.id == LibraryCollation.desktopID, let hostName { return hostName }
+        return game.tileMeta(stat: caption)
     }
 
     private var poster: some View {
