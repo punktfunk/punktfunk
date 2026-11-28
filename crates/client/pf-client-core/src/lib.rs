@@ -94,7 +94,10 @@ pub mod deeplink;
 // Where a bare launch opens (`design/default-host.md`). One resolver, held to the Swift/Kotlin ports by a shared vector file.
 #[cfg(portable)]
 pub mod start;
-// Connect, the wake state machine, and the session spawn + stdout contract (`design/client-architecture-split.md`).
+// The connect decisions without a process: dial target, trust and exit routes, outcome, wake cadence.
+#[cfg(portable)]
+pub mod connect;
+// Connect plans, the session spawn + stdout contract, the blocking wake (`design/client-architecture-split.md`). Re-exports `connect`.
 #[cfg(desktop)]
 pub mod orchestrate;
 // Session grant snapshot, overlay chip, and AccessUpdate toast (`design/per-client-access.md`).
