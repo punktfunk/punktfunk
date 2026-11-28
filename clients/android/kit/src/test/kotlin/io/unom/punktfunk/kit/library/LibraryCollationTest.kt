@@ -1,9 +1,11 @@
 package io.unom.punktfunk.kit.library
 
+import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.library.LibraryGroupKey.Launchers
 import io.unom.punktfunk.kit.library.LibraryGroupKey.Platform
 import io.unom.punktfunk.kit.library.LibraryGroupKey.Store
+import io.unom.punktfunk.kit.say
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -130,6 +132,25 @@ class LibraryCollationTest {
             val got = e.badgeLabel
             // A message has no words off-device: it must be the store's own label, worded by the table.
             val words = (got as? Say.Text)?.value ?: storeLabels.getValue(e.store).also { assertEquals(e.storeLabel, got) }
+            assertEquals(c.toString(), c.getString("out"), words)
+        }
+    }
+
+    @Test
+    fun tileMetaMatchesTheVectors() {
+        for (c in vectors.getJSONArray("tile_meta").objects()) {
+            val e = entry(
+                "x", store = c.getString("store"), platform = c.optText("platform"),
+                role = if (c.getBoolean("launcher")) "launcher" else null,
+            )
+            // Off-device a message has no words: "Launcher" is the English, a store's is the table's.
+            val words = e.tileMeta(c.optText("stat")).joinToString(" · ") { part ->
+                when {
+                    part is Say.Text -> part.value
+                    part == say(R.string.lib_launcher) -> "Launcher"
+                    else -> storeLabels.getValue(e.store).also { assertEquals(e.storeLabel, part) }
+                }
+            }
             assertEquals(c.toString(), c.getString("out"), words)
         }
     }

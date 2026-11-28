@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.unom.punktfunk.components.HostLine
+import io.unom.punktfunk.components.HostTileState
 import io.unom.punktfunk.console.SkiaConsole
 import io.unom.punktfunk.kit.library.GameStats
 import io.unom.punktfunk.kit.library.LibraryGroupBy
@@ -84,5 +85,29 @@ class LibraryLayoutTest {
         assertEquals(HostLine.NotPaired, line(pinned = false, playing = "Halo"))
         assertEquals(HostLine.OfflineWakes, line(online = false, wakes = true))
         assertEquals(HostLine.Offline, line(online = false, playing = "Halo"))
+    }
+
+    /** The cases of `pf_client_core::host_status`'s own test. */
+    @Test
+    fun a_tile_says_whether_the_host_answers() {
+        assertEquals(HostTileState.Lit, HostLine.Online.tile(paired = true))
+        assertEquals(HostTileState.Lit, HostLine.Playing("Hades").tile(paired = true))
+        assertEquals(HostTileState.Lit, HostLine.Connecting.tile(paired = true))
+        assertEquals(HostTileState.Asleep, HostLine.Offline.tile(paired = true))
+        assertEquals(HostTileState.Asleep, HostLine.OfflineWakes.tile(paired = true))
+        assertEquals(HostTileState.Outline, HostLine.NotPaired.tile(paired = false))
+        assertEquals("a first connect stays an outline", HostTileState.Outline, HostLine.Connecting.tile(paired = false))
+        assertEquals("asleep beats unpaired", HostTileState.Asleep, HostLine.Offline.tile(paired = false))
+    }
+
+    /** At xxhdpi, inside the screen's 20 dp margins, with the compact 96 dp minimum and 12 dp gap. */
+    @Test
+    fun a_row_tile_is_a_grid_column() {
+        fun px(dp: Int) = dp * 3
+        // Three across, from a 360 dp phone to a 411 dp one.
+        assertEquals(296, gridColumn(px(360 - 40), px(96), px(12)))
+        assertEquals(347, gridColumn(px(411 - 40), px(96), px(12)))
+        // Narrower than one minimum: one column, the whole width.
+        assertEquals(px(50), gridColumn(px(50), px(96), px(12)))
     }
 }

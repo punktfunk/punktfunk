@@ -185,7 +185,7 @@ internal fun ConnectGrid(
                             // A pinned card connects with its preset; the host's own follows the binding.
                             onConnect = { onConnect(kh, pin?.id) },
                             onDetails = if (pin == null) ({ onDetails(kh) }) else null,
-                            filled = kh.fpHex.isNotEmpty(),
+                            paired = kh.fpHex.isNotEmpty(),
                             presetLabel = shown?.name,
                             presetProminent = pin != null,
                             accent = accentColor(shown?.accent),
@@ -210,13 +210,13 @@ internal fun ConnectGrid(
                     items(discoveredUnsaved, key = { "disc-${it.key}" }) { dh ->
                         HostCard(
                             name = dh.name,
-                            status = if (dh.pairingRequired) HostLine.PairingRequired else HostLine.Found,
+                            status = null,
                             os = dh.os,
                             enabled = !connecting,
                             onConnect = { onConnectDiscovered(dh) },
-                            filled = false,
-                            // No name of its own yet, so the address tells two apart.
+                            // The section's title says it was found; the address tells two apart.
                             address = "${dh.host}:${dh.port}",
+                            pairsFirst = dh.pairingRequired,
                         )
                     }
                 }
