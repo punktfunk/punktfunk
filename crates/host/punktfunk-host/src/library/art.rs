@@ -20,6 +20,7 @@ mod windows;
 use self::windows as plat;
 #[cfg(not(windows))]
 mod posix;
+pub(crate) use self::plat::final_path_of;
 #[cfg(not(windows))]
 use self::posix as plat;
 

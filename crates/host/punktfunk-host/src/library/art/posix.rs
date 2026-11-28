@@ -26,14 +26,14 @@ pub(super) fn extra_roots() -> Vec<PathBuf> {
 /// Link-resolved path of the object `f` is open on. Re-run confinement on that object, not on
 /// a path that a rename after open could retarget.
 #[cfg(target_os = "linux")]
-pub(super) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
+pub(crate) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
     use std::os::fd::AsRawFd as _;
     std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()
 }
 
 /// macOS twin: `F_GETPATH`.
 #[cfg(not(target_os = "linux"))]
-pub(super) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
+pub(crate) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::ffi::OsStrExt as _;
     let mut buf = [0u8; libc::PATH_MAX as usize];

@@ -6884,6 +6884,417 @@
         "x-scope": "profile-exec"
       }
     },
+    "/api/v1/plugin-access/net/change": {
+      "post": {
+        "tags": [
+          "plugin-access"
+        ],
+        "summary": "Make, move or remove in a network folder",
+        "description": "`mkdir` makes the parents too. `remove` takes a file, or a folder with everything in it; a\nmissing path is fine. `rename` needs both ends in write grants. The grant's own folder is\nnever moved or removed.",
+        "operationId": "changePluginNet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "An unknown `op`, a `rename` without `to`, or a path that isn't absolute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The shared runner token, or a path outside the plugin's writable network grants (`net_not_granted`) or refused by the share (`net_denied`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing to rename (`net_missing`); without a code, a host that serves no network folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nobody is signed in on the host, or the share didn't answer: `params.reason` is `signed_out` or `offline`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      }
+    },
+    "/api/v1/plugin-access/net/file": {
+      "get": {
+        "tags": [
+          "plugin-access"
+        ],
+        "summary": "Read a chunk of a file in a network folder",
+        "description": "At most 8 MiB from `offset`. `x-pf-size` carries the file's size on every answer; from the end\non, or with `length` 0, the body is empty.",
+        "operationId": "readPluginNetFile",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The file, absolute, in the plugin's own spelling.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Where the read starts.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "length",
+            "in": "query",
+            "description": "The most bytes it reads, at most and by default 8 MiB.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes read",
+            "headers": {
+              "x-pf-size": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The file's size in bytes"
+              }
+            },
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "description": "The path isn't absolute, or names a folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The shared runner token, or a path outside the plugin's network grants (`net_not_granted`) or refused by the share (`net_denied`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file (`net_missing`); without a code, a host that serves no network folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nobody is signed in on the host, or the share didn't answer: `params.reason` is `signed_out` or `offline`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      },
+      "put": {
+        "tags": [
+          "plugin-access"
+        ],
+        "summary": "Write a chunk of a file in a network folder",
+        "description": "A body of at most 8 MiB. `offset` 0 creates the file or empties it first, an empty body\nincluded; any other offset must equal the file's size. A caller owns atomicity: write\n`x.part`, then rename it.",
+        "operationId": "writePluginNetFile",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The file, absolute, in the plugin's own spelling.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "0 creates the file or empties it; any other value is the file's size, and the body goes on\nits end.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The file's size after the write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetWritten"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path isn't absolute, or `offset` is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The shared runner token, or a path outside the plugin's writable network grants (`net_not_granted`) or refused by the share (`net_denied`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such folder, or no such file for a later chunk (`net_missing`); without a code, a host that serves no network folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`offset` isn't the file's size (`net_offset`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 8 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nobody is signed in on the host, or the share didn't answer: `params.reason` is `signed_out` or `offline`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      }
+    },
+    "/api/v1/plugin-access/net/tree": {
+      "get": {
+        "tags": [
+          "plugin-access"
+        ],
+        "summary": "List a network folder for the calling plugin",
+        "description": "`path` and what lies below it, depth first, as the person signed in on the host sees it.\nFiles and folders only: a link or reparse point is neither listed nor followed, and a folder\nthat can't be read lists nothing. At most 200 000 entries, then `truncated`.",
+        "operationId": "getPluginNetTree",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "The folder or file, absolute, in the plugin's own spelling (`Z:\\roms` or UNC).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "description": "Levels below `path`: 0 lists nothing, 1 what the folder holds, at most 32.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The path and what lies below it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetTree"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path isn't absolute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The shared runner token, or a path outside the plugin's network grants (`net_not_granted`) or refused by the share (`net_denied`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or folder (`net_missing`); without a code, a host that serves no network folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nobody is signed in on the host, or the share didn't answer: `params.reason` is `signed_out` or `offline`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "profile-exec"
+      }
+    },
     "/api/v1/plugin-access/requests": {
       "get": {
         "tags": [
@@ -17702,6 +18113,149 @@
               "null"
             ],
             "example": "1234"
+          }
+        }
+      },
+      "NetChange": {
+        "type": "object",
+        "required": [
+          "op",
+          "path"
+        ],
+        "properties": {
+          "op": {
+            "$ref": "#/components/schemas/NetChangeOp",
+            "description": "`mkdir` makes the parents too; `remove` takes a file or a folder with everything in it, and\na missing path is fine; `rename` moves `path` to `to`, replacing a file there."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute, in the plugin's own spelling."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where `rename` moves `path`. Both ends need a write grant."
+          }
+        }
+      },
+      "NetChangeOp": {
+        "type": "string",
+        "enum": [
+          "mkdir",
+          "rename",
+          "remove"
+        ]
+      },
+      "NetEntry": {
+        "type": "object",
+        "description": "One file or folder below the listed one.",
+        "required": [
+          "path",
+          "dir",
+          "size",
+          "mtime_ms"
+        ],
+        "properties": {
+          "dir": {
+            "type": "boolean"
+          },
+          "mtime_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last written, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to the listed folder, `/`-separated."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes; 0 for a folder.",
+            "minimum": 0
+          }
+        }
+      },
+      "NetKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "dir"
+        ]
+      },
+      "NetStat": {
+        "type": "object",
+        "description": "What the listed path is itself.",
+        "required": [
+          "kind",
+          "size",
+          "mtime_ms"
+        ],
+        "properties": {
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes the desk user may still write on the share: a folder's, when the share tells.",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NetKind"
+          },
+          "mtime_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last written, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes; 0 for a folder.",
+            "minimum": 0
+          }
+        }
+      },
+      "NetTree": {
+        "type": "object",
+        "description": "The listed path, and what lies below it, depth first.",
+        "required": [
+          "root",
+          "entries",
+          "truncated"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetEntry"
+            }
+          },
+          "root": {
+            "$ref": "#/components/schemas/NetStat"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The listing stopped at its 200 000 entries."
+          }
+        }
+      },
+      "NetWritten": {
+        "type": "object",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The file's size after the write.",
+            "minimum": 0
           }
         }
       },

@@ -55,6 +55,7 @@ mod person_session;
 mod pipes;
 mod plugin_access;
 mod plugin_channel;
+mod plugin_net;
 mod plugins;
 mod profiles;
 mod scope;
@@ -627,7 +628,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(plugin_channel::attach))
         .routes(routes!(plugins::ingest_plugin_logs))
         // GET and POST share the path — one `routes!` (same-path merge). The plugin lane
-        // reaches these two only; the overview and the decision stay admin by allowlist.
+        // reaches these two and `net/*`; the overview and the decision stay admin by allowlist.
         .routes(routes!(
             plugin_access::get_plugin_access_requests,
             plugin_access::request_plugin_access
@@ -635,6 +636,20 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(plugin_access::get_plugin_access))
         .routes(routes!(plugin_access::decide_plugin_access))
         .routes(routes!(plugin_access::release_plugin_access))
+        .routes(routes!(plugin_net::get_net_tree))
+        .routes(routes!(plugin_net::change_net))
+        // A chunk is up to 8 MiB, past axum's 2 MB default. Each plugin's pipe serves this same
+        // router, so the limit holds there too.
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(
+                    plugin_net::read_net_file,
+                    plugin_net::write_net_file
+                ))
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::plugins::netfs::MAX_CHUNK,
+                )),
+        )
         .routes(routes!(emulators::get_emulators))
         .routes(routes!(emulators::get_emulator_registry))
         .routes(routes!(emulators::install_emulator))

@@ -125,8 +125,8 @@ const FORM_INVALID: &str =
 /// A sentence for the person: the code of its host message `apierr_<code>`, and its English.
 type Said = (&'static str, &'static str);
 
-/// The sentence for a network folder the operator's yes couldn't check.
-fn net_said(refusal: NetRefusal) -> (StatusCode, Said) {
+/// The sentence for a network folder the operator's yes, or a plugin's call, couldn't reach.
+pub(super) fn net_said(refusal: NetRefusal) -> (StatusCode, Said) {
     match refusal {
         NetRefusal::SignedOut => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -173,11 +173,13 @@ fn store_err(e: std::io::Error, what: &str) -> Response {
 }
 
 /// The caller's plugin id; `None` is the shared runner token, which carries no identity.
-fn caller_id(who: Option<Extension<crate::mgmt::auth::PluginIdentity>>) -> Option<String> {
+pub(super) fn caller_id(
+    who: Option<Extension<crate::mgmt::auth::PluginIdentity>>,
+) -> Option<String> {
     who.map(|Extension(w)| w.0)
 }
 
-fn no_identity() -> Response {
+pub(super) fn no_identity() -> Response {
     api_error(
         StatusCode::FORBIDDEN,
         "folder access requests need a plugin's own token — the shared runner token carries no identity",

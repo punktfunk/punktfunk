@@ -73,7 +73,7 @@ fn steam_art_roots() -> Vec<PathBuf> {
 
 /// Windows twin of Linux `final_path_of`: `GetFinalPathNameByHandleW` in normalized DOS form,
 /// which carries the same `\\?\` prefix `canonicalize` produces, so `starts_with` matches.
-pub(super) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
+pub(crate) fn final_path_of(f: &std::fs::File) -> Option<std::path::PathBuf> {
     use ::windows::Win32::Foundation::HANDLE;
     use ::windows::Win32::Storage::FileSystem::{
         GetFinalPathNameByHandleW, GETFINALPATHNAMEBYHANDLE_FLAGS,
