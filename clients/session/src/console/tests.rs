@@ -136,6 +136,29 @@ fn a_saved_host_that_moved_is_not_listed_twice() {
     assert_eq!(r.len(), 1);
 }
 
+/// A host that advertises under a second mDNS instance name (a conflict suffix) is still one
+/// host key. Today the console keeps one row per instance name.
+#[test]
+fn one_host_under_two_instance_names() {
+    let mut svc = service(&LibraryShared::default());
+    for name in ["Den", "Den (2)"] {
+        let den = discovery::DiscoveredHost {
+            fullname: format!("{name}._punktfunk._udp.local."),
+            ..advert("Den", "10.0.0.5", &fp('c'))
+        };
+        svc.on_discovery(discovery::DiscoveryEvent::Resolved(den));
+    }
+    let r = build_rows(
+        &trust::KnownHosts::default(),
+        &PresetsFile::default(),
+        &svc.discovered,
+        &HashMap::new(),
+        None,
+        |_| false,
+    );
+    assert_eq!(r.len(), 2);
+}
+
 #[test]
 fn discovered_hosts_follow_the_saved_ones_sorted_by_name() {
     let r = rows(
