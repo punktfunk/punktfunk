@@ -540,6 +540,103 @@ pub(crate) mod tests {
         }
     }
 
+    /// The key a host's card, its presence and its connect go by, for every shape a host comes
+    /// in: the pin, else `addr:port`, and a pinned-preset card's preset past a NUL
+    /// (`clients/shared/console-vectors.json`). A key a console command carries back names its
+    /// record: the pin, else the placeholder at that address, never another pin saved there
+    /// (2baeaf8, 75accd5, a2f891e).
+    #[test]
+    fn card_key_table() {
+        use punktfunk_core::discovery::DiscoveredHost;
+        let (pin, other) = ("ab".repeat(32), "cd".repeat(32));
+        let desk = host("Desk", "10.0.0.2", "1", &pin);
+        let typed = host("Typed", "10.0.0.2", "2", "");
+        let known = KnownHosts {
+            hosts: vec![
+                desk.clone(),
+                typed.clone(),
+                host("Den", "10.0.0.3", "3", &other),
+            ],
+        };
+        let at = |addr: &str, fp: Option<&str>| HostTarget {
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: fp.map(str::to_string),
+            ..Default::default()
+        };
+        let advert = |fp: &str| DiscoveredHost {
+            fp_hex: fp.into(),
+            ..crate::host_list::tests::host("den", "den.local.", "10.0.0.5")
+        };
+        // The formulas the GTK shell's request, the sweep and the console's rows write today.
+        let of_target = |t: &HostTarget| {
+            (t.pin()).map_or_else(|| format!("{}:{}", t.addr, t.port), str::to_string)
+        };
+        let of_advert = |d: &DiscoveredHost| match d.fp_hex.is_empty() {
+            true => format!("{}:{}", d.addr, d.port),
+            false => d.fp_hex.clone(),
+        };
+        let pinned = |key: &str, preset: &str| format!("{key}\u{0}{preset}");
+        let card = |h: &KnownHost| of_target(&HostTarget::from(h));
+        let night = format!("{pin}\u{0}night");
+        for (shape, got, want) in [
+            ("pinned record", desk.card_key(), pin.as_str()),
+            ("unpinned record", typed.card_key(), "10.0.0.2:9777"),
+            ("saved card", card(&desk), pin.as_str()),
+            ("unpinned card", card(&typed), "10.0.0.2:9777"),
+            (
+                "advert",
+                of_target(&at("10.0.0.5", Some(&pin))),
+                pin.as_str(),
+            ),
+            (
+                "advert, no pin",
+                of_target(&at("10.0.0.5", None)),
+                "10.0.0.5:9777",
+            ),
+            ("typed", of_target(&at("10.0.0.9", None)), "10.0.0.9:9777"),
+            ("advert's own", of_advert(&advert(&pin)), pin.as_str()),
+            (
+                "advert's own, no pin",
+                of_advert(&advert("")),
+                "10.0.0.5:9777",
+            ),
+            (
+                "pinned-preset card",
+                pinned(&desk.card_key(), "night"),
+                &night,
+            ),
+        ] {
+            assert_eq!(got, want, "{shape}");
+        }
+        let raw = include_str!("../../../../clients/shared/console-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for case in file["pinned_key"].as_array().expect("pinned_key cases") {
+            let s = |k: &str| case[k].as_str().expect("a string");
+            assert_eq!(pinned(s("host"), s("preset")), s("key"));
+        }
+
+        // The console's lookup of a key a command carries back.
+        let index_of = |key: &str| {
+            let key = key.split('\0').next().unwrap_or(key);
+            (known.hosts.iter())
+                .position(|h| !h.fp_hex.is_empty() && h.fp_hex == key)
+                .or_else(|| {
+                    let (addr, port) = key.rsplit_once(':')?;
+                    known.placeholder_at(addr, port.parse().ok()?)
+                })
+        };
+        for (key, want) in [
+            (desk.card_key(), Some(0)),
+            (typed.card_key(), Some(1)),
+            (pinned(&other, "night"), Some(2)),
+            ("10.0.0.3:9777".into(), None), // a pin is saved there, no placeholder
+            ("ef".repeat(32), None),
+        ] {
+            assert_eq!(index_of(&key), want, "{key:?}");
+        }
+    }
+
     /// A stored pin dials; a new fingerprint where another is pinned asks for a PIN even
     /// under `pair=optional`; a placeholder holds no pin to change.
     #[test]
