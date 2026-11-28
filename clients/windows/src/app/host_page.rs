@@ -21,7 +21,6 @@ use pf_client_core::start::{self, StartIn};
 use pf_client_core::trust::KnownHost;
 use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop, host};
-use std::collections::HashMap;
 use std::rc::Rc;
 use windows_reactor::*;
 
@@ -34,8 +33,8 @@ pub(crate) struct HostPageProps {
     pub(crate) svc: Svc,
     pub(crate) who: HostRef,
     pub(crate) hosts: Adverts,
-    /// Saved hosts the probe sweep reached, keyed by `KnownHost::card_key`.
-    pub(crate) probed: HashMap<String, bool>,
+    /// Who answered the last probe sweep as themselves.
+    pub(crate) probed: crate::trust::Presence,
     /// Bumped when a store write changes what the page shows.
     pub(crate) hosts_rev: u64,
     /// The width the page has beside the pane.
@@ -358,7 +357,7 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         return notice_page(pal, None, client::lib_host_not_saved(), "", Vec::new());
     };
     let settings = Settings::load();
-    let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
+    let online = props.probed.online(&k.card_key());
     let status = hosts::status_of(k, online, settings.auto_wake);
     let target = Target {
         host: HostTarget::from(k),

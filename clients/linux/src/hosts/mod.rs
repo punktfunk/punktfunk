@@ -144,12 +144,10 @@ pub struct HostsPage {
     nav: adw::NavigationView,
     sender: relm4::Sender<HostsMsg>,
     adverts: Adverts,
-    /// Each live advert's stream port and pin, for the sweep to ask at loopback whether it is
-    /// this device's own host. Rewritten on every rebuild.
-    advert_pins: Rc<std::cell::RefCell<Vec<(u16, String)>>>,
-    /// Saved hosts proven reachable by the periodic QUIC probe (mDNS-independent), keyed by
-    /// [`KnownHost::card_key`].
-    probed: HashMap<String, bool>,
+    /// The live adverts as the next sweep asks them. Rewritten on every rebuild.
+    swept_adverts: Rc<std::cell::RefCell<Adverts>>,
+    /// Who answered the last sweep as themselves.
+    presence: trust::Presence,
     /// This device's sessions, by card key.
     sessions: HashMap<String, Phase>,
     /// What is on screen; a build equal to it redraws nothing.
@@ -181,8 +179,8 @@ pub enum HostsMsg {
     /// Re-query mDNS *and* re-render — the header's Refresh button. After a while `mdns-sd`
     /// re-queries about once an hour, so a host that appeared since needs an actual query.
     Rescan,
-    /// A completed reachability sweep: saved-host key → reachable.
-    Probed(HashMap<String, bool>),
+    /// A completed reachability sweep.
+    Probed(trust::Presence),
     /// This device's session with the card of `ConnectRequest::card_key`; `None` when it
     /// ended.
     SetSession(String, Option<Phase>),
@@ -368,45 +366,21 @@ impl SimpleComponent for HostsPage {
             });
         }
 
-        // The reachability sweep — the only thing presence is made of, since an advert outlives
-        // the machine it describes. Each cycle probes every saved host off the main thread
-        // (bounded QUIC handshake, then the addresses a silent host left); the first sweep runs
-        // at once, then every `trust::PROBE_INTERVAL`. First, saved hosts and adverts are asked
-        // at loopback whether they are this device's own host.
-        let advert_pins = Rc::new(std::cell::RefCell::new(Vec::new()));
+        // The reachability sweep, the only thing presence is made of: an advert outlives the
+        // machine it describes. The first runs at once, then one every `trust::PROBE_INTERVAL`.
+        let swept_adverts = Rc::new(std::cell::RefCell::new(Adverts::default()));
         {
-            let (sender, store, adverts) = (sender.clone(), store.clone(), advert_pins.clone());
+            let (sender, adverts) = (sender.clone(), swept_adverts.clone());
             glib::spawn_future_local(async move {
                 loop {
-                    let hosts: Vec<KnownHost> = store
-                        .hosts()
-                        .hosts
-                        .iter()
-                        .filter(|h| !h.addr.is_empty())
-                        .cloned()
-                        .collect();
-                    let mut here: Vec<(u16, String)> =
-                        hosts.iter().map(|h| (h.port, h.fp_hex.clone())).collect();
-                    here.extend(adverts.borrow().iter().cloned());
-                    if !here.is_empty() {
-                        let (tx, rx) = async_channel::bounded(1);
-                        std::thread::Builder::new()
-                            .name("punktfunk-probe".into())
-                            .spawn(move || {
-                                use pf_client_core::trust::local;
-                                local::look(&here, local::LOOK_TIMEOUT);
-                                let results =
-                                    crate::trust::probe_known(&hosts, crate::trust::PROBE_TIMEOUT);
-                                let map: HashMap<String, bool> =
-                                    hosts.iter().map(KnownHost::card_key).zip(results).collect();
-                                let _ = tx.send_blocking(map);
-                            })
-                            .expect("spawn probe thread");
-                        if let Ok(map) = rx.recv().await {
-                            sender.input(HostsMsg::Probed(map));
-                        }
+                    let adverts = adverts.borrow().clone();
+                    let swept = gio::spawn_blocking(move || {
+                        trust::sweep(&KnownHosts::read(), &adverts, trust::PROBE_TIMEOUT, false)
+                    });
+                    if let Ok(presence) = swept.await {
+                        sender.input(HostsMsg::Probed(presence));
                     }
-                    glib::timeout_future(crate::trust::PROBE_INTERVAL).await;
+                    glib::timeout_future(trust::PROBE_INTERVAL).await;
                 }
             });
         }
@@ -417,8 +391,8 @@ impl SimpleComponent for HostsPage {
             nav,
             sender: sender.input_sender().clone(),
             adverts: Adverts::default(),
-            advert_pins,
-            probed: HashMap::new(),
+            swept_adverts,
+            presence: trust::Presence::default(),
             sessions: HashMap::new(),
             drawn: None,
             detail: None,
@@ -452,13 +426,13 @@ impl SimpleComponent for HostsPage {
                 }
                 self.rebuild();
             }
-            HostsMsg::Probed(map) => {
-                self.probed = map;
+            HostsMsg::Probed(presence) => {
+                self.presence = presence;
                 // A host saved after its advert arrived learns from it here, within a sweep.
                 self.learn();
                 pf_client_core::library::refresh_host_state(
                     &self.store.hosts().hosts,
-                    |k| self.probed.get(&k.card_key()).copied().unwrap_or(false),
+                    |k| self.presence.online(&k.card_key()),
                     |k| self.mgmt_port(&k.fp_hex, &k.addr, k.port),
                 );
                 self.rebuild();
@@ -588,18 +562,16 @@ impl HostsPage {
     }
 
     /// Build the models, redraw the cards when they changed, and refresh an open host page. The
-    /// adverts' pins go to the next sweep's loopback ask.
+    /// adverts go to the next sweep.
     fn rebuild(&mut self) {
-        *self.advert_pins.borrow_mut() = (self.adverts.values())
-            .map(|a| (a.port, a.fp_hex.clone()))
-            .collect();
+        *self.swept_adverts.borrow_mut() = self.adverts.clone();
         let hosts = self.store.hosts().hosts.clone();
         let settings = self.store.settings().clone();
         let presets = self.presets();
         let playing = |fp: &str| pf_client_core::library::now_playing(fp);
         let screen = |fp: &str| display_targets::cached(fp);
         let live = Live {
-            probed: &self.probed,
+            online: &|key| self.presence.online(key),
             sessions: &self.sessions,
             playing: &playing,
             screen: &screen,
@@ -680,7 +652,7 @@ impl HostsPage {
     /// What `k`'s page shows beside its record. This device's own host has no Screen answer to
     /// show: nothing streams it.
     fn detail_live(&self, k: &KnownHost, settings: &Settings) -> detail::Live {
-        let online = self.probed.get(&k.card_key()).copied().unwrap_or(false);
+        let online = self.presence.online(&k.card_key());
         let playing = if k.fp_hex.is_empty() {
             String::new()
         } else {

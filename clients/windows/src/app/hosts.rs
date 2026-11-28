@@ -17,7 +17,6 @@ use pf_client_core::trust::KnownHost;
 use pf_fluent::{Palette, Token};
 use pf_l10n::{client, common, desktop};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use windows_reactor::*;
 
@@ -77,10 +76,10 @@ impl HostRef {
 pub(crate) struct HostsProps {
     pub(crate) svc: Svc,
     pub(crate) hosts: Adverts,
-    /// Saved hosts proven reachable by the periodic QUIC probe, keyed by `KnownHost::card_key` —
-    /// the whole of a lit tile. A routed host (Tailscale/VPN) that never advertises reads
-    /// Online here, and a sleeping one whose advert has not aged out yet reads Offline.
-    pub(crate) probed: HashMap<String, bool>,
+    /// Who answered the last probe sweep as themselves: the whole of a lit tile. A routed
+    /// host (Tailscale/VPN) that never advertises reads Online here, and a sleeping one whose
+    /// advert has not aged out yet reads Offline.
+    pub(crate) probed: crate::trust::Presence,
     pub(crate) show_add: bool,
     /// The Add host sheet's entrance (0 → 1): opacity and rise.
     pub(crate) add_anim: f64,
@@ -624,7 +623,7 @@ fn saved_cards<'a>(
     // Online = the last probe sweep reached it, and nothing else. An advert is a cache entry
     // with a 75-minute TTL that a suspending host sends no goodbye for: counting it would keep
     // a sleeping machine's tile lit, and every wake gate reads `!online`.
-    let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
+    let online = props.probed.online(&k.card_key());
     let status = status_of(k, online, auto_wake);
     let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
     let preset = |id: &String| presets.iter().find(|p| &p.id == id).filter(|_| !local);

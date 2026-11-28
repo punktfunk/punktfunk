@@ -581,6 +581,23 @@ struct ServiceState {
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
 }
 
+/// The one sweep in flight. Claimed before it starts and freed when dropped, so the thread
+/// ending, panicking or never starting all free it.
+struct InFlight(Arc<AtomicBool>);
+
+impl InFlight {
+    /// `None` while another sweep holds `flag`.
+    fn claim(flag: &Arc<AtomicBool>) -> Option<InFlight> {
+        (!flag.swap(true, Ordering::SeqCst)).then(|| InFlight(flag.clone()))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// A woken host's online status on its way from its wake thread to the shell. The shell dials
 /// the row the status names and reads the rows before the status each frame, so the status
 /// goes out one service pass after the rows that carry the address the host answered at.
@@ -1570,39 +1587,33 @@ impl ServiceState {
         });
     }
 
-    /// One parallel reachability pass over every row. Advertising ones are NOT online by
-    /// definition — an advert is a cache entry with a 75-minute TTL that a suspending host sends
-    /// no goodbye for, so skipping them would leave a sleeping machine reading Online (and, since
-    /// the wake item is gated on `!online`, unwakeable). A saved host found at an address it left
-    /// moves back there. First each row and advert is asked at loopback whether it is this
-    /// device's own host. Runs on its own thread; at most one in flight.
+    /// One reachability sweep on its own thread, at most one in flight: [`trust::sweep`] over the
+    /// saved hosts and every advert, and the `--browse` seed, which is neither, asked at its
+    /// address beside it. Each row's answer lands under its key.
     fn sweep(&self, rows: &[HostRow]) {
-        if self.probe_inflight.swap(true, Ordering::SeqCst) {
+        let Some(flight) = InFlight::claim(&self.probe_inflight) else {
             return;
-        }
-        let here: Vec<(u16, String)> = (rows.iter().map(|r| (r.port, r.fp_hex.clone())))
-            .chain(self.discovered.values().map(|d| (d.port, d.fp_hex.clone())))
-            .collect();
-        let (keys, hosts) = sweep_asks(rows, &trust::KnownHosts::load());
+        };
+        let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
+        let seed = (self.seed.clone()).filter(|s| keys.contains(&s.key));
+        let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
         let probed = self.probed.clone();
-        // Dropped with the closure: the thread ending, panicking or never starting all free the pass.
-        struct Idle(Arc<AtomicBool>);
-        impl Drop for Idle {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::SeqCst);
-            }
-        }
-        let idle = Idle(self.probe_inflight.clone());
         std::thread::Builder::new()
             .name("punktfunk-probe".into())
             .spawn(move || {
-                let _idle = idle;
-                trust::local::look(&here, trust::local::LOOK_TIMEOUT);
-                let results = trust::probe_known(&hosts, Duration::from_millis(900));
+                let _flight = flight;
+                let timeout = Duration::from_millis(900);
+                let seed = seed.map(|s| {
+                    std::thread::spawn(move || {
+                        (s.key, trust::probe_one(&s.addr, s.port, "", timeout))
+                    })
+                });
+                let presence = trust::sweep(&known, &adverts, timeout, true);
                 let mut map = probed.lock().unwrap();
-                for (key, ok) in keys.into_iter().zip(results) {
-                    map.insert(key, ok);
+                for key in keys {
+                    map.insert(key.clone(), presence.online(&key));
                 }
+                map.extend(seed.and_then(|j| j.join().ok()));
             })
             .ok();
     }
@@ -1667,24 +1678,6 @@ impl ServiceState {
             trust::local::is_this_device,
         )
     }
-}
-
-/// What a sweep asks for each row: its key, and the host probed for it. A saved row is probed
-/// as its record, so `probe_known` asks a kept address alone; any other row at its address.
-fn sweep_asks(rows: &[HostRow], known: &trust::KnownHosts) -> (Vec<String>, Vec<trust::KnownHost>) {
-    rows.iter()
-        .map(|r| {
-            let record =
-                (index_for_key(known, &r.key).filter(|_| r.saved)).map(|i| known.hosts[i].clone());
-            let host = record.unwrap_or_else(|| trust::KnownHost {
-                addr: r.addr.clone(),
-                port: r.port,
-                fp_hex: r.fp_hex.clone(),
-                ..Default::default()
-            });
-            (r.key.clone(), host)
-        })
-        .unzip()
 }
 
 /// The console home's rows: saved hosts in store order, each followed by its pinned

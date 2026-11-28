@@ -47,7 +47,7 @@ mod style;
 /// The password prompt for a profile on a person's own account, and Windows Hello beside it.
 mod unlock;
 
-use crate::trust::{KnownHosts, Settings};
+use crate::trust::{KnownHosts, Presence, Settings};
 use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
@@ -60,7 +60,6 @@ use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop};
 use rules::LinkGate;
 use speed::{SpeedProps, SpeedState};
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -290,7 +289,7 @@ pub(crate) enum Msg {
     /// A status line that reports no failure, cleared after [`NOTE_LIFE`].
     Note((String, InfoBarSeverity)),
     Hosts(Adverts),
-    Probed(HashMap<String, bool>),
+    Probed(Presence),
     Hud(Box<stream::HudSample>),
     Speed(SpeedState),
     Library(library::LibraryState),
@@ -391,8 +390,8 @@ pub(crate) struct Shell {
     /// Clears a note. Any later status write drops it, which cancels the clear.
     note_timer: Option<ComponentTimer>,
     hosts: Adverts,
-    /// Saved-host reachability, keyed by `KnownHost::card_key`, from the probe sweep.
-    probed: HashMap<String, bool>,
+    /// Who answered the last probe sweep as themselves.
+    probed: Presence,
     hud: stream::HudSample,
     speed: SpeedState,
     library: library::LibraryState,
@@ -488,7 +487,7 @@ impl Component for Shell {
             status_severity: InfoBarSeverity::Error,
             note_timer: None,
             hosts: Adverts::default(),
-            probed: HashMap::new(),
+            probed: Presence::default(),
             hud: stream::HudSample::default(),
             speed: SpeedState::Running,
             library: library::LibraryState::default(),
@@ -1188,64 +1187,46 @@ fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>, bump: AsyncSetS
     });
 }
 
-/// Periodic reachability sweep: a saved host reached only over a routed network (Tailscale or
-/// VPN) never advertises on mDNS, so presence can't come from the discovery stream alone. Probes
-/// every saved host (bounded, trust-agnostic QUIC handshake) and posts each changed result to
-/// `set_probed`, which is the whole of the Online pip. First, saved hosts and adverts are asked
-/// at loopback whether they are this device's own host; a new answer posts too. Then each saved
-/// host learns from its advert (`bump` when a record changed) and each paired host that answered
-/// has its actions, screens and running title kept warm: here, never in a draw.
+/// The reachability sweep, the whole of the Online pip: `trust::sweep` every
+/// `PROBE_INTERVAL`, posted to `set_probed` when it or this device's own host changed. Then each
+/// saved host learns from its advert (`bump` when a record changed) and each paired host that
+/// answered has its actions, screens and running title kept warm: here, never in a draw.
 fn probe_saved_hosts(
     shared: Arc<Shared>,
-    set_probed: AsyncSetState<HashMap<String, bool>>,
+    set_probed: AsyncSetState<Presence>,
     bump: AsyncSetState<()>,
 ) {
-    use pf_client_core::trust::local;
+    use crate::trust;
     std::thread::Builder::new()
         .name("pf-probe".into())
         .spawn(move || {
-            let (mut last, mut last_here) = (HashMap::new(), 0);
+            let (mut last, mut last_here) = (Presence::default(), 0);
             loop {
-                // A spawned session/browse child is running: the shell is hidden
-                // (nobody sees the pips) and one of these hosts is mid-stream —
-                // probing it is pure noise. Sleep through and sweep after it ends.
+                // A session child runs: the shell is hidden and one of these hosts streams, so
+                // probing it is noise. The sweep waits until it ends.
                 if shared.session.lock().unwrap().is_running() {
-                    std::thread::sleep(crate::trust::PROBE_INTERVAL);
+                    std::thread::sleep(trust::PROBE_INTERVAL);
                     continue;
                 }
-                // `probe_known`, not a probe per host: it fans out, asks who answered
-                // (so a stranger on a sleeping host's lease cannot light its pip), and
-                // re-points a host found at an address it left.
-                let hosts: Vec<_> = KnownHosts::load()
-                    .hosts
-                    .into_iter()
-                    .filter(|h| !h.addr.is_empty())
-                    .collect();
-                let mut pins: Vec<(u16, String)> =
-                    hosts.iter().map(|h| (h.port, h.fp_hex.clone())).collect();
-                let adverts = shared.adverts.lock().unwrap().clone();
-                pins.extend(adverts.values().map(|a| (a.port, a.fp_hex.clone())));
-                local::look(&pins, local::LOOK_TIMEOUT);
-                let here = (hosts.iter())
-                    .filter(|h| local::is_this_device(&h.fp_hex))
+                let (known, adverts) = (KnownHosts::load(), shared.adverts.lock().unwrap().clone());
+                let presence = trust::sweep(&known, &adverts, trust::PROBE_TIMEOUT, false);
+                let here = (known.hosts.iter())
+                    .filter(|h| pf_client_core::trust::local::is_this_device(&h.fp_hex))
                     .count();
-                let online = crate::trust::probe_known(&hosts, crate::trust::PROBE_TIMEOUT);
-                let map: HashMap<String, bool> =
-                    hosts.iter().map(|h| h.card_key()).zip(online).collect();
                 // A host saved after its advert arrived learns from it here, within a sweep.
-                if crate::trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
+                if trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
                     bump.call(());
                 }
                 pf_client_core::library::refresh_host_state(
-                    &hosts,
-                    |h| map.get(&h.card_key()).copied().unwrap_or(false),
+                    &known.hosts,
+                    |h| presence.online(&h.card_key()),
                     |h| (h.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
                 );
-                if map != last || here != last_here {
-                    (last, last_here) = (map.clone(), here);
-                    set_probed.call(map);
+                if presence != last || here != last_here {
+                    (last, last_here) = (presence.clone(), here);
+                    set_probed.call(presence);
                 }
-                std::thread::sleep(crate::trust::PROBE_INTERVAL);
+                std::thread::sleep(trust::PROBE_INTERVAL);
             }
         })
         .ok();

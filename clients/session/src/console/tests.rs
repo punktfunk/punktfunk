@@ -332,27 +332,6 @@ fn a_row_key_finds_its_record() {
     assert_eq!(index_for_key(&known, &fp('c')), None);
 }
 
-/// A row whose record keeps its address is probed as that record, so it is asked there alone
-/// and reads Offline while that address is dead (B2).
-#[test]
-fn a_kept_address_is_asked_alone() {
-    let kept = trust::KnownHost {
-        keep_addr: true,
-        prev_addrs: vec!["10.0.0.7".into()],
-        ..saved("Desk", "10.0.0.2", &fp('a'))
-    };
-    let known = trust::KnownHosts {
-        hosts: vec![kept.clone()],
-    };
-    let (keys, asked) = sweep_asks(&rows(vec![kept], vec![]), &known);
-    assert_eq!(keys, [fp('a')]);
-    assert_eq!(
-        (asked[0].addr.as_str(), asked[0].keep_addr),
-        ("10.0.0.2", true)
-    );
-    assert_eq!(asked[0].prev_addrs, ["10.0.0.7"]);
-}
-
 /// The rows every client builds from its saved and discovered hosts, from the vector file the
 /// Apple and Android producers replay: store order, pins, advert fallbacks, a dual-boot
 /// neighbour.

@@ -112,8 +112,8 @@ pub struct Band {
 
 /// The live state beside the store.
 pub struct Live<'a> {
-    /// The last probe sweep, by [`KnownHost::card_key`].
-    pub probed: &'a HashMap<String, bool>,
+    /// Whether the host of a card key answered the last sweep as itself.
+    pub online: &'a dyn Fn(&str) -> bool,
     /// This device's sessions by card key, and how far each got.
     pub sessions: &'a HashMap<String, Phase>,
     /// What a host has up, by fingerprint; empty when nothing is.
@@ -127,7 +127,7 @@ pub struct Live<'a> {
 
 impl Live<'_> {
     pub fn online(&self, k: &KnownHost) -> bool {
-        self.probed.get(&k.card_key()).copied().unwrap_or(false)
+        (self.online)(&k.card_key())
     }
 }
 
@@ -277,9 +277,8 @@ mod tests {
     }
 
     fn bands(hosts: &[KnownHost], presets: &[Preset], s: &Settings) -> Vec<Band> {
-        let probed: HashMap<String, bool> = [("ab".to_string(), true)].into_iter().collect();
         let live = Live {
-            probed: &probed,
+            online: &|key| key == "ab",
             sessions: &HashMap::new(),
             playing: &|fp| {
                 if fp == "ab" {
@@ -385,7 +384,7 @@ mod tests {
         .into_iter()
         .collect();
         let live = Live {
-            probed: &HashMap::new(),
+            online: &|_| false,
             sessions: &sessions,
             playing: &|_| String::new(),
             screen: &|_| None,
@@ -425,7 +424,7 @@ mod tests {
         )
         .unwrap();
         let live = Live {
-            probed: &HashMap::new(),
+            online: &|_| false,
             sessions: &HashMap::new(),
             playing: &|_| String::new(),
             screen: &|fp| (fp == "ab").then(|| roles.clone()),
@@ -456,11 +455,10 @@ mod tests {
                "role": {"yours": "second", "host_default": "only", "offered": ["only", "main", "second"]}}"#,
         )
         .unwrap();
-        let up: HashMap<String, bool> = [("ab".to_string(), true)].into_iter().collect();
         let sessions = HashMap::new();
-        let cards = |probed: &HashMap<String, bool>| {
+        let cards = |online: &dyn Fn(&str) -> bool| {
             let live = Live {
-                probed,
+                online,
                 sessions: &sessions,
                 playing: &|_| String::new(),
                 screen: &|_| Some(roles.clone()),
@@ -471,12 +469,12 @@ mod tests {
                 .remove(0)
                 .cards
         };
-        let awake = cards(&up);
+        let awake = cards(&|key| key == "ab");
         assert_eq!(awake.len(), 1, "no pinned card");
         assert_eq!(awake[0].status, Status::Here);
         assert_eq!((&awake[0].chip, &awake[0].screen), (&None, &None));
         assert!(awake[0].local());
-        let asleep = cards(&HashMap::new());
+        let asleep = cards(&|_| false);
         assert_eq!(asleep[0].status, Status::Offline);
         assert!(!asleep[0].wake_first(), "never woken from here");
     }

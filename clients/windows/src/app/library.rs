@@ -1475,7 +1475,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
         hidden_view: hidden.is_some(),
         desks: desks()
             .map(|k| {
-                let online = shell.probed.get(&k.card_key()).copied().unwrap_or(false);
+                let online = shell.probed.online(&k.card_key());
                 Desk {
                     name: k.name.clone(),
                     os: k.os.clone(),

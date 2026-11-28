@@ -246,14 +246,9 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
 }
 
 /// A probe sweep that found the first saved host, the rest asleep.
-fn mock_online(ctx: &ShotCtx) -> std::collections::HashMap<String, bool> {
-    ctx.store
-        .hosts()
-        .hosts
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.card_key(), i == 0))
-        .collect()
+fn mock_online(ctx: &ShotCtx) -> pf_client_core::trust::Presence {
+    let first = ctx.store.hosts().hosts.first().map(|k| k.card_key());
+    first.into_iter().collect()
 }
 
 /// The mock game set for the `library` scene: mixed stores exercising the badge set,

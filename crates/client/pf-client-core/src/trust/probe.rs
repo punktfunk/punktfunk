@@ -1,7 +1,15 @@
-//! Reachability probes: whether a saved host answers as itself, and where.
+//! Reachability probes: whether a saved host answers as itself, and where. [`sweep`] is the
+//! presence a front-end draws.
 
+#[cfg(any(desktop, test))]
+use super::KnownHosts;
 use super::{hex, rekey_addr, same_pin, KnownHost};
+#[cfg(any(desktop, test))]
+use crate::host_list::{same_host, Adverts};
 use punktfunk_core::client::NativeClient;
+#[cfg(any(desktop, test))]
+use punktfunk_core::discovery::DiscoveredHost;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// How long each probe of a shell's sweep waits. Presence is that sweep and nothing else: a
@@ -9,6 +17,79 @@ use std::time::Duration;
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// How often a shell sweeps; a sleeping host shows Offline within one cycle.
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(12);
+
+/// Who answered a sweep as themselves, by card key: [`KnownHost::card_key`] for a saved host,
+/// the same rule for an advert. A front-end reads [`sweep`]'s; a screenshot scene or a test
+/// collects one from the card keys it stands in as answered.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Presence {
+    online: BTreeSet<String>,
+}
+
+impl Presence {
+    /// Whether the host of this card key answered as itself.
+    pub fn online(&self, key: &str) -> bool {
+        self.online.contains(key)
+    }
+}
+
+impl FromIterator<String> for Presence {
+    fn from_iter<I: IntoIterator<Item = String>>(keys: I) -> Presence {
+        Presence {
+            online: keys.into_iter().collect(),
+        }
+    }
+}
+
+/// One sweep, blocking for about `timeout` past the loopback look. Each saved host and advert
+/// is asked at loopback whether it is this device's own host. Each saved host with an address
+/// is asked where it could be ([`probe_known`]) and, with `unsaved`, each advert no saved host
+/// matches is asked where it advertises, as the pin it advertises.
+#[cfg(desktop)]
+pub fn sweep(known: &KnownHosts, adverts: &Adverts, timeout: Duration, unsaved: bool) -> Presence {
+    let (saved, fresh) = sweep_asks(known, adverts, unsaved);
+    let here: Vec<(u16, String)> = (saved.iter().map(|h| (h.port, h.fp_hex.clone())))
+        .chain(adverts.values().map(|a| (a.port, a.fp_hex.clone())))
+        .collect();
+    super::local::look(&here, super::local::LOOK_TIMEOUT);
+    let targets = (fresh.iter())
+        .map(|a| (a.addr.clone(), a.port, a.fp_hex.clone()))
+        .collect();
+    let (saved_up, fresh_up) = std::thread::scope(|s| {
+        let fresh_up = s.spawn(move || probe_reachable_many(targets, timeout));
+        let saved_up = probe_known(&saved, timeout);
+        (saved_up, fresh_up.join().unwrap_or_default())
+    });
+    let keys = (saved.iter().map(KnownHost::card_key)).chain(fresh.into_iter().map(advert_key));
+    let online = keys.zip(saved_up.into_iter().chain(fresh_up));
+    Presence {
+        online: online.filter_map(|(key, up)| up.then_some(key)).collect(),
+    }
+}
+
+/// What one sweep asks: each saved host with an address, as saved, so one that keeps its
+/// address is asked there alone; with `unsaved`, each advert no saved host matches.
+#[cfg(any(desktop, test))]
+fn sweep_asks<'a>(
+    known: &KnownHosts,
+    adverts: &'a Adverts,
+    unsaved: bool,
+) -> (Vec<KnownHost>, Vec<&'a DiscoveredHost>) {
+    let saved = (known.hosts.iter()).filter(|h| !h.addr.is_empty()).cloned();
+    let matched = |a: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, a));
+    let fresh = (adverts.values()).filter(|a| unsaved && !matched(a));
+    (saved.collect(), fresh.collect())
+}
+
+/// An advert's card key, by the rule of [`KnownHost::card_key`]: the pin, else `addr:port`.
+#[cfg(desktop)]
+fn advert_key(a: &DiscoveredHost) -> String {
+    if a.fp_hex.is_empty() {
+        format!("{}:{}", a.addr, a.port)
+    } else {
+        a.fp_hex.clone()
+    }
+}
 
 /// Probe several hosts in parallel — wall-clock is ~one `timeout`, not the sum. Result
 /// index matches `targets`, each `(addr, port, expected_fp_hex)`.
@@ -60,9 +141,16 @@ pub(super) fn answered_as_self(want: &str, answered: Option<[u8; 32]>) -> bool {
 pub fn probe_known(hosts: &[KnownHost], timeout: std::time::Duration) -> Vec<bool> {
     let on_frame = punktfunk_core::discovery::hosts_frame_adapter();
     let found: Vec<Option<String>> = std::thread::scope(|s| {
-        let handles: Vec<_> = hosts
-            .iter()
-            .map(|h| s.spawn(move || where_answers(h, on_frame, timeout)))
+        let handles: Vec<_> = (hosts.iter())
+            .map(|h| {
+                s.spawn(move || {
+                    let asks = |addr: &str| {
+                        let answer = NativeClient::probe_identity(addr, h.port, timeout);
+                        answered_as_self(&h.fp_hex, answer)
+                    };
+                    where_answers(h, on_frame, &asks)
+                })
+            })
             .collect();
         handles
             .into_iter()
@@ -77,20 +165,17 @@ pub fn probe_known(hosts: &[KnownHost], timeout: std::time::Duration) -> Vec<boo
     found.iter().map(Option::is_some).collect()
 }
 
-/// Where `h` answers as itself: its adapter address on a Frame ([`frame_link_addr`]), else its
-/// address, else the first of the addresses it left. The first two are asked at once. A host
-/// that keeps its address is asked there alone.
-fn where_answers(h: &KnownHost, on_frame: bool, timeout: std::time::Duration) -> Option<String> {
-    let asks = |addr: &str| {
-        answered_as_self(
-            &h.fp_hex,
-            NativeClient::probe_identity(addr, h.port, timeout),
-        )
-    };
+/// Where `h` answers as itself when `asks` says whether it does at an address: its adapter
+/// address on a Frame ([`frame_link_addr`]), else its address, else the first of the addresses
+/// it left. The first two are asked at once. A host that keeps its address is asked there alone.
+fn where_answers(
+    h: &KnownHost,
+    on_frame: bool,
+    asks: &(dyn Fn(&str) -> bool + Sync),
+) -> Option<String> {
     if h.keep_addr {
         return asks(&h.addr).then(|| h.addr.clone());
     }
-    let asks = &asks;
     let adapter = frame_link_addr(h, on_frame);
     let (on_adapter, at_addr) = std::thread::scope(|s| {
         let probe = adapter.map(|a| s.spawn(move || asks(a)));
@@ -156,6 +241,68 @@ mod tests {
         // Saved by address, never paired: there is no pin to compare against.
         assert!(answered_as_self("", Some(theirs)));
         assert!(!answered_as_self("", None));
+    }
+
+    /// A host that keeps its address is asked there alone, so it reads Offline while that
+    /// address is dead even when it answers at one it left (B2). One that moves is found there.
+    #[test]
+    fn a_kept_address_is_asked_alone() {
+        let kept = KnownHost {
+            addr: "10.0.0.2".into(),
+            fp_hex: "a".repeat(64),
+            prev_addrs: vec!["10.0.0.7".into()],
+            keep_addr: true,
+            ..Default::default()
+        };
+        let left = |a: &str| a == "10.0.0.7";
+        assert_eq!(where_answers(&kept, false, &left), None);
+        let moves = KnownHost {
+            keep_addr: false,
+            ..kept
+        };
+        assert_eq!(
+            where_answers(&moves, false, &left).as_deref(),
+            Some("10.0.0.7")
+        );
+    }
+
+    /// A sweep asks each saved host with an address as it is saved, keep-address and all, and
+    /// only the adverts no saved host matches, and those only when unsaved hosts are asked.
+    #[test]
+    fn a_sweep_asks_records_as_saved_and_adverts_no_record_matches() {
+        let kept = KnownHost {
+            addr: "10.0.0.2".into(),
+            port: 9777,
+            fp_hex: "a".repeat(64),
+            keep_addr: true,
+            ..Default::default()
+        };
+        let no_addr = KnownHost {
+            fp_hex: "c".repeat(64),
+            ..Default::default()
+        };
+        let known = KnownHosts {
+            hosts: vec![kept, no_addr],
+        };
+        let mut adverts = Adverts::default();
+        for (key, addr, fp) in [("desk", "10.0.0.9", 'a'), ("den", "10.0.0.5", 'b')] {
+            let mut a = crate::host_list::tests::host(key, &format!("{key}.local."), addr);
+            a.fp_hex = fp.to_string().repeat(64);
+            adverts.fold(crate::host_list::DiscoveryEvent::Resolved(a));
+        }
+        let (saved, fresh) = sweep_asks(&known, &adverts, true);
+        let saved: Vec<_> = saved
+            .iter()
+            .map(|h| (h.addr.as_str(), h.keep_addr))
+            .collect();
+        assert_eq!(saved, [("10.0.0.2", true)]);
+        let fresh: Vec<_> = fresh.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(
+            fresh,
+            ["den"],
+            "a moved saved host is not asked as a stranger"
+        );
+        assert!(sweep_asks(&known, &adverts, false).1.is_empty());
     }
 
     /// Only a Frame asks the adapter address, only for a pinned host, and only while the saved
