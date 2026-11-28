@@ -29,9 +29,12 @@ pub(crate) const CONSOLE_UI_AVAILABLE: bool = cfg!(target_arch = "x86_64");
 /// The narrowest a card gets before the grid drops a column, and the gap between cards.
 const CARD_MIN_WIDTH: f64 = 280.0;
 const CARD_GAP: f64 = 12.0;
-/// The card's tile, and the width the trailing ⓘ takes from the text beside it.
+/// The card's tile, the inset round it, and the width the trailing ⓘ takes from the text.
 const TILE: f64 = 44.0;
+const PAD: f64 = 14.0;
 const INFO_WIDTH: f64 = 36.0;
+/// The card's corners: the tile's plus the padding between them, so the curves run parallel.
+const CARD_RADIUS: f64 = TILE * TILE_CORNER + PAD;
 
 /// Which saved record a per-host action means. NOT the fingerprint: a host added by address
 /// has none, and keying on `""` matched the first such record. `addr`/`port` are the fallback
@@ -75,7 +78,7 @@ pub(crate) struct HostsProps {
     pub(crate) svc: Svc,
     pub(crate) hosts: Vec<DiscoveredHost>,
     /// Saved hosts proven reachable by the periodic QUIC probe, keyed by `KnownHost::card_key` —
-    /// the whole of the Online dot. A routed host (Tailscale/VPN) that never advertises reads
+    /// the whole of a lit tile. A routed host (Tailscale/VPN) that never advertises reads
     /// Online here, and a sleeping one whose advert has not aged out yet reads Offline.
     pub(crate) probed: HashMap<String, bool>,
     pub(crate) show_add: bool,
@@ -218,26 +221,26 @@ pub(super) fn status_of(k: &KnownHost, online: bool, auto_wake: bool) -> Status 
     Status::of(k, online, None, &playing, auto_wake, here)
 }
 
-/// The status line: the presence dot, then the sentence. A running game reads in green.
-pub(super) fn status_line(pal: &Palette, status: &Status) -> View {
-    let sentence = text(status.sentence())
+/// The status sentence, then `detail` after a dot: "Online · Streams LG TV", cut at its end.
+/// A running game reads in green; the tile says whether the host answers.
+pub(super) fn status_line(pal: &Palette, status: &Status, detail: Option<&str>) -> TextBlock {
+    let ink = match status {
+        Status::Playing(_) => Token::SystemSuccess,
+        _ => Token::SecondaryText,
+    };
+    text(joined(&status.sentence(), detail))
         .font_size(12.0)
         .text_trimming(TextTrimming::CharacterEllipsis)
-        .vertical_alignment(VerticalAlignment::Center);
-    let sentence = match status {
-        Status::Playing(_) => sentence.foreground(pal.get(Token::SystemSuccess)),
-        _ => sentence.foreground(pal.get(Token::SecondaryText)),
-    };
-    Grid::new()
-        .children((
-            presence_dot(pal, status.live())
-                .grid_column(0)
-                .vertical_alignment(VerticalAlignment::Center),
-            sentence.grid_column(1),
-        ))
-        .columns([GridLength::Auto, GridLength::STAR])
-        .column_spacing(6.0)
-        .into()
+        .vertical_alignment(VerticalAlignment::Center)
+        .foreground(pal.get(ink))
+}
+
+/// `lead`, then `rest` after a dot where there is one.
+fn joined(lead: &str, rest: Option<&str>) -> String {
+    match rest.filter(|r| !r.is_empty()) {
+        Some(rest) => format!("{lead} \u{b7} {rest}"),
+        None => lead.to_string(),
+    }
 }
 
 /// The preset a click connects with, as a pill: a dot in the preset's own colour and its name
@@ -275,45 +278,58 @@ fn preset_chip(pal: &Palette, name: &str, accent: Option<&str>, strong: bool) ->
         .into()
 }
 
-/// A small disc on a corner of the tile: the default host's star, or the saved profile.
-fn tile_badge(face: impl Into<View>, top: bool) -> View {
+/// The saved profile's disc on the tile's top corner.
+fn tile_badge(face: impl Into<View>) -> View {
     Border::new()
         .content(face)
         .background(ThemeBrush::SolidBackground)
         .corner_radius(9.0)
         .padding(uniform(1.5))
         .horizontal_alignment(HorizontalAlignment::Right)
-        .vertical_alignment(match top {
-            true => VerticalAlignment::Top,
-            false => VerticalAlignment::Bottom,
-        })
-        .margin(match top {
-            true => edges(0.0, -4.0, -4.0, 0.0),
-            false => edges(0.0, 0.0, -4.0, -4.0),
-        })
+        .vertical_alignment(VerticalAlignment::Top)
+        .margin(edges(0.0, -4.0, -4.0, 0.0))
         .into()
 }
 
-/// What one card shows.
+/// What one card shows: a saved host's or a found one's.
 struct Face<'a> {
     name: &'a str,
     os: &'a str,
-    paired: bool,
-    /// The tile dims while the host does not answer.
-    dim: bool,
-    /// Beside the name: the preset's chip.
-    chip: Option<View>,
-    /// Under the name, top to bottom.
-    lines: Vec<View>,
-    /// The default host's star, on its own card.
+    tile: Tile,
+    /// Under the name: the status with the preset chip whole at its end, or the address.
+    line: View,
+    /// The default host's star, after its name.
     star: bool,
     profile: Option<View>,
     /// address:port, on hover.
     tooltip: String,
+    /// Found on the network and not saved: no fill until the pointer is over it.
+    found: bool,
 }
 
-/// One host card: the tile, the name and its lines behind one button, so the card takes
-/// focus, Enter and the control's hover and pressed fills. `info` is the trailing ⓘ, a
+/// The card's chrome as a WinUI button's resources: corners concentric with the tile's, and a
+/// hairline that lifts with the fill under the pointer. High contrast keeps the system button.
+fn card_chrome(pal: &Palette, found: bool) -> ResourceOverrides {
+    let corners =
+        ResourceOverrides::new().set("ControlCornerRadius", CornerRadius::uniform(CARD_RADIUS));
+    let (Brush::Solid(line), Brush::Solid(lift)) =
+        (pal.get(Token::DividerStroke), pal.get(Token::SurfaceStroke))
+    else {
+        return corners;
+    };
+    let chrome = corners
+        .set("ButtonBorderBrush", line)
+        .set("ButtonBorderBrushPointerOver", lift)
+        .set("ButtonBorderBrushPressed", line);
+    match found {
+        true => chrome.set("ButtonBackground", Color::transparent()),
+        false => chrome,
+    }
+}
+
+/// One host card: the tile, then the name over one line, all one button, so the card takes
+/// focus, Enter and the button's hover and pressed states. The text never stands taller than
+/// the tile, so the tile's inset is the same on three sides. `info` is the trailing ⓘ, a
 /// SIBLING of the button so a click on it never also connects; `menu` opens on a right-click,
 /// a long press or Shift+F10.
 fn host_card(
@@ -323,69 +339,74 @@ fn host_card(
     info: Option<(String, Box<dyn Fn()>)>,
     menu: Option<Menu>,
 ) -> View {
-    let mut tile: Vec<View> = vec![host_tile(pal, face.name, face.os, face.paired, TILE)
-        .opacity(if face.dim { 0.55 } else { 1.0 })
-        .into()];
-    if face.star {
-        let star = Border::new()
-            .content(
-                lucide::mark("star")
-                    .font_size(9.0)
-                    .foreground(pal.get(Token::TextOnAccent))
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .vertical_alignment(VerticalAlignment::Center),
-            )
-            .background(ThemeBrush::Accent)
-            .corner_radius(8.0)
-            .width(15.0)
-            .height(15.0)
-            .automation_name(client::hostcard_default_host())
-            .tooltip(client::hostcard_default_host());
-        tile.push(tile_badge(star, false));
-    }
-    tile.extend(face.profile.map(|p| tile_badge(p, true)));
+    let mut tile: Vec<View> = vec![host_tile(pal, face.name, face.os, face.tile, TILE).into()];
+    tile.extend(face.profile.map(tile_badge));
 
+    // A host that doesn't answer steps back with its tile.
     let name = text(face.name)
         .font_size(15.0)
         .font_weight(FontWeight::SEMI_BOLD)
         .text_trimming(TextTrimming::CharacterEllipsis);
-    // The name gives way to its chip, never the other way round.
-    let mut words: Vec<View> = vec![match face.chip {
-        Some(chip) => Grid::new()
+    let name = match face.tile {
+        Tile::Asleep => name.foreground(pal.get(Token::SecondaryText)),
+        _ => name,
+    };
+    // Left-aligned, the grid is as wide as the name and its star: the star stays beside a
+    // short name, and a long one gives way to it.
+    let name: View = match face.star {
+        true => Grid::new()
             .children((
                 name.grid_column(0)
                     .vertical_alignment(VerticalAlignment::Center),
-                Border::new().content(chip).grid_column(1),
+                lucide::mark("star")
+                    .font_size(11.0)
+                    .foreground(ThemeBrush::AccentText)
+                    .automation_name(client::hostcard_default_host())
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .tooltip(client::hostcard_default_host()),
             ))
             .columns([GridLength::STAR, GridLength::Auto])
-            .column_spacing(8.0)
+            .column_spacing(6.0)
+            .horizontal_alignment(HorizontalAlignment::Left)
             .into(),
-        None => name.into(),
-    }];
-    words.extend(face.lines);
+        false => name.into(),
+    };
+    // The button's border and padding (1 + 11, 5 and 6) leave the rest of PAD to this margin.
     let row = Grid::new()
         .children((
             Grid::new()
                 .children(tile)
                 .width(TILE)
                 .height(TILE)
-                .grid_column(0)
-                .vertical_alignment(VerticalAlignment::Center),
-            vstack(words)
+                .grid_column(0),
+            vstack((name, face.line))
                 .spacing(3.0)
                 .grid_column(1)
                 .vertical_alignment(VerticalAlignment::Center),
         ))
         .columns([GridLength::Auto, GridLength::STAR])
         .column_spacing(12.0)
-        // The button pads 11 px inside the card's 3; this clears the ⓘ.
+        .height(TILE)
         .margin(edges(
-            0.0,
-            6.0,
-            if info.is_some() { INFO_WIDTH } else { 0.0 },
-            6.0,
+            PAD - 12.0,
+            PAD - 6.0,
+            if info.is_some() {
+                INFO_WIDTH
+            } else {
+                PAD - 12.0
+            },
+            PAD - 7.0,
         ));
-    let card = card_button(row, face.name, click).tooltip(face.tooltip);
+    let card = Button::new()
+        .content(row)
+        .resource_overrides(card_chrome(pal, face.found))
+        .horizontal_alignment(HorizontalAlignment::Stretch)
+        .horizontal_content_alignment(HorizontalAlignment::Stretch)
+        .vertical_alignment(VerticalAlignment::Stretch)
+        .automation_name(face.name)
+        .on_click(click)
+        .tooltip(face.tooltip);
     let mut layers: Vec<View> = vec![card];
     if let Some((name, open)) = info {
         layers.push(
@@ -625,7 +646,7 @@ fn saved_cards<'a>(
 ) -> Vec<SavedCard<'a>> {
     // Online = the last probe sweep reached it, and nothing else. An advert is a cache entry
     // with a 75-minute TTL that a suspending host sends no goodbye for: counting it would keep
-    // a sleeping machine's dot green, and every wake gate reads `!online`.
+    // a sleeping machine's tile lit, and every wake gate reads `!online`.
     let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
     keep_warm(k, &props.hosts, online);
     let status = status_of(k, online, auto_wake);
@@ -775,8 +796,9 @@ fn pinned_menu_rows(k: &KnownHost) -> MenuRows<MenuAction> {
     rows
 }
 
-/// One saved card: the host's own, or a pinned host+preset one. This device's own host names
-/// no screen, and its click opens its library ([`connect_saved`]).
+/// One saved card: the host's own, or a pinned host+preset one. Its tile says whether the host
+/// answers; its line is the status, the screen and the preset. This device's own host names no
+/// screen, and its click opens its library ([`connect_saved`]).
 fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default: bool) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let (k, online) = (c.host, c.status.live());
@@ -834,11 +856,8 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         })
     };
 
-    let chip = c
-        .preset
-        .map(|p| preset_chip(pal, &p.name, p.accent.as_deref(), c.pinned.is_some()));
-    let mut lines: Vec<View> = vec![status_line(pal, &c.status)];
-    // Core's screen line: "Streams LG TV", "Second screen". The only screen adds nothing.
+    // Core's screen line after the status: "Streams LG TV", "Second screen". The only screen
+    // adds nothing.
     let screen = display_targets::cached(&k.fp_hex)
         .filter(|_| k.paired && !is_here(&target.host))
         .and_then(|t| {
@@ -847,12 +866,26 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
                 None => bound_screen_preset(k, presets),
             })
         });
-    lines.extend(screen.map(|line| {
-        muted(pal, line)
-            .font_size(12.0)
-            .text_trimming(TextTrimming::CharacterEllipsis)
-            .into()
-    }));
+    let status = status_line(pal, &c.status, screen.as_deref());
+    // The chip stays whole: it says what a click does, and the page has the whole status.
+    let line: View = match c.preset {
+        Some(p) => Grid::new()
+            .children((
+                status.grid_column(0),
+                Border::new()
+                    .content(preset_chip(
+                        pal,
+                        &p.name,
+                        p.accent.as_deref(),
+                        c.pinned.is_some(),
+                    ))
+                    .grid_column(1),
+            ))
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .into(),
+        None => status.into(),
+    };
     // The saved profile: its picture, else its initials on the app accent.
     let profile = k.profile.as_ref().map(|p| {
         let bump = svc.bump_hosts.clone();
@@ -864,13 +897,12 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         name: &k.name,
         os: &k.os,
         // A pin that was only trusted on first use is still this device's host.
-        paired: !k.fp_hex.is_empty(),
-        dim: !online,
-        chip,
-        lines,
+        tile: c.status.tile(!k.fp_hex.is_empty()),
+        line,
         star: default && c.pinned.is_none(),
         profile,
         tooltip: format!("{}:{}", k.addr, k.port),
+        found: false,
     };
     let click = {
         let (svc, target) = (svc.clone(), target.clone());
@@ -942,8 +974,8 @@ fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a Discover
     found
 }
 
-/// A host found on this network and not saved: a click saves and connects it, through the
-/// trust gate.
+/// A host found on this network and not saved, its line its address: the one fact the
+/// section's title doesn't give. A click saves and connects it, through the trust gate.
 fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let target = Target {
@@ -959,44 +991,51 @@ fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
         pair_optional: h.pair == "optional",
         ..Target::default()
     };
-    let (mark, state) = match h.pair == "required" {
-        true => ("lock", client::hostcard_status_pairing_required()),
-        false => ("monitor", client::hostcard_status_found()),
-    };
     let address = format!("{}:{}", h.addr, h.port);
-    let lines: Vec<View> = vec![
-        muted(pal, &address)
-            .font_size(12.0)
-            .text_trimming(TextTrimming::CharacterEllipsis)
+    let pairs = h.pair == "required";
+    let words = muted(pal, found_line(pairs, &address))
+        .font_size(12.0)
+        .text_trimming(TextTrimming::CharacterEllipsis)
+        .vertical_alignment(VerticalAlignment::Center);
+    // A lock: a click pairs before it connects.
+    let line: View = match pairs {
+        true => Grid::new()
+            .children((
+                lucide::mark("lock")
+                    .font_size(12.0)
+                    .foreground(pal.get(Token::SecondaryText))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(0),
+                words.grid_column(1),
+            ))
+            .columns([GridLength::Auto, GridLength::STAR])
+            .column_spacing(5.0)
             .into(),
-        hstack((
-            lucide::mark(mark)
-                .font_size(12.0)
-                .foreground(pal.get(Token::SecondaryText))
-                .vertical_alignment(VerticalAlignment::Center),
-            muted(pal, state)
-                .font_size(12.0)
-                .vertical_alignment(VerticalAlignment::Center),
-        ))
-        .spacing(5.0)
-        .into(),
-    ];
+        false => words.into(),
+    };
     let face = Face {
         name: &h.name,
         os: &h.os,
-        paired: false,
-        dim: false,
-        chip: None,
-        lines,
+        tile: Tile::Outline,
+        line,
         star: false,
         profile: None,
         tooltip: address.clone(),
+        found: true,
     };
     let click = {
         let svc = svc.clone();
         move || initiate(&svc.ctx, target.clone(), &svc.set_screen, &svc.set_status)
     };
     host_card(pal, face, click, None, None)
+}
+
+/// A found card's line: its address, after "Pairing required" when a click `pairs` first.
+fn found_line(pairs: bool, address: &str) -> String {
+    match pairs {
+        true => joined(client::hostcard_status_pairing_required(), Some(address)),
+        false => address.to_string(),
+    }
 }
 
 fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) -> View {
@@ -1308,5 +1347,25 @@ mod tests {
         // A pinned card: library, link, the separator, unpin.
         assert_eq!(labels(&pinned_menu_rows(&host(true, false, false))), 4);
         assert_eq!(labels(&pinned_menu_rows(&host(false, false, false))), 3);
+    }
+
+    /// A card's second line is one text: the status, then what follows it after a dot. A
+    /// found card's is its address, after the pairing it needs.
+    #[test]
+    fn a_cards_line_joins_after_a_dot() {
+        assert_eq!(
+            joined("Online", Some("Streams LG TV")),
+            "Online \u{b7} Streams LG TV"
+        );
+        assert_eq!(joined("Online", None), "Online");
+        assert_eq!(joined("Online", Some("")), "Online");
+        assert_eq!(found_line(false, "10.0.0.2:9777"), "10.0.0.2:9777");
+        assert_eq!(
+            found_line(true, "10.0.0.2:9777"),
+            format!(
+                "{} \u{b7} 10.0.0.2:9777",
+                client::hostcard_status_pairing_required()
+            )
+        );
     }
 }

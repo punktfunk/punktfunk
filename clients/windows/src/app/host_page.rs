@@ -419,8 +419,8 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         .content_dialog(confirm_dialog(svc, &props.who, k, &target, page, msgs))
 }
 
-/// The page's head: the host's tile, name and state, then what a card's click does. This
-/// device's own host has no Connect: its library is the way in.
+/// The page's head: the host's tile, lit as its card's is, its name and state, then what a
+/// card's click does. This device's own host has no Connect: its library is the way in.
 fn header(svc: &Svc, k: &KnownHost, status: &Status, target: &Target, online: bool) -> View {
     let pal = &svc.pal;
     let connect = icon_button(
@@ -452,7 +452,7 @@ fn header(svc: &Svc, k: &KnownHost, status: &Status, target: &Target, online: bo
     }
     let words = vstack((
         page_title(&k.name),
-        hosts::status_line(pal, status),
+        hosts::status_line(pal, status, None),
         hstack(acts).spacing(8.0).margin(edges(0.0, 10.0, 0.0, 0.0)),
     ))
     .spacing(4.0)
@@ -460,8 +460,7 @@ fn header(svc: &Svc, k: &KnownHost, status: &Status, target: &Target, online: bo
     .vertical_alignment(VerticalAlignment::Center);
     Grid::new()
         .children((
-            host_tile(pal, &k.name, &k.os, !k.fp_hex.is_empty(), 64.0)
-                .opacity(if online { 1.0 } else { 0.55 })
+            host_tile(pal, &k.name, &k.os, status.tile(!k.fp_hex.is_empty()), 64.0)
                 .grid_column(0)
                 .vertical_alignment(VerticalAlignment::Top),
             words,

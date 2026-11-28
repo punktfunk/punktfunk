@@ -123,7 +123,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
         Grid::new()
             .children((
                 // `Target` holds no OS chain, so the pairing card keeps the monogram.
-                host_tile(pal, &target.host.name, "", true, 44.0)
+                host_tile(pal, &target.host.name, "", Tile::Lit, 44.0)
                     .grid_column(0)
                     .vertical_alignment(VerticalAlignment::Center),
                 vstack((
