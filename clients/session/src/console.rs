@@ -1435,20 +1435,10 @@ impl ServiceState {
             .ok();
     }
 
-    /// A manual entry has no pin: it edits the placeholder at its address or files one. A
-    /// record pinned there is another identity and keeps its name.
+    /// A manual entry has no pin: it edits the placeholder at its address or files one
+    /// ([`trust::add_host`]). A record pinned there is another identity and keeps its name.
     fn save_host(&mut self, name: String, addr: String, port: u16) {
-        let edit = trust::HostEdit::typed(name, addr, port);
-        let mut added = Ok(trust::AddOutcome::Unchanged);
-        let saved = trust::KnownHosts::update_if(|known| {
-            added = known.add(&edit);
-            added.is_ok().then_some(())
-        });
-        if let Err(e) = added {
-            tracing::warn!(error = %format!("{e:#}"), "typed host not saved");
-            return;
-        }
-        if let Err(e) = saved {
+        if let Err(e) = trust::add_host(&trust::HostEdit::typed(name, addr, port)) {
             self.save_failed(&e);
         }
         self.last_probe = None; // probe it now
