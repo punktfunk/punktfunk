@@ -696,7 +696,7 @@ impl ServiceState {
     fn publish_rows(&mut self, probe_due: bool) {
         let rows = self.rows();
         if std::mem::take(&mut self.learn_due) {
-            self.learn_from_adverts();
+            trust::learn_from_adverts(&self.stores.known, &self.discovered);
         }
         if probe_due {
             self.last_probe = Some(Instant::now());
@@ -1660,18 +1660,18 @@ impl ServiceState {
             .set_notice(pf_l10n::client::error_save_failed(format!("{e:#}")));
     }
 
-    /// Keep every paired, reachable host's advertised actions, screens and running title fresh
-    /// (the shared TTL'd caches in `pf_client_core`). Idempotent and cheap — each only reaches
-    /// the network when its own entry has lapsed, and the running and screen ones lapse far
-    /// sooner: what a host has UP is what changes between two visits to the carousel.
+    /// Keep every paired, reachable saved host's actions, screens and running title warm,
+    /// asked at the management port its row shows.
     fn refresh_host_state(&self, rows: &[HostRow]) {
-        for r in rows {
-            if r.paired && r.online && r.pin.is_none() {
-                pf_client_core::host_actions::refresh(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-                pf_client_core::display_targets::refresh(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-                library::refresh_running(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-            }
-        }
+        let row = |h: &trust::KnownHost| {
+            let key = h.card_key();
+            (rows.iter()).find(|r| r.saved && r.pin.is_none() && r.key == key)
+        };
+        library::refresh_host_state(
+            &self.stores.known.hosts,
+            |h| row(h).is_some_and(|r| r.online),
+            |h| row(h).map_or(library::DEFAULT_MGMT_PORT, |r| r.mgmt_port),
+        );
     }
 
     /// The console home's rows, from the stores as the last `refresh` left them.
@@ -1686,21 +1686,6 @@ impl ServiceState {
             self.seed.as_ref(),
             trust::local::is_this_device,
         )
-    }
-
-    /// What each saved host's advert teaches it, while the advert is visible: name, mgmt port,
-    /// OS chain, wake MAC (a Deck in Gaming Mode runs only this console and the Decky panel),
-    /// and an address the sweep asks; the card moves only once its pin answers there.
-    fn learn_from_adverts(&self) {
-        for h in &self.stores.known.hosts {
-            let advert = self
-                .discovered
-                .values()
-                .find(|d| discovery::same_host(h, d));
-            if let Some(a) = advert {
-                trust::learn_from_advert(&h.fp_hex, &h.addr, h.port, a);
-            }
-        }
     }
 }
 

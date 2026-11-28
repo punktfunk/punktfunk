@@ -13,7 +13,7 @@ mod model;
 pub mod picture;
 pub mod speed;
 
-use crate::discovery::{self, Adverts, DiscoveredHost, DiscoveryEvent};
+use crate::discovery::{self, Adverts, DiscoveryEvent};
 use crate::store::{Changed, Store};
 use crate::trust::{self, HostEdit, KnownHost, KnownHosts, Settings};
 use adw::prelude::*;
@@ -441,10 +441,8 @@ impl SimpleComponent for HostsPage {
     fn update(&mut self, msg: HostsMsg, sender: ComponentSender<Self>) {
         match msg {
             HostsMsg::Discovery(ev) => {
-                if let DiscoveryEvent::Resolved(h) = &ev {
-                    self.learn(h);
-                }
                 self.adverts.fold(ev);
+                self.learn();
                 self.rebuild();
             }
             HostsMsg::Refresh => self.rebuild(),
@@ -457,11 +455,12 @@ impl SimpleComponent for HostsPage {
             HostsMsg::Probed(map) => {
                 self.probed = map;
                 // A host saved after its advert arrived learns from it here, within a sweep.
-                let adverts: Vec<DiscoveredHost> = self.adverts.values().cloned().collect();
-                for a in &adverts {
-                    self.learn(a);
-                }
-                self.refresh_reachable();
+                self.learn();
+                pf_client_core::library::refresh_host_state(
+                    &self.store.hosts().hosts,
+                    |k| self.probed.get(&k.card_key()).copied().unwrap_or(false),
+                    |k| self.mgmt_port(&k.fp_hex, &k.addr, k.port),
+                );
                 self.rebuild();
             }
             HostsMsg::SetSession(key, phase) => {
@@ -566,36 +565,11 @@ fn arrange_menu(store: &Rc<Store>) -> (gtk::MenuButton, gio::SimpleAction, gio::
 }
 
 impl HostsPage {
-    /// What a live advert teaches the saved host it matches: its name, its wake MACs, its OS
-    /// chain (so the icon survives it going offline), its management port, and an address the
-    /// probe sweep asks. `learn_from_advert` writes only when something moved.
-    fn learn(&self, a: &DiscoveredHost) {
-        let target = self
-            .store
-            .hosts()
-            .hosts
-            .iter()
-            .find(|k| discovery::same_host(k, a))
-            .map(|k| (k.fp_hex.clone(), k.addr.clone(), k.port));
-        let Some((fp, addr, port)) = target else {
-            return;
-        };
-        trust::learn_from_advert(&fp, &addr, port, a);
-        self.store.reload(Changed::Hosts);
-    }
-
-    /// Keep each paired, reachable host's own actions, screens and what it has up warm, so a
-    /// menu, a page or a status is built from a settled answer. Every cache is TTL-gated and
-    /// fetches on a worker.
-    fn refresh_reachable(&self) {
-        for k in self.store.hosts().hosts.iter() {
-            if !k.paired || !self.probed.get(&k.card_key()).copied().unwrap_or(false) {
-                continue;
-            }
-            let mgmt = self.mgmt_port(&k.fp_hex, &k.addr, k.port);
-            pf_client_core::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-            display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-            pf_client_core::library::refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
+    /// What each live advert teaches the saved host it matches (its name, wake MACs, OS chain,
+    /// management port, and an address the probe sweep asks), then the store read back.
+    fn learn(&self) {
+        if trust::learn_from_adverts(&self.store.hosts(), &self.adverts) {
+            self.store.reload(Changed::Hosts);
         }
     }
 

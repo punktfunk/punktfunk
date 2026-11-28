@@ -1326,6 +1326,23 @@ pub fn refresh_running(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &st
     RUNNING.refresh(addr, ports, fp_hex, fetch_running, RunningGame::is_up);
 }
 
+/// Keep each paired host that `online` says answers warm: its own actions, its screens and
+/// what it has up, asked at the port `mgmt_port` names, so a menu, a page or a status is built
+/// from a settled answer. Every cache is TTL-gated and fetches on a worker.
+#[cfg(desktop)]
+pub fn refresh_host_state(
+    hosts: &[crate::trust::KnownHost],
+    online: impl Fn(&crate::trust::KnownHost) -> bool,
+    mgmt_port: impl Fn(&crate::trust::KnownHost) -> u16,
+) {
+    for k in hosts.iter().filter(|k| k.paired && online(k)) {
+        let mgmt = mgmt_port(k);
+        crate::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        crate::display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
+    }
+}
+
 /// What this host last said it has up, from the [`refresh_running`] cache.
 #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
 pub fn running(fp_hex: &str) -> Vec<RunningGame> {

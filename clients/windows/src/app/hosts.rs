@@ -618,22 +618,15 @@ impl Arrangeable for SavedCard<'_> {
 /// each cache's TTL, so a menu is BUILT from a settled answer: rows that appeared while a menu
 /// was open would land under a cursor already moving.
 pub(super) fn keep_warm(k: &KnownHost, adverts: &Adverts, online: bool) {
-    // Name, wake MAC(s), OS chain (so the mark survives going offline), management port, and
-    // its address as a place the probe sweep asks. No disk write when unchanged.
-    if let Some(a) = adverts
-        .values()
-        .find(|h| pf_client_core::discovery::same_host(k, h))
-    {
-        crate::trust::learn_from_advert(&k.fp_hex, &k.addr, k.port, a);
-    }
-    if k.paired && online {
-        let mgmt = k
-            .mgmt_port
-            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
-        pf_client_core::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-        display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-        pf_client_core::library::refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
-    }
+    let one = KnownHosts {
+        hosts: vec![k.clone()],
+    };
+    crate::trust::learn_from_adverts(&one, adverts);
+    pf_client_core::library::refresh_host_state(
+        &one.hosts,
+        |_| online,
+        |k| (k.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
+    );
 }
 
 /// A saved host's cards: its own, then its pinned host+preset cards in pin order. A pin whose
