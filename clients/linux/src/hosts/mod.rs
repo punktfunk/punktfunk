@@ -785,34 +785,31 @@ impl HostsPage {
         self.detail = Some(page);
     }
 
-    /// The mgmt port for `req`'s host: a matching live advert's `mgmt` TXT first, else the port
-    /// an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
-    /// is no advert, and a host that moved off 47990 would otherwise lose its library there.
+    /// The mgmt port for `req`'s host, when an advert or the store taught one.
     fn mgmt_port_for(&self, req: &ConnectRequest) -> Option<u16> {
-        self.learned_mgmt_port(&req.host)
-    }
-
-    fn learned_mgmt_port(&self, host: &HostTarget) -> Option<u16> {
-        let matches = |f: &str, a: &str, p: u16| {
-            host.pin().is_some_and(|fp| f == fp) || (a == host.addr && p == host.port)
-        };
-        self.adverts
-            .values()
-            .find(|a| matches(&a.fp_hex, &a.addr, a.port))
-            .and_then(|a| a.mgmt_port)
-            .or_else(|| {
-                self.store
-                    .hosts()
-                    .hosts
-                    .iter()
-                    .find(|h| matches(&h.fp_hex, &h.addr, h.port))
-                    .and_then(|h| h.mgmt_port)
-            })
+        learned_mgmt_port(&req.host, &self.adverts, &self.store.hosts().hosts)
     }
 
     /// [`Self::mgmt_port_for`] with the default filled in.
     fn mgmt_port(&self, host: &HostTarget) -> u16 {
-        self.learned_mgmt_port(host)
+        learned_mgmt_port(host, &self.adverts, &self.store.hosts().hosts)
             .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT)
     }
+}
+
+/// The management port `host` answers on: a matching live advert's `mgmt` TXT first, else the
+/// port an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
+/// is no advert, and a host that moved off 47990 would otherwise lose its library there.
+fn learned_mgmt_port(host: &HostTarget, adverts: &Adverts, known: &[KnownHost]) -> Option<u16> {
+    let matches = |fp: &str, addr: &str, port: u16| {
+        host.pin().is_some_and(|pin| pin == fp) || (addr == host.addr && port == host.port)
+    };
+    (adverts.values())
+        .find(|a| matches(&a.fp_hex, &a.addr, a.port))
+        .and_then(|a| a.mgmt_port)
+        .or_else(|| {
+            (known.iter())
+                .find(|h| matches(&h.fp_hex, &h.addr, h.port))
+                .and_then(|h| h.mgmt_port)
+        })
 }
