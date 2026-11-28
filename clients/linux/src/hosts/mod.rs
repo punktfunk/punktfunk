@@ -369,21 +369,17 @@ impl SimpleComponent for HostsPage {
         // The reachability sweep, the only thing presence is made of: an advert outlives the
         // machine it describes. The first runs at once, then one every `trust::PROBE_INTERVAL`.
         let swept_adverts = Rc::new(std::cell::RefCell::new(Adverts::default()));
-        {
-            let (sender, adverts) = (sender.clone(), swept_adverts.clone());
-            glib::spawn_future_local(async move {
-                loop {
-                    let adverts = adverts.borrow().clone();
-                    let swept = gio::spawn_blocking(move || {
-                        trust::sweep(&KnownHosts::read(), &adverts, trust::PROBE_TIMEOUT, false)
-                    });
-                    if let Ok(presence) = swept.await {
-                        sender.input(HostsMsg::Probed(presence));
-                    }
-                    glib::timeout_future(trust::PROBE_INTERVAL).await;
+        let (tick, adverts) = (sender.clone(), swept_adverts.clone());
+        glib::spawn_future_local(async move {
+            loop {
+                let adverts = adverts.borrow().clone();
+                let ran = gio::spawn_blocking(move || trust::sweep(&KnownHosts::read(), &adverts));
+                if let Ok(presence) = ran.await {
+                    tick.input(HostsMsg::Probed(presence));
                 }
-            });
-        }
+                glib::timeout_future(trust::PROBE_INTERVAL).await;
+            }
+        });
 
         let mut model = HostsPage {
             identity,
@@ -578,7 +574,8 @@ impl HostsPage {
             here: &pf_client_core::trust::local::is_this_device,
         };
         let bands = model::saved_bands(&hosts, &presets, &settings, &live);
-        let discovered = model::discovered_cards(self.adverts.values(), &hosts, &self.sessions);
+        let discovered =
+            model::discovered_cards(self.adverts.values(), &hosts, &self.sessions, live.online);
         let next = (bands, discovered, presets);
         if self.drawn.as_ref() != Some(&next) {
             self.draw(&next);

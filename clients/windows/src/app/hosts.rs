@@ -950,7 +950,8 @@ fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a Discover
 }
 
 /// A host found on this network and not saved, its line its address: the one fact the
-/// section's title doesn't give. A click saves and connects it, through the trust gate.
+/// section's title doesn't give. A click saves and connects it, through the trust gate. Its
+/// tile reads asleep while it does not answer the probe sweep.
 fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let target = Target {
@@ -991,7 +992,7 @@ fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
     let face = Face {
         name: &h.name,
         os: &h.os,
-        tile: Tile::Outline,
+        tile: found_status(props.probed.advert_online(h)).tile(false),
         line,
         star: false,
         profile: None,
@@ -1003,6 +1004,14 @@ fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
         move || initiate(&svc.ctx, target.clone(), &svc.set_screen, &svc.set_status)
     };
     host_card(pal, face, click, None, None)
+}
+
+/// An unsaved host's status for its tile: it answered the last sweep, or it did not.
+fn found_status(answered: bool) -> Status {
+    match answered {
+        true => Status::Online,
+        false => Status::Offline,
+    }
 }
 
 /// A found card's line: its address, after "Pairing required" when a click `pairs` first.

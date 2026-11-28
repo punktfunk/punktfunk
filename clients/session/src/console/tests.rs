@@ -58,12 +58,11 @@ fn rows_of(
     up: &[&str],
     seed: Option<&HostRow>,
 ) -> Vec<HostRow> {
-    let probed = up.iter().map(|k| (k.to_string(), true)).collect();
     build_rows(
         &trust::KnownHosts { hosts },
         catalog,
         &adverts(list),
-        &probed,
+        |key| up.contains(&key),
         seed,
         |_| false,
     )
@@ -157,7 +156,7 @@ fn one_host_under_two_instance_names() {
         &trust::KnownHosts::default(),
         &PresetsFile::default(),
         &svc.discovered,
-        &HashMap::new(),
+        |_| false,
         None,
         |_| false,
     );
@@ -222,7 +221,7 @@ fn this_devices_own_host_is_marked_and_never_woken() {
         },
         &PresetsFile::default(),
         &adverts(vec![advert("Box", "10.0.0.9", &found)]),
-        &HashMap::new(),
+        |_| false,
         None,
         |fp_hex| fp_hex == here || fp_hex == found,
     );
@@ -449,7 +448,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
         discovered: discovery::Adverts::default(),
-        probed: Arc::default(),
+        swept: Arc::default(),
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
         wake_cancel: None,

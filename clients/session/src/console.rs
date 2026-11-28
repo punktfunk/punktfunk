@@ -32,7 +32,7 @@ use pf_console_ui::{
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
 use punktfunk_core::input::gamepad as wire;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -522,7 +522,7 @@ impl Service {
                     identity,
                     seed,
                     discovered: discovery::Adverts::default(),
-                    probed: Arc::new(Mutex::new(HashMap::new())),
+                    swept: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
                     wake_cancel: None,
@@ -559,8 +559,9 @@ struct ServiceState {
     /// store or discovery covers it.
     seed: Option<HostRow>,
     discovered: discovery::Adverts,
-    /// Probe results by row key, written by sweep threads.
-    probed: Arc<Mutex<HashMap<String, bool>>>,
+    /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
+    /// Written by the sweep's thread.
+    swept: Arc<Mutex<(trust::Presence, Option<String>)>>,
     probe_inflight: Arc<AtomicBool>,
     /// When the last sweep ran; `None` runs one on the next tick. Never an instant in the
     /// past: Windows' clock starts at boot, and subtracting past it panics.
@@ -581,14 +582,22 @@ struct ServiceState {
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
 }
 
-/// The one sweep in flight. Claimed before it starts and freed when dropped, so the thread
-/// ending, panicking or never starting all free it.
+/// At most one sweep in flight. The flag is set while one runs and cleared when its thread
+/// ends, panics or never starts.
 struct InFlight(Arc<AtomicBool>);
 
 impl InFlight {
-    /// `None` while another sweep holds `flag`.
-    fn claim(flag: &Arc<AtomicBool>) -> Option<InFlight> {
-        (!flag.swap(true, Ordering::SeqCst)).then(|| InFlight(flag.clone()))
+    /// Run `sweep` on a thread of its own, unless another holds `flag`.
+    fn run(flag: &Arc<AtomicBool>, sweep: impl FnOnce() + Send + 'static) {
+        if flag.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let flight = InFlight(flag.clone());
+        let thread = std::thread::Builder::new().name("punktfunk-probe".into());
+        let _ = thread.spawn(move || {
+            let _flight = flight;
+            sweep();
+        });
     }
 }
 
@@ -688,7 +697,7 @@ impl ServiceState {
 
             let probe_due = self
                 .last_probe
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
+                .is_none_or(|t| t.elapsed() >= trust::PROBE_INTERVAL);
             if dirty || probe_due || last_rows.elapsed() >= Duration::from_millis(500) {
                 self.publish_rows(probe_due);
                 last_rows = Instant::now();
@@ -707,9 +716,8 @@ impl ServiceState {
         discovery::fold(&mut self.discovered, ev);
     }
 
-    /// Rebuild the list for the shell, and on a due tick run the 10 s reachability sweep —
-    /// saved hosts that don't advertise (routed / multicast-filtered networks) still get honest
-    /// presence pips. The sweep reuses this tick's list rather than building two more.
+    /// Rebuild the list for the shell. On a due tick, one every `trust::PROBE_INTERVAL`, run the
+    /// reachability sweep and keep each paired host that answered warm.
     fn publish_rows(&mut self, probe_due: bool) {
         let rows = self.rows();
         if std::mem::take(&mut self.learn_due) {
@@ -1587,35 +1595,18 @@ impl ServiceState {
         });
     }
 
-    /// One reachability sweep on its own thread, at most one in flight: [`trust::sweep`] over the
-    /// saved hosts and every advert, and the `--browse` seed, which is neither, asked at its
-    /// address beside it. Each row's answer lands under its key.
+    /// One reachability sweep, at most one in flight: [`trust::sweep`], then the `--browse` seed
+    /// while it is listed, which is neither saved nor advertised, asked at its address. Each
+    /// answer replaces the last sweep's.
     fn sweep(&self, rows: &[HostRow]) {
-        let Some(flight) = InFlight::claim(&self.probe_inflight) else {
-            return;
-        };
-        let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
-        let seed = (self.seed.clone()).filter(|s| keys.contains(&s.key));
+        let seed = (self.seed.clone()).filter(|s| rows.iter().any(|r| r.key == s.key));
         let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
-        let probed = self.probed.clone();
-        std::thread::Builder::new()
-            .name("punktfunk-probe".into())
-            .spawn(move || {
-                let _flight = flight;
-                let timeout = Duration::from_millis(900);
-                let seed = seed.map(|s| {
-                    std::thread::spawn(move || {
-                        (s.key, trust::probe_one(&s.addr, s.port, "", timeout))
-                    })
-                });
-                let presence = trust::sweep(&known, &adverts, timeout, true);
-                let mut map = probed.lock().unwrap();
-                for key in keys {
-                    map.insert(key.clone(), presence.online(&key));
-                }
-                map.extend(seed.and_then(|j| j.join().ok()));
-            })
-            .ok();
+        let swept = self.swept.clone();
+        InFlight::run(&self.probe_inflight, move || {
+            swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
+            let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
+            swept.lock().unwrap().1 = up.map(|s| s.key);
+        });
     }
 
     /// Apply `f` to the record `key` names, in the store as it is under its lock, and save
@@ -1668,12 +1659,13 @@ impl ServiceState {
     /// The console home's rows, from the stores as the last `refresh` left them.
     fn rows(&mut self) -> Vec<HostRow> {
         self.learn_due |= self.stores.refresh();
-        let probed = self.probed.lock().unwrap();
+        let swept = self.swept.lock().unwrap();
+        let (presence, seed_up) = &*swept;
         build_rows(
             &self.stores.known,
             &self.stores.catalog,
             &self.discovered,
-            &probed,
+            |key| presence.online(key) || seed_up.as_deref() == Some(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
         )
@@ -1684,13 +1676,14 @@ impl ServiceState {
 /// preset cards (client-settings-profiles.md §5.2a), then discovered-but-unsaved ones by
 /// name, then a still-uncovered `--browse` seed. `home::arrange` applies the player's sort;
 /// the Apple and Android producers send the same order
-/// (`clients/shared/host-row-vectors.json`). `here` says whether a fingerprint is this
-/// device's own host ([`trust::local::is_this_device`]), which never wakes from here.
+/// (`clients/shared/host-row-vectors.json`). `answered` says whether a row key's host answered
+/// the last sweep; `here` whether a fingerprint is this device's own host
+/// ([`trust::local::is_this_device`]), which never wakes from here.
 fn build_rows(
     known: &trust::KnownHosts,
     catalog: &pf_client_core::presets::PresetsFile,
     discovered: &discovery::Adverts,
-    probed: &HashMap<String, bool>,
+    answered: impl Fn(&str) -> bool,
     seed: Option<&HostRow>,
     here: impl Fn(&str) -> bool,
 ) -> Vec<HostRow> {
@@ -1713,7 +1706,7 @@ fn build_rows(
                 h.fp_hex.clone()
             };
             let advert = discovered.values().find(|d| discovery::same_host(h, d));
-            let online = probed.get(&key).copied().unwrap_or(false);
+            let online = answered(&key);
             let local = here(&h.fp_hex);
             let row = HostRow {
                 key: key.clone(),
@@ -1798,7 +1791,7 @@ fn build_rows(
             } else {
                 d.fp_hex.clone()
             };
-            let online = probed.get(&key).copied().unwrap_or(false);
+            let online = answered(&key);
             HostRow {
                 key,
                 // Discovered, not saved: no store record, so no id to point at.
@@ -1839,7 +1832,7 @@ fn build_rows(
             .any(|r| r.addr == seed.addr && r.port == seed.port)
         {
             let mut seed = seed.clone();
-            seed.online = probed.get(&seed.key).copied().unwrap_or(false);
+            seed.online = answered(&seed.key);
             rows.push(seed);
         }
     }

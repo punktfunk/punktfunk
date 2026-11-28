@@ -74,12 +74,12 @@ pub struct CardModel {
 }
 
 impl CardModel {
-    /// A click wakes first: offline with a MAC. A routed host that is mDNS-blind but awake
-    /// still dials straight away (`WakeConnect` dials first).
+    /// A click wakes first: a saved host, not this device's own, offline with a MAC. A routed
+    /// host that is mDNS-blind but awake still dials straight away (`WakeConnect` dials first).
     pub fn wake_first(&self) -> bool {
         matches!(self.status, Status::Offline | Status::OfflineWakes)
             && !self.request.host.mac.is_empty()
-            && !self.local()
+            && matches!(self.kind, CardKind::Saved { local: false, .. })
     }
 
     /// This device's own host: a click opens its library, and it is never streamed or woken.
@@ -210,11 +210,13 @@ pub fn saved_bands(
     bands
 }
 
-/// Adverts that match no saved host, by name. A saved host's advert shows as its card.
+/// Adverts that match no saved host, by name. A saved host's advert shows as its card. A card
+/// reads Online only when `online` says its host answered the last sweep at its card key.
 pub fn discovered_cards<'a>(
     adverts: impl Iterator<Item = &'a DiscoveredHost>,
     hosts: &[KnownHost],
     sessions: &HashMap<String, Phase>,
+    online: &dyn Fn(&str) -> bool,
 ) -> Vec<CardModel> {
     let mut fresh: Vec<&DiscoveredHost> = adverts
         .filter(|a| !hosts.iter().any(|k| discovery::same_host(k, a)))
@@ -239,10 +241,10 @@ pub fn discovered_cards<'a>(
             };
             let key = request.card_key();
             CardModel {
-                status: if sessions.get(&key) == Some(&Phase::Connecting) {
-                    Status::Connecting
-                } else {
-                    Status::Online
+                status: match (sessions.get(&key), online(&key)) {
+                    (Some(Phase::Connecting), _) => Status::Connecting,
+                    (_, true) => Status::Online,
+                    (_, false) => Status::Offline,
                 },
                 key,
                 name: a.name.clone(),
@@ -363,10 +365,34 @@ mod tests {
         let adverts = [advert("saved", "ab"), advert("new", "ef")];
         let sessions = HashMap::new();
         let saved = [host("Desk", "10.0.0.2", "ab")];
-        let cards = discovered_cards(adverts.iter(), &saved, &sessions);
+        let cards = discovered_cards(adverts.iter(), &saved, &sessions, &|_| true);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].name, "new");
         assert!(cards[0].request.pair_optional);
+        assert_eq!(cards[0].status, Status::Online);
+    }
+
+    /// An unsaved host that did not answer the sweep stays listed and reads Offline (P4); a
+    /// click on it never wakes it, MAC or not.
+    #[test]
+    fn an_unsaved_host_that_does_not_answer_reads_offline() {
+        let asleep = DiscoveredHost {
+            key: "den".into(),
+            fullname: "den._punktfunk._udp.local.".into(),
+            name: "Den".into(),
+            addr: "10.0.0.5".into(),
+            port: 9777,
+            fp_hex: "cd".into(),
+            pair: "required".into(),
+            mgmt_port: None,
+            mac: vec!["aa:bb:cc:dd:ee:ff".into()],
+            os: String::new(),
+            wire: Vec::new(),
+        };
+        let cards = discovered_cards([&asleep].into_iter(), &[], &HashMap::new(), &|_| false);
+        assert_eq!(cards.len(), 1, "still listed");
+        assert_eq!(cards[0].status, Status::Offline);
+        assert!(!cards[0].wake_first());
     }
 
     /// Two sessions show on their own cards, whatever phase each is in.

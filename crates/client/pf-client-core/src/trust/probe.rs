@@ -7,15 +7,14 @@ use super::{hex, rekey_addr, same_pin, KnownHost};
 #[cfg(any(desktop, test))]
 use crate::host_list::{same_host, Adverts};
 use punktfunk_core::client::NativeClient;
-#[cfg(any(desktop, test))]
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// How long each probe of a shell's sweep waits. Presence is that sweep and nothing else: a
-/// host reached only over Tailscale or a VPN never advertises on mDNS.
+/// How long each probe of a sweep waits. Presence is that sweep and nothing else: a host
+/// reached only over Tailscale or a VPN never advertises on mDNS.
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
-/// How often a shell sweeps; a sleeping host shows Offline within one cycle.
+/// How often a front-end sweeps; a sleeping host shows Offline within one cycle.
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(12);
 
 /// Who answered a sweep as themselves, by card key: [`KnownHost::card_key`] for a saved host,
@@ -31,6 +30,11 @@ impl Presence {
     pub fn online(&self, key: &str) -> bool {
         self.online.contains(key)
     }
+
+    /// Whether the host of this advert answered as itself where it advertises.
+    pub fn advert_online(&self, a: &DiscoveredHost) -> bool {
+        self.online(&advert_key(a))
+    }
 }
 
 impl FromIterator<String> for Presence {
@@ -41,13 +45,15 @@ impl FromIterator<String> for Presence {
     }
 }
 
-/// One sweep, blocking for about `timeout` past the loopback look. Each saved host and advert
-/// is asked at loopback whether it is this device's own host. Each saved host with an address
-/// is asked where it could be ([`probe_known`]) and, with `unsaved`, each advert no saved host
-/// matches is asked where it advertises, as the pin it advertises.
+/// One sweep, blocking for about [`PROBE_TIMEOUT`] past the loopback look. Each saved host and
+/// advert is asked at loopback whether it is this device's own host. Each saved host with an
+/// address is asked where it could be ([`probe_known`]), and each advert no saved host matches
+/// where it advertises, as the pin it advertises: an advert outlives a host that went to sleep,
+/// so it is never presence alone.
 #[cfg(desktop)]
-pub fn sweep(known: &KnownHosts, adverts: &Adverts, timeout: Duration, unsaved: bool) -> Presence {
-    let (saved, fresh) = sweep_asks(known, adverts, unsaved);
+pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
+    let (saved, fresh) = sweep_asks(known, adverts);
+    let timeout = PROBE_TIMEOUT;
     let here: Vec<(u16, String)> = (saved.iter().map(|h| (h.port, h.fp_hex.clone())))
         .chain(adverts.values().map(|a| (a.port, a.fp_hex.clone())))
         .collect();
@@ -68,21 +74,19 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts, timeout: Duration, unsaved: 
 }
 
 /// What one sweep asks: each saved host with an address, as saved, so one that keeps its
-/// address is asked there alone; with `unsaved`, each advert no saved host matches.
+/// address is asked there alone; and each advert no saved host matches.
 #[cfg(any(desktop, test))]
 fn sweep_asks<'a>(
     known: &KnownHosts,
     adverts: &'a Adverts,
-    unsaved: bool,
 ) -> (Vec<KnownHost>, Vec<&'a DiscoveredHost>) {
     let saved = (known.hosts.iter()).filter(|h| !h.addr.is_empty()).cloned();
     let matched = |a: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, a));
-    let fresh = (adverts.values()).filter(|a| unsaved && !matched(a));
+    let fresh = (adverts.values()).filter(|a| !matched(a));
     (saved.collect(), fresh.collect())
 }
 
 /// An advert's card key, by the rule of [`KnownHost::card_key`]: the pin, else `addr:port`.
-#[cfg(desktop)]
 fn advert_key(a: &DiscoveredHost) -> String {
     if a.fp_hex.is_empty() {
         format!("{}:{}", a.addr, a.port)
@@ -267,7 +271,7 @@ mod tests {
     }
 
     /// A sweep asks each saved host with an address as it is saved, keep-address and all, and
-    /// only the adverts no saved host matches, and those only when unsaved hosts are asked.
+    /// every advert no saved host matches: an unsaved host is online only when it answers (P4).
     #[test]
     fn a_sweep_asks_records_as_saved_and_adverts_no_record_matches() {
         let kept = KnownHost {
@@ -290,7 +294,7 @@ mod tests {
             a.fp_hex = fp.to_string().repeat(64);
             adverts.fold(crate::host_list::DiscoveryEvent::Resolved(a));
         }
-        let (saved, fresh) = sweep_asks(&known, &adverts, true);
+        let (saved, fresh) = sweep_asks(&known, &adverts);
         let saved: Vec<_> = saved
             .iter()
             .map(|h| (h.addr.as_str(), h.keep_addr))
@@ -302,7 +306,21 @@ mod tests {
             ["den"],
             "a moved saved host is not asked as a stranger"
         );
-        assert!(sweep_asks(&known, &adverts, false).1.is_empty());
+    }
+
+    /// An advert reads as the card key its host's card goes by, and only an answer lights it.
+    #[test]
+    fn an_advert_is_present_only_when_its_key_answered() {
+        let mut a = crate::host_list::tests::host("den", "den.local.", "10.0.0.5");
+        let up: Presence = [a.fp_hex.clone()].into_iter().collect();
+        assert!(up.advert_online(&a));
+        assert!(!Presence::default().advert_online(&a));
+        a.fp_hex.clear();
+        let typed: Presence = ["10.0.0.5:9777".to_string()].into_iter().collect();
+        assert!(
+            typed.advert_online(&a),
+            "an advert with no pin goes by its address"
+        );
     }
 
     /// Only a Frame asks the adapter address, only for a pinned host, and only while the saved

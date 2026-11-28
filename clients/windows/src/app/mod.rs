@@ -1209,7 +1209,7 @@ fn probe_saved_hosts(
                     continue;
                 }
                 let (known, adverts) = (KnownHosts::load(), shared.adverts.lock().unwrap().clone());
-                let presence = trust::sweep(&known, &adverts, trust::PROBE_TIMEOUT, false);
+                let presence = trust::sweep(&known, &adverts);
                 let here = (known.hosts.iter())
                     .filter(|h| pf_client_core::trust::local::is_this_device(&h.fp_hex))
                     .count();
