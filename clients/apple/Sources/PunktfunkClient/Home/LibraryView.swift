@@ -941,7 +941,6 @@ struct LibraryView: View {
         #endif
         return Text(text)
             .font(.geist(size, .semibold, relativeTo: .caption))
-            .tracking(1.1)
             .foregroundStyle(.secondary)
     }
 
