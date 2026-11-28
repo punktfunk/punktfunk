@@ -1,8 +1,9 @@
 //! The connect decisions every front-end shares, with no process, session pump or cache
 //! behind them (`design/client-architecture-split.md`): the dial target ([`HostTarget`]), the
 //! trust gate before a dial ([`trust_route`]), the route after an exit ([`exit_route`],
-//! [`ConnectAttempt`]), how a session exit reads ([`ConnectOutcome`]) and the wake cadence
-//! ([`WakeWait`]).
+//! [`ConnectAttempt`]), how a session exit reads ([`ConnectOutcome`]), the wake cadence
+//! ([`WakeWait`]) and where a waking host is asked and dialed ([`wake_asks`], [`woken_at`],
+//! pinned by `clients/shared/wake-vectors.json`).
 //!
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
@@ -371,6 +372,27 @@ impl WakeWait {
     pub fn seconds(&self) -> u64 {
         self.elapsed_secs
     }
+}
+
+/// Where a waking host is asked this second: its saved address, then the address its own
+/// advert names, unless that is the saved one or the card keeps its address.
+pub fn wake_asks(
+    host: &HostTarget,
+    keeps_addr: bool,
+    advert: Option<(String, u16)>,
+) -> Vec<(String, u16)> {
+    let saved = (host.addr.clone(), host.port);
+    let elsewhere = advert.filter(|a| *a != saved && !keeps_addr);
+    std::iter::once(saved).chain(elsewhere).collect()
+}
+
+/// Where a woken host is dialed: the first address in `asked` where it answered as itself.
+/// `answered` holds one reading per asked address.
+pub fn woken_at(asked: &[(String, u16)], answered: &[bool]) -> Option<(String, u16)> {
+    asked
+        .iter()
+        .zip(answered)
+        .find_map(|(at, &hit)| hit.then(|| at.clone()))
 }
 
 /// How a connect finished. Front-ends map this onto their own surface.
@@ -798,6 +820,41 @@ pub(crate) mod tests {
         w.restart();
         assert_eq!(w.seconds(), 0);
         assert!(w.tick(false).send_packet);
+    }
+
+    /// `clients/shared/wake-vectors.json`: where a waking host is asked, and where the wait
+    /// dials it once it answered as itself.
+    #[test]
+    fn woken_at_table() {
+        let raw = include_str!("../../../../clients/shared/wake-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let at = |s: &str| -> (String, u16) {
+            let (addr, port) = s.rsplit_once(':').expect("addr:port");
+            (addr.into(), port.parse().expect("port"))
+        };
+        let list = |v: &serde_json::Value| -> Vec<(String, u16)> {
+            let items = v.as_array().expect("address list");
+            items.iter().map(|s| at(s.as_str().unwrap())).collect()
+        };
+        let cases = file["cases"].as_array().expect("cases");
+        assert!(cases.len() >= 6, "the vector file is the contract");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let (addr, port) = at(case["saved"].as_str().unwrap());
+            let host = HostTarget {
+                addr,
+                port,
+                fp_hex: Some("a".repeat(64)),
+                ..Default::default()
+            };
+            let keeps = case["keeps_addr"].as_bool().unwrap();
+            let asks = wake_asks(&host, keeps, case["advert"].as_str().map(at));
+            assert_eq!(asks, list(&case["expect"]["asks"]), "{name} asks");
+            let answered = list(&case["answered"]);
+            let hits: Vec<bool> = asks.iter().map(|a| answered.contains(a)).collect();
+            let dial = case["expect"]["dial"].as_str().map(at);
+            assert_eq!(woken_at(&asks, &hits), dial, "{name} dial");
+        }
     }
 
     #[test]

@@ -25,9 +25,9 @@ use std::sync::{
 use std::time::Duration;
 
 pub use crate::connect::{
-    exit_route, persist_on_ready, trust_route, wake_parked_line, ConnectAttempt, ConnectOutcome,
-    ExitRoute, HostTarget, SessionError, TrustRoute, WakeOutcome, WakeTick, WakeWait,
-    WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
+    exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at,
+    ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget, SessionError, TrustRoute, WakeOutcome,
+    WakeTick, WakeWait, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
 };
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
