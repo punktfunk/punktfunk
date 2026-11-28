@@ -799,10 +799,13 @@ impl HostsPage {
 
 /// The management port `host` answers on: a matching live advert's `mgmt` TXT first, else the
 /// port an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
-/// is no advert, and a host that moved off 47990 would otherwise lose its library there.
+/// is no advert, and a host that moved off 47990 would otherwise lose its library there. A side
+/// matches by pin when both have one, and by address only when one has none: the other OS of a
+/// dual-boot box answers at the same address, with a port of its own.
 fn learned_mgmt_port(host: &HostTarget, adverts: &Adverts, known: &[KnownHost]) -> Option<u16> {
     let matches = |fp: &str, addr: &str, port: u16| {
-        host.pin().is_some_and(|pin| pin == fp) || (addr == host.addr && port == host.port)
+        (host.pin().and_then(|pin| trust::same_pin(pin, fp)))
+            .unwrap_or(addr == host.addr && port == host.port)
     };
     (adverts.values())
         .find(|a| matches(&a.fp_hex, &a.addr, a.port))
@@ -812,4 +815,49 @@ fn learned_mgmt_port(host: &HostTarget, adverts: &Adverts, known: &[KnownHost]) 
                 .find(|h| matches(&h.fp_hex, &h.addr, h.port))
                 .and_then(|h| h.mgmt_port)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::DiscoveredHost;
+
+    /// The other OS of a dual-boot box advertises at the saved host's address with its own pin
+    /// and management port; the saved host keeps its own (B3). A side with no pin goes by address.
+    #[test]
+    fn a_host_takes_the_management_port_of_its_own_pin() {
+        let advert = |key: &str, fp: &str, mgmt: u16| DiscoveredHost {
+            key: key.into(),
+            fullname: format!("{key}._punktfunk._udp.local."),
+            name: key.into(),
+            addr: "10.0.0.2".into(),
+            port: 9777,
+            fp_hex: fp.into(),
+            pair: "required".into(),
+            mgmt_port: Some(mgmt),
+            mac: Vec::new(),
+            os: String::new(),
+            wire: Vec::new(),
+        };
+        let (windows, linux) = ("a".repeat(64), "b".repeat(64));
+        let saved = KnownHost {
+            name: "Windows".into(),
+            addr: "10.0.0.2".into(),
+            port: 9777,
+            fp_hex: windows.clone(),
+            mgmt_port: Some(47990),
+            ..Default::default()
+        };
+        let (host, known) = (HostTarget::from(&saved), [saved]);
+        let mut adverts = Adverts::default();
+        adverts.fold(DiscoveryEvent::Resolved(advert("linux", &linux, 47991)));
+        assert_eq!(learned_mgmt_port(&host, &adverts, &known), Some(47990));
+        adverts.fold(DiscoveryEvent::Resolved(advert("windows", &windows, 47993)));
+        assert_eq!(learned_mgmt_port(&host, &adverts, &known), Some(47993));
+
+        let typed = HostTarget::typed("Den".into(), "10.0.0.2".into(), 9777);
+        let mut one = Adverts::default();
+        one.fold(DiscoveryEvent::Resolved(advert("linux", &linux, 47991)));
+        assert_eq!(learned_mgmt_port(&typed, &one, &[]), Some(47991));
+    }
 }
