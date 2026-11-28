@@ -4,7 +4,7 @@
   "cases": [
     {
       "name": "an-answer-at-the-saved-address-dials-it-whatever-the-advert-says",
-      "$comment": "Pins 9e7f5bb: the first answer dials, and the session redials a host that answers before it can stream. The console asks the record its card names (7d71916). Today GTK and WinUI dial where the advert points; the console and the CLI dial the saved address.",
+      "$comment": "Pins 9e7f5bb: the first answer dials, and the session redials a host that answers before it can stream. The console asks the record its card names (7d71916).",
       "saved": "10.0.0.2:9777",
       "keeps_addr": false,
       "advert": "10.0.0.9:9777",
@@ -13,7 +13,7 @@
     },
     {
       "name": "a-silent-saved-address-and-an-answer-where-the-advert-points-dial-there",
-      "$comment": "Pins 8f622d84b0: only an advert that carries the host's pin names an address to ask. Today GTK and WinUI dial there on the advert alone; the console and the CLI keep asking the saved address and park.",
+      "$comment": "Pins 8f622d84b0: only an advert that carries the host's pin names an address to ask.",
       "saved": "10.0.0.2:9777",
       "keeps_addr": false,
       "advert": "10.0.0.9:9777",
@@ -22,7 +22,7 @@
     },
     {
       "name": "an-advert-with-no-answer-keeps-waiting",
-      "$comment": "P1: an advert says where to ask and never ends the wait. Today GTK and WinUI dial the advert's address at once; the console and the CLI keep waiting.",
+      "$comment": "An advert says where to ask and never ends the wait.",
       "saved": "10.0.0.2:9777",
       "keeps_addr": false,
       "advert": "10.0.0.9:9777",
@@ -31,7 +31,7 @@
     },
     {
       "name": "a-card-that-keeps-its-address-is-asked-there-alone",
-      "$comment": "An answer at the advert's address does not count for a card that keeps its address. Today GTK and WinUI dial the kept address on the advert; the console and the CLI keep waiting.",
+      "$comment": "An answer at the advert's address does not count for a card that keeps its address.",
       "saved": "100.64.0.2:9777",
       "keeps_addr": true,
       "advert": "10.0.0.9:9777",
@@ -40,7 +40,6 @@
     },
     {
       "name": "an-advert-at-the-saved-address-asks-there-once",
-      "$comment": "Today every front-end dials the saved address: GTK and WinUI on the advert, the console and the CLI on the answer.",
       "saved": "10.0.0.2:9777",
       "keeps_addr": false,
       "advert": "10.0.0.2:9777",
@@ -49,7 +48,7 @@
     },
     {
       "name": "no-advert-and-no-answer-keeps-waiting",
-      "$comment": "Pins 1731a4fc3e: the wait goes on until the budget, then parks. Today every front-end keeps waiting.",
+      "$comment": "Pins 1731a4fc3e: the wait goes on until the budget, then parks.",
       "saved": "10.0.0.2:9777",
       "keeps_addr": false,
       "answered": [],
