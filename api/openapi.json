@@ -6997,7 +6997,7 @@
           "plugin-access"
         ],
         "summary": "Grant, deny, or forget an access request",
-        "description": "`allow` turns a pending request into a grant (the platform ACL lands first, so a failed\ngrant stores nothing), or with `write` set grants a path the operator handed over, on\nbehalf of `form` when named; `deny` remembers the no; `forget` removes a grant or denial.\nA folder that takes longer answers 202 and lists its walk until the record lands. On a seat\nhost the grant is for its own runner: a folder the seat's account can't list is refused, and\non Windows that account places the folder's access. On a person's own account only that person\ndecides, and an emulator or core install is refused, as it is to a Windows seat's person.",
+        "description": "`allow` turns a pending request into a grant (the platform ACL lands first, so a failed\ngrant stores nothing), or with `write` set grants a path the operator handed over, on\nbehalf of `form` when named; `deny` remembers the no; `forget` removes a grant or denial.\nA folder that takes longer answers 202 and lists its walk until the record lands. On a seat\nhost the grant is for its own runner: a folder the seat's account can't list is refused, and\non Windows that account places the folder's access. On a person's own account only that person\ndecides, and an emulator or core install is refused, as it is to a Windows seat's person. A\nnetwork folder is checked as the person signed in on the host, and a share that stays silent\npast the wait answers 503, never 202.",
         "operationId": "decidePluginAccess",
         "parameters": [
           {
@@ -7083,6 +7083,16 @@
           },
           "500": {
             "description": "The decision could not be recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A network folder couldn't be checked: nobody is signed in on the host, or the share didn't answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -11616,12 +11626,16 @@
       },
       "AccessPathOutcome": {
         "type": "object",
-        "description": "One path's answer: `granted`, `pending`, `denied`, or `refused:<rule>`.",
+        "description": "One path's answer: `granted`, `pending`, `denied`, `refused:<rule>`, or `unreachable`: a\ndrive letter nobody is signed in on the host to resolve.",
         "required": [
           "path",
           "outcome"
         ],
         "properties": {
+          "network": {
+            "type": "boolean",
+            "description": "A network folder: the host reaches it as the person signed in on the host, and the\nplugin only through the host."
+          },
           "outcome": {
             "type": "string"
           },
@@ -15733,6 +15747,10 @@
             },
             "description": "The plugin forms that handed this path over (`config`, `game:<entry id>`). A grant\nwith `by: \"form\"` goes when the last of them lets go."
           },
+          "network": {
+            "type": "boolean",
+            "description": "A network folder, `path` its plain UNC spelling. Only the host reaches it, as the person\nsigned in on the host."
+          },
           "path": {
             "type": "string"
           },
@@ -18298,6 +18316,10 @@
             "type": "boolean",
             "description": "For a port row the operator lists: whether a program listens on that port right now.\nRead at listing ([`with_listeners`]), never stored, and never told to the plugin."
           },
+          "network": {
+            "type": "boolean",
+            "description": "A network folder. See [`Grant::network`]."
+          },
           "path": {
             "type": "string"
           },
@@ -18322,7 +18344,7 @@
               "string",
               "null"
             ],
-            "description": "How the plugin spelled `path` when that goes through a link. An allow records it in\n[`PluginAccess::links`]: on Windows the link itself needs the runner's ACE."
+            "description": "How the plugin spelled `path` when that goes through a link, or through a mapped drive\nfor a network folder. An allow records it in [`PluginAccess::links`]: on Windows a local\nlink itself needs the runner's ACE."
           },
           "write": {
             "type": "boolean"

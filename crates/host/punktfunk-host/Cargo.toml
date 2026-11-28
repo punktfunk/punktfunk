@@ -275,6 +275,8 @@ windows = { version = "0.62", features = [
     # Session-local user launches (interactive.rs) and the service's active-console host selection.
     "Win32_System_RemoteDesktop",
     "Win32_NetworkManagement_IpHelper",
+    # The desk user's mapped drives (plugin_host/plugins/netpath.rs).
+    "Win32_NetworkManagement_WNet",
     # WSASendMsg + UDP_SEND_MSG_SIZE: UDP Send Offload for GameStream video (gamestream/uso.rs).
     "Win32_Networking_WinSock",
     "Win32_System_Threading",

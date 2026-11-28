@@ -639,7 +639,8 @@ pub fn call(provider: &str, app: &str, external_id: &str, action: Action) -> Res
 
 /// Fill each entry's `free_bytes` from its `target`, which must lie under one of its plugin's
 /// write grants, read where the plugin lives (`manifest::home_of`); a target outside them is
-/// dropped. One grant read and one stat per target.
+/// dropped. One grant read and one stat per target. A target in a network grant keeps no free
+/// space: this host never reads a share as itself.
 pub fn fill_free<'a>(games: impl IntoIterator<Item = &'a mut GameEntry>) {
     // (provider, target) → free bytes when granted, `None` when not.
     let mut seen: HashMap<(String, String), Option<Option<u64>>> = HashMap::new();
@@ -657,8 +658,13 @@ pub fn fill_free<'a>(games: impl IntoIterator<Item = &'a mut GameEntry>) {
             .or_insert_with(|| {
                 let home = crate::plugins::manifest::home_of(&provider);
                 let access = crate::plugins::access::AccessStore::open(home);
-                (!provider.is_empty() && access.may_write(&provider, Path::new(&target)))
-                    .then(|| free_bytes(Path::new(&target)))
+                let network = access.net_grant_for(&provider, &target, true).is_some();
+                (!provider.is_empty() && access.may_write(&provider, Path::new(&target))).then(
+                    || match network {
+                        true => None,
+                        false => free_bytes(Path::new(&target)),
+                    },
+                )
             });
         match answer {
             Some(free) => install.free_bytes = *free,

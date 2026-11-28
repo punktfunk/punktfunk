@@ -27,6 +27,7 @@ pub mod access;
 #[cfg(any(test, target_os = "windows"))]
 mod ace_plan;
 pub mod manifest;
+pub(crate) mod netpath;
 #[cfg(any(test, target_os = "windows"))]
 mod registry_keys;
 pub(crate) mod walks;
@@ -567,6 +568,22 @@ pub(crate) fn as_seat_account<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
     if system_seat_host() {
         return crate::windows::interactive::as_session_user(f)
             .map_err(|e| std::io::Error::other(format!("{e:#}")));
+    }
+    Ok(f())
+}
+
+/// `f` as the desk user, the person signed in on this host's own session. A SYSTEM host
+/// impersonates them on this thread for `f` alone; any other host already is that person.
+/// Nothing in `f` may await: the impersonation belongs to the thread.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows has network paths")
+)]
+pub(crate) fn as_desk_user<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
+    #[cfg(windows)]
+    if crate::hooks::running_as_system() {
+        return crate::windows::interactive::as_session_user(f)
+            .map_err(|e| std::io::Error::other(format!("nobody is signed in: {e:#}")));
     }
     Ok(f())
 }
