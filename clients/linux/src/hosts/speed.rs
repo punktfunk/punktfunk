@@ -114,11 +114,10 @@ pub fn push(
             let result = if crate::shots::shot_scene().is_some() {
                 canned(progress)
             } else {
-                let fp = req.host.fp_hex.as_deref();
                 pf_client_core::speed::run_network_check_with(
                     &req.host.addr,
                     req.host.port,
-                    fp,
+                    req.host.pin(),
                     identity,
                     progress,
                 )
@@ -430,7 +429,7 @@ impl Target {
     fn resolve(req: &ConnectRequest, store: &Store) -> Target {
         let bound = store
             .hosts()
-            .resolve(req.host.fp_hex.as_deref(), &req.host.addr, req.host.port)
+            .resolve(req.host.asked(), &req.host.addr, req.host.port)
             .and_then(|h| h.preset_id.clone());
         let reference = match req.preset.as_deref() {
             Some("") => return Target::Global,

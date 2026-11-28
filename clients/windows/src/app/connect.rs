@@ -10,7 +10,7 @@ use super::{AppCtx, AsyncSetState, Screen, Svc, Target};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
     self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute,
-    HostTarget, TrustRoute, Woken,
+    TrustRoute, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
@@ -68,10 +68,9 @@ fn initiate_opts(
     // "Streaming from X") — stash it up front, not just on the pairing route.
     *ctx.shared.target.lock().unwrap() = target.clone();
     let known = KnownHosts::load();
-    let fp = target.host.fp_hex.as_deref();
     let pin = match trust_route(
         &known,
-        fp,
+        target.host.asked(),
         &target.host.addr,
         target.host.port,
         target.pair_optional,
@@ -115,7 +114,7 @@ fn ask_then_connect(
 ) {
     let fp = pin
         .map(|p| trust::hex(&p))
-        .or_else(|| target.host.fp_hex.clone());
+        .or_else(|| target.host.asked().map(str::to_string));
     let saved = KnownHosts::load()
         .resolve(fp.as_deref(), &target.host.addr, target.host.port)
         .filter(|h| h.paired)
@@ -278,11 +277,11 @@ fn connect_spawn(
 ) {
     let tofu = pin.is_none();
     let fp_hex = pin.map(|p| trust::hex(&p)).or_else(|| {
-        target
+        let pinned = target
             .host
-            .fp_hex
-            .clone()
-            .filter(|f| trust::parse_hex32(f).is_some())
+            .pin()
+            .filter(|f| trust::parse_hex32(f).is_some());
+        pinned.map(str::to_string)
     });
     let Some(fp_hex) = fp_hex else {
         *ctx.shared.target.lock().unwrap() = target.clone();
@@ -303,10 +302,7 @@ fn connect_spawn(
     let (ss, st) = (set_screen.clone(), set_status.clone());
     let target = target.clone();
     // The closure owns `target`/`fp_hex`; the call takes copies, the pin it dials included.
-    let host = HostTarget {
-        fp_hex: Some(fp_hex.clone()),
-        ..target.host.clone()
-    };
+    let host = target.host.dialing(&fp_hex);
     let preset_arg = target.preset.clone();
     let profile_arg = opts.profile.clone();
     // The launch id: an explicit opts pick (the library's tap-to-play), else one riding
@@ -492,7 +488,7 @@ pub(crate) fn request_access(props: &Svc, target: &Target) {
     let ctx = &props.ctx;
     // The request names the advertised certificate, so an impostor cannot answer while we wait.
     // A typed host has none and pairs by PIN; the pair page offers a request only with one.
-    let Some(pin) = target.host.fp_hex.as_deref().and_then(trust::parse_hex32) else {
+    let Some(pin) = target.host.pin().and_then(trust::parse_hex32) else {
         props
             .set_status
             .call(desktop::desktop_pair_no_advert().to_string());
@@ -612,12 +608,10 @@ pub(crate) fn trust_page(
 ) -> View {
     let target = ctx.shared.target.lock().unwrap().clone();
     let address = format!("{}:{}", target.host.addr, target.host.port);
-    let fingerprint = text(trust::grouped(
-        target.host.fp_hex.as_deref().unwrap_or_default(),
-    ))
-    .font_size(16.0)
-    .font_weight(FontWeight::SEMI_BOLD)
-    .horizontal_alignment(HorizontalAlignment::Center);
+    let fingerprint = text(trust::grouped(target.host.pin_or_empty()))
+        .font_size(16.0)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .horizontal_alignment(HorizontalAlignment::Center);
     let trust_btn = {
         let (ctx, ss, st, target) = (
             ctx.clone(),

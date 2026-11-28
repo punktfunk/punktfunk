@@ -271,7 +271,7 @@ pub(crate) fn open_library(svc: &Svc, target: Target) {
 /// worker. A refusal goes to the status line; then `reload` reads the shelf again, for its
 /// running badge and End game. `launch_local` lets the host's game take the foreground first.
 pub(crate) fn launch_here(svc: &Svc, host: &HostTarget, id: &str, reload: &AsyncSetState<()>) {
-    let Some(pin) = host.fp_hex.as_deref().and_then(crate::trust::parse_hex32) else {
+    let Some(pin) = host.pin().and_then(crate::trust::parse_hex32) else {
         return;
     };
     let mgmt = host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
@@ -285,7 +285,7 @@ pub(crate) fn launch_here(svc: &Svc, host: &HostTarget, id: &str, reload: &Async
 
 /// The host's API as this device reaches `target`'s management lane, with its pin.
 fn host_api(ctx: &AppCtx, target: &Target) -> library::HostApi {
-    let pin = (target.host.fp_hex.as_deref()).and_then(crate::trust::parse_hex32);
+    let pin = target.host.pin().and_then(crate::trust::parse_hex32);
     let mgmt = target.host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
     library::HostApi::new(
         &target.host.addr,
@@ -415,8 +415,8 @@ pub(crate) fn start_fetch(
                 }
             };
             let host = &target.host;
-            let pin = host.fp_hex.as_deref().and_then(crate::trust::parse_hex32);
-            let fp = host.fp_hex.as_deref().filter(|f| !f.is_empty());
+            let pin = host.pin().and_then(crate::trust::parse_hex32);
+            let fp = host.pin();
             let mgmt = host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
             let base = library::base_url(&host.addr, mgmt);
             let pick = profile.as_deref();
@@ -524,7 +524,7 @@ fn set_hidden(cx: &Rc<RowCx>, game: GameEntry, hidden: bool) {
         return;
     };
     let api = host_api(&cx.svc.ctx, &cx.shelf.target);
-    let fp = cx.shelf.target.host.fp_hex.clone();
+    let fp = cx.shelf.target.host.pin().map(str::to_string);
     let generation = cx.svc.ctx.shared.library_gen.load(Ordering::SeqCst);
     let (svc, set_hide) = (cx.svc.clone(), cx.set_hide.clone());
     let _ = std::thread::Builder::new()
@@ -686,7 +686,7 @@ impl RowCx {
         let t = &self.shelf.target;
         pf_client_core::deeplink::saved_host_link(
             &KnownHosts::load(),
-            t.host.fp_hex.as_deref(),
+            t.host.asked(),
             &t.host.addr,
             t.host.port,
             t.preset.as_deref().filter(|p| !p.is_empty()),
@@ -699,10 +699,10 @@ impl RowCx {
         match act {
             TitleAct::Play => self.play(&g.id),
             TitleAct::Favorite => {
-                let fp = self.shelf.target.host.fp_hex.clone().unwrap_or_default();
+                let fp = self.shelf.target.host.pin_or_empty();
                 let mut on = false;
                 Settings::update(|s| {
-                    on = layout::toggle_favorite(s, &fp, &g.id);
+                    on = layout::toggle_favorite(s, fp, &g.id);
                     true
                 });
                 svc.note(match on {
@@ -1295,7 +1295,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
     let set_hide = shell.set(Msg::Hide);
     let set_end_game = shell.set(Msg::EndGame);
     let hidden = state.hides.as_ref().zip(shell.hide.view.as_ref());
-    let fp = shelf.target.host.fp_hex.as_deref().unwrap_or_default();
+    let fp = shelf.target.host.pin_or_empty();
     let favorites = layout::favorites(&settings, fp);
     // This device's own host has no desktop to stream, here or among the Desktops.
     let here = pf_client_core::trust::local::is_this_device;
@@ -1668,7 +1668,7 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
     // What a launch of this title streams with, beating the host's binding.
     let presets = CardPreset::catalog();
     let t = &cx.shelf.target.host;
-    let record = known.resolve(t.fp_hex.as_deref(), &t.addr, t.port);
+    let record = known.resolve(t.asked(), &t.addr, t.port);
     if let Some(k) = record.filter(|_| !presets.is_empty()) {
         let mut names = vec![client::lib_title_preset_same().to_string()];
         names.extend(presets.iter().map(|p| p.name.clone()));
@@ -1747,7 +1747,7 @@ fn end_game_dialog(
                 .name("punktfunk-endgame".into())
                 .spawn(move || {
                     let host = &target.host;
-                    let pin = host.fp_hex.as_deref().and_then(crate::trust::parse_hex32);
+                    let pin = host.pin().and_then(crate::trust::parse_hex32);
                     let mgmt = host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
                     let outcome =
                         library::end_game(&host.addr, mgmt, host.port, &ctx.identity, pin, &id);

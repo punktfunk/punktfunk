@@ -11,7 +11,7 @@
 
 use crate::app::AppMsg;
 use crate::hosts::ConnectRequest;
-use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, HostTarget, SessionEvent};
+use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, SessionEvent};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 
 /// Spawn tunables beyond a plain connect.
@@ -49,10 +49,7 @@ fn plan_for(
         return None;
     }
     let mut plan = ConnectPlan::for_target(
-        HostTarget {
-            fp_hex: Some(fp_hex.to_string()),
-            ..req.host.clone()
-        },
+        req.host.dialing(fp_hex),
         req.launch.clone(),
         // A plain card click carries no one-off: the resolver honors the host's own binding
         // (design/client-settings-profiles.md §4.6). Only a "Connect with ▸" pick (or a URL's
@@ -166,6 +163,7 @@ pub fn spawn_console(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_client_core::orchestrate::HostTarget;
 
     /// This device's own host never builds a `ConnectPlan`, whatever the click carried: it is
     /// played on, never streamed.
@@ -173,13 +171,7 @@ mod tests {
     fn a_local_host_never_builds_a_connect_plan() {
         let here = "c".repeat(64);
         let req = ConnectRequest {
-            host: HostTarget {
-                name: "Desk".into(),
-                addr: "192.168.1.50".into(),
-                port: 9777,
-                fp_hex: Some(here.clone()),
-                ..HostTarget::default()
-            },
+            host: HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777).dialing(&here),
             launch: Some("steam:570".into()),
             preset: Some(String::new()),
             ..ConnectRequest::default()

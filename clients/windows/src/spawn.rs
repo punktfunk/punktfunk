@@ -74,7 +74,7 @@ fn plan_for(
     profile: Option<&str>,
     here: impl Fn(&str) -> bool,
 ) -> Option<ConnectPlan> {
-    if host.fp_hex.as_deref().is_some_and(here) {
+    if host.pin().is_some_and(here) {
         return None;
     }
     let mut plan =
@@ -160,21 +160,12 @@ mod tests {
     #[test]
     fn a_local_host_never_builds_a_connect_plan() {
         let here = "c".repeat(64);
-        let host = HostTarget {
-            name: "Desk".into(),
-            addr: "192.168.1.50".into(),
-            port: 9777,
-            fp_hex: Some(here.clone()),
-            ..HostTarget::default()
-        };
+        let host = HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777).dialing(&here);
         let plan = |host: HostTarget| {
             plan_for(host, 20, Some("steam:570"), Some(""), None, |fp| fp == here)
         };
         assert!(plan(host.clone()).is_none());
-        let other = HostTarget {
-            fp_hex: Some("d".repeat(64)),
-            ..host
-        };
+        let other = host.dialing(&"d".repeat(64));
         assert!(plan(other).is_some(), "another host still streams");
     }
 }

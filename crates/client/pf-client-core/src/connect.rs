@@ -35,7 +35,7 @@ impl CardKey {
 
     /// The key of the card a dial target came from.
     pub fn of_target(t: &HostTarget) -> CardKey {
-        CardKey::by(t.pin().unwrap_or_default(), &t.addr, t.port)
+        CardKey::by(t.pin_or_empty(), &t.addr, t.port)
     }
 
     /// The key of an advert's card, while no saved host matches it.
@@ -73,16 +73,15 @@ impl KnownHosts {
     }
 }
 
-/// Dial target as values. A plan-holder has no [`KnownHost`] in hand.
+/// Dial target as values. A plan-holder has no [`KnownHost`] in hand. Where the target came
+/// from sets what it asks of the trust gate ([`HostTarget::asked`]), and only a pin dials
+/// ([`HostTarget::pin`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostTarget {
     pub name: String,
     pub addr: String,
     pub port: u16,
-    /// The [`trust_route`] input. `None` = a typed address, with no record of its own.
-    /// `Some("")` = a card saved without a pin. Else a stored or advertised pin. The session
-    /// refuses to dial without one ([`HostTarget::pin`]).
-    pub fp_hex: Option<String>,
+    asked: Asked,
     pub mac: Vec<String>,
     pub id: Option<String>,
     /// Management-API port (library), distinct from `port` (QUIC). Carried like `mac`:
@@ -91,10 +90,96 @@ pub struct HostTarget {
     pub mgmt_port: Option<u16>,
 }
 
+/// What a target asks of the trust gate, by where it came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Asked {
+    /// A typed address, with no record of its own: it takes the record pinned there.
+    #[default]
+    Typed,
+    /// A card saved without a pin: its placeholder, never the pin saved at its address.
+    Card,
+    /// A stored or advertised pin.
+    Pin(String),
+}
+
+impl Asked {
+    /// `fp_hex` as a record or an advert spells it, where empty is no pin: else `none`.
+    fn pin_or(fp_hex: &str, none: Asked) -> Asked {
+        match fp_hex.is_empty() {
+            true => none,
+            false => Asked::Pin(fp_hex.to_string()),
+        }
+    }
+}
+
 impl HostTarget {
-    /// The pin to dial with: `fp_hex`, unless it is a saved card's empty one.
+    /// An address typed in, with no record of its own.
+    pub fn typed(name: String, addr: String, port: u16) -> HostTarget {
+        HostTarget {
+            name,
+            addr,
+            port,
+            ..HostTarget::default()
+        }
+    }
+
+    /// The host an advert names, with its pin, MACs and management port.
+    pub fn advert(d: &DiscoveredHost) -> HostTarget {
+        HostTarget {
+            name: d.name.clone(),
+            addr: d.addr.clone(),
+            port: d.port,
+            asked: Asked::pin_or(&d.fp_hex, Asked::Typed),
+            mac: d.mac.clone(),
+            id: None,
+            mgmt_port: d.mgmt_port,
+        }
+    }
+
+    /// The host a link claims: its name as claimed, else its address, and the pin the link
+    /// expects. A claim is never trusted on its own.
+    #[cfg(desktop)]
+    pub fn claimed(u: &crate::orchestrate::UnknownHost) -> HostTarget {
+        let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
+        HostTarget {
+            asked: u
+                .fp
+                .as_deref()
+                .map_or(Asked::Typed, |fp| Asked::pin_or(fp, Asked::Card)),
+            ..HostTarget::typed(name, u.addr.clone(), u.port)
+        }
+    }
+
+    /// This target dialing `fp_hex`, the pin its trust gate settled on.
+    pub fn dialing(&self, fp_hex: &str) -> HostTarget {
+        HostTarget {
+            asked: Asked::pin_or(fp_hex, Asked::Card),
+            ..self.clone()
+        }
+    }
+
+    /// What [`trust_route`] and [`KnownHosts::resolve`] take: `None` for a typed address,
+    /// `Some("")` for a card saved without a pin, else the pin.
+    pub fn asked(&self) -> Option<&str> {
+        match &self.asked {
+            Asked::Typed => None,
+            Asked::Card => Some(""),
+            Asked::Pin(fp) => Some(fp),
+        }
+    }
+
+    /// The pin to dial with. The session refuses to dial without one.
     pub fn pin(&self) -> Option<&str> {
-        self.fp_hex.as_deref().filter(|f| !f.is_empty())
+        match &self.asked {
+            Asked::Pin(fp) => Some(fp),
+            Asked::Typed | Asked::Card => None,
+        }
+    }
+
+    /// [`HostTarget::pin`] as the stored hosts spell a pin, for the calls keyed that way: empty
+    /// when there is none, which a management call reads as no pin to check.
+    pub fn pin_or_empty(&self) -> &str {
+        self.pin().unwrap_or_default()
     }
 
     /// This host's management API as `identity`.
@@ -113,12 +198,12 @@ impl HostTarget {
     /// woken host is then dialed there, not where it advertised from. Reads the store.
     pub fn keeps_addr(&self) -> bool {
         KnownHosts::read()
-            .resolve(self.fp_hex.as_deref(), &self.addr, self.port)
+            .resolve(self.asked(), &self.addr, self.port)
             .is_some_and(|h| h.keep_addr)
     }
 }
 
-/// A saved card is never a typed address: an unpinned record maps to `Some("")`, so
+/// A saved card is never a typed address: an unpinned record asks as a card, so
 /// [`trust_route`] asks for pairing rather than borrowing the pin saved at its address.
 impl From<&KnownHost> for HostTarget {
     fn from(h: &KnownHost) -> HostTarget {
@@ -126,7 +211,7 @@ impl From<&KnownHost> for HostTarget {
             name: h.name.clone(),
             addr: h.addr.clone(),
             port: h.port,
-            fp_hex: Some(h.fp_hex.clone()),
+            asked: Asked::pin_or(&h.fp_hex, Asked::Card),
             mac: h.mac.clone(),
             id: h.id.clone(),
             mgmt_port: h.mgmt_port,
@@ -148,7 +233,7 @@ pub enum TrustRoute {
     NeedsPairing,
 }
 
-/// The connect trust gate. `advertised_fp` is [`HostTarget::fp_hex`] and follows
+/// The connect trust gate. `advertised_fp` is [`HostTarget::asked`] and follows
 /// [`KnownHosts::resolve_index`]: `None` is a typed address and takes the record pinned
 /// there; `Some("")` is a saved card without a pin ([`HostTarget::from`] a placeholder) and
 /// has none. A placeholder is no pin, so a fingerprint arriving at one is a new host, not a
@@ -621,12 +706,6 @@ pub(crate) mod tests {
                 host("Den", "10.0.0.3", "3", &other),
             ],
         };
-        let at = |addr: &str, fp: Option<&str>| HostTarget {
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: fp.map(str::to_string),
-            ..Default::default()
-        };
         let advert = |fp: &str| DiscoveredHost {
             fp_hex: fp.into(),
             ..crate::host_list::tests::host("den", "den.local.", "10.0.0.5")
@@ -639,17 +718,17 @@ pub(crate) mod tests {
             ("unpinned record", typed.card_key(), "10.0.0.2:9777"),
             ("saved card", card(&desk), pin.as_str()),
             ("unpinned card", card(&typed), "10.0.0.2:9777"),
-            (
-                "advert",
-                of_target(at("10.0.0.5", Some(&pin))),
-                pin.as_str(),
-            ),
+            ("advert", of_target(HostTarget::advert(&advert(&pin))), &pin),
             (
                 "advert, no pin",
-                of_target(at("10.0.0.5", None)),
+                of_target(HostTarget::advert(&advert(""))),
                 "10.0.0.5:9777",
             ),
-            ("typed", of_target(at("10.0.0.9", None)), "10.0.0.9:9777"),
+            (
+                "typed",
+                of_target(HostTarget::typed("".into(), "10.0.0.9".into(), 9777)),
+                "10.0.0.9:9777",
+            ),
             (
                 "advert's own",
                 CardKey::of_advert(&advert(&pin)),
@@ -827,12 +906,7 @@ pub(crate) mod tests {
     fn a_connect_attempt_reads_its_own_exit() {
         use punktfunk_core::reject::RejectReason as R;
         use ExitRoute::*;
-        let at = |fp: &str, addr: &str| HostTarget {
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: Some(fp.into()),
-            ..Default::default()
-        };
+        let at = |fp: &str, addr: &str| HostTarget::typed("".into(), addr.into(), 9777).dialing(fp);
         let (a, b) = ("a".repeat(64), "b".repeat(64));
         let (desk, typed) = (at(&a, "10.0.0.2"), at("", "10.0.0.2"));
         let failed = ConnectOutcome::ConnectFailed("gone".into());
@@ -991,12 +1065,7 @@ pub(crate) mod tests {
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let (addr, port) = at(case["saved"].as_str().unwrap());
-            let host = HostTarget {
-                addr,
-                port,
-                fp_hex: Some("a".repeat(64)),
-                ..Default::default()
-            };
+            let host = HostTarget::typed("".into(), addr, port).dialing(&"a".repeat(64));
             let keeps = case["keeps_addr"].as_bool().unwrap();
             let asks = wake_asks(&host, keeps, case["advert"].as_str().map(at));
             assert_eq!(asks, list(&case["expect"]["asks"]), "{name} asks");

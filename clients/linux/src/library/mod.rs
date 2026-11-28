@@ -509,9 +509,10 @@ impl SimpleComponent for LibraryPage {
                 }
             }
             LibraryMsg::ToggleFavorite(id) => {
-                if let Some(fp) = self.shelf().and_then(|s| s.req.host.fp_hex) {
+                if let Some(shelf) = self.shelf() {
+                    let fp = shelf.req.host.pin_or_empty();
                     self.store
-                        .update_settings(|s| layout::toggle_favorite(s, &fp, &id));
+                        .update_settings(|s| layout::toggle_favorite(s, fp, &id));
                 }
             }
             LibraryMsg::Details(id) => {
@@ -798,8 +799,9 @@ fn arrange_menu(
 impl LibraryPage {
     /// The shelf on screen is this device's own host.
     fn here(&self) -> bool {
-        (self.shelf().and_then(|s| s.req.host.fp_hex))
-            .is_some_and(|fp| pf_client_core::trust::local::is_this_device(&fp))
+        (self.shelf()).is_some_and(|s| {
+            (s.req.host.pin()).is_some_and(pf_client_core::trust::local::is_this_device)
+        })
     }
 
     /// Ask this device's own host to start title `id` on its own screen, on a worker. Why it did
@@ -808,8 +810,7 @@ impl LibraryPage {
         let Some(shelf) = self.shelf() else {
             return;
         };
-        let Some(pin) = (shelf.req.host.fp_hex.as_deref()).and_then(crate::trust::parse_hex32)
-        else {
+        let Some(pin) = shelf.req.host.pin().and_then(crate::trust::parse_hex32) else {
             return;
         };
         let (sender, identity) = (self.view.sender.clone(), self.identity.clone());
@@ -865,8 +866,7 @@ impl LibraryPage {
         *self.view.selected.borrow_mut() = pick.clone();
         *self.view.favorites.borrow_mut() = self
             .shelf()
-            .and_then(|s| s.req.host.fp_hex)
-            .map(|fp| layout::favorites(&settings, &fp))
+            .map(|s| layout::favorites(&settings, s.req.host.pin_or_empty()))
             .unwrap_or_default();
         self.sort = SortKey::parse(&settings.library_sort);
         self.widgets.sort.set_state(&self.sort.id().to_variant());
@@ -958,12 +958,7 @@ impl LibraryPage {
         let generation = self.generation;
         let new_shelf = self.loaded.as_ref() != Some(&shelf);
         self.loaded = Some(shelf.clone());
-        let pin = shelf
-            .req
-            .host
-            .fp_hex
-            .as_deref()
-            .and_then(crate::trust::parse_hex32);
+        let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
         if new_shelf {
             // Another shelf plays as its own profile, asked anew.
             *self.view.hidden.borrow_mut() = None;
@@ -994,7 +989,8 @@ impl LibraryPage {
             crate::wol::wake(&shelf.req.host.mac, shelf.req.host.addr.parse().ok());
         }
         let (sender, identity) = (self.view.sender.clone(), self.identity.clone());
-        let (addr, port, fp) = (shelf.req.host.addr, shelf.mgmt_port, shelf.req.host.fp_hex);
+        let fp = shelf.req.host.pin().map(str::to_string);
+        let (addr, port) = (shelf.req.host.addr, shelf.mgmt_port);
         let (stream_port, profile) = (shelf.req.host.port, shelf.profile);
         std::thread::Builder::new()
             .name("punktfunk-library".into())
@@ -1196,7 +1192,7 @@ impl LibraryPage {
     fn shelf_api(&self) -> Option<(String, library::HostApi)> {
         let shelf = self.shelf()?;
         let profile = shelf.profile?;
-        let pin = (shelf.req.host.fp_hex.as_deref()).and_then(crate::trust::parse_hex32);
+        let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
         let (addr, port) = (&shelf.req.host.addr, shelf.req.host.port);
         let api = library::HostApi::new(addr, shelf.mgmt_port, port, &self.identity, pin);
         Some((profile, api))
@@ -1239,7 +1235,7 @@ impl LibraryPage {
             back
         };
         if let Some(shelf) = self.shelf() {
-            if let Some(fp) = &shelf.req.host.fp_hex {
+            if let Some(fp) = shelf.req.host.pin() {
                 let profile = shelf.profile.as_deref();
                 pf_client_core::library_cache::note_hidden(fp, profile, id, back.as_ref());
             }
@@ -1331,7 +1327,7 @@ impl LibraryPage {
         let shelf = self.shelf()?;
         let url = pf_client_core::deeplink::saved_host_link(
             &self.store.hosts(),
-            shelf.req.host.fp_hex.as_deref(),
+            shelf.req.host.asked(),
             &shelf.req.host.addr,
             shelf.req.host.port,
             shelf.req.preset.as_deref(),
@@ -1368,12 +1364,7 @@ impl LibraryPage {
                 (sender.clone(), id.clone(), identity.clone(), title.clone());
             let (addr, port) = (shelf.req.host.addr.clone(), shelf.mgmt_port);
             let stream_port = shelf.req.host.port;
-            let pin = shelf
-                .req
-                .host
-                .fp_hex
-                .as_deref()
-                .and_then(crate::trust::parse_hex32);
+            let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
             std::thread::Builder::new()
                 .name("punktfunk-endgame".into())
                 .spawn(move || {

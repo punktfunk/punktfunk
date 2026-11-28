@@ -478,12 +478,14 @@ impl SimpleComponent for AppModel {
                 // This device's own host stays on its shelf; asking that blocks, so off here.
                 if matches!(screen, start::Start::Stream(_)) {
                     let sender = sender.input_sender().clone();
-                    let (port, fp) = (req.host.port, req.host.fp_hex.clone().unwrap_or_default());
                     std::thread::Builder::new()
                         .name("punktfunk-start".into())
                         .spawn(move || {
-                            pf_client_core::trust::local::look_once(port, &fp);
-                            if !pf_client_core::trust::local::is_this_device(&fp) {
+                            let here = req.host.pin().is_some_and(|fp| {
+                                pf_client_core::trust::local::look_once(req.host.port, fp);
+                                pf_client_core::trust::local::is_this_device(fp)
+                            });
+                            if !here {
                                 sender.emit(AppMsg::WakeConnect(req));
                             }
                         })

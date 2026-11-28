@@ -92,7 +92,7 @@ impl ConnectPlan {
     /// this plan plays as.
     fn cached_overrides(&self) -> Option<GameOverrides> {
         crate::library_cache::overrides(
-            self.host.fp_hex.as_deref()?,
+            self.host.pin()?,
             self.profile.as_deref(),
             self.launch.as_deref()?,
         )
@@ -119,7 +119,7 @@ impl ConnectPlan {
         // pin names only its own record, never the other OS saved at this address.
         let fallback = KnownHost::default();
         let stored = known
-            .resolve(host.fp_hex.as_deref(), &host.addr, host.port)
+            .resolve(host.asked(), &host.addr, host.port)
             .unwrap_or(&fallback);
         let mut plan = ConnectPlan::resolve(
             stored,
@@ -413,16 +413,14 @@ pub enum Woken {
 /// every tick before its packet goes out and returns `false` to stop.
 pub fn wake_and_wait(host: &HostTarget, mut each: impl FnMut(&WakeTick) -> bool) -> Woken {
     let last_ip = host.addr.parse().ok();
-    let fp = host.fp_hex.clone().unwrap_or_default();
+    let fp = host.pin_or_empty().to_string();
     let keeps = host.keeps_addr();
     let mut adverts = crate::discovery::AdvertWatch::start();
     let mut advert = None;
     let started = std::time::Instant::now();
     let mut wait = WakeWait::new();
     loop {
-        advert = adverts
-            .poll(host.fp_hex.as_deref(), &host.addr, host.port)
-            .or(advert);
+        advert = adverts.poll(host.pin(), &host.addr, host.port).or(advert);
         let asks = wake_asks(host, keeps, advert.clone());
         let probes = asks
             .iter()
@@ -438,11 +436,9 @@ pub fn wake_and_wait(host: &HostTarget, mut each: impl FnMut(&WakeTick) -> bool)
             crate::wol::wake(&host.mac, last_ip);
         }
         if let Some((addr, port)) = at {
-            return Woken::At(HostTarget {
-                addr,
-                port,
-                ..host.clone()
-            });
+            let mut at = host.clone();
+            (at.addr, at.port) = (addr, port);
+            return Woken::At(at);
         }
         if tick.outcome == Some(WakeOutcome::TimedOut) {
             return Woken::TimedOut;
@@ -1161,9 +1157,9 @@ mod tests {
         plan.host.port = 9800;
         assert_eq!(plan.session_args()[1], "[fd00::5]:9800");
 
-        // A card saved without a pin is `Some("")`, never a typed address, and dials no pin.
+        // A card saved without a pin asks as `Some("")`, never a typed address, and dials no pin.
         plan.host = HostTarget::from(&host("Typed", "10.0.0.3", "2", ""));
-        assert_eq!(plan.host.fp_hex.as_deref(), Some(""));
+        assert_eq!(plan.host.asked(), Some(""));
         assert_eq!(plan.host.pin(), None);
         assert!(!plan.session_args().contains(&"--fp".to_string()));
     }

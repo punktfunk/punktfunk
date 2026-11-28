@@ -227,15 +227,7 @@ pub fn discovered_cards<'a>(
         .into_iter()
         .map(|a| {
             let request = ConnectRequest {
-                host: HostTarget {
-                    name: a.name.clone(),
-                    addr: a.addr.clone(),
-                    port: a.port,
-                    fp_hex: (!a.fp_hex.is_empty()).then(|| a.fp_hex.clone()),
-                    mac: a.mac.clone(),
-                    mgmt_port: a.mgmt_port,
-                    ..HostTarget::default()
-                },
+                host: HostTarget::advert(a),
                 // Trust on first use only when the host explicitly opts in.
                 pair_optional: a.pair == "optional",
                 ..ConnectRequest::default()

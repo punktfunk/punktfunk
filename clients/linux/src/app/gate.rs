@@ -91,7 +91,7 @@ pub fn tofu_dialog(
     sender: &ComponentSender<AppModel>,
     req: ConnectRequest,
 ) {
-    let fp = req.host.fp_hex.clone().unwrap_or_default();
+    let fp = req.host.pin_or_empty().to_string();
     let dialog = adw::AlertDialog::new(
         Some(client::trust_title()),
         Some(&format!(

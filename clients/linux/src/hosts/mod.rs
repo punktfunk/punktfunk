@@ -426,7 +426,7 @@ impl SimpleComponent for HostsPage {
                 pf_client_core::library::refresh_host_state(
                     &self.store.hosts().hosts,
                     |k| self.presence.online(&k.card_key()),
-                    |k| self.mgmt_port(&k.fp_hex, &k.addr, k.port),
+                    |k| self.mgmt_port(&HostTarget::from(k)),
                 );
                 self.rebuild();
             }
@@ -747,8 +747,7 @@ impl HostsPage {
         std::thread::Builder::new()
             .name("punktfunk-screen".into())
             .spawn(move || {
-                let (addr, port) = (&req.host.addr, req.host.port);
-                let fp = req.host.fp_hex.as_deref().unwrap_or_default();
+                let (addr, port, fp) = (&req.host.addr, req.host.port, req.host.pin_or_empty());
                 if let Err(e) = display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick) {
                     tracing::warn!(?pick, error = %e, "screen pick refused");
                     let said = client::hostcard_action_failed(&label, e);
@@ -790,16 +789,13 @@ impl HostsPage {
     /// an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
     /// is no advert, and a host that moved off 47990 would otherwise lose its library there.
     fn mgmt_port_for(&self, req: &ConnectRequest) -> Option<u16> {
-        self.learned_mgmt_port(
-            req.host.fp_hex.as_deref().unwrap_or(""),
-            &req.host.addr,
-            req.host.port,
-        )
+        self.learned_mgmt_port(&req.host)
     }
 
-    fn learned_mgmt_port(&self, fp: &str, addr: &str, port: u16) -> Option<u16> {
-        let matches =
-            |f: &str, a: &str, p: u16| (!fp.is_empty() && f == fp) || (a == addr && p == port);
+    fn learned_mgmt_port(&self, host: &HostTarget) -> Option<u16> {
+        let matches = |f: &str, a: &str, p: u16| {
+            host.pin().is_some_and(|fp| f == fp) || (a == host.addr && p == host.port)
+        };
         self.adverts
             .values()
             .find(|a| matches(&a.fp_hex, &a.addr, a.port))
@@ -815,8 +811,8 @@ impl HostsPage {
     }
 
     /// [`Self::mgmt_port_for`] with the default filled in.
-    fn mgmt_port(&self, fp: &str, addr: &str, port: u16) -> u16 {
-        self.learned_mgmt_port(fp, addr, port)
+    fn mgmt_port(&self, host: &HostTarget) -> u16 {
+        self.learned_mgmt_port(host)
             .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT)
     }
 }

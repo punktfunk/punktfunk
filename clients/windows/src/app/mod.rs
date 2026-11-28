@@ -1155,9 +1155,11 @@ fn open_start_screen(svc: &Svc) {
         std::thread::Builder::new()
             .name("pf-start".into())
             .spawn(move || {
-                let fp = target.host.fp_hex.clone().unwrap_or_default();
-                pf_client_core::trust::local::look_once(target.host.port, &fp);
-                if !pf_client_core::trust::local::is_this_device(&fp) {
+                let here = target.host.pin().is_some_and(|fp| {
+                    pf_client_core::trust::local::look_once(target.host.port, fp);
+                    pf_client_core::trust::local::is_this_device(fp)
+                });
+                if !here {
                     connect::initiate_waking(&ctx, target, &ss, &st);
                 }
             })
@@ -1292,13 +1294,7 @@ fn route_link(
             // A link carries no mgmt port (nor a MAC), so those stay unknown until an advert
             // teaches them — same fallback as the hand-added case.
             *ctx.shared.target.lock().unwrap() = Target {
-                host: HostTarget {
-                    name: name.clone(),
-                    addr: u.addr.clone(),
-                    port: u.port,
-                    fp_hex: u.fp.clone(),
-                    ..HostTarget::default()
-                },
+                host: HostTarget::claimed(&u),
                 preset: u.preset.clone(),
                 launch: u.launch.clone(),
                 link_profile: u.profile.clone(),
@@ -1339,9 +1335,11 @@ fn dial_link(
     let _ = std::thread::Builder::new()
         .name("pf-link".into())
         .spawn(move || {
-            let fp = target.host.fp_hex.clone().unwrap_or_default();
-            pf_client_core::trust::local::look_once(target.host.port, &fp);
-            if pf_client_core::trust::local::is_this_device(&fp) {
+            let here = target.host.pin().is_some_and(|fp| {
+                pf_client_core::trust::local::look_once(target.host.port, fp);
+                pf_client_core::trust::local::is_this_device(fp)
+            });
+            if here {
                 let host = target.host.clone();
                 library::open_library(
                     &svc,

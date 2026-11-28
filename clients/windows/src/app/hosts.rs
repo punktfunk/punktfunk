@@ -206,7 +206,7 @@ pub(super) fn connect_saved(svc: &Svc, target: Target, online: bool) {
 
 /// Whether `host` is this device's own host, by the probe sweep's loopback ask.
 pub(super) fn is_here(host: &HostTarget) -> bool {
-    (host.fp_hex.as_deref()).is_some_and(pf_client_core::trust::local::is_this_device)
+    (host.pin()).is_some_and(pf_client_core::trust::local::is_this_device)
 }
 
 /// What a saved host's card says under its name, from the probe sweep and what the host has
@@ -918,7 +918,7 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
         .name("punktfunk-screen".into())
         .spawn(move || {
             let h = &target.host;
-            let fp = h.fp_hex.as_deref().unwrap_or_default();
+            let fp = h.pin_or_empty();
             let mgmt = h
                 .mgmt_port
                 .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
@@ -955,15 +955,7 @@ fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a Discover
 fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let target = Target {
-        host: HostTarget {
-            name: h.name.clone(),
-            addr: h.addr.clone(),
-            port: h.port,
-            fp_hex: (!h.fp_hex.is_empty()).then(|| h.fp_hex.clone()),
-            mac: h.mac.clone(),
-            mgmt_port: h.mgmt_port,
-            ..HostTarget::default()
-        },
+        host: HostTarget::advert(h),
         pair_optional: h.pair == "optional",
         ..Target::default()
     };

@@ -26,7 +26,7 @@ impl AppModel {
                     &req.host.addr,
                     (mgmt, req.host.port),
                     &identity,
-                    req.host.fp_hex.as_deref().unwrap_or_default(),
+                    req.host.pin_or_empty(),
                 )
                 .unwrap_or_else(|e| e);
                 let _ = out.send(AppMsg::Toast(msg));
@@ -85,7 +85,7 @@ impl AppModel {
                     mgmt,
                     req.host.port,
                     &identity,
-                    req.host.fp_hex.as_deref().unwrap_or_default(),
+                    req.host.pin_or_empty(),
                     &action_id,
                     &label,
                 )

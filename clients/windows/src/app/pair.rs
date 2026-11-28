@@ -155,13 +155,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
     ];
     // A request names the fingerprint the host must show. A typed address has none, so it
     // pairs by PIN, which proves the host.
-    if target
-        .host
-        .fp_hex
-        .as_deref()
-        .and_then(trust::parse_hex32)
-        .is_some()
-    {
+    if target.host.pin().and_then(trust::parse_hex32).is_some() {
         rows.push(
             muted(pal, client::pair_no_pin_hint())
                 .font_size(12.0)

@@ -79,7 +79,7 @@ fn start_probe(svc: &Svc) {
             let outcome = pf_client_core::speed::run_network_check_with(
                 &target.host.addr,
                 target.host.port,
-                target.host.fp_hex.as_deref(),
+                target.host.pin(),
                 identity,
                 |_| {},
             );
@@ -161,11 +161,7 @@ fn speed_page(props: &SpeedProps) -> View {
             // with, else the host's binding.
             let target = ctx.shared.target.lock().unwrap().clone();
             let bound = KnownHosts::load()
-                .resolve(
-                    target.host.fp_hex.as_deref(),
-                    &target.host.addr,
-                    target.host.port,
-                )
+                .resolve(target.host.asked(), &target.host.addr, target.host.port)
                 .and_then(|h| h.preset_id.clone());
             let preset = match target.preset.as_deref() {
                 Some("") => None,

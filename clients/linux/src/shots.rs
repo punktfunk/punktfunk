@@ -43,20 +43,6 @@ pub fn shot_size() -> Option<(i32, i32)> {
 /// needed.
 pub fn run_shot(ctx: &ShotCtx, scene: &str) {
     let sender = &ctx.sender;
-    // A plausible host for the trust/pair dialogs (fp_hex = 64 hex chars).
-    let mock_req = || ConnectRequest {
-        host: HostTarget {
-            name: "Living Room PC".to_string(),
-            addr: "192.168.1.42".to_string(),
-            port: 9777,
-            fp_hex: Some(
-                "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00".to_string(),
-            ),
-            ..HostTarget::default()
-        },
-        pair_optional: true,
-        ..ConnectRequest::default()
-    };
     let mock_advert =
         |key: &str, name: &str, addr: &str, fp: &str| crate::discovery::DiscoveredHost {
             key: key.to_string(),
@@ -71,6 +57,17 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             os: "linux/arch/steamos".to_string(),
             wire: Vec::new(),
         };
+    // A plausible host for the trust/pair dialogs (fp_hex = 64 hex chars).
+    let mock_req = || ConnectRequest {
+        host: HostTarget::advert(&mock_advert(
+            "living-room",
+            "Living Room PC",
+            "192.168.1.42",
+            "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00",
+        )),
+        pair_optional: true,
+        ..ConnectRequest::default()
+    };
 
     // What the self-capture renders: the main window, its dialogs included.
     let target: gtk::Widget = ctx.window.clone().upcast();

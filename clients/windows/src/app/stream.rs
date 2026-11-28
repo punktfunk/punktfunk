@@ -29,7 +29,7 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
     let host = target.host.name.clone();
     // The settings this launch resolved, so a preset's own shortcuts are the ones named.
     let (launched, _) = pf_client_core::settings::effective_settings(
-        target.host.fp_hex.as_deref(),
+        target.host.asked(),
         &target.host.addr,
         target.host.port,
         target.preset.as_deref(),

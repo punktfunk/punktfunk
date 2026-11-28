@@ -1020,7 +1020,7 @@ fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
                     .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
                 target.host.port,
                 &identity,
-                target.host.fp_hex.as_deref().unwrap_or_default(),
+                target.host.pin_or_empty(),
                 &action_id,
                 &label,
             ));
@@ -1048,7 +1048,7 @@ fn send_logs(svc: &Svc, target: &Target) {
                     target.host.port,
                 ),
                 &identity,
-                target.host.fp_hex.as_deref().unwrap_or_default(),
+                target.host.pin_or_empty(),
             ));
         });
 }

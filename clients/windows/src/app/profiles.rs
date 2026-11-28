@@ -176,12 +176,12 @@ impl SeatWait {
     }
 }
 
-/// Writes `pick` as `host`'s saved profile (`None` drops it), on the record its `fp_hex` and
-/// address resolve to. Every other field stays. A failure is only logged: it lands mid-connect,
+/// Writes `pick` as `host`'s saved profile (`None` drops it), on the record `host` resolves
+/// to. Every other field stays. A failure is only logged: it lands mid-connect,
 /// where the status line belongs to the connect, and a lost pick only means the picker asks again.
 pub(crate) fn save_pick(host: &HostTarget, pick: Option<ProfilePick>) {
     let r = KnownHosts::update(|known| {
-        if let Some(i) = known.resolve_index(host.fp_hex.as_deref(), &host.addr, host.port) {
+        if let Some(i) = known.resolve_index(host.asked(), &host.addr, host.port) {
             known.hosts[i].profile = pick;
         }
     });

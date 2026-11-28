@@ -142,12 +142,13 @@ fn streaming_line(names: &[&str]) -> String {
 /// A link's connect once its host is settled. Whether that host is this device is asked once,
 /// off the UI thread, before [`link_msg`] picks the route.
 fn link_connect(sender: relm4::Sender<AppMsg>, req: ConnectRequest, wake: bool) {
-    let (port, fp) = (req.host.port, req.host.fp_hex.clone().unwrap_or_default());
     let spawned = std::thread::Builder::new()
         .name("punktfunk-link".into())
         .spawn(move || {
-            pf_client_core::trust::local::look_once(port, &fp);
-            let here = pf_client_core::trust::local::is_this_device(&fp);
+            let here = req.host.pin().is_some_and(|fp| {
+                pf_client_core::trust::local::look_once(req.host.port, fp);
+                pf_client_core::trust::local::is_this_device(fp)
+            });
             sender.emit(link_msg(req, wake, here));
         });
     if let Err(e) = spawned {
@@ -179,7 +180,7 @@ impl AppModel {
         }
         let route = trust_route(
             &self.store.hosts(),
-            req.host.fp_hex.as_deref(),
+            req.host.asked(),
             &req.host.addr,
             req.host.port,
             req.pair_optional,
@@ -478,13 +479,7 @@ impl AppModel {
                 // trust on its own, so it opens the ordinary ceremony under the user's eyes —
                 // the PIN dialog, seeded with what the link claimed.
                 let req = ConnectRequest {
-                    host: HostTarget {
-                        name: unknown.name.clone().unwrap_or_else(|| unknown.addr.clone()),
-                        addr: unknown.addr.clone(),
-                        port: unknown.port,
-                        fp_hex: unknown.fp.clone(),
-                        ..HostTarget::default()
-                    },
+                    host: HostTarget::claimed(&unknown),
                     launch: unknown.launch.clone(),
                     preset: unknown.preset.clone(),
                     profile: unknown.profile.clone(),

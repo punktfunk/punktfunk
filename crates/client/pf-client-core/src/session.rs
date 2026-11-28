@@ -178,7 +178,7 @@ pub struct SessionParams {
 
 /// Host, pin, launch, and budget for one dial.
 ///
-/// The pin is the parsed form of the plan's `host.fp_hex`. Device handles stay
+/// The pin is the parsed form of the plan's `host.pin()`. Device handles stay
 /// on [`Probes`]: a plan is serialised across the shell.
 pub struct Dial {
     pub host: String,

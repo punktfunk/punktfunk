@@ -430,11 +430,11 @@ fn host_display_name(name: &str, addr: &str) -> String {
 /// the first verdict this process has.
 fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
     let typed = || {
-        CardKey::of_target(&orchestrate::HostTarget {
-            addr: addr.into(),
+        CardKey::of_target(&orchestrate::HostTarget::typed(
+            addr.into(),
+            addr.into(),
             port,
-            ..Default::default()
-        })
+        ))
     };
     HostRow {
         key: k
@@ -1498,10 +1498,9 @@ impl ServiceState {
             return;
         };
         let known = trust::KnownHosts::load();
-        let macs = (known.index_of_key(&key))
-            .map(|i| known.hosts[i].mac.clone())
-            .unwrap_or_default();
-        if macs.is_empty() {
+        let host =
+            (known.index_of_key(&key)).map(|i| orchestrate::HostTarget::from(&known.hosts[i]));
+        let Some(host) = host.filter(|h| !h.mac.is_empty()) else {
             // Nothing to send: end the takeover the shell opened for this wake.
             self.console.set_wake(Some(WakeStatus {
                 req,
@@ -1513,7 +1512,7 @@ impl ServiceState {
                 then_connect,
             }));
             return;
-        }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
         let woken = self.woken.from_wake.clone();
@@ -1521,7 +1520,7 @@ impl ServiceState {
             self.console.clone(),
             woken,
             row,
-            macs,
+            host,
             then_connect,
             req,
             cancel,
@@ -1828,27 +1827,19 @@ fn build_rows(
     rows
 }
 
-/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`] for the row's host.
-/// The thread reports each tick under `req`; the shell reads `online`/`timed_out` and acts.
-/// A woken host's address is saved, and its online status goes to `woken` for `run` to send
-/// after the rows that carry it.
+/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`] for the saved host
+/// of `row`. The thread reports each tick under `req`; the shell reads `online`/`timed_out` and
+/// acts. A woken host's address is saved, and its online status goes to `woken` for `run` to
+/// send after the rows that carry it.
 fn spawn_wake(
     console: ConsoleShared,
     woken: Arc<Mutex<Option<WakeStatus>>>,
     row: HostRow,
-    macs: Vec<String>,
+    host: orchestrate::HostTarget,
     then_connect: bool,
     req: RequestKey,
     cancel: Arc<AtomicBool>,
 ) {
-    let host = orchestrate::HostTarget {
-        name: row.name.clone(),
-        addr: row.addr.clone(),
-        port: row.port,
-        fp_hex: Some(row.fp_hex.clone()),
-        mac: macs,
-        ..Default::default()
-    };
     std::thread::Builder::new()
         .name("punktfunk-wake".into())
         .spawn(move || {
