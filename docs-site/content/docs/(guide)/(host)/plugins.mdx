@@ -150,6 +150,24 @@ On Windows, allowing a whole folder updates every file in it, which can take min
 game folder. The console and the CLI show how long it has been running. Plugins that ask for
 less, like Steam, land at once.
 
+### A folder on a network share (Windows)
+
+A drive you mapped to a share, such as `Z:`, exists only inside your own Windows sign-in. The host
+and the plugins run as other accounts, and neither has that drive. So the host opens a network
+folder as the person signed in on the host, with that person's access to the share, and a plugin
+reads and writes the folder through the host.
+
+Name the folder either way: `Z:\roms` or `\\server\share\roms`. The request in the console shows
+the share behind a drive letter. Allowing it checks the folder, so someone has to be signed in on
+the host and the share has to answer. The grant keeps that share: mapping the letter somewhere
+else later changes nothing.
+
+- While nobody is signed in on the host, the folder can't be read. A plugin built for network
+  folders keeps listing what it found there last.
+- A whole share (`\\server\share`), an administrative share (`C$`) and a share on the host
+  itself are refused. Name a folder inside the share.
+- A game starts as the person signed in, so it opens the folder the way you do.
+
 ## Let a plugin reach a server on this computer
 
 On Linux and macOS a plugin that uses the network reaches other machines, but not this computer's
@@ -226,7 +244,9 @@ console warns while it is set.
 ### A plugin can't read one of its folders
 
 Open **Library** → **Sources** and allow the folder there. The host refuses missing drives and
-protected paths outright; its log names each one (`plugin folder request refused`).
+protected paths outright; its log names each one (`plugin folder request refused`). A mapped
+drive on Windows is a [network folder](#a-folder-on-a-network-share-windows), not a missing
+drive: it can be asked for once someone is signed in on the host.
 
 ### Plugin interfaces are unavailable
 
