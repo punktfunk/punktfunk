@@ -359,7 +359,6 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
     };
     let settings = Settings::load();
     let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
-    hosts::keep_warm(k, &props.hosts, online);
     let status = hosts::status_of(k, online, settings.auto_wake);
     let target = Target {
         host: HostTarget::from(k),

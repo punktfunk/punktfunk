@@ -613,22 +613,6 @@ impl Arrangeable for SavedCard<'_> {
     }
 }
 
-/// What the advert teaches a saved record, and the host's answers the cards read, kept warm:
-/// its own actions, its screens and what it has up. Called on the list's own refresh, gated by
-/// each cache's TTL, so a menu is BUILT from a settled answer: rows that appeared while a menu
-/// was open would land under a cursor already moving.
-pub(super) fn keep_warm(k: &KnownHost, adverts: &Adverts, online: bool) {
-    let one = KnownHosts {
-        hosts: vec![k.clone()],
-    };
-    crate::trust::learn_from_adverts(&one, adverts);
-    pf_client_core::library::refresh_host_state(
-        &one.hosts,
-        |_| online,
-        |k| (k.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
-    );
-}
-
 /// A saved host's cards: its own, then its pinned host+preset cards in pin order. A pin whose
 /// preset is gone has none. This device's own host has its own card alone, with no preset.
 fn saved_cards<'a>(
@@ -641,7 +625,6 @@ fn saved_cards<'a>(
     // with a 75-minute TTL that a suspending host sends no goodbye for: counting it would keep
     // a sleeping machine's tile lit, and every wake gate reads `!online`.
     let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
-    keep_warm(k, &props.hosts, online);
     let status = status_of(k, online, auto_wake);
     let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
     let preset = |id: &String| presets.iter().find(|p| &p.id == id).filter(|_| !local);

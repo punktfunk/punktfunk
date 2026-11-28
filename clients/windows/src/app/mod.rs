@@ -184,9 +184,9 @@ pub(crate) struct Shared {
     /// Re-renders the settings page when a device probe lands ([`settings::probe_devices`]).
     pub(crate) set_devices: Mutex<Option<AsyncSetState<()>>>,
     pub(crate) pictures: Mutex<profiles::Pictures>,
-    /// Each live advert's stream port and pin, for the probe sweep to ask at loopback whether
-    /// it is this device's own host. Written by `browse_hosts`.
-    pub(crate) advert_pins: Mutex<Vec<(u16, String)>>,
+    /// The live adverts, for the probe sweep: it asks their pins at loopback whether one is this
+    /// device's own host, and teaches each saved host its advert. Written by `browse_hosts`.
+    pub(crate) adverts: Mutex<Adverts>,
 }
 
 pub struct AppCtx {
@@ -539,10 +539,14 @@ impl Component for Shell {
         // Before the link poll starts: a link queued at startup is explicit intent and wins.
         open_start_screen(&shell.svc());
         poll_links(shell.set(Msg::Link));
-        browse_hosts(&ctx, shell.set(Msg::Hosts));
+        browse_hosts(&ctx, shell.set(Msg::Hosts), shell.set(|()| Msg::HostsBump));
         poll_pads(ctx.gamepad.clone(), shell.set(Msg::Pads));
         poll_hud(ctx.shared.clone(), shell.set(|h| Msg::Hud(Box::new(h))));
-        probe_saved_hosts(ctx.shared.clone(), shell.set(Msg::Probed));
+        probe_saved_hosts(
+            ctx.shared.clone(),
+            shell.set(Msg::Probed),
+            shell.set(|()| Msg::HostsBump),
+        );
         let _ = cx.run_window(|w| {
             crate::shell_window::adopt(w.as_raw());
             Msg::Window
@@ -1162,10 +1166,12 @@ fn open_start_screen(svc: &Svc) {
     }
 }
 
-/// The app's single LAN browse: installs its rescan handle and mirrors the live advert list
-/// into `set_hosts` from a worker thread, and its pins into `Shared::advert_pins`. A saved
-/// host stays on the page from the trust store when its advert goes.
-fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>) {
+/// The app's single LAN browse, on a worker thread: installs its rescan handle, folds each
+/// event into `Shared::adverts`, teaches the saved hosts what their adverts say, then posts the
+/// adverts to `set_hosts`. A learn that changed a record also posts `bump`, so the page redraws
+/// from the store as written even when the adverts read the same. A saved host stays on the
+/// page from the trust store when its advert goes.
+fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>, bump: AsyncSetState<()>) {
     let (rx, rescan) = discovery::browse();
     *ctx.shared.rescan.lock().unwrap() = Some(rescan);
     let shared = ctx.shared.clone();
@@ -1173,10 +1179,10 @@ fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>) {
         let mut adverts = Adverts::default();
         while let Ok(event) = rx.recv_blocking() {
             adverts.fold(event);
-            *shared.advert_pins.lock().unwrap() = adverts
-                .values()
-                .map(|a| (a.port, a.fp_hex.clone()))
-                .collect();
+            *shared.adverts.lock().unwrap() = adverts.clone();
+            if crate::trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
+                bump.call(());
+            }
             set_hosts.call(adverts.clone());
         }
     });
@@ -1186,8 +1192,14 @@ fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>) {
 /// VPN) never advertises on mDNS, so presence can't come from the discovery stream alone. Probes
 /// every saved host (bounded, trust-agnostic QUIC handshake) and posts each changed result to
 /// `set_probed`, which is the whole of the Online pip. First, saved hosts and adverts are asked
-/// at loopback whether they are this device's own host; a new answer posts too.
-fn probe_saved_hosts(shared: Arc<Shared>, set_probed: AsyncSetState<HashMap<String, bool>>) {
+/// at loopback whether they are this device's own host; a new answer posts too. Then each saved
+/// host learns from its advert (`bump` when a record changed) and each paired host that answered
+/// has its actions, screens and running title kept warm: here, never in a draw.
+fn probe_saved_hosts(
+    shared: Arc<Shared>,
+    set_probed: AsyncSetState<HashMap<String, bool>>,
+    bump: AsyncSetState<()>,
+) {
     use pf_client_core::trust::local;
     std::thread::Builder::new()
         .name("pf-probe".into())
@@ -1211,7 +1223,8 @@ fn probe_saved_hosts(shared: Arc<Shared>, set_probed: AsyncSetState<HashMap<Stri
                     .collect();
                 let mut pins: Vec<(u16, String)> =
                     hosts.iter().map(|h| (h.port, h.fp_hex.clone())).collect();
-                pins.extend(shared.advert_pins.lock().unwrap().iter().cloned());
+                let adverts = shared.adverts.lock().unwrap().clone();
+                pins.extend(adverts.values().map(|a| (a.port, a.fp_hex.clone())));
                 local::look(&pins, local::LOOK_TIMEOUT);
                 let here = (hosts.iter())
                     .filter(|h| local::is_this_device(&h.fp_hex))
@@ -1219,6 +1232,15 @@ fn probe_saved_hosts(shared: Arc<Shared>, set_probed: AsyncSetState<HashMap<Stri
                 let online = crate::trust::probe_known(&hosts, crate::trust::PROBE_TIMEOUT);
                 let map: HashMap<String, bool> =
                     hosts.iter().map(|h| h.card_key()).zip(online).collect();
+                // A host saved after its advert arrived learns from it here, within a sweep.
+                if crate::trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
+                    bump.call(());
+                }
+                pf_client_core::library::refresh_host_state(
+                    &hosts,
+                    |h| map.get(&h.card_key()).copied().unwrap_or(false),
+                    |h| (h.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
+                );
                 if map != last || here != last_here {
                     (last, last_here) = (map.clone(), here);
                     set_probed.call(map);
