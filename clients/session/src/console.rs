@@ -521,7 +521,7 @@ impl Service {
                     bus,
                     identity,
                     seed,
-                    discovered: HashMap::new(),
+                    discovered: discovery::Adverts::default(),
                     probed: Arc::new(Mutex::new(HashMap::new())),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
@@ -558,7 +558,7 @@ struct ServiceState {
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
     seed: Option<HostRow>,
-    discovered: HashMap<String, discovery::DiscoveredHost>,
+    discovered: discovery::Adverts,
     /// Probe results by row key, written by sweep threads.
     probed: Arc<Mutex<HashMap<String, bool>>>,
     probe_inflight: Arc<AtomicBool>,
@@ -687,14 +687,7 @@ impl ServiceState {
     /// An advert came or went: the list moves, and each saved host may learn from it.
     fn on_discovery(&mut self, ev: discovery::DiscoveryEvent) {
         self.learn_due = true;
-        match ev {
-            discovery::DiscoveryEvent::Resolved(host) => {
-                self.discovered.insert(host.fullname.clone(), host);
-            }
-            discovery::DiscoveryEvent::Removed { fullname } => {
-                self.discovered.remove(&fullname);
-            }
-        }
+        discovery::fold(&mut self.discovered, ev);
     }
 
     /// Rebuild the list for the shell, and on a due tick run the 10 s reachability sweep —
@@ -1720,7 +1713,7 @@ impl ServiceState {
 fn build_rows(
     known: &trust::KnownHosts,
     catalog: &pf_client_core::presets::PresetsFile,
-    discovered: &HashMap<String, discovery::DiscoveredHost>,
+    discovered: &discovery::Adverts,
     probed: &HashMap<String, bool>,
     seed: Option<&HostRow>,
     here: impl Fn(&str) -> bool,

@@ -35,6 +35,15 @@ fn advert(name: &str, addr: &str, fp_hex: &str) -> discovery::DiscoveredHost {
     }
 }
 
+/// `list` folded as the browse folds it.
+fn adverts(list: Vec<discovery::DiscoveredHost>) -> discovery::Adverts {
+    let mut folded = discovery::Adverts::default();
+    for a in list {
+        discovery::fold(&mut folded, discovery::DiscoveryEvent::Resolved(a));
+    }
+    folded
+}
+
 fn preset(name: &str) -> StreamPreset {
     let mut p = StreamPreset::new(name);
     p.id = format!("id-{name}");
@@ -45,19 +54,15 @@ fn preset(name: &str) -> StreamPreset {
 fn rows_of(
     hosts: Vec<trust::KnownHost>,
     catalog: &PresetsFile,
-    adverts: Vec<discovery::DiscoveredHost>,
+    list: Vec<discovery::DiscoveredHost>,
     up: &[&str],
     seed: Option<&HostRow>,
 ) -> Vec<HostRow> {
-    let discovered = adverts
-        .into_iter()
-        .map(|a| (a.fullname.clone(), a))
-        .collect();
     let probed = up.iter().map(|k| (k.to_string(), true)).collect();
     build_rows(
         &trust::KnownHosts { hosts },
         catalog,
-        &discovered,
+        &adverts(list),
         &probed,
         seed,
         |_| false,
@@ -137,7 +142,7 @@ fn a_saved_host_that_moved_is_not_listed_twice() {
 }
 
 /// A host that advertises under a second mDNS instance name (a conflict suffix) is still one
-/// host key. Today the console keeps one row per instance name.
+/// host key, and one row.
 #[test]
 fn one_host_under_two_instance_names() {
     let mut svc = service(&LibraryShared::default());
@@ -156,7 +161,7 @@ fn one_host_under_two_instance_names() {
         None,
         |_| false,
     );
-    assert_eq!(r.len(), 2);
+    assert_eq!(r.len(), 1);
 }
 
 #[test]
@@ -216,10 +221,7 @@ fn this_devices_own_host_is_marked_and_never_woken() {
             hosts: vec![asleep, saved("Den", "10.0.0.3", &fp('b'))],
         },
         &PresetsFile::default(),
-        &[advert("Box", "10.0.0.9", &found)]
-            .into_iter()
-            .map(|a| (a.fullname.clone(), a))
-            .collect(),
+        &adverts(vec![advert("Box", "10.0.0.9", &found)]),
         &HashMap::new(),
         None,
         |fp_hex| fp_hex == here || fp_hex == found,
@@ -446,7 +448,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         bus: pf_console_ui::ConsoleBus::default(),
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
-        discovered: HashMap::new(),
+        discovered: discovery::Adverts::default(),
         probed: Arc::default(),
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
