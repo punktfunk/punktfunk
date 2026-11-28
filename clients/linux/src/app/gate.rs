@@ -8,9 +8,11 @@ use crate::hosts::ConnectRequest;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
-use pf_client_core::orchestrate::{wake_parked_line, WakeOutcome, WakeWait};
+use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Reading, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// The waiting dialog plus its Cancel handler. Both halves are needed to dismiss it: a bare
 /// `close()` emits the close response, so the dialog must be disconnected first or the code
@@ -19,81 +21,65 @@ pub type WaitingSlot =
     std::rc::Rc<std::cell::RefCell<Option<(adw::AlertDialog, glib::SignalHandlerId)>>>;
 
 /// Wake-and-wait: the FALLBACK after a failed dial to a non-advertising saved host with a
-/// known MAC (`AppMsg::WakeConnect` dials first — mDNS absence ≠ unreachable). A magic packet,
-/// then mDNS polled until the host advertises — re-sending every few seconds up to a timeout —
-/// and back into the trust gate, dialling the address it came back on. The "Waking…" dialog
-/// offers Cancel; on a timeout it parks with Retry, a fresh wake of the same request.
-///
-/// The cadence is [`WakeWait`] and the advert match `AdvertWatch`, both shared with the WinUI
-/// shell (design/client-architecture-split.md §3).
+/// known MAC (`AppMsg::WakeConnect` dials first — mDNS absence ≠ unreachable). The wait is
+/// [`wake_and_wait`] on a worker thread, and a woken host goes back into the trust gate. The
+/// "Waking…" dialog offers Cancel; on a timeout it parks with Retry, a fresh wake of the same
+/// request.
 pub fn wake_and_connect(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
     req: ConnectRequest,
 ) {
-    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (waiting, cancel) = waking_dialog(window, &req.host.name);
+    let (tx, rx) = async_channel::bounded(1);
+    let host = req.host.clone();
+    std::thread::spawn(move || {
+        let woken = wake_and_wait(&host, Reading::Advert, |_| !cancel.load(Ordering::SeqCst));
+        let _ = tx.send_blocking(woken);
+    });
+    let (window, sender) = (window.clone(), sender.clone());
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Woken::At(host)) => {
+                waiting.close();
+                sender.input(AppMsg::Connect(ConnectRequest { host, ..req }));
+            }
+            Ok(Woken::TimedOut) => {
+                // Park in the same dialog. Cancel stays its close response.
+                waiting.set_heading(Some(&wake_parked_line(&req.host.name)));
+                waiting.set_body(client::dial_wake_parked_hint());
+                waiting.add_response("retry", common::common_retry());
+                waiting.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+                waiting.set_default_response(Some("retry"));
+                waiting.connect_response(Some("retry"), move |_, _| {
+                    wake_and_connect(&window, &sender, req.clone())
+                });
+            }
+            Ok(Woken::Stopped) | Err(_) => {
+                waiting.close();
+            }
+        }
+    });
+}
+
+/// The "Waking…" dialog over `window`, and the flag its Cancel trips.
+fn waking_dialog(
+    window: &adw::ApplicationWindow,
+    name: &str,
+) -> (adw::AlertDialog, Arc<AtomicBool>) {
+    let cancel = Arc::new(AtomicBool::new(false));
     let waiting = adw::AlertDialog::new(
-        Some(&client::dial_waking(&req.host.name)),
-        Some(&desktop::desktop_dial_wake_sent(&req.host.name)),
+        Some(&client::dial_waking(name)),
+        Some(&desktop::desktop_dial_wake_sent(name)),
     );
     waiting.add_responses(&[("cancel", common::common_cancel())]);
     waiting.set_close_response("cancel");
-    {
-        let cancel = cancel.clone();
-        waiting.connect_response(Some("cancel"), move |_, _| cancel.set(true));
-    }
-    waiting.present(Some(window));
-
-    let (window, sender) = (window.clone(), sender.clone());
-    glib::spawn_future_local(async move {
-        use std::time::Duration;
-        let mut adverts = crate::discovery::AdvertWatch::start();
-        let mut wait = WakeWait::new();
-        loop {
-            if cancel.get() {
-                waiting.close();
-                return;
-            }
-            // A match carries the address the host came back on.
-            let seen = adverts.poll(req.host.fp_hex.as_deref(), &req.host.addr, req.host.port);
-            let tick = wait.tick(seen.is_some());
-            if tick.send_packet {
-                crate::wol::wake(&req.host.mac, req.host.addr.parse().ok());
-            }
-            match tick.outcome {
-                Some(WakeOutcome::Online) => {
-                    waiting.close();
-                    let mut req = req.clone();
-                    // Dial a new DHCP lease, unless the card keeps its address. The saved card
-                    // moves only when the probe sweep hears its pin there — an advert's
-                    // address can be another machine's.
-                    if let Some((addr, port)) = seen
-                        .filter(|(a, p)| *a != req.host.addr || *p != req.host.port)
-                        .filter(|_| !req.host.keeps_addr())
-                    {
-                        req.host.addr = addr;
-                        req.host.port = port;
-                    }
-                    sender.input(AppMsg::Connect(req));
-                    return;
-                }
-                Some(WakeOutcome::TimedOut) => {
-                    // Park in the same dialog. Cancel stays its close response.
-                    waiting.set_heading(Some(&wake_parked_line(&req.host.name)));
-                    waiting.set_body(client::dial_wake_parked_hint());
-                    waiting.add_response("retry", common::common_retry());
-                    waiting.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-                    waiting.set_default_response(Some("retry"));
-                    waiting.connect_response(Some("retry"), move |_, _| {
-                        wake_and_connect(&window, &sender, req.clone())
-                    });
-                    return;
-                }
-                None => {}
-            }
-            glib::timeout_future(Duration::from_secs(1)).await;
-        }
+    let stop = cancel.clone();
+    waiting.connect_response(Some("cancel"), move |_, _| {
+        stop.store(true, Ordering::SeqCst)
     });
+    waiting.present(Some(window));
+    (waiting, cancel)
 }
 
 /// First contact with a discovered host that opted into TOFU: show the advertised

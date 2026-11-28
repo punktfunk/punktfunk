@@ -1834,9 +1834,9 @@ fn build_rows(
     rows
 }
 
-/// The wake-and-wait loop (one per wake): [`orchestrate::wake_by_probe`], the cadence every
-/// shell shares. The thread reports each tick under `req`; the shell reads
-/// `online`/`timed_out` and acts.
+/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`], probing the row's
+/// address. The thread reports each tick under `req`; the shell reads `online`/`timed_out`
+/// and acts.
 fn spawn_wake(
     console: ConsoleShared,
     row: HostRow,
@@ -1845,10 +1845,18 @@ fn spawn_wake(
     req: RequestKey,
     cancel: Arc<AtomicBool>,
 ) {
+    let host = orchestrate::HostTarget {
+        name: row.name.clone(),
+        addr: row.addr.clone(),
+        port: row.port,
+        fp_hex: Some(row.fp_hex.clone()),
+        mac: macs,
+        ..Default::default()
+    };
     std::thread::Builder::new()
         .name("punktfunk-wake".into())
         .spawn(move || {
-            orchestrate::wake_by_probe(&row.addr, row.port, &row.fp_hex, &macs, |tick| {
+            orchestrate::wake_and_wait(&host, orchestrate::Reading::Probe, |tick| {
                 // A cancelled thread stops; a tick already in flight lands on no card, as the
                 // shell closed this wake's before it sent `CancelWake`.
                 if cancel.load(Ordering::SeqCst) {

@@ -6,7 +6,7 @@
 //! or what counts as a refusal. A session exit reaches them as a [`ConnectOutcome`].
 //!
 //! This module holds what needs the desktop half: the plans, the session spawn and its
-//! stdout contract, and the blocking wake by probe. The decisions they run on are
+//! stdout contract, and the blocking wake wait. The decisions they run on are
 //! [`crate::connect`], portable and re-exported here, the wake cadence
 //! ([`WAKE_TIMEOUT_SECS`] / [`WAKE_RESEND_SECS`]) among them.
 
@@ -395,31 +395,66 @@ pub fn plan_from_link(
     }
 }
 
-/// Wake-and-wait on this thread, with a reachability probe as the presence reading. Ticks
-/// are paced to wall-clock seconds, so the probe's own wait does not stretch the budget.
-/// `each` sees every tick before its packet goes out and returns `false` to stop; the
-/// result is the last tick, `None` when `each` stopped it.
-pub fn wake_by_probe(
-    addr: &str,
-    port: u16,
-    fp_hex: &str,
-    mac: &[String],
+/// What a wake wait reads each second to learn the host is up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The host's own advert ([`crate::discovery::AdvertWatch`]).
+    Advert,
+    /// A probe at the saved address.
+    Probe,
+}
+
+/// How a wake wait ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Woken {
+    /// The host is up: dial this target.
+    At(HostTarget),
+    /// The budget ran out. The caller parks with Try again and Cancel.
+    TimedOut,
+    /// `each` stopped the wait.
+    Stopped,
+}
+
+/// Wake `host` and wait for it on this thread: packets on [`WakeWait`]'s cadence and one
+/// `reading` a second, paced to wall-clock seconds so a probe's own wait does not stretch the
+/// budget. An advert moves the dial to where it came from, unless the card keeps its address.
+/// `each` sees every tick before its packet goes out and returns `false` to stop.
+pub fn wake_and_wait(
+    host: &HostTarget,
+    reading: Reading,
     mut each: impl FnMut(&WakeTick) -> bool,
-) -> Option<WakeTick> {
-    let last_ip = addr.parse().ok();
+) -> Woken {
+    let last_ip = host.addr.parse().ok();
+    let fp = host.fp_hex.as_deref().unwrap_or_default();
+    let mut adverts = (reading == Reading::Advert).then(crate::discovery::AdvertWatch::start);
     let started = std::time::Instant::now();
     let mut wait = WakeWait::new();
     loop {
-        let online = crate::trust::probe_one(addr, port, fp_hex, Duration::from_millis(900));
-        let tick = wait.tick(online);
+        let seen = match &mut adverts {
+            Some(watch) => watch.poll(host.fp_hex.as_deref(), &host.addr, host.port),
+            None => crate::trust::probe_one(&host.addr, host.port, fp, Duration::from_millis(900))
+                .then(|| (host.addr.clone(), host.port)),
+        };
+        let tick = wait.tick(seen.is_some());
         if !each(&tick) {
-            return None;
+            return Woken::Stopped;
         }
         if tick.send_packet {
-            crate::wol::wake(mac, last_ip);
+            crate::wol::wake(&host.mac, last_ip);
         }
-        if tick.outcome.is_some() {
-            return Some(tick);
+        match tick.outcome {
+            Some(WakeOutcome::Online) => {
+                let mut at = host.clone();
+                if let Some((addr, port)) = seen
+                    .filter(|(a, p)| *a != host.addr || *p != host.port)
+                    .filter(|_| !host.keeps_addr())
+                {
+                    (at.addr, at.port) = (addr, port);
+                }
+                return Woken::At(at);
+            }
+            Some(WakeOutcome::TimedOut) => return Woken::TimedOut,
+            None => {}
         }
         let next = Duration::from_secs(wait.seconds());
         std::thread::sleep(next.saturating_sub(started.elapsed()));

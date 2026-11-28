@@ -24,7 +24,7 @@ mod cli {
     use pf_client_core::deeplink::{self, DeepLink, HostResolution};
     use pf_client_core::display_targets::{self, BoundPreset, Pick, RowKind, Targets};
     use pf_client_core::orchestrate::{
-        self, ConnectOutcome, ConnectPlan, PlanOutcome, SessionEvent, WakeOutcome, WakeTick,
+        self, ConnectOutcome, ConnectPlan, PlanOutcome, Reading, SessionEvent, Woken,
         WAKE_TIMEOUT_SECS,
     };
     use pf_client_core::presets::PresetsFile;
@@ -1074,8 +1074,8 @@ from the config directory for a true factory reset."
     }
 
     /// `wake <host-ref> [--wait]` — a magic packet, and with `--wait` the bounded wake-and-wait
-    /// the console runs (`orchestrate::wake_by_probe`: a packet every `WAKE_RESEND_SECS`, a probe
-    /// every second, `WAKE_TIMEOUT_SECS` budget).
+    /// every front-end runs (`orchestrate::wake_and_wait`: a packet every `WAKE_RESEND_SECS`, a
+    /// reading every second, `WAKE_TIMEOUT_SECS` budget).
     fn wake(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
             eprintln!("usage: punktfunk wake <host-ref> [--wait]");
@@ -1097,14 +1097,13 @@ from the config directory for a true factory reset."
             println!("sent a wake packet to {}", shown(&host.name));
             return OK;
         }
-        let last =
-            orchestrate::wake_by_probe(&host.addr, host.port, &host.fp_hex, &host.mac, |_| true);
-        match last {
-            Some(WakeTick {
-                outcome: Some(WakeOutcome::Online),
-                seconds,
-                ..
-            }) => {
+        let mut seconds = 0;
+        let woken = orchestrate::wake_and_wait(&host.into(), Reading::Probe, |tick| {
+            seconds = tick.seconds;
+            true
+        });
+        match woken {
+            Woken::At(_) => {
                 println!("{} is up after {seconds}s", shown(&host.name));
                 OK
             }
@@ -1792,14 +1791,8 @@ from the config directory for a true factory reset."
             )
         {
             eprintln!("waking {}…", shown(&plan.host.name));
-            let last = orchestrate::wake_by_probe(
-                &plan.host.addr,
-                plan.host.port,
-                fp,
-                &plan.host.mac,
-                |_| true,
-            );
-            if last.and_then(|t| t.outcome) != Some(WakeOutcome::Online) {
+            let woken = orchestrate::wake_and_wait(&plan.host, Reading::Probe, |_| true);
+            if !matches!(woken, Woken::At(_)) {
                 eprintln!("{} didn't come online", shown(&plan.host.name));
                 return CONNECT_FAILED;
             }

@@ -9,8 +9,8 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState, Screen, Svc, Target};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
-    self, trust_route, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute, HostTarget,
-    TrustRoute, WakeOutcome, WakeWait,
+    self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute,
+    HostTarget, Reading, TrustRoute, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
@@ -18,7 +18,6 @@ use pf_l10n::{client, common, desktop};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use windows_reactor::*;
 
 /// A tile's plain connect, through the trust gate in [`initiate_opts`].
@@ -558,24 +557,17 @@ pub(crate) fn request_access(props: &Svc, target: &Target) {
 }
 
 /// The Wake-on-LAN "wait until up" flow: the FALLBACK after a failed dial-first attempt
-/// ([`initiate_waking`]) to a non-advertising saved host with a MAC. A magic packet, a
-/// cancelable "Waking…" screen, and mDNS polled until the host advertises — re-sending the
-/// packet periodically — on a bounded deadline. On reappearance it dials the address the host
-/// came back on; on timeout it parks on [`wake_parked_page`]; Cancel returns to the host list.
-///
-/// The cadence is [`WakeWait`] and the advert match `AdvertWatch`, both shared with the GTK
-/// shell (design/client-architecture-split.md §3).
+/// ([`initiate_waking`]) to a non-advertising saved host with a MAC. The wait is
+/// [`wake_and_wait`] on its own thread under a cancelable "Waking…" screen, and a woken host
+/// goes back into the trust gate. A timeout parks on [`wake_parked_page`]; Cancel returns to
+/// the host list.
 fn wake_and_connect(
     ctx: &Arc<AppCtx>,
     target: Target,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
 ) {
-    // The packets are the wait's business: `WakeWait` asks for one on its first tick and again
-    // every `WAKE_RESEND_SECS` (a single one can be missed, and some NICs only wake on a fresh
-    // packet after dropping into a deeper sleep state).
-    // A fresh cancel flag per wake, installed where the "Waking…" screen's Cancel button reads it
-    // back (the same shared channel as the request-access flow); the poll loop checks the same `Arc`.
+    // The "Waking…" screen's Cancel trips this flag through the shared slot.
     let cancel = Arc::new(AtomicBool::new(false));
     *ctx.shared.cancel.lock().unwrap() = Some(cancel.clone());
     // The busy page reads the host name from the shared target.
@@ -585,45 +577,14 @@ fn wake_and_connect(
 
     let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     std::thread::spawn(move || {
-        let mut adverts = pf_client_core::discovery::AdvertWatch::start();
-        let mut wait = WakeWait::new();
-        loop {
-            // Cancel already returned the UI to the host list — stop re-sending and tear down.
-            if cancel.load(Ordering::SeqCst) {
-                return;
-            }
-            let resolved = adverts.poll(
-                target.host.fp_hex.as_deref(),
-                &target.host.addr,
-                target.host.port,
-            );
-            let tick = wait.tick(resolved.is_some());
-            if tick.send_packet {
-                crate::wol::wake(&target.host.mac, target.host.addr.parse().ok());
-            }
-            match tick.outcome {
-                Some(WakeOutcome::Online) => {
-                    let mut target = target.clone();
-                    // Came back on a new IP (DHCP): dial it, unless the card keeps its address.
-                    // The saved card moves only when the probe sweep hears its pin there — an
-                    // advert's address can be another machine's.
-                    if let Some((addr, port)) = resolved
-                        .filter(|(a, p)| *a != target.host.addr || *p != target.host.port)
-                        .filter(|_| !target.host.keeps_addr())
-                    {
-                        target.host.addr = addr;
-                        target.host.port = port;
-                    }
-                    initiate(&ctx, target, &ss, &st);
-                    return;
-                }
-                Some(WakeOutcome::TimedOut) => {
-                    ss.call(Screen::WakeParked);
-                    return;
-                }
-                None => {}
-            }
-            std::thread::sleep(Duration::from_secs(1));
+        let woken = wake_and_wait(&target.host, Reading::Advert, |_| {
+            !cancel.load(Ordering::SeqCst)
+        });
+        match woken {
+            Woken::At(host) => initiate(&ctx, Target { host, ..target }, &ss, &st),
+            Woken::TimedOut => ss.call(Screen::WakeParked),
+            // Cancel already returned the UI to the host list.
+            Woken::Stopped => {}
         }
     });
 }
