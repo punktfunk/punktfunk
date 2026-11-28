@@ -9,8 +9,10 @@ use adw::prelude::*;
 use pf_l10n::client;
 use std::rc::Rc;
 
-/// The space between posters across a row.
+/// The space between posters across a row, where the grid's columns are a natural poster wide.
 pub const GAP: i32 = 16;
+/// The space between posters across a phone's three columns.
+pub const COMPACT_GAP: i32 = 12;
 
 /// Show `row` in `holder`, keeping what the holder shows when it is the same kind of row.
 pub fn bind(holder: &gtk::Box, view: &Rc<View>, row: &Row) {
@@ -69,7 +71,7 @@ fn show(poster: &Poster, view: &View, tile: Tile, caption: Caption) {
             Some(g) => poster.show_game(view, g, caption),
             None => poster.show_nothing(),
         }),
-        Tile::Desktop => poster.show_desktop(),
+        Tile::Desktop => poster.show_desktop(view),
     }
 }
 
@@ -78,8 +80,9 @@ fn show(poster: &Poster, view: &View, tile: Tile, caption: Caption) {
 /// hidden, for when the window widens again.
 fn posters(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
     let row = reuse(holder, "posters", || {
-        gtk::Box::builder().homogeneous(true).spacing(GAP).build()
+        gtk::Box::builder().homogeneous(true).build()
     });
+    row.set_spacing(view.column.get().1);
     let slots = view.columns.get().max(tiles.len()).max(1);
     let mut kids: Vec<gtk::Widget> =
         std::iter::successors(row.first_child(), |w| w.next_sibling()).collect();
@@ -101,9 +104,9 @@ fn posters(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption)
     }
 }
 
-/// A band of posters that scrolls sideways, each at its natural width. Its tiles are kept and
-/// shown again like a grid row's, and it measures the same every time, so a band's height is
-/// known before it is drawn.
+/// A band of posters that scrolls sideways, each a grid column wide with the grid's gap, so
+/// the band stands on the grid's columns. Its tiles are kept and shown again like a grid
+/// row's, and it measures the same every time, so a band's height is known before it is drawn.
 fn band(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
     let scroller = reuse(holder, "band", || {
         gtk::ScrolledWindow::builder()
@@ -121,17 +124,19 @@ fn band(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
     else {
         return;
     };
+    let (width, gap) = view.column.get();
+    row.set_spacing(gap);
     let mut kids: Vec<gtk::Widget> =
         std::iter::successors(row.first_child(), |w| w.next_sibling()).collect();
     while kids.len() < tiles.len() {
         let p = Poster::new(view);
-        p.set_fixed();
         row.append(p.widget());
         kids.push(p.widget().clone().upcast());
     }
     for (i, w) in kids.iter().enumerate() {
         w.set_visible(i < tiles.len());
         if let (Some(tile), Some(p)) = (tiles.get(i), Poster::of(w)) {
+            p.set_fixed(width);
             show(&p, view, *tile, caption);
         }
     }
