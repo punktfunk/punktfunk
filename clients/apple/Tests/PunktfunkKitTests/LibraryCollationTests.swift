@@ -20,6 +20,15 @@ final class LibraryCollationTests: XCTestCase {
             .appendingPathComponent("shared/library-collate-vectors.json")
     }
 
+    func testTileMetaNamesTheOriginThenTheStat() {
+        XCTAssertEqual(entry("a", "A").tileMeta(stat: nil), "Steam")
+        XCTAssertEqual(entry("a", "A").tileMeta(stat: ""), "Steam", "a blank stat adds no dot")
+        XCTAssertEqual(
+            entry("a", "A", store: "custom", platform: "Wii").tileMeta(stat: "14 hr"),
+            "Wii \u{b7} 14 hr")
+        XCTAssertEqual(entry("a", "A", launcher: true).tileMeta(stat: "14 hr"), "Launcher \u{b7} 14 hr")
+    }
+
     private func entry(
         _ id: String, _ title: String, store: String = "steam", platform: String? = nil,
         launcher: Bool = false

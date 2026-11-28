@@ -903,7 +903,7 @@ struct LibraryView: View {
     /// played under Recent, how long under Most played, nothing otherwise.
     private func sortCaption(_ game: GameEntry) -> String? {
         switch sort {
-        // Blank, not nil, for a title with nothing recorded: its tile keeps the caption line.
+        // Blank, not nil, for a title with nothing recorded: a TV's tile keeps the caption line.
         case .recent: return PlayStatsText.lastPlayed(game.stats) ?? ""
         case .playTime: return PlayStatsText.playTime(game.stats) ?? ""
         default: return nil
@@ -1182,8 +1182,9 @@ enum ShotLibraryPhase {
 }
 #endif
 
-/// One poster tile. Steam vs custom is marked with a badge; the art walks the candidate URLs
-/// (portrait → header → hero) and finally a text placeholder.
+/// One poster tile: the cover with the title's state on it, the title, and a line for where it
+/// is from. The art walks the candidate URLs (portrait → header → hero) and finally a text
+/// placeholder. A TV's card still names the store on the cover and the host under the title.
 struct GameCard: View {
     let game: GameEntry
     let artLoader: (any LibraryArtSource)?
@@ -1196,9 +1197,9 @@ struct GameCard: View {
     var isRunning = false
     /// The title's files when they aren't simply installed: downloading, paused, failed, missing.
     var badge: TileBadge? = nil
-    /// A line under the title for what the current sort or section is about.
+    /// What the current sort or row says about the title: its last play, its play time.
     var caption: String? = nil
-    /// The host the title is on, named under the title with its OS mark.
+    /// The host the title is on. Only a TV's card names it.
     var host: StoredHost? = nil
     /// The key the poster publishes its rect under (`TileFrames`); the entry's id when nil.
     var frameID: String? = nil
@@ -1251,24 +1252,25 @@ struct GameCard: View {
             in: RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
         #else
+        // Two lines under every cover, both always filled, so every tile stands the same height
+        // under every sort. A cut title is whole in its tooltip and in Details.
         VStack(alignment: .leading, spacing: 6) {
             poster
-            Text(game.title)
-                .font(.geist(Self.titleSize, relativeTo: .caption))
-                // Two lines held for every title, so every tile in a row stands the same height.
-                .lineLimit(2, reservesSpace: true)
-                .foregroundStyle(.secondary)
-            hostLine
-            if let caption {
-                Text(caption)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(game.title)
+                    .font(.geist(Self.titleSize, .medium, relativeTo: .caption))
+                    .lineLimit(1)
+                    .help(game.title)
+                Text(game.tileMeta(stat: caption))
                     .font(.geist(Self.captionSize, relativeTo: .caption2))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1, reservesSpace: true)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         #endif
     }
 
+    #if os(tvOS)
     /// The host the title is on: its OS mark and name.
     @ViewBuilder private var hostLine: some View {
         if let host {
@@ -1284,6 +1286,7 @@ struct GameCard: View {
             .foregroundStyle(.secondary)
         }
     }
+    #endif
 
     private var poster: some View {
         PosterImage(
@@ -1298,10 +1301,12 @@ struct GameCard: View {
                         .strokeBorder(.tint, lineWidth: 3)
                 }
             }
+            #if os(tvOS)
             .overlay(alignment: .topLeading) {
                 StoreBadge(label: game.badgeLabel, isLauncher: game.isLauncher)
             }
-            // Opposite corner from the store badge so the two never collide on a narrow tile.
+            #endif
+            // The corner opposite a TV's store badge, so the two never collide on a narrow tile.
             .overlay(alignment: .topTrailing) {
                 if isRunning { RunningBadge() } else if let badge { FilesBadge(badge: badge) }
             }

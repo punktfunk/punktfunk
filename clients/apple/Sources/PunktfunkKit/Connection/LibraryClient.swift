@@ -128,6 +128,14 @@ public struct GameEntry: Codable, Hashable, Identifiable, Sendable {
         return store == "custom" && !p.isEmpty ? p : storeLabel
     }
 
+    /// The line under a tile's title: "Launcher" or the badge's word, then `stat` where the
+    /// sort has one for this title.
+    public func tileMeta(stat: String?) -> String {
+        let origin = isLauncher ? String(localized: L10n.libLauncher) : badgeLabel
+        guard let stat, !stat.isEmpty else { return origin }
+        return "\(origin) \u{b7} \(stat)"
+    }
+
     /// Whether `store` is an id this build has a name for; an unknown one reads as "Game".
     var hasStoreName: Bool { storeName != nil }
 
