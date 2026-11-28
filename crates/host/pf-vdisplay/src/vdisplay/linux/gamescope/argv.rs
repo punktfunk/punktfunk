@@ -197,8 +197,8 @@ fn mode_mismatch(want_w: u32, want_h: u32, want_hz: u32, argvs: &[Vec<String>]) 
 /// carrying the flags is enough — demanding every one would reject a good session beside a nested.
 pub(super) fn verify_managed_spawn_flags(hdr: bool, scope: Scope<'_>) -> Result<()> {
     // The rate is a placeholder: only flag NAMES are kept, and `--adaptive-sync` is what proves
-    // the VRR half of the plan reached the compositor.
-    let expected: Vec<String> = our_flags(hdr, 1)
+    // the VRR half of the plan reached the compositor. No screen size: no plan rests on it.
+    let expected: Vec<String> = our_flags(hdr, 1, None)
         .into_iter()
         .filter(|a| a.starts_with("--")) // flag names only — their values are bare words
         .collect();

@@ -206,6 +206,11 @@ starts the streamed screen at the scale that fits your device's screen: 150% for
 monitor. A scale you set as the table says stays. A device that does not report its screen's size
 starts at 100%.
 
+Steam Gaming Mode has no desktop scale: Steam sizes its own interface. A host with
+[`punktfunk-gamescope`](/docs/gamescope#hdr-on-gamescope) tells Steam the size of your device's
+screen, so Steam draws its interface larger on a phone or a handheld than on a monitor or a TV.
+A **UI Scale** you set in Steam's Display settings stays.
+
 | Host | How |
 |---|---|
 | **Windows** | Set scaling in Settings while streaming; Windows remembers it per device. |

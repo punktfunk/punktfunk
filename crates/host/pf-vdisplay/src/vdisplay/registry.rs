@@ -2157,8 +2157,16 @@ mod linux {
         let alive = pid.is_none_or(crate::proc::pid_alive) && vd.kept_display_alive(node_id);
         // A kept display whose only mismatch is the mode moves to it instead of being retired,
         // so the Steam a pre-warm booted inside it survives the change. A refusal falls through
-        // to the create, which retires the kept display and spawns.
-        let resized = cand_mode == mode || (alive && vd.resize_kept(cand_seat.as_deref(), mode));
+        // to the create, which retires the kept display and spawns. One already at the mode
+        // only hears that another session takes it.
+        let resized = if cand_mode == mode {
+            if alive {
+                vd.rejoin_kept(cand_seat.as_deref());
+            }
+            true
+        } else {
+            alive && vd.resize_kept(cand_seat.as_deref(), mode)
+        };
         if alive && !resized {
             tracing::info!(
                 backend,

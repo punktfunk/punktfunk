@@ -339,7 +339,10 @@ fn a_kept_display_is_reused_without_a_create() {
         fake.take_calls();
 
         let again = acquire(&fake, MODE, false);
-        assert_eq!(fake.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            fake.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         assert_eq!(again.node_id, 1);
         assert!(again.reused_gen.is_some() && again.reused_gen == again.pool_gen);
         assert_ne!(again.pool_gen, first_gen, "a reuse re-stamps the lease");
@@ -433,11 +436,17 @@ fn a_session_claims_its_parked_display() {
         assert_eq!(registry::parked_isolations(), ["cafe0123"]);
 
         assert!(registry::park(&mut fake.boxed(), MODE).expect("park again"));
-        assert_eq!(fake.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            fake.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         assert_eq!(registry::parked_isolations(), ["cafe0123"]);
 
         let out = acquire(&fake, MODE, false);
-        assert_eq!(fake.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            fake.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         assert!(out.reused_gen.is_some());
         assert!(registry::parked_isolations().is_empty());
         drop(out);
@@ -548,7 +557,10 @@ fn a_kept_display_goes_back_to_its_owner() {
         drop(acquire(&owner, MODE, false));
         assert!(owner.take_calls().contains(&Call::Create(MODE)));
         let again = acquire(&owner, MODE, false);
-        assert_eq!(owner.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            owner.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         assert!(again.reused_gen.is_some());
         assert!(matches!(
             pool().as_slice(),
@@ -608,7 +620,10 @@ fn the_monitors_are_off_by_a_group_with_an_exclusive_display() {
         drop(acquire(&only, MODE, false));
         second.take_calls();
         let _live = acquire(&second, MODE, false);
-        assert_eq!(second.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            second.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         let hex = |n: u8| crate::policy::fp_hex(Some([n; 32]));
         assert_eq!(crate::monitors_off_by(), [hex(2), hex(1)]);
         assert!(matches!(
@@ -631,7 +646,10 @@ fn a_kept_display_with_no_owner_is_first_come() {
         drop(acquire(&shared, MODE, false));
         let claimant = owned_by(2);
         let held = acquire(&claimant, MODE, false);
-        assert_eq!(claimant.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            claimant.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         let slots: Vec<Option<u32>> = (registry::snapshot().displays.iter())
             .map(|d| d.identity_slot)
             .collect();
@@ -897,7 +915,10 @@ fn a_new_session_epoch_ends_a_kept_desktop_display_but_not_gamescope() {
             [("gamescope", lifecycle::State::Lingering { .. })]
         ));
         let out = acquire(&game, MODE, false);
-        assert_eq!(game.take_calls(), [Call::KeptDisplayAlive(1)]);
+        assert_eq!(
+            game.take_calls(),
+            [Call::KeptDisplayAlive(1), Call::RejoinKept(None)]
+        );
         assert!(out.reused_gen.is_some());
     });
 }

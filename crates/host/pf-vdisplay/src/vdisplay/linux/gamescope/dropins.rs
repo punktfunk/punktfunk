@@ -101,6 +101,7 @@ pub(super) fn write_steamos_dropin(
     shim_dir: &std::path::Path,
     mode: Mode,
     hdr: bool,
+    mm: Option<(u16, u16)>,
 ) -> Result<()> {
     // Stale desktop DISPLAY/WAYLAND_DISPLAY in the manager env would make gamescope attach instead
     // of becoming the display server. The start timeout sits above the shim's ready wait.
@@ -123,7 +124,7 @@ pub(super) fn write_steamos_dropin(
         hz = game_hz(mode.refresh_hz),
         // Quoted: systemd `Environment=` with spaces otherwise keeps only the first flag.
         // SteamOS never reads `CUSTOM_REFRESH_RATES`; the shim only forwards `PF_HDR_ARGS`.
-        hdr_args = our_flags(hdr, game_hz(mode.refresh_hz))
+        hdr_args = our_flags(hdr, game_hz(mode.refresh_hz), mm)
             .into_iter()
             // Advertised set vs `-r` = `PF_HZ` (frame-limited) — same split as `launch_session`.
             .chain(refresh_rate_args(mode.refresh_hz.max(1)))
@@ -224,6 +225,7 @@ pub(super) fn write_session_plus_dropin(
     wrapper: &std::path::Path,
     mode: Mode,
     hdr: bool,
+    mm: Option<(u16, u16)>,
     wsi: WsiPlan,
 ) -> Result<bool> {
     let Some(bind) = arm_session_bind(wrapper) else {
@@ -244,7 +246,7 @@ pub(super) fn write_session_plus_dropin(
         binds = bind.unit_lines(),
         xkb = xkb_unit_lines(),
         hz = game_hz(mode.refresh_hz),
-        hdr_args = our_flags(hdr, game_hz(mode.refresh_hz)).join(" "),
+        hdr_args = our_flags(hdr, game_hz(mode.refresh_hz), mm).join(" "),
         wsi = wsi.unit_lines(hdr),
     );
     tracing::info!(game_cap = %game_cap(game_hz(mode.refresh_hz)), "gamescope: managed session's game cap");
