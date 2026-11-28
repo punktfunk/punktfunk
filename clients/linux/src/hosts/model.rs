@@ -1,15 +1,15 @@
 //! What the hosts page draws, as plain values: one [`CardModel`] per card, in the bands and
-//! order the device's host sort asks for. Built from the store, the probe sweep and the live
-//! adverts; the page compares a build with the last one, so an unchanged sweep redraws nothing.
+//! order the device's host sort asks for. Built from core's host list
+//! ([`pf_client_core::host_list::entries`]); the page compares a build with the last one, so an
+//! unchanged sweep redraws nothing.
 
 use super::ConnectRequest;
-use crate::discovery::{self, DiscoveredHost};
-use crate::trust::{KnownHost, Settings};
+use crate::trust::Settings;
 use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{BoundPreset, Targets};
+use pf_client_core::host_list::HostEntry;
 use pf_client_core::host_order::{self, Arrangeable};
 pub use pf_client_core::host_status::{Phase, Status};
-use pf_client_core::orchestrate::HostTarget;
 use pf_client_core::profiles::ProfilePick;
 use std::collections::HashMap;
 
@@ -111,41 +111,42 @@ pub struct Band {
     pub cards: Vec<CardModel>,
 }
 
-/// The live state beside the store.
+/// The live state beside the host list.
 pub struct Live<'a> {
-    /// Whether the host of a card key answered the last sweep as itself.
-    pub online: &'a dyn Fn(&CardKey) -> bool,
     /// This device's sessions by card key, and how far each got.
     pub sessions: &'a HashMap<CardKey, Phase>,
     /// What a host has up, by fingerprint; empty when nothing is.
     pub playing: &'a dyn Fn(&str) -> String,
     /// The host's Screen answer, by fingerprint.
     pub screen: &'a dyn Fn(&str) -> Option<Targets>,
-    /// Whether a fingerprint is this device's own host
-    /// ([`pf_client_core::trust::local::is_this_device`]).
-    pub here: &'a dyn Fn(&str) -> bool,
 }
 
-impl Live<'_> {
-    pub fn online(&self, k: &KnownHost) -> bool {
-        (self.online)(&k.card_key())
+/// What a plain click on the card of `e` asks for: its host, and trust on first use where its
+/// advert offers it.
+fn request_of(e: &HostEntry) -> ConnectRequest {
+    ConnectRequest {
+        host: e.host.clone(),
+        pair_optional: e.pair_optional,
+        ..ConnectRequest::default()
     }
 }
 
-/// The saved cards in the device's order, split into its bands. A host's pinned cards follow
-/// it and read its live state; a pin whose preset is gone does not render. A card's screen
-/// line is the host's, or its preset's where that decides (`Targets::card_line_under`). This
-/// device's own host has one card, with no preset and no screen: nothing streams it.
+/// The saved hosts' cards in the device's order, split into its bands. A host's pinned cards
+/// follow it and read its live state; a pin whose preset is gone does not render. A card's
+/// screen line is the host's, or its preset's where that decides (`Targets::card_line_under`).
+/// This device's own host has one card, with no preset and no screen: nothing streams it.
 pub fn saved_bands(
-    hosts: &[KnownHost],
+    entries: &[HostEntry],
     presets: &[Preset],
     settings: &Settings,
     live: &Live,
 ) -> Vec<Band> {
     let mut cards = Vec::new();
-    for k in hosts {
-        let online = live.online(k);
-        let local = (live.here)(&k.fp_hex);
+    for e in entries {
+        let Some(k) = &e.record else {
+            continue;
+        };
+        let local = e.local;
         let (playing, targets) = if k.fp_hex.is_empty() {
             (String::new(), None)
         } else {
@@ -157,22 +158,19 @@ pub fn saved_bands(
             let bound = (k.preset_id.as_deref())
                 .filter(|_| !local)
                 .and_then(|id| presets.iter().find(|p| p.id == id));
-            let mut request = ConnectRequest {
-                host: HostTarget::from(k),
-                ..ConnectRequest::default()
-            };
+            let mut request = request_of(e);
             request.preset = pinned.map(|p| p.id.clone());
             let chip = pinned.or(bound);
             let preset = chip.and_then(Preset::bound);
             CardModel {
                 key: match pinned {
-                    Some(p) => k.card_key().pinned(&p.id),
-                    None => k.card_key(),
+                    Some(p) => e.key.pinned(&p.id),
+                    None => e.key.clone(),
                 },
                 name: k.name.clone(),
                 address: format!("{}:{}", k.addr, k.port),
                 os: k.os.clone(),
-                status: Status::of(k, online, phase, &playing, settings.auto_wake, local),
+                status: Status::of(k, e.online, phase, &playing, settings.auto_wake, local),
                 chip: chip.cloned(),
                 screen: targets.as_ref().and_then(|t| t.card_line_under(preset)),
                 kind: CardKind::Saved {
@@ -188,7 +186,7 @@ pub fn saved_bands(
             }
         };
         // The session shows on the host's own card, never on a pinned one.
-        cards.push(card(None, live.sessions.get(&k.card_key()).copied()));
+        cards.push(card(None, live.sessions.get(&e.key).copied()));
         for id in k.pinned_presets.iter().filter(|_| !local) {
             if let Some(p) = presets.iter().find(|p| &p.id == id) {
                 cards.push(card(Some(p), None));
@@ -211,48 +209,30 @@ pub fn saved_bands(
     bands
 }
 
-/// Adverts that match no saved host, by name whatever its case. A saved host's advert shows as
-/// its card. A card reads Online only when `online` says its host answered the last sweep at
-/// its card key.
-pub fn discovered_cards<'a>(
-    adverts: impl Iterator<Item = &'a DiscoveredHost>,
-    hosts: &[KnownHost],
+/// The cards of the hosts only advertised, in the order `entries` lists them. A card reads
+/// Online only when its host answered the last sweep.
+pub fn discovered_cards(
+    entries: &[HostEntry],
     sessions: &HashMap<CardKey, Phase>,
-    online: &dyn Fn(&CardKey) -> bool,
 ) -> Vec<CardModel> {
-    let mut fresh: Vec<&DiscoveredHost> = adverts
-        .filter(|a| !hosts.iter().any(|k| discovery::same_host(k, a)))
-        .collect();
-    // Stable over the adverts' key order, which breaks a tie.
-    fresh.sort_by_key(|a| a.name.to_lowercase());
-    fresh
-        .into_iter()
-        .map(|a| {
-            let request = ConnectRequest {
-                host: HostTarget::advert(a),
-                // Trust on first use only when the host explicitly opts in.
-                pair_optional: a.pair == "optional",
-                ..ConnectRequest::default()
-            };
-            let key = request.card_key();
-            CardModel {
-                status: match (sessions.get(&key), online(&key)) {
-                    (Some(Phase::Connecting), _) => Status::Connecting,
-                    (_, true) => Status::Online,
-                    (_, false) => Status::Offline,
-                },
-                key,
-                name: a.name.clone(),
-                address: format!("{}:{}", a.addr, a.port),
-                os: a.os.clone(),
-                chip: None,
-                screen: None,
-                kind: CardKind::Discovered {
-                    pair_optional: request.pair_optional,
-                },
-                request,
-                last_used: None,
-            }
+    (entries.iter().filter(|e| e.record.is_none()))
+        .map(|e| CardModel {
+            status: match (sessions.get(&e.key), e.online) {
+                (Some(Phase::Connecting), _) => Status::Connecting,
+                (_, true) => Status::Online,
+                (_, false) => Status::Offline,
+            },
+            key: e.key.clone(),
+            name: e.host.name.clone(),
+            address: format!("{}:{}", e.host.addr, e.host.port),
+            os: e.os.clone(),
+            chip: None,
+            screen: None,
+            kind: CardKind::Discovered {
+                pair_optional: e.pair_optional,
+            },
+            request: request_of(e),
+            last_used: None,
         })
         .collect()
 }
@@ -260,7 +240,27 @@ pub fn discovered_cards<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::discovery::{Adverts, DiscoveredHost, DiscoveryEvent};
+    use crate::trust::{KnownHost, KnownHosts};
     use pf_l10n::client;
+
+    /// The host list of `hosts` and `adverts`, where `online` is the sweep and `here` the
+    /// loopback look.
+    fn listed(
+        hosts: &[KnownHost],
+        adverts: &[DiscoveredHost],
+        online: impl Fn(&CardKey) -> bool,
+        here: impl Fn(&str) -> bool,
+    ) -> Vec<HostEntry> {
+        let mut folded = Adverts::default();
+        for a in adverts {
+            folded.fold(DiscoveryEvent::Resolved(a.clone()));
+        }
+        let known = KnownHosts {
+            hosts: hosts.to_vec(),
+        };
+        pf_client_core::host_list::entries(&known, &folded, online, here)
+    }
 
     fn host(name: &str, addr: &str, fp: &str) -> KnownHost {
         KnownHost {
@@ -275,7 +275,6 @@ mod tests {
 
     fn bands(hosts: &[KnownHost], presets: &[Preset], s: &Settings) -> Vec<Band> {
         let live = Live {
-            online: &|key| key.as_str() == "ab",
             sessions: &HashMap::new(),
             playing: &|fp| {
                 if fp == "ab" {
@@ -285,9 +284,9 @@ mod tests {
                 }
             },
             screen: &|_| None,
-            here: &|_| false,
         };
-        saved_bands(hosts, presets, s, &live)
+        let entries = listed(hosts, &[], |key| key.as_str() == "ab", |_| false);
+        saved_bands(&entries, presets, s, &live)
     }
 
     #[test]
@@ -360,7 +359,8 @@ mod tests {
         let adverts = [advert("saved", "ab"), advert("new", "ef")];
         let sessions = HashMap::new();
         let saved = [host("Desk", "10.0.0.2", "ab")];
-        let cards = discovered_cards(adverts.iter(), &saved, &sessions, &|_| true);
+        let entries = listed(&saved, &adverts, |_| true, |_| false);
+        let cards = discovered_cards(&entries, &sessions);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].name, "new");
         assert!(cards[0].request.pair_optional);
@@ -368,7 +368,7 @@ mod tests {
 
         // By name whatever its case, as `clients/shared/host-row-vectors.json` lists them.
         let adverts = [advert("Zed", "12"), advert("new", "ef")];
-        let cards = discovered_cards(adverts.iter(), &[], &sessions, &|_| true);
+        let cards = discovered_cards(&listed(&[], &adverts, |_| true, |_| false), &sessions);
         let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["new", "Zed"]);
     }
@@ -390,7 +390,8 @@ mod tests {
             os: String::new(),
             wire: Vec::new(),
         };
-        let cards = discovered_cards([&asleep].into_iter(), &[], &HashMap::new(), &|_| false);
+        let entries = listed(&[], &[asleep], |_| false, |_| false);
+        let cards = discovered_cards(&entries, &HashMap::new());
         assert_eq!(cards.len(), 1, "still listed");
         assert_eq!(cards[0].status, Status::Offline);
         assert!(!cards[0].wake_first());
@@ -411,14 +412,13 @@ mod tests {
         .into_iter()
         .collect();
         let live = Live {
-            online: &|_| false,
             sessions: &sessions,
             playing: &|_| String::new(),
             screen: &|_| None,
-            here: &|_| false,
         };
+        let entries = listed(&hosts, &[], |_| false, |_| false);
         let status = |name: &str| {
-            saved_bands(&hosts, &[], &Settings::default(), &live)
+            saved_bands(&entries, &[], &Settings::default(), &live)
                 .iter()
                 .flat_map(|b| &b.cards)
                 .find(|c| c.name == name)
@@ -451,13 +451,12 @@ mod tests {
         )
         .unwrap();
         let live = Live {
-            online: &|_| false,
             sessions: &HashMap::new(),
             playing: &|_| String::new(),
             screen: &|fp| (fp == "ab").then(|| roles.clone()),
-            here: &|_| false,
         };
-        let out = saved_bands(&[desk], &presets, &Settings::default(), &live);
+        let entries = listed(&[desk], &[], |_| false, |_| false);
+        let out = saved_bands(&entries, &presets, &Settings::default(), &live);
         let lines: Vec<_> = out[0].cards.iter().map(|c| c.screen.as_deref()).collect();
         let (second, main) = (client::screen_role_second(), client::screen_role_main());
         assert_eq!(lines, [Some(second), Some(second), Some(main)]);
@@ -485,16 +484,19 @@ mod tests {
         let sessions = HashMap::new();
         let cards = |online: &dyn Fn(&CardKey) -> bool| {
             let live = Live {
-                online,
                 sessions: &sessions,
                 playing: &|_| String::new(),
                 screen: &|_| Some(roles.clone()),
-                here: &|fp| fp == "ab",
             };
-            let (hosts, presets) = (std::slice::from_ref(&desk), std::slice::from_ref(&game));
-            saved_bands(hosts, presets, &Settings::default(), &live)
-                .remove(0)
-                .cards
+            let entries = listed(std::slice::from_ref(&desk), &[], online, |fp| fp == "ab");
+            saved_bands(
+                &entries,
+                std::slice::from_ref(&game),
+                &Settings::default(),
+                &live,
+            )
+            .remove(0)
+            .cards
         };
         let awake = cards(&|key| key.as_str() == "ab");
         assert_eq!(awake.len(), 1, "no pinned card");

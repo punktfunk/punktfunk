@@ -8,8 +8,10 @@ use super::library::open_library;
 use super::style::*;
 use super::{lucide, saved, AsyncSetState, Svc, Target};
 use crate::trust::{HostEdit, KnownHosts, Settings};
-use pf_client_core::discovery::{Adverts, DiscoveredHost};
+use pf_client_core::connect::CardKey;
+use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, BoundPreset, DisplayTarget, Pick, Targets};
+use pf_client_core::host_list::{self, HostEntry};
 use pf_client_core::host_order::{self, Arrangeable};
 use pf_client_core::host_status::Status;
 use pf_client_core::orchestrate::HostTarget;
@@ -590,6 +592,8 @@ pub(super) fn bound_screen_preset<'a>(
 /// One saved-host card as the order sees it: a host's own card or a pinned one.
 struct SavedCard<'a> {
     host: &'a KnownHost,
+    /// What a click dials: the record, with the management port its advert names.
+    target: &'a HostTarget,
     status: Status,
     /// A pinned card's preset; `None` on the host's own.
     pinned: Option<&'a CardPreset>,
@@ -613,22 +617,23 @@ impl Arrangeable for SavedCard<'_> {
 }
 
 /// A saved host's cards: its own, then its pinned host+preset cards in pin order. A pin whose
-/// preset is gone has none. This device's own host has its own card alone, with no preset.
+/// preset is gone has none. This device's own host has its own card alone, with no preset. A
+/// host only advertised has none here.
 fn saved_cards<'a>(
-    props: &HostsProps,
-    k: &'a KnownHost,
+    e: &'a HostEntry,
     presets: &'a [CardPreset],
     auto_wake: bool,
 ) -> Vec<SavedCard<'a>> {
-    // Online = the last probe sweep reached it, and nothing else. An advert is a cache entry
-    // with a 75-minute TTL that a suspending host sends no goodbye for: counting it would keep
-    // a sleeping machine's tile lit, and every wake gate reads `!online`.
-    let online = props.probed.online(&k.card_key());
-    let status = status_of(k, online, auto_wake);
-    let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
-    let preset = |id: &String| presets.iter().find(|p| &p.id == id).filter(|_| !local);
+    let Some(k) = &e.record else {
+        return Vec::new();
+    };
+    // Online is the sweep's answer alone: an advert outlives a sleeping host, and every wake
+    // gate reads `!online`.
+    let status = status_of(k, e.online, auto_wake);
+    let preset = |id: &String| presets.iter().find(|p| &p.id == id).filter(|_| !e.local);
     let mut cards = vec![SavedCard {
         host: k,
+        target: &e.host,
         status: status.clone(),
         pinned: None,
         preset: k.preset_id.as_ref().and_then(preset),
@@ -636,6 +641,7 @@ fn saved_cards<'a>(
     for p in k.pinned_presets.iter().filter_map(preset) {
         cards.push(SavedCard {
             host: k,
+            target: &e.host,
             status: status.clone(),
             pinned: Some(p),
             preset: Some(p),
@@ -780,7 +786,7 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
     let who = HostRef::of(k);
     // A pinned card connects with its own preset; the host's own honors the binding.
     let target = Target {
-        host: HostTarget::from(k),
+        host: c.target.clone(),
         preset: c.pinned.map(|p| p.id.clone()),
         ..Target::default()
     };
@@ -933,35 +939,19 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
         });
 }
 
-/// The discovered hosts no saved record matches, by name whatever its case.
-fn discovered<'a>(props: &'a HostsProps, known: &KnownHosts) -> Vec<&'a DiscoveredHost> {
-    let mut found: Vec<&DiscoveredHost> = props
-        .hosts
-        .values()
-        .filter(|h| {
-            !known
-                .hosts
-                .iter()
-                .any(|k| pf_client_core::discovery::same_host(k, h))
-        })
-        .collect();
-    // Stable over the adverts' key order, which breaks a tie.
-    found.sort_by_key(|h| h.name.to_lowercase());
-    found
-}
-
 /// A host found on this network and not saved, its line its address: the one fact the
 /// section's title doesn't give. A click saves and connects it, through the trust gate. Its
 /// tile reads asleep while it does not answer the probe sweep.
-fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
+fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let target = Target {
-        host: HostTarget::advert(h),
-        pair_optional: h.pair == "optional",
+        host: e.host.clone(),
+        pair_optional: e.pair_optional,
         ..Target::default()
     };
-    let address = format!("{}:{}", h.addr, h.port);
-    let pairs = h.pair == "required";
+    let address = format!("{}:{}", e.host.addr, e.host.port);
+    let pairs =
+        (props.hosts.values()).any(|d| CardKey::of_advert(d) == e.key && d.pair == "required");
     let words = muted(pal, found_line(pairs, &address))
         .font_size(12.0)
         .text_trimming(TextTrimming::CharacterEllipsis)
@@ -983,9 +973,9 @@ fn discovered_card(props: &HostsProps, h: &DiscoveredHost) -> View {
         false => words.into(),
     };
     let face = Face {
-        name: &h.name,
-        os: &h.os,
-        tile: found_status(props.probed.advert_online(h)).tile(false),
+        name: &e.host.name,
+        os: &e.os,
+        tile: found_status(e.online).tile(false),
         line,
         star: false,
         profile: None,
@@ -1019,7 +1009,9 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let known = KnownHosts::load();
     let settings = Settings::load();
-    let found = discovered(props, &known);
+    let here = pf_client_core::trust::local::is_this_device;
+    let entries = host_list::entries(&known, &props.hosts, |k| props.probed.online(k), here);
+    let found: Vec<&HostEntry> = entries.iter().filter(|e| e.record.is_none()).collect();
 
     let mut actions: Vec<View> = vec![icon_button("plus", client::hosts_add())
         .style(ButtonStyle::Accent)
@@ -1089,10 +1081,8 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
     // sort asks for.
     if !known.hosts.is_empty() {
         let presets = CardPreset::catalog();
-        let mut cards: Vec<SavedCard> = known
-            .hosts
-            .iter()
-            .flat_map(|k| saved_cards(props, k, &presets, settings.auto_wake))
+        let mut cards: Vec<SavedCard> = (entries.iter())
+            .flat_map(|e| saved_cards(e, &presets, settings.auto_wake))
             .collect();
         host_order::arrange(&mut cards, &settings);
         let grouping = host_order::grouping(&settings);
@@ -1118,7 +1108,7 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
 
     if !found.is_empty() {
         body.push(section(pal, client::hosts_section_discovered()));
-        let cards = found.iter().map(|h| discovered_card(props, h)).collect();
+        let cards = found.iter().map(|e| discovered_card(props, e)).collect();
         body.push(tile_grid(cards, cols, CARD_GAP));
     }
     Grid::new()
@@ -1301,6 +1291,7 @@ mod tests {
         let card = |k: &KnownHost, status: Status| {
             let c = SavedCard {
                 host: k,
+                target: &HostTarget::from(k),
                 status,
                 pinned: None,
                 preset: None,
@@ -1314,8 +1305,10 @@ mod tests {
         // Not paired: no library, no profile.
         assert_eq!(card(&host(false, false, false), Status::NotPaired), 3);
         // No presets: no Connect with.
+        let k = host(true, false, false);
         let c = SavedCard {
-            host: &host(true, false, false),
+            host: &k,
+            target: &HostTarget::from(&k),
             status: Status::Online,
             pinned: None,
             preset: None,

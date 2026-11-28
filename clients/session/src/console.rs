@@ -24,7 +24,7 @@ use pf_client_core::gamepad::{is_steam_deck, PadReading};
 use pf_client_core::orchestrate::{
     self, emit, exit, SessionLine, WakeOutcome, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
 };
-use pf_client_core::{discovery, hide, library, profiles, start, trust, wol};
+use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust, wol};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
@@ -1669,12 +1669,11 @@ impl ServiceState {
     }
 }
 
-/// The console home's rows: saved hosts in store order, each followed by its pinned
-/// preset cards (client-settings-profiles.md §5.2a), then discovered-but-unsaved ones by
-/// name, then a still-uncovered `--browse` seed. `home::arrange` applies the player's sort;
-/// the Apple and Android producers send the same order
-/// (`clients/shared/host-row-vectors.json`). `answered` says whether a row key's host answered
-/// the last sweep; `here` whether a fingerprint is this device's own host
+/// The console home's rows: the host list's ([`host_list::entries`]), each saved host followed
+/// by its pinned preset cards (client-settings-profiles.md §5.2a), then a still-uncovered
+/// `--browse` seed. `home::arrange` applies the player's sort; the Apple and Android producers
+/// send the same order (`clients/shared/host-row-vectors.json`). `answered` says whether a row
+/// key's host answered the last sweep; `here` whether a fingerprint is this device's own host
 /// ([`trust::local::is_this_device`]), which never wakes from here.
 fn build_rows(
     known: &trust::KnownHosts,
@@ -1693,40 +1692,34 @@ fn build_rows(
         bitrate_kbps: p.overrides.bitrate_kbps,
         host_screen: p.overrides.host_screen.clone(),
     };
-    let mut rows: Vec<HostRow> = known
-        .hosts
-        .iter()
-        .flat_map(|h| {
-            let key = h.card_key();
-            let advert = discovered.values().find(|d| discovery::same_host(h, d));
-            let online = answered(&key);
-            let local = here(&h.fp_hex);
+    let entries = host_list::entries(known, discovered, &answered, here);
+    let mut rows: Vec<HostRow> = (entries.into_iter())
+        .flat_map(|e| {
             let row = HostRow {
-                key: key.as_str().into(),
-                id: h.id.clone(),
-                name: host_display_name(&h.name, &h.addr),
-                addr: h.addr.clone(),
-                port: h.port,
-                fp_hex: h.fp_hex.clone(),
+                key: e.key.as_str().into(),
+                id: e.host.id.clone(),
+                name: host_display_name(&e.host.name, &e.host.addr),
+                addr: e.host.addr.clone(),
+                port: e.host.port,
+                fp_hex: e.host.pin_or_empty().into(),
+                saved: e.record.is_some(),
+                online: e.online,
+                mgmt_port: e.host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT),
+                os: e.os.clone(),
+                local: e.local,
+                ..HostRow::default()
+            };
+            // A host only advertised is not paired: there is nothing it lets this device do,
+            // and no identity to ask what it is running.
+            let Some(h) = &e.record else {
+                return vec![row];
+            };
+            let row = HostRow {
                 paired: h.paired,
-                saved: true,
-                online,
-                // Live advert first, then what we saved from an earlier one, then
-                // `DEFAULT_MGMT_PORT`; `os` just below takes the first two in the same order.
-                // Reading the advert ALONE would cost a host on a moved mgmt port its library
-                // the moment mDNS goes quiet.
-                mgmt_port: advert
-                    .and_then(|d| d.mgmt_port)
-                    .or(h.mgmt_port)
-                    .unwrap_or(library::DEFAULT_MGMT_PORT),
-                can_wake: !online && !h.mac.is_empty() && !local,
+                can_wake: !e.online && !h.mac.is_empty() && !e.local,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,
                 last_used: h.last_used,
-                os: advert
-                    .filter(|d| !d.os.is_empty())
-                    .map(|d| d.os.clone())
-                    .unwrap_or_else(|| h.os.clone()),
                 // Whatever this host last told us it lets this device do to it. Empty
                 // until the first refresh answers, and empty forever for a host that has
                 // no such route or a device without the grant — the menu simply has no
@@ -1741,10 +1734,7 @@ fn build_rows(
                         unavailable_reason: a.unavailable_reason.unwrap_or_default(),
                     })
                     .collect(),
-                pin: None,
-                bound_preset: h
-                    .preset_id
-                    .as_deref()
+                bound_preset: (h.preset_id.as_deref())
                     .and_then(|id| catalog.find_by_id(id))
                     .map(chip),
                 // What this host last said it has up, from the same kind of TTL'd cache the
@@ -1757,63 +1747,21 @@ fn build_rows(
                 profile: h.profile.clone(),
                 // What this host last said this device may stream, from the same kind of cache.
                 screens: pf_client_core::display_targets::cached(&h.fp_hex),
-                local,
+                ..row
             };
             // A pinned card shares the primary tile's live state; its own key lets
             // cursor-follow and the wake path address the card itself.
-            let pins = h
-                .resolved_pins(catalog)
-                .into_iter()
+            let pins = (h.resolved_pins(catalog).into_iter())
                 .map(|p| HostRow {
-                    key: key.pinned(&p.id).as_str().into(),
+                    key: e.key.pinned(&p.id).as_str().into(),
                     pin: Some(chip(p)),
                     bound_preset: None,
                     ..row.clone()
                 })
                 .collect::<Vec<_>>();
-            std::iter::once(row).chain(pins)
+            std::iter::once(row).chain(pins).collect()
         })
         .collect();
-
-    let mut extra: Vec<HostRow> = discovered
-        .values()
-        .filter(|d| !known.hosts.iter().any(|h| discovery::same_host(h, d)))
-        .map(|d| {
-            let key = CardKey::of_advert(d);
-            let online = answered(&key);
-            HostRow {
-                key: key.as_str().into(),
-                // Discovered, not saved: no store record, so no id to point at.
-                id: None,
-                name: host_display_name(&d.name, &d.addr),
-                addr: d.addr.clone(),
-                port: d.port,
-                fp_hex: d.fp_hex.clone(),
-                paired: false,
-                saved: false,
-                // The probe, as for saved rows: an advert outlives a host that went to sleep.
-                online,
-                mgmt_port: d.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT),
-                can_wake: false,
-                clipboard_sync: false,
-                keep_addr: false,
-                last_used: None,
-                os: d.os.clone(),
-                // Discovered but unsaved: not paired, so there is nothing it would let us
-                // do, and no identity to ask what it is running.
-                actions: Vec::new(),
-                pin: None,
-                bound_preset: None,
-                running: String::new(),
-                game_presets: Default::default(),
-                profile: None,
-                screens: None,
-                local: here(&d.fp_hex),
-            }
-        })
-        .collect();
-    extra.sort_by_key(|h| h.name.to_lowercase());
-    rows.extend(extra);
 
     if let Some(seed) = seed {
         if !rows

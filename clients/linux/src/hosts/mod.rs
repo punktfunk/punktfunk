@@ -23,16 +23,16 @@ pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
 use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{self, Pick};
-use pf_client_core::host_order;
 use pf_client_core::orchestrate::HostTarget;
+use pf_client_core::{host_list, host_order};
 use pf_l10n::{client, desktop};
 use relm4::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// What the user asked to connect to: the host, plus this connect's own asks. A saved card's
-/// `host` is [`HostTarget::from`] its record; a discovered one's carries the advertised pin,
-/// which drives the trust decision *before* connecting. `pair_optional` is true ONLY when a
+/// What the user asked to connect to: the host, plus this connect's own asks. A card's `host` is
+/// its entry's in core's host list; a discovered one's carries the advertised pin, which
+/// drives the trust decision *before* connecting. `pair_optional` is true ONLY when a
 /// discovered host advertised `pair=optional` — the sole case in which the reduced-security
 /// TOFU path may be offered; every other case mandates PIN pairing.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -203,7 +203,8 @@ pub enum HostsOutput {
     SpeedTest(ConnectRequest),
     Library(ConnectRequest),
     SwitchProfile(ConnectRequest),
-    /// With the advertised mgmt port when a live advert carries one.
+    /// With the management port the request's host carries: a card's is its advert's, else
+    /// its record's.
     SendLogs(ConnectRequest, Option<u16>),
     /// Run one of the host's own actions — same mgmt-port resolution as [`HostsOutput::SendLogs`].
     HostAction {
@@ -421,12 +422,13 @@ impl SimpleComponent for HostsPage {
             }
             HostsMsg::Probed(presence) => {
                 self.presence = presence;
-                // A host saved after its advert arrived learns from it here, within a sweep.
+                // A host saved after its advert arrived learns from it here, within a sweep,
+                // the advert's management port among the rest, which keep-warm then asks.
                 self.learn();
                 pf_client_core::library::refresh_host_state(
                     &self.store.hosts().hosts,
                     |k| self.presence.online(&k.card_key()),
-                    |k| self.mgmt_port(&HostTarget::from(k)),
+                    KnownHost::effective_mgmt_port,
                 );
                 self.rebuild();
             }
@@ -554,25 +556,28 @@ impl HostsPage {
             .collect()
     }
 
-    /// Build the models, redraw the cards when they changed, and refresh an open host page. The
-    /// adverts go to the next sweep.
+    /// Build the models from the host list, redraw the cards when they changed, and refresh an
+    /// open host page. The adverts go to the next sweep.
     fn rebuild(&mut self) {
         *self.swept_adverts.borrow_mut() = self.adverts.clone();
         let hosts = self.store.hosts().hosts.clone();
         let settings = self.store.settings().clone();
         let presets = self.presets();
+        let entries = host_list::entries(
+            &self.store.hosts(),
+            &self.adverts,
+            |key| self.presence.online(key),
+            pf_client_core::trust::local::is_this_device,
+        );
         let playing = |fp: &str| pf_client_core::library::now_playing(fp);
         let screen = |fp: &str| display_targets::cached(fp);
         let live = Live {
-            online: &|key| self.presence.online(key),
             sessions: &self.sessions,
             playing: &playing,
             screen: &screen,
-            here: &pf_client_core::trust::local::is_this_device,
         };
-        let bands = model::saved_bands(&hosts, &presets, &settings, &live);
-        let discovered =
-            model::discovered_cards(self.adverts.values(), &hosts, &self.sessions, live.online);
+        let bands = model::saved_bands(&entries, &presets, &settings, &live);
+        let discovered = model::discovered_cards(&entries, &self.sessions);
         let next = (bands, discovered, presets);
         if self.drawn.as_ref() != Some(&next) {
             self.draw(&next);
@@ -687,7 +692,7 @@ impl HostsPage {
             Act::SwitchProfile(req) => out(HostsOutput::SwitchProfile(req)),
             Act::Disconnect(key) => out(HostsOutput::Disconnect(key)),
             Act::SendLogs(req) => {
-                let mgmt = self.mgmt_port_for(&req);
+                let mgmt = req.host.mgmt_port;
                 out(HostsOutput::SendLogs(req, mgmt));
             }
             Act::HostAction {
@@ -695,16 +700,13 @@ impl HostsPage {
                 action_id,
                 label,
                 danger,
-            } => {
-                let mgmt = self.mgmt_port_for(&req);
-                out(HostsOutput::HostAction {
-                    req,
-                    mgmt,
-                    action_id,
-                    label,
-                    danger,
-                });
-            }
+            } => out(HostsOutput::HostAction {
+                mgmt: req.host.mgmt_port,
+                req,
+                action_id,
+                label,
+                danger,
+            }),
             Act::Screen { req, pick, label } => self.set_screen(req, pick, label),
             Act::Wake { mac, addr } => crate::wol::wake(&mac, addr.parse().ok()),
             Act::CopyLink { host, preset } => {
@@ -740,9 +742,7 @@ impl HostsPage {
     /// Write a Screen row's pick on a worker, then redraw from the rows `set_pick` read back:
     /// the radio stays where the host says. Only a refusal says anything.
     fn set_screen(&self, req: ConnectRequest, pick: Pick, label: String) {
-        let mgmt = self
-            .mgmt_port_for(&req)
-            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
+        let mgmt = (req.host.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
         let (identity, sender) = (self.identity.clone(), self.sender.clone());
         std::thread::Builder::new()
             .name("punktfunk-screen".into())
@@ -783,81 +783,5 @@ impl HostsPage {
         let settings = self.store.settings().clone();
         page.refresh(&k, &self.detail_live(&k, &settings));
         self.detail = Some(page);
-    }
-
-    /// The mgmt port for `req`'s host, when an advert or the store taught one.
-    fn mgmt_port_for(&self, req: &ConnectRequest) -> Option<u16> {
-        learned_mgmt_port(&req.host, &self.adverts, &self.store.hosts().hosts)
-    }
-
-    /// [`Self::mgmt_port_for`] with the default filled in.
-    fn mgmt_port(&self, host: &HostTarget) -> u16 {
-        learned_mgmt_port(host, &self.adverts, &self.store.hosts().hosts)
-            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT)
-    }
-}
-
-/// The management port `host` answers on: a matching live advert's `mgmt` TXT first, else the
-/// port an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
-/// is no advert, and a host that moved off 47990 would otherwise lose its library there. A side
-/// matches by pin when both have one, and by address only when one has none: the other OS of a
-/// dual-boot box answers at the same address, with a port of its own.
-fn learned_mgmt_port(host: &HostTarget, adverts: &Adverts, known: &[KnownHost]) -> Option<u16> {
-    let matches = |fp: &str, addr: &str, port: u16| {
-        (host.pin().and_then(|pin| trust::same_pin(pin, fp)))
-            .unwrap_or(addr == host.addr && port == host.port)
-    };
-    (adverts.values())
-        .find(|a| matches(&a.fp_hex, &a.addr, a.port))
-        .and_then(|a| a.mgmt_port)
-        .or_else(|| {
-            (known.iter())
-                .find(|h| matches(&h.fp_hex, &h.addr, h.port))
-                .and_then(|h| h.mgmt_port)
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::discovery::DiscoveredHost;
-
-    /// The other OS of a dual-boot box advertises at the saved host's address with its own pin
-    /// and management port; the saved host keeps its own (B3). A side with no pin goes by address.
-    #[test]
-    fn a_host_takes_the_management_port_of_its_own_pin() {
-        let advert = |key: &str, fp: &str, mgmt: u16| DiscoveredHost {
-            key: key.into(),
-            fullname: format!("{key}._punktfunk._udp.local."),
-            name: key.into(),
-            addr: "10.0.0.2".into(),
-            port: 9777,
-            fp_hex: fp.into(),
-            pair: "required".into(),
-            mgmt_port: Some(mgmt),
-            mac: Vec::new(),
-            os: String::new(),
-            wire: Vec::new(),
-        };
-        let (windows, linux) = ("a".repeat(64), "b".repeat(64));
-        let saved = KnownHost {
-            name: "Windows".into(),
-            addr: "10.0.0.2".into(),
-            port: 9777,
-            fp_hex: windows.clone(),
-            mgmt_port: Some(47990),
-            ..Default::default()
-        };
-        let (host, known) = (HostTarget::from(&saved), [saved]);
-        let mut adverts = Adverts::default();
-        adverts.fold(DiscoveryEvent::Resolved(advert("linux", &linux, 47991)));
-        assert_eq!(learned_mgmt_port(&host, &adverts, &known), Some(47990));
-        adverts.fold(DiscoveryEvent::Resolved(advert("windows", &windows, 47993)));
-        assert_eq!(learned_mgmt_port(&host, &adverts, &known), Some(47993));
-
-        let typed = HostTarget::typed("Den".into(), "10.0.0.2".into(), 9777);
-        let mut one = Adverts::default();
-        one.fold(DiscoveryEvent::Resolved(advert("linux", &linux, 47991)));
-        assert_eq!(learned_mgmt_port(&typed, &one, &[]), Some(47991));
     }
 }
