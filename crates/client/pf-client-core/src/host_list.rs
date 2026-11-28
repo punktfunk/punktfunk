@@ -1,13 +1,15 @@
-//! The advert map a host list folds mDNS events into, and the rule that says whether an
-//! advert is a saved host: a fingerprint keys a host, and the address decides only when a side
-//! has no pin ([`same_host`]).
+//! The host list every front-end draws: the advert map it folds mDNS events into, the rule that
+//! says whether an advert is a saved host ([`same_host`]: a fingerprint keys a host, and the
+//! address decides only when a side has no pin), and the rows the saved hosts, the adverts and
+//! the sweep make ([`entries`]).
 //!
-//! Portable and free of mDNS, so the fold and the match run on every target, the Mac included.
-//! `clients/shared/advert-vectors.json` holds the match to the Swift and Kotlin ports.
-//! `discovery` browses and re-exports every item here; Android folds the same events behind
-//! its JNI poll.
+//! Portable and free of mDNS, so the fold, the match and the rows run on every target, the Mac
+//! included. `clients/shared/advert-vectors.json` holds the match to the Swift and Kotlin ports.
+//! `discovery` browses and re-exports the fold and the match; Android folds the same events
+//! behind its JNI poll.
 
-use crate::trust::same_pin;
+use crate::connect::{CardKey, HostTarget};
+use crate::trust::{same_pin, KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeMap;
 
@@ -60,6 +62,67 @@ impl Adverts {
 /// [`Adverts::fold`] as a free function, the name Android's JNI poll calls.
 pub fn fold(adverts: &mut Adverts, event: DiscoveryEvent) {
     adverts.fold(event);
+}
+
+/// One row of a host list, before a front-end draws it: a saved host, or an advert that no saved
+/// host matches.
+#[derive(Clone, Debug)]
+pub struct HostEntry {
+    pub key: CardKey,
+    /// What a click dials. Its management port is the live advert's of this host, else the
+    /// record's; `None` reads as [`crate::library::DEFAULT_MGMT_PORT`].
+    pub host: HostTarget,
+    /// The saved record; `None` for a host that is only advertised.
+    pub record: Option<KnownHost>,
+    /// The advert of an unsaved host says `optional`: the one case that offers trust on first use.
+    pub pair_optional: bool,
+    /// The host answered the last sweep as itself.
+    pub online: bool,
+    /// The host is this device's own, by its pin.
+    pub local: bool,
+    /// The advertised OS chain: the live advert's, else the record's.
+    pub os: String,
+}
+
+/// The host list: saved hosts in store order, each with its live advert ([`same_host`]), then
+/// the adverts no saved host matches, by name whatever its case. `online` is the last sweep's
+/// answer for a card key; `here` says whether a pin is this device's own host.
+pub fn entries(
+    known: &KnownHosts,
+    adverts: &Adverts,
+    online: impl Fn(&CardKey) -> bool,
+    here: impl Fn(&str) -> bool,
+) -> Vec<HostEntry> {
+    let saved = known.hosts.iter().map(|h| {
+        let advert = adverts.values().find(|d| same_host(h, d));
+        let mut host = HostTarget::from(h);
+        host.mgmt_port = advert.and_then(|d| d.mgmt_port).or(h.mgmt_port);
+        let key = h.card_key();
+        HostEntry {
+            host,
+            record: Some(h.clone()),
+            pair_optional: false,
+            online: online(&key),
+            local: here(&h.fp_hex),
+            os: (advert.filter(|d| !d.os.is_empty()))
+                .map_or_else(|| h.os.clone(), |d| d.os.clone()),
+            key,
+        }
+    });
+    let matched = |d: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, d));
+    let mut fresh: Vec<&DiscoveredHost> = adverts.values().filter(|d| !matched(d)).collect();
+    // Stable: names equal but for case keep the adverts' key order.
+    fresh.sort_by_key(|d| d.name.to_lowercase());
+    let found = fresh.into_iter().map(|d| HostEntry {
+        key: CardKey::of_advert(d),
+        host: HostTarget::advert(d),
+        record: None,
+        pair_optional: d.pair == "optional",
+        online: online(&CardKey::of_advert(d)),
+        local: here(&d.fp_hex),
+        os: d.os.clone(),
+    });
+    saved.chain(found).collect()
 }
 
 #[cfg(test)]
@@ -199,6 +262,110 @@ pub(crate) mod tests {
         let out: Vec<DiscoveredHost> = adverts.into_values().collect();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].key, "id-2");
+    }
+
+    /// The rows of a host list. Where the GTK shell, the WinUI shell and the console built them
+    /// differently, the comment names what each did and the verdict of the design's flow table.
+    #[test]
+    fn host_entries_table() {
+        let (desk, other_os, den) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+        let record = |name: &str, addr: &str, fp: &str, mgmt: u16, os: &str| KnownHost {
+            name: name.into(),
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: fp.into(),
+            mgmt_port: Some(mgmt),
+            os: os.into(),
+            ..Default::default()
+        };
+        let advert =
+            |key: &str, name: &str, addr: &str, fp: &str, mgmt: Option<u16>| DiscoveredHost {
+                name: name.into(),
+                fp_hex: fp.into(),
+                mgmt_port: mgmt,
+                ..host(key, &format!("{key}._punktfunk._udp.local."), addr)
+            };
+        let known = KnownHosts {
+            hosts: vec![
+                record("Desk", "10.0.0.2", &desk, 47990, "windows"),
+                record("Typed", "10.0.0.3", "", 47992, ""),
+            ],
+        };
+        let mut adverts = Adverts::default();
+        for d in [
+            // Desk, moved to a new lease and a new management port.
+            advert("desk", "Desk", "10.0.0.20", &desk, Some(47993)),
+            // The other OS of Desk's dual-boot box, at Desk's address.
+            DiscoveredHost {
+                os: "linux".into(),
+                ..advert("linux", "Zeta", "10.0.0.2", &other_os, Some(47991))
+            },
+            // The placeholder's host, unpinned, saying `optional`.
+            DiscoveredHost {
+                os: "linux/steamos".into(),
+                pair: "optional".into(),
+                ..advert("typed", "Typed", "10.0.0.3", "", None)
+            },
+            DiscoveredHost {
+                pair: "optional".into(),
+                ..advert("den", "alpha", "10.0.0.5", &den, Some(47990))
+            },
+        ] {
+            adverts.fold(DiscoveryEvent::Resolved(d));
+        }
+        let up = [CardKey::parse(&desk), CardKey::parse(&den)];
+        let rows = entries(&known, &adverts, |k| up.contains(k), |fp| fp == den);
+        let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+
+        // A saved host and its advert are one row, a moved one too: the pin decides. The other
+        // OS at one address is a second row (46022b717a). Saved hosts keep store order; the
+        // unsaved follow by name whatever its case, as the console and `host-row-vectors.json`
+        // sort them (the shells sort by case: accident).
+        assert_eq!(keys, [&desk, "10.0.0.3:9777", &den, &other_os]);
+        let (desk_row, typed, alpha, zeta) = (&rows[0], &rows[1], &rows[2], &rows[3]);
+        assert!(desk_row.record.is_some() && zeta.record.is_none());
+        assert_eq!(
+            desk_row.host.addr, "10.0.0.2",
+            "an advert never moves a card"
+        );
+
+        // The management port and the OS: the advert of the same host, else the record, never
+        // the advert of another pin at that address (B3). The console and the GTK shell took
+        // the advert's port; the WinUI shell the record's alone (accident, row 8).
+        assert_eq!(desk_row.host.mgmt_port, Some(47993));
+        assert_eq!(typed.host.mgmt_port, Some(47992));
+        assert_eq!(zeta.host.mgmt_port, Some(47991));
+        assert_eq!(
+            (desk_row.os.as_str(), typed.os.as_str()),
+            ("windows", "linux/steamos")
+        );
+        let mut other_only = Adverts::default();
+        other_only.fold(DiscoveryEvent::Resolved(advert(
+            "linux",
+            "Zeta",
+            "10.0.0.2",
+            &other_os,
+            Some(47991),
+        )));
+        let rows_alone = entries(&known, &other_only, |_| false, |_| false);
+        assert_eq!(
+            rows_alone[0].host.mgmt_port,
+            Some(47990),
+            "the record's, not the other OS's"
+        );
+
+        // `online` is the sweep's answer for the row's key, saved or not (P4; b7d5c66,
+        // 8b417c4258): an advert alone is no presence.
+        let online: Vec<bool> = rows.iter().map(|r| r.online).collect();
+        assert_eq!(online, [true, false, true, false]);
+
+        // Only an unsaved advert that says `optional` offers trust on first use.
+        assert!(alpha.pair_optional && !typed.pair_optional && !zeta.pair_optional);
+
+        // This device's own host is marked, saved or advertised. The console marks both; the
+        // shells' found cards don't read it (accident, row 3).
+        let local: Vec<bool> = rows.iter().map(|r| r.local).collect();
+        assert_eq!(local, [false, false, true, false]);
     }
 
     /// No `id` TXT → keyed by fullname; `advertised_id` must still be `""`,
