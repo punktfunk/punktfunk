@@ -537,8 +537,7 @@ private struct ShotTVCards: View {
             ForEach(Array(ShotMock.games.prefix(4))) { game in
                 Button {} label: {
                     GameCard(
-                        game: game, artLoader: ShotPosterArt.source, caption: "2 hr ago",
-                        host: ShotMock.pageStore.hosts[0])
+                        game: game, artLoader: ShotPosterArt.source, caption: "2 hr ago")
                 }
                 .buttonStyle(TVCardButtonStyle())
                 .frame(width: 220)

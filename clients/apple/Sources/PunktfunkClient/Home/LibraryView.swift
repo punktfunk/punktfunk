@@ -727,7 +727,7 @@ struct LibraryView: View {
             game: game, artLoader: artLoader, selected: isKeyCursor(game),
             isRunning: shelf.running[game.id] != nil,
             badge: TileBadge.forTitle(game.install, download: shelf.downloads[game.id]),
-            caption: caption, host: host, frameID: frameID, artRound: shelf.artRound)
+            caption: caption, frameID: frameID, artRound: shelf.artRound)
     }
 
     /// A title's own acts, one level below a host card's (design §2.5).
@@ -913,13 +913,12 @@ struct LibraryView: View {
         perform(pending.act, on: pending.game)
     }
 
-    /// What a tile says under its title for the active sort (design P6): when it was last
-    /// played under Recent, how long under Most played, nothing otherwise.
+    /// What ends a tile's second line for the active sort (design P6): when it was last played
+    /// under Recent, how long under Most played, nothing otherwise.
     private func sortCaption(_ game: GameEntry) -> String? {
         switch sort {
-        // Blank, not nil, for a title with nothing recorded: a TV's tile keeps the caption line.
-        case .recent: return PlayStatsText.lastPlayed(game.stats) ?? ""
-        case .playTime: return PlayStatsText.playTime(game.stats) ?? ""
+        case .recent: return PlayStatsText.lastPlayed(game.stats)
+        case .playTime: return PlayStatsText.playTime(game.stats)
         default: return nil
         }
     }
@@ -959,7 +958,7 @@ struct LibraryView: View {
     }
 
     private var columns: [GridItem] {
-        // Top-aligned like the shelves: a TV's two-line title must not lift its poster.
+        // Top-aligned, like the shelves.
         [GridItem(.adaptive(minimum: gridMetrics.minimum), spacing: gridMetrics.spacing, alignment: .top)]
     }
 
@@ -1192,7 +1191,7 @@ enum ShotLibraryPhase {
 
 /// One poster tile: the cover with the title's state on it, the title, and a line for where it
 /// is from. The art walks the candidate URLs (portrait → header → hero) and finally a text
-/// placeholder. A TV's card still names the store on the cover and the host under the title.
+/// placeholder.
 struct GameCard: View {
     let game: GameEntry
     let artLoader: (any LibraryArtSource)?
@@ -1207,8 +1206,6 @@ struct GameCard: View {
     var badge: TileBadge? = nil
     /// What the current sort or row says about the title: its last play, its play time.
     var caption: String? = nil
-    /// The host the title is on. Only a TV's card names it.
-    var host: StoredHost? = nil
     /// The key the poster publishes its rect under (`TileFrames`); the entry's id when nil.
     var frameID: String? = nil
     /// The shelf's art round (`PosterImage.round`).
@@ -1217,7 +1214,9 @@ struct GameCard: View {
     #if os(tvOS)
     @Environment(\.isFocused) private var focused
     private static let titleSize: CGFloat = 22
+    private static let titleWeight = BrandFont.Weight.semibold
     private static let captionSize: CGFloat = 19
+    private static let lineGap: CGFloat = 4
     /// The card's inset round the cover, and the cover's corners: the card's less that inset, so
     /// the two curves run parallel.
     private static let cardPadding: CGFloat = 12
@@ -1225,7 +1224,9 @@ struct GameCard: View {
     private static let coverRadius: CGFloat = cardRadius - cardPadding
     #else
     private static let titleSize: CGFloat = 12
+    private static let titleWeight = BrandFont.Weight.medium
     private static let captionSize: CGFloat = 11
+    private static let lineGap: CGFloat = 2
     /// The poster's corners; the Vision Pro's hover highlight runs concentric with them.
     static let coverRadius: CGFloat = 10
     #endif
@@ -1237,21 +1238,10 @@ struct GameCard: View {
         // launcher's placeholder mark would draw white on the white card.
         VStack(alignment: .leading, spacing: 12) {
             poster
-            VStack(alignment: .leading, spacing: 4) {
-                Text(game.title)
-                    .font(.geist(Self.titleSize, .semibold, relativeTo: .caption))
-                    .lineLimit(2, reservesSpace: true)
-                hostLine
-                if let caption {
-                    Text(caption)
-                        .font(.geist(Self.captionSize, relativeTo: .caption2))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1, reservesSpace: true)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            text
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .foregroundStyle(focused ? Color.black : Color.primary)
         .padding(Self.cardPadding)
@@ -1260,41 +1250,29 @@ struct GameCard: View {
             in: RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
         #else
-        // Two lines under every cover, both always filled, so every tile stands the same height
-        // under every sort. A cut title is whole in its tooltip and in Details.
         VStack(alignment: .leading, spacing: 6) {
             poster
-            VStack(alignment: .leading, spacing: 2) {
-                Text(game.title)
-                    .font(.geist(Self.titleSize, .medium, relativeTo: .caption))
-                    .lineLimit(1)
-                    .help(game.title)
-                Text(game.tileMeta(stat: caption))
-                    .font(.geist(Self.captionSize, relativeTo: .caption2))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            text
         }
         #endif
     }
 
-    #if os(tvOS)
-    /// The host the title is on: its OS mark and name.
-    @ViewBuilder private var hostLine: some View {
-        if let host {
-            HStack(spacing: 6) {
-                if let mark = osIconImage(for: host.osChain) {
-                    mark.resizable().scaledToFit()
-                        .frame(width: Self.captionSize, height: Self.captionSize)
-                }
-                Text(host.displayName)
-                    .lineLimit(1)
-            }
-            .font(.geist(Self.captionSize, relativeTo: .caption2))
-            .foregroundStyle(.secondary)
+    /// Two lines under every cover, both always filled, so every tile stands the same height
+    /// under every sort. A cut title is whole in Details, and in its tooltip where there is one.
+    private var text: some View {
+        VStack(alignment: .leading, spacing: Self.lineGap) {
+            Text(game.title)
+                .font(.geist(Self.titleSize, Self.titleWeight, relativeTo: .caption))
+                .lineLimit(1)
+                #if !os(tvOS)
+                .help(game.title)
+                #endif
+            Text(game.tileMeta(stat: caption))
+                .font(.geist(Self.captionSize, relativeTo: .caption2))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
-    #endif
 
     private var poster: some View {
         PosterImage(
@@ -1309,12 +1287,6 @@ struct GameCard: View {
                         .strokeBorder(.tint, lineWidth: 3)
                 }
             }
-            #if os(tvOS)
-            .overlay(alignment: .topLeading) {
-                StoreBadge(label: game.badgeLabel, isLauncher: game.isLauncher)
-            }
-            #endif
-            // The corner opposite a TV's store badge, so the two never collide on a narrow tile.
             .overlay(alignment: .topTrailing) {
                 if isRunning { RunningBadge() } else if let badge { FilesBadge(badge: badge) }
             }
