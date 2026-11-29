@@ -334,12 +334,15 @@ pub fn agent(
 }
 
 /// One answer of `GET /api/v1/library/page`. `total`, `platforms` and `not_installed` stay
-/// undecoded: every shell collates the whole catalog itself.
+/// undecoded: every shell collates the whole catalog itself. `event_seq` is absent from a host
+/// that has no library change route.
 #[derive(Deserialize)]
 struct LibraryPage<T> {
     items: Vec<T>,
     #[serde(default)]
     next_cursor: Option<String>,
+    #[serde(default)]
+    event_seq: Option<u64>,
 }
 
 /// Titles a request: the host's ceiling for one page.
@@ -352,15 +355,28 @@ const MAX_PAGES: usize = 500;
 /// the cursor of the page before and answers one page's body; `bad_reply` words a body
 /// that does not decode. Any page failing fails the walk: half a catalog is not one.
 pub fn walk_pages<T: serde::de::DeserializeOwned, E>(
-    mut get: impl FnMut(Option<&str>) -> Result<String, E>,
+    get: impl FnMut(Option<&str>) -> Result<String, E>,
     bad_reply: impl Fn(String) -> E,
 ) -> Result<Vec<T>, E> {
+    walk_pages_with_seq(get, bad_reply).map(|(games, _)| games)
+}
+
+/// [`walk_pages`], with the first page's `event_seq`: the oldest of the walk, so a library
+/// watch from it misses no change made while later pages were read.
+pub fn walk_pages_with_seq<T: serde::de::DeserializeOwned, E>(
+    mut get: impl FnMut(Option<&str>) -> Result<String, E>,
+    bad_reply: impl Fn(String) -> E,
+) -> Result<(Vec<T>, Option<u64>), E> {
     let mut games = Vec::new();
+    let mut seq = None;
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let body = get(cursor.as_deref())?;
         let page: LibraryPage<T> =
             serde_json::from_str(&body).map_err(|e| bad_reply(format!("bad JSON: {e}")))?;
+        if cursor.is_none() {
+            seq = page.event_seq;
+        }
         games.extend(page.items);
         match page.next_cursor {
             // A cursor that does not move would ask for the same page forever.
@@ -370,7 +386,7 @@ pub fn walk_pages<T: serde::de::DeserializeOwned, E>(
             _ => break,
         }
     }
-    Ok(games)
+    Ok((games, seq))
 }
 
 /// How long the stream port gets to answer a management connection before HTTPS is asked.
@@ -536,8 +552,20 @@ pub(crate) fn query_value(s: &str) -> String {
 /// `clients/shared/library-profile-vectors.json` pins this here, in Swift and in Kotlin.
 pub fn fetch_catalog(
     profile: Option<&str>,
-    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+    get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<(Vec<GameEntry>, Option<&str>), LibraryError> {
+    fetch_catalog_with_seq(profile, get).map(|(games, profile, _)| (games, profile))
+}
+
+/// A fetched catalog, the profile it was fetched as, and where a library watch starts.
+pub type Fetched<'p> = (Vec<GameEntry>, Option<&'p str>, Option<u64>);
+
+/// [`fetch_catalog`], with where a library watch starts: the first page's `event_seq` in the
+/// walk that stood. `None` from a host without the change route, or one that answered whole.
+pub fn fetch_catalog_with_seq(
+    profile: Option<&str>,
+    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+) -> Result<Fetched<'_>, LibraryError> {
     let gone = std::cell::Cell::new(false);
     let mut walk = |profile: Option<&str>| {
         let mut body = |mut path: String| {
@@ -553,7 +581,7 @@ pub fn fetch_catalog(
             let body = Reply { status, body }.ok()?;
             Ok(String::from_utf8_lossy(&body).into_owned())
         };
-        let paged = walk_pages(
+        let paged = walk_pages_with_seq(
             |cursor| {
                 let mut path = format!("/api/v1/library/page?limit={PAGE_LIMIT}");
                 if let Some(c) = cursor {
@@ -567,15 +595,16 @@ pub fn fetch_catalog(
         match paged {
             Err(LibraryError::NotPaired | LibraryError::Http(404)) if !gone.get() => {
                 let all = body("/api/v1/library".into())?;
-                serde_json::from_str(&all)
-                    .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+                let whole = serde_json::from_str(&all);
+                let whole = whole.map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")));
+                whole.map(|games| (games, None))
             }
             walked => walked,
         }
     };
     match walk(profile) {
-        Err(_) if gone.replace(false) => walk(None).map(|games| (games, None)),
-        walked => walked.map(|games| (games, profile)),
+        Err(_) if gone.replace(false) => walk(None).map(|(games, seq)| (games, None, seq)),
+        walked => walked.map(|(games, seq)| (games, profile, seq)),
     }
 }
 
@@ -590,12 +619,36 @@ pub fn fetch_games<'p>(
     pin: Option<[u8; 32]>,
     profile: Option<&'p str>,
 ) -> Result<(Vec<GameEntry>, Option<&'p str>), LibraryError> {
-    let https = agent(identity, pin)?;
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    fetch_catalog(profile, |path| {
-        let reply = api.call(&https, "GET", path, None)?;
-        Ok((reply.status, reply.body))
-    })
+    api.fetch_games_with_seq(profile)
+        .map(|(games, profile, _)| (games, profile))
+}
+
+#[cfg(desktop)]
+impl HostApi {
+    /// [`fetch_games`] with where a library watch starts ([`fetch_catalog_with_seq`]).
+    pub fn fetch_games_with_seq<'p>(
+        &self,
+        profile: Option<&'p str>,
+    ) -> Result<Fetched<'p>, LibraryError> {
+        let https = agent(&self.identity, self.pin)?;
+        fetch_catalog_with_seq(profile, |path| {
+            let reply = self.call(&https, "GET", path, None)?;
+            Ok((reply.status, reply.body))
+        })
+    }
+
+    /// A watch on this host's library from `since`, the seq [`Self::fetch_games_with_seq`]
+    /// answered. `None` with no stream port or pin: the watch runs over the stream port alone.
+    pub fn watch(&self, since: u64) -> Option<punktfunk_core::client::library_watch::LibraryWatch> {
+        use punktfunk_core::client::library_watch::LibraryWatch;
+        let pin = self.pin.filter(|_| self.stream_port != 0)?;
+        let id = (self.identity.0.as_str(), self.identity.1.as_str());
+        let watch = LibraryWatch::open(self.dial(), self.stream_port, id, Some(pin), since);
+        watch
+            .inspect_err(|e| tracing::debug!(error = %e, "library watch did not start"))
+            .ok()
+    }
 }
 
 /// One title currently launched, from `GET /api/v1/status`. Partial
@@ -2465,6 +2518,8 @@ mod tests {
         #[serde(rename = "as")]
         served: Option<String>,
         ids: Option<Vec<String>>,
+        #[serde(default)]
+        event_seq: Option<u64>,
     }
 
     #[test]
@@ -2474,18 +2529,23 @@ mod tests {
         assert!(!v.cases.is_empty());
         for c in v.cases {
             let mut asked = Vec::new();
-            let shown = fetch_catalog(c.pick.as_deref(), |path| {
+            let shown = fetch_catalog_with_seq(c.pick.as_deref(), |path| {
                 asked.push(path.to_string());
                 Ok(c.host.get(path).map_or((404, Vec::new()), |a| {
                     (a.status, a.body.to_string().into_bytes())
                 }))
             });
             assert_eq!(asked, c.expect.asked, "{}: asked", c.name);
-            let served = shown.as_ref().ok().and_then(|(_, p)| p.map(str::to_string));
+            let served = shown
+                .as_ref()
+                .ok()
+                .and_then(|(_, p, _)| p.map(str::to_string));
             assert_eq!(served, c.expect.served, "{}: as", c.name);
+            let seq = shown.as_ref().ok().and_then(|(.., seq)| *seq);
+            assert_eq!(seq, c.expect.event_seq, "{}: event_seq", c.name);
             let shown = shown
                 .ok()
-                .map(|(g, _)| g.into_iter().map(|g| g.id).collect());
+                .map(|(g, ..)| g.into_iter().map(|g| g.id).collect());
             assert_eq!(shown, c.expect.ids, "{}: ids", c.name);
         }
     }

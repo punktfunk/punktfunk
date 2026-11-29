@@ -974,6 +974,84 @@ mod tests {
         assert_eq!(replies[2], (200, "gone".to_string()));
     }
 
+    /// Core's library watch through this tunnel: frames arrive as the host sends them, and a
+    /// stream that ends is opened again from the last seq read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_core_library_watch_resumes_through_the_tunnel() {
+        use axum::response::sse::{Event, Sse};
+        use axum::response::IntoResponse;
+        use futures_util::StreamExt;
+        use punktfunk_core::client::library_watch::{LibraryWatch, Next};
+        use punktfunk_core::quic::endpoint;
+        use punktfunk_core::quic::v2::{io, registry};
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        // The first stream sends a change and ends. The next sends one and stays open, so the
+        // watch hears it only if the tunnel passes frames as they come.
+        let changes = move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(q.unwrap_or_default());
+                seen.len() == 1
+            };
+            async move {
+                let event = |id: u64, kind: &str| {
+                    Ok(Event::default().id(id.to_string()).event(kind).data("{}"))
+                };
+                let frames: Vec<Result<Event, std::convert::Infallible>> = match first {
+                    true => vec![event(6, "library.changed"), event(7, "live")],
+                    false => vec![event(7, "live"), event(8, "library.changed")],
+                };
+                let open = futures_util::stream::iter(frames);
+                match first {
+                    true => Sse::new(open).into_response(),
+                    false => Sse::new(open.chain(futures_util::stream::pending())).into_response(),
+                }
+            }
+        };
+        let router = Router::new().route("/api/v1/library/changes", get(changes));
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (server, _media) = endpoint::server_shared(
+            loopback,
+            &cert,
+            &key,
+            Duration::from_secs(8),
+            &[registry::ALPN],
+        )
+        .unwrap();
+        let bind = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (tx, mut rx) = conn.accept_bi().await.unwrap();
+            assert_eq!(
+                io::read_stream_type(&mut rx).await.unwrap(),
+                registry::STREAM_MANAGEMENT
+            );
+            let _ = tunnel_quic(conn, (tx, rx), router, bind).await;
+        });
+        let (me_cert, me_key) = endpoint::generate_identity().unwrap();
+        let (first, cursor) = tokio::task::spawn_blocking(move || {
+            let id = (me_cert.as_str(), me_key.as_str());
+            let mut watch = LibraryWatch::open("127.0.0.1", bind.port(), id, None, 5).unwrap();
+            let first = watch.next(Duration::from_secs(10));
+            let open = watch.next(Duration::from_secs(10));
+            assert_eq!(open, Next::Changed, "a change on a stream still open");
+            assert_eq!(watch.next(Duration::from_millis(300)), Next::Idle);
+            let asked = asked.lock().unwrap().clone();
+            assert_eq!(
+                asked,
+                ["since=5", "since=7"],
+                "resumed from the last seq read"
+            );
+            (first, watch.cursor())
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, Next::Changed);
+        assert_eq!(cursor, 8);
+    }
+
     fn parse_reply(all: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {
         let len = u32::from_be_bytes(all[..4].try_into().unwrap()) as usize;
         let reply: serde_json::Value = serde_json::from_slice(&all[4..4 + len]).unwrap();

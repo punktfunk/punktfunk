@@ -111,9 +111,148 @@ pub unsafe extern "C" fn punktfunk_mgmt_body_free(body: *mut u8, len: usize) {
     drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(body, len)) });
 }
 
+/// One host's library changes, watched for a shell: from [`punktfunk_library_watch_open`].
+#[cfg(feature = "quic")]
+pub struct PunktfunkLibraryWatch {
+    inner: punktfunk_core::client::library_watch::LibraryWatch,
+}
+
+/// Watches the library of the host at `host:port`, the stream port, as this device's identity,
+/// refusing any host but `pin_sha256`, from `since`: the `event_seq` of the library page the
+/// shell shows. Open one only when that page carried `event_seq`. On `OK` the watch is in
+/// `*out`. One thread calls [`punktfunk_library_watch_next`] in a loop, fetching the library
+/// again on each `OK`, and calls [`punktfunk_library_watch_close`] after its loop.
+///
+/// # Safety
+/// `host`/`client_cert_pem`/`client_key_pem` are NUL-terminated UTF-8; `pin_sha256` is valid for
+/// 32 bytes; `out` is writable.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_library_watch_open(
+    host: *const std::os::raw::c_char,
+    port: u16,
+    client_cert_pem: *const std::os::raw::c_char,
+    client_key_pem: *const std::os::raw::c_char,
+    pin_sha256: *const u8,
+    since: u64,
+    out: *mut *mut PunktfunkLibraryWatch,
+) -> PunktfunkStatus {
+    guard(|| {
+        // SAFETY: each pointer is caller-supplied and null-checked by `opt_cstr`.
+        let strs = unsafe {
+            (
+                opt_cstr(host),
+                opt_cstr(client_cert_pem),
+                opt_cstr(client_key_pem),
+            )
+        };
+        let (Ok(Some(host)), Ok(Some(cert)), Ok(Some(key))) = strs else {
+            return PunktfunkStatus::NullPointer;
+        };
+        if pin_sha256.is_null() || out.is_null() {
+            return PunktfunkStatus::NullPointer;
+        }
+        let mut pin = [0u8; 32];
+        // SAFETY: `pin_sha256` is non-null and valid for 32 bytes (caller contract).
+        pin.copy_from_slice(unsafe { std::slice::from_raw_parts(pin_sha256, 32) });
+        use punktfunk_core::client::library_watch::LibraryWatch;
+        match LibraryWatch::open(host, port, (cert, key), Some(pin), since) {
+            Ok(inner) => {
+                let watch = Box::into_raw(Box::new(PunktfunkLibraryWatch { inner }));
+                // SAFETY: `out` is non-null and writable (checked above).
+                unsafe { put(out, watch) };
+                PunktfunkStatus::Ok
+            }
+            Err(e) => e.status(),
+        }
+    })
+}
+
+/// Waits up to `timeout_ms`, 1000 at most, for a change. `OK`: the library changed since the
+/// last `OK`, so fetch it again; changes made during that fetch answer the next call. `NO_FRAME`:
+/// nothing yet. `UNSUPPORTED`: the host has no change route or no longer serves this device, so
+/// stop calling. The watch reconnects by itself after any other failure.
+///
+/// # Safety
+/// `w` is a live watch from [`punktfunk_library_watch_open`], used by one thread.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_library_watch_next(
+    w: *mut PunktfunkLibraryWatch,
+    timeout_ms: u32,
+) -> PunktfunkStatus {
+    guard(|| {
+        // SAFETY: `w` is NULL or a live watch that only this thread uses (caller contract).
+        let Some(w) = (unsafe { w.as_mut() }) else {
+            return PunktfunkStatus::NullPointer;
+        };
+        use punktfunk_core::client::library_watch::Next;
+        let wait = std::time::Duration::from_millis(u64::from(timeout_ms.min(1000)));
+        match w.inner.next(wait) {
+            Next::Changed => PunktfunkStatus::Ok,
+            Next::Idle => PunktfunkStatus::NoFrame,
+            Next::Unsupported => PunktfunkStatus::Unsupported,
+        }
+    })
+}
+
+/// The seq the watch resumes from, for a watch opened later on the same host; 0 for NULL.
+///
+/// # Safety
+/// `w` is NULL or a live watch from [`punktfunk_library_watch_open`].
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_library_watch_cursor(w: *const PunktfunkLibraryWatch) -> u64 {
+    // SAFETY: `w` is NULL or a live watch (caller contract).
+    unsafe { w.as_ref() }.map_or(0, |w| w.inner.cursor())
+}
+
+/// Ends the watch and frees it. NULL is a no-op.
+///
+/// # Safety
+/// `w` is NULL or a live watch from [`punktfunk_library_watch_open`], closed once, by the
+/// thread that calls its `next`.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_library_watch_close(w: *mut PunktfunkLibraryWatch) {
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: `w` came from `Box::into_raw` in `punktfunk_library_watch_open`, freed once.
+    guard_void(|| drop(unsafe { Box::from_raw(w) }));
+}
+
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;
+
+    /// A null argument opens nothing; NULL is answered, never read.
+    #[test]
+    fn a_watch_with_a_missing_argument_opens_nothing() {
+        let s = c"x";
+        let mut out = std::ptr::null_mut();
+        // SAFETY: every non-null pointer is a live C string or a writable local.
+        let got = unsafe {
+            punktfunk_library_watch_open(
+                s.as_ptr(),
+                9777,
+                s.as_ptr(),
+                s.as_ptr(),
+                std::ptr::null(),
+                0,
+                &mut out,
+            )
+        };
+        assert_eq!(got, PunktfunkStatus::NullPointer);
+        assert!(out.is_null());
+        // SAFETY: NULL is the documented answer for each.
+        unsafe {
+            let next = punktfunk_library_watch_next(std::ptr::null_mut(), 1);
+            assert_eq!(next, PunktfunkStatus::NullPointer);
+            assert_eq!(punktfunk_library_watch_cursor(std::ptr::null()), 0);
+            punktfunk_library_watch_close(std::ptr::null_mut());
+        }
+    }
 
     /// A null argument is refused before anything dials.
     #[test]

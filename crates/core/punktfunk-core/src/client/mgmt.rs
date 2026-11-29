@@ -83,25 +83,19 @@ impl MgmtTunnel {
         })
     }
 
+    /// Opens a management stream and sends `req` on it, whole.
+    async fn send(&self, req: &Request<'_>) -> Result<quinn::RecvStream> {
+        let (mut tx, rx) = self.conn.open_bi().await.map_err(|e| io_err(&e))?;
+        io::write_stream_type(&mut tx, registry::STREAM_MANAGEMENT).await?;
+        tx.write_all(&frame(req)).await.map_err(|e| io_err(&e))?;
+        tx.finish().map_err(|e| io_err(&e))?;
+        Ok(rx)
+    }
+
     /// `method` `path` with `body`, sent as `content_type` when there is one.
     fn request(&self, req: &Request) -> Result<MgmtReply> {
-        let mut head = format!(
-            r#"{{"m":{},"p":{}"#,
-            json_str(req.method),
-            json_str(req.path)
-        );
-        if let Some(ct) = req.content_type {
-            head.push_str(&format!(r#","h":[["content-type",{}]]"#, json_str(ct)));
-        }
-        head.push('}');
-        let mut frame = (head.len() as u32).to_be_bytes().to_vec();
-        frame.extend_from_slice(head.as_bytes());
-        frame.extend_from_slice(req.body);
         let exchange = async {
-            let (mut tx, mut rx) = self.conn.open_bi().await.map_err(|e| io_err(&e))?;
-            io::write_stream_type(&mut tx, registry::STREAM_MANAGEMENT).await?;
-            tx.write_all(&frame).await.map_err(|e| io_err(&e))?;
-            tx.finish().map_err(|e| io_err(&e))?;
+            let mut rx = self.send(req).await?;
             let all = rx.read_to_end(MAX_REPLY).await.map_err(|e| io_err(&e))?;
             parse_reply(&all).ok_or_else(|| io_err(&"a reply that is not one"))
         };
@@ -111,6 +105,90 @@ impl MgmtTunnel {
                 .map_err(|_| PunktfunkError::Timeout)?
         })
     }
+
+    /// `GET path`, answered with its status once the reply's head is in, and its body as it
+    /// arrives. [`REQUEST_TIMEOUT`] covers the head alone.
+    fn open_stream(
+        self: &Arc<Self>,
+        path: &str,
+        closed: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(u16, Body)> {
+        let req = Request {
+            method: "GET",
+            path,
+            content_type: None,
+            body: &[],
+        };
+        let exchange = async {
+            let mut rx = self.send(&req).await?;
+            let mut len = [0u8; 4];
+            rx.read_exact(&mut len).await.map_err(|e| io_err(&e))?;
+            let len = u32::from_be_bytes(len) as usize;
+            if len > MAX_HEAD {
+                return Err(io_err(&"a reply head past its bound"));
+            }
+            let mut head = vec![0; len];
+            rx.read_exact(&mut head).await.map_err(|e| io_err(&e))?;
+            let status = std::str::from_utf8(&head).ok().and_then(parse_status);
+            let status = status.ok_or_else(|| io_err(&"a reply that is not one"))?;
+            let body = Body {
+                rx,
+                closed,
+                _tunnel: self.clone(),
+            };
+            Ok((status, body))
+        };
+        runtime()?.block_on(async {
+            tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+                .await
+                .map_err(|_| PunktfunkError::Timeout)?
+        })
+    }
+}
+
+/// A reply head is a status and a few headers.
+const MAX_HEAD: usize = 64 << 10;
+
+/// A streamed reply's body, read as it arrives on the shell's own thread. It ends with the
+/// stream, or at once when its `closed` watch turns true or its sender goes. Holds the
+/// connection open while it lasts.
+pub(crate) struct Body {
+    rx: quinn::RecvStream,
+    closed: tokio::sync::watch::Receiver<bool>,
+    _tunnel: Arc<MgmtTunnel>,
+}
+
+impl std::io::Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let rt = runtime().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let Body { rx, closed, .. } = self;
+        rt.block_on(async {
+            tokio::select! {
+                read = rx.read(buf) => match read {
+                    Ok(n) => Ok(n.unwrap_or(0)),
+                    Err(e) => Err(std::io::Error::other(e)),
+                },
+                _ = closed.wait_for(|c| *c) => Ok(0),
+            }
+        })
+    }
+}
+
+/// `req` as the tunnel reads it: four bytes of length, the JSON head, the body.
+fn frame(req: &Request) -> Vec<u8> {
+    let mut head = format!(
+        r#"{{"m":{},"p":{}"#,
+        json_str(req.method),
+        json_str(req.path)
+    );
+    if let Some(ct) = req.content_type {
+        head.push_str(&format!(r#","h":[["content-type",{}]]"#, json_str(ct)));
+    }
+    head.push('}');
+    let mut frame = (head.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(head.as_bytes());
+    frame.extend_from_slice(req.body);
+    frame
 }
 
 /// One management request: `method` (`GET`, `POST` or `DELETE`) `path` (`/api/v1/…` with its
@@ -146,6 +224,35 @@ pub fn request(
     dial: Duration,
     req: &Request,
 ) -> Result<MgmtReply> {
+    with_tunnel(host, port, identity, pin, dial, |t| t.request(req))
+}
+
+/// [`request`]'s `GET path` on the same connection, answered once the reply's head is in: its
+/// status, and its body to read as it arrives. The body ends when `closed` turns true.
+pub(crate) fn open_stream(
+    host: &str,
+    port: u16,
+    identity: (&str, &str),
+    pin: Option<[u8; 32]>,
+    dial: Duration,
+    path: &str,
+    closed: &tokio::sync::watch::Receiver<bool>,
+) -> Result<(u16, Body)> {
+    with_tunnel(host, port, identity, pin, dial, |t| {
+        t.open_stream(path, closed.clone())
+    })
+}
+
+/// `exchange` on the host's kept connection, else on one dialled within `dial`. A kept one that
+/// fails is dialled once more: the host may have closed it idle.
+fn with_tunnel<R>(
+    host: &str,
+    port: u16,
+    identity: (&str, &str),
+    pin: Option<[u8; 32]>,
+    dial: Duration,
+    exchange: impl Fn(&Arc<MgmtTunnel>) -> Result<R>,
+) -> Result<R> {
     let key = (host.to_string(), port, pin, identity.0.to_string());
     let slot = TUNNELS
         .lock()
@@ -153,7 +260,6 @@ pub fn request(
         .entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(Slot::Empty)))
         .clone();
-    // A kept connection that fails gets one fresh dial: the host may have closed it idle.
     for _ in 0..2 {
         let (tunnel, fresh) = {
             let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -178,7 +284,7 @@ pub fn request(
                 },
             }
         };
-        match tunnel.request(req) {
+        match exchange(&tunnel) {
             Ok(reply) => return Ok(reply),
             Err(e) if fresh => return Err(e),
             Err(_) => {
@@ -212,16 +318,21 @@ fn json_str(s: &str) -> String {
 fn parse_reply(all: &[u8]) -> Option<MgmtReply> {
     let len = u32::from_be_bytes(all.get(..4)?.try_into().ok()?) as usize;
     let head = std::str::from_utf8(all.get(4..4 + len)?).ok()?;
+    Some(MgmtReply {
+        status: parse_status(head)?,
+        body: all[4 + len..].to_vec(),
+    })
+}
+
+/// The status in a reply head, `{"s":status,"h":[…]}`.
+fn parse_status(head: &str) -> Option<u16> {
     let at = head.find("\"s\":")? + 4;
     let digits: String = head[at..]
         .trim_start()
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    Some(MgmtReply {
-        status: digits.parse().ok()?,
-        body: all[4 + len..].to_vec(),
-    })
+    digits.parse().ok()
 }
 
 #[cfg(test)]
