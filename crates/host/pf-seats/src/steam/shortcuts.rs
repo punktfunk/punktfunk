@@ -390,6 +390,30 @@ pub fn tool_names(vdf: &str) -> Vec<String> {
         .collect()
 }
 
+/// A seat's Steam gets the box's shortcuts in this many of its accounts at most.
+pub const MAX_SEAT_ACCOUNTS: usize = 8;
+
+/// The account folders of a seat Steam's `userdata` that get the box's shortcuts, picked from
+/// `folders`, the names `userdata` lists. Only decimal names count. The accounts that
+/// `login_users`, the Steam's `config/loginusers.vdf`, lists come first, then the rest by name,
+/// [`MAX_SEAT_ACCOUNTS`] at most. That file keys an account by its SteamID64, whose low 32 bits
+/// name its folder. A key only orders the listed folders and never adds a name.
+pub fn seat_accounts(folders: Vec<String>, login_users: &str) -> Vec<String> {
+    let t = super::tokens(login_users);
+    let signed_in: BTreeSet<String> = block_at(&t, &["users"])
+        .map_or_else(Vec::new, |(_, open, _)| children(&t, open))
+        .into_iter()
+        .filter_map(|(key, _, _)| text_of(&t[key])?.parse::<u64>().ok())
+        .map(|id| (id as u32).to_string())
+        .collect();
+    let mut accounts: Vec<String> = (folders.into_iter())
+        .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+    accounts.sort_by(|a, b| (!signed_in.contains(a), a).cmp(&(!signed_in.contains(b), b)));
+    accounts.truncate(MAX_SEAT_ACCOUNTS);
+    accounts
+}
+
 fn text_of(token: &super::Token) -> Option<&str> {
     match &token.kind {
         super::Kind::Text(text) => Some(text),
@@ -735,6 +759,22 @@ mod tests {
 }"#;
         assert_eq!(tool_names(vdf), ["GE-Proton9-20"]);
         assert!(tool_names("junk").is_empty());
+    }
+
+    #[test]
+    fn signed_in_accounts_come_first_eight_at_most() {
+        let mut folders: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
+        folders.extend(["../1".into(), "x".into(), String::new()]);
+        let login_users = r#""users"
+{
+  "76561197960265739" { "AccountName" "a" }
+  "76561197960265740" { "AccountName" "b" }
+  "76561197960265741" { "AccountName" "no folder" }
+}"#;
+        let picked = seat_accounts(folders.clone(), login_users);
+        assert_eq!(picked, ["11", "12", "1", "10", "2", "3", "4", "5"]);
+        let by_name = seat_accounts(folders, "junk");
+        assert_eq!(by_name, ["1", "10", "11", "12", "2", "3", "4", "5"]);
     }
 
     #[test]
