@@ -48,6 +48,11 @@ pub enum OverlayAction {
         url: String,
         title: String,
     },
+    /// Save a launcher file for each title of the host `url` links to, into a folder the
+    /// user picks. Android only.
+    SaveLauncherFiles {
+        url: String,
+    },
 }
 
 /// A touchscreen contact is always `Primary`; Back lives on glass, not a

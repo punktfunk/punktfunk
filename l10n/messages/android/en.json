@@ -176,6 +176,23 @@
 	"android_already_streaming": "Already streaming — end this session first.",
 	"android_launcher_saved": "Launcher file saved.",
 	"android_launcher_save_failed": "Couldn't save the launcher file.",
+	"android_launcher_files_saved": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} launcher file saved.",
+				"n=other": "{count} launcher files saved."
+			}
+		}
+	],
+	"android_launcher_files_failed": "Couldn't save every launcher file.",
+	"android_launcher_files_none": "This host's games haven't loaded on this device yet. Open its games, then try again.",
 	"android_save_dialog_failed": "Couldn't open a save dialog on this device.",
 	"android_link_file_unreadable": "Couldn't read a Punktfunk link from that file.",
 	"android_link_pair_first": "Pair with {host} first — a link can't establish trust.",
