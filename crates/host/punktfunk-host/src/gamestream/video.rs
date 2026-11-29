@@ -54,8 +54,8 @@ pub struct VideoPacketizer {
     seq: u32,
     /// `(k, m)` Cauchy-matrix cache lives across frames; block shape only moves with frame size.
     coder: Gf8Coder,
-    /// `/launch` rikey when `SS_ENC_VIDEO` is on; `None` is the plaintext wire.
-    enc_key: Option<[u8; 16]>,
+    /// The `/launch` rikey's cipher when `SS_ENC_VIDEO` is on; `None` is the plaintext wire.
+    enc: Option<VideoCipher>,
     pool: Vec<Vec<u8>>,
     /// Latched by the oversize-frame drop so a 120 fps stream logs it once, not per frame.
     oversize_logged: bool,
@@ -68,6 +68,9 @@ pub struct VideoPacketizer {
 /// `counter_le[8] || 0,0,0 || 'V'`. A session-scoped counter would reuse (key, nonce)
 /// on a keyless `/resume` that starts a fresh packetizer on the same rikey.
 static IV_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `SS_ENC_VIDEO`'s AES-128-GCM with a 12-byte IV.
+type VideoCipher = aes_gcm::AesGcm<aes_gcm::aes::Aes128, aes_gcm::aead::consts::U12>;
 
 fn next_iv() -> [u8; 12] {
     let n = IV_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -99,7 +102,7 @@ impl VideoPacketizer {
             frame_index: 0,
             seq: 0,
             coder: Gf8Coder::default(),
-            enc_key: None,
+            enc: None,
             pool: Vec::new(),
             oversize_logged: false,
             data_scratch: Vec::new(),
@@ -109,7 +112,8 @@ impl VideoPacketizer {
 
     /// Call once before the first frame (session rikey).
     pub fn set_encryption_key(&mut self, key: [u8; 16]) {
-        self.enc_key = Some(key);
+        use aes_gcm::aead::KeyInit;
+        self.enc = Some(VideoCipher::new((&key).into()));
     }
 
     /// Block geometry is recomputed every `packetize_into`; the client reads `m` from
@@ -167,11 +171,7 @@ impl VideoPacketizer {
         let blocksize = SHARD_HEADER + pps;
         let pct = self.fec_percentage;
         // Encrypted datagrams reserve `ENC_PREFIX` in front of the shard; `off = 0` is plaintext.
-        let off = if self.enc_key.is_some() {
-            ENC_PREFIX
-        } else {
-            0
-        };
+        let off = if self.enc.is_some() { ENC_PREFIX } else { 0 };
 
         let mut header = short_frame_header(frame_type, processing_100us);
         let total_len = FRAME_HEADER + au.len();
@@ -294,7 +294,8 @@ impl VideoPacketizer {
             // Stamp RTP + `fecInfo` only. Leave `flags`/`streamPacketIndex` so a recovered
             // shard's RS-reconstructed NV header stays valid.
             self.seq = block_seq_base + k as u32;
-            let key = self.enc_key;
+            // A copy of the key's cipher: the drain below borrows `self`.
+            let cipher = self.enc.clone();
             for (i, mut buf) in self.data_scratch.drain(..).enumerate() {
                 let seq = block_seq_base + i as u32;
                 finalize(
@@ -306,7 +307,7 @@ impl VideoPacketizer {
                     fec_info(k, i, wire_pct),
                 );
                 // Seal failure: drop, never send. A 0-byte push would go on the wire; FEC covers the gap.
-                if seal_shard(&mut buf, key, frame_index) {
+                if seal_shard(&mut buf, cipher.as_ref(), frame_index) {
                     out.push(buf);
                 }
             }
@@ -333,7 +334,7 @@ impl VideoPacketizer {
                     self.pool.push(par);
                     b
                 };
-                if seal_shard(&mut buf, key, frame_index) {
+                if seal_shard(&mut buf, cipher.as_ref(), frame_index) {
                     out.push(buf);
                 }
             }
@@ -343,25 +344,20 @@ impl VideoPacketizer {
 }
 
 /// AES-128-GCM in place over `[ENC_PREFIX..]`, then `[iv 12][frameNumber u32 LE][tag 16]`.
-/// **No AAD** — the prefix is unauthenticated, matching stock Moonlight. `key = None` is a no-op.
+/// **No AAD** — the prefix is unauthenticated, matching stock Moonlight. `None` is a no-op.
 /// GCM failure is a mis-sized buffer: drop the shard rather than send plaintext under an
 /// encrypted negotiation; the client discards a tag miss and FEC covers the gap.
-fn seal_shard(buf: &mut [u8], key: Option<[u8; 16]>, frame_index: u32) -> bool {
-    use aes_gcm::aead::consts::U12;
-    use aes_gcm::aead::{AeadInOut, KeyInit};
-    use aes_gcm::{aes::Aes128, AesGcm};
+fn seal_shard(buf: &mut [u8], cipher: Option<&VideoCipher>, frame_index: u32) -> bool {
+    use aes_gcm::aead::AeadInOut;
 
-    let Some(key) = key else { return true };
-    // `off` and `key` both come from `self.enc_key` in one call. A desync would encrypt
+    let Some(cipher) = cipher else { return true };
+    // `off` and `cipher` both come from `self.enc` in one call. A desync would encrypt
     // from offset 32 into the shard body and corrupt every packet silently.
     debug_assert!(
         buf.len() > ENC_PREFIX,
         "a sealed shard must carry the ENC_VIDEO_HEADER prefix"
     );
     let iv = next_iv();
-    let Ok(cipher) = AesGcm::<Aes128, U12>::new_from_slice(&key) else {
-        return false;
-    };
     let tag = match cipher.encrypt_inout_detached(
         (&iv).into(),
         &[],
