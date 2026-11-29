@@ -10,7 +10,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::windef::{HWND, RECT};
 use windows::Win32::winuser::{
-    GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    GetDpiForWindow, GetWindowRect, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_HIDE,
+    SW_SHOW,
 };
 
 static SHELL_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -26,6 +27,16 @@ fn shell_hwnd() -> Option<HWND> {
     // SAFETY: `IsWindow` accepts any value and dereferences nothing; a stale or unset handle
     // reads as absent.
     (!h.is_null() && unsafe { IsWindow(Some(h)) }.as_bool()).then_some(h)
+}
+
+/// The shell window's display scale, 1.0 at 96 DPI; 1.0 before the window exists.
+pub(crate) fn scale() -> f64 {
+    // SAFETY: `GetDpiForWindow` reads the validated window handle and dereferences nothing; it
+    // answers 0 for a handle that died since.
+    match shell_hwnd().map(|h| unsafe { GetDpiForWindow(h) }) {
+        Some(dpi) if dpi > 0 => dpi as f64 / 96.0,
+        _ => 1.0,
+    }
 }
 
 /// The shell window's handle as a number, while the window lives.

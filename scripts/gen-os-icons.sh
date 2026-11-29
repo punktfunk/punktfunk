@@ -6,7 +6,7 @@
 # because they cannot consume the master directly:
 #
 #   GTK shell     symbolic SVG, black fill  -> clients/linux/data/icons/scalable/actions/
-#   Windows shell PNG, h=96, white          -> clients/windows/assets/os/
+#   Windows shell SVG, white fill           -> clients/windows/assets/os/
 #   Apple clients vector PDF, black fill    -> clients/apple/.../OsIcons.xcassets/
 #
 # The Skia console, the web console, the Decky plugin and the Android client inline the path
@@ -22,12 +22,10 @@ GTK=clients/linux/data/icons/scalable/actions
 WIN=clients/windows/assets/os
 APPLE=clients/apple/Sources/PunktfunkKit/Resources/OsIcons.xcassets
 
-# The Windows shell shows these in an `Image`, which takes no theme tint, so its PNGs bake in
+# The Windows shell shows these in an `Image`, which takes no theme tint, so its SVGs bake in
 # one colour. That colour is WHITE, because the shell draws these in exactly one place: the host
-# card's avatar, an accent-filled circle on both themes. Tall, because the mark is the card's
-# leading visual rather than the smallest glyph in a row.
+# card's avatar, an accent-filled circle on both themes.
 WIN_WHITE='#FFFFFF'
-WIN_HEIGHT=96
 
 log() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 
@@ -53,10 +51,8 @@ for t in "${tokens[@]}"; do
   # from the fill it finds, so the value only has to be a real colour, not the final one.
   sed 's/currentColor/#000000/' "$src" > "$GTK/pf-os-$t-symbolic.svg"
 
-  # Windows: white substitution, rasterized at a fixed height so every mark shares an
-  # optical size and keeps its own aspect ratio.
-  sed "s/currentColor/$WIN_WHITE/" "$src" > "$tmp/$t.white.svg"
-  rsvg-convert -h "$WIN_HEIGHT" -f png -o "$WIN/$t.png" "$tmp/$t.white.svg"
+  # Windows: white substitution, kept vector. A PNG blurs once WinUI scales it.
+  sed "s/currentColor/$WIN_WHITE/" "$src" > "$WIN/$t.svg"
 
   # Apple: a vector PDF at the master's natural size, in a template imageset — SwiftUI
   # tints it from foregroundStyle, so the baked colour is irrelevant.
