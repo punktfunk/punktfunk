@@ -19,8 +19,8 @@ use pf_client_core::overlay_actions::{
     RingPlatform, SlotId, KEY_GRID,
 };
 use pf_client_core::shortcuts::{
-    resolve, Action, Binding, Client, Conflict, Device, Press, Shortcuts, Trigger, BUTTONS,
-    MODIFIERS,
+    resolve, with_button, Action, Binding, Client, Conflict, Device, Press, Shortcuts, Trigger,
+    BUTTONS, MODIFIERS,
 };
 use pf_l10n::{client, common, desktop};
 use std::rc::Rc;
@@ -197,6 +197,12 @@ fn empty(device: Device) -> Trigger {
             key: String::new(),
         },
     }
+}
+
+/// `trigger` with pad button `bit` pressed or let go, by the rule both desktop editors share
+/// ([`with_button`]). No button left is an empty pad trigger.
+fn toggled(trigger: &Trigger, bit: u32, on: bool) -> Trigger {
+    with_button(Some(trigger), bit, on).unwrap_or_else(|| empty(Device::Pad))
 }
 
 /// Whether a trigger names something to press: a button, or a key.
@@ -384,7 +390,7 @@ fn shortcut_catalogue(cfg: &OverlayConfig) -> Vec<CatalogueGroup> {
     groups
 }
 
-/// The pad buttons as toggles, up to [`MAX_BUTTONS`]. Down to one button, it is a hold.
+/// The pad buttons as toggles, up to [`MAX_BUTTONS`], each through [`toggled`].
 fn button_grid(buttons: &[u32], ui: &Ui, set_ui: &SetUi) -> View {
     let toggles: Vec<View> = BUTTONS
         .iter()
@@ -398,13 +404,7 @@ fn button_grid(buttons: &[u32], ui: &Ui, set_ui: &SetUi) -> View {
             let (ui, set_ui) = (ui.clone(), set_ui.clone());
             toggle(name, on, move |now| {
                 edit(&ui, &set_ui, |d| {
-                    if let Trigger::Pad { buttons, hold } = &mut d.binding.trigger {
-                        buttons.retain(|&b| b != bit);
-                        if now {
-                            buttons.push(bit);
-                        }
-                        *hold |= buttons.len() == 1;
-                    }
+                    d.binding.trigger = toggled(&d.binding.trigger, bit, now);
                 })
             })
             .is_enabled(on || buttons.len() < MAX_BUTTONS)
@@ -720,6 +720,18 @@ mod tests {
 
     fn draft(index: Option<usize>, trigger: Trigger, action: Action) -> Draft {
         Draft::of(index, Binding { trigger, action })
+    }
+
+    /// A new pad shortcut of two buttons saves as a press: one button is a hold, a second
+    /// makes the chord a press, and letting the last one go leaves an empty pad trigger.
+    #[test]
+    fn a_new_pad_chord_is_a_press() {
+        let bit = |name| button_bit(name).unwrap();
+        let one = toggled(&empty(Device::Pad), bit("select"), true);
+        assert_eq!(one, pad(&["select"], true));
+        let two = toggled(&one, bit("a"), true);
+        assert_eq!(two, pad(&["select", "a"], false));
+        assert_eq!(toggled(&one, bit("select"), false), empty(Device::Pad));
     }
 
     /// A save keeps the edited row's place; Replace drops the twin and shifts past it; F11
