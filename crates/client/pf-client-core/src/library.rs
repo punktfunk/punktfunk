@@ -1350,7 +1350,9 @@ fn open_on(
 /// stored on disk, then what the host has up. With `wake` (Auto-wake) and a MAC on the target,
 /// a magic packet goes out first, and a silent host is asked again every [`WAKE_RESEND_SECS`]
 /// for [`WAKE_TIMEOUT_SECS`]; a refusal is asked once. `each` takes every step and returns
-/// `false` once a newer open owns the shelf, which ends this one.
+/// `false` once a newer open owns the shelf, which ends this one. Answers the host catalog's
+/// `event_seq`, where [`watch_shelf`] starts; `None` without a live catalog or from a host
+/// without the change route.
 ///
 /// [`WAKE_RESEND_SECS`]: crate::connect::WAKE_RESEND_SECS
 /// [`WAKE_TIMEOUT_SECS`]: crate::connect::WAKE_TIMEOUT_SECS
@@ -1361,27 +1363,114 @@ pub fn open_shelf(
     identity: &(String, String),
     wake: bool,
     mut each: impl FnMut(ShelfStep) -> bool,
-) {
+) -> Option<u64> {
     let fp = host.pin();
     let pin = fp.and_then(crate::trust::parse_hex32);
     let mgmt = host.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT);
     let cached = fp.and_then(|fp| crate::library_cache::load(fp, profile));
+    let api = host.api(identity);
     let started = Instant::now();
-    let io = ShelfIo {
+    let mut seq = None;
+    {
+        let io = ShelfIo {
+            catalog: &mut || {
+                let (games, served, at) = api.fetch_games_with_seq(profile)?;
+                // Stored before the shelf shows it: a title's launch reads its overrides here.
+                if let Some(fp) = fp {
+                    crate::library_cache::store(fp, served, &games);
+                }
+                seq = at;
+                Ok(games)
+            },
+            running: &mut || fetch_running(&host.addr, mgmt, host.port, identity, pin),
+            packet: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
+            elapsed: &mut || started.elapsed(),
+            sleep: &mut std::thread::sleep,
+        };
+        open_on(host, cached.map(|c| c.games), wake, io, &mut each);
+    }
+    seq
+}
+
+/// How long a refetch that failed after a change waits before it is tried again.
+#[cfg(any(desktop, test))]
+const REFETCH_RETRY: Duration = Duration::from_secs(5);
+
+/// What [`watch_shelf`] reaches outside itself: the watch, the host's catalog and the clock.
+#[cfg(any(desktop, test))]
+struct WatchIo<'o> {
+    /// The watch's next answer, within a second.
+    next: &'o mut dyn FnMut() -> punktfunk_core::client::library_watch::Next,
+    /// The host's catalog, stored on disk when it answers.
+    catalog: &'o mut dyn FnMut() -> Result<Vec<GameEntry>, LibraryError>,
+    elapsed: &'o mut dyn FnMut() -> Duration,
+}
+
+/// [`watch_shelf`] over `io`, until `live` turns false, the watch stops, or `each` declines.
+#[cfg(any(desktop, test))]
+fn watch_on(io: WatchIo<'_>, live: &dyn Fn() -> bool, each: &mut dyn FnMut(&[GameEntry]) -> bool) {
+    use punktfunk_core::client::library_watch::Next;
+    // When the refetch a change asked for is due: at once, or after a failed one.
+    let mut owed: Option<Duration> = None;
+    while live() {
+        match (io.next)() {
+            Next::Unsupported => return,
+            Next::Changed => owed = Some((io.elapsed)()),
+            Next::Idle => {}
+        }
+        if owed.is_none_or(|due| (io.elapsed)() < due) {
+            continue;
+        }
+        match (io.catalog)() {
+            Err(e) => {
+                tracing::debug!(error = %e, "library not fetched after a change; trying again");
+                owed = Some((io.elapsed)() + REFETCH_RETRY);
+            }
+            Ok(games) => {
+                owed = None;
+                // An empty answer keeps the shelf: it is a host between scans more often than
+                // a library with nothing in it.
+                if !games.is_empty() && (!live() || !each(&games)) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Watches `host`'s library from `since`, the seq [`open_shelf`] answered, on this thread. On
+/// each change the catalog is fetched again as `profile`, quietly: no cached step, no wake, and
+/// nothing on screen when it fails, which is tried again shortly. A catalog with titles is
+/// stored on disk and handed to `each`; an empty one keeps the shelf. Ends once `live` turns
+/// false or `each` returns false, which a shell does when a newer open owns the shelf, or when
+/// the host refuses the watch or no watch opens.
+#[cfg(desktop)]
+pub fn watch_shelf(
+    host: &crate::connect::HostTarget,
+    profile: Option<&str>,
+    identity: &(String, String),
+    since: u64,
+    live: impl Fn() -> bool,
+    mut each: impl FnMut(&[GameEntry]) -> bool,
+) {
+    let api = host.api(identity);
+    let Some(mut watch) = api.watch(since) else {
+        return;
+    };
+    let fp = host.pin();
+    let started = Instant::now();
+    let io = WatchIo {
+        next: &mut || watch.next(Duration::from_secs(1)),
         catalog: &mut || {
-            let (games, served) = fetch_games(&host.addr, mgmt, host.port, identity, pin, profile)?;
-            // Stored before the shelf shows it: a title's launch reads its overrides from here.
+            let (games, served, _) = api.fetch_games_with_seq(profile)?;
             if let Some(fp) = fp {
                 crate::library_cache::store(fp, served, &games);
             }
             Ok(games)
         },
-        running: &mut || fetch_running(&host.addr, mgmt, host.port, identity, pin),
-        packet: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
         elapsed: &mut || started.elapsed(),
-        sleep: &mut std::thread::sleep,
     };
-    open_on(host, cached.map(|c| c.games), wake, io, &mut each);
+    watch_on(io, &live, &mut each);
 }
 
 /// A process-wide list per host fingerprint, so every tile, shelf and menu reading it
@@ -2014,6 +2103,105 @@ mod tests {
             let steps = steps.into_iter().map(String::from).collect();
             let seen = open_script(cached, wake, answers, stop);
             assert_eq!(seen, (steps, asks, packets), "{why}");
+        }
+    }
+
+    /// One watch over a script: each tick is one answer of the watch and one second, the watch
+    /// ends with the script, an ask pops the next catalog (`Ok(n)` is `n` titles), and `each`
+    /// declines its call number `stop`. The sizes handed on, and the second of each ask.
+    fn watch_script(
+        ticks: &str,
+        catalogs: Vec<Result<usize, LibraryError>>,
+        stop: Option<usize>,
+    ) -> (Vec<usize>, Vec<u64>) {
+        use punktfunk_core::client::library_watch::Next;
+        let ticks: Vec<Next> = (ticks.chars())
+            .map(|c| match c {
+                'c' => Next::Changed,
+                'u' => Next::Unsupported,
+                _ => Next::Idle,
+            })
+            .collect();
+        let titles = |n: usize| -> Vec<GameEntry> {
+            let title =
+                |i| serde_json::json!({"id": format!("t{i}"), "store": "custom", "title": "T"});
+            (0..n)
+                .map(|i| serde_json::from_value(title(i)).unwrap())
+                .collect()
+        };
+        let clock = std::cell::Cell::new(0usize);
+        let mut catalogs = std::collections::VecDeque::from(catalogs);
+        let (mut asks, mut shown) = (Vec::new(), Vec::new());
+        let io = WatchIo {
+            next: &mut || {
+                clock.set(clock.get() + 1);
+                ticks[clock.get() - 1]
+            },
+            catalog: &mut || {
+                asks.push(clock.get() as u64);
+                catalogs
+                    .pop_front()
+                    .expect("a catalog for each ask")
+                    .map(titles)
+            },
+            elapsed: &mut || Duration::from_secs(clock.get() as u64),
+        };
+        watch_on(io, &|| clock.get() < ticks.len(), &mut |games| {
+            shown.push(games.len());
+            stop != Some(shown.len() - 1)
+        });
+        (shown, asks)
+    }
+
+    /// Every change refetches once, a failure is tried again after [`REFETCH_RETRY`], an empty
+    /// answer keeps the shelf, and a refusing host or a gone shelf ends the watch.
+    #[test]
+    fn watch_shelf_table() {
+        let silent = || Err(LibraryError::Unreachable("no route to host".into()));
+        let rows = vec![
+            (
+                "a change refetches",
+                ("..c..", vec![Ok(3)], None),
+                (vec![3], vec![3]),
+            ),
+            (
+                "no change, no ask",
+                (".....", vec![], None),
+                (vec![], vec![]),
+            ),
+            (
+                "two changes, two asks",
+                ("c.c..", vec![Ok(2), Ok(4)], None),
+                (vec![2, 4], vec![1, 3]),
+            ),
+            (
+                "a failed ask is tried again five seconds later",
+                ("c........", vec![silent(), Ok(5)], None),
+                (vec![5], vec![1, 6]),
+            ),
+            (
+                "a change during the wait asks at once",
+                ("c.c......", vec![silent(), Ok(5)], None),
+                (vec![5], vec![1, 3]),
+            ),
+            (
+                "an empty answer keeps the shelf",
+                ("c..", vec![Ok(0)], None),
+                (vec![], vec![1]),
+            ),
+            (
+                "a host without the route stops the watch",
+                ("u.c..", vec![], None),
+                (vec![], vec![]),
+            ),
+            (
+                "a gone shelf stops the watch",
+                ("c.c..", vec![Ok(2)], Some(0)),
+                (vec![2], vec![1]),
+            ),
+        ];
+        for (why, (ticks, catalogs, stop), want) in rows {
+            assert_eq!(watch_script(ticks, catalogs, stop), want, "{why}");
         }
     }
 

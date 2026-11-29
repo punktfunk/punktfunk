@@ -185,13 +185,13 @@ pub(crate) struct Hides {
     name: String,
 }
 
-/// Hide for me on the open shelf: what the host took since the shelf loaded, and the hidden
+/// Hide for me on the open shelf: what the host took since its last list landed, and the hidden
 /// titles while they show in its place. Another shelf starts it afresh.
 #[derive(Clone, Default)]
 pub(crate) struct HideUi {
-    /// Hidden from the shelf since it loaded.
+    /// Hidden from the shelf since the last list landed.
     gone: Vec<String>,
-    /// Shown again since it loaded, and not on the list it loaded.
+    /// Shown again since the last list landed.
     back: Vec<GameEntry>,
     view: Option<HiddenView>,
 }
@@ -236,16 +236,25 @@ impl HideUi {
         }
     }
 
-    /// `loaded` as it stands now: without what left it, with what came back. The same list
-    /// when nothing moved.
+    /// A list from the host landed. It already leaves out what was hidden and holds what came
+    /// back, so neither is applied again.
+    pub(crate) fn list_landed(&mut self) {
+        self.gone.clear();
+        self.back.clear();
+    }
+
+    /// `loaded` as it stands now: without what left it, with what came back and it lacks. A
+    /// list that landed before its own show already holds the title. The same list when
+    /// nothing moved.
     pub(crate) fn shelf(&self, loaded: &Arc<Vec<GameEntry>>) -> Arc<Vec<GameEntry>> {
         if self.gone.is_empty() && self.back.is_empty() {
             return loaded.clone();
         }
+        let back = (self.back.iter()).filter(|b| !loaded.iter().any(|g| g.id == b.id));
         Arc::new(
             (loaded.iter())
                 .filter(|g| !self.gone.contains(&g.id))
-                .chain(&self.back)
+                .chain(back)
                 .cloned()
                 .collect(),
         )
@@ -377,10 +386,11 @@ fn seed_art(
 
 /// Open `shelf` in core off the UI thread, publishing into root state: the remembered catalog
 /// first, then the host's answer, what it has up, and posters as the workers stream them in.
-/// With Auto-wake a sleeping host is woken and asked until it answers.
+/// With Auto-wake a sleeping host is woken and asked until it answers. The worker then watches
+/// the host's library: each change publishes the titles again and fetches the new posters.
 /// Returns what to show at once: `keep` while the host answers again (a reload of the shelf on
 /// screen), else the loading state. A newer call bumps `Shared::library_gen`, which ends a
-/// superseded open and stops its publishing.
+/// superseded open, its watch and its publishing.
 pub(crate) fn start_fetch(
     ctx: &Arc<AppCtx>,
     shelf: &Shelf,
@@ -415,58 +425,80 @@ pub(crate) fn start_fetch(
             let (host, base) = (&target.host, api.base());
             // The posters the host's catalog still lacks; `None` until that catalog lands.
             let mut jobs = None;
-            library::open_shelf(host, profile.as_deref(), &api.identity, auto_wake, |step| {
-                match step {
-                    // The remembered shelf shows while the host answers; a reload keeps its own.
-                    ShelfStep::Cached(games) if state.games.is_empty() => {
-                        seed_art(games, &base, Arc::make_mut(&mut state.art));
-                        state.games = Arc::new(games.to_vec());
-                        (state.stale, state.phase) = (Some(Stale::Checking), LibraryPhase::Ready);
-                        publish(&state);
+            let seq =
+                library::open_shelf(host, profile.as_deref(), &api.identity, auto_wake, |step| {
+                    match step {
+                        // The remembered shelf shows while the host answers; a reload keeps its own.
+                        ShelfStep::Cached(games) if state.games.is_empty() => {
+                            seed_art(games, &base, Arc::make_mut(&mut state.art));
+                            state.games = Arc::new(games.to_vec());
+                            (state.stale, state.phase) =
+                                (Some(Stale::Checking), LibraryPhase::Ready);
+                            publish(&state);
+                        }
+                        ShelfStep::Live(games) => {
+                            jobs = Some(seed_art(games, &base, Arc::make_mut(&mut state.art)));
+                            state.games = Arc::new(games.to_vec());
+                            (state.stale, state.phase) = (None, LibraryPhase::Ready);
+                            publish(&state);
+                        }
+                        ShelfStep::Running(games) => state.running = running(games),
+                        ShelfStep::Offline(e) | ShelfStep::Failed(e) => {
+                            failed(&mut state, e, &host.name);
+                            publish(&state);
+                        }
+                        ShelfStep::Cached(_) | ShelfStep::Waking => {}
                     }
-                    ShelfStep::Live(games) => {
-                        jobs = Some(seed_art(games, &base, Arc::make_mut(&mut state.art)));
-                        state.games = Arc::new(games.to_vec());
-                        (state.stale, state.phase) = (None, LibraryPhase::Ready);
-                        publish(&state);
-                    }
-                    ShelfStep::Running(games) => state.running = running(games),
-                    ShelfStep::Offline(e) | ShelfStep::Failed(e) => {
-                        failed(&mut state, e, &host.name);
-                        publish(&state);
-                    }
-                    ShelfStep::Cached(_) | ShelfStep::Waking => {}
-                }
-                mine()
-            });
+                    mine()
+                });
             let Some(jobs) = jobs else { return };
             state.hides = profile.as_deref().and_then(|pick| hide_offer(&api, pick));
             publish(&state);
-            if jobs.is_empty() {
+            if !stream_art(&api, jobs, &mut state, &publish, &mine) {
                 return;
             }
-            let urls: HashMap<String, Vec<String>> = jobs.iter().cloned().collect();
-            let rx = library::spawn_art_fetch(api, jobs);
-            // A poster loads from the cache file, so the page holds no bytes; one the cache could
-            // not keep shows from the bytes. A publish re-renders the shelf, so the posters that
-            // land in one ART_BATCH go out together.
-            while let Ok(first) = rx.recv_blocking() {
-                std::thread::sleep(ART_BATCH);
-                if !mine() {
-                    return;
-                }
-                for (id, bytes) in
-                    std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()))
-                {
-                    let poster = urls.get(&id).and_then(|c| cached_art(c));
-                    let poster = poster.unwrap_or_else(|| Poster::Bytes(EncodedImage::new(bytes)));
-                    Arc::make_mut(&mut state.art).insert(id, poster);
-                }
+            let Some(since) = seq else { return };
+            let (identity, profile) = (&api.identity, profile.as_deref());
+            library::watch_shelf(host, profile, identity, since, mine, |games| {
+                let jobs = seed_art(games, &base, Arc::make_mut(&mut state.art));
+                state.games = Arc::new(games.to_vec());
                 publish(&state);
-            }
+                stream_art(&api, jobs, &mut state, &publish, &mine)
+            });
         })
         .ok();
     first
+}
+
+/// Fetches the posters `jobs` lists into `state`, publishing as they land. A poster loads from
+/// the cache file, so the page holds no bytes; one the cache could not keep shows from the
+/// bytes. A publish re-renders the shelf, so the posters that land in one ART_BATCH go out
+/// together. `false` once a newer open owns the shelf.
+fn stream_art(
+    api: &library::HostApi,
+    jobs: VecDeque<(String, Vec<String>)>,
+    state: &mut LibraryState,
+    publish: &dyn Fn(&LibraryState),
+    mine: &dyn Fn() -> bool,
+) -> bool {
+    if jobs.is_empty() {
+        return mine();
+    }
+    let urls: HashMap<String, Vec<String>> = jobs.iter().cloned().collect();
+    let rx = library::spawn_art_fetch(api.clone(), jobs);
+    while let Ok(first) = rx.recv_blocking() {
+        std::thread::sleep(ART_BATCH);
+        if !mine() {
+            return false;
+        }
+        for (id, bytes) in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+            let poster = urls.get(&id).and_then(|c| cached_art(c));
+            let poster = poster.unwrap_or_else(|| Poster::Bytes(EncodedImage::new(bytes)));
+            Arc::make_mut(&mut state.art).insert(id, poster);
+        }
+        publish(state);
+    }
+    mine()
 }
 
 /// What the shelf shows when the host gave no catalog: the failure alone, or the titles on
@@ -1925,5 +1957,22 @@ mod tests {
         // One hidden before the shelf loaded comes back at its end.
         hide.took(game("z"), false);
         assert_eq!(ids(&hide), ["a", "b", "z"]);
+    }
+
+    /// A list from the host holds the hides already: one shown again is listed once.
+    #[test]
+    fn a_new_list_drops_the_hides_it_already_holds() {
+        let mut hide = HideUi::default();
+        hide.took(game("a"), true);
+        hide.took(game("z"), false);
+        hide.list_landed();
+        let refreshed = Arc::new(vec![game("b"), game("z")]);
+        let ids = |h: &HideUi| -> Vec<String> {
+            h.shelf(&refreshed).iter().map(|g| g.id.clone()).collect()
+        };
+        assert_eq!(ids(&hide), ["b", "z"]);
+        // The show's own answer lands after the list that holds it.
+        hide.took(game("z"), false);
+        assert_eq!(ids(&hide), ["b", "z"]);
     }
 }

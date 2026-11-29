@@ -585,8 +585,13 @@ impl Component for Shell {
             Msg::Hud(h) => self.hud = *h,
             Msg::Speed(s) => self.speed = s,
             Msg::Library(l) => {
-                // A worker's answer for a shelf that is no longer the one shown is dropped.
+                // A worker's answer for a shelf that is no longer the one shown is dropped. A new
+                // list from the host already holds the hides made since the last one, and the
+                // details of a title it no longer lists close.
                 if l.shelf == self.library.shelf {
+                    if !Arc::ptr_eq(&l.games, &self.library.games) {
+                        self.hide.list_landed();
+                    }
                     // A shelf's first catalog: its rows come in one after another.
                     let ready = library::LibraryPhase::Ready;
                     if l.phase == ready && self.library.phase != ready {
@@ -600,6 +605,10 @@ impl Component for Shell {
                     }
                     self.library = l;
                     self.shelf_games = self.hide.shelf(&self.library.games);
+                    let listed = |id: &String| self.shelf_games.iter().any(|g| &g.id == id);
+                    if self.details.as_ref().is_some_and(|id| !listed(id)) {
+                        self.details = None;
+                    }
                 }
             }
             Msg::EndGame(e) => self.end_game = e,
@@ -989,6 +998,8 @@ impl Shell {
         let known = KnownHosts::load();
         let shelves = library::shelves(&known, &hosts::CardPreset::catalog());
         let Some(shelf) = library::resting(&shelves, &self.library_shelf, &known) else {
+            // The last shelf's open and watch end with it.
+            (self.ctx.shared.library_gen).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.library = library::LibraryState::default();
             self.shelf_games = Arc::default();
             return;

@@ -5,6 +5,7 @@
 //! GTK 4.20's own list keeps about 200 rows alive around its anchor and rebinds them as the anchor
 //! moves; with a grid row of posters each, that is the cost this widget exists to avoid.
 
+use super::poster::Poster;
 use super::rows::Row;
 use super::{grid, tile, View};
 use gtk::glib;
@@ -53,6 +54,9 @@ mod imp {
         pub(super) hadj: RefCell<Option<gtk::Adjustment>>,
         pub(super) vadj: RefCell<Option<gtk::Adjustment>>,
         pub(super) watch: RefCell<Option<(gtk::Adjustment, glib::SignalHandlerId)>>,
+        /// The tile that held keyboard focus when the rows were replaced, given focus again
+        /// once they are bound.
+        pub(super) refocus: RefCell<Option<Focused>>,
     }
 
     #[glib::object_subclass]
@@ -141,7 +145,8 @@ mod imp {
 
         /// Sum the tops at `w` when they are stale, bind the rows in view, place them. A new
         /// width moves the grid's columns, so the rows on screen bind again: a band's tiles
-        /// and a row's gap follow them.
+        /// and a row's gap follow them. After new rows, focus goes back to its tile
+        /// ([`Self::restore`]).
         fn lay_out(&self, width: i32, height: i32) {
             let w = width.min(self.max_w.get().max(1));
             let x0 = (width - w) / 2;
@@ -210,6 +215,38 @@ mod imp {
                 holder.measure(gtk::Orientation::Vertical, w);
                 let at = gtk::graphene::Point::new(x0 as f32, (tops[i] - value) as f32);
                 holder.allocate(w, h, -1, Some(gtk::gsk::Transform::new().translate(&at)));
+            }
+            // After the allocation: a focus change restyles the tile, which asks for a resize.
+            if let Some(focused) = self.refocus.take() {
+                let canvas = self.obj().downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(c) = canvas.upgrade() {
+                        c.imp().restore(&focused);
+                    }
+                });
+            }
+        }
+
+        /// Focus to the tile showing the title that had it, else to the tile now in its place:
+        /// a title that left hands focus to its neighbour. Rows nearest the focused one come
+        /// first, so a title shown in a band and in the grid keeps the copy that had focus.
+        fn restore(&self, focused: &Focused) {
+            let mut rows: Vec<(usize, Vec<Poster>)> = (self.live.borrow().iter())
+                .map(|(&row, holder)| (row, tiles(holder)))
+                .filter(|(_, tiles)| !tiles.is_empty())
+                .collect();
+            rows.sort_by_key(|(row, _)| row.abs_diff(focused.row));
+            let by_id = focused.id.as_ref().and_then(|id| {
+                (rows.iter())
+                    .flat_map(|(_, tiles)| tiles)
+                    .find(|p| p.title_id().as_ref() == Some(id))
+            });
+            let in_place = || {
+                let (_, row) = rows.first()?;
+                row.get(focused.slot).or(row.last())
+            };
+            if let Some(p) = by_id.or_else(in_place) {
+                p.widget().grab_focus();
             }
         }
 
@@ -298,9 +335,14 @@ impl Canvas {
         canvas
     }
 
-    /// Show `rows`. The rows on screen bind again, since equal rows may now show new data.
+    /// Show `rows`. The rows on screen bind again, since equal rows may now show new data. A
+    /// tile with keyboard focus keeps it, on its title or in its place.
     pub fn set_rows(&self, rows: Vec<Row>) {
         let imp = self.imp();
+        // A second call before the layout finds no tile bound, so it keeps the first one's.
+        if let Some(focused) = self.focused() {
+            imp.refocus.replace(Some(focused));
+        }
         let live: Vec<(usize, gtk::Box)> = imp.live.borrow_mut().drain().collect();
         {
             let old = imp.rows.borrow();
@@ -312,4 +354,45 @@ impl Canvas {
         imp.laid_w.set(0);
         self.queue_allocate();
     }
+
+    /// The tile inside this canvas that holds keyboard focus, if one does.
+    fn focused(&self) -> Option<Focused> {
+        let focus = self.root()?.focus()?;
+        let live = self.imp().live.borrow();
+        let (&row, holder) = live.iter().find(|(_, h)| focus.is_ancestor(*h))?;
+        let tile = Poster::of(&focus)?;
+        let slot = tiles(holder)
+            .iter()
+            .position(|p| p.widget() == tile.widget())?;
+        Some(Focused {
+            id: tile.title_id(),
+            row,
+            slot,
+        })
+    }
+}
+
+/// A tile that held keyboard focus: its title, and its row and place in the row.
+pub(super) struct Focused {
+    id: Option<String>,
+    row: usize,
+    slot: usize,
+}
+
+/// The tiles shown in a row's holder, in order.
+fn tiles(holder: &gtk::Box) -> Vec<Poster> {
+    fn walk(w: &gtk::Widget, out: &mut Vec<Poster>) {
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            match Poster::of(&c) {
+                Some(p) if c.is_visible() => out.push(p),
+                Some(_) => {}
+                None => walk(&c, out),
+            }
+            child = c.next_sibling();
+        }
+    }
+    let mut out = Vec::new();
+    walk(holder.upcast_ref(), &mut out);
+    out
 }
