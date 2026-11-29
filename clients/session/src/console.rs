@@ -91,18 +91,11 @@ fn console_entry(
         },
         None => {
             let settings = settings();
-            let (default, source) = start::default_host_with_source(&settings, known);
-            tracing::info!(
-                start_in = start::StartIn::parse(&settings.start_in).as_str(),
-                default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-                source = source.as_str(),
-                "console start"
-            );
             let row = |i: usize| {
                 let k = &known.hosts[i];
                 Box::new(seed_row(Some(k), &k.addr, k.port))
             };
-            let entry = match start::start_screen(&settings, known) {
+            let entry = match start::start_screen_logged(&settings, known, "console") {
                 start::Start::Hosts => ConsoleEntry::Home,
                 start::Start::Library(i) => ConsoleEntry::Library(row(i)),
                 start::Start::Stream(i) => ConsoleEntry::Stream(row(i)),

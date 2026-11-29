@@ -1663,21 +1663,14 @@ mod tests {
             assert_eq!(shells.map(|s| s(step(url))), want, "{url}: GTK, WinUI");
         }
 
-        // The prompt names what the host set for the title as cached for who the plan plays
-        // as, the saved pick when the link names none. WinUI keeps those settings when it
-        // takes the link's `as=` alone for the dial.
+        // The prompt names what the host set for the title as the plan resolved it, cached for
+        // who the plan plays as: the saved pick when the link names no `as=`.
         let mut plan = ConnectPlan::resolve(&desk, Some("steam:570"), None, &catalog, &base);
         plan.overrides = Some(GameOverrides {
             lines: Some(1080),
             ..GameOverrides::default()
         });
-        let winui = |mut p: ConnectPlan| {
-            p.profile = None;
-            p
-        };
-        let line = "\u{201d}.\n\nHost: 1080p\n\nIt names";
-        let shown = [plan.clone(), winui(plan)].map(|p| link_prompt(&p).contains(line));
-        assert_eq!(shown, [true, true], "the title's host line: GTK, WinUI");
+        assert!(link_prompt(&plan).contains("\u{201d}.\n\nHost: 1080p\n\nIt names"));
 
         // A dial first asks whether the host is this device's own: then its shelf opens on the
         // title, with no preset. A host with no pin is not asked.

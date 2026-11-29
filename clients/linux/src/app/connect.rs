@@ -2,6 +2,7 @@
 
 use super::*;
 use pf_client_core::connect::CardKey;
+use pf_client_core::orchestrate::{LinkStep, Opens};
 use pf_l10n::{client, common, desktop};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -139,33 +140,21 @@ fn streaming_line(names: &[&str]) -> String {
     }
 }
 
-/// A link's connect once its host is settled. Whether that host is this device is asked once,
-/// off the UI thread, before [`link_msg`] picks the route.
+/// A link's connect, on a worker, since [`orchestrate::opens`] blocks for the loopback look.
+/// This device's own host opens its shelf, which plays the link's title. Any other host dials,
+/// waking first on `wake`.
 fn link_connect(sender: relm4::Sender<AppMsg>, req: ConnectRequest, wake: bool) {
     let spawned = std::thread::Builder::new()
         .name("punktfunk-link".into())
         .spawn(move || {
-            let here = req.host.pin().is_some_and(|fp| {
-                pf_client_core::trust::local::look_once(req.host.port, fp);
-                pf_client_core::trust::local::is_this_device(fp)
-            });
-            sender.emit(link_msg(req, wake, here));
+            sender.emit(match orchestrate::opens(req) {
+                Opens::Shelf(req) => AppMsg::OpenLibrary(req),
+                Opens::Connect(req) if wake => AppMsg::WakeConnect(req),
+                Opens::Connect(req) => AppMsg::Connect(req),
+            })
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "link thread did not start");
-    }
-}
-
-/// What a link raises. This device's own host is never dialed: its shelf opens, and plays the
-/// link's title there. Any other host dials, waking first on `wake`.
-fn link_msg(req: ConnectRequest, wake: bool, here: bool) -> AppMsg {
-    match (here, wake) {
-        (true, _) => AppMsg::OpenLibrary(ConnectRequest {
-            preset: None,
-            ..req
-        }),
-        (false, true) => AppMsg::WakeConnect(req),
-        (false, false) => AppMsg::Connect(req),
     }
 }
 
@@ -413,93 +402,38 @@ impl AppModel {
         }
     }
 
-    /// Route a `punktfunk://` URL (design/client-deep-links.md §4.1). Parsing, host/preset
-    /// resolution and every refusal rule — including "only a stable record id may dial
-    /// unattended" — live in the shared brain (`plan_from_link`); this is only the GTK end of
-    /// it: turn the outcome into the same messages a card click raises, so a link gets the
-    /// identical wake, trust and error surfaces and NOT a second connect path of its own. A
-    /// link to this device's own host takes its shelf's Play instead ([`link_msg`]).
+    /// Routes a `punktfunk://` URL by [`orchestrate::link_step`], which holds every rule a link
+    /// keeps. This end raises the messages a card click raises, so a link gets the card's wake,
+    /// trust and error surfaces. A link never preempts the session of the host it names, and
+    /// only this end knows what runs; another host streams beside it.
     pub(super) fn open_deep_link(&mut self, url: &str, sender: &ComponentSender<AppModel>) {
-        use pf_client_core::deeplink;
-        use pf_client_core::orchestrate::{plan_from_link, PlanOutcome};
-
         tracing::debug!(%url, "deep link");
-        let link = match deeplink::parse(url) {
+        let link = match pf_client_core::deeplink::parse(url) {
             Ok(l) => l,
             Err(e) => return self.toast(&e.message()),
         };
-        // A shelf dials nothing, so a guessable name needs no confirmation here.
-        if link.route == deeplink::Route::Browse {
-            let known = self.store.hosts();
-            return match deeplink::resolve_host(&link, &known) {
-                deeplink::HostResolution::Known(i) | deeplink::HostResolution::Confirm(i) => sender
-                    .input(AppMsg::OpenLibrary(ConnectRequest {
-                        host: HostTarget::from(&known.hosts[i]),
-                        ..ConnectRequest::default()
-                    })),
-                _ => {
-                    drop(known);
-                    self.toast(client::link_host_not_saved())
-                }
-            };
-        }
-        let outcome = plan_from_link(
+        let step = orchestrate::link_step(
             &link,
             &self.store.hosts(),
             &self.store.presets(),
             &self.store.settings(),
         );
-        match outcome {
-            Ok(PlanOutcome::Connect(plan)) => {
-                let req = ConnectRequest {
-                    host: plan.host.clone(),
-                    launch: plan.launch.clone(),
-                    // `preset=` in a URL is a one-off, exactly like "Connect with ▸": it
-                    // shapes this session and leaves the host's binding alone.
-                    preset: plan.preset_override.clone(),
-                    profile: link.as_profile.clone(),
-                    ..ConnectRequest::default()
-                };
-                // Rule 2 of §3: never preempt a live session; another host streams beside it.
-                // Only this layer knows what runs, which is why the brain leaves the check here.
-                if self.flights.busy(&req.card_key()) {
-                    return self.toast(client::link_session_running());
-                }
-                // A link is a launch like any other: with a MAC it takes the dial-first wake
-                // path, so a sleeping host wakes instead of erroring.
-                link_connect(sender.input_sender().clone(), req, plan.wake);
+        match step {
+            Ok(LinkStep::Connect { req, .. } | LinkStep::Pair(req))
+                if self.flights.busy(&req.card_key()) =>
+            {
+                self.toast(client::link_session_running())
             }
-            Ok(PlanOutcome::ConfirmConnect(plan)) => {
-                // The link named this (saved, pinned) host by its LABEL or its ADDRESS rather
-                // than by its record id. `x-scheme-handler/punktfunk` is registered by our
-                // .desktop, so any web page can hand us such a URL and both of those are
-                // guessable — the dial waits for a person. Deliberately not the PIN ceremony
-                // below: this host is already pinned, and re-pairing it would throw that away.
-                let req = ConnectRequest {
-                    host: plan.host.clone(),
-                    launch: plan.launch.clone(),
-                    preset: plan.preset_override.clone(),
-                    profile: link.as_profile.clone(),
-                    ..ConnectRequest::default()
-                };
-                if self.flights.busy(&req.card_key()) {
-                    return self.toast(client::link_session_running());
-                }
-                let mut body = client::link_confirm_asks(&req.host.name, &req.host.addr);
-                if let Some(id) = &req.launch {
-                    body.push_str("\n\n");
-                    body.push_str(&client::link_confirm_launch(id));
-                }
-                if let Some(line) = plan
-                    .overrides
-                    .as_ref()
-                    .and_then(pf_client_core::library::host_line)
-                {
-                    body.push_str("\n\n");
-                    body.push_str(&line);
-                }
-                body.push_str("\n\n");
-                body.push_str(client::link_confirm_guessable());
+            Ok(LinkStep::Connect {
+                req,
+                wake,
+                confirm: None,
+            }) => link_connect(sender.input_sender().clone(), req, wake),
+            Ok(LinkStep::Connect {
+                req,
+                wake,
+                confirm: Some(body),
+            }) => {
                 let dialog = adw::AlertDialog::new(Some(client::link_confirm_title()), Some(&body));
                 dialog.add_responses(&[
                     ("cancel", common::common_cancel()),
@@ -508,35 +442,22 @@ impl AppModel {
                 dialog.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
                 dialog.set_default_response(Some("connect"));
                 dialog.set_close_response("cancel");
-                let sender = sender.clone();
-                let wake = plan.wake;
+                let sender = sender.input_sender().clone();
                 dialog.connect_response(Some("connect"), move |_, _| {
-                    // The same route the `Connect` arm takes, so the confirmed link gets the
-                    // identical wake / trust / error surfaces a card click gets.
-                    link_connect(sender.input_sender().clone(), req.clone(), wake);
+                    link_connect(sender.clone(), req.clone(), wake);
                 });
                 dialog.present(Some(&self.window));
             }
-            Ok(PlanOutcome::ConfirmUnknown(unknown)) => {
-                // Known-but-unpinned, or not known at all: the link may not pair and may not
-                // trust on its own, so it opens the ordinary ceremony under the user's eyes —
-                // the PIN dialog, seeded with what the link claimed.
-                let req = ConnectRequest {
-                    host: HostTarget::claimed(&unknown),
-                    launch: unknown.launch.clone(),
-                    preset: unknown.preset.clone(),
-                    profile: unknown.profile.clone(),
-                    from_link: true,
-                    ..ConnectRequest::default()
-                };
-                if self.flights.busy(&req.card_key()) {
-                    return self.toast(client::link_session_running());
-                }
+            Ok(LinkStep::Pair(req)) => {
                 self.toast(&desktop::desktop_link_unpaired_host(&req.host.name));
                 self.begin(req.clone(), false);
                 gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }
-            Ok(PlanOutcome::Unsupported(route)) => {
+            Ok(LinkStep::Browse(host)) => sender.input(AppMsg::OpenLibrary(ConnectRequest {
+                host,
+                ..ConnectRequest::default()
+            })),
+            Ok(LinkStep::Unsupported(route)) => {
                 self.toast(&client::link_route_unsupported(route.as_str()))
             }
             Err(e) => self.toast(&e.message()),
@@ -624,28 +545,5 @@ mod tests {
             "Streaming from Desk and Den"
         );
         assert_eq!(streaming_line(&["A", "B", "C"]), "Streaming from 3 hosts");
-    }
-
-    /// A link to this device's own host opens its shelf on the link's title, waking nothing
-    /// and dialing nothing; a link to any other host dials.
-    #[test]
-    fn a_link_to_this_device_opens_its_shelf() {
-        let req = ConnectRequest {
-            launch: Some("steam:570".into()),
-            preset: Some("aaaaaaaaaaaa".into()),
-            ..ConnectRequest::default()
-        };
-        for wake in [false, true] {
-            let AppMsg::OpenLibrary(open) = link_msg(req.clone(), wake, true) else {
-                panic!("this device is never dialed");
-            };
-            assert_eq!(open.launch.as_deref(), Some("steam:570"));
-            assert_eq!(open.preset, None, "its shelf pins no preset");
-        }
-        assert!(matches!(
-            link_msg(req.clone(), true, false),
-            AppMsg::WakeConnect(_)
-        ));
-        assert!(matches!(link_msg(req, false, false), AppMsg::Connect(r) if r.launch.is_some()));
     }
 }

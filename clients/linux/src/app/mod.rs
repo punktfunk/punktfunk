@@ -466,14 +466,7 @@ impl SimpleComponent for AppModel {
         } else if bare {
             let settings = model.store.settings();
             let known = model.store.hosts();
-            let (default, source) = start::default_host_with_source(&settings, &known);
-            tracing::info!(
-                start_in = start::StartIn::parse(&settings.start_in).as_str(),
-                default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-                source = source.as_str(),
-                "client start"
-            );
-            let screen = start::start_screen(&settings, &known);
+            let screen = start::start_screen_logged(&settings, &known, "client");
             drop(settings);
             if let Some(i) = screen.host_index() {
                 let req = ConnectRequest {
@@ -489,11 +482,7 @@ impl SimpleComponent for AppModel {
                     std::thread::Builder::new()
                         .name("punktfunk-start".into())
                         .spawn(move || {
-                            let here = req.host.pin().is_some_and(|fp| {
-                                pf_client_core::trust::local::look_once(req.host.port, fp);
-                                pf_client_core::trust::local::is_this_device(fp)
-                            });
-                            if !here {
+                            if let orchestrate::Opens::Connect(req) = orchestrate::opens(req) {
                                 sender.emit(AppMsg::WakeConnect(req));
                             }
                         })

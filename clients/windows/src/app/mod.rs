@@ -52,7 +52,8 @@ use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
-use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget};
+use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget, LinkStep, Opens};
+use pf_client_core::presets::PresetsFile;
 use pf_client_core::settings::GamepadUi;
 use pf_client_core::start;
 use pf_fluent::motion::Tween;
@@ -320,7 +321,7 @@ pub(crate) enum Msg {
     Devices,
     /// A `punktfunk://` link, from argv or a later instance.
     Link(String),
-    LinkConfirm(Option<Box<orchestrate::ConnectPlan>>),
+    LinkConfirm(Option<Box<LinkStep>>),
     Pads(usize),
     Width(f64),
     Scheme(ColorScheme),
@@ -413,7 +414,7 @@ pub(crate) struct Shell {
     seat: Option<profiles::SeatWait>,
     unlock: Option<unlock::UnlockAsk>,
     /// A link that named its host by something guessable, awaiting "Open this link?".
-    link_confirm: Option<Box<orchestrate::ConnectPlan>>,
+    link_confirm: Option<Box<LinkStep>>,
     pads: usize,
     enter: Tween,
     page_enter: Tween,
@@ -981,21 +982,17 @@ impl Shell {
         self.width - pane
     }
 
-    /// The "Open this link?" confirmation for a guessable-reference link: Connect runs the
-    /// plan a stable-id link would have dialled, Cancel (and Escape) does nothing.
+    /// The "Open this link?" confirmation for a link that named its host by something guessable:
+    /// Connect starts the connect a record id's link would have, Cancel (and Escape) does nothing.
     fn link_confirmation(&self) -> ContentDialog {
         let pending = self.link_confirm.clone();
-        let content = pending
-            .as_ref()
-            .map(|p| {
-                rules::link_prompt(
-                    &p.host.name,
-                    &p.host.addr,
-                    p.launch.as_deref(),
-                    p.overrides.as_ref(),
-                )
-            })
-            .unwrap_or_default();
+        let content = match pending.as_deref() {
+            Some(LinkStep::Connect {
+                confirm: Some(body),
+                ..
+            }) => body.clone(),
+            _ => String::new(),
+        };
         let (svc, sc, reload) = (
             self.svc(),
             self.set(Msg::LinkConfirm),
@@ -1010,9 +1007,9 @@ impl Shell {
             .on_closed(move |r: ContentDialogResult| {
                 sc.call(None);
                 if r == ContentDialogResult::Primary
-                    && let Some(plan) = &pending
+                    && let Some(LinkStep::Connect { req, wake, .. }) = pending.as_deref()
                 {
-                    dial_link(&svc, plan, &reload);
+                    dial_link(&svc, req.clone(), *wake, &reload);
                 }
             })
     }
@@ -1110,14 +1107,7 @@ fn open_start_screen(svc: &Svc) {
         return;
     }
     let known = pf_client_core::trust::KnownHosts::load();
-    let (default, source) = start::default_host_with_source(&settings, &known);
-    tracing::info!(
-        start_in = start::StartIn::parse(&settings.start_in).as_str(),
-        default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-        source = source.as_str(),
-        "client start"
-    );
-    let screen = start::start_screen(&settings, &known);
+    let screen = start::start_screen_logged(&settings, &known, "client");
     let Some(i) = screen.host_index() else { return };
     let target = ConnectRequest {
         host: HostTarget::from(&known.hosts[i]),
@@ -1136,11 +1126,7 @@ fn open_start_screen(svc: &Svc) {
         std::thread::Builder::new()
             .name("pf-start".into())
             .spawn(move || {
-                let here = target.host.pin().is_some_and(|fp| {
-                    pf_client_core::trust::local::look_once(target.host.port, fp);
-                    pf_client_core::trust::local::is_this_device(fp)
-                });
-                if !here {
+                if let Opens::Connect(target) = orchestrate::opens(target) {
                     connect::initiate(&ctx, target, true, &ss, &st);
                 }
             })
@@ -1215,132 +1201,70 @@ fn probe_saved_hosts(
         .ok();
 }
 
-/// Route an arriving link. Parsing, preset resolution and every refusal rule (only a stable
-/// record id dials unattended) live in `plan_from_link`. This end turns the outcome into the
-/// call a tile click makes, so a link gets the tile's wake, trust and error handling. `reload`
-/// reads the shelf again after a title starts on this device.
+/// Route an arriving link by [`orchestrate::link_step`], which holds every rule a link keeps.
+/// This end makes the call a tile click makes, so a link gets the tile's wake, trust and error
+/// handling. `reload` reads the shelf again after a title starts on this device.
 fn route_link(
     svc: &Svc,
     url: &str,
     screen_now: &Screen,
-    set_link_confirm: &AsyncSetState<Option<Box<pf_client_core::orchestrate::ConnectPlan>>>,
+    set_link_confirm: &AsyncSetState<Option<Box<LinkStep>>>,
     reload: &AsyncSetState<()>,
 ) {
     let (ctx, set_screen, set_status) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-    let refuse = |msg: String| {
+    let hold = |msg: String| {
         tracing::info!(%msg, "deep link refused");
         set_status.call(msg);
+    };
+    let refuse = |msg: String| {
+        hold(msg);
         set_screen.call(Screen::Home);
     };
-    // Rule 2 of §3: never preempt a live session. Only this layer knows one is running,
-    // which is why the brain leaves the check here.
+    // A link never preempts a session, and only this layer knows one is running.
     let running = ctx.shared.session.lock().unwrap().is_running();
     let link = match rules::gate_link(url, screen_now, running) {
         LinkGate::Plan(l) => l,
         LinkGate::Refuse(msg) => return refuse(msg),
-        LinkGate::Hold(msg) => {
-            tracing::info!(%msg, "deep link refused");
-            set_status.call(msg);
-            return;
-        }
+        LinkGate::Hold(msg) => return hold(msg),
     };
-    let known = KnownHosts::load();
-    let plan = pf_client_core::orchestrate::plan_from_link(
-        &link,
-        &known,
-        &pf_client_core::presets::PresetsFile::load(),
-        &ctx.settings.lock().unwrap().clone(),
-    );
-    use pf_client_core::orchestrate::PlanOutcome;
-    match plan {
-        Ok(PlanOutcome::Connect(mut p)) => {
-            // The plan's profile is the link's `as=`, else the saved pick: only the
-            // link's own wins over the picker.
-            p.play_as(link.as_profile.clone());
-            dial_link(svc, &p, reload)
+    let settings = ctx.settings.lock().unwrap().clone();
+    let (known, presets) = (KnownHosts::load(), PresetsFile::load());
+    match orchestrate::link_step(&link, &known, &presets, &settings) {
+        Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
+            dial_link(svc, req, wake, reload)
         }
-        // A pinned host named by its label or address, which any web page could guess: arm
-        // the confirmation, whose OK runs `dial_link` on this same plan. Not the PIN
-        // ceremony: re-pairing would throw the pin away. The prompt keeps the title's
-        // settings as the plan resolved them, for the saved pick.
-        Ok(PlanOutcome::ConfirmConnect(mut p)) => {
-            p.profile = link.as_profile.clone();
-            set_link_confirm.call(Some(p))
-        }
-        // Known but never pinned, or unknown: a link may not pair or trust on its own,
-        // so it opens the PIN ceremony seeded with what it CLAIMED: the name as claimed,
-        // the fingerprint pre-filling the pin (verified, not blind TOFU), and the launch,
-        // preset and `as=` profile kept through the detour (§3.1, as in the GTK shell).
-        Ok(PlanOutcome::ConfirmUnknown(u)) => {
-            let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
-            // A link carries no mgmt port (nor a MAC), so those stay unknown until an advert
-            // teaches them — same fallback as the hand-added case.
-            let req = ConnectRequest {
-                host: HostTarget::claimed(&u),
-                preset: u.preset.clone(),
-                launch: u.launch.clone(),
-                profile: u.profile.clone(),
-                from_link: true,
-                ..ConnectRequest::default()
-            };
-            set_status.call(desktop::desktop_link_unpaired_host(&name));
+        Ok(step @ LinkStep::Connect { .. }) => set_link_confirm.call(Some(Box::new(step))),
+        Ok(LinkStep::Pair(req)) => {
+            set_status.call(desktop::desktop_link_unpaired_host(&req.host.name));
             let request = pair::route_offers(&req);
             let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);
         }
-        Ok(PlanOutcome::Unsupported(route)) => {
-            refuse(client::link_route_unsupported(route.as_str()))
-        }
+        // This shell opens no shelf from a link.
+        Ok(LinkStep::Browse(_)) | Err(orchestrate::PlanError::HostNotSaved) => refuse(
+            client::link_route_unsupported(pf_client_core::deeplink::Route::Browse.as_str()),
+        ),
+        Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }
 }
 
-/// Run a resolved link plan: the same calls a host tile's click makes, so a link gets the
-/// identical wake, trust and error surfaces rather than a second connect path of its own. Shared
-/// by the two outcomes that dial — `PlanOutcome::Connect` (the link named the stable record id)
-/// and a confirmed `PlanOutcome::ConfirmConnect` — so the confirmation is one click in front of
-/// this, never a second implementation of it. This device's own host is never dialed: its shelf
-/// opens and plays the link's title as a tile click does. Whether the host is this device is
-/// asked once, on a worker.
-fn dial_link(
-    svc: &Svc,
-    plan: &pf_client_core::orchestrate::ConnectPlan,
-    reload: &AsyncSetState<()>,
-) {
-    let target = ConnectRequest {
-        host: plan.host.clone(),
-        preset: plan.preset_override.clone(),
-        launch: plan.launch.clone(),
-        profile: plan.profile.clone(),
-        ..ConnectRequest::default()
-    };
+/// Starts a link's connect as a tile click does, so a link gets the tile's wake, trust and error
+/// surfaces, waking first on `wake`. This device's own host is never dialed: its shelf opens and
+/// plays the link's title. Whether the host is this device is asked once, on a worker.
+fn dial_link(svc: &Svc, req: ConnectRequest, wake: bool, reload: &AsyncSetState<()>) {
     let (svc, reload) = (svc.clone(), reload.clone());
-    let wake = plan.wake && !target.host.mac.is_empty();
     let _ = std::thread::Builder::new()
         .name("pf-link".into())
-        .spawn(move || {
-            let here = target.host.pin().is_some_and(|fp| {
-                pf_client_core::trust::local::look_once(target.host.port, fp);
-                pf_client_core::trust::local::is_this_device(fp)
-            });
-            if here {
-                let host = target.host.clone();
-                library::open_library(
-                    &svc,
-                    ConnectRequest {
-                        host,
-                        ..ConnectRequest::default()
-                    },
-                );
-                if let Some(id) = &target.launch {
-                    library::launch_here(&svc, &target.host, id, &reload);
+        .spawn(move || match orchestrate::opens(req) {
+            Opens::Shelf(req) => {
+                library::open_library(&svc, req.clone());
+                if let Some(id) = &req.launch {
+                    library::launch_here(&svc, &req.host, id, &reload);
                 }
-                return;
             }
-            // With a MAC it takes the dial first wake path, so a sleeping host wakes instead
-            // of erroring — exactly what clicking its tile would do. The link's `launch=` id
-            // rides the request to the session (`--launch`).
-            let (ctx, ss, st) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-            connect::initiate(ctx, target, wake, ss, st);
+            Opens::Connect(req) => {
+                connect::initiate(&svc.ctx, req, wake, &svc.set_screen, &svc.set_status)
+            }
         });
 }

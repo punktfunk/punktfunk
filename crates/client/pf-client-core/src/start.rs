@@ -138,6 +138,19 @@ pub fn start_screen(settings: &Settings, known: &KnownHosts) -> Start {
     }
 }
 
+/// [`start_screen`], logged once for `surface` ("client", "console") with the default host and
+/// where it came from.
+pub fn start_screen_logged(settings: &Settings, known: &KnownHosts, surface: &str) -> Start {
+    let (default, source) = default_host_with_source(settings, known);
+    tracing::info!(
+        start_in = StartIn::parse(&settings.start_in).as_str(),
+        default = default.map_or("none", |i| known.hosts[i].name.as_str()),
+        source = source.as_str(),
+        "{surface} start"
+    );
+    start_screen(settings, known)
+}
+
 /// Clear an explicit default that names `id`. `true` = the caller must save. Called from
 /// Forget host and Forget pairing, where the record is about to stop being usable.
 pub fn clear_default(settings: &mut Settings, id: Option<&str>) -> bool {
