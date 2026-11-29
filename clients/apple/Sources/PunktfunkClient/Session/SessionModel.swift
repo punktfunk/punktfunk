@@ -268,6 +268,9 @@ final class SessionModel: ObservableObject {
     var onRingNav: ((RingNav) -> Void)?
     /// A connect the host parked for its operator: the view shows the approval wait.
     var onAwaitingApproval: ((StoredHost) -> Void)?
+    /// Runs as `disconnect` ends a session. A backgrounded scene gets no view updates, so the
+    /// Live Activity ends from here, not from a watched phase.
+    var onEnded: (() -> Void)?
     /// The saved record for a host as it is now, which a redial dials. Unset, a redial dials the
     /// copy its first dial took.
     var currentRecord: (@MainActor (StoredHost.ID) -> StoredHost?)?
@@ -988,6 +991,7 @@ final class SessionModel: ObservableObject {
         resizeIndicator = ResizeIndicator() // no stale target/timer into the next session
         picture = nil
         pictureText = ""
+        onEnded?()
     }
 
     /// Called (via the main actor) when the pump hits end-of-session: reads why off the ended

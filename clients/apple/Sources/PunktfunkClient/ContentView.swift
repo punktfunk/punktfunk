@@ -373,6 +373,7 @@ struct ContentView: View {
             applyStartScreen()
             #if os(iOS)
             SessionActivityController.sweepOrphans() // end any Activity a prior killed launch left
+            model.onEnded = { [liveActivity] in liveActivity.end() }
             #endif
         }
         // Deep links (widget quick-launch, Siri/Shortcuts): route into the SAME connect path a card
