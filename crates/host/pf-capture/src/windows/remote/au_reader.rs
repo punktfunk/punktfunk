@@ -112,10 +112,9 @@ impl<'a> AuView<'a> {
         }
     }
 
-    /// Copy `len` bytes at section offset `off` into `into`, which ends `len` long. Stale bytes
-    /// in `into` are overwritten, so only growth past its length is zero-filled first. `false`
-    /// when the range is not inside the heap the header declares — a writer's index is never
-    /// trusted.
+    /// Copy `len` bytes at section offset `off` into `into`, which ends `len` long and holds
+    /// nothing else. No byte is zero-filled first. `false` when the range is not inside the heap
+    /// the header declares — a writer's index is never trusted.
     fn copy_heap(&self, off: u32, len: u32, into: &mut Vec<u8>) -> bool {
         let h = self.header();
         let (heap_off, heap_len) = (h.heap_offset as usize, h.heap_bytes as usize);
@@ -127,9 +126,8 @@ impl<'a> AuView<'a> {
         if !inside {
             return false;
         }
-        into.resize(len, 0);
         // The slot naming this range is READING, so the driver does not write it meanwhile.
-        self.mem.copy_to_slice(off, into);
+        self.mem.copy_to_uninit(off, len, into);
         true
     }
 }
