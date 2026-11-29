@@ -481,10 +481,10 @@ fn release_unrendered(codec: &MediaCodec, index: usize) {
 
 /// The arrival path: only the pass's newest output renders, at once, and only when core shows
 /// it; every other output is released unrendered.
-fn arrival(ctx: &Ctx, ready: Vec<OutputReady>, shows: &mut dyn FnMut(u64) -> bool) -> Routed {
+fn arrival(ctx: &Ctx, ready: &mut Vec<OutputReady>, shows: &mut dyn FnMut(u64) -> bool) -> Routed {
     let mut r = Routed::default();
     let last = ready.len().saturating_sub(1);
-    for (i, o) in ready.into_iter().enumerate() {
+    for (i, o) in ready.drain(..).enumerate() {
         let present = shows(o.pts_us);
         let render = i == last && present;
         match ctx.codec.release_output_buffer_by_index(o.index, render) {
@@ -569,7 +569,7 @@ impl Sink for SurfaceViewSink {
     fn on_outputs(
         &mut self,
         ctx: &Ctx,
-        ready: Vec<OutputReady>,
+        ready: &mut Vec<OutputReady>,
         shows: &mut dyn FnMut(u64) -> bool,
     ) -> Routed {
         let Some(t) = self.timeline.as_mut() else {
@@ -583,7 +583,7 @@ impl Sink for SurfaceViewSink {
             rendered: 0,
         };
         t.outputs += ready.len() as u64;
-        for o in ready {
+        for o in ready.drain(..) {
             if shows(o.pts_us) {
                 let dropped = t.submit(codec, o.index, o.pts_us, o.decoded_ns, o.decoded_mono_ns);
                 r.skipped += dropped;

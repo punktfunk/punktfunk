@@ -47,12 +47,12 @@ pub(super) trait Sink {
     /// The sink paces against the vsync clock (every sink but the SurfaceView arrival path).
     fn needs_clock(&self) -> bool;
 
-    /// Route one pass's decoded outputs, in pts order. `shows` folds each through core's freeze
-    /// and must see every output, even one newest-wins discards.
+    /// Route one pass's decoded outputs, in pts order, draining `ready`. `shows` folds each
+    /// through core's freeze and must see every output, even one newest-wins discards.
     fn on_outputs(
         &mut self,
         ctx: &Ctx,
-        ready: Vec<OutputReady>,
+        ready: &mut Vec<OutputReady>,
         shows: &mut dyn FnMut(u64) -> bool,
     ) -> Routed;
 

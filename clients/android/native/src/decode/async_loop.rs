@@ -517,6 +517,7 @@ fn run_codec(
     // when the pump, audio and feeder threads have registered their tids too.
     client.register_hot_thread();
 
+    let mut completes = Vec::new();
     while !shutdown.load(Ordering::Relaxed)
         && !state.fatal
         && !state.wedged
@@ -532,7 +533,10 @@ fn run_codec(
         let work_t0 = Instant::now();
         // Coalesce every event already queued into this one work pass — correct newest-only
         // presentation across a decode burst, and batched feeding.
-        let mut pass = Pass::default();
+        let mut pass = Pass {
+            present_completes: std::mem::take(&mut completes),
+            ..Pass::default()
+        };
         for ev in ev0
             .into_iter()
             .chain(std::iter::from_fn(|| ev_rx.try_recv().ok()))
@@ -554,6 +558,9 @@ fn run_codec(
             }
         }
         state.housekeeping(&ctx, had_output, &pass);
+        // Only the completion list's capacity carries over: `apply` ran each one.
+        completes = pass.present_completes;
+        completes.clear();
     }
     // A decoder that hung or failed under a tail does not get that tail again.
     let tail = state.trial.tail();
@@ -1800,9 +1807,8 @@ impl State {
             return;
         }
         self.note_decode_stage(ctx);
-        let ready = std::mem::take(&mut self.ready);
         let flags = &mut self.recovery_flags;
-        let routed = self.sink.on_outputs(ctx, ready, &mut |pts_us| {
+        let routed = self.sink.on_outputs(ctx, &mut self.ready, &mut |pts_us| {
             shows(&ctx.client, take_flags(flags, pts_us))
         });
         self.rendered += routed.rendered;

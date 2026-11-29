@@ -209,7 +209,7 @@ struct CallbackCtx {
 
 impl CallbackCtx {
     /// Common tail of both callback flavours: update the grid estimate, publish, pulse, re-arm.
-    fn tick(&self, frame_time_ns: i64, timelines: Vec<FrameTimeline>) {
+    fn tick(&self, frame_time_ns: i64, timelines: &[FrameTimeline]) {
         let prev = self
             .shared
             .last_vsync_ns
@@ -253,7 +253,7 @@ impl CallbackCtx {
             );
         }
         let old = self.shared.period_ns.load(Ordering::Relaxed);
-        if let Some(period) = smoothed_period(old, &timelines, frame_time_ns, prev) {
+        if let Some(period) = smoothed_period(old, timelines, frame_time_ns, prev) {
             self.shared.period_ns.store(period, Ordering::Relaxed);
         }
         if !timelines.is_empty() {
@@ -262,7 +262,8 @@ impl CallbackCtx {
                 .timelines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *g = timelines;
+            g.clear();
+            g.extend_from_slice(timelines);
         }
         (self.on_tick)();
         if !self.shared.stop.load(Ordering::Relaxed) {
@@ -284,13 +285,18 @@ impl CallbackCtx {
     }
 }
 
-/// API 33+ trampoline: harvest the frame timelines, then the common tick. Panic-free (an unwind
-/// out of an `extern "C"` fn aborts).
+/// API 33+ trampoline: harvest up to eight frame timelines onto the stack, then the common tick.
+/// Panic-free (an unwind out of an `extern "C"` fn aborts).
 unsafe extern "C" fn on_vsync(data: *const c_void, ud: *mut c_void) {
     // SAFETY: `ud` is the thread's `CallbackCtx`, alive for the whole poll loop (see struct doc).
     let ctx = unsafe { &*(ud as *const CallbackCtx) };
     let api = &ctx.api;
-    let (mut frame_time, mut timelines) = (now_monotonic_ns(), Vec::new());
+    let mut frame_time = now_monotonic_ns();
+    let mut timelines = [FrameTimeline {
+        expected_present_ns: 0,
+        deadline_ns: 0,
+    }; 8];
+    let mut count = 0;
     // SAFETY: `data` is the platform's callback payload, valid for this invocation; the accessors
     // were resolved together with `post_vsync` (same API level) and are only called when present.
     unsafe {
@@ -303,26 +309,25 @@ unsafe extern "C" fn on_vsync(data: *const c_void, ud: *mut c_void) {
             api.fcd_expected_present,
             api.fcd_deadline,
         ) {
-            let len = len_f(data).min(8);
+            let len = len_f(data).min(timelines.len());
             // From the PREFERRED index on: earlier timelines are ones the platform already
             // considers missed for a frame starting now.
             let start = pref_f(data).min(len);
-            timelines = (start..len)
-                .map(|i| FrameTimeline {
-                    expected_present_ns: exp_f(data, i),
-                    deadline_ns: dl_f(data, i),
-                })
-                .collect();
+            for (slot, i) in timelines.iter_mut().zip(start..len) {
+                slot.expected_present_ns = exp_f(data, i);
+                slot.deadline_ns = dl_f(data, i);
+                count += 1;
+            }
         }
     }
-    ctx.tick(frame_time, timelines);
+    ctx.tick(frame_time, &timelines[..count]);
 }
 
 /// API 29 fallback trampoline: vsync instant only.
 unsafe extern "C" fn on_frame64(frame_time_ns: i64, ud: *mut c_void) {
     // SAFETY: `ud` is the thread's `CallbackCtx` (see `on_vsync`).
     let ctx = unsafe { &*(ud as *const CallbackCtx) };
-    ctx.tick(frame_time_ns, Vec::new());
+    ctx.tick(frame_time_ns, &[]);
 }
 
 /// The clock: a dedicated looper thread the choreographer calls back on. Dropping stops + joins.
