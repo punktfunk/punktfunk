@@ -932,10 +932,12 @@ impl MediaSender {
     }
 
     /// One send of the packets in `run`, cut at `segment`, marked as video as [`send_marked`]
-    /// marks. Where the mark applies the kernel gathers the run from the packets themselves.
-    /// quinn-udp's send takes one buffer, so a run of more than one is copied into `staging`.
-    /// `Err` is `WouldBlock` or a full queue ([`queue_full`]); any other refusal is logged and
-    /// the run counts as sent, lost on the way.
+    /// marks. On Linux the kernel gathers a marked packet or an unmarked run from the packets
+    /// themselves; an unmarked one carries TOS 0, as quinn-udp's send does. quinn-udp's send
+    /// takes one buffer, so elsewhere, or after a gathered send refused for any reason but a
+    /// full buffer, a run of more than one is copied into `staging`. `Err` is `WouldBlock` or a
+    /// full queue ([`queue_full`]); any other refusal is logged and the run counts as sent, lost
+    /// on the way.
     fn transmit(
         &self,
         to: SocketAddr,
@@ -943,23 +945,34 @@ impl MediaSender {
         run: &[&[u8]],
         segment: Option<usize>,
     ) -> std::io::Result<()> {
-        // Whether the gathered send went out, where the mark applies.
+        // The gathered send's result, where one was tried. Unmarked, its TOS is 0, as quinn-udp
+        // writes: the socket's own TOS is the newest session's mark, maybe another peer's.
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        let marked =
-            (run.len() <= GATHER_MAX && super::qos::dscp_enabled_for(Some(to))).then(|| {
+        let gathered = {
+            let marked = super::qos::dscp_enabled_for(Some(to));
+            let tos = if marked {
+                (super::MediaClass::Video.dscp() << 2) as u8
+            } else {
+                0
+            };
+            (run.len() <= GATHER_MAX && (marked || run.len() > 1)).then(|| {
                 let mut iov = [std::io::IoSlice::new(&[]); GATHER_MAX];
                 for (slot, p) in iov.iter_mut().zip(run) {
                     *slot = std::io::IoSlice::new(p);
                 }
-                let tos = (super::MediaClass::Video.dscp() << 2) as u8;
                 let iov = &iov[..run.len()];
                 super::udp::send_gathered_with_tos(&self.socket, to, from, iov, segment, tos)
-                    .is_ok()
-            });
+            })
+        };
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let marked = None;
-        if marked == Some(true) {
-            return Ok(());
+        let gathered: Option<std::io::Result<()>> = None;
+        match &gathered {
+            Some(Ok(())) => return Ok(()),
+            // quinn-udp's send would find the same full buffer: no copy, no second call.
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            _ => {}
         }
         let mut staging = None;
         let contents = match run {
@@ -989,8 +1002,8 @@ impl MediaSender {
             }
             r => r,
         };
-        match marked {
-            // Refused marked, the run leaves through quinn-udp as `send_marked` falls back.
+        match gathered {
+            // Refused gathered, the run leaves through quinn-udp as `send_marked` falls back.
             Some(_) => quinn(),
             None => send_marked(&self.socket, &t, super::MediaClass::Video, quinn),
         }
@@ -1936,11 +1949,28 @@ mod tests {
                     let contiguous = recv(packets.len());
                     let iov: Vec<std::io::IoSlice> =
                         packets.iter().map(|p| std::io::IoSlice::new(p)).collect();
-                    send_gathered_with_tos(&tx, to, Some(to.ip()), &iov, segment, 0xA0).unwrap();
+                    let gather = |tos| {
+                        send_gathered_with_tos(&tx, to, Some(to.ip()), &iov, segment, tos).unwrap()
+                    };
+                    gather(0xA0);
                     let gathered = recv(packets.len());
-                    let sent: Vec<_> = packets.into_iter().map(|p| (p, 0xA0)).collect();
+                    // The socket's own TOS, as another session's mark leaves it, is not used.
+                    let opt = socket2::SockRef::from(&tx);
+                    if to.is_ipv4() {
+                        opt.set_tos_v4(0xA0).unwrap();
+                    } else {
+                        opt.set_tclass_v6(0xA0).unwrap();
+                    }
+                    gather(0);
+                    let bare = recv(packets.len());
+                    let sent: Vec<_> = packets.iter().map(|p| (p.clone(), 0xA0)).collect();
+                    let unmarked: Vec<_> = packets.into_iter().map(|p| (p, 0)).collect();
                     assert_eq!(contiguous, sent, "{ip}, {lens:?}: one datagram a packet");
                     assert_eq!(gathered, contiguous, "{ip}, {lens:?}");
+                    assert_eq!(
+                        bare, unmarked,
+                        "{ip}, {lens:?}: TOS 0 over the socket's mark"
+                    );
                 }
                 rx.set_nonblocking(true).unwrap();
                 assert!(
