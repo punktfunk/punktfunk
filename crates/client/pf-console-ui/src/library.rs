@@ -231,6 +231,8 @@ pub(crate) struct LibrarySnapshot {
     pub stale: Stale,
     pub generation: u64,
     pub edits: u64,
+    /// The host whose list this is.
+    pub host: String,
 }
 
 /// One poster, decoded and ready to draw, on its way from a worker thread to the shell.
@@ -350,7 +352,8 @@ impl LibraryShared {
     }
 
     /// `req`'s titles → carousel (empty = empty scene); dropped for any other fetch. Clears
-    /// cached staleness.
+    /// cached staleness. A title the list on hand marks running stays so until the next
+    /// [`Self::set_running`].
     ///
     /// Launchers move to the front, host title order kept within each group. Grouping here
     /// so cursor math, the art pump, and [`GridShape`] all see the same prefix.
@@ -380,11 +383,23 @@ impl LibraryShared {
         // no plugins keeps its empty copy, and gets the tile beside it.
         let empty = games.is_empty();
         games.insert(0, desktop_tile());
-        order(&mut games);
         let mut s = self.0.lock().unwrap();
         if s.req != *req {
             return;
         }
+        // The list on hand is this host's (`begin` clears another's). A title it marked running
+        // stays so, and leads, until the next `/status` read: a refreshed list carries no state.
+        let up: HashMap<&str, bool> = (s.games.iter())
+            .filter(|g| g.running)
+            .map(|g| (g.id.as_str(), g.endable))
+            .collect();
+        for g in &mut games {
+            if let Some(&endable) = up.get(g.id.as_str()) {
+                g.running = true;
+                g.endable = endable;
+            }
+        }
+        order(&mut games);
         s.phase = if empty {
             LibraryPhase::Empty
         } else {
@@ -589,6 +604,7 @@ impl LibraryShared {
             stale: s.stale,
             generation: s.generation,
             edits: s.edits,
+            host: s.req.host.clone(),
         }
     }
 
@@ -822,6 +838,53 @@ mod tests {
         let after = shared.snapshot();
         assert!(after.games.iter().all(|g| !g.running));
         assert!(after.generation > gen_before, "a real change does re-sync");
+    }
+
+    /// A refreshed list carries no running state. Until the next `/status` read the titles the
+    /// list on hand marked running keep the badge and the lead; another host's list keeps none.
+    #[test]
+    fn a_refreshed_list_keeps_the_running_titles_until_the_next_status_read() {
+        let g = |title: &str| LibraryGame {
+            id: format!("steam:{title}"),
+            title: title.to_string(),
+            store: "steam".into(),
+            launcher: false,
+            icon: String::new(),
+            platform: None,
+            developer: None,
+            year: None,
+            genres: Vec::new(),
+            stats: None,
+            running: false,
+            endable: false,
+            install: None,
+            overrides: None,
+        };
+        let shared = LibraryShared::default();
+        shared.set_games(&shared.req(), vec![g("Celeste"), g("Tunic")]);
+        let mut up = running(&["steam:Tunic"], "running");
+        up[0].endable = true;
+        shared.set_running(&up);
+
+        shared.set_games(&shared.req(), vec![g("Celeste"), g("Rez"), g("Tunic")]);
+        let snap = shared.snapshot();
+        let titles: Vec<&str> = snap.games.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Desktop", "Tunic", "Celeste", "Rez"],
+            "Tunic still leads"
+        );
+        assert!(
+            snap.games[1].running && snap.games[1].endable,
+            "the badge and End Game stay"
+        );
+
+        shared.begin(&RequestKey::new("another host"));
+        shared.set_games(&shared.req(), vec![g("Tunic")]);
+        assert!(
+            shared.snapshot().games.iter().all(|g| !g.running),
+            "another host's list took this host's badge"
+        );
     }
 
     fn running(ids: &[&str], state: &str) -> Vec<pf_client_core::library::RunningGame> {

@@ -54,6 +54,7 @@ pub(crate) const DOOR: &[(&str, &str)] = &[
     // The box's library copy, which every client reads; its writes are the owner's.
     ("GET", "library"),
     ("GET", "library/page"),
+    ("GET", "library/changes"),
     ("GET", "library/art/*"),
 ];
 

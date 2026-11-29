@@ -476,7 +476,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 76
+#define PUNKTFUNK_ABI_VERSION 77
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1681,6 +1681,11 @@ typedef struct PunktfunkDemoHost PunktfunkDemoHost;
 // Opaque handle: one elementary stream's [`H265Concealer`]. The type lives in another crate,
 // so the header needs a core-owned name for it.
 typedef struct PunktfunkH265Concealer PunktfunkH265Concealer;
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// One host's library changes, watched for a shell: from [`punktfunk_library_watch_open`].
+typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
+#endif
 
 // Opaque session handle. C sees only the pointer.
 typedef struct PunktfunkSession PunktfunkSession;
@@ -4426,6 +4431,53 @@ PunktfunkStatus punktfunk_mgmt_request(const char *host,
 // # Safety
 // `body`/`len` are exactly what one `punktfunk_mgmt_request` wrote, freed once.
 void punktfunk_mgmt_body_free(uint8_t *body, uintptr_t len);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Watches the library of the host at `host:port`, the stream port, as this device's identity,
+// refusing any host but `pin_sha256`, from `since`: the `event_seq` of the library page the
+// shell shows. Open one only when that page carried `event_seq`. On `OK` the watch is in
+// `*out`. One thread calls [`punktfunk_library_watch_next`] in a loop, fetching the library
+// again on each `OK`, and calls [`punktfunk_library_watch_close`] after its loop.
+//
+// # Safety
+// `host`/`client_cert_pem`/`client_key_pem` are NUL-terminated UTF-8; `pin_sha256` is valid for
+// 32 bytes; `out` is writable.
+PunktfunkStatus punktfunk_library_watch_open(const char *host,
+                                             uint16_t port,
+                                             const char *client_cert_pem,
+                                             const char *client_key_pem,
+                                             const uint8_t *pin_sha256,
+                                             uint64_t since,
+                                             PunktfunkLibraryWatch **out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Waits up to `timeout_ms`, 1000 at most, for a change. `OK`: the library changed since the
+// last `OK`, so fetch it again; changes made during that fetch answer the next call. `NO_FRAME`:
+// nothing yet. `UNSUPPORTED`: the host has no change route or no longer serves this device, so
+// stop calling. The watch reconnects by itself after any other failure.
+//
+// # Safety
+// `w` is a live watch from [`punktfunk_library_watch_open`], used by one thread.
+PunktfunkStatus punktfunk_library_watch_next(PunktfunkLibraryWatch *w, uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The seq the watch resumes from, for a watch opened later on the same host; 0 for NULL.
+//
+// # Safety
+// `w` is NULL or a live watch from [`punktfunk_library_watch_open`].
+uint64_t punktfunk_library_watch_cursor(const PunktfunkLibraryWatch *w);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Ends the watch and frees it. NULL is a no-op.
+//
+// # Safety
+// `w` is NULL or a live watch from [`punktfunk_library_watch_open`], closed once, by the
+// thread that calls its `next`.
+void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
 // Create an HEVC reference concealer for one elementary stream (IDR first). Free with

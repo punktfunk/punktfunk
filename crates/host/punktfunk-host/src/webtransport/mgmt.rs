@@ -62,8 +62,8 @@ const MAX_BODY: usize = 1024 * 1024;
 /// Requests in flight on one tunnel. The HTTPS lane gives a page 32 (`https::MAX_H2_STREAMS`);
 /// a library's covers queue behind it.
 const MAX_STREAMS: usize = 16;
-/// Tunnels one address may hold open. A page needs one.
-const MAX_SESSIONS_PER_IP: usize = 4;
+/// Tunnels one address, or one paired device, may hold open. A page needs one.
+const MAX_TUNNELS: usize = 4;
 /// A tunnel with nothing in flight for this long is closed; the page reopens on its next call.
 const IDLE: Duration = Duration::from_secs(60);
 /// A request must arrive whole within this, or its stream is answered 408 and released. Without
@@ -91,26 +91,37 @@ pub(crate) fn publish_router(app: Router) {
     let _ = ROUTER.set(app);
 }
 
-static SESSIONS: LazyLock<Mutex<HashMap<IpAddr, usize>>> = LazyLock::new(Default::default);
+static SESSIONS: LazyLock<Mutex<HashMap<Holder, usize>>> = LazyLock::new(Default::default);
 
-/// One source's share of [`MAX_SESSIONS_PER_IP`], released on drop. A public IPv6 peer's
-/// source is its /64.
-struct IpSlot(IpAddr);
+/// Whose share of [`MAX_TUNNELS`] a tunnel takes. A public IPv6 address counts as its /64, so a
+/// home LAN on IPv6 would share four tunnels: a paired device counts as itself instead.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Holder {
+    Address(IpAddr),
+    /// The fingerprint a connection proved, once the caller found it paired.
+    Device(String),
+}
 
-impl IpSlot {
-    fn take(ip: IpAddr) -> Option<IpSlot> {
-        let ip = punktfunk_core::provenance::limit_key(ip);
+/// One holder's share of [`MAX_TUNNELS`], released on drop.
+struct TunnelSlot(Holder);
+
+impl TunnelSlot {
+    fn take(holder: Holder) -> Option<TunnelSlot> {
+        let holder = match holder {
+            Holder::Address(ip) => Holder::Address(punktfunk_core::provenance::limit_key(ip)),
+            device => device,
+        };
         let mut m = SESSIONS.lock().expect("tunnel slots");
-        let n = m.entry(ip).or_insert(0);
-        if *n >= MAX_SESSIONS_PER_IP {
+        let n = m.entry(holder.clone()).or_insert(0);
+        if *n >= MAX_TUNNELS {
             return None;
         }
         *n += 1;
-        Some(IpSlot(ip))
+        Some(TunnelSlot(holder))
     }
 }
 
-impl Drop for IpSlot {
+impl Drop for TunnelSlot {
     fn drop(&mut self) {
         let mut m = SESSIONS.lock().expect("tunnel slots");
         if let Some(n) = m.get_mut(&self.0) {
@@ -132,7 +143,7 @@ pub(super) async fn serve(connection: Connection, serving: &Serving) -> Result<(
         );
         return Ok(());
     };
-    let Some(_slot) = IpSlot::take(peer.ip()) else {
+    let Some(_slot) = TunnelSlot::take(Holder::Address(peer.ip())) else {
         tracing::warn!(%peer, "management tunnel refused: too many from this address");
         connection.close(
             VarInt::from_u32(REFUSED),
@@ -177,10 +188,13 @@ pub(crate) async fn tunnel(
 
 /// A `punktfunk/2` connection opened for management: `first` is its first stream, its type
 /// already read. Every later stream must be typed management too; [`tunnel`]'s caps apply.
+/// `device` is the paired fingerprint the connection proved: it counts against that device's
+/// share rather than its address's.
 pub(crate) async fn serve_quic(
     conn: quinn::Connection,
     first: (quinn::SendStream, quinn::RecvStream),
     local: SocketAddr,
+    device: Option<String>,
 ) -> Result<()> {
     let peer = conn.remote_address();
     let refuse = |why: &[u8]| conn.close(quinn::VarInt::from_u32(REFUSED), why);
@@ -188,8 +202,9 @@ pub(crate) async fn serve_quic(
         refuse(b"the management API is not up yet");
         return Ok(());
     };
-    let Some(_slot) = IpSlot::take(peer.ip()) else {
-        tracing::warn!(%peer, "management connection refused: too many from this address");
+    let holder = device.map_or(Holder::Address(peer.ip()), Holder::Device);
+    let Some(_slot) = TunnelSlot::take(holder) else {
+        tracing::warn!(%peer, "management connection refused: too many from this address or device");
         refuse(b"too many management tunnels from this address");
         return Ok(());
     };
@@ -599,18 +614,33 @@ mod tests {
 
     #[test]
     fn a_fifth_tunnel_from_one_address_is_refused() {
+        let take = |ip: IpAddr| TunnelSlot::take(Holder::Address(ip));
         let ip: IpAddr = "10.9.8.7".parse().unwrap();
-        let held: Vec<IpSlot> = (0..MAX_SESSIONS_PER_IP)
-            .map(|_| IpSlot::take(ip).expect("within the cap"))
+        let held: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| take(ip).expect("within the cap"))
             .collect();
-        assert!(IpSlot::take(ip).is_none(), "one over the cap");
+        assert!(take(ip).is_none(), "one over the cap");
         let other: IpAddr = "10.9.8.8".parse().unwrap();
-        assert!(
-            IpSlot::take(other).is_some(),
-            "another address is not charged"
-        );
+        assert!(take(other).is_some(), "another address is not charged");
         drop(held);
-        assert!(IpSlot::take(ip).is_some(), "released on drop");
+        assert!(take(ip).is_some(), "released on drop");
+    }
+
+    /// A public IPv6 /64 is a whole home LAN: each paired device on it holds its own share.
+    #[test]
+    fn paired_devices_on_one_v6_prefix_hold_a_share_each() {
+        let address = |ip: &str| TunnelSlot::take(Holder::Address(ip.parse().unwrap()));
+        let device = |fp: &str| TunnelSlot::take(Holder::Device(fp.into()));
+        let lan: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| address("2a01:db8:7:2::a").expect("within the cap"))
+            .collect();
+        assert!(address("2a01:db8:7:2::b").is_none(), "one /64, one share");
+        let mine: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| device("aa").expect("its own share"))
+            .collect();
+        assert!(device("aa").is_none(), "a device's share is capped too");
+        assert!(device("bb").is_some(), "another device is not charged");
+        drop((lan, mine));
     }
 
     /// Only the headers a browser's `fetch` could have sent reach the router. `host`, the
@@ -942,6 +972,84 @@ mod tests {
         assert_eq!(replies[0], (200, mine));
         assert_eq!(replies[1], (200, r#"{"a":1}"#.to_string()));
         assert_eq!(replies[2], (200, "gone".to_string()));
+    }
+
+    /// Core's library watch through this tunnel: frames arrive as the host sends them, and a
+    /// stream that ends is opened again from the last seq read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_core_library_watch_resumes_through_the_tunnel() {
+        use axum::response::sse::{Event, Sse};
+        use axum::response::IntoResponse;
+        use futures_util::StreamExt;
+        use punktfunk_core::client::library_watch::{LibraryWatch, Next};
+        use punktfunk_core::quic::endpoint;
+        use punktfunk_core::quic::v2::{io, registry};
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = asked.clone();
+        // The first stream sends a change and ends. The next sends one and stays open, so the
+        // watch hears it only if the tunnel passes frames as they come.
+        let changes = move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(q.unwrap_or_default());
+                seen.len() == 1
+            };
+            async move {
+                let event = |id: u64, kind: &str| {
+                    Ok(Event::default().id(id.to_string()).event(kind).data("{}"))
+                };
+                let frames: Vec<Result<Event, std::convert::Infallible>> = match first {
+                    true => vec![event(6, "library.changed"), event(7, "live")],
+                    false => vec![event(7, "live"), event(8, "library.changed")],
+                };
+                let open = futures_util::stream::iter(frames);
+                match first {
+                    true => Sse::new(open).into_response(),
+                    false => Sse::new(open.chain(futures_util::stream::pending())).into_response(),
+                }
+            }
+        };
+        let router = Router::new().route("/api/v1/library/changes", get(changes));
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let (server, _media) = endpoint::server_shared(
+            loopback,
+            &cert,
+            &key,
+            Duration::from_secs(8),
+            &[registry::ALPN],
+        )
+        .unwrap();
+        let bind = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (tx, mut rx) = conn.accept_bi().await.unwrap();
+            assert_eq!(
+                io::read_stream_type(&mut rx).await.unwrap(),
+                registry::STREAM_MANAGEMENT
+            );
+            let _ = tunnel_quic(conn, (tx, rx), router, bind).await;
+        });
+        let (me_cert, me_key) = endpoint::generate_identity().unwrap();
+        let (first, cursor) = tokio::task::spawn_blocking(move || {
+            let id = (me_cert.as_str(), me_key.as_str());
+            let mut watch = LibraryWatch::open("127.0.0.1", bind.port(), id, None, 5).unwrap();
+            let first = watch.next(Duration::from_secs(10));
+            let open = watch.next(Duration::from_secs(10));
+            assert_eq!(open, Next::Changed, "a change on a stream still open");
+            assert_eq!(watch.next(Duration::from_millis(300)), Next::Idle);
+            let asked = asked.lock().unwrap().clone();
+            assert_eq!(
+                asked,
+                ["since=5", "since=7"],
+                "resumed from the last seq read"
+            );
+            (first, watch.cursor())
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, Next::Changed);
+        assert_eq!(cursor, 8);
     }
 
     fn parse_reply(all: &[u8]) -> (u16, Vec<(String, String)>, Vec<u8>) {

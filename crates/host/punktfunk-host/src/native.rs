@@ -1064,7 +1064,13 @@ async fn serve_session(
                 .local_ip()
                 .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into());
             let local = std::net::SocketAddr::new(ip, opts.port);
-            crate::webtransport::mgmt::serve_quic(conn.quic().clone(), (send, recv), local).await?;
+            // A paired device's connections count against it, not its address: a home LAN on
+            // IPv6 is one /64.
+            let device = punktfunk_core::quic::endpoint::peer_fingerprint(conn.quic())
+                .map(hex::encode)
+                .filter(|fp| np.effective(fp, crate::clock::unix_secs()).is_some());
+            let quic = conn.quic().clone();
+            crate::webtransport::mgmt::serve_quic(quic, (send, recv), local, device).await?;
             return Ok(Served::Management);
         }
         link::Accepted::Stream(send, recv) => (send, link::CtlReader::new(recv)),

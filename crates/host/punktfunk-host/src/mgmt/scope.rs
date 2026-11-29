@@ -112,6 +112,7 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
         Scope::ProfileExec,
     ),
     ("GET", "/api/v1/events", Scope::Host),
+    ("GET", "/api/v1/library/changes", Scope::Host),
     ("POST", "/api/v1/events/relay", Scope::Host),
     ("POST", "/api/v1/game/end", Scope::ProfileData),
     // A held launch waits on the plugins that release it.

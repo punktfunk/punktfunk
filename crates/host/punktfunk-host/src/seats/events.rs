@@ -12,11 +12,11 @@
 //!
 //! The door lists the box's copy of the owner's library, which the supervisor writes on a tick.
 //! The owner's `library.changed` goes out once that copy has the change ([`sync_library`]),
-//! so a client that re-reads on the event reads the change.
+//! so a client that re-reads on the event reads the change. The door adds a seat-less one of its
+//! own whenever the copy moves ([`announce_copy`]): that one reaches paired devices.
 
 use crate::events::{EventKind, HostEvent};
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, Read};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ const TICK: Duration = Duration::from_secs(3);
 
 /// Tails every running seat's events into this host's bus, for the host's lifetime. `kinds` is
 /// the stream's `&kinds=` filter, empty for all of them. Windows asks the service only while
-/// seats are on.
+/// seats are on. On Linux each tick also announces a moved library copy ([`announce_copy`]).
 pub(crate) fn fan_in(kinds: &'static str) {
     std::thread::Builder::new()
         .name("seat-events".into())
@@ -51,6 +51,9 @@ pub(crate) fn fan_in(kinds: &'static str) {
             let mut tails: HashMap<String, std::thread::JoinHandle<()>> = HashMap::new();
             loop {
                 tails.retain(|_, tail| !tail.is_finished());
+                if cfg!(target_os = "linux") {
+                    announce_copy();
+                }
                 if cfg!(windows) && !super::enabled() {
                     std::thread::sleep(TICK);
                     continue;
@@ -127,11 +130,11 @@ fn tail(
     let games = (!seat.kind.is_owner())
         .then(|| games_of(seat.clone()))
         .flatten();
-    for (event, data) in frames(std::io::BufReader::new(body)) {
-        if event == "dropped" || event == "live" {
+    for frame in punktfunk_core::sse::frames(std::io::BufReader::new(body)) {
+        if frame.event == "dropped" || frame.event == "live" {
             continue;
         }
-        let Ok(ev) = serde_json::from_str::<HostEvent>(&data) else {
+        let Ok(ev) = serde_json::from_str::<HostEvent>(&frame.data) else {
             continue;
         };
         cursors
@@ -151,6 +154,7 @@ fn tail(
         }
         if cfg!(target_os = "linux") && levels(&ev, seat.kind.is_owner()) {
             sync_library();
+            announce_copy();
         }
         let ev = crate::events::bus().emit_from(ev.kind, Some(profile.clone()));
         if let (Take::HandOn, Some(games)) = (what, &games)
@@ -202,6 +206,29 @@ fn sync_library() {
     if let Err(error) = super::call(pf_seats::ipc::Command::SyncLibrary) {
         tracing::debug!(code = ?error.code, error = %error.message, "box library not synced ahead of its change");
     }
+}
+
+/// The stamp of the box's library copy the door last looked at.
+static ANNOUNCED: Mutex<Option<crate::library::Stamps>> = Mutex::new(None);
+
+/// A seat-less `library.changed` once the box's copy moved. The supervisor also rewrites it on
+/// a tick of its own, with no event, and a device hears of the door's library from these alone.
+fn announce_copy() {
+    let now = crate::library::copy_stamp(&pf_paths::seat::library_dir());
+    if moved(&ANNOUNCED, now) {
+        crate::events::emit(EventKind::LibraryChanged {
+            source: "box".into(),
+        });
+    }
+}
+
+/// Whether `now` differs from the stamp `last` holds, which then holds `now`. The first stamp
+/// moves nothing: a list fetched before this host started is another bus's.
+fn moved(last: &Mutex<Option<crate::library::Stamps>>, now: crate::library::Stamps) -> bool {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    let moved = last.as_ref().is_some_and(|was| *was != now);
+    *last = Some(now);
+    moved
 }
 
 /// What `seat`'s host lists of its own, to the library's writer as `profile`'s: this host on
@@ -359,42 +386,6 @@ fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool
     super::forward_within(owner, call, timeout).is_some()
 }
 
-/// The most a seat's stream may send between two blank lines. A seat host runs as a guest, and
-/// the door's memory serves the whole box: past this the tail ends.
-const FRAME_LIMIT: u64 = 1 << 20;
-
-/// The `(event, data)` of each SSE frame in `reader`, in order. Ends with the stream, or at a
-/// frame longer than [`FRAME_LIMIT`].
-fn frames(mut reader: impl std::io::BufRead) -> impl Iterator<Item = (String, String)> {
-    std::iter::from_fn(move || {
-        let (mut event, mut data) = (String::new(), Vec::new());
-        let (mut raw, mut left) = (Vec::new(), FRAME_LIMIT);
-        loop {
-            raw.clear();
-            let n = (&mut reader).take(left).read_until(b'\n', &mut raw).ok()?;
-            if raw.last() != Some(&b'\n') {
-                return None;
-            }
-            left -= n as u64;
-            let line = std::str::from_utf8(&raw).ok()?;
-            let line = line.strip_suffix('\n').unwrap_or(line);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.is_empty() {
-                if event.is_empty() && data.is_empty() {
-                    left = FRAME_LIMIT;
-                    continue;
-                }
-                return Some((event, data.join("\n")));
-            }
-            if let Some(value) = line.strip_prefix("event:") {
-                event = value.trim().to_string();
-            } else if let Some(value) = line.strip_prefix("data:") {
-                data.push(value.strip_prefix(' ').unwrap_or(value).to_string());
-            }
-        }
-    })
-}
-
 /// How long a knock waits for the owner's host to come up before its hooks are skipped.
 const WAKE_WAIT: Duration = Duration::from_secs(120);
 
@@ -505,31 +496,28 @@ pub(crate) async fn relay_to_owner() {
 mod tests {
     use super::*;
 
+    /// A copy the supervisor wrote alone moves the stamp once; the next look at the same copy,
+    /// after a confirmed sync or on the following tick, moves nothing.
     #[test]
-    fn frames_split_on_the_blank_line_and_join_data_lines() {
-        let raw = "event: live\ndata: {\"live\":true}\n\nid: 7\nevent: library.changed\ndata: {\"a\":1,\ndata: \"b\":2}\n\n\n";
-        let got: Vec<_> = frames(std::io::Cursor::new(raw)).collect();
-        assert_eq!(
-            got,
-            vec![
-                ("live".to_string(), "{\"live\":true}".to_string()),
-                (
-                    "library.changed".to_string(),
-                    "{\"a\":1,\n\"b\":2}".to_string()
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_frame_past_the_limit_ends_the_stream() {
-        let long = "x".repeat(FRAME_LIMIT as usize);
-        let raw = format!("event: a\ndata: 1\n\ndata: {long}\n\nevent: b\ndata: 2\n\n");
-        let got: Vec<_> = frames(std::io::Cursor::new(raw)).collect();
-        assert_eq!(got, vec![("a".to_string(), "1".to_string())]);
-        let keep_alives = ":\n\n".repeat(FRAME_LIMIT as usize);
-        let raw = format!("{keep_alives}event: c\ndata: 3\n\n");
-        assert_eq!(frames(std::io::Cursor::new(raw)).count(), 1);
+    fn a_rewritten_library_copy_is_announced_once() {
+        let dir = crate::test_support::scratch();
+        let write = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write("library.json", "[]");
+        let last = Mutex::new(None);
+        let look = || moved(&last, crate::library::copy_stamp(&dir));
+        assert!(!look(), "the first look records");
+        assert!(!look(), "nothing written");
+        write("library.json", "[{\"id\":\"custom:a\"}]");
+        assert!(look(), "the supervisor's copy");
+        assert!(!look(), "the same copy, looked at again");
+        write("profiles.json", "{}");
+        assert!(!look(), "not a library file");
+        write("library-metadata/steam.json", "{}");
+        assert!(look(), "the metadata folder is the library's");
     }
 
     /// What the door originates goes to the owner; what a seat originates comes to the door.
