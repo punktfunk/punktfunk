@@ -91,13 +91,14 @@ impl AppModel {
                 };
                 self.unlock_prompt(req, fp_hex, *row, false, error, sender)
             }
-            Relisted::Gone => self
-                .hosts
-                .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
-                    trust::connect_reject_message(
-                        punktfunk_core::reject::RejectReason::ProfileLocked,
-                    )
-                }))),
+            Relisted::Gone | Relisted::Unknown => {
+                self.hosts
+                    .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
+                        trust::connect_reject_message(
+                            punktfunk_core::reject::RejectReason::ProfileLocked,
+                        )
+                    })))
+            }
         }
     }
 

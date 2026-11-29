@@ -323,16 +323,20 @@ pub fn ask(
 pub enum Relisted {
     /// Still listed: one more dial, as this row.
     Listed(Box<ListedProfile>),
-    /// No longer listed, or the list didn't come: the refusal stands.
+    /// No longer listed, or the host has no profiles now: the refusal stands, the pick goes.
     Gone,
+    /// The list came late or failed, so the host can't say: the refusal stands, the pick stays.
+    Unknown,
 }
 
 /// The host's list again, for profile `id`, by id or name ([`find`]). A seat host refuses a
 /// stale seat's profile as unknown too, so a connect reads the list before it gives up.
 /// `fetch` as for [`ask`].
 pub fn relist(id: &str, fetch: impl FnOnce() -> Option<Option<Vec<ListedProfile>>>) -> Relisted {
-    let rows = fetch().flatten().unwrap_or_default();
-    match find(&rows, id) {
+    let Some(listed) = fetch() else {
+        return Relisted::Unknown;
+    };
+    match find(&listed.unwrap_or_default(), id) {
         Some(row) => Relisted::Listed(Box::new(row.clone())),
         None => Relisted::Gone,
     }
@@ -1062,7 +1066,7 @@ mod tests {
             ),
             ("no longer listed", listed(&[&own]), Relisted::Gone),
             ("no profiles now", Some(None), Relisted::Gone),
-            ("late", late(), Relisted::Gone),
+            ("late", late(), Relisted::Unknown),
         ] {
             assert_eq!(relist("kid", || fetched), want, "{case}");
         }

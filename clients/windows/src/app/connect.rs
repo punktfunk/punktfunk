@@ -137,7 +137,8 @@ fn ask_then_connect(
 
 /// The host refused `id` as unknown. A seat host says so for a seat that went stale too, so its
 /// list is read again: while it still lists the profile, one more dial goes through the seat
-/// gate. Otherwise `give_up` shows the refusal.
+/// gate. Otherwise `give_up(forget)` shows the refusal, and drops the saved pick when the host
+/// no longer lists the profile.
 fn redial_profile(
     ctx: &Arc<AppCtx>,
     connect: Connect,
@@ -145,16 +146,18 @@ fn redial_profile(
     id: String,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    give_up: impl FnOnce() + Send + 'static,
+    give_up: impl FnOnce(bool) + Send + 'static,
 ) {
+    use pf_client_core::profiles::Relisted;
     let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     let _ = std::thread::Builder::new()
         .name("pf-profiles".into())
         .spawn(move || {
             let target = connect.request().clone();
-            let relisted = profiles::relisted(&ctx, &target, pin, &id);
-            let pf_client_core::profiles::Relisted::Listed(row) = relisted else {
-                return give_up();
+            let row = match profiles::relisted(&ctx, &target, pin, &id) {
+                Relisted::Listed(row) => row,
+                Relisted::Gone => return give_up(true),
+                Relisted::Unknown => return give_up(false),
             };
             let (ctx2, ss2, st2, id) = (ctx.clone(), ss.clone(), st.clone(), row.id.clone());
             profiles::seat_then(&ctx, target, pin, &ss, &st, Some(*row), move |unlock| {
@@ -279,8 +282,10 @@ fn exited(
 ) {
     let forget_then = |msg: String| {
         let (host, ss, st) = (host.clone(), ss.clone(), st.clone());
-        move || {
-            profiles::save_pick(&host, None);
+        move |forget: bool| {
+            if forget {
+                profiles::save_pick(&host, None);
+            }
             st.call(msg);
             ss.call(Screen::Home);
         }
@@ -301,7 +306,7 @@ fn exited(
             let give_up = forget_then(msg);
             redial_profile(ctx, connect, pin, id, ss, st, give_up);
         }
-        ExitRoute::ForgetProfileThen(msg) => forget_then(msg)(),
+        ExitRoute::ForgetProfileThen(msg) => forget_then(msg)(true),
         ExitRoute::Unlock { id, error, sent } => {
             let target = connect.request().clone();
             let (ctx2, ss2, st2, id2) = (ctx.clone(), ss.clone(), st.clone(), id.clone());

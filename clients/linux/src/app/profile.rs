@@ -175,8 +175,8 @@ impl AppModel {
         });
     }
 
-    /// One more dial when the profile is still listed. Otherwise the refusal stands and the
-    /// saved pick goes.
+    /// One more dial when the profile is still listed. Otherwise the refusal stands, and the
+    /// saved pick goes only when the host no longer lists the profile.
     pub(super) fn profile_reasked(
         &mut self,
         req: ConnectRequest,
@@ -198,6 +198,7 @@ impl AppModel {
                 self.forget_profile(&req);
                 self.hosts.emit(HostsMsg::ShowError(msg));
             }
+            Relisted::Unknown => self.hosts.emit(HostsMsg::ShowError(msg)),
         }
     }
 
