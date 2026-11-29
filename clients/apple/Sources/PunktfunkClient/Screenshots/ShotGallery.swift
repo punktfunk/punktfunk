@@ -354,6 +354,9 @@ struct ShotLibrarySections: View {
             }
             .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
             .tag(TouchTab.library)
+            Color.clear
+                .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
+                .tag(TouchTab.settings)
         }
     }
 }

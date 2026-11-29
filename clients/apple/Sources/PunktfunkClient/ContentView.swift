@@ -140,9 +140,6 @@ struct ContentView: View {
     /// on all three (§2.5, §2.6).
     @StateObject private var ring = RingState()
 
-    #if !os(macOS)
-    @State private var showSettings = false
-    #endif
     // A connected controller (+ the Settings toggle) swaps the whole home screen for the console
     // (ConsoleHomeView) instead of retrofitting HomeView's touch/desktop UI — see `home` below.
     // On tvOS the same screens are focus-engine-driven, so the Siri Remote keeps working;
@@ -999,7 +996,6 @@ struct ContentView: View {
             store: store, model: model, discovery: discovery,
             showAddHost: $showAddHost, pairingTarget: pairingBinding,
             speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
-            showSettings: $showSettings,
             connect: { flow.connect($0, preset: $1) }, connectDiscovered: flow.connectDiscovered,
             onPaired: handlePaired, onLaunchTitle: launchTitle,
             onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) })
@@ -1008,8 +1004,8 @@ struct ContentView: View {
 
     #if os(iOS) || os(visionOS) || os(tvOS)
     #if os(iOS) || os(visionOS)
-    /// Hosts and Library. On iPadOS 18 the tab bar turns into a sidebar at a tap, as iPad apps do;
-    /// iOS 17 keeps the plain tab bar.
+    /// Hosts, Library and Settings. On iPadOS 18 the tab bar turns into a sidebar at a tap, as
+    /// iPad apps do; iOS 17 keeps the plain tab bar. Settings brings its own split view.
     @ViewBuilder private var touchTabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $touchTab) {
@@ -1021,6 +1017,10 @@ struct ContentView: View {
                     String(localized: L10n.hostsTabLibrary), systemImage: "square.grid.2x2",
                     value: TouchTab.library
                 ) { libraryTab }
+                Tab(
+                    String(localized: L10n.hostsTabSettings), systemImage: "gearshape",
+                    value: TouchTab.settings
+                ) { SettingsView() }
             }
             .tabViewStyle(.sidebarAdaptable)
         } else {
@@ -1031,6 +1031,9 @@ struct ContentView: View {
                 libraryTab
                     .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                     .tag(TouchTab.library)
+                SettingsView()
+                    .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
+                    .tag(TouchTab.settings)
             }
         }
     }

@@ -1,7 +1,6 @@
 // The home screen: a grid of saved hosts + an "On this network" section of mDNS-discovered
-// hosts, with the add/settings toolbar and the pairing / speed-test / add / settings
-// navigation. The connect logic lives in ContentView (it reads the @AppStorage stream mode) and
-// is passed in as closures.
+// hosts, with its toolbar and the pairing / speed-test / add navigation. The connect
+// logic lives in ContentView (it reads the @AppStorage stream mode) and is passed in as closures.
 
 import PunktfunkKit
 import SwiftUI
@@ -24,9 +23,6 @@ struct HomeView: View {
     @Binding var pairingTarget: StoredHost?
     @Binding var speedTestTarget: StoredHost?
     @Binding var libraryTarget: LibraryTarget?
-    #if !os(macOS)
-    @Binding var showSettings: Bool
-    #endif
     /// Start a session with this host, using the given preset selection — `.inherit` for a plain
     /// card tap (the host's binding), an explicit pick from "Connect with ▸" or a pinned card.
     let connect: (StoredHost, PresetSelection) -> Void
@@ -196,7 +192,6 @@ struct HomeView: View {
             .toolbar {
                 #if os(iOS) || os(visionOS)
                 // Adjacent trailing items share one glass pill (the system default).
-                ToolbarItem(placement: .topBarTrailing) { settingsButton }
                 if showsArrangeMenu {
                     ToolbarItem(placement: .topBarTrailing) { arrangeMenu }
                 }
@@ -286,14 +281,6 @@ struct HomeView: View {
             AddHostSheet { store.add($0) }
         }
         #if os(iOS) || os(visionOS)
-        // SettingsView owns its own NavigationSplitView (sidebar + detail) and Done button, so it
-        // is presented directly — wrapping it in a NavigationStack here would nest a split view in
-        // a stack (double title bars). `settingsSheetSizing()` widens the sheet on iPad for the
-        // two-column layout.
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .settingsSheetSizing()
-        }
         // The iPad's host page, laid out like the Mac's host window.
         .sheet(item: $sectionsHost, onDismiss: runHandOff) { host in
             HostSectionsView(hostID: host.id, store: store) { request in
@@ -531,16 +518,6 @@ struct HomeView: View {
             Label(L10n.hostsArrange, systemImage: "line.3.horizontal.decrease")
         }
         .viewOptionsMenuStyle()
-    }
-    #endif
-
-    #if !os(macOS)
-    private var settingsButton: some View {
-        Button {
-            showSettings = true
-        } label: {
-            Label(L10n.hostsOpenSettings, systemImage: "gearshape")
-        }
     }
     #endif
 
