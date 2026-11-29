@@ -11,6 +11,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import {
 	type FC,
+	memo,
 	type ReactNode,
 	useEffect,
 	useMemo,
@@ -351,32 +352,7 @@ export const LogsCard: FC<{
 							)}
 						</div>
 					) : (
-						visible.map((r) => (
-							<div key={r.key} className="whitespace-pre-wrap break-words">
-								<span className="text-muted-foreground">{fmtTime(r.ts)} </span>
-								<span
-									className={cn(
-										"font-medium",
-										LEVEL_CLASS[r.level] ?? "text-muted-foreground",
-									)}
-								>
-									{r.level.padEnd(5)}{" "}
-								</span>
-								{/* Only device rows are tagged. Absence of a tag reads as "this host",
-								    and stamping every host line would double the noise in the common
-								    case where no bundle is loaded at all. */}
-								{/* Theme-aware, unlike LEVEL_CLASS above: one fixed mid shade is legible on
-								    exactly one of the two palettes, and this tag is the thing that has
-								    to stay readable for a merged view to be worth having. */}
-								{r.device && (
-									<span className="text-violet-600 dark:text-violet-400">
-										[{r.device}]{" "}
-									</span>
-								)}
-								<span className="text-muted-foreground">{r.target} </span>
-								<span>{r.msg}</span>
-							</div>
-						))
+						visible.map((r) => <LogLine key={r.key} r={r} />)
 					)}
 				</div>
 
@@ -385,6 +361,37 @@ export const LogsCard: FC<{
 		</Card>
 	);
 };
+
+/**
+ * One log line. Memoised on its row: a poll adds a few rows and keeps the others as the same
+ * objects (`hostRows` caches them), so only the new lines render.
+ */
+const LogLine = memo(({ r }: { r: Row }) => (
+	<div className="whitespace-pre-wrap break-words">
+		<span className="text-muted-foreground">{fmtTime(r.ts)} </span>
+		<span
+			className={cn(
+				"font-medium",
+				LEVEL_CLASS[r.level] ?? "text-muted-foreground",
+			)}
+		>
+			{r.level.padEnd(5)}{" "}
+		</span>
+		{/* Only device rows are tagged. Absence of a tag reads as "this host",
+		    and stamping every host line would double the noise in the common
+		    case where no bundle is loaded at all. */}
+		{/* Theme-aware, unlike LEVEL_CLASS above: one fixed mid shade is legible on
+		    exactly one of the two palettes, and this tag is the thing that has
+		    to stay readable for a merged view to be worth having. */}
+		{r.device && (
+			<span className="text-violet-600 dark:text-violet-400">
+				[{r.device}]{" "}
+			</span>
+		)}
+		<span className="text-muted-foreground">{r.target} </span>
+		<span>{r.msg}</span>
+	</div>
+));
 
 const fmtTime = (ts: number): string => {
 	const d = new Date(ts);

@@ -1,7 +1,7 @@
 // A seat's held log lines across quiet polls, re-reads and restarts of its host.
 import { expect, test } from "bun:test";
 import type { LogEntry } from "@/api/gen/model/logEntry";
-import { appendSeatPage } from "./rows";
+import { appendSeatPage, hostRows } from "./rows";
 
 const run = (start: number, from: number, to: number): LogEntry[] =>
 	Array.from({ length: to - from + 1 }, (_, i) => ({
@@ -41,4 +41,13 @@ test("a restarted host's lines go after the earlier run's", () => {
 		...after,
 		...run(9_000, 11, 12),
 	]);
+});
+
+test("a host line keeps its row across polls, so a memoised line is not redrawn", () => {
+	const held = run(1_000, 1, 3);
+	const first = hostRows(held);
+	const next = hostRows([...held, ...run(1_000, 4, 4)]);
+	expect(next.slice(0, 3).every((r, i) => r === first[i])).toBe(true);
+	expect(next).toHaveLength(4);
+	expect(next[3]?.key).toBe("host:4");
 });

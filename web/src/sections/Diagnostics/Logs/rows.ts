@@ -48,13 +48,21 @@ export interface Row {
 	device?: string;
 }
 
-/** Host ring entries, split onto the two producers the ring interleaves. */
+const hostRowOf = new WeakMap<LogEntry, Row>();
+
+/**
+ * Host ring entries, split onto the two producers the ring interleaves. An entry maps to the
+ * same row each time, so a poll that adds a few lines builds a few rows and a memoised line
+ * keeps its props.
+ */
 export const hostRows = (entries: LogEntry[]): Row[] =>
 	entries.map((e) => {
+		const held = hostRowOf.get(e);
+		if (held) return held;
 		const source = e.target.startsWith(PLUGIN_TARGET_PREFIX)
 			? PLUGINS_SOURCE
 			: HOST_SOURCE;
-		return {
+		const row = {
 			key: `${source}:${e.seq}`,
 			ts: e.ts_ms,
 			level: e.level,
@@ -62,6 +70,8 @@ export const hostRows = (entries: LogEntry[]): Row[] =>
 			msg: e.msg,
 			source,
 		};
+		hostRowOf.set(e, row);
+		return row;
 	});
 
 /**

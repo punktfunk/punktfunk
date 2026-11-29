@@ -36,6 +36,8 @@ export const useHostLog = () => {
 		{ after: cursor > 0 ? cursor : undefined },
 		{
 			query: {
+				// The append effect consumes each page, and every cursor is its own key: none stays.
+				gcTime: 0,
 				refetchInterval: follow ? 2_000 : false,
 				// Pausing must actually pause: the append effect consumes every page, so a focus or
 				// reconnect refetch would evict the lines the operator paused on.
