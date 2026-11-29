@@ -55,8 +55,11 @@ struct Owed {
 
 static TAKEOVER: std::sync::Mutex<Takeover> = std::sync::Mutex::new(Takeover::EMPTY);
 
-/// Signalled when a hand-back or a managed launch ends.
+/// Signalled when a hand-back is scheduled or ends, and when a managed launch ends.
 static WAKE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// The longest the restore worker waits with no hand-back due: how late it sees its handle go.
+const IDLE_LOOK: Duration = Duration::from_secs(5);
 
 pub(super) fn takeover() -> std::sync::MutexGuard<'static, Takeover> {
     TAKEOVER.lock().unwrap_or_else(|e| e.into_inner())
@@ -228,12 +231,13 @@ enum Cancel {
 }
 
 impl HandBack {
-    /// Hand back at `at`; `None` keeps the box (keep-alive forever).
+    /// Hand back at `at`; `None` keeps the box (keep-alive forever). Wakes the restore worker.
     fn schedule(&mut self, at: Option<Instant>) {
         *self = match *self {
             HandBack::Running { .. } => HandBack::Running { then: at },
             _ => at.map_or(HandBack::Idle, HandBack::Due),
         };
+        WAKE.notify_all();
     }
 
     /// Restoring under a fresh takeover is the relogin storm, so a running one is never raced.
@@ -2005,12 +2009,23 @@ pub fn start_restore_worker() -> std::sync::Arc<()> {
         .spawn(move || {
             let mut watch = crate::suspend::Watch::new();
             while weak.upgrade().is_some() {
-                std::thread::sleep(Duration::from_millis(100));
-                let (missed, now) = (watch.missed(), Instant::now());
-                // Due and running in one step, so a connect never slips between them.
+                // Due and running in one step, so a connect never slips between them. The
+                // wait ends at the deadline or when `schedule` sets one; with none it only
+                // looks at the handle. Sleep ages only the deadline the wait began with: one set
+                // meanwhile already counts the sleep it was set after.
                 let due = {
-                    let mut t = takeover();
-                    t.hand_back.age(now, missed);
+                    let t = takeover();
+                    let planned = t.hand_back;
+                    let set = planned.due_in(Instant::now());
+                    let wait = set.map_or(IDLE_LOOK, |left| left.min(IDLE_LOOK));
+                    let mut t = WAKE
+                        .wait_timeout(t, wait)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    let (missed, now) = (watch.missed(), Instant::now());
+                    if set.is_some() && t.hand_back == planned {
+                        t.hand_back.age(now, missed);
+                    }
                     t.hand_back.pop(now)
                 };
                 if due {
