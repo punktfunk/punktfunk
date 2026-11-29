@@ -1931,6 +1931,7 @@ pub(crate) async fn get_library_art(
     Path((id, kind)): Path<(String, String)>,
     Query(asked): Query<ArtVersion>,
     who: AsProfile,
+    caller: crate::seats::Caller,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let Some(kind) = crate::library::ArtKind::parse(&kind) else {
@@ -1939,7 +1940,7 @@ pub(crate) async fn get_library_art(
     let view = scoped!(who, st).view;
     // Any catalog id (manual, provider, claimed-store) serves its local file from here.
     // The proxy does not know which store the id belongs to.
-    let stored = tokio::task::spawn_blocking(move || {
+    let looked = tokio::task::spawn_blocking(move || {
         let value = crate::library::library_art_value(&view, &id, kind);
         // The seat's art path is listed as it came, under the seat's version.
         let on_seat = value
@@ -1948,22 +1949,34 @@ pub(crate) async fn get_library_art(
         let version = on_seat
             .map(str::to_owned)
             .or_else(|| value.as_deref().map(crate::library::art_version));
-        let own = || value.as_deref().and_then(crate::library::resolve_art_bytes);
         let listed = lists_asked_version(asked.v.as_deref(), version.as_deref());
-        let theirs = || match on_seat {
-            Some(_) => seat_art(&view, &id, kind),
-            None => owner_art(&id, kind, view.layer()),
-        };
-        let art = if listed {
-            own().or_else(theirs)
-        } else {
+        let own = |value: Option<&str>| value.and_then(crate::library::resolve_art_bytes);
+        if listed && let Some(art) = own(value.as_deref()) {
+            return (Looked::Here(Some(art)), listed);
+        }
+        let looked = match ArtHost::of(&view, &id, kind, on_seat.is_some()) {
             // The host that listed the URL has the cover it names.
-            theirs().or_else(own)
+            Some(there) => Looked::There(Box::new(there), value.filter(|_| !listed)),
+            None => Looked::Here(own(value.as_deref().filter(|_| !listed))),
         };
-        art.map(|art| (art, listed))
+        (looked, listed)
     })
     .await;
-    let Ok(Some(((bytes, ctype), listed))) = stored else {
+    let Ok((looked, listed)) = looked else {
+        return api_error(StatusCode::NOT_FOUND, "no art of that kind for this title");
+    };
+    let art = match looked {
+        Looked::Here(art) => art,
+        Looked::There(there, own) => {
+            let turn = crate::seats::turn(there.host.clone(), caller).await;
+            let asked = tokio::task::spawn_blocking(move || {
+                let theirs = turn.and_then(|turn| there.fetch(&turn));
+                theirs.or_else(|| own.as_deref().and_then(crate::library::resolve_art_bytes))
+            });
+            asked.await.ok().flatten()
+        }
+    };
+    let Some((bytes, ctype)) = art else {
         return api_error(StatusCode::NOT_FOUND, "no art of that kind for this title");
     };
     if !listed {
@@ -1999,51 +2012,89 @@ pub(super) fn lists_asked_version(asked: Option<&str>, listed: Option<&str>) -> 
     asked.is_none_or(|v| listed == Some(v))
 }
 
-/// The door's library is a copy of the owner's, whose covers sit in the owner's home where the
-/// door can't read: the owner's host serves them, as `profile` sees them when it knows that
-/// profile, else the box's. `None` off a door, for a title the door doesn't list, and while
-/// that host is down; a cover never starts the owner's session. Blocking.
-fn owner_art(
-    id: &str,
-    kind: crate::library::ArtKind,
-    profile: Option<&str>,
-) -> Option<(Vec<u8>, String)> {
-    if !pf_paths::seat::role().is_door() {
-        return None;
+/// Where a cover comes from: this host's own copy, or the host that keeps it.
+enum Looked {
+    /// This host's own cover, or none anywhere.
+    Here(Option<(Vec<u8>, String)>),
+    /// That host's, then this host's own art value when it has one.
+    There(Box<ArtHost>, Option<String>),
+}
+
+/// The host that keeps a cover this host can't read, and its ledger row.
+struct ArtHost {
+    host: super::owner::Target,
+    row: pf_seats::Seat,
+    /// The cover's path under `/api/v1/`.
+    path: String,
+    /// The profile the owner's host answers for first.
+    profile: Option<String>,
+}
+
+impl ArtHost {
+    /// A profile's own title keeps its cover on its seat's disk, and that seat's host serves it.
+    /// The door's library is a copy of the owner's, whose covers sit in the owner's home where
+    /// the door can't read: the owner's host serves them, as the view's profile sees them, else
+    /// as the box's. `None` for a view with no seat, off a door, and for a title the door doesn't
+    /// list. Asks the ledger alone. Blocking.
+    fn of(
+        view: &crate::library::View,
+        id: &str,
+        kind: crate::library::ArtKind,
+        on_seat: bool,
+    ) -> Option<ArtHost> {
+        let path = format!("library/art/{}/{}", path_segment(id), kind.name());
+        if on_seat {
+            let seat = format!("{:032x}", view.reach.seat?);
+            let row = crate::seats::recent_ledger().seat(&seat)?.0.clone();
+            let host = super::owner::Target::Seat(seat);
+            return Some(ArtHost {
+                host,
+                row,
+                path,
+                profile: None,
+            });
+        }
+        if !pf_paths::seat::role().is_door() {
+            return None;
+        }
+        crate::library::entry_for_library_id(id)?;
+        let row = crate::seats::recent_ledger()
+            .owner()
+            .ok()
+            .flatten()?
+            .clone();
+        Some(ArtHost {
+            host: super::owner::Target::Owner,
+            row,
+            path,
+            profile: view.layer().map(str::to_owned),
+        })
     }
-    crate::library::entry_for_library_id(id)?;
-    // The shared snapshot: a page asks for every cover at once.
-    let seats = crate::seats::snapshot();
-    let owner = seats.owner().ok().flatten()?;
-    let path = format!("library/art/{}/{}", path_segment(id), kind.name());
-    let ask = |path: String| image_from(owner, path);
-    profile
-        .and_then(|p| ask(format!("{path}?as={}", path_segment(p))))
-        .or_else(|| ask(path))
+
+    /// The cover, asked on `turn`. A seat is another account, so its answer is typed by its
+    /// bytes, never by its header. `None` while that host is down; a cover never starts a
+    /// session. Blocking.
+    fn fetch(&self, turn: &crate::seats::Turn) -> Option<(Vec<u8>, String)> {
+        let ask = |path: String| image_from(&self.row, path, turn);
+        if let super::owner::Target::Seat(_) = self.host {
+            return crate::library::checked_art(ask(self.path.clone())?.0);
+        }
+        let profile = self.profile.as_deref();
+        profile
+            .and_then(|p| ask(format!("{}?as={}", self.path, path_segment(p))))
+            .or_else(|| ask(self.path.clone()))
+    }
 }
 
-/// A profile's own title keeps its cover on its seat's disk: that seat's host serves it, as its
-/// own. The seat is another account, so its answer is typed by its bytes, never by its header.
-/// `None` for a view with no seat, and while that host is down; a cover never starts a seat.
-/// Blocking.
-fn seat_art(
-    view: &crate::library::View,
-    id: &str,
-    kind: crate::library::ArtKind,
+/// The image `seat`'s host answers `path` with, read no further than the art store's cap on one
+/// cover; `None` for any other answer. Blocking.
+fn image_from(
+    seat: &pf_seats::Seat,
+    path: String,
+    turn: &crate::seats::Turn,
 ) -> Option<(Vec<u8>, String)> {
-    let seat = format!("{:032x}", view.reach.seat?);
-    let seats = crate::seats::snapshot();
-    let (row, _) = seats.seat(&seat)?;
-    let (bytes, _) = image_from(
-        row,
-        format!("library/art/{}/{}", path_segment(id), kind.name()),
-    )?;
-    crate::library::checked_art(bytes)
-}
-
-/// The image `seat`'s host answers `path` with; `None` for any other answer. Blocking.
-fn image_from(seat: &pf_seats::Seat, path: String) -> Option<(Vec<u8>, String)> {
-    match crate::seats::forward(seat, super::owner::Forwarded::get(path))? {
+    let call = super::owner::Forwarded::get(path);
+    match crate::seats::forward_in(seat, call, turn, crate::library::MAX_ART_BYTES)? {
         super::owner::Answer::Reply(200, Some(ctype), bytes) if ctype.starts_with("image/") => {
             Some((bytes, ctype))
         }

@@ -437,7 +437,7 @@ pub(crate) mod fake {
             Arc::new(self.ledger())
         }
 
-        fn call(&self, target: &Target, _: Forwarded) -> Answer {
+        fn call(&self, target: &Target, _: Forwarded, _: &crate::seats::Turn) -> Answer {
             self.called.lock().unwrap().push(target.clone());
             Answer::Down
         }
