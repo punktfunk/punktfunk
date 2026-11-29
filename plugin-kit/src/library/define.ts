@@ -190,7 +190,7 @@ const logOutcomes = (outcomes: ReadonlyArray<AccessRequestOutcome>) =>
 				return Effect.logInfo(`the operator did not allow ${path}`);
 			if (outcome === "granted")
 				return Effect.logWarning(
-					`${path} is allowed but not visible to this plugin — a folder that appeared after the runner started needs a runner restart`,
+					`${path} is allowed but not visible to this plugin yet`,
 				);
 			if (outcome === "refused:not_directory") return Effect.void;
 			return Effect.logInfo(
