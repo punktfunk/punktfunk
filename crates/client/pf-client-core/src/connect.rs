@@ -996,8 +996,8 @@ pub(crate) mod tests {
     /// ([`TrustRoute::offers_request`]): a host without a pin that parses pairs by PIN
     /// (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
     /// reads the rule in its dialog for a host that needs pairing, the only one with a request.
-    /// The WinUI pair page reads it on every route. The console's pair screen offers one for
-    /// any pin, after a changed fingerprint too.
+    /// The WinUI pair page reads it where its opener hands it on (`connect_steps_table`). The
+    /// console's pair screen offers one for any pin, after a changed fingerprint too.
     #[test]
     fn pairing_offer_table() {
         use TrustRoute::*;
@@ -1473,7 +1473,7 @@ pub(crate) mod tests {
 
         // What a pairing surface offers beside the PIN where it opens outside the gate. GTK
         // offers a PIN alone. The WinUI pair page offers what its opener hands it: the route's
-        // offer on the stored hosts, or none.
+        // offer on the stored hosts, or none after a refused fingerprint and from Pair with PIN.
         let route = |r: &ConnectRequest| {
             let (h, optional) = (&r.host, r.pair_optional);
             trust_route(&known, h.asked(), &h.addr, h.port, optional).offers_request(h)
@@ -1484,8 +1484,8 @@ pub(crate) mod tests {
             ..ConnectRequest::default()
         };
         for (case, req, hands_route, want) in [
-            ("a refused fingerprint", card(), true, [false, true]),
-            ("a host's Pair with PIN", card(), true, [false, true]),
+            ("a refused fingerprint", card(), false, [false, false]),
+            ("a host's Pair with PIN", card(), false, [false, false]),
             ("a shelf's Pair again", card(), true, [false, true]),
             ("the Trust page's Use PIN", found, true, [false, true]),
             ("a link", link.clone(), true, [false, true]),

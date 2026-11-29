@@ -291,11 +291,10 @@ fn exited(
             st.call(msg);
             ss.call(Screen::Home);
         }
+        // A refused fingerprint pairs by PIN alone: a request proves only this device.
         ExitRoute::Repair(msg) => {
             st.call(msg);
-            let target = connect.request().clone();
-            let request = pair::route_offers(&target);
-            pair::open(ctx, target, Some(connect), request, ss);
+            pair::open(ctx, connect.request().clone(), Some(connect), false, ss);
         }
         ExitRoute::RedialProfile { id, msg } => {
             let give_up = forget_then(msg);

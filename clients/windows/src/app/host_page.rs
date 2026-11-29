@@ -803,10 +803,10 @@ fn pairing_group(
             (true, false),
             {
                 let (svc, target) = (svc.clone(), target.clone());
+                // Pair with PIN offers the PIN alone.
                 move || {
                     svc.set_status.call(String::new());
-                    let request = super::pair::route_offers(&target);
-                    super::pair::open(&svc.ctx, target.clone(), None, request, &svc.set_screen);
+                    super::pair::open(&svc.ctx, target.clone(), None, false, &svc.set_screen);
                 }
             },
         ),
