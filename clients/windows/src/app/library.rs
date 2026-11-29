@@ -25,7 +25,8 @@ use pf_client_core::library_layout as layout;
 pub(crate) use pf_client_core::library_layout::shelf_key;
 use pf_client_core::library_rows::{self as rows, Caption, Row, Tile};
 use pf_client_core::orchestrate::HostTarget;
-use pf_client_core::trust::{KnownHosts, Settings};
+use pf_client_core::presets::PresetsFile;
+use pf_client_core::trust::{FileStamp, KnownHosts, Settings};
 use pf_fluent::{Palette, Token};
 use pf_l10n::{client, common, desktop};
 use std::collections::{HashMap, VecDeque};
@@ -609,7 +610,103 @@ fn open_hidden(svc: &Svc, set_hide: &AsyncSetState<HideEdit>, shelf: &Shelf, hid
 }
 
 /// What the list shows: the titles its rows index, each one's cached poster, and the rows.
-type Listing = (Arc<Vec<GameEntry>>, Art, Vec<Row>);
+type Listing = (Arc<Vec<GameEntry>>, Art, Rc<Vec<Row>>);
+
+/// The saved hosts, the preset catalog and the settings as the Library last read them. The page
+/// renders on every shell message, a resize or an entrance frame included, so each file is read
+/// again only when its stamp moved: four `stat`s for a render with nothing new, the catalog's
+/// legacy mirror included.
+#[derive(Default)]
+pub(crate) struct Stores {
+    known: Rc<KnownHosts>,
+    known_seen: FileStamp,
+    catalog: Rc<Vec<CardPreset>>,
+    catalog_seen: FileStamp,
+    settings: Rc<Settings>,
+    settings_seen: FileStamp,
+}
+
+impl Stores {
+    /// The three as their files hold them now.
+    fn fresh(&mut self) -> (Rc<KnownHosts>, Rc<Vec<CardPreset>>, Rc<Settings>) {
+        if let Some(k) = KnownHosts::load_if_changed(&mut self.known_seen) {
+            self.known = Rc::new(k);
+        }
+        if let Some(c) = PresetsFile::load_if_changed(&mut self.catalog_seen) {
+            self.catalog = Rc::new(CardPreset::of(c));
+        }
+        if let Some(s) = Settings::load_if_changed(&mut self.settings_seen) {
+            self.settings = Rc::new(s);
+        }
+        (
+            self.known.clone(),
+            self.catalog.clone(),
+            self.settings.clone(),
+        )
+    }
+
+    /// Read all three again at the next render. This shell's own settings write can leave the
+    /// file's size and time as the last read saw them.
+    pub(crate) fn forget(&mut self) {
+        self.known_seen = FileStamp::default();
+        self.catalog_seen = FileStamp::default();
+        self.settings_seen = FileStamp::default();
+    }
+}
+
+/// What a shelf's rows are built from, beside its titles: sections, favourites, sort,
+/// grouping, search, columns, the Desktops names and whether the host has a desktop.
+type RowsKey = (
+    Vec<(layout::Section, bool)>,
+    Vec<String>,
+    SortKey,
+    Option<GroupBy>,
+    String,
+    usize,
+    Vec<String>,
+    bool,
+);
+
+/// The rows the Library built last and what it built them from. A render that moves none of
+/// it, such as a resize inside one column count, an entrance frame or a poster batch, reuses
+/// them instead of sorting the shelf again. The titles count as the same list only while
+/// their `Arc` is, which the memo holds so no other list can take its address.
+#[derive(Default)]
+pub(crate) struct RowsMemo(Option<Built>);
+
+struct Built {
+    games: Arc<Vec<GameEntry>>,
+    key: RowsKey,
+    rows: Rc<Vec<Row>>,
+}
+
+impl RowsMemo {
+    fn rows(&mut self, games: &Arc<Vec<GameEntry>>, l: &rows::Layout) -> Rc<Vec<Row>> {
+        let key: RowsKey = (
+            l.sections.to_vec(),
+            l.favorites.to_vec(),
+            l.sort,
+            l.group,
+            l.search.to_string(),
+            l.columns,
+            l.desktops.clone(),
+            l.own_desktop,
+        );
+        if let Some(b) = &self.0
+            && Arc::ptr_eq(&b.games, games)
+            && b.key == key
+        {
+            return b.rows.clone();
+        }
+        let rows = Rc::new(rows::rows(l));
+        self.0 = Some(Built {
+            games: games.clone(),
+            key,
+            rows: rows.clone(),
+        });
+        rows
+    }
+}
 
 /// A paired host as the Desktops section shows it.
 struct Desk {
@@ -1316,8 +1413,8 @@ pub(crate) fn search_box(shell: &Shell) -> View {
 pub(crate) fn library_page(shell: &Shell) -> View {
     let svc = shell.svc();
     let pal = &svc.pal;
-    let known = KnownHosts::load();
-    let all = shelves(&known, &CardPreset::catalog());
+    let (known, catalog, settings) = shell.library_stores.borrow_mut().fresh();
+    let all = shelves(&known, &catalog);
     let state = &shell.library;
     let Some(shelf) = all.iter().find(|s| s.key == state.shelf) else {
         // No paired host, so no shelf: the way to one is the host list.
@@ -1335,7 +1432,6 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                 .into()],
         );
     };
-    let settings = Settings::load();
     let set_hide = shell.set(Msg::Hide);
     let set_end_game = shell.set(Msg::EndGame);
     let hidden = state.hides.as_ref().zip(shell.hide.view.as_ref());
@@ -1422,26 +1518,29 @@ pub(crate) fn library_page(shell: &Shell) -> View {
 
     // What the rows index, and the rows.
     let search = shell.library_search.trim();
-    let nothing = || (Arc::default(), Arc::default(), Vec::new());
+    let nothing = || (Arc::default(), Arc::default(), Rc::default());
     let (games, art, listed): Listing = match (hidden, &state.phase) {
         (Some((hides, HiddenView::Listed(games, art))), _) => {
             let heading = client::lib_hidden_for(&hides.name);
             let listed = rows::hidden(games, shell.library_sort, search, columns, heading);
-            (games.clone(), art.clone(), listed)
+            (games.clone(), art.clone(), Rc::new(listed))
         }
         (None, LibraryPhase::Ready) => {
             let games = shell.shelf_games.clone();
-            let listed = rows::rows(&rows::Layout {
-                games: &games,
-                sections: &layout::sections(&settings.library_sections),
-                favorites: &favorites,
-                sort: shell.library_sort,
-                group: shell.library_group,
-                search,
-                columns,
-                desktops: desks().map(|k| k.name.clone()).collect(),
-                own_desktop: !here(fp),
-            });
+            let listed = shell.library_rows.borrow_mut().rows(
+                &games,
+                &rows::Layout {
+                    games: &games,
+                    sections: &layout::sections(&settings.library_sections),
+                    favorites: &favorites,
+                    sort: shell.library_sort,
+                    group: shell.library_group,
+                    search,
+                    columns,
+                    desktops: desks().map(|k| k.name.clone()).collect(),
+                    own_desktop: !here(fp),
+                },
+            );
             (games, state.art.clone(), listed)
         }
         _ => nothing(),
@@ -1571,7 +1670,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                 }
                 h.finish()
             };
-            let (listed, row_cx, key_of) = (Rc::new(listed), cx.clone(), keys.clone());
+            let (listed, row_cx, key_of) = (listed.clone(), cx.clone(), keys.clone());
             let source = VirtualSource::new(
                 revision,
                 keys.len(),
@@ -1595,7 +1694,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
     };
     let details: View =
         match (shell.details.as_ref()).and_then(|id| cx.games.iter().find(|g| &g.id == id)) {
-            Some(g) => details_sheet(&cx, g, &known),
+            Some(g) => details_sheet(&cx, g, &known, &catalog),
             None => Border::new().into(),
         };
     Grid::new()
@@ -1617,7 +1716,12 @@ pub(crate) fn library_page(shell: &Shell) -> View {
 }
 
 /// A title's details: its poster and facts, what it does, and the preset its launches use.
-fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
+fn details_sheet(
+    cx: &Rc<RowCx>,
+    g: &GameEntry,
+    known: &KnownHosts,
+    presets: &[CardPreset],
+) -> View {
     let pal = &cx.pal;
     let close = {
         let set = cx.set_details.clone();
@@ -1717,7 +1821,6 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
         hstack(acts).spacing(8.0).into(),
     ];
     // What a launch of this title streams with, beating the host's binding.
-    let presets = CardPreset::catalog();
     let t = &cx.shelf.target.host;
     let record = known.resolve(t.asked(), &t.addr, t.port);
     if let Some(k) = record.filter(|_| !presets.is_empty()) {

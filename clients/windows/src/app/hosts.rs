@@ -546,7 +546,12 @@ pub(super) struct CardPreset {
 impl CardPreset {
     /// Every preset in the catalog: one read per render, shared by every card.
     pub(super) fn catalog() -> Vec<CardPreset> {
-        pf_client_core::presets::PresetsFile::load()
+        Self::of(pf_client_core::presets::PresetsFile::load())
+    }
+
+    /// Every preset in `catalog`, in its order.
+    pub(super) fn of(catalog: pf_client_core::presets::PresetsFile) -> Vec<CardPreset> {
+        catalog
             .presets
             .into_iter()
             .map(|p| CardPreset {

@@ -391,6 +391,9 @@ pub(crate) struct Shell {
     hide: library::HideUi,
     /// The shelf's titles as they stand: the catalog with what `hide` took and gave back.
     shelf_games: Arc<Vec<pf_client_core::library::GameEntry>>,
+    /// What the Library page last read from the stores, and the rows it last built.
+    library_stores: std::cell::RefCell<library::Stores>,
+    library_rows: std::cell::RefCell<library::RowsMemo>,
     /// The shelf picked this run; empty rests on the remembered one.
     library_shelf: String,
     library_search: String,
@@ -491,6 +494,8 @@ impl Component for Shell {
             end_game: library::EndGameUi::default(),
             hide: library::HideUi::default(),
             shelf_games: Arc::default(),
+            library_stores: Default::default(),
+            library_rows: Default::default(),
             library_shelf: String::new(),
             library_search: String::new(),
             library_group: None,
@@ -636,7 +641,7 @@ impl Component for Shell {
                 self.update(Msg::Shelf(key), cx);
             }
             Msg::Reload => self.sync_library(true),
-            Msg::LibraryBump => {}
+            Msg::LibraryBump => self.library_stores.get_mut().forget(),
             Msg::LibrarySlow => self.library_slow = true,
             Msg::Details(d) => self.details = d,
             Msg::FocusSearch => {
@@ -695,6 +700,7 @@ impl Component for Shell {
             Msg::ShowAdd(open) => self.show_add = open,
             Msg::HostsBump => {
                 self.hosts_rev += 1;
+                self.library_stores.get_mut().forget();
                 // A host paired, renamed or removed changes the shelves there are.
                 self.sync_library(false);
             }
@@ -712,7 +718,10 @@ impl Component for Shell {
             Msg::SettingsEdit(e) => self.settings_edit = e,
             Msg::CustomRes(c) => self.custom_res = c,
             Msg::CustomScale(c) => self.custom_scale = c,
-            Msg::SettingsRev(r) => self.settings_rev = r,
+            Msg::SettingsRev(r) => {
+                self.settings_rev = r;
+                self.library_stores.get_mut().forget();
+            }
             Msg::Picker(p) => self.picker = p,
             Msg::Seat(s) => self.seat = s,
             Msg::Unlock(u) => self.unlock = u,
