@@ -324,6 +324,12 @@ struct Shell {
     /// This launch's shortcuts, for the hints; the keyboard's engine over them.
     shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
     keys: shortcuts::Keys,
+    /// The capture hint as last built: for a pad or not, over which shortcuts.
+    capture_hint: Option<(
+        bool,
+        std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+        std::rc::Rc<str>,
+    )>,
     /// End game or a dangerous host action fired once, and when: a second fire within
     /// `shortcuts::ARM` runs it.
     armed: Option<(pf_client_core::overlay_actions::SlotId, Instant)>,

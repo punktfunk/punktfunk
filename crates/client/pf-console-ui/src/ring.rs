@@ -215,9 +215,9 @@ impl Ring {
         self.committed || self.progress > 0.0
     }
 
-    /// Open, or closed and still winding in — what `render` and `damage` go by.
-    /// Input uses [`Ring::open`]: a closing ring takes nothing.
-    fn visible(&self) -> bool {
+    /// Open, or closed and still winding in — what `render` and `damage` go by. The run loop
+    /// gathers the facts only then. Input uses [`Ring::open`]: a closing ring takes nothing.
+    pub(crate) fn visible(&self) -> bool {
         self.open() || self.closing
     }
 
@@ -262,8 +262,11 @@ impl Ring {
         self.edits.pop_front()
     }
 
-    /// Overlay config is re-parsed only when the blob changes.
+    /// Copied only when they changed; the overlay config is re-parsed only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
+        if *facts == self.facts {
+            return;
+        }
         if facts.overlay_actions != self.facts.overlay_actions {
             self.cfg = OverlayConfig::parse(&facts.overlay_actions, RingPlatform::Desktop);
         }

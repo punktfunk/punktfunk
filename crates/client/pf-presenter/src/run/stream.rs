@@ -487,18 +487,13 @@ pub(super) fn ring_facts(
         mgmt_port: c.mgmt_port(),
         fp_hex: st.fp_hex.clone(),
         host_name: opts.window_title.clone(),
-        streamed_game: streamed_game(&st.params.host, (c.mgmt_port(), st.params.port), &st.fp_hex),
+        streamed_game: streamed_game(&st.fp_hex),
     }
 }
 
-/// The game this device launched that this stream plays, from the running cache. Keeps
-/// the cache fresh too: [`pf_client_core::library::refresh_running`] is TTL-gated.
-pub(super) fn streamed_game(
-    addr: &str,
-    (mgmt, port): (u16, u16),
-    fp_hex: &str,
-) -> Option<(String, String)> {
-    pf_client_core::library::refresh_running(addr, mgmt, port, fp_hex);
+/// The game this device launched that this stream plays, from the running cache. The
+/// stream's 1 Hz window close keeps that cache fresh.
+pub(super) fn streamed_game(fp_hex: &str) -> Option<(String, String)> {
     pf_client_core::library::running(fp_hex)
         .into_iter()
         .find(|g| g.streamed_here())

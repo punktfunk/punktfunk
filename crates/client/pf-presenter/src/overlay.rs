@@ -75,8 +75,10 @@ pub struct FrameCtx<'a> {
     pub pad: Option<&'a str>,
     /// Resolved pad kind for button glyphs (PlayStation shapes vs ABXY).
     pub pad_pref: Option<GamepadPref>,
+    /// Empty unless [`Overlay::console_visible`].
     pub pads: &'a [pf_client_core::gamepad::PadInfo],
-    /// Quick-action ring facts (`design/touch-client-overlay.md`). `None` outside a stream.
+    /// Quick-action ring facts (`design/touch-client-overlay.md`). `None` outside a stream,
+    /// and unless [`Overlay::ring_visible`].
     pub ring: Option<&'a RingFacts>,
     /// The shortcuts of this launch, for the hints that name them ([`leave_line`]).
     pub shortcuts: &'a Shortcuts,
@@ -232,6 +234,18 @@ pub trait Overlay {
     /// Ring is up: pointer and keys belong to it; touch fingers stop feeding
     /// the gesture engine.
     fn ring_open(&self) -> bool {
+        false
+    }
+
+    /// The ring is on screen, open or still closing. [`Self::frame`] reads
+    /// [`FrameCtx::ring`] only then, so the run loop gathers it only then.
+    fn ring_visible(&self) -> bool {
+        false
+    }
+
+    /// The console covers the window. [`Self::frame`] reads [`FrameCtx::pads`] only then,
+    /// so the run loop gathers them only then.
+    fn console_visible(&self) -> bool {
         false
     }
 

@@ -192,6 +192,7 @@ impl Shell {
             shortcut_rx,
             shortcuts,
             keys,
+            capture_hint: None,
             armed: None,
             audio_mute_at: Instant::now(),
             audio_mute_seen: 0,

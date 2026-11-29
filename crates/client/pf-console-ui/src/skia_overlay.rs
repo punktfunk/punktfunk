@@ -58,24 +58,16 @@ impl Slot {
     }
 }
 
-/// Damage key for the current ring slot — re-render only when this changes.
-#[derive(PartialEq, Clone, Default)]
-struct Drawn {
+/// Damage key for the current ring slot, without its texts ([`Drawn`]).
+#[derive(PartialEq, Clone, Copy, Default)]
+struct DrawnKey {
     width: u32,
     height: u32,
-    stats: Option<Vec<HudLine>>,
     /// The stats panel's corner (`HudCorner::ALL` index) and size in percent.
     stats_corner: u8,
     stats_pct: u16,
-    hint: Option<String>,
-    /// Chip text. Countdown ticks once a minute, so a still chip is free per frame.
-    access: Option<String>,
-    /// Access toast; occupies the hint pill's slot while up.
-    notice: Option<String>,
     /// The microphone's notice: muted, live, or none showing.
     mic_notice: Option<bool>,
-    /// The speakers' mute badge: the sentence, or empty while none shows.
-    audio_mute: String,
     /// UI scale in percent. Text is identical across monitors, so scale must live in the key.
     scale_pct: u16,
     /// Banner alpha, quantized: a fade step redraws, a steady alpha does not.
@@ -84,6 +76,44 @@ struct Drawn {
     resize_step: u16,
     /// Ring draw state (`0` = closed). Opening animates every frame; settled is free.
     ring: u64,
+}
+
+/// What the current ring slot shows — re-render only when this changes. The texts are
+/// compared with the next frame's before any of them is copied.
+#[derive(Default)]
+struct Drawn {
+    key: DrawnKey,
+    stats: Option<Vec<HudLine>>,
+    hint: Option<String>,
+    /// Chip text. Countdown ticks once a minute, so a still chip is free per frame.
+    access: Option<String>,
+    /// Access toast; occupies the hint pill's slot while up.
+    notice: Option<String>,
+    /// The speakers' mute badge: the sentence, or empty while none shows.
+    audio_mute: String,
+}
+
+impl Drawn {
+    /// The slot already shows `key` with `ctx`'s texts.
+    fn shows(&self, key: DrawnKey, ctx: &FrameCtx) -> bool {
+        self.key == key
+            && self.stats.as_deref() == ctx.stats
+            && self.hint.as_deref() == ctx.hint
+            && self.access.as_deref() == ctx.access
+            && self.notice.as_deref() == ctx.notice
+            && self.audio_mute == ctx.audio_mute.unwrap_or_default()
+    }
+
+    fn of(key: DrawnKey, ctx: &FrameCtx) -> Drawn {
+        Drawn {
+            key,
+            stats: ctx.stats.map(<[HudLine]>::to_vec),
+            hint: ctx.hint.map(str::to_owned),
+            access: ctx.access.map(str::to_owned),
+            notice: ctx.notice.map(str::to_owned),
+            audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
+        }
+    }
 }
 
 pub struct SkiaOverlay {
@@ -162,10 +192,6 @@ impl SkiaOverlay {
         o.shell = Some(shell);
         o.fonts = Some(fonts);
         Ok((o, handles))
-    }
-
-    fn console_visible(&self) -> bool {
-        self.shell.as_ref().is_some_and(|s| !s.in_stream)
     }
 }
 
@@ -381,6 +407,14 @@ impl Overlay for SkiaOverlay {
         self.ring.open()
     }
 
+    fn ring_visible(&self) -> bool {
+        self.ring.visible()
+    }
+
+    fn console_visible(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| !s.in_stream)
+    }
+
     fn holds_stream(&self) -> bool {
         self.shell.as_ref().is_some_and(Shell::holds_stream)
     }
@@ -562,26 +596,21 @@ impl Overlay for SkiaOverlay {
         // 1 %: fine enough that no real display scale rounds into another, coarse
         // enough that float noise on the same monitor cannot churn the damage gate.
         let scale = ctx.scale.clamp(0.5, 4.0);
-        let want = Drawn {
+        let key = DrawnKey {
             width: ctx.width,
             height: ctx.height,
-            stats: ctx.stats.map(<[HudLine]>::to_vec),
             stats_corner: HudCorner::ALL
                 .iter()
                 .position(|c| *c == ctx.stats_corner)
                 .unwrap_or(0) as u8,
             stats_pct: (ctx.stats_scale * 100.0).round() as u16,
-            hint: ctx.hint.map(str::to_owned),
-            access: ctx.access.map(str::to_owned),
-            notice: ctx.notice.map(str::to_owned),
             mic_notice: ctx.mic_notice,
-            audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
             scale_pct: (scale * 100.0).round() as u16,
             banner_step,
             resize_step,
             ring: ring_key,
         };
-        if want == self.drawn {
+        if self.drawn.shows(key, ctx) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -605,14 +634,14 @@ impl Overlay for SkiaOverlay {
             draw_resize_scrim(canvas, ui, fonts, ctx.width, ctx.height, phase, scale);
         }
         let hud = Hud {
-            stats: want.stats.as_deref(),
+            stats: ctx.stats,
             stats_corner: ctx.stats_corner,
             stats_scale: ctx.stats_scale,
-            mic_notice: want.mic_notice,
-            audio_mute: &want.audio_mute,
-            access: want.access.as_deref(),
+            mic_notice: ctx.mic_notice,
+            audio_mute: ctx.audio_mute.unwrap_or_default(),
+            access: ctx.access,
             // Access toast outranks the capture hint for its few seconds.
-            pill: want.notice.as_deref().or(want.hint.as_deref()),
+            pill: ctx.notice.or(ctx.hint),
         };
         let hud_rects = draw_hud(canvas, fonts, &hud, (ctx.width, ctx.height), scale);
         // The exit hint, fading out, where no other pill stands.
@@ -652,7 +681,7 @@ impl Overlay for SkiaOverlay {
         }
 
         self.current = next;
-        self.drawn = want;
+        self.drawn = Drawn::of(key, ctx);
         Ok(Some(
             self.slots[next].as_ref().expect("just rendered").frame(),
         ))

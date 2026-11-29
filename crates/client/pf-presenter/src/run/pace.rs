@@ -122,8 +122,18 @@ impl Shell {
         Ok(true)
     }
 
-    /// The 1 Hz close: the HUD window, the adaptive slot margin, and the presenter line.
+    /// The 1 Hz close: the HUD window, the adaptive slot margin, the presenter line, and the
+    /// running cache the ring's End game reads.
     fn close_present_window(&mut self, st: &mut StreamState) {
+        if let Some(c) = &st.connector {
+            // TTL-gated: this asks the host only when the last answer has expired.
+            pf_client_core::library::refresh_running(
+                &st.params.host,
+                c.mgmt_port(),
+                st.params.port,
+                &st.fp_hex,
+            );
+        }
         let [import, submit, fence, acquire, queue_present] = st.win.take_timings();
         // Drained once per window and shared by the HUD and the log line — a
         // second `take_counters` would read zeros.
