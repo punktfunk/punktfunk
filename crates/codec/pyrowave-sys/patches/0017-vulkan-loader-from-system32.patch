@@ -1,0 +1,29 @@
+Load vulkan-1.dll from System32 only — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. Context::init_loader's Windows branch called LoadLibraryA("vulkan-1.dll") with
+the default search order. In a process whose own folder holds no loader, that search falls
+through to the Windows folder, the current folder and PATH. The pf-vdisplay driver opens
+PyroWave encoders inside WUDFHost, so a loader planted in a writable PATH folder ran there.
+
+WHAT IT DOES. The Windows branch loads the loader with LoadLibraryExA and
+LOAD_LIBRARY_SEARCH_SYSTEM32, the way the NVENC and AMF runtimes already load. vulkan-1.dll
+ships with the GPU driver in System32. LoadLibraryEx returns a module of the same name that
+is already loaded, whatever the flags, so init_loader stays the only load of the loader in
+these processes.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+index fa2ee1f443..cb411c21e3 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+@@ -255,7 +255,10 @@ bool Context::init_loader(PFN_vkGetInstanceProcAddr addr, bool force_reload)
+ 		static HMODULE module;
+ 		if (!module)
+ 		{
+-			module = LoadLibraryA("vulkan-1.dll");
++			// PUNKTFUNK LOCAL PATCH (patches/0017-vulkan-loader-from-system32.patch), not upstream.
++			// vulkan-1.dll ships with the GPU driver in System32. The default search ends in PATH,
++			// where any writable folder could supply the loader, so only System32 is searched.
++			module = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+ 			if (!module)
+ 				return false;
+ 		}

@@ -149,6 +149,8 @@ number is never reused.
   0016-init-fails-on-null-allocation.patch — init fails, and a payload upload
     fails its decode, when Granite returns a null image, view, buffer or
     sampler.
+  0017-vulkan-loader-from-system32.patch — init_loader loads vulkan-1.dll on
+    Windows from System32 only, never through PATH.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel
