@@ -806,14 +806,16 @@ fn seat_may_serve(v: &str) -> bool {
 /// different cover moves the path and every cache in front of the host — a browser holding
 /// `max-age`, a client's disk cache keyed by URL — asks again. It costs no I/O and moves exactly
 /// when the source does; the same source serving new bytes is still the ETag's job. A remote
-/// URL is hashed once, for both its refusal marker and its `?v=`.
+/// URL is hashed once, for both its refusal marker and its `?v=`, and only a row with one reads
+/// the kept refusal set.
 pub fn proxy_art(id: &str, art: &mut Artwork) {
-    let refused = refused_keys();
+    let refused = std::cell::OnceCell::new();
     let version = |v: &str| {
         if is_local_art_path(v) {
             return Some(art_version(v));
         }
         let key = is_remote_art_url(v).then(|| art_key(v))?;
+        let refused = refused.get_or_init(refused_keys);
         (!refused.contains(&key)).then(|| key[..16].to_owned())
     };
     let rw = |field: &mut Option<String>, kind: &str| {
