@@ -320,11 +320,6 @@ fn list(props: &Props, cfg: &OverlayConfig, sc: &Shortcuts, ui: &Ui, set_ui: &Se
             client::shortcuts_reset()
         },
     )
-    .style(if armed {
-        ButtonStyle::Accent
-    } else {
-        ButtonStyle::Default
-    })
     .on_click({
         let (props, ui, set_ui) = (props.clone(), ui.clone(), set_ui.clone());
         move || {
@@ -343,6 +338,7 @@ fn list(props: &Props, cfg: &OverlayConfig, sc: &Shortcuts, ui: &Ui, set_ui: &Se
             set_ui.call(u);
         }
     });
+    let reset = restyled(reset, ButtonStyle::Accent, armed);
     parts.push(hstack((add, reset)).spacing(8.0).into());
     if armed {
         parts.push(

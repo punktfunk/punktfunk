@@ -256,11 +256,13 @@ fn prompt(
 }
 
 /// The prompt overlay, in its own root slot: the profile's name, the host's sentence, the
-/// masked field for the password or the PIN, the one switch (off), Cancel and Sign in.
+/// masked field for the password or the PIN, the one switch (off), Sign in and Cancel.
+/// `progress` is the sheet's entrance (0 → 1).
 pub(crate) fn unlock_slot(
     pal: &Palette,
     ask: &Option<UnlockAsk>,
     set_unlock: &AsyncSetState<Option<UnlockAsk>>,
+    progress: f64,
 ) -> View {
     let Some(a) = ask else {
         return Border::new().into();
@@ -270,11 +272,7 @@ pub(crate) fn unlock_slot(
         false => client::unlock_intro(&a.host),
     };
     let mut body: Vec<View> = vec![
-        text(client::unlock_title(&a.name))
-            .font_size(20.0)
-            .font_weight(FontWeight::BOLD)
-            .text_wrapping(TextWrapping::Wrap)
-            .into(),
+        sheet_title(&client::unlock_title(&a.name)),
         muted(pal, intro)
             .font_size(13.0)
             .text_wrapping(TextWrapping::Wrap)
@@ -339,16 +337,12 @@ pub(crate) fn unlock_slot(
         }
     };
     let click = cancel.clone();
-    body.push(
-        hstack((
-            button(common::common_cancel()).on_click(click),
-            button(client::unlock_sign_in())
-                .style(ButtonStyle::Accent)
-                .on_click(sign_in),
-        ))
-        .spacing(8.0)
-        .horizontal_alignment(HorizontalAlignment::Right)
-        .into(),
-    );
-    sheet(pal, vstack(body).spacing(14.0), 480.0, 1.0, cancel)
+    body.push(sheet_actions(vec![
+        button(client::unlock_sign_in())
+            .style(ButtonStyle::Accent)
+            .on_click(sign_in)
+            .into(),
+        button(common::common_cancel()).on_click(click).into(),
+    ]));
+    sheet(pal, vstack(body).spacing(14.0), 480.0, progress, cancel)
 }
