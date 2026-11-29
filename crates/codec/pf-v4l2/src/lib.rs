@@ -324,35 +324,44 @@ impl Video {
         Ok(unsafe { OwnedFd::from_raw_fd(exp.fd) })
     }
 
-    /// Copy `data` into the mapped OUTPUT buffer and queue it, in `request`
-    /// when one is given.
+    /// Copy `data`'s pieces back to back into the mapped OUTPUT buffer and
+    /// queue it, in `request` when one is given.
     fn queue_input(
         &self,
         mapping: &Mapping,
         index: u32,
-        data: &[u8],
+        data: &[&[u8]],
         stamp: u64,
         request: Option<RawFd>,
     ) -> std::io::Result<()> {
-        if data.len() > mapping.len {
+        let len: usize = data.iter().map(|piece| piece.len()).sum();
+        if len > mapping.len {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
-                    "a {} byte access unit does not fit the {} byte input buffer",
-                    data.len(),
+                    "a {len} byte access unit does not fit the {} byte input buffer",
                     mapping.len
                 ),
             ));
         }
-        // SAFETY: `mapping` is a live writable mapping of `mapping.len` bytes
-        // and `data.len()` was just checked against it. The buffer is not
-        // queued (callers pass only free indices), so the driver is not
-        // reading it, and `data` cannot overlap a private mapping.
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), mapping.ptr.as_ptr(), data.len());
+        let mut at = 0;
+        for piece in data {
+            // SAFETY: `mapping` is a live writable mapping of `mapping.len` bytes.
+            // The pieces sum to `len`, just checked against it, so
+            // `at + piece.len() <= mapping.len`. The buffer is not queued (callers
+            // pass only free indices), so the driver is not reading it, and a piece
+            // cannot overlap a private mapping.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    piece.as_ptr(),
+                    mapping.ptr.as_ptr().add(at),
+                    piece.len(),
+                );
+            }
+            at += piece.len();
         }
         let mut plane = uapi::V4l2Plane {
-            bytesused: data.len() as u32,
+            bytesused: len as u32,
             ..Default::default()
         };
         let mut buf = Video::buffer(Queue::Output, index, &mut plane);
@@ -483,7 +492,7 @@ impl pf_v4l2dec::stateful::Device for Node {
             .inputs
             .get(index as usize)
             .ok_or_else(|| std::io::Error::other("no such input buffer"))?;
-        self.video.queue_input(mapping, index, data, stamp, None)
+        self.video.queue_input(mapping, index, &[data], stamp, None)
     }
 
     fn dequeue_output(&mut self) -> std::io::Result<Option<u32>> {
@@ -768,6 +777,15 @@ impl pf_v4l2dec::stateless::Device for RequestNode {
     }
 
     fn queue_output(&mut self, index: u32, data: &[u8], stamp: u64) -> std::io::Result<()> {
+        self.queue_output_pieces(index, &[data], stamp)
+    }
+
+    fn queue_output_pieces(
+        &mut self,
+        index: u32,
+        data: &[&[u8]],
+        stamp: u64,
+    ) -> std::io::Result<()> {
         let mapping = self
             .input
             .as_ref()
@@ -867,7 +885,7 @@ mod tests {
         let mut out = Vec::with_capacity(frames);
         for n in 0..frames {
             let raw = raw_frame(width as usize, height as usize, n);
-            enc.queue_input(&input, 0, &raw, n as u64, None)
+            enc.queue_input(&input, 0, &[&raw], n as u64, None)
                 .expect("queue a raw picture");
             let done = take(&enc, Queue::Capture);
             out.push(coded[done.index as usize].bytes()[..done.bytesused as usize].to_vec());
