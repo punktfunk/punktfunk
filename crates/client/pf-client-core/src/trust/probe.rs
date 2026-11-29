@@ -11,6 +11,7 @@ use punktfunk_core::client::NativeClient;
 #[cfg(any(desktop, test))]
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// How long each probe of a sweep waits. Presence is that sweep and nothing else: a host
@@ -18,6 +19,12 @@ use std::time::Duration;
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// How often a front-end sweeps; a sleeping host shows Offline within one cycle.
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(12);
+/// Most probes [`probe_reachable_many`] runs at once, each a thread with a runtime and a socket.
+const PROBE_POOL: usize = 32;
+/// Most unsaved adverts one sweep asks, the first in key order, so they fit one round of the
+/// pool. A LAN holds a handful; a peer that announces hundreds gets this many asks, not one each.
+#[cfg(any(desktop, test))]
+const UNSAVED_ASKS: usize = PROBE_POOL;
 
 /// Who answered a sweep as themselves, by [`CardKey`]. A front-end draws [`sweep`]'s.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,18 +47,18 @@ impl Presence {
     }
 }
 
-/// One sweep, blocking for about [`PROBE_TIMEOUT`] past the loopback look. Each saved host and
-/// advert is asked at loopback whether it is this device's own host. Each saved host with an
-/// address is asked where it could be ([`probe_known`]), and each advert no saved host matches
-/// where it advertises, as the pin it advertises: an advert outlives a host that went to sleep,
-/// so it is never presence alone.
+/// One sweep, blocking for about [`PROBE_TIMEOUT`] past the loopback look. Each saved host with
+/// an address is asked where it could be ([`probe_known`]). The adverts [`sweep_asks`] picks are
+/// asked where they advertise, as the pin they advertise: an advert outlives a host that went to
+/// sleep, so it is never presence alone. The loopback misses of hosts no longer listed are
+/// forgotten, then [`sweep_asks`]'s loopback list is asked whether it is this device's own host.
 #[cfg(desktop)]
 pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
-    let (saved, fresh) = sweep_asks(known, adverts);
+    let (saved, fresh, here) = sweep_asks(known, adverts);
     let timeout = PROBE_TIMEOUT;
-    let here: Vec<(u16, String)> = (saved.iter().map(|h| (h.port, h.fp_hex.clone())))
-        .chain(adverts.values().map(|a| (a.port, a.fp_hex.clone())))
-        .collect();
+    let listed = (known.hosts.iter().map(|h| h.fp_hex.as_str()))
+        .chain(adverts.values().map(|a| a.fp_hex.as_str()));
+    super::local::forget_unlisted_misses(listed);
     super::local::look(&here, super::local::LOOK_TIMEOUT);
     let targets = (fresh.iter())
         .map(|a| (a.addr.clone(), a.port, a.fp_hex.clone()))
@@ -68,21 +75,35 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
     }
 }
 
-/// What one sweep asks: each saved host with an address, as saved, so one that keeps its
-/// address is asked there alone; and each advert no saved host matches.
+/// What one sweep asks, in three lists. Each saved host with an address, as saved, so one that
+/// keeps its address is asked there alone. The first [`UNSAVED_ASKS`] adverts no saved host
+/// matches, in key order, so the same ones are asked from sweep to sweep. At loopback, each
+/// `(port, fingerprint)` of those hosts and adverts, plus the one advert each saved host goes by,
+/// so copies of a saved host's advert add no looks.
 #[cfg(any(desktop, test))]
 fn sweep_asks<'a>(
     known: &KnownHosts,
     adverts: &'a Adverts,
-) -> (Vec<KnownHost>, Vec<&'a DiscoveredHost>) {
-    let saved = (known.hosts.iter()).filter(|h| !h.addr.is_empty()).cloned();
+) -> (Vec<KnownHost>, Vec<&'a DiscoveredHost>, Vec<(u16, String)>) {
+    let saved: Vec<_> = (known.hosts.iter())
+        .filter(|h| !h.addr.is_empty())
+        .cloned()
+        .collect();
     let matched = |a: &DiscoveredHost| known.hosts.iter().any(|h| same_host(h, a));
-    let fresh = (adverts.values()).filter(|a| !matched(a));
-    (saved.collect(), fresh.collect())
+    let fresh: Vec<_> = (adverts.values())
+        .filter(|a| !matched(a))
+        .take(UNSAVED_ASKS)
+        .collect();
+    let goes_by = (known.hosts.iter()).filter_map(|h| adverts.values().find(|a| same_host(h, a)));
+    let here = (saved.iter().map(|h| (h.port, h.fp_hex.clone())))
+        .chain((goes_by.chain(fresh.iter().copied())).map(|a| (a.port, a.fp_hex.clone())))
+        .collect();
+    (saved, fresh, here)
 }
 
-/// Probe several hosts in parallel — wall-clock is ~one `timeout`, not the sum. Result
-/// index matches `targets`, each `(addr, port, expected_fp_hex)`.
+/// Probe several hosts on at most [`PROBE_POOL`] threads: wall clock is about one `timeout`
+/// for up to that many, not the sum. Result index matches `targets`, each
+/// `(addr, port, expected_fp_hex)`.
 ///
 /// A target carrying a fingerprint is online only when THAT host answers. An address is
 /// not an identity: a stranger who inherits a sleeping host's lease answers at it, and
@@ -93,18 +114,31 @@ pub fn probe_reachable_many(
     targets: Vec<(String, u16, String)>,
     timeout: std::time::Duration,
 ) -> Vec<bool> {
-    let handles: Vec<_> = targets
-        .into_iter()
-        .map(|(addr, port, want)| {
-            std::thread::spawn(move || {
-                answered_as_self(&want, NativeClient::probe_identity(&addr, port, timeout))
+    on_pool(&targets, |(addr, port, want)| {
+        answered_as_self(want, NativeClient::probe_identity(addr, *port, timeout))
+    })
+}
+
+/// `ask` of each target on at most [`PROBE_POOL`] threads, each taking the next target until
+/// none is left. Result index matches `targets`; a target whose ask panicked reads `false`.
+fn on_pool<T: Sync>(targets: &[T], ask: impl Fn(&T) -> bool + Sync) -> Vec<bool> {
+    let next = AtomicUsize::new(0);
+    let up: Vec<AtomicBool> = targets.iter().map(|_| AtomicBool::new(false)).collect();
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..targets.len().min(PROBE_POOL))
+            .map(|_| {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(target) = targets.get(i) else { break };
+                    up[i].store(ask(target), Ordering::Relaxed);
+                })
             })
-        })
-        .collect();
-    handles
-        .into_iter()
-        .map(|h| h.join().unwrap_or(false))
-        .collect()
+            .collect();
+        for worker in workers {
+            let _ = worker.join();
+        }
+    });
+    up.into_iter().map(AtomicBool::into_inner).collect()
 }
 
 /// [`probe_reachable_many`] for one host: whether it answers at `addr:port` as `fp_hex`.
@@ -257,7 +291,7 @@ mod tests {
     }
 
     /// A sweep asks each saved host with an address as it is saved, keep-address and all, and
-    /// every advert no saved host matches: an unsaved host is online only when it answers.
+    /// the adverts no saved host matches: an unsaved host is online only when it answers.
     #[test]
     fn a_sweep_asks_records_as_saved_and_adverts_no_record_matches() {
         let kept = KnownHost {
@@ -280,7 +314,7 @@ mod tests {
             a.fp_hex = fp.to_string().repeat(64);
             adverts.fold(crate::host_list::DiscoveryEvent::Resolved(a));
         }
-        let (saved, fresh) = sweep_asks(&known, &adverts);
+        let (saved, fresh, _) = sweep_asks(&known, &adverts);
         let saved: Vec<_> = saved
             .iter()
             .map(|h| (h.addr.as_str(), h.keep_addr))
@@ -292,6 +326,60 @@ mod tests {
             ["den"],
             "a moved saved host is not asked as a stranger"
         );
+    }
+
+    /// A flood of unsaved adverts gets [`UNSAVED_ASKS`] asks, the first in key order, and copies
+    /// of a saved host's advert get one loopback look between them.
+    #[test]
+    fn a_sweep_asks_a_bounded_number_of_adverts() {
+        let saved = KnownHost {
+            addr: "10.0.0.2".into(),
+            port: 9777,
+            fp_hex: "a".repeat(64),
+            ..Default::default()
+        };
+        let known = KnownHosts { hosts: vec![saved] };
+        let mut adverts = Adverts::default();
+        let fold = |adverts: &mut Adverts, key: String, port: u16, fp: String| {
+            let mut a = crate::host_list::tests::host(&key, &format!("{key}.local."), "10.0.0.9");
+            (a.port, a.fp_hex) = (port, fp);
+            adverts.fold(crate::host_list::DiscoveryEvent::Resolved(a));
+        };
+        for i in 0..UNSAVED_ASKS + 8 {
+            fold(
+                &mut adverts,
+                format!("stranger-{i:03}"),
+                9777,
+                format!("f{i}"),
+            );
+        }
+        for i in 0..8 {
+            fold(&mut adverts, format!("copy-{i}"), 9800 + i, "a".repeat(64));
+        }
+        let (_, fresh, here) = sweep_asks(&known, &adverts);
+        assert_eq!(fresh.len(), UNSAVED_ASKS);
+        assert_eq!(fresh[0].key, "stranger-000", "the first in key order");
+        assert_eq!(
+            here.len(),
+            1 + 1 + UNSAVED_ASKS,
+            "the record, its advert, the asked"
+        );
+    }
+
+    /// No more than [`PROBE_POOL`] probes run at once, and the answers keep target order.
+    #[test]
+    fn probes_run_on_a_fixed_pool_in_target_order() {
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let targets: Vec<usize> = (0..PROBE_POOL * 3).collect();
+        let up = on_pool(&targets, |&i| {
+            most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            running.fetch_sub(1, Ordering::SeqCst);
+            i % 3 == 0
+        });
+        let want: Vec<bool> = targets.iter().map(|i| i % 3 == 0).collect();
+        assert_eq!(up, want);
+        assert!(most.load(Ordering::SeqCst) <= PROBE_POOL);
     }
 
     /// An advert reads as the card key its host's card goes by, and only an answer lights it.

@@ -8,6 +8,8 @@
 
 use punktfunk_core::client::NativeClient;
 use std::collections::BTreeMap;
+#[cfg(any(desktop, test))]
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::sync::{mpsc, Mutex};
@@ -20,6 +22,7 @@ pub const LOOPBACK: &str = "127.0.0.1";
 pub const LOOK_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Each lowercase fingerprint asked at [`LOOPBACK`] in this process, and whether it answered.
+/// A sweep forgets the misses its front-end no longer lists ([`forget_unlisted_misses`]).
 static ASKED: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 
 fn asked_map() -> std::sync::MutexGuard<'static, BTreeMap<String, bool>> {
@@ -93,6 +96,23 @@ fn nobody_listens(port: u16) -> bool {
     ready && (refused(socket.send(&[])) || refused(socket.recv(&mut [0; 1])))
 }
 
+/// Forgets each miss no host in `listed` is pinned as, so misses never outnumber the hosts a
+/// front-end lists. A hit stays: only a host on this machine makes one.
+#[cfg(desktop)]
+pub(super) fn forget_unlisted_misses<'a>(listed: impl IntoIterator<Item = &'a str>) {
+    keep_listed_misses(&mut asked_map(), listed);
+}
+
+/// [`forget_unlisted_misses`] on `asked`.
+#[cfg(any(desktop, test))]
+fn keep_listed_misses<'a>(
+    asked: &mut BTreeMap<String, bool>,
+    listed: impl IntoIterator<Item = &'a str>,
+) {
+    let listed: BTreeSet<String> = listed.into_iter().map(str::to_ascii_lowercase).collect();
+    asked.retain(|fp, hit| *hit || listed.contains(fp));
+}
+
 /// [`look`] for one host this process never asked, blocking for at most [`LOOK_TIMEOUT`]. A
 /// host already asked costs nothing.
 pub fn look_once(port: u16, fp_hex: &str) {
@@ -144,6 +164,26 @@ mod tests {
 
         let bound = UdpSocket::bind((LOOPBACK, 0)).unwrap();
         assert!(!nobody_listens(bound.local_addr().unwrap().port()));
+    }
+
+    /// A miss no listed host is pinned as is forgotten. A hit stays, and a listed miss stays
+    /// however the listing spells its fingerprint.
+    #[test]
+    fn an_unlisted_miss_is_forgotten() {
+        let mut asked: BTreeMap<String, bool> = [
+            ("gone-hit", true),
+            ("gone-miss", false),
+            ("kept-hit", true),
+            ("kept-miss", false),
+        ]
+        .map(|(fp, hit)| (fp.to_string(), hit))
+        .into();
+        keep_listed_misses(&mut asked, ["Kept-Miss", "never-asked", ""]);
+        let left: Vec<_> = asked.iter().map(|(fp, hit)| (fp.as_str(), *hit)).collect();
+        assert_eq!(
+            left,
+            [("gone-hit", true), ("kept-hit", true), ("kept-miss", false)]
+        );
     }
 
     /// A host that answered once stays this device and is not asked again; a miss stays false
