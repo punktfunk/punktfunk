@@ -1874,6 +1874,9 @@ mod linux {
         policy::prefs().linger(crate::identity::slot_owner(identity_slot).as_deref())
     }
 
+    /// The linger reaper. It parks while no display is registered; [`acquire`] unparks it.
+    static REAPER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
     /// Do not wrap `spawn` in `Once` and discard `Result`: a failed spawn
     /// (EAGAIN / RLIMIT_NPROC) would consume the Once and leave kept displays
     /// unreaped for the process lifetime. Set the flag only on success; the
@@ -1889,11 +1892,20 @@ mod linux {
             .spawn(|| {
                 let mut watch = crate::suspend::Watch::new();
                 loop {
-                    std::thread::sleep(Duration::from_millis(500));
+                    if reg().entries.lock().unwrap().is_empty() {
+                        std::thread::park();
+                        // Sleep while nothing was registered ages nothing.
+                        watch = crate::suspend::Watch::new();
+                    } else {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
                     reap(crate::session_epoch(), watch.missed());
                 }
             }) {
-            Ok(_) => *started = true,
+            Ok(reaper) => {
+                let _ = REAPER.set(reaper.thread().clone());
+                *started = true;
+            }
             Err(e) => tracing::error!(
                 error = %e,
                 "virtual display: could not start the keep-alive linger reaper — kept displays \
@@ -2400,6 +2412,9 @@ mod linux {
             es.push(entry);
             (pos, first)
         };
+        if let Some(reaper) = REAPER.get() {
+            reaper.unpark();
+        }
         // In the pool: this is the display whose teardown reports `Released`.
         crate::emit_display_event(crate::DisplayEvent::Created {
             backend: backend.to_string(),
