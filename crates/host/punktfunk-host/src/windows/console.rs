@@ -152,7 +152,7 @@ pub(crate) fn list_local_accounts() -> Vec<LocalAccount> {
     // Force UTF-8 on stdout: to a pipe PowerShell writes the console OEM codepage, so an account
     // name with a non-ASCII character (an umlaut, say) arrives as mojibake and never matches the
     // WTS console user. `OutputEncoding` makes `Get-LocalUser` emit UTF-8 this reads back whole.
-    let out = std::process::Command::new("powershell")
+    let out = std::process::Command::new(pf_paths::system32(pf_paths::POWERSHELL))
         .args([
             "-NoProfile",
             "-NonInteractive",
