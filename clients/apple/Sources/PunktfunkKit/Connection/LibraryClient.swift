@@ -120,6 +120,22 @@ public struct GameEntry: Codable, Hashable, Identifiable, Sendable {
     /// (`pf_client_core::library::store_label`).
     public var storeLabel: String { storeName ?? String(localized: L10n.libStoreOther) }
 
+    /// The poster badge. A `custom` entry names its `platform` where it has one: an emulator's ROM
+    /// reads "Wii", not "Custom". Every other store keeps `storeLabel`. Same rule as
+    /// `pf_client_core::library::badge_label`.
+    public var badgeLabel: String {
+        let p = platform?.trimmingCharacters(in: .whitespaces) ?? ""
+        return store == "custom" && !p.isEmpty ? p : storeLabel
+    }
+
+    /// The line under a tile's title: "Launcher" or the badge's word, then `stat` where the
+    /// sort has one for this title.
+    public func tileMeta(stat: String?) -> String {
+        let origin = isLauncher ? String(localized: L10n.libLauncher) : badgeLabel
+        guard let stat, !stat.isEmpty else { return origin }
+        return "\(origin) \u{b7} \(stat)"
+    }
+
     /// Whether `store` is an id this build has a name for; an unknown one reads as "Game".
     var hasStoreName: Bool { storeName != nil }
 

@@ -1,7 +1,7 @@
 // The host grid's cards: a saved host (tap to connect, ⓘ for its page, a short context menu) and
-// an mDNS-discovered host (tap to save + connect). Both share the "monogram module" look — a
-// squared brand-purple tile beside a bold Geist name and one line under it, in a hairline panel.
-// A saved card's second line is its status and preset; its address lives on the host page.
+// an mDNS-discovered host (tap to save + connect). Both share one look: a squared tile beside a
+// bold Geist name and one line under it, in a hairline panel. The tile says whether the host
+// answers. A saved card's line is its status and preset; a found card's is its address.
 
 import PunktfunkKit
 import SwiftUI
@@ -11,24 +11,47 @@ struct CardMetrics {
     let tile: CGFloat       // monogram tile side
     let monogram: CGFloat   // monogram letter point size
     let name: CGFloat       // host-name point size
-    let meta: CGFloat       // second line: a saved card's status, a discovered card's address
-    let status: CGFloat     // status-label (mono) point size
+    let meta: CGFloat       // second line: a saved card's status, a found card's address
+    let chip: CGFloat       // preset-chip point size
     let padding: CGFloat
     let spacing: CGFloat    // tile ↔ text gap
-    let radius: CGFloat
+    let tileRadius: CGFloat
+
+    /// The card's corners: the tile's plus the padding between the two, so the curves run
+    /// parallel.
+    var radius: CGFloat { tileRadius + padding }
 
     static var current: CardMetrics {
         #if os(iOS) || os(visionOS)
-        CardMetrics(tile: 54, monogram: 26, name: 19, meta: 13, status: 11,
-                    padding: 16, spacing: 14, radius: 12)
+        CardMetrics(tile: 54, monogram: 26, name: 19, meta: 13, chip: 11,
+                    padding: 16, spacing: 14, tileRadius: 9)
         #elseif os(tvOS)
         // 10-foot sizes: the name is larger than a phone card's, to read from the couch.
-        CardMetrics(tile: 84, monogram: 42, name: 30, meta: 20, status: 17,
-                    padding: 24, spacing: 22, radius: 18)
+        CardMetrics(tile: 84, monogram: 42, name: 30, meta: 20, chip: 17,
+                    padding: 24, spacing: 22, tileRadius: 15)
         #else
-        CardMetrics(tile: 44, monogram: 21, name: 15, meta: 12, status: 10.5,
-                    padding: 13, spacing: 12, radius: 10)
+        CardMetrics(tile: 44, monogram: 21, name: 15, meta: 12, chip: 10.5,
+                    padding: 13, spacing: 12, tileRadius: 7)
         #endif
+    }
+}
+
+/// What a host's tile says about it.
+enum HostTileState {
+    /// The host answers and is paired: the brand fill.
+    case lit
+    /// The host doesn't answer: grey.
+    case asleep
+    /// Found on the network, or not paired yet: a tinted outline.
+    case outline
+
+    /// A saved host's tile for its `status`.
+    init(_ status: HostStatus, paired: Bool) {
+        switch status {
+        case .offline, .offlineWakes: self = .asleep
+        case .notPaired: self = .outline
+        case .connecting, .playing, .online: self = paired ? .lit : .outline
+        }
     }
 }
 
@@ -38,25 +61,32 @@ func monogram(_ name: String) -> String {
     return String(first).uppercased()
 }
 
-/// The squared host tile. `filled` = a solid brand-purple chip (saved hosts); otherwise a tinted
-/// outline (discovered hosts). Shows a spinner in place of the glyph while connecting.
+/// The squared host tile in its `state`'s fill. Shows a spinner in place of the glyph while
+/// connecting.
 ///
 /// `mark` is the host's OS mark, and it REPLACES the monogram when we have one: it identifies the
 /// machine better than its initial ever did, and on a row of similarly-named boxes the initial says
 /// nothing the name beneath it doesn't already say. A host that advertises no OS chain — or one we
 /// ship no art for — keeps its letter, so a mixed row still reads as one set.
 func monogramTile(
-    _ letter: String, osChain: String?, m: CardMetrics, connecting: Bool, filled: Bool
+    _ letter: String, osChain: String?, m: CardMetrics, connecting: Bool, state: HostTileState
 ) -> some View {
-    let shape = RoundedRectangle(cornerRadius: m.radius - 3, style: .continuous)
+    let shape = RoundedRectangle(cornerRadius: m.tileRadius, style: .continuous)
+    let fill: AnyShapeStyle = switch state {
+    case .lit: AnyShapeStyle(LinearGradient(
+        colors: [Color.brand, Color.brand.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+    case .asleep: AnyShapeStyle(Color.primary.opacity(0.1))
+    case .outline: AnyShapeStyle(Color.brand.opacity(0.14))
+    }
+    let ink: Color = switch state {
+    case .lit: .white
+    case .asleep: .secondary
+    case .outline: .brand
+    }
     return ZStack {
-        shape.fill(filled
-            ? AnyShapeStyle(LinearGradient(
-                colors: [Color.brand, Color.brand.opacity(0.72)],
-                startPoint: .top, endPoint: .bottom))
-            : AnyShapeStyle(Color.brand.opacity(0.14)))
+        shape.fill(fill)
         if connecting {
-            ProgressView().tint(filled ? .white : Color.brand)
+            ProgressView().tint(ink)
         } else if let mark = osIconImage(for: osChain) {
             // Template asset — tints from foregroundStyle exactly like the letter it stands in for.
             // Labelled, because this is where the card announces the OS: the status row does not.
@@ -64,7 +94,7 @@ func monogramTile(
                 .resizable()
                 .scaledToFit()
                 .frame(width: m.monogram, height: m.monogram)
-                .foregroundStyle(filled ? Color.white : Color.brand)
+                .foregroundStyle(ink)
                 .accessibilityLabel(osIconName(for: osChain) ?? "")
         } else {
             // Fixed size (not Dynamic Type): the glyph is pinned inside a fixed tile, so it must
@@ -74,35 +104,27 @@ func monogramTile(
                 .font(.geistFixed(m.monogram, .bold))
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
-                .foregroundStyle(filled ? Color.white : Color.brand)
+                .foregroundStyle(ink)
                 .accessibilityHidden(true) // the name beside it says it
         }
     }
     .frame(width: m.tile, height: m.tile)
     .clipShape(shape)
     .overlay {
-        if !filled {
+        if state == .outline {
             shape.strokeBorder(Color.brand.opacity(0.45), lineWidth: 1)
         }
     }
 }
 
-/// The default host's mark: a star on the tile's corner.
-private struct DefaultHostBadge: View {
+/// The default host's mark: a star after its name.
+private struct DefaultHostStar: View {
     let size: CGFloat
 
     var body: some View {
-        // Resizable, so the star centres on its own bounds rather than on a text baseline.
         Image(systemName: "star.fill")
-            .resizable()
-            .scaledToFit()
-            .fontWeight(.bold)
-            .frame(width: size * 0.2, height: size * 0.2)
-            .foregroundStyle(.white)
-            .frame(width: size * 0.38, height: size * 0.38)
-            .background(Circle().fill(Color.brand))
-            .overlay(Circle().strokeBorder(.background, lineWidth: max(1, size * 0.035)))
-            .offset(x: size * 0.06, y: size * 0.06)
+            .font(.system(size: size))
+            .foregroundStyle(Color.brand)
             .accessibilityLabel(L10n.hostcardDefaultHost)
             #if os(macOS)
             .help(L10n.appleHostcardDefaultHostHint)
@@ -140,7 +162,8 @@ struct HostActions {
     var speedTest: (() -> Void)?
     var sendLogs: (() -> Void)?
     var wake: (() -> Void)?
-    /// Opens the profile picker to change who plays. nil until this device has picked one.
+    /// Opens the profile picker to change who plays. nil until the host remembers a pick or
+    /// lists two profiles.
     var switchProfile: (() -> Void)?
     var copyLink: (() -> Void)?
     /// Opens the host page. nil on a pinned card, which is a shortcut rather than a host.
@@ -177,17 +200,18 @@ struct HostActionSurface {
 extension HostActions {
     /// What `host` offers (`HostOffers.resolve`), run on `surface`. A pinned card connects and
     /// browses with ITS preset. `screens` is the host's answer for this device, the pick it
-    /// streams; the pinned or bound preset's `host_screen` may decide it.
+    /// streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how many
+    /// profiles the host listed (`HostProfileStore`).
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
-        surface: HostActionSurface
+        profiles: Int = 0, surface: HostActionSurface
     ) {
         let selection: PresetSelection = pinned.map { .preset($0.id) } ?? .inherit
         let preset = pinned ?? host.presetID.flatMap { id in presets.first { $0.id == id } }
         let offers = HostOffers.resolve(
             host: host, pinned: pinned != nil, online: online, isDemo: DemoMode.isDemo(host),
-            canWake: WakePolicy.canWake(host.wakeMacs))
+            canWake: WakePolicy.canWake(host.wakeMacs), profiles: profiles)
         self.init(
             connect: { surface.connect(selection) },
             pair: surface.pair,
@@ -275,54 +299,33 @@ enum HostStatus: Equatable {
     }
 }
 
-/// The status sentence behind its presence dot: green while the host answers, grey when it
-/// doesn't, none while dialing (the tile spins instead). A game up reads in green.
+/// The status sentence, with `detail` after a dot. A game up reads in green; the tile beside
+/// the sentence says whether the host answers.
 struct HostStatusLine: View {
     let status: HostStatus
     let size: CGFloat
-    /// The dot alone: a card that shows its preset drops a plain "Online" beside it.
-    var dotOnly = false
+    /// What a connect streams when it is not the only screen: "Streams LG TV".
+    var detail: String? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
-            switch status {
-            case .connecting:
-                EmptyView()
-            case .offline, .offlineWakes:
-                dot(Color.secondary.opacity(0.4))
-            case .online, .notPaired, .playing:
-                dot(Color.green)
-            }
-            if !dotOnly {
-                Text(status.text)
-                    .lineLimit(1)
-            }
-        }
-        .font(.geist(size, .medium, relativeTo: .footnote))
-        .foregroundStyle(status.isPlaying ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
-        // With the words gone the dot still has to say it.
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(status.text)
-    }
-
-    private func dot(_ color: Color) -> some View {
-        Circle()
-            .fill(color)
-            .frame(width: size * 0.5, height: size * 0.5)
-            .accessibilityHidden(true) // the sentence says it
+        Text(detail.map { "\(status.text) \u{b7} \($0)" } ?? status.text)
+            .font(.geist(size, .medium, relativeTo: .footnote))
+            .foregroundStyle(status.isPlaying ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+            .lineLimit(1)
     }
 }
 
-/// A saved host in two lines: the name, then its status with the preset chip. A tap connects; ⓘ
-/// and the menu's Host Details… open the host page; a star on the tile marks the default host.
-/// The same view renders a pinned host+preset card, a shortcut whose menu carries only its own
-/// acts (§5.2a).
+/// A saved host in two lines: the name, then its status with the preset chip at the line's
+/// end. The text never stands taller than the tile, so the tile's inset is the same on three
+/// sides. A tap connects; ⓘ and the menu's Host Details… open the host page; a star after the
+/// name marks the default host. The same view renders a pinned host+preset card, a shortcut
+/// whose menu carries only its own acts (§5.2a).
 struct HostCardView: View {
     let host: StoredHost
     /// Answered the last reachability probe.
     let isOnline: Bool
     let isConnecting: Bool
-    /// The host Start in opens on, explicit or derived. Its tile carries a star.
+    /// The host Start in opens on, explicit or derived. Its name carries a star.
     let isDefaultHost: Bool
     let isBusy: Bool
     let actions: HostActions
@@ -344,15 +347,12 @@ struct HostCardView: View {
         let status = HostStatus(
             host: host, isOnline: isOnline, isConnecting: isConnecting, nowPlaying: nowPlaying,
             autoWake: autoWake)
+        let tile = HostTileState(status, paired: host.pinnedSHA256 != nil)
         return ZStack(alignment: .trailing) {
             Button(action: actions.connect) {
                 HStack(spacing: m.spacing) {
                     monogramTile(monogram(host.displayName), osChain: host.osChain,
-                                 m: m, connecting: isConnecting, filled: host.pinnedSHA256 != nil)
-                        .opacity(isOnline || isConnecting ? 1 : 0.55)
-                        .overlay(alignment: .bottomTrailing) {
-                            if isDefaultHost { DefaultHostBadge(size: m.tile) }
-                        }
+                                 m: m, connecting: isConnecting, state: tile)
                         .overlay(alignment: .topTrailing) {
                             // Who plays here; the pick stores no colour.
                             if let pick = host.pickedProfile {
@@ -365,28 +365,28 @@ struct HostCardView: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(host.displayName)
-                            .font(.geist(m.name, .bold, relativeTo: .title3))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            // A host that doesn't answer steps back with its tile.
+                            Text(host.displayName)
+                                .font(.geist(m.name, .bold, relativeTo: .title3))
+                                .foregroundStyle(tile == .asleep ? .secondary : .primary)
+                                .lineLimit(1)
+                            if isDefaultHost { DefaultHostStar(size: m.name * 0.7) }
+                        }
                         HStack(spacing: 8) {
+                            // "Streams LG TV", "Second screen" after the status; the only screen
+                            // says nothing.
                             HostStatusLine(
                                 status: status, size: m.meta,
-                                dotOnly: shownPreset != nil && status == .online)
+                                detail: actions.screens?.cardLine(under: actions.screenPreset))
                             if let preset = shownPreset {
+                                Spacer(minLength: 0)
                                 // Whole even when the status has to shorten: the preset says what a
                                 // tap does, and the host page has the full status.
                                 PresetChip(
-                                    preset: preset, size: m.status,
+                                    preset: preset, size: m.chip,
                                     prominent: pinnedPreset != nil)
                                     .fixedSize()
-                            }
-                            // "Streams LG TV", "Second screen"; the only screen says nothing.
-                            if let screen = actions.screens?.cardLine(under: actions.screenPreset) {
-                                Text(screen)
-                                    .font(.geist(m.meta, .medium, relativeTo: .footnote))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
                             }
                         }
                         // One height with or without a chip, so preset cards line up with the rest.
@@ -397,15 +397,7 @@ struct HostCardView: View {
                 .padding(m.padding)
                 .padding(.trailing, infoInset(m))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                #if !os(tvOS)
-                // tvOS: the .card button style owns platter + focus motion; extra chrome mutes it.
-                .background(.regularMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: m.radius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: m.radius, style: .continuous)
-                        .strokeBorder(.quaternary, lineWidth: 1)
-                }
-                #endif
+                .modifier(HostCardPanel(radius: m.radius))
             }
             #if os(tvOS)
             .buttonStyle(.card)
@@ -430,7 +422,7 @@ struct HostCardView: View {
                 Button(action: showDetails) {
                     Image(systemName: "info.circle")
                         .font(.system(size: m.name * 0.95))
-                        .frame(width: 44, height: 44)
+                        .frame(width: Self.info.width, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -451,12 +443,20 @@ struct HostCardView: View {
         #endif
     }
 
+    #if os(macOS)
+    /// The ⓘ's target and the room kept clear for it at the card's trailing edge: a pointer's.
+    private static let info = (width: CGFloat(24), clear: CGFloat(32))
+    #else
+    /// The ⓘ's target and the room kept clear for it at the card's trailing edge: a finger's.
+    private static let info = (width: CGFloat(44), clear: CGFloat(48))
+    #endif
+
     /// Room kept at the trailing edge for ⓘ, so the preset chip never slides under it.
     private func infoInset(_ m: CardMetrics) -> CGFloat {
         #if os(tvOS)
         0
         #else
-        actions.showDetails == nil ? 0 : max(0, 48 - m.padding)
+        actions.showDetails == nil ? 0 : max(0, Self.info.clear - m.padding)
         #endif
     }
 
@@ -605,8 +605,9 @@ struct PresetChip: View {
     }
 }
 
-/// A host found on the LAN but not yet saved. A tinted-outline monogram + dashed panel border
-/// distinguish it from saved cards; tapping saves it and connects (or pairs, if required).
+/// A host found on the LAN but not yet saved, in a saved card's two lines. A tinted-outline
+/// tile and a dashed panel border tell it from one; its line is its address, the one fact its
+/// section's title doesn't give. Tapping saves it and connects (or pairs, if required).
 struct DiscoveredCardView: View {
     let discovered: DiscoveredHost
     let isBusy: Bool
@@ -614,49 +615,38 @@ struct DiscoveredCardView: View {
 
     var body: some View {
         let m = CardMetrics.current
+        let address = "\(discovered.host):\(String(discovered.port))"
+        let line = discovered.requiresPairing
+            ? "\(String(localized: L10n.hostcardStatusPairingRequired)) \u{b7} \(address)" : address
         return Button(action: onConnect) {
             HStack(spacing: m.spacing) {
                 monogramTile(monogram(discovered.name), osChain: discovered.osChain,
-                              m: m, connecting: false, filled: false)
+                              m: m, connecting: false, state: .outline)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(discovered.name)
                         .font(.geist(m.name, .bold, relativeTo: .title3))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text("\(discovered.host):\(String(discovered.port))")
-                        .font(.geist(m.meta, relativeTo: .caption))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                     HStack(spacing: 6) {
-                        // The advert's OS mark is the tile's glyph (see monogramTile).
-                        Image(systemName: discovered.requiresPairing
-                            ? "lock.fill" : "antenna.radiowaves.left.and.right")
-                            .font(.system(size: m.status))
-                            .accessibilityHidden(true) // decorative; the adjacent text says the state
-                        Text(
-                            discovered.requiresPairing
-                                ? L10n.hostcardStatusPairingRequired
-                                : L10n.appleHostcardStatusDiscovered)
+                        // A lock: a tap pairs before it connects.
+                        if discovered.requiresPairing {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: m.meta * 0.85))
+                                .accessibilityHidden(true) // the words beside it say it
+                        }
+                        Text(line)
+                            .lineLimit(1)
                     }
-                    .font(.geist(m.status, .medium, relativeTo: .caption2))
-                    .tracking(0.8)
+                    .font(.geist(m.meta, .medium, relativeTo: .footnote))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    // A saved card's line height, so both kinds of card stand the same.
+                    .frame(height: m.meta * 1.4, alignment: .leading)
                 }
                 Spacer(minLength: 0)
             }
             .padding(m.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            #if !os(tvOS)
-            .background(.regularMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: m.radius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: m.radius, style: .continuous)
-                    .strokeBorder(
-                        Color.secondary.opacity(0.3),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            }
-            #endif
+            .modifier(HostCardPanel(radius: m.radius, dashed: true))
         }
         #if os(tvOS)
         .buttonStyle(.card)
@@ -669,6 +659,40 @@ struct DiscoveredCardView: View {
         .buttonStyle(.plain)
         #endif
         .disabled(isBusy)
+    }
+}
+
+/// A host card's panel: material and a hairline, dashed for a host not saved yet. Under a Mac's
+/// pointer the fill and the line lift. A TV's card style owns its platter and focus motion, and
+/// chrome under it mutes them.
+private struct HostCardPanel: ViewModifier {
+    let radius: CGFloat
+    var dashed = false
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        return content
+        #else
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return content
+            .background(Color.primary.opacity(hovered ? 0.06 : 0))
+            .background(.regularMaterial)
+            .clipShape(shape)
+            .overlay {
+                if dashed {
+                    shape.strokeBorder(
+                        Color.secondary.opacity(hovered ? 0.5 : 0.3),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                } else {
+                    shape.strokeBorder(hovered ? .tertiary : .quaternary, lineWidth: 1)
+                }
+            }
+            #if os(macOS)
+            .onHover { hovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovered)
+            #endif
+        #endif
     }
 }
 

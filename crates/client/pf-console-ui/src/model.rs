@@ -74,8 +74,13 @@ pub struct HostRow {
     pub online: bool,
     /// Management API port (mDNS TXT or store).
     pub mgmt_port: u16,
-    /// Offline with a stored MAC: Wake & Connect is offered.
+    /// Offline with a stored MAC: the menu's Wake is offered.
     pub can_wake: bool,
+    /// Auto-wake is off (`Settings::auto_wake`): OK on a sleeping host dials and sends no
+    /// packet, and its card promises no wake. The menu's Wake stays. A producer that omits
+    /// the field wakes on OK.
+    #[serde(default)]
+    pub auto_wake_off: bool,
     /// Per-host clipboard share while streaming (`KnownHost::clipboard_sync`).
     #[serde(default)]
     pub clipboard_sync: bool,
@@ -147,6 +152,12 @@ impl HostRow {
 }
 
 impl HostRow {
+    /// OK on this card wakes its host before it connects: the host sleeps, has a MAC, and
+    /// Auto-wake is on.
+    pub fn wakes_on_ok(&self) -> bool {
+        !self.online && self.can_wake && !self.auto_wake_off
+    }
+
     /// The host half of [`Self::key`]: commands, bindings and the store address the host,
     /// never a pinned card's composite key.
     pub fn host_key(&self) -> &str {
@@ -1006,6 +1017,33 @@ mod tests {
             ..row
         }]);
         assert_eq!(shared.hosts_gen(), g1 + 1);
+    }
+
+    /// OK wakes a sleeping host that can be woken, unless Auto-wake is off. The menu's Wake
+    /// reads `can_wake` alone, so it is offered either way.
+    #[test]
+    fn ok_wakes_only_with_auto_wake_on() {
+        let asleep = HostRow {
+            online: false,
+            can_wake: true,
+            ..HostRow::fixture("aa", "Tower")
+        };
+        assert!(asleep.wakes_on_ok());
+        let off = HostRow {
+            auto_wake_off: true,
+            ..asleep.clone()
+        };
+        assert!(!off.wakes_on_ok() && off.can_wake, "the menu's Wake stays");
+        let awake = HostRow {
+            online: true,
+            ..asleep.clone()
+        };
+        assert!(!awake.wakes_on_ok());
+        let no_mac = HostRow {
+            can_wake: false,
+            ..asleep
+        };
+        assert!(!no_mac.wakes_on_ok());
     }
 
     /// A status lands on its own request's card. Once the card is closed a late tick stays

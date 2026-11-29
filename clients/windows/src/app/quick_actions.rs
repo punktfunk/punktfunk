@@ -16,8 +16,9 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState};
 use crate::trust::Settings;
 use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, key_legend, slot_icon, CatalogueGroup, Chord, GroupId, OverlayConfig,
-    RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
+    catalogue, chord_chip, describe, key_legend, short_label, slot_icon, CatalogueGroup, Chord,
+    GroupId, OverlayConfig, RingPlatform, ShortcutDraft, SlotId, CHORD_MODIFIERS, KEY_GRID,
+    RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
 use pf_fluent::Palette;
@@ -79,24 +80,6 @@ impl Drag {
     }
 }
 
-/// One shortcut being edited: `id` is `None` for a new one.
-#[derive(Clone, PartialEq, Default)]
-struct Draft {
-    id: Option<String>,
-    label: String,
-    chord: Chord,
-}
-
-impl Draft {
-    fn of(sc: &Shortcut) -> Draft {
-        Draft {
-            id: Some(sc.id.clone()),
-            label: sc.label.clone(),
-            chord: Chord::parse(&sc.keys),
-        }
-    }
-}
-
 /// The editor's own state: which disc is open in the picker, which the pointer is over, a
 /// carry in progress, a shortcut being edited, whether the next chord on the keyboard is being
 /// captured, and whether the reset has been armed by a first press.
@@ -105,7 +88,7 @@ pub(super) struct Ui {
     selected: Option<usize>,
     hover: Option<usize>,
     drag: Option<Drag>,
-    draft: Option<Draft>,
+    draft: Option<ShortcutDraft>,
     capture: bool,
     reset_armed: bool,
 }
@@ -139,37 +122,6 @@ fn write(props: &Props, cfg: &OverlayConfig) {
     );
 }
 
-/// The word a disc carries — the console ring's short labels, so the desktop rings read alike.
-fn short_label(cfg: &OverlayConfig, slot: &SlotId) -> String {
-    match slot {
-        SlotId::EndStream => client::ring_end_stream_short().into(),
-        SlotId::EndGame => client::ring_end_game_short().into(),
-        SlotId::DisconnectLinger => client::ring_disconnect_linger_short().into(),
-        SlotId::TouchMode => client::ring_touch_mode_short().into(),
-        SlotId::Keyboard => client::ring_keyboard_short().into(),
-        SlotId::Stats => client::ring_stats_short().into(),
-        SlotId::Mic => client::ring_mic_short().into(),
-        SlotId::Pad => client::ring_pad_short().into(),
-        SlotId::SendText => client::ring_send_text_short().into(),
-        SlotId::Guide => client::ring_guide_short().into(),
-        SlotId::Qam => client::ring_qam_short().into(),
-        SlotId::PadMouse => client::ring_pad_mouse_short().into(),
-        SlotId::PadType => client::ring_pad_type_short().into(),
-        SlotId::StreamMute => client::ring_stream_mute_short().into(),
-        SlotId::SwapScreens => client::ring_swap_screens_short().into(),
-        SlotId::ReleaseInput => client::ring_release_input_short().into(),
-        SlotId::MouseMode => client::ring_mouse_mode_short().into(),
-        SlotId::Fullscreen => client::ring_fullscreen_short().into(),
-        SlotId::Minimize => client::ring_minimize_short().into(),
-        SlotId::Clipboard => client::ring_clipboard_short().into(),
-        SlotId::Host(_) => client::ring_host_short().into(),
-        SlotId::Shortcut(id) => cfg
-            .shortcut(id)
-            .map(|s| chord_chip(&s.keys))
-            .unwrap_or_default(),
-    }
-}
-
 /// A slot's name with its availability note after it, where there is one.
 pub(super) fn with_note(label: &str, note: &str) -> String {
     if note.is_empty() {
@@ -177,17 +129,6 @@ pub(super) fn with_note(label: &str, note: &str) -> String {
     } else {
         format!("{label} \u{2014} {note}")
     }
-}
-
-/// A slot's full name and its availability note on this shell, from the shared catalogue.
-pub(super) fn describe(cfg: &OverlayConfig, slot: &SlotId) -> (String, String) {
-    let id = slot.id();
-    catalogue(cfg, RingPlatform::Desktop)
-        .into_iter()
-        .flat_map(|g| g.entries)
-        .find(|e| e.id == id)
-        .map(|e| (e.label, e.note))
-        .unwrap_or((id, String::new()))
 }
 
 /// Disc `k`'s centre on the stage.
@@ -249,7 +190,7 @@ impl Component for QuickActions {
         self.ui = ui;
     }
 
-    fn view(&self, props: &Props, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &Props, cx: &mut ViewContext<Self>) -> View {
         let (ui, set_ui) = (&self.ui, &cx.forward());
         let cfg = current(props);
         // The open hint names the scope's own Quick actions shortcuts, and only while both exist.
@@ -382,7 +323,7 @@ fn ring(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0))
-        .corner_radius(22.0)
+        .corner_radius(RADIUS_CARD)
         .into()];
     // The centre: what the sheet opens from in-stream — not editable here, dimmed and inert.
     // It wears the ring's own `more` mark, so the editor's centre is the centre people press.
@@ -404,7 +345,7 @@ fn ring(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         }
         let slot = cfg.ring[k].as_ref();
         let (label, note) = slot
-            .map(|s| describe(cfg, s))
+            .map(|s| describe(cfg, RingPlatform::Desktop, s))
             .unwrap_or((client::ring_slot_empty().into(), String::new()));
         let face = disc_face(cfg, slot, !note.is_empty());
         let el = disc(face, d, carried.is_some(), ui.selected == Some(k))
@@ -519,7 +460,7 @@ fn ring_label(cfg: &OverlayConfig, ui: &Ui) -> View {
         .or(ui.selected)
         .and_then(|k| cfg.ring[k].as_ref())
         .map(|slot| {
-            let (label, note) = describe(cfg, slot);
+            let (label, note) = describe(cfg, RingPlatform::Desktop, slot);
             with_note(&label, &note)
         })
         .unwrap_or_default();
@@ -538,7 +479,7 @@ fn legend_row(cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         .map(|k| {
             let slot = cfg.ring[k].as_ref();
             let (label, _) = slot
-                .map(|s| describe(cfg, s))
+                .map(|s| describe(cfg, RingPlatform::Desktop, s))
                 .unwrap_or((client::ring_slot_empty().into(), String::new()));
             let short = slot.map_or(client::ring_slot_empty().to_string(), |s| {
                 short_label(cfg, s)
@@ -664,7 +605,7 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
                         let (ui, set_ui, sc) = (ui.clone(), set_ui.clone(), sc.clone());
                         move || {
                             let mut u = ui.clone();
-                            u.draft = Some(Draft::of(&sc));
+                            u.draft = Some(ShortcutDraft::of(&sc));
                             u.capture = false;
                             set_ui.call(u);
                         }
@@ -685,11 +626,6 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
             client::ring_reset()
         },
     )
-    .style(if ui.reset_armed {
-        ButtonStyle::Accent
-    } else {
-        ButtonStyle::Default
-    })
     .on_click({
         let (props, ui, set_ui) = (props.clone(), ui.clone(), set_ui.clone());
         move || {
@@ -707,14 +643,15 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
             u.reset_armed = !ui.reset_armed;
             set_ui.call(u);
         }
-    })
-    .tooltip(desktop::desktop_ring_reset_tooltip());
+    });
+    let reset = restyled(reset, ButtonStyle::Accent, ui.reset_armed)
+        .tooltip(desktop::desktop_ring_reset_tooltip());
     let actions = hstack((
         icon_button("plus", client::ring_shortcut_add()).on_click({
             let (ui, set_ui) = (ui.clone(), set_ui.clone());
             move || {
                 let mut u = ui.clone();
-                u.draft = Some(Draft::default());
+                u.draft = Some(ShortcutDraft::default());
                 u.capture = false;
                 u.reset_armed = false;
                 set_ui.call(u);
@@ -744,7 +681,7 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
 fn shortcut_editor(
     props: &Props,
     cfg: &OverlayConfig,
-    draft: &Draft,
+    draft: &ShortcutDraft,
     ui: &Ui,
     set_ui: &SetUi,
 ) -> View {
@@ -774,7 +711,7 @@ fn shortcut_editor(
     ))
     .spacing(16.0);
 
-    let set_draft = |ui: &Ui, set_ui: &SetUi, f: &dyn Fn(&mut Draft)| {
+    let set_draft = |ui: &Ui, set_ui: &SetUi, f: &dyn Fn(&mut ShortcutDraft)| {
         let mut u = ui.clone();
         if let Some(d) = u.draft.as_mut() {
             f(d);
@@ -1019,10 +956,9 @@ mod tests {
         assert!(d.moved());
     }
 
-    /// A pressed key finds its grid name, and a draft reads a shortcut back the way the editor
-    /// wrote it.
+    /// A pressed key finds its grid name, and a modifier alone is a combination to save.
     #[test]
-    fn a_press_finds_its_grid_key_and_the_draft_round_trips() {
+    fn a_press_finds_its_grid_key() {
         for row in KEY_GRID {
             for name in row {
                 let vk = key_vk(name).map(u32::from);
@@ -1041,14 +977,6 @@ mod tests {
         };
         assert!(savable(&win), "a modifier alone is a combination");
         assert!(!savable(&Chord::default()));
-        let sc = Shortcut {
-            id: "s1".into(),
-            label: "Tasks".into(),
-            keys: vec!["ctrl".into(), "shift".into(), "escape".into()],
-        };
-        let d = Draft::of(&sc);
-        assert_eq!(d.chord.mods, [true, false, true, false]);
-        assert_eq!(d.chord.keys(), sc.keys);
         let mut m = InputModifiers::CONTROL;
         m |= InputModifiers::SHIFT;
         assert_eq!(mods_of(m), [true, false, true, false]);

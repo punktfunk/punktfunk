@@ -217,6 +217,7 @@ impl Shell {
             .as_ref()
             .filter(|_| self.connect.card().is_none() && self.wake.is_none())
             .filter(|sp| !matches!(sp.phase, SpeedPhase::Connecting | SpeedPhase::Failed(_)));
+        self.field_up = takeover.as_ref().map_or(0.0, |t| t.0);
         match (takeover, charted) {
             (Some((_, _, title, body, hints)), Some(sp)) => {
                 let (done, rec) = measured(&sp.phase);
@@ -239,9 +240,14 @@ impl Shell {
             l.appear = approach(l.appear, 1.0, dt, 0.09);
             l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
             l.flight.settle(1.0, 0.001, 0.01);
+            // A title a link launched may sit rows out of the shelf's view.
+            if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
+                lib.keep_cover(&l.host.id);
+            }
         }
         if let Some(l) = self.connect.launching() {
-            // The shelf that launched it still holds its decoded poster underneath.
+            self.field_up = l.appear.max(l.ground);
+            // The shelf under the hold holds its decoded poster.
             let poster = (self.stack.last())
                 .and_then(crate::screens::Screen::shelf)
                 .and_then(|lib| lib.poster(&l.host.id));
@@ -529,8 +535,8 @@ impl Shell {
     }
 
     /// The launch hold: the title's poster on the takeover field, its name, store and what
-    /// the host set for it beneath, a spinner for the wait. `appear` lifts the poster group in; the field
-    /// itself is already on screen from the connect, so it never blinks. A hold on this
+    /// the host set for it beneath, a spinner for the wait. `appear` fades the copy in; the
+    /// field starts at `ground`, so one a connect card left up never blinks. A hold on this
     /// device dials nothing: it says the game is starting from the press, and B leaves it.
     #[allow(clippy::too_many_arguments)]
     fn draw_launch_hold(
@@ -547,8 +553,9 @@ impl Shell {
         let ui = &self.ui;
         // Fades in rather than replacing the shelf outright: the cover has to be seen
         // LEAVING its tile, which means the tile has to still be there when it does.
-        if l.appear < 0.999 {
-            crate::theme::save_layer_alpha(canvas, None, l.appear as f32);
+        let field = l.appear.max(l.ground);
+        if field < 0.999 {
+            crate::theme::save_layer_alpha(canvas, None, field as f32);
         } else {
             canvas.save();
         }

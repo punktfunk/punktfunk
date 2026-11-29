@@ -227,7 +227,8 @@ mod session_main {
             }
         };
         let label = arg_value("--host-label").unwrap_or_else(|| addr.clone());
-        match trust::pair_and_save(&addr, port, &identity, pin, &name, &label, &[]) {
+        let host = pf_client_core::connect::HostTarget::typed(label, addr.clone(), port);
+        match trust::pair_and_save(&[host], &identity, pin, &name) {
             Ok(paired) => {
                 if let Err(e) = paired.saved {
                     eprintln!("couldn't save the host: {e:#}");

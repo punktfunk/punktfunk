@@ -62,12 +62,38 @@ web console, a settings form (`config`) or a tab on each library entry's page (`
 
 | Import | Holds |
 |---|---|
-| `@punktfunk/plugin-kit` | `definePluginKit`, config and cache stores, the sync engine, `serveUi`, `requestAccess`, the CLI scaffold |
+| `@punktfunk/plugin-kit` | `definePluginKit`, config and cache stores, the sync engine, `serveUi`, `requestAccess`, `folderFor`, the CLI scaffold |
 | `@punktfunk/plugin-kit/library` | `defineLibraryPlugin`, parsers for VDF, SQLite and the Windows registry, the parity check |
 | `@punktfunk/plugin-kit/metadata` | `defineMetadataPlugin`, the rules for which entries a source looks up |
 | `@punktfunk/plugin-kit/wire` | The library wire schemas: `ProviderEntry`, `LaunchSpec` and its launch kinds |
 | `@punktfunk/plugin-kit/react` | Browser helpers for a plugin's console page |
 | `@punktfunk/plugin-kit/theme.css` | The console's colours for a plugin's page |
+
+## Folders
+
+On a Windows host a plugin can't open a network share, even one the operator granted: the host
+opens it as the person signed in on the computer, and marks that outcome `network: true`.
+`folderFor(outcome)` gives one `FolderFs` for either kind, so a plugin has one code path. Off
+Windows, and for every local folder, it is `node:fs` and never calls the host.
+
+```ts
+import { Effect } from "effect";
+import { folderFor, FolderUnreachable, requestAccess } from "@punktfunk/plugin-kit";
+
+const scan = (root: string) =>
+  Effect.gen(function* () {
+    const [outcome] = yield* requestAccess([{ path: root, write: true }], "ROM folders");
+    if (outcome?.outcome !== "granted") return undefined;
+    const folder = yield* folderFor(outcome);
+    return yield* folder.tree(root, 8);
+  });
+```
+
+Every call is an `Effect` that fails with `FolderUnreachable` (`reason`: `signed_out` or
+`offline`; keep the last listing), `FolderMissing`, `FolderDenied`, `FolderConflict` (an appended
+file changed size) or `FolderFailed`. `createReadStream` and `createWriteStream` return Node
+streams; on a network folder they move 8 MiB at a time, and `{ append: true }` resumes a `.part`
+file. Write `x.part` and rename it: nothing makes a write atomic for you.
 
 ## Docs
 

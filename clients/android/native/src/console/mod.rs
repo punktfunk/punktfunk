@@ -350,7 +350,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleSess
 
 /// `NativeBridge.nativeConsoleHoldsLaunch(handle): Boolean` — the shell's launch hold is up, so
 /// the session it launched waits for `ShowStream`. False when the shell raised no hold, as for a
-/// link's launch.
+/// desktop.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleHoldsLaunch(
     _env: EnvUnowned,
@@ -392,7 +392,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleTake
 json_pusher!(
 /// `NativeBridge.nativeConsoleNavigate(handle, entryJson)` — re-root the console (`{"library":
 /// <HostRow>}` opens that host's shelf over Home; `{}` is Home; `bridge::EntryJson` has the
-/// `stream` and `pair` entries).
+/// `stream`, `launch` and `pair` entries).
     Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNavigate,
     EntryJson,
     |h, e| h.shared.send(Cmd::Navigate(e.into_entry()))

@@ -141,6 +141,17 @@ pub fn stats_line(s: &crate::library::GameStats, now_ms: u64) -> Option<String> 
     Some(parts.join(" \u{b7} "))
 }
 
+/// The key a shelf is kept under ([`crate::settings::LIBRARY_SHELF_KEY`]): the host's record
+/// id, else its card key, then `/` and the preset of a pinned shelf.
+pub fn shelf_key(host: &crate::connect::HostTarget, preset: Option<&str>) -> String {
+    let card = || crate::connect::CardKey::of_target(host).as_str().into();
+    let record = host.id.clone().unwrap_or_else(card);
+    match preset.filter(|p| !p.is_empty()) {
+        Some(preset) => format!("{record}/{preset}"),
+        None => record,
+    }
+}
+
 /// Where a host's favorites live in the settings document's `extra` map.
 fn favorites_key(fp_hex: &str) -> String {
     format!("{}{fp_hex}", crate::settings::FAVORITES_PREFIX)
@@ -231,6 +242,30 @@ mod tests {
             ..s
         };
         assert_eq!(stats_line(&never, 5), None);
+    }
+
+    /// A settings file written before keeps selecting its shelf: the record id, else the pin,
+    /// else `addr:port`, then `/preset` for a pinned shelf.
+    #[test]
+    fn a_stored_shelf_key_still_selects_its_shelf() {
+        // A saved host as the hosts file holds it: `fp_hex` empty for none, `id` optional.
+        let host = |fp_hex: &str, id: Option<&str>| {
+            let record = serde_json::json!({
+                "name": "Desk", "addr": "10.0.0.5", "port": 47984,
+                "fp_hex": fp_hex, "paired": true, "id": id,
+            });
+            let record: crate::trust::KnownHost = serde_json::from_value(record).unwrap();
+            crate::connect::HostTarget::from(&record)
+        };
+        let file = r#"{"auto_wake":true,"library_shelf":"3f2a-desk/9c1e-work"}"#;
+        let stored: Settings = serde_json::from_str(file).unwrap();
+        let kept = stored.extra[crate::settings::LIBRARY_SHELF_KEY].as_str();
+        let desk = host("ab12", Some("3f2a-desk"));
+        assert_eq!(kept, Some(shelf_key(&desk, Some("9c1e-work")).as_str()));
+        assert_eq!(shelf_key(&desk, None), "3f2a-desk");
+        assert_eq!(shelf_key(&desk, Some("")), "3f2a-desk");
+        assert_eq!(shelf_key(&host("ab12", None), None), "ab12");
+        assert_eq!(shelf_key(&host("", None), Some("w")), "10.0.0.5:47984/w");
     }
 
     #[test]

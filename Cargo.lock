@@ -2103,7 +2103,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hermir"
 version = "0.1.0"
-source = "git+https://github.com/unom-io/hermir?rev=bfc28066c1bcd25efc1e4b18c13d8659a7f4c61b#bfc28066c1bcd25efc1e4b18c13d8659a7f4c61b"
+source = "git+https://github.com/unom-io/hermir?rev=f70b80d35a79f08b38a2f10d8e31f9a4871a7a33#f70b80d35a79f08b38a2f10d8e31f9a4871a7a33"
 dependencies = [
  "flate2",
  "lzma-rust2 0.22.0",
@@ -3687,6 +3687,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "socket2",
+ "tokio",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
@@ -4678,6 +4679,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "ureq",
+ "url",
  "utoipa",
  "utoipa-axum",
  "utoipa-scalar",
@@ -4711,10 +4713,12 @@ name = "punktfunk-seats"
 version = "0.48.0"
 dependencies = [
  "anyhow",
+ "hermir",
  "pf-inject",
  "pf-paths",
  "pf-seats",
  "rustix",
+ "serde_json",
  "tracing",
 ]
 
@@ -6963,7 +6967,7 @@ dependencies = [
 [[package]]
 name = "windows-collections"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-core 0.101.0",
 ]
@@ -6996,11 +7000,11 @@ dependencies = [
 [[package]]
 name = "windows-core"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
- "windows-link 0.100.1",
- "windows-result 0.100.1",
- "windows-strings 0.100.1",
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
 ]
 
 [[package]]
@@ -7027,10 +7031,10 @@ dependencies = [
 [[package]]
 name = "windows-future"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-core 0.101.0",
- "windows-link 0.100.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -7088,8 +7092,8 @@ source = "git+https://github.com/microsoft/windows-rs?rev=58217a690#58217a690d62
 
 [[package]]
 name = "windows-link"
-version = "0.100.1"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+version = "0.101.0"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 
 [[package]]
 name = "windows-numerics"
@@ -7112,21 +7116,21 @@ dependencies = [
 [[package]]
 name = "windows-reactor"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-collections 0.101.0",
  "windows-core 0.101.0",
  "windows-future 0.101.0",
  "windows-reference 0.101.0",
- "windows-threading 0.100.1",
+ "windows-threading 0.101.0",
  "windows-time 0.101.0",
  "windows-window",
 ]
 
 [[package]]
 name = "windows-reactor-setup"
-version = "0.100.1"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+version = "0.101.0"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 
 [[package]]
 name = "windows-reference"
@@ -7140,7 +7144,7 @@ dependencies = [
 [[package]]
 name = "windows-reference"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-core 0.101.0",
  "windows-time 0.101.0",
@@ -7165,10 +7169,10 @@ dependencies = [
 
 [[package]]
 name = "windows-result"
-version = "0.100.1"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+version = "0.101.0"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
- "windows-link 0.100.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -7201,10 +7205,10 @@ dependencies = [
 
 [[package]]
 name = "windows-strings"
-version = "0.100.1"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+version = "0.101.0"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
- "windows-link 0.100.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -7260,10 +7264,10 @@ dependencies = [
 
 [[package]]
 name = "windows-threading"
-version = "0.100.1"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+version = "0.101.0"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
- "windows-link 0.100.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -7277,7 +7281,7 @@ dependencies = [
 [[package]]
 name = "windows-time"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-core 0.101.0",
 ]
@@ -7285,7 +7289,7 @@ dependencies = [
 [[package]]
 name = "windows-window"
 version = "0.101.0"
-source = "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f"
+source = "git+https://github.com/microsoft/windows-rs?rev=bba0bd33e#bba0bd33e5e89bcd21ff896cf936fa13de7a3896"
 dependencies = [
  "windows-core 0.101.0",
 ]

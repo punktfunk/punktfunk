@@ -24,7 +24,7 @@ mod cli {
     use pf_client_core::deeplink::{self, DeepLink, HostResolution};
     use pf_client_core::display_targets::{self, BoundPreset, Pick, RowKind, Targets};
     use pf_client_core::orchestrate::{
-        self, ConnectOutcome, ConnectPlan, PlanOutcome, SessionEvent, WakeOutcome, WakeTick,
+        self, ConnectOutcome, ConnectPlan, HostTarget, PlanOutcome, SessionEvent, Woken,
         WAKE_TIMEOUT_SECS,
     };
     use pf_client_core::presets::PresetsFile;
@@ -749,7 +749,8 @@ from the config directory for a true factory reset."
             }
         };
         let name = value(args, "--name").unwrap_or_else(trust::device_name);
-        let paired = trust::pair_and_save(&addr, port, &identity, &pin, &name, &addr, &[]);
+        let host = HostTarget::typed(addr.clone(), addr.clone(), port);
+        let paired = trust::pair_and_save(&[host], &identity, &pin, &name);
         report_paired(
             &addr,
             port,
@@ -802,8 +803,8 @@ from the config directory for a true factory reset."
         if let Some(code) = trust::device_code(&identity) {
             eprintln!("device code: {code}");
         }
-        let paired = trust::request_access_to_host(addr, port, &identity, pin, &name, None)
-            .map(|fp| trust::save_paired(addr, addr, port, fp, &[]));
+        let host = HostTarget::typed(addr.into(), addr.into(), port).dialing(&trust::hex(&pin));
+        let paired = trust::request_access_and_save(&host, &identity, &name, None);
         report_paired(
             addr,
             port,
@@ -1074,8 +1075,8 @@ from the config directory for a true factory reset."
     }
 
     /// `wake <host-ref> [--wait]` — a magic packet, and with `--wait` the bounded wake-and-wait
-    /// the console runs (`orchestrate::wake_by_probe`: a packet every `WAKE_RESEND_SECS`, a probe
-    /// every second, `WAKE_TIMEOUT_SECS` budget).
+    /// every front-end runs (`orchestrate::wake_and_wait`: a packet every `WAKE_RESEND_SECS`, a
+    /// reading every second, `WAKE_TIMEOUT_SECS` budget).
     fn wake(args: &[String]) -> u8 {
         let Some(reference) = positional(args, 0) else {
             eprintln!("usage: punktfunk wake <host-ref> [--wait]");
@@ -1097,14 +1098,13 @@ from the config directory for a true factory reset."
             println!("sent a wake packet to {}", shown(&host.name));
             return OK;
         }
-        let last =
-            orchestrate::wake_by_probe(&host.addr, host.port, &host.fp_hex, &host.mac, |_| true);
-        match last {
-            Some(WakeTick {
-                outcome: Some(WakeOutcome::Online),
-                seconds,
-                ..
-            }) => {
+        let mut seconds = 0;
+        let woken = orchestrate::wake_and_wait(&host.into(), |tick| {
+            seconds = tick.seconds;
+            true
+        });
+        match woken {
+            Woken::At(_) => {
                 println!("{} is up after {seconds}s", shown(&host.name));
                 OK
             }
@@ -1766,15 +1766,16 @@ from the config directory for a true factory reset."
         }
     }
 
-    /// Wake if needed, then run the session — supervising it, or becoming it under `--exec`.
+    /// Wake if needed, then run the session where the host answered — supervising it, or
+    /// becoming it under `--exec`.
     ///
     /// `persist_paired` records the host as *paired* when the child reports ready. Only
     /// `launch --request-access` passes true: there, the host parked the connect until an
     /// operator approved this device, so `Ready` IS the approval arriving. Every other launch
     /// records nothing, which is correct: a plain connect proves reachability, not a new trust
     /// decision.
-    fn run_plan(plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
-        let Some(fp) = plan.host.pin() else {
+    fn run_plan(mut plan: ConnectPlan, exec: bool, persist_paired: bool) -> u8 {
+        let Some(fp) = plan.host.pin().map(str::to_string) else {
             eprintln!(
                 "{} has no pinned fingerprint — punktfunk pair {}",
                 shown(&plan.host.name),
@@ -1787,21 +1788,17 @@ from the config directory for a true factory reset."
             && !trust::probe_one(
                 &plan.host.addr,
                 plan.host.port,
-                fp,
+                &fp,
                 Duration::from_millis(900),
             )
         {
             eprintln!("waking {}…", shown(&plan.host.name));
-            let last = orchestrate::wake_by_probe(
-                &plan.host.addr,
-                plan.host.port,
-                fp,
-                &plan.host.mac,
-                |_| true,
-            );
-            if last.and_then(|t| t.outcome) != Some(WakeOutcome::Online) {
-                eprintln!("{} didn't come online", shown(&plan.host.name));
-                return CONNECT_FAILED;
+            match orchestrate::wake_and_wait(&plan.host, |_| true) {
+                Woken::At(host) => plan.host = host,
+                _ => {
+                    eprintln!("{} didn't come online", shown(&plan.host.name));
+                    return CONNECT_FAILED;
+                }
             }
         }
         if let Some(p) = &plan.preset {
@@ -1832,7 +1829,7 @@ from the config directory for a true factory reset."
                     // is what we are about to rewrite, and the session proved the host holds
                     // exactly this identity by completing a pinned handshake against it.
                     if persist_paired {
-                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, fp, true) {
+                        if let Err(e) = orchestrate::persist_on_ready(&plan.host, &fp, true) {
                             eprintln!("couldn't save the host: {e:#}");
                         }
                     }

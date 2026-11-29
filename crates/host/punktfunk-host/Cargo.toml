@@ -9,8 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Managed emulators: install, detect, remove. Pinned to a commit until it is on crates.io.
-hermir = { git = "https://github.com/unom-io/hermir", rev = "bfc28066c1bcd25efc1e4b18c13d8659a7f4c61b" }
+# Managed emulators: install, detect, remove.
+hermir = { workspace = true }
 # AC-3 / E-AC-3 encoder for the `0xD4` passthrough plane. Pinned to a commit until it is on
 # crates.io. Default features only: never `joc`.
 omur = { git = "https://github.com/unom-io/omur", rev = "18981af0cd66380b06cbf520ce340f51a195cc8c" }
@@ -119,6 +119,8 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 # Blocking HTTP: cover art, downloads, webhooks, the plugin store, updates and `ctl`. `ureq` is
 # small + sync (no tokio here) and bundles webpki roots (no system cert dependency).
 ureq = { workspace = true, features = ["gzip"] }
+# Parses a cover URL as a browser does. Already in the tree through wtransport.
+url = "2.5"
 rcgen = { workspace = true }
 # ⚠ Do not float this back below 0.18: 0.16 pulls `thiserror` 1.0 into the host graph (via
 # asn1-rs 0.6 / der-parser 9 / oid-registry 0.7). `cargo tree -p punktfunk-host -i thiserror@1`
@@ -273,6 +275,8 @@ windows = { version = "0.62", features = [
     # Session-local user launches (interactive.rs) and the service's active-console host selection.
     "Win32_System_RemoteDesktop",
     "Win32_NetworkManagement_IpHelper",
+    # The desk user's mapped drives (plugin_host/plugins/netpath.rs).
+    "Win32_NetworkManagement_WNet",
     # WSASendMsg + UDP_SEND_MSG_SIZE: UDP Send Offload for GameStream video (gamestream/uso.rs).
     "Win32_Networking_WinSock",
     "Win32_System_Threading",

@@ -60,6 +60,7 @@ fn add_bare_gamescope_args(
     steam_mode: bool,
     grab_cursor: bool,
     hdr: bool,
+    mm: Option<(u16, u16)>,
 ) {
     let hz = mode.refresh_hz.max(1);
     // `60`, or `59.940` for a gamescope that reads a decimal.
@@ -76,7 +77,7 @@ fn add_bare_gamescope_args(
     if grab_cursor {
         command.arg("--force-grab-cursor");
     }
-    command.args(our_flags(hdr, game_hz(hz)));
+    command.args(our_flags(hdr, game_hz(hz), mm));
     // `-r` is already the reported refresh. This adds the rest of the advertised set.
     command.args(refresh_rate_args(hz));
     command.args(["--xwayland-count", "1", "--"]);
@@ -97,13 +98,25 @@ fn device_args(named: Option<&pf_gpu::GpuInfo>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Our compositor flags, the set [`verify_managed_spawn_flags`] checks. Every spawn path passes
-/// them; the refresh list travels separately (argv or `CUSTOM_REFRESH_RATES`).
-pub(super) fn our_flags(hdr: bool, game_hz: u32) -> Vec<String> {
+/// Our compositor flags, the set [`verify_managed_spawn_flags`] checks, and the client's screen
+/// size `mm`. Every spawn path passes them; the refresh list travels separately (argv or
+/// `CUSTOM_REFRESH_RATES`).
+pub(super) fn our_flags(hdr: bool, game_hz: u32, mm: Option<(u16, u16)>) -> Vec<String> {
     let mut flags = hdr_args(hdr);
     flags.extend(cursor_args());
     flags.extend(adaptive_sync_args(game_hz));
+    flags.extend(size_args(mm, gamescope_takes_output_size()));
     flags
+}
+
+/// `--output-size-mm`: the size the picture has on the client's screen. gamescope's display
+/// reports it, and Steam scales its interface as it would on that screen. `takes`: this
+/// gamescope knows the flag. No whitespace in the value: the managed paths word-split it.
+fn size_args(mm: Option<(u16, u16)>, takes: bool) -> Vec<String> {
+    match mm.filter(|&(w, h)| takes && w > 0 && h > 0) {
+        Some((w, h)) => vec!["--output-size-mm".to_string(), format!("{w}x{h}")],
+        None => Vec::new(),
+    }
 }
 
 /// Shared by all three spawn paths — a kept display is keyed on `hdr`. Headless hardcodes
@@ -294,6 +307,7 @@ pub(super) fn spawn(
     app: Option<String>,
     inst: u64,
     hdr: bool,
+    mm: Option<(u16, u16)>,
     iso: Option<&crate::SessionIsolation>,
 ) -> Result<Child> {
     let (w, h, hz) = (mode.width, mode.height, mode.refresh_hz.max(1));
@@ -349,7 +363,7 @@ pub(super) fn spawn(
             Err(e) => tracing::warn!(error = %e, "gamescope: mangoapp config not written"),
         }
     }
-    add_bare_gamescope_args(&mut cmd, mode, steam_mode, grab_cursor, hdr);
+    add_bare_gamescope_args(&mut cmd, mode, steam_mode, grab_cursor, hdr, mm);
     let wsi = WsiPlan::resolve();
     if wsi == WsiPlan::DistroDisabled {
         // `hdr` is a field, not a gate: the layer is missing either way, and so is the fix.
@@ -668,6 +682,19 @@ mod tests {
             "without the force flag the headless connector reports no HDR support, so the WSI \
              layer advertises no HDR surfaces and games render SDR"
         );
+    }
+
+    /// A gamescope below the flag's level refuses it and does not start, so the size goes only
+    /// to one that takes it. A screen that states no size, or half of one, adds nothing.
+    #[test]
+    fn the_screen_size_goes_only_to_a_gamescope_that_takes_it() {
+        assert_eq!(
+            size_args(Some((598, 336)), true),
+            ["--output-size-mm", "598x336"]
+        );
+        assert!(size_args(Some((598, 336)), false).is_empty());
+        assert!(size_args(None, true).is_empty());
+        assert!(size_args(Some((598, 0)), true).is_empty());
     }
 
     /// The rate set rides into both managed sessions inside an unquoted `${PF_HDR_ARGS}`, which the

@@ -212,6 +212,9 @@ pub(super) struct Connecting {
     /// The host holds a dial that carries an unlock while the profile's desktop starts: this
     /// progress line instead of the approval wait.
     pub(super) starting: Option<String>,
+    /// The title this card dials for while its shelf does not list it, and the catalog
+    /// generation last read: once listed, the title's hold takes the card's place.
+    pub(super) unlisted: Option<(LaunchHost, u64)>,
 }
 
 /// The last dial that named a profile: what a `ProfileLocked` close prompts for.
@@ -227,6 +230,7 @@ pub(super) struct LockedDial {
 
 /// Where the launch hold asks after its title: the shelf's host, on the
 /// management lane the shelf already reads `/status` from.
+#[derive(Clone)]
 pub(super) struct LaunchHost {
     pub(super) id: String,
     pub(super) addr: String,
@@ -259,6 +263,9 @@ pub(super) struct Launching {
     pub(super) genres: String,
     /// Backdrop and copy fade, 0 → 1.
     pub(super) appear: f64,
+    /// How far a takeover's field was up when the hold began. The hold's field starts there:
+    /// the shelf never shows between a connect card and the hold.
+    pub(super) ground: f64,
     /// The cover's flight out of its tile, 0 (tile) → 1 (settled).
     pub(super) flight: Spring,
     /// The tile it leaves, in the shell's layout space. Empty = no tile to
@@ -360,15 +367,17 @@ pub(super) const LOCAL_GONE: f64 = 3.0;
 
 impl Shell {
     /// The connect card for `title`, over an ask still waiting; `None` takes the card down.
+    /// It starts as far up as the takeover it follows.
     pub(crate) fn set_connecting(&mut self, title: Option<String>) {
         match title {
             Some(title) => {
                 self.last_connect_title = Some(title.clone());
                 self.connect.show_card(Connecting {
                     title: Some(title),
-                    appear: 0.0,
+                    appear: self.field_up,
                     request_access: false,
                     starting: None,
+                    unlisted: None,
                 })
             }
             None => self.connect.drop_card(),
@@ -483,8 +492,14 @@ impl Shell {
             developer: g.developer.clone().unwrap_or_default(),
             genres: g.genres.join(" \u{b7} "),
             appear: 0.0,
+            ground: self.field_up,
             flight: Spring::rest(0.0),
-            from,
+            // Under a field already up no tile is seen for the cover to leave.
+            from: if self.field_up > 0.0 {
+                Rect::default()
+            } else {
+                from
+            },
             connected: false,
             since: t,
             // The first poll goes out on the next frame.
@@ -737,6 +752,26 @@ impl Shell {
         }
     }
 
+    /// A title dialed before its shelf listed it gets its hold once the shelf does, while the
+    /// dial is still out. A launcher tile never does.
+    pub(super) fn hold_once_listed(&mut self) {
+        let read = self.library.generation();
+        let Connect::Connecting(Connecting {
+            unlisted: Some((host, last)),
+            ..
+        }) = &mut self.connect
+        else {
+            return;
+        };
+        if std::mem::replace(last, read) == read {
+            return;
+        }
+        let host = host.clone();
+        if let Some(hold) = self.launch_hold(host, Rect::default()) {
+            self.connect = Connect::Launching(hold);
+        }
+    }
+
     pub(crate) fn session_ended(&mut self, reason: Option<&str>) {
         self.connect.end_dial();
         self.in_stream = false;
@@ -785,16 +820,28 @@ impl Shell {
             appear: 1.0,
             request_access: false,
             starting: None,
+            unlisted: None,
         });
         self.show_toast(msg.to_string());
     }
 
+    /// A connect no press raised, as a start entry's or a link's: its takeover is whole on
+    /// the next frame, and the screen under it is never seen.
+    pub(crate) fn start_connect_covered(&mut self, intent: ConnectIntent) {
+        self.field_up = 1.0;
+        self.start_connect(intent);
+    }
+
     /// Every connect starts here. One that asks first waits for the box's profile list
-    /// ([`Self::tick_asking`]), under any connect card already up; the rest dial now.
+    /// ([`Self::tick_asking`]), under any connect card already up; the rest dial now. After
+    /// another takeover the ask's card is up at once.
     pub(crate) fn start_connect(&mut self, mut intent: ConnectIntent) {
         let Some(ask) = intent.ask.take().filter(|_| self.profiles.asks()) else {
             return self.dial_when_seated(intent);
         };
+        if self.field_up > 0.0 && self.connect.card().is_none() {
+            self.set_connecting(Some(intent.title.clone()));
+        }
         // An answer left from an earlier ask is not this one's.
         self.console.take_profiles(&intent.fp_hex);
         self.send_cmd(ConsoleCmd::FetchProfiles {
@@ -994,7 +1041,7 @@ impl Shell {
             name: row.display_name,
             detail,
             polled: self.t(),
-            appear: 0.0,
+            appear: self.field_up,
         });
     }
 
@@ -1096,12 +1143,15 @@ impl Shell {
         if self.prompts_unlock {
             self.console.put_unlock(unlock);
         }
-        match (self.launch_from(&intent)).and_then(|(host, from)| self.launch_hold(host, from)) {
+        let at = self.launch_from(&intent);
+        match (at.clone()).and_then(|(host, from)| self.launch_hold(host, from)) {
             Some(hold) => self.connect = Connect::Launching(hold),
             None => {
                 self.set_connecting(Some(intent.title.clone()));
+                let read = self.library.generation();
                 if let Some(c) = self.connect.card_mut() {
                     c.request_access = intent.request_access;
+                    c.unlisted = at.map(|(host, _)| (host, read));
                 }
             }
         }
@@ -1198,6 +1248,7 @@ mod tests {
             appear: 0.0,
             request_access: false,
             starting: None,
+            unlisted: None,
         };
         let mut c = asking(None);
         assert_eq!(c.takeover(), Some(Takeover::Asking));

@@ -317,3 +317,122 @@ async fn hooks_get_shape_and_put_validation() {
     let resp = app.clone().oneshot(req).await.expect("infallible");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// A pairing store with one device on it, and an app that reads it.
+fn paired_app(name: &str) -> (Router, Arc<crate::native_pairing::NativePairing>, String) {
+    let np = Arc::new(
+        crate::native_pairing::NativePairing::load_with(
+            Some(crate::test_support::scratch().join(format!("pf-{name}.json"))),
+            None,
+            false,
+        )
+        .unwrap(),
+    );
+    let fp = format!("{name:0>64}");
+    np.add(name, &fp).unwrap();
+    (test_app_native(test_state(), np.clone()), np, fp)
+}
+
+fn as_device(path: &str, fp: &str) -> axum::http::Request<Body> {
+    let mut req = get_req(path);
+    req.extensions_mut()
+        .insert(PeerCertFingerprint(Some(fp.to_string())));
+    req
+}
+
+/// The stream's text up to and including its `event: live` frame.
+async fn until_live(body: &mut Body) -> String {
+    let mut seen = String::new();
+    while !seen.contains("event: live") {
+        let chunk = next_sse_chunk(body).await;
+        seen.push_str(&chunk.expect("the catch-up ends in live"));
+    }
+    seen
+}
+
+/// A device hears that its host's own library changed, from the page's cursor on, and nothing
+/// else: not a seat's library, not another kind, not what a change was about.
+#[tokio::test]
+async fn a_device_hears_only_its_host_s_own_library_changes() {
+    use crate::events::EventKind;
+    let _l = EVENTS_TEST_LOCK.lock().await;
+    let (app, _np, fp) = paired_app("lib-watch-own");
+    let (s, page) = send(&app, as_device("/api/v1/library/page", &fp)).await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    let since = page["event_seq"]
+        .as_u64()
+        .expect("the page carries its cursor");
+
+    let bus = crate::events::bus();
+    let marker = format!("lib-watch-{}", std::process::id());
+    let source = marker.clone();
+    let seat = bus.emit_from(EventKind::LibraryChanged { source }, Some("guest".into()));
+    let other = bus.emit(EventKind::DisplayReleased { count: 1 });
+    let source = marker.clone();
+    let own = bus.emit(EventKind::LibraryChanged { source });
+
+    let path = format!("/api/v1/library/changes?since={since}");
+    let resp = app.clone().oneshot(as_device(&path, &fp)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let text = until_live(&mut resp.into_body()).await;
+    assert!(text.contains(&format!("id: {}\n", own.seq)), "{text}");
+    for skipped in [seat.seq, other.seq] {
+        assert!(!text.contains(&format!("id: {skipped}\n")), "{text}");
+    }
+    assert!(!text.contains(&marker), "a frame names nothing: {text}");
+    assert!(!text.contains("event: dropped"), "{text}");
+}
+
+/// A cursor newer than any seq this bus issued is a boot whose clock ran behind: dropped.
+#[tokio::test]
+async fn a_cursor_from_the_future_reads_as_dropped() {
+    let _l = EVENTS_TEST_LOCK.lock().await;
+    let (app, _np, fp) = paired_app("lib-watch-future");
+    let path = format!("/api/v1/library/changes?since={}", u64::MAX - 1);
+    let resp = app.clone().oneshot(as_device(&path, &fp)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let text = until_live(&mut resp.into_body()).await;
+    assert!(text.contains("event: dropped"), "{text}");
+}
+
+/// Unpairing a device ends the stream it holds.
+#[tokio::test]
+async fn unpairing_a_device_ends_its_stream() {
+    let (app, np, fp) = paired_app("lib-watch-unpair");
+    let req = as_device("/api/v1/library/changes", &fp);
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body();
+    until_live(&mut body).await;
+    assert!(np.remove(&fp).unwrap());
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await;
+    assert!(matches!(end, Ok(None)), "the stream ends");
+}
+
+/// A device holds four streams; a fifth is refused, and another device is not charged.
+#[tokio::test]
+async fn a_device_s_fifth_stream_is_refused() {
+    let (app, np, fp) = paired_app("lib-watch-cap");
+    let open = |fp: String| {
+        let req = as_device("/api/v1/library/changes", &fp);
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let resp = open(fp.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        held.push(resp);
+    }
+    let refused = open(fp.clone()).await.status();
+    assert_eq!(refused, StatusCode::SERVICE_UNAVAILABLE);
+    let other = format!("{:0>64}", "other");
+    np.add("other", &other).unwrap();
+    assert_eq!(open(other).await.status(), StatusCode::OK);
+    drop(held);
+    assert_eq!(
+        open(fp).await.status(),
+        StatusCode::OK,
+        "given back on drop"
+    );
+}

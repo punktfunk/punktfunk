@@ -11,11 +11,12 @@
   %LOCALAPPDATA%\Programs\Punktfunk path is what fixes all three.
 
   Steps:
-    1. stage the runtime file set from -LayoutDir (drops AppxManifest.xml + the tile Assets),
-    2. sign the four exes and SDL3.dll individually (the MSIX only signs its container),
-    3. zip the stage -> the portable build,
-    4. pack the unelevated client wizard over the same stage, sign the setup.exe,
-    5. emit CLIENT_SETUP_PATH / CLIENT_ZIP_PATH to GITHUB_ENV for the publish step.
+    1. stage the runtime file set from -LayoutDir (drops AppxManifest.xml + the tile Assets)
+       and add the Windows App Runtime bootstrap DLL from NuGet; the exes and SDL3.dll arrive
+       signed by pack-msix.ps1, and an unsigned one fails the build,
+    2. zip the stage -> the portable build,
+    3. pack the unelevated client wizard over the same stage, sign the setup.exe,
+    4. emit CLIENT_SETUP_PATH / CLIENT_ZIP_PATH to GITHUB_ENV for the publish step.
 
   Signing goes through packaging/windows/signing.ps1, shared with pack-msix.ps1 and
   pack-host-installer.ps1 (Azure Artifact Signing -> supplied .pfx -> ephemeral self-signed; fail
@@ -75,6 +76,22 @@ foreach ($f in $required) {
     if (-not (Test-Path $src)) { throw "missing '$f' in $LayoutDir (did pack-msix.ps1 run first?)" }
     Copy-Item $src (Join-Path $stage $f) -Force
 }
+# The Windows App Runtime bootstrap. An unpackaged shell on Windows 10 adds the runtime through
+# it (src/package_dependency.rs); Windows 11 and the MSIX never load it.
+$foundation = 'Microsoft.WindowsAppSDK.Foundation/2.6.4'
+$foundationSha256 = 'D23B968700025000F93D38107708A9771B18DBE0FAE57E9843C310556CF84091'
+$bootstrapDll = 'Microsoft.WindowsAppRuntime.Bootstrap.dll'
+$nupkg = Join-Path $OutDir 'windowsappsdk-foundation.nupkg'
+Invoke-WebRequest "https://www.nuget.org/api/v2/package/$foundation" -OutFile $nupkg
+if ((Get-FileHash $nupkg -Algorithm SHA256).Hash -ne $foundationSha256) {
+    throw "$foundation does not match its pinned SHA-256"
+}
+$nupkgDir = Join-Path $OutDir 'windowsappsdk-foundation'
+New-Item -ItemType Directory -Force -Path $nupkgDir | Out-Null
+& "$env:SystemRoot\System32\tar.exe" -xf $nupkg -C $nupkgDir "runtimes/win-$Arch/native/$bootstrapDll"
+if ($LASTEXITCODE -ne 0) { throw "extract $bootstrapDll for $Arch from $foundation ($LASTEXITCODE)" }
+Copy-Item (Join-Path $nupkgDir "runtimes\win-$Arch\native\$bootstrapDll") (Join-Path $stage $bootstrapDll) -Force
+
 $licSrc = Join-Path $LayoutDir 'licenses'
 if (-not (Test-Path $licSrc)) { throw "missing licenses\ in $LayoutDir (did pack-msix.ps1 run first?)" }
 Copy-Item $licSrc (Join-Path $stage 'licenses') -Recurse -Force
@@ -85,10 +102,13 @@ $signing = Resolve-SigningMode -OutDir $OutDir -Publisher $Publisher `
     -PfxBase64 $PfxBase64 -PfxPassword $PfxPassword -AzureEndpoint $AzureEndpoint -AzureAccount $AzureAccount `
     -AzureProfile $AzureProfile -AzureDlib $AzureDlib -RequireSignedCert $RequireSignedCert -NoSign:$NoSign
 
-# --- sign the inner exes, zip the stage (portable build), then build + sign the installer ------
-# SDL3.dll arrives unsigned; the WinAppRuntime bootstrap is already Microsoft-signed.
+# --- zip the stage (portable build), then build + sign the installer ---------------------------
+# pack-msix.ps1 signed the exes and SDL3.dll in the layout; the WinAppRuntime bootstrap is
+# Microsoft-signed. A signer is checked, not trust: an ephemeral cert has an untrusted root.
 foreach ($f in $required | Where-Object { $_ -like '*.exe' -or $_ -eq 'SDL3.dll' }) {
-    Sign-File $signing (Join-Path $stage $f)
+    if (-not (Get-AuthenticodeSignature (Join-Path $stage $f)).SignerCertificate) {
+        throw "$f arrived unsigned from $LayoutDir (pack-msix.ps1 signs it)"
+    }
 }
 
 $zip = Join-Path $OutDir "punktfunk-client-windows_${Version}_${Arch}-portable.zip"

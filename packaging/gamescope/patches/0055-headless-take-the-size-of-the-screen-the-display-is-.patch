@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sat, 28 Nov 2026 11:21:46 +0100
+Subject: [PATCH 55/56] headless: take the size of the screen the display is
+ shown on
+
+A real connector reports a physical size from its EDID, and the DRM
+backend hands it to wl_output. Steam's display manager reads it there and
+scales its interface for that screen; Xwayland's RandR output carries it
+too. The headless output reported no size, so Steam fell back to a rule
+that knows the resolution alone.
+
+A headless display is shown on a screen the caller knows: a streaming
+host is told the size of the client's panel. --output-size-mm states it
+at start, as -W, -H and -r state the mode. GAMESCOPE_SET_OUTPUT_SIZE_MM,
+two cardinals on the root window, states it while the session runs, for
+a session that outlives the screen it was started for. Zero is unknown.
+
+Every Xwayland server's wl_output takes the size. A backend whose size
+belongs to a real connector refuses through IBackend's default.
+---
+ src/Backends/HeadlessBackend.cpp | 15 +++++++++++++++
+ src/backend.h                    |  4 ++++
+ src/main.cpp                     | 22 ++++++++++++++++++++++
+ src/steamcompmgr.cpp             | 11 +++++++++++
+ src/wlserver.cpp                 | 10 ++++++++++
+ src/wlserver.hpp                 |  2 ++
+ src/xwayland_ctx.hpp             |  1 +
+ 7 files changed, 65 insertions(+)
+
+diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
+index 1466c97..26facd1 100644
+--- a/src/Backends/HeadlessBackend.cpp
++++ b/src/Backends/HeadlessBackend.cpp
+@@ -11,6 +11,9 @@ extern int g_nPreferredOutputWidth;
+ extern int g_nPreferredOutputHeight;
+ // `--custom-refresh-rates` (main.cpp): the rates this virtual display may switch between.
+ extern std::vector<uint32_t> g_customRefreshRates;
++// `--output-size-mm` (main.cpp): the size this display has on the screen that shows it.
++extern int g_nOutputWidthMM;
++extern int g_nOutputHeightMM;
+ // `--adaptive-sync` / Steam's gamescope_control toggle (steamcompmgr.cpp).
+ extern gamescope::ConVar<bool> cv_adaptive_sync;
+ // `--hdr-debug-force-support` (steamcompmgr.cpp). Parsed after Init(), so read it live.
+@@ -223,6 +226,10 @@ namespace gamescope
+ 				return false;
+ 			}
+ 
++			// A real connector reads its size from its EDID. This one is told, and its
++			// wl_output carries it to Steam and to Xwayland the same way.
++			wlserver_set_output_size_mm( g_nOutputWidthMM, g_nOutputHeightMM );
++
+ 			return true;
+ 		}
+ 
+@@ -278,6 +285,14 @@ namespace gamescope
+ 			return true;
+ 		}
+ 
++		virtual bool SetVirtualOutputSizeMM( uint32_t uWidthMM, uint32_t uHeightMM ) override
++		{
++			wlserver_lock();
++			wlserver_set_output_size_mm( int( uWidthMM ), int( uHeightMM ) );
++			wlserver_unlock();
++			return true;
++		}
++
+ 		virtual bool PollState() override
+ 		{
+ 			return std::exchange( m_bStateDirty, false );
+diff --git a/src/backend.h b/src/backend.h
+index f9c67b4..0d45087 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -337,6 +337,10 @@ namespace gamescope
+         // a caller must then restart gamescope, as it always had to.
+         virtual bool SetVirtualOutputMode( uint32_t uWidth, uint32_t uHeight, uint32_t uRefresh ) { return false; }
+ 
++        // Tell such a backend the physical size, in millimetres, its display has on the screen
++        // that shows it. Zero is unknown. `false` means the size is a real connector's.
++        virtual bool SetVirtualOutputSizeMM( uint32_t uWidthMM, uint32_t uHeightMM ) { return false; }
++
+         virtual std::shared_ptr<BackendBlob> CreateBackendBlob( const std::type_info &type, std::span<const uint8_t> data ) = 0;
+         template <typename T>
+         std::shared_ptr<BackendBlob> CreateBackendBlob( const T& thing )
+diff --git a/src/main.cpp b/src/main.cpp
+index 9f01430..f04fe29 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -95,6 +95,7 @@ const struct option *gamescope_options = (struct option[]){
+ 	{ "default-touch-mode", required_argument, nullptr, 0 },
+ 	{ "generate-drm-mode", required_argument, nullptr, 0 },
+ 	{ "custom-refresh-rates", required_argument, nullptr, 0 },
++	{ "output-size-mm", required_argument, nullptr, 0 },
+ 	{ "immediate-flips", no_argument, nullptr, 0 },
+ 	{ "framerate-limit", required_argument, nullptr, 0 },
+ 
+@@ -242,6 +243,7 @@ const char usage[] =
+ 	"  --default-touch-mode           0: hover, 1: left, 2: right, 3: middle, 4: passthrough\n"
+ 	"  --generate-drm-mode            DRM mode generation algorithm (cvt, fixed)\n"
+ 	"  --custom-refresh-rates         comma-separated refresh rates (Hz) this display may switch between, eg. 60,90,120 (headless only)\n"
++	"  --output-size-mm               physical size of the screen this display is shown on, in millimetres, eg. 598x336 (headless only)\n"
+ 	"  --immediate-flips              Enable immediate flips, may result in tearing\n"
+ 	"\n"
+ #if HAVE_OPENVR
+@@ -311,6 +313,10 @@ int g_nNestedDisplayIndex = 0;
+ // derive a mode list from and so cannot answer "what else could this display run at" on its
+ // own. Empty = offer only the rate the session was started at.
+ std::vector<uint32_t> g_customRefreshRates;
++// `--output-size-mm`: the size the headless display has on the screen that shows it. A real
++// connector reads this from its EDID. Zero is unknown.
++int g_nOutputWidthMM = 0;
++int g_nOutputHeightMM = 0;
+ 
+ uint32_t g_nOutputWidth = 0;
+ uint32_t g_nOutputHeight = 0;
+@@ -497,6 +503,20 @@ static std::vector<uint32_t> parse_refresh_rate_list(const char *str)
+ 	return rates;
+ }
+ 
++// `--output-size-mm 598x336`. Unparseable is a hard error, like every other option value.
++static void parse_output_size_mm(const char *str)
++{
++	unsigned uWidth = 0, uHeight = 0;
++	char chRest = 0;
++	if ( sscanf( str, "%ux%u%c", &uWidth, &uHeight, &chRest ) != 2 || uWidth > 65535 || uHeight > 65535 )
++	{
++		fprintf( stderr, "gamescope: invalid value for --output-size-mm: %s\n", str );
++		exit( 1 );
++	}
++	g_nOutputWidthMM = int( uWidth );
++	g_nOutputHeightMM = int( uHeight );
++}
++
+ static int parse_integer(const char *str, const char *optionName)
+ {
+ 	auto result = gamescope::Parse<int>(str);
+@@ -867,6 +887,8 @@ int main(int argc, char **argv)
+ 					g_bForceCompositionRotation = true;
+ 				} else if (strcmp(opt_name, "custom-refresh-rates") == 0) {
+ 					g_customRefreshRates = parse_refresh_rate_list( optarg );
++				} else if (strcmp(opt_name, "output-size-mm") == 0) {
++					parse_output_size_mm( optarg );
+ 				} else if (strcmp(opt_name, "force-orientation") == 0) {
+ 					g_DesiredInternalOrientation = force_orientation( optarg );
+ 				} else if (strcmp(opt_name, "sharpness") == 0 ||
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 8d068e4..622d81c 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -7911,6 +7911,16 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 			hasRepaint = true;
+ 		}
+ 	}
++	// The screen a virtual display is shown on can change while the session runs: two cardinals
++	// on the root window, its width and height in millimetres. Zero is unknown.
++	if ( ev->atom == ctx->atoms.gamescopeSetOutputSizeMM )
++	{
++		std::vector< uint32_t > vecSize;
++		get_prop( ctx, ctx->root, ctx->atoms.gamescopeSetOutputSizeMM, vecSize );
++
++		if ( vecSize.size() == 2 )
++			GetBackend()->SetVirtualOutputSizeMM( vecSize[ 0 ], vecSize[ 1 ] );
++	}
+ 	if ( ev->atom == ctx->atoms.gamescopeNewScalingFilter )
+ 	{
+ 		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
+@@ -9838,6 +9848,7 @@ void init_xwayland_ctx(uint32_t serverId, gamescope_xwayland_server_t *xwayland_
+ 
+ 	ctx->atoms.gamescopeSetOutputMode = XInternAtom( ctx->dpy, "GAMESCOPE_SET_OUTPUT_MODE", false );
+ 	ctx->atoms.gamescopeOutputModeFeedback = XInternAtom( ctx->dpy, "GAMESCOPE_OUTPUT_MODE_FEEDBACK", false );
++	ctx->atoms.gamescopeSetOutputSizeMM = XInternAtom( ctx->dpy, "GAMESCOPE_SET_OUTPUT_SIZE_MM", false );
+ 
+ 	ctx->atoms.gamescopeCursorVisibleFeedback = XInternAtom( ctx->dpy, "GAMESCOPE_CURSOR_VISIBLE_FEEDBACK", false );
+ 
+diff --git a/src/wlserver.cpp b/src/wlserver.cpp
+index 7420d3c..41ea4dc 100644
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -1891,6 +1891,16 @@ void wlserver_set_output_info( const wlserver_output_info *info )
+ 	server->update_output_info();
+ }
+ 
++void wlserver_set_output_size_mm( int nWidthMM, int nHeightMM )
++{
++	wlserver.output_info.phys_width = nWidthMM;
++	wlserver.output_info.phys_height = nHeightMM;
++
++	// Every server has its own wl_output, and a game reads the one on its own server.
++	for ( auto &server : wlserver.wlr.xwayland_servers )
++		server->update_output_info();
++}
++
+ static bool filter_global(const struct wl_client *client, const struct wl_global *global, void *data)
+ {
+ 	const struct wl_interface *iface = wl_global_get_interface(global);
+diff --git a/src/wlserver.hpp b/src/wlserver.hpp
+index d969fc3..24a3d91 100644
+--- a/src/wlserver.hpp
++++ b/src/wlserver.hpp
+@@ -317,6 +317,8 @@ struct wlserver_output_info {
+ };
+ 
+ void wlserver_set_output_info( const wlserver_output_info *info );
++// The physical size of an output no connector sizes. Zero is unknown. Lock held by the caller.
++void wlserver_set_output_size_mm( int nWidthMM, int nHeightMM );
+ 
+ gamescope_xwayland_server_t *wlserver_get_xwayland_server( size_t index );
+ const char *wlserver_get_wl_display_name( void );
+diff --git a/src/xwayland_ctx.hpp b/src/xwayland_ctx.hpp
+index 641dd06..deebaeb 100644
+--- a/src/xwayland_ctx.hpp
++++ b/src/xwayland_ctx.hpp
+@@ -200,6 +200,7 @@ struct xwayland_ctx_t final : public gamescope::IWaitable
+ 
+ 		Atom gamescopeSetOutputMode;
+ 		Atom gamescopeOutputModeFeedback;
++		Atom gamescopeSetOutputSizeMM;
+ 
+ 		Atom gamescopeCursorVisibleFeedback;
+ 

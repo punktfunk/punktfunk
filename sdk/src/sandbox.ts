@@ -220,20 +220,10 @@ export const bwrapArgv = (
 		argv.push("--bind", paths.ui.dir, UI_DIR);
 		argv.push("--setenv", "PUNKTFUNK_UI_PORT", String(paths.ui.port));
 	}
-	// What it said it needs. `-try` so an uninstalled launcher's dir is simply absent rather
-	// than a sandbox that refuses to start.
-	for (const p of [...(manifest.reads ?? []), ...(manifest.files ?? [])]) {
-		const abs = bindable(p, paths, false, false);
-		if (abs) argv.push("--ro-bind-try", abs, at(abs));
-	}
-	for (const p of manifest.writes ?? []) {
-		const abs = bindable(p, paths, true, false);
-		if (abs) argv.push("--bind-try", abs, at(abs));
-	}
-	// Operator grants are read-only unless one opts into write.
-	for (const grant of grants) {
-		const abs = bindable(grant.path, paths, grant.write, true);
-		if (abs) argv.push(grant.write ? "--bind-try" : "--ro-bind-try", abs, at(abs));
+	// What it said it needs, and what the operator granted. `-try` so an uninstalled launcher's
+	// dir is simply absent rather than a sandbox that refuses to start.
+	for (const bind of optionalBinds(manifest, paths, grants)) {
+		argv.push(bind.write ? "--bind-try" : "--ro-bind-try", bind.path, at(bind.path));
 	}
 	// bwrap fails on a link it can't place, so none lands on, in or above anything placed. A
 	// link is a symlink inside the sandbox, not a bind, so it is judged as a read.
@@ -462,6 +452,30 @@ export const refusedRoot = (
 	const homes = [home, real(home)];
 	const configs = [configDir, real(configDir)];
 	return paths.some((x) => homes.some((h) => configs.some((c) => refused(x, h, c))));
+};
+
+/**
+ * The folders {@link bwrapArgv} binds only when they exist at the sandbox's start: manifest
+ * `reads`, `files` and `writes`, then grants, which are read-only unless one opts into write.
+ * A folder made later stays outside a running sandbox, so the runner restarts the plugin when
+ * one of these appears or goes.
+ */
+export const optionalBinds = (
+	manifest: PluginManifest,
+	paths: Pick<SandboxPaths, "home" | "configDir">,
+	grants: readonly GrantedRoot[] = [],
+): { path: string; write: boolean }[] => {
+	const declared: [string, boolean, boolean][] = [
+		...[...(manifest.reads ?? []), ...(manifest.files ?? [])].map(
+			(p) => [p, false, false] as [string, boolean, boolean],
+		),
+		...(manifest.writes ?? []).map((p) => [p, true, false] as [string, boolean, boolean]),
+		...grants.map((g) => [g.path, g.write, true] as [string, boolean, boolean]),
+	];
+	return declared.flatMap(([p, write, operator]) => {
+		const abs = bindable(p, paths, write, operator);
+		return abs ? [{ path: abs, write }] : [];
+	});
 };
 
 /** `p` has a `..` component, which the kernel resolves past a link the text check never saw. */

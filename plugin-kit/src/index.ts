@@ -30,6 +30,21 @@ export {
 } from "./downloads.js";
 export * from "./errors.js";
 export {
+	FolderConflict,
+	FolderDenied,
+	type FolderError,
+	FolderFailed,
+	type FolderFs,
+	FolderMissing,
+	type FolderStat,
+	type FolderTree,
+	FolderUnreachable,
+	folderFor,
+	localFolder,
+	networkFolder,
+	type TreeEntry,
+} from "./folders.js";
+export {
 	HostClient,
 	type HostClientService,
 	hostClientFromFacade,

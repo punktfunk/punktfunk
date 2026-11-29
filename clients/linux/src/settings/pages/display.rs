@@ -99,14 +99,15 @@ pub fn display(b: &mut Build) {
     );
     let scale = render_scale(b);
     b.put(&mut p, None, scale);
-    let codec = b.choice(&spec::CODEC, &texts(CODEC_LABELS));
+    let labels: Vec<&str> = CODECS.iter().map(|(_, l)| l()).collect();
+    let codec = b.choice(&spec::CODEC, &labels);
     let (quality_field, show_quality) = pyrowave_quality_row(b);
     {
         let w = codec.widget().clone();
         // PyroWave sets its own rate: its quality stands in for Bitrate's, Automatic stays.
         codec.connect_changed(move |i| {
             set_row_subtitle(&w, codec_caption(i));
-            let pyrowave = *at(CODECS, i) == "pyrowave";
+            let pyrowave = at(CODECS, i).0 == "pyrowave";
             show_pyrowave_bitrate(pyrowave);
             show_quality(pyrowave);
         });
@@ -115,7 +116,7 @@ pub fn display(b: &mut Build) {
         &mut p,
         Some(&picture),
         Field::choice(&spec::CODEC, &codec, index::codec, |s, i| {
-            s.codec = at(CODECS, i).to_string()
+            s.codec = at(CODECS, i).0.to_string()
         }),
     );
     b.put(&mut p, Some(&picture), quality_field);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 import type { Punktfunk } from "@punktfunk/host";
 import { Duration, Effect, Layer, Schema } from "effect";
 import {
@@ -177,6 +178,39 @@ describe("folder access", () => {
 		} finally {
 			if (previous === undefined) delete process.env.PUNKTFUNK_MGMT_UNIX;
 			else process.env.PUNKTFUNK_MGMT_UNIX = previous;
+		}
+	});
+
+	test("a pattern reads as the folders under its base", () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pf-pattern-"));
+		const previous = process.env.PUNKTFUNK_MGMT_UNIX;
+		try {
+			process.env.PUNKTFUNK_MGMT_UNIX = "/run/punktfunk/host.sock";
+			fs.mkdirSync(path.join(root, "userdata", "1", "config", "grid"), {
+				recursive: true,
+			});
+			fs.mkdirSync(path.join(root, "userdata", "2", "config"), {
+				recursive: true,
+			});
+			const grid = {
+				path: path.join(root, "userdata", "*", "config", "grid"),
+				files: true,
+			};
+			const missing = path.join(root, "nothing", "*");
+			expect(unreachable([grid, missing])).toEqual([missing]);
+			if (process.getuid?.() !== 0) {
+				const closed = path.join(root, "userdata", "2", "config");
+				fs.chmodSync(closed, 0o000);
+				try {
+					expect(unreachable([grid])).toEqual([grid]);
+				} finally {
+					fs.chmodSync(closed, 0o755);
+				}
+			}
+		} finally {
+			if (previous === undefined) delete process.env.PUNKTFUNK_MGMT_UNIX;
+			else process.env.PUNKTFUNK_MGMT_UNIX = previous;
+			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 

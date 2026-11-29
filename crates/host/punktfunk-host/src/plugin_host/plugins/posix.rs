@@ -410,9 +410,8 @@ pub(super) fn converge_runner_roots(
     _manifests: &std::collections::BTreeMap<String, manifest::PluginManifest>,
 ) -> Result<bool> {
     let unit = unit();
-    let mut hidden = hidden_roots(home);
+    let hidden = unit_hidden(home);
     let units = if person_switch().is_some() {
-        hidden.push(pf_seats::linux::STATE_DIR.into());
         let runtime = pf_host_config::session::runtime_dir()
             .context("find the runtime dir of the person's user manager")?;
         std::path::PathBuf::from(runtime).join("systemd/user")
@@ -430,6 +429,65 @@ pub(super) fn converge_runner_roots(
     run_systemctl(&["daemon-reload"])?;
     run_systemctl(&["--no-block", "try-restart", unit])?;
     Ok(true)
+}
+
+/// Restarts the runner when a root its drop-in self-binds exists now but is missing from the
+/// runner's own view: systemd skips a `-` bind whose folder is missing at the unit's start.
+/// Returns the root it restarted for. A runner that isn't up, or a view this host can't read,
+/// restarts nothing. Each late root asks once: one still missing after its restart is a bind
+/// systemd refuses, and asking again would restart the runner every minute.
+#[cfg(target_os = "linux")]
+pub(super) fn restart_for_late_roots(
+    roots: &[access::RunnerRoot],
+    home: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>> {
+    let pid = systemctl_output(&["show", unit(), "-p", "MainPID", "--value"])
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .filter(|pid| *pid != 0);
+    let Some(pid) = pid else {
+        return Ok(None);
+    };
+    let view = std::path::PathBuf::from(format!("/proc/{pid}/root"));
+    let in_view = |p: &std::path::Path| view.join(p.strip_prefix("/").unwrap_or(p)).exists();
+    // The unit always binds its data dir: without it here, this host can't read the view.
+    if !in_view(&pf_paths::config_dir().join(super::RUNNER_DATA_DIR)) {
+        return Ok(None);
+    }
+    static ASKED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let late = late_roots(roots, &unit_hidden(home), |p| p.exists(), in_view);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    asked.retain(|p| late.iter().any(|r| &r.path == p));
+    let Some(fresh) = late.iter().find(|r| !asked.contains(&r.path)) else {
+        return Ok(None);
+    };
+    run_systemctl(&["--no-block", "try-restart", unit()])?;
+    asked.push(fresh.path.clone());
+    Ok(Some(fresh.path.clone()))
+}
+
+/// Each root in `roots` the drop-in self-binds that is `on_disk` but not `in_view`.
+#[cfg(any(test, target_os = "linux"))]
+fn late_roots<'a>(
+    roots: &'a [access::RunnerRoot],
+    hidden: &[std::path::PathBuf],
+    on_disk: impl Fn(&std::path::Path) -> bool,
+    in_view: impl Fn(&std::path::Path) -> bool,
+) -> Vec<&'a access::RunnerRoot> {
+    roots
+        .iter()
+        .filter(|r| self_bound(r, hidden) && on_disk(&r.path) && !in_view(&r.path))
+        .collect()
+}
+
+/// What the runner's unit hides beyond its binds: [`hidden_roots`], and the seats' state for a
+/// person's seat runner.
+#[cfg(target_os = "linux")]
+fn unit_hidden(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut hidden = hidden_roots(home);
+    if person_switch().is_some() {
+        hidden.push(pf_seats::linux::STATE_DIR.into());
+    }
+    hidden
 }
 
 /// What `ProtectHome` hides: `/home` and `/root` (not just this `home`), each also as it
@@ -463,10 +521,7 @@ fn render_roots(roots: &[access::RunnerRoot], hidden: &[std::path::PathBuf]) -> 
         let Some(path) = r.path.to_str() else {
             continue;
         };
-        if path
-            .chars()
-            .any(|c| c.is_control() || c == '"' || c == '\'')
-        {
+        if !quotable(path) {
             tracing::warn!(
                 path,
                 cause = "a quote or control character in the name",
@@ -474,7 +529,7 @@ fn render_roots(roots: &[access::RunnerRoot], hidden: &[std::path::PathBuf]) -> 
             );
             continue;
         }
-        let key = match (hidden.iter().any(|h| r.path.starts_with(h)), r.write) {
+        let key = match (hides(hidden, &r.path), r.write) {
             (true, true) => "BindPaths",
             (true, false) => "BindReadOnlyPaths",
             (false, true) => "ReadWritePaths",
@@ -484,6 +539,26 @@ fn render_roots(roots: &[access::RunnerRoot], hidden: &[std::path::PathBuf]) -> 
         out.push_str(&format!("{key}=\"-{quoted}\"\n"));
     }
     out
+}
+
+/// Whether [`render_roots`] can write `path` into the drop-in: no quote, no control character.
+#[cfg(any(test, target_os = "linux"))]
+fn quotable(path: &str) -> bool {
+    !path
+        .chars()
+        .any(|c| c.is_control() || c == '"' || c == '\'')
+}
+
+/// Whether the unit hides `path` unless the drop-in binds it.
+#[cfg(any(test, target_os = "linux"))]
+fn hides(hidden: &[std::path::PathBuf], path: &std::path::Path) -> bool {
+    hidden.iter().any(|h| path.starts_with(h))
+}
+
+/// Whether [`render_roots`] gives `r` a `-` self-bind, which systemd skips while `r` is missing.
+#[cfg(any(test, target_os = "linux"))]
+fn self_bound(r: &access::RunnerRoot, hidden: &[std::path::PathBuf]) -> bool {
+    r.path.to_str().is_some_and(quotable) && hides(hidden, &r.path)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -712,6 +787,27 @@ mod tests {
             files: false,
             link: false,
         }
+    }
+
+    /// Only a self-bound root that is on disk but missing from the runner's view asks for a
+    /// restart: not one still missing, one already in view, one outside the hidden home, or one
+    /// the drop-in leaves out.
+    #[test]
+    fn a_self_bound_root_made_after_the_runner_started_is_late() {
+        let roots = [
+            root("/h/missing", false),
+            root("/h/seen", false),
+            root("/mnt/elsewhere", false),
+            root("/h/quo\"ted", false),
+            root("/h/made-later", false),
+        ];
+        let hidden = hidden_roots(Path::new("/h"));
+        let on_disk = |p: &Path| !p.ends_with("missing");
+        let in_view = |p: &Path| p.ends_with("seen");
+        let late = late_roots(&roots, &hidden, on_disk, in_view);
+        let late: Vec<&Path> = late.iter().map(|r| r.path.as_path()).collect();
+        assert_eq!(late, [Path::new("/h/made-later")]);
+        assert!(late_roots(&roots[..4], &hidden, on_disk, in_view).is_empty());
     }
 
     /// systemd reads `"-path"`, `:`, `%%` and `\\` back as the paths written here.

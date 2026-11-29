@@ -145,7 +145,7 @@ struct HostDetailView: View {
         return HStack(spacing: m.spacing) {
             monogramTile(
                 monogram(host.displayName), osChain: host.osChain, m: m, connecting: false,
-                filled: host.pinnedSHA256 != nil)
+                state: HostTileState(status, paired: host.pinnedSHA256 != nil))
             VStack(alignment: .leading, spacing: 4) {
                 // A page of sections names the host in its sidebar, window title or TV heading.
                 if only == nil {

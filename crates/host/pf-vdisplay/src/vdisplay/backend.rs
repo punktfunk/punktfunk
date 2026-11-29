@@ -334,10 +334,12 @@ pub trait VirtualDisplay: Send {
     /// EDID. Default no-op: Windows pf-vdisplay mints per-monitor EDIDs from it and Hyprland
     /// writes it into its HDR monitor rule.
     fn set_client_hdr(&mut self, _hdr: Option<pf_frame::HdrMeta>) {}
-    /// The size the picture has on the client's glass, in millimetres: the next
-    /// [`create`](Self::create) declares that panel, so the OS scales the desktop as it would
-    /// on it. `None` keeps the backend's own size. Default no-op: Windows pf-vdisplay and macOS
-    /// read it.
+    /// The size the picture has on the client's glass, in millimetres. Windows and macOS
+    /// declare that panel at the next [`create`](Self::create) and scale the desktop as they
+    /// would on it. A Linux compositor takes no size, so its backend starts the screen at the
+    /// scale `panel_scale::for_panel` answers. gamescope has no desktop scale: its display
+    /// reports the size, and Steam scales its own interface. `None` keeps the backend's own
+    /// size and scale. Default no-op: mango and Umbriel.
     fn set_display_mm(&mut self, _mm: Option<(u16, u16)>) {}
     /// Stream negotiated HDR (10-bit BT.2020/PQ, `bit_depth >= 10` in Welcome). Distinct from
     /// [`set_client_hdr`](Self::set_client_hdr) (panel volume for EDID). Default no-op; gamescope
@@ -464,6 +466,10 @@ pub trait VirtualDisplay: Send {
     fn resize_kept(&mut self, _seat: Option<&str>, _mode: Mode) -> bool {
         false
     }
+    /// The kept display on `seat` goes to this session at the mode it already has. Default
+    /// no-op; gamescope tells it the size of the screen now showing it
+    /// ([`set_display_mm`](Self::set_display_mm)).
+    fn rejoin_kept(&mut self, _seat: Option<&str>) {}
 }
 
 /// Whether the session's `topology`, else `client_fp`'s ([`crate::create_topology`]), darkens

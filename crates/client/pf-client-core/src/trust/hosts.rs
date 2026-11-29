@@ -2,6 +2,8 @@
 //! adverts and connects teach them.
 
 use super::{config_dir, load_json_or_default, read_json, write_atomic};
+use crate::connect::CardKey;
+use crate::host_list::{same_host, Adverts};
 use crate::presets::{PresetsFile, StreamPreset};
 use anyhow::Result;
 use punktfunk_core::discovery::DiscoveredHost;
@@ -152,14 +154,9 @@ impl Default for KnownHost {
 }
 
 impl KnownHost {
-    /// The key a host card and its probe result go by: the pin, else `addr:port`. A bare
-    /// `fp_hex` is empty for every unpaired placeholder, so they would all share one key.
-    pub fn card_key(&self) -> String {
-        if self.fp_hex.is_empty() {
-            format!("{}:{}", self.addr, self.port)
-        } else {
-            self.fp_hex.clone()
-        }
+    /// The key this host's card and its probe result go by ([`CardKey::of`]).
+    pub fn card_key(&self) -> CardKey {
+        CardKey::of(self)
     }
 
     /// Learned mgmt port, else the compiled-in default. Library/art calls must use this, not
@@ -983,20 +980,35 @@ fn apply_advert(
 
 /// Persist name / MAC / OS / mgmt port from a live advert onto the record saved at
 /// `addr:port`, and keep the advert's address as a place [`probe_known`](super::probe_known)
-/// asks. No-op, and no disk write, when nothing changed — call it on every discovery tick.
+/// asks. `true` when the record changed and was saved. No-op, and no disk write, when nothing
+/// changed — call it on every discovery tick.
 ///
 /// Mints no record ids: `punktfunk discover` calls this, and hands none out.
-pub fn learn_from_advert(fp_hex: &str, addr: &str, port: u16, advert: &DiscoveredHost) {
+pub fn learn_from_advert(fp_hex: &str, addr: &str, port: u16, advert: &DiscoveredHost) -> bool {
     let Ok(path) = KnownHosts::path() else {
-        return;
+        return false;
     };
-    let _ = KnownHosts::locked_at(&path, |known| {
+    KnownHosts::locked_at(&path, |known| {
         let learned = learn_target(known, fp_hex, addr, port).is_some_and(|h| {
             apply_advert(h, &advert.addr, &advert.mac, &advert.os, advert.mgmt_port)
                 | h.follow_advert_name(&advert.name)
         });
-        (learned, ())
-    });
+        (learned, learned)
+    })
+    .unwrap_or(false)
+}
+
+/// What each saved host's advert teaches it: for every record in `known`, the advert
+/// [`same_host`] matches, through [`learn_from_advert`]. `true` when a record changed. Call it
+/// after a discovery event or a store change; it writes nothing when nothing moved.
+pub fn learn_from_adverts(known: &KnownHosts, adverts: &Adverts) -> bool {
+    let mut changed = false;
+    for k in &known.hosts {
+        if let Some(a) = adverts.values().find(|a| same_host(k, a)) {
+            changed |= learn_from_advert(&k.fp_hex, &k.addr, k.port, a);
+        }
+    }
+    changed
 }
 
 /// Re-point a saved host at the address it now answers at, matched by fingerprint, keeping
@@ -1060,7 +1072,7 @@ mod tests {
             port: 9777,
             ..Default::default()
         };
-        assert_eq!(placeholder("10.0.0.2").card_key(), "10.0.0.2:9777");
+        assert_eq!(placeholder("10.0.0.2").card_key().as_str(), "10.0.0.2:9777");
         assert_ne!(
             placeholder("10.0.0.2").card_key(),
             placeholder("10.0.0.3").card_key()
@@ -1069,7 +1081,7 @@ mod tests {
             fp_hex: "ab".repeat(32),
             ..placeholder("10.0.0.2")
         };
-        assert_eq!(pinned.card_key(), "ab".repeat(32));
+        assert_eq!(pinned.card_key().as_str(), "ab".repeat(32));
     }
 
     /// 64-hex fingerprint of one repeated digit — readable and distinct per letter.

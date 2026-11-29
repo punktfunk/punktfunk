@@ -35,6 +35,15 @@ fn advert(name: &str, addr: &str, fp_hex: &str) -> discovery::DiscoveredHost {
     }
 }
 
+/// `list` folded as the browse folds it.
+fn adverts(list: Vec<discovery::DiscoveredHost>) -> discovery::Adverts {
+    let mut folded = discovery::Adverts::default();
+    for a in list {
+        discovery::fold(&mut folded, discovery::DiscoveryEvent::Resolved(a));
+    }
+    folded
+}
+
 fn preset(name: &str) -> StreamPreset {
     let mut p = StreamPreset::new(name);
     p.id = format!("id-{name}");
@@ -45,22 +54,18 @@ fn preset(name: &str) -> StreamPreset {
 fn rows_of(
     hosts: Vec<trust::KnownHost>,
     catalog: &PresetsFile,
-    adverts: Vec<discovery::DiscoveredHost>,
+    list: Vec<discovery::DiscoveredHost>,
     up: &[&str],
     seed: Option<&HostRow>,
 ) -> Vec<HostRow> {
-    let discovered = adverts
-        .into_iter()
-        .map(|a| (a.fullname.clone(), a))
-        .collect();
-    let probed = up.iter().map(|k| (k.to_string(), true)).collect();
     build_rows(
         &trust::KnownHosts { hosts },
         catalog,
-        &discovered,
-        &probed,
+        &adverts(list),
+        |key| up.contains(&key.as_str()),
         seed,
         |_| false,
+        true,
     )
 }
 
@@ -136,6 +141,30 @@ fn a_saved_host_that_moved_is_not_listed_twice() {
     assert_eq!(r.len(), 1);
 }
 
+/// A host that advertises under a second mDNS instance name (a conflict suffix) is still one
+/// host key, and one row.
+#[test]
+fn one_host_under_two_instance_names() {
+    let mut svc = service(&LibraryShared::default());
+    for name in ["Den", "Den (2)"] {
+        let den = discovery::DiscoveredHost {
+            fullname: format!("{name}._punktfunk._udp.local."),
+            ..advert("Den", "10.0.0.5", &fp('c'))
+        };
+        svc.on_discovery(discovery::DiscoveryEvent::Resolved(den));
+    }
+    let r = build_rows(
+        &trust::KnownHosts::default(),
+        &PresetsFile::default(),
+        &svc.discovered,
+        |_| false,
+        None,
+        |_| false,
+        true,
+    );
+    assert_eq!(r.len(), 1);
+}
+
 #[test]
 fn discovered_hosts_follow_the_saved_ones_sorted_by_name() {
     let r = rows(
@@ -193,17 +222,51 @@ fn this_devices_own_host_is_marked_and_never_woken() {
             hosts: vec![asleep, saved("Den", "10.0.0.3", &fp('b'))],
         },
         &PresetsFile::default(),
-        &[advert("Box", "10.0.0.9", &found)]
-            .into_iter()
-            .map(|a| (a.fullname.clone(), a))
-            .collect(),
-        &HashMap::new(),
+        &adverts(vec![advert("Box", "10.0.0.9", &found)]),
+        |_| false,
         None,
         |fp_hex| fp_hex == here || fp_hex == found,
+        true,
     );
     assert_eq!(
         r.iter().map(|r| (r.local, r.can_wake)).collect::<Vec<_>>(),
         [(true, false), (false, false), (true, false)]
+    );
+}
+
+/// A sleeping saved host with a MAC can be woken whatever Auto-wake says, so the menu's Wake
+/// stays; with the setting off its row says so, and OK on it dials.
+#[test]
+fn a_row_says_when_auto_wake_is_off() {
+    let asleep = trust::KnownHost {
+        mac: vec!["aa:bb:cc:dd:ee:ff".into()],
+        ..saved("Desk", "10.0.0.2", &fp('a'))
+    };
+    let row = |auto_wake| {
+        let known = trust::KnownHosts {
+            hosts: vec![asleep.clone()],
+        };
+        let catalog = PresetsFile::default();
+        let none = adverts(vec![]);
+        build_rows(
+            &known,
+            &catalog,
+            &none,
+            |_| false,
+            None,
+            |_| false,
+            auto_wake,
+        )
+        .remove(0)
+    };
+    let (on, off) = (row(true), row(false));
+    assert_eq!(
+        (on.can_wake, on.auto_wake_off, on.wakes_on_ok()),
+        (true, false, true)
+    );
+    assert_eq!(
+        (off.can_wake, off.auto_wake_off, off.wakes_on_ok()),
+        (true, true, false)
     );
 }
 
@@ -283,28 +346,6 @@ fn a_seed_stays_until_the_store_or_an_advert_covers_it() {
     );
     assert_eq!(advertised.len(), 1);
     assert!(!advertised[0].saved);
-}
-
-/// A row key names a pinned record by its fingerprint and a placeholder by `addr:port`; a
-/// pinned record at that address is another identity. A card's key carries its preset past
-/// a NUL, which the lookup drops.
-#[test]
-fn a_row_key_finds_its_record() {
-    let known = trust::KnownHosts {
-        hosts: vec![
-            saved("Pinned", "10.0.0.2", &fp('a')),
-            saved("Typed", "10.0.0.2", ""),
-            saved("Other", "10.0.0.3", &fp('b')),
-        ],
-    };
-    assert_eq!(index_for_key(&known, &fp('a')), Some(0));
-    assert_eq!(index_for_key(&known, "10.0.0.2:9777"), Some(1));
-    assert_eq!(
-        index_for_key(&known, &pinned_key(&fp('b'), "night")),
-        Some(2)
-    );
-    assert_eq!(index_for_key(&known, "10.0.0.3:9777"), None);
-    assert_eq!(index_for_key(&known, &fp('c')), None);
 }
 
 /// The rows every client builds from its saved and discovered hosts, from the vector file the
@@ -423,11 +464,12 @@ fn service(library: &LibraryShared) -> ServiceState {
         bus: pf_console_ui::ConsoleBus::default(),
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
-        discovered: HashMap::new(),
-        probed: Arc::default(),
+        discovered: discovery::Adverts::default(),
+        swept: Arc::default(),
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
         wake_cancel: None,
+        woken: WokenSlot::default(),
         pair_gen: Arc::default(),
         rescan: None,
         stores: Stores::default(),
@@ -634,6 +676,34 @@ fn the_console_opens_where_the_target_or_the_policy_says() {
     let e = console_entry(None, &known, false, policy("stream"));
     assert!(matches!(e.entry, ConsoleEntry::Stream(ref r) if r.name == "Desk"));
     assert!(e.label.is_none() && e.seed.is_none());
+}
+
+/// A woken host's online status reaches the shell one pass after it came: that pass publishes
+/// rows carrying the address the host answered at, and the shell dials the row it names.
+#[test]
+fn a_woken_status_follows_the_rows_that_carry_its_address() {
+    let mut slot = WokenSlot::default();
+    let online = WakeStatus {
+        req: RequestKey {
+            host: fp('a'),
+            epoch: 1,
+        },
+        key: fp('a'),
+        name: "Desk".into(),
+        seconds: 12,
+        timed_out: false,
+        online: true,
+        then_connect: true,
+    };
+    assert_eq!(slot.pass(), (None, false));
+    *slot.from_wake.lock().unwrap() = Some(online.clone());
+    assert_eq!(slot.pass(), (None, true), "the rows go out first");
+    assert_eq!(
+        slot.pass(),
+        (Some(online), false),
+        "the status a pass later"
+    );
+    assert_eq!(slot.pass(), (None, false));
 }
 
 /// The shell's titles keep what the host set for each, so the hold and the settings rows

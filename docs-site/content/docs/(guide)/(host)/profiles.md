@@ -102,10 +102,11 @@ What turning it on does:
   starts.
 - **Your library is the box's.** Every profile's apps list the games your own host found. A
   profile with a desktop of its own plays your Steam games with its own Steam, and ROM Manager
-  games with the box's emulators and its own saves. RPCS3, shadPS4, Vita3K and Xenia Canary play
-  on your desktop only. So does an emulator installed while seats were off or by an
-  earlier version, until you reinstall it under **Library** → **Sources** → **Emulators**. Your
-  own custom emulators and games from other launchers play on your desktop only.
+  games with the box's emulators and its own saves. An emulator installed while seats were off
+  or by an earlier version plays on your desktop only until you reinstall it under **Library** →
+  **Sources** → **Emulators**. RPCS3, shadPS4, KytyPS5, Vita3K and Xenia Canary move over on
+  their own at the host's daily update check. Your own custom emulators and games from other
+  launchers play on your desktop only.
   Change the library on your own **Library** page; another seat's is read only.
 - **A seat has Game Mode too.** **Return to Gaming Mode** on a seat's desktop opens Steam's Game
   Mode on that seat, and Steam's **Switch to Desktop** goes back. The stream carries on, and
@@ -236,18 +237,19 @@ copy.
 
 ## How players pick
 
-On a host with two or more profiles, the Apple, Android, Linux and Windows apps ask **Who's playing
-on Living Room PC?** on the first connect and remember the answer for that host. The host card then
-shows the pick's initials, and **Switch profile…** in the host's menu changes it.
-
-The controller interface asks on every connect instead:
+On a host with two or more profiles, the iPhone, iPad, Mac, Apple TV and Android apps and the
+controller interface ask **Who's playing on Living Room PC?** on every connect:
 
 - Turn on **Remember on this device** under the profiles to stop the question on that host. The
   card then shows the pick's initials.
-- The button under a host card, **Playing as Kid** or **Who's playing?**, changes the pick or sets
-  **Always ask**.
-- On **Games**, the pill with the host's name opens **Host and profile**: pick the host whose games
-  show and who plays there.
+- **Switch profile…** in the host's menu changes the pick or sets **Ask every time**. In the
+  controller interface it is the button under a host card, **Playing as Kid** or **Who's
+  playing?**, and the choice reads **Always ask**.
+- On **Games**, the controller interface's pill with the host's name opens **Host and profile**:
+  pick the host whose games show and who plays there.
+
+The Linux and Windows apps ask on the first connect and remember the answer for that host.
+**Switch profile…** in the host's menu changes it.
 
 Elsewhere:
 

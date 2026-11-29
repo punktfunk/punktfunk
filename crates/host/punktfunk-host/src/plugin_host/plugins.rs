@@ -27,6 +27,8 @@ pub mod access;
 #[cfg(any(test, target_os = "windows"))]
 mod ace_plan;
 pub mod manifest;
+pub(crate) mod netfs;
+pub(crate) mod netpath;
 #[cfg(any(test, target_os = "windows"))]
 mod registry_keys;
 pub(crate) mod walks;
@@ -571,6 +573,22 @@ pub(crate) fn as_seat_account<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
     Ok(f())
 }
 
+/// `f` as the desk user, the person signed in on this host's own session. A SYSTEM host
+/// impersonates them on this thread for `f` alone; any other host already is that person.
+/// Nothing in `f` may await: the impersonation belongs to the thread.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows has network paths")
+)]
+pub(crate) fn as_desk_user<R>(f: impl FnOnce() -> R) -> std::io::Result<R> {
+    #[cfg(windows)]
+    if crate::hooks::running_as_system() {
+        return crate::windows::interactive::as_session_user(f)
+            .map_err(|e| std::io::Error::other(format!("nobody is signed in: {e:#}")));
+    }
+    Ok(f())
+}
+
 #[cfg(test)]
 thread_local! {
     /// How often this thread asked [`as_seat_account`].
@@ -806,6 +824,29 @@ pub(crate) fn heal_runner_roots() {
     }
     plat::verify_next();
     converge_runner_roots();
+}
+
+/// The minute's check that the runner reaches every folder its unit binds: one made after the
+/// runner started stays outside its view until the runner restarts. Sits out a store job, whose
+/// install restarts the runner itself.
+#[cfg(target_os = "linux")]
+pub(crate) fn heal_runner_roots() {
+    if crate::store::jobs::busy() {
+        return;
+    }
+    let Some(home) = manifest::home_dir() else {
+        return;
+    };
+    let manifests = manifest::runner_plugins();
+    let roots = access::AccessStore::open(pf_paths::config_dir()).runner_roots(&manifests);
+    match plat::restart_for_late_roots(&roots, &home) {
+        Ok(Some(path)) => tracing::info!(
+            path = %path.display(),
+            "plugin runner restarted onto a folder made after it started"
+        ),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "plugin runner not restarted"),
+    }
 }
 
 /// Tell the runner whether `host.env` turned the sandbox off. The serving host calls this

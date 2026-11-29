@@ -5,8 +5,8 @@
 //! GTK 4.20's own list keeps about 200 rows alive around its anchor and rebinds them as the anchor
 //! moves; with a grid row of posters each, that is the cost this widget exists to avoid.
 
-use super::rows::{Caption, Row};
-use super::{tile, View};
+use super::rows::Row;
+use super::{grid, tile, View};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -17,22 +17,22 @@ use std::rc::Rc;
 /// Pixels bound past each edge, so a slow scroll finds the next row ready.
 const OVERSCAN: i32 = 400;
 
-/// A row's kind, which fixes its height at a width: a band's or a grid row's caption line
-/// shows in every tile or in none.
+/// A row's kind, which fixes its height at a width. A poster's two lines show under every
+/// sort, so its caption does not change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Heading,
     Desktops,
-    Band(Caption),
-    Posters(Caption),
+    Band,
+    Posters,
 }
 
 fn kind(row: &Row) -> Kind {
     match row {
         Row::Heading(_) => Kind::Heading,
         Row::Desktops(_) => Kind::Desktops,
-        Row::Band { caption, .. } => Kind::Band(*caption),
-        Row::Posters { caption, .. } => Kind::Posters(*caption),
+        Row::Band { .. } => Kind::Band,
+        Row::Posters { .. } => Kind::Posters,
     }
 }
 
@@ -139,11 +139,18 @@ mod imp {
             self.vadj.replace(adj);
         }
 
-        /// Sum the tops at `w` when they are stale, bind the rows in view, place them.
+        /// Sum the tops at `w` when they are stale, bind the rows in view, place them. A new
+        /// width moves the grid's columns, so the rows on screen bind again: a band's tiles
+        /// and a row's gap follow them.
         fn lay_out(&self, width: i32, height: i32) {
             let w = width.min(self.max_w.get().max(1));
             let x0 = (width - w) / 2;
-            if self.laid_w.get() != w {
+            let resized = self.laid_w.get() != w;
+            if resized {
+                if let Some(view) = self.view.borrow().as_ref() {
+                    let (_, column, gap) = grid(w);
+                    view.column.set((column, gap));
+                }
                 self.sum_tops(w);
             }
             let tops = self.tops.borrow();
@@ -185,6 +192,10 @@ mod imp {
             for i in first..end.min(n) {
                 let kept = self.live.borrow().get(&i).cloned();
                 let holder = match kept {
+                    Some(h) if resized => {
+                        self.bind(&h, &rows[i]);
+                        h
+                    }
                     Some(h) => h,
                     None => {
                         let h = self.take(kind(&rows[i]));

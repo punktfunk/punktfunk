@@ -13,13 +13,12 @@ use pf_fluent::Token;
 use pf_l10n::{client, common, desktop};
 use windows_reactor::*;
 
+use pf_client_core::settings::{CODECS, REFRESH};
+/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
+use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 /// Sizes by family; the Resolution combo lists one family at a time behind the Aspect combo.
 /// `(0, 0)` = the native size of the display the window is on, resolved at connect.
 use punktfunk_core::resolutions::{aspect_of, nearest, ASPECTS};
-/// `0` = the display's native refresh, resolved at connect.
-const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
-use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 
 /// A compact label for a render-scale multiplier: "Native" / "1.5×" / "2× (supersample)".
 fn render_scale_label(scale: f64) -> String {
@@ -41,17 +40,6 @@ const DECODERS: &[(&str, Label)] = &[
     ("native-vulkan", || "Vulkan Video"),
     ("native-d3d11va", || "Direct3D 11"),
     ("software", client::player_decoder_software),
-];
-/// Preferred-codec presets: `(stored value, display label)`. Soft — the host falls back if it
-/// can't encode the chosen codec.
-const CODECS: &[(&str, Label)] = &[
-    ("auto", client::player_codec_auto),
-    ("hevc", || "HEVC"),
-    ("h264", || "H.264"),
-    ("av1", || "AV1"),
-    // Preference-only by design: `resolve_codec` never auto-picks PyroWave, and asking for
-    // it on a host or device that can't do it simply falls back down the ladder to HEVC.
-    ("pyrowave", client::player_codec_pyrowave),
 ];
 /// `video_fit`: `(stored value, display label)`. Unknown values show as Fit.
 const VIDEO_FITS: &[(&str, Label)] = &[

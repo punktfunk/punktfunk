@@ -3,13 +3,9 @@
 
 use super::connect::Slot;
 use super::*;
-use pf_client_core::profiles::{self, SeatGate};
+use pf_client_core::profiles::{self, Ask, Relisted, SeatGate};
 use pf_l10n::{client, common, desktop};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
-
-/// The longest a connect waits for the host's profile list.
-const ASK_BUDGET: Duration = Duration::from_secs(3);
 
 /// A seat coming up: the dialog that shows it, the flag that stops its poll, and the dial
 /// that follows once it is ready.
@@ -24,7 +20,8 @@ pub(super) struct SeatWait {
 
 impl AppModel {
     /// Asks the host for its profiles off the UI thread. A connect holds the card in its
-    /// connecting state meanwhile; `switch` only opens the picker.
+    /// connecting state meanwhile; `switch` only opens the picker. A connect to a host
+    /// [`profiles::asks`] leaves out decides at once, with no list.
     pub(super) fn ask_profile(
         &mut self,
         req: ConnectRequest,
@@ -32,6 +29,10 @@ impl AppModel {
         switch: bool,
         sender: &ComponentSender<Self>,
     ) {
+        let asks = profiles::asks(self.store.hosts().find_by_fp(&fp_hex));
+        if !switch && !asks {
+            return self.profile_asked(req, fp_hex, false, None, sender);
+        }
         if !switch {
             let key = req.card_key();
             self.flights.hold(&key);
@@ -48,8 +49,8 @@ impl AppModel {
         });
     }
 
-    /// Reads the host's list within [`ASK_BUDGET`] and posts `done` with it. `None`: the
-    /// read failed or ran late.
+    /// Reads the host's list within [`profiles::ASK_BUDGET`] and posts `done` with it. `None`:
+    /// the read failed or ran late.
     pub(super) fn fetch_profiles(
         &self,
         req: ConnectRequest,
@@ -64,7 +65,8 @@ impl AppModel {
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::spawn(move || {
             let (addr, port) = (&req.host.addr, req.host.port);
-            let listed = profiles::fetch_within(addr, mgmt, port, &identity, pin, ASK_BUDGET);
+            let budget = profiles::ASK_BUDGET;
+            let listed = profiles::fetch_within(addr, mgmt, port, &identity, pin, budget);
             let _ = out.send(done(req, fp_hex, listed));
         });
     }
@@ -78,6 +80,8 @@ impl AppModel {
             })
     }
 
+    /// The list came back, or a connect's host isn't asked: "Switch profile…" opens the picker
+    /// over it, a connect asks [`profiles::ask`] who plays and saves the pick it settles on first.
     pub(super) fn profile_asked(
         &mut self,
         req: ConnectRequest,
@@ -86,11 +90,8 @@ impl AppModel {
         listed: Option<Option<Vec<ProfileRow>>>,
         sender: &ComponentSender<Self>,
     ) {
-        let saved = self
-            .store
-            .hosts()
-            .find_by_fp(&fp_hex)
-            .and_then(|h| h.profile.clone());
+        let record = self.store.hosts().find_by_fp(&fp_hex).cloned();
+        let saved = record.as_ref().and_then(|h| h.profile.clone());
         if switch {
             let rows = listed.map(Option::unwrap_or_default);
             return self.profile_dialog(req, fp_hex, rows, saved, None, false, sender);
@@ -98,33 +99,19 @@ impl AppModel {
         let key = req.card_key();
         self.flights.release(&key);
         self.hosts.emit(HostsMsg::SetSession(key, None));
-        // A failed or late ask dials with the link's `as=`, else the saved pick.
-        let Some(listed) = listed else {
-            let profile = req.profile.clone().map(Some);
-            return sender.input(AppMsg::StartSession {
-                req,
-                fp_hex,
-                tofu: false,
-                opts: SpawnOpts {
-                    profile,
-                    ..SpawnOpts::default()
-                },
-            });
-        };
-        let d =
-            profiles::picker_decision(listed.as_deref(), saved.as_ref(), req.profile.as_deref());
-        if d.remember != saved {
-            self.save_profile(&fp_hex, d.remember.clone());
+        let (ask, remember) = profiles::ask(record.as_ref(), req.profile.as_deref(), || listed);
+        if remember != saved {
+            self.save_profile(&req.host.dialing(&fp_hex), remember.clone());
         }
-        if d.picker {
-            let rows = Some(listed.unwrap_or_default());
-            return self.profile_dialog(req, fp_hex, rows, d.remember, d.gone, true, sender);
+        match ask {
+            Ask::Pick { listed, gone } => {
+                let rows = Some(listed);
+                self.profile_dialog(req, fp_hex, rows, remember, gone, true, sender)
+            }
+            Ask::Dial { send, row } => {
+                self.dial_profile(req, fp_hex, send, row.as_ref(), false, sender)
+            }
         }
-        let row = d
-            .send
-            .as_deref()
-            .and_then(|id| listed.iter().flatten().find(|p| p.id == id));
-        self.dial_profile(req, fp_hex, d.send, row, false, sender);
     }
 
     pub(super) fn profile_picked(
@@ -135,7 +122,7 @@ impl AppModel {
         connect: bool,
         sender: &ComponentSender<Self>,
     ) {
-        self.save_profile(&fp_hex, Some(row.pick()));
+        self.save_profile(&req.host.dialing(&fp_hex), Some(row.pick()));
         if connect {
             let id = Some(row.id.clone());
             self.dial_profile(req, fp_hex, id, Some(&row), false, sender);
@@ -193,8 +180,8 @@ impl AppModel {
         });
     }
 
-    /// One more dial when the profile is still listed. Otherwise the refusal stands and the
-    /// saved pick goes.
+    /// One more dial when the profile is still listed. Otherwise the refusal stands, and the
+    /// saved pick goes only when the host no longer lists the profile.
     pub(super) fn profile_reasked(
         &mut self,
         req: ConnectRequest,
@@ -207,16 +194,16 @@ impl AppModel {
         let key = req.card_key();
         self.flights.release(&key);
         self.hosts.emit(HostsMsg::SetSession(key, None));
-        let rows = listed.flatten().unwrap_or_default();
-        match profiles::find(&rows, &id) {
-            Some(row) => {
+        match profiles::relist(&id, || listed) {
+            Relisted::Listed(row) => {
                 let id = Some(row.id.clone());
-                self.dial_profile(req, fp_hex, id, Some(row), true, sender);
+                self.dial_profile(req, fp_hex, id, Some(&*row), true, sender);
             }
-            None => {
+            Relisted::Gone => {
                 self.forget_profile(&req);
                 self.hosts.emit(HostsMsg::ShowError(msg));
             }
+            Relisted::Unknown => self.hosts.emit(HostsMsg::ShowError(msg)),
         }
     }
 
@@ -330,22 +317,19 @@ impl AppModel {
         Some(*wait)
     }
 
-    /// The host refused the saved profile: drop the pick so the next connect asks again.
+    /// The host refused the saved profile: drop the pick of a pinned request's host, so the
+    /// next connect asks again.
     pub(super) fn forget_profile(&self, req: &ConnectRequest) {
-        if let Some(fp_hex) = req.host.pin() {
-            self.save_profile(fp_hex, None);
+        if req.host.pin().is_some() {
+            self.save_profile(&req.host, None);
         }
     }
 
-    /// Writes the host's saved pick, keeping every other field of its record.
-    fn save_profile(&self, fp_hex: &str, pick: Option<ProfilePick>) {
-        let saved = self.store.update_hosts(|known| {
-            if let Some(h) = known.hosts.iter_mut().find(|h| h.fp_hex == fp_hex) {
-                h.profile = pick;
-            }
-        });
-        if let Err(e) = saved {
-            self.toast(&desktop::desktop_profile_save_failed(format!("{e:#}")));
+    /// Writes `host`'s saved pick ([`profiles::save_pick`]). A failure says so in a toast.
+    fn save_profile(&self, host: &HostTarget, pick: Option<ProfilePick>) {
+        match profiles::save_pick(host, pick) {
+            Ok(()) => self.store.reload(Changed::Hosts),
+            Err(e) => self.toast(&desktop::desktop_profile_save_failed(format!("{e:#}"))),
         }
     }
 

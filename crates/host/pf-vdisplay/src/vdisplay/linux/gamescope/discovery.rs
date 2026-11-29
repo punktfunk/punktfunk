@@ -806,6 +806,12 @@ pub(crate) fn gamescope_can_resize_output() -> bool {
     gamescope_patch_level() >= 19 && !flags_lost()
 }
 
+/// `--output-size-mm` and `GAMESCOPE_SET_OUTPUT_SIZE_MM`. Below this a gamescope refuses the
+/// flag and does not start.
+pub(crate) fn gamescope_takes_output_size() -> bool {
+    gamescope_patch_level() >= 44 && !flags_lost()
+}
+
 /// The resize lands on the compositor's next pass, so this is tens of milliseconds. The
 /// fallback costs a cold spawn, which is Steam's 13–30 s boot again.
 const RESIZE_BUDGET: Duration = Duration::from_secs(2);
@@ -874,6 +880,58 @@ fn set_output_mode(display: &str, want: [u32; 3]) -> bool {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Tell the gamescope on `seat` the size its picture has on the screen now showing it, in
+/// millimetres. Its display reports that size, and Steam scales its interface for it. `None`
+/// is a screen that states no size.
+///
+/// `seat` is required, as in [`resize_kept_output`]. A gamescope that never interned the atom
+/// keeps the size it was started with.
+pub(crate) fn set_output_size(seat: Option<&str>, mm: Option<(u16, u16)>) {
+    let Some(seat) = seat else {
+        return;
+    };
+    let (w, h) = mm.unwrap_or_default();
+    let told = xwayland_cursor_targets(Some(seat))
+        .into_iter()
+        .any(|(dpy, _xauth)| set_output_size_on(&dpy, [w.into(), h.into()]));
+    tracing::debug!(
+        seat,
+        w_mm = w,
+        h_mm = h,
+        told,
+        "gamescope: client screen size"
+    );
+}
+
+/// Write `mm` to `display`'s root window. `false`: no such display, or its gamescope has no
+/// such atom.
+fn set_output_size_on(display: &str, mm: [u32; 2]) -> bool {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+    let Some((conn, root)) = root_atoms(display) else {
+        return false;
+    };
+    let atom = conn
+        .intern_atom(true, b"GAMESCOPE_SET_OUTPUT_SIZE_MM")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map_or(0, |r| r.atom);
+    atom != 0
+        && conn
+            .change_property32(PropMode::REPLACE, root, atom, AtomEnum::CARDINAL, &mm)
+            .ok()
+            .and_then(|c| c.check().ok())
+            .is_some()
+}
+
+/// The seat key of the gamescope in `scope`: its Wayland display's name, which its EIS socket
+/// carries with `-ei` appended.
+pub(super) fn seat_in(scope: Scope<'_>) -> Option<String> {
+    find_gamescope_eis_socket(scope)?
+        .strip_suffix("-ei")
+        .map(str::to_string)
 }
 
 /// Latched when a spawn's gamescope did not receive our flags.

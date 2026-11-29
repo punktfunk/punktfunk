@@ -27,6 +27,18 @@ public struct LibraryGridNav {
         self.columns = max(1, columns)
     }
 
+    /// How many columns `.adaptive(minimum:spacing:)` fits into `width` and how wide each is:
+    /// the layout's own arithmetic. `width` holds `inset` of side padding in all. One column of
+    /// the minimum before anything is measured.
+    public static func fit(
+        width: CGFloat, minimum: CGFloat, spacing: CGFloat, inset: CGFloat = 32
+    ) -> (count: Int, width: CGFloat) {
+        let usable = width - inset
+        guard usable > 0 else { return (1, minimum) }
+        let count = max(1, Int((usable + spacing) / (minimum + spacing)))
+        return (count, (usable - CGFloat(count - 1) * spacing) / CGFloat(count))
+    }
+
     /// The id `direction` leads to from `current`, or nil when there is nowhere to go (so the
     /// caller leaves the cursor where it is). A nil `current` — nothing selected yet — lands on
     /// the very first tile, so the first arrow press always produces a visible cursor rather than

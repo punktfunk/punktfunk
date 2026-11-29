@@ -10,14 +10,18 @@
 //! The runner binds these roots (read-only unless `write`); a plugin can ask, never grant —
 //! every request is validated against the real filesystem before it is stored. On Linux the
 //! runner's unit must see a root too: [`AccessStore::runner_roots`] feeds its drop-in.
+//! A network folder on a Windows host ([`netpath`]) is judged by its spelling alone until the
+//! operator allows it. Its grant gets no ACE and no runner root: only the host reaches it, as
+//! the desk user, the person signed in on the host's own session.
 
 use super::manifest::PluginManifest;
+use super::netpath::{self, Class, DeskNet, Drive, NetRefusal};
 use super::walks::{self, AccessFailure, AccessWalk};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use utoipa::ToSchema;
 
 /// Pending rows kept per plugin; a plugin re-asks on every scan, so past this the extra
@@ -130,6 +134,10 @@ pub struct Grant {
     /// large the tree under it is, where a recursive one rewrites every file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
+    /// A network folder, `path` its plain UNC spelling. Only the host reaches it, as the person
+    /// signed in on the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
 }
 
 /// `by` on a grant only plugin forms made.
@@ -155,8 +163,9 @@ pub struct PendingRequest {
     /// The folder and the files directly in it, nothing below. See [`Grant::files`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
-    /// How the plugin spelled `path` when that goes through a link. An allow records it in
-    /// [`PluginAccess::links`]: on Windows the link itself needs the runner's ACE.
+    /// How the plugin spelled `path` when that goes through a link, or through a mapped drive
+    /// for a network folder. An allow records it in [`PluginAccess::links`]: on Windows a local
+    /// link itself needs the runner's ACE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spelled: Option<String>,
     /// The plugin asks to connect to this TCP port on this computer's loopback, not for a
@@ -173,6 +182,9 @@ pub struct PendingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = String, required = false)]
     pub listener: Option<String>,
+    /// A network folder. See [`Grant::network`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
 }
 
 /// One plugin's entry in `plugin-grants.json`.
@@ -184,7 +196,8 @@ pub struct PluginAccess {
     pub denied: Vec<String>,
     /// A path the plugin asked for through a link → the granted path it resolves to. The Linux
     /// sandbox binds only the latter, so the runner recreates each link inside; on Windows each
-    /// link on the way gets its own ACE, since a DACL set by name lands on the target.
+    /// link on the way gets its own ACE, since a DACL set by name lands on the target. A mapped
+    /// drive's spelling of a network grant gets none: it keeps the share it stood for at the yes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, String>,
     /// TCP ports on this computer's loopback the operator let the plugin connect to. A network
@@ -237,12 +250,22 @@ pub enum Decision {
     Forget,
 }
 
-/// Per-path answer to a `request` batch: `granted`, `pending`, `denied`, or
-/// `refused:<rule>` naming the rule that refused it.
+/// Per-path answer to a `request` batch: `granted`, `pending`, `denied`, `refused:<rule>`
+/// naming the rule that refused it, or `unreachable`, a drive letter nobody is signed in to
+/// resolve. `network` marks a network folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestOutcome {
     pub path: String,
     pub outcome: String,
+    pub network: bool,
+}
+
+/// A path inside one of a plugin's network grants ([`AccessStore::net_grant_for`]), both plain
+/// UNC spellings: `path` itself and `root`, the grant that holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetTarget {
+    pub path: PathBuf,
+    pub root: PathBuf,
 }
 
 /// A real path the plugin runner must see for a sandbox to bind it.
@@ -270,7 +293,14 @@ const GRANTS_FILE: &str = "plugin-grants.json";
 const PENDING_FILE: &str = "plugin-access-pending.json";
 /// Beside the pending file. Empty: only its lock matters ([`AccessStore::exclusive`]).
 const LOCK_FILE: &str = "plugin-access.lock";
-const MAX_PATH: usize = 4096;
+pub(super) const MAX_PATH: usize = 4096;
+/// How long an operator's yes waits for a network folder to answer: less than the console's
+/// decision wait, so a silent share answers `net_unreachable` and never a 202.
+const PROBE_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(4)
+};
 
 /// The v1 entry was a bare path list; those grants were read-write in the runner, so on
 /// read they become read-only and carry `by: "legacy"` rather than a guessed stamp.
@@ -294,6 +324,7 @@ impl AccessEntry {
                         by: "legacy".into(),
                         forms: Vec::new(),
                         files: false,
+                        network: false,
                     })
                     .collect(),
                 denied: Vec::new(),
@@ -1051,11 +1082,46 @@ fn acl_removes() -> usize {
     ACL_REMOVES.with(std::cell::Cell::get)
 }
 
+/// [`DeskNet::probe`] on a thread of its own, waited on for [`PROBE_WAIT`]. A dead share holds
+/// an SMB call for tens of seconds; the thread then ends on its own.
+fn probe_net(net: &Arc<dyn DeskNet>, unc: &str) -> io::Result<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (net, unc) = (Arc::clone(net), unc.to_string());
+    std::thread::Builder::new()
+        .name("pf-net-probe".into())
+        .spawn(move || drop(tx.send(net.probe(&unc))))?;
+    let found = rx
+        .recv_timeout(PROBE_WAIT)
+        .unwrap_or(Err(NetRefusal::Offline));
+    found.map_err(io::Error::other)
+}
+
+/// Does one of `grants`, a network grant writable when `write`, hold network path `unc`?
+fn net_covers(grants: &[Grant], unc: &str, write: bool) -> bool {
+    (grants.iter()).any(|g| g.network && (g.write || !write) && netpath::within(unc, &g.path))
+}
+
+/// The spellings that stand for a network folder: `entry`'s links into a network grant, and the
+/// drive spelling of each pending network row in `pending`.
+fn net_links<'a>(
+    entry: &'a PluginAccess,
+    pending: &'a [PendingRequest],
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let links = (entry.links.iter())
+        .filter(|(_, to)| net_covers(&entry.grants, to, false))
+        .map(|(from, to)| (from.as_str(), to.as_str()));
+    let rows = (pending.iter().filter(|p| p.network))
+        .filter_map(|p| Some((p.spelled.as_deref()?, p.path.as_str())));
+    links.chain(rows)
+}
+
 /// Grants + denials in the runner-data directory, plus the pending queue under the config dir.
+/// `net` answers what only Windows can about a network path; there is none elsewhere.
 pub struct AccessStore {
     config_dir: PathBuf,
     runner_dir: PathBuf,
     policy: PathPolicy,
+    net: Option<Arc<dyn DeskNet>>,
     lock: Mutex<()>,
 }
 
@@ -1087,8 +1153,16 @@ impl AccessStore {
             config_dir,
             runner_dir,
             policy,
+            net: netpath::desk_net(),
             lock: Mutex::new(()),
         }
+    }
+
+    /// This store with `net` in place of the platform's.
+    #[cfg(test)]
+    pub(crate) fn with_net(mut self, net: Arc<dyn DeskNet>) -> Self {
+        self.net = Some(net);
+        self
     }
 
     /// One read-modify-write, alone: this store's mutex, then an exclusive lock on a sidecar
@@ -1235,10 +1309,11 @@ impl AccessStore {
             pending_all.insert(id.to_string(), pending);
             self.write_pending(&pending_all)?;
         }
+        // A network folder's spelling is recorded by the operator's yes alone.
         let links: Vec<(String, String)> = paths
             .iter()
             .zip(&outcomes)
-            .filter(|(_, o)| o.outcome == "granted")
+            .filter(|(_, o)| o.outcome == "granted" && !o.network)
             .filter_map(|(asked, o)| link_of(&asked.path, &o.path))
             .filter(|(k, v)| entry.links.get(k) != Some(v))
             .collect();
@@ -1251,9 +1326,9 @@ impl AccessStore {
             }
             // Only links into a grant still held: a manifest root binds at its own spelling.
             e.links.retain(|_, target| {
-                e.grants
-                    .iter()
-                    .any(|g| within(Path::new(target), &home_path(&g.path, &self.policy)))
+                net_covers(&e.grants, target, false)
+                    || (e.grants.iter())
+                        .any(|g| within(Path::new(target), &home_path(&g.path, &self.policy)))
             });
             // A new link is a new root for the runner, so the caller converges on it.
             if e.links != entry.links {
@@ -1361,10 +1436,29 @@ impl AccessStore {
         pending: &mut Vec<PendingRequest>,
         changed: &mut bool,
     ) -> RequestOutcome {
+        // A network path never reaches the filesystem here: its spelling decides.
+        match self.net_class(raw, entry, pending) {
+            Class::Local => {}
+            Class::Network(unc) => {
+                return self.request_net(raw, unc, write, reason, entry, pending, changed);
+            }
+            Class::Unknown => {
+                return RequestOutcome {
+                    path: raw.to_string(),
+                    outcome: "unreachable".into(),
+                    network: true,
+                };
+            }
+        }
         let outcome = |path: String, outcome: &str| RequestOutcome {
             path,
             outcome: outcome.into(),
+            network: false,
         };
+        // A device spelling can name a redirector, so nothing resolves one for a plugin.
+        if self.net.is_some() && netpath::device_path(raw) {
+            return outcome(raw.to_string(), "refused:not_absolute");
+        }
         let raw_path = Path::new(raw);
         // Shape first: a malformed string is refused before it touches the filesystem. A pattern
         // is a files request however it was asked, judged by its base; the `*` and the tail stay
@@ -1457,9 +1551,139 @@ impl AccessStore {
             core: None,
             saves: false,
             files,
+            network: false,
         });
         *changed = true;
         outcome(canon, "pending")
+    }
+
+    /// What `raw` names for a plugin with `entry` and `pending`, with no network I/O. Off Windows
+    /// every path is `Local`.
+    fn net_class(&self, raw: &str, entry: &PluginAccess, pending: &[PendingRequest]) -> Class {
+        let Some(net) = &self.net else {
+            return Class::Local;
+        };
+        netpath::classify(raw, net_links(entry, pending), |letter| net.drive(letter))
+    }
+
+    /// The network folder `raw` names by a UNC spelling or one of the links, never through the
+    /// drive table: a granted `Z:\` keeps the server it was granted on.
+    fn net_spelled(
+        &self,
+        raw: &str,
+        entry: &PluginAccess,
+        pending: &[PendingRequest],
+    ) -> Option<String> {
+        self.net.as_ref()?;
+        match netpath::classify(raw, net_links(entry, pending), |_| Drive::Local) {
+            Class::Network(unc) => Some(unc),
+            Class::Local | Class::Unknown => None,
+        }
+    }
+
+    /// `raw` as the records of `id` key a network folder, with no I/O: [`Self::net_spelled`],
+    /// or `raw` itself where a record holds exactly that spelling and it is not the plain one
+    /// (a local grant stored `\\?\UNC\…`). `None` for any other path.
+    fn net_key(&self, id: &str, raw: &str) -> Option<String> {
+        self.net.as_ref()?;
+        let entry = self.granted().remove(id).unwrap_or_default();
+        let pending = self.load_pending().remove(id).unwrap_or_default();
+        let unc = self.net_spelled(raw, &entry, &pending)?;
+        let mut records = (entry.grants.iter().map(|g| g.path.as_str()))
+            .chain(entry.denied.iter().map(String::as_str))
+            .chain(pending.iter().map(|p| p.path.as_str()));
+        let exact = records.any(|r| r != unc && same_path(r, raw));
+        Some(if exact { raw.to_string() } else { unc })
+    }
+
+    /// Plugin `id`'s network folder that holds `raw`, lexically: a UNC spelling, or one of its
+    /// links. Never the drive table, so a mapping changed since the grant changes nothing. A
+    /// climbing or pattern path holds nothing, and `write` needs a write grant.
+    pub fn net_grant_for(&self, id: &str, raw: &str, write: bool) -> Option<NetTarget> {
+        let entry = {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.granted().remove(id)?
+        };
+        let path = self.net_spelled(raw, &entry, &[])?;
+        if netpath::unsafe_path(&path) {
+            return None;
+        }
+        let root = (entry.grants.iter())
+            .filter(|g| g.network && (g.write || !write) && netpath::within(&path, &g.path))
+            .max_by_key(|g| g.path.len())?;
+        Some(NetTarget {
+            path: PathBuf::from(path),
+            root: PathBuf::from(netpath::spelled(&root.path)?),
+        })
+    }
+
+    /// Whether `raw`, posted to `id`'s decision, may name a network folder: one is never stat'ed
+    /// as this host.
+    pub fn names_network(&self, id: &str, raw: &str) -> bool {
+        let entry = self.granted().remove(id).unwrap_or_default();
+        let pending = self.load_pending().remove(id).unwrap_or_default();
+        self.net_class(raw, &entry, &pending) != Class::Local
+    }
+
+    /// [`Self::request_one`] for network folder `unc`, which `raw` spelled: refused by its shape,
+    /// or answered from the rows and grants, or a new row. `files` does not apply: the folder is
+    /// asked for whole.
+    #[allow(clippy::too_many_arguments)]
+    fn request_net(
+        &self,
+        raw: &str,
+        unc: String,
+        write: bool,
+        reason: &Option<String>,
+        entry: &PluginAccess,
+        pending: &mut Vec<PendingRequest>,
+        changed: &mut bool,
+    ) -> RequestOutcome {
+        let answer = |outcome: &str| RequestOutcome {
+            path: unc.clone(),
+            outcome: outcome.into(),
+            network: true,
+        };
+        let computer = self.net.as_ref().map(|n| n.computer()).unwrap_or_default();
+        if let Some(rule) = netpath::refusal(raw, &unc, &computer) {
+            return answer(&format!("refused:{rule}"));
+        }
+        if pending
+            .iter()
+            .any(|p| p.network && netpath::same(&p.path, &unc))
+        {
+            return answer("pending");
+        }
+        if net_covers(&entry.grants, &unc, write) {
+            return answer("granted");
+        }
+        if entry.denied.iter().any(|d| netpath::same(d, &unc)) {
+            return answer("denied");
+        }
+        if entry.grants.len() >= MAX_GRANTS {
+            return answer("refused:grant_limit");
+        }
+        if pending.len() >= MAX_PENDING {
+            return answer("refused:pending_limit");
+        }
+        pending.push(PendingRequest {
+            path: unc.clone(),
+            write,
+            reason: reason.clone(),
+            at: now_rfc3339(),
+            emulator: None,
+            core: None,
+            saves: false,
+            files: false,
+            // A drive spelling becomes a link at the yes, which pins the share it stands for.
+            spelled: netpath::spelled(raw).filter(|s| !s.starts_with(r"\\")),
+            port: None,
+            listening: None,
+            listener: None,
+            network: true,
+        });
+        *changed = true;
+        answer("pending")
     }
 
     /// A plugin asks for an emulator. The row carries the folder the install lands in, so the
@@ -1524,6 +1748,7 @@ impl AccessStore {
         let outcome = |o: &str| RequestOutcome {
             path: canon.clone(),
             outcome: o.into(),
+            network: false,
         };
         let answer = if entry.grants.iter().any(|g| same(&g.path)) {
             outcome("granted")
@@ -1549,6 +1774,7 @@ impl AccessStore {
                 saves,
                 files: false,
                 spelled: None,
+                network: false,
             });
             pending_all.insert(id.to_string(), pending);
             self.write_pending(&pending_all)?;
@@ -1587,6 +1813,7 @@ impl AccessStore {
         let outcome = |o: &str| RequestOutcome {
             path: port_path(port),
             outcome: o.into(),
+            network: false,
         };
         let answer = if own_port(port, mgmt) {
             outcome("refused:host_port")
@@ -1616,6 +1843,7 @@ impl AccessStore {
                 saves: false,
                 files: false,
                 spelled: None,
+                network: false,
             });
             pending_all.insert(id.to_string(), pending);
             self.write_pending(&pending_all)?;
@@ -1686,17 +1914,18 @@ impl AccessStore {
     }
 
     /// Whether plugin `id` may write `path`: under a write grant, or a declared write that binds
-    /// with none ([`Self::bound_writes`]). A path that doesn't resolve is checked as given.
+    /// with none ([`Self::bound_writes`]). A path that doesn't resolve is checked as given. A
+    /// network path is checked by its spelling and never resolved.
     pub fn may_write(&self, id: &str, path: &Path) -> bool {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = self.granted().remove(id).unwrap_or_default();
+        if let Some(unc) = self.net_spelled(&path.to_string_lossy(), &entry, &[]) {
+            return net_covers(&entry.grants, &unc, true);
+        }
         let declared: Vec<Declared> = crate::plugins::manifest::for_provider(id)
             .map(|m| self.bound_writes(&m).map(|r| (r, true, false)).collect())
             .unwrap_or_default();
-        let grants = self
-            .granted()
-            .get(id)
-            .map(|e| e.grants.clone())
-            .unwrap_or_default();
+        let grants = entry.grants;
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         covers(&declared, &grants, &canonical, true, false, &self.policy) != Cover::None
     }
@@ -1729,6 +1958,7 @@ impl AccessStore {
     /// ACL before anything is stored, so a failed grant never lands in the file. A row answers
     /// to `path` as sent or as it resolves now: an emulator's row is stored before its install
     /// makes the folder, and a home behind a link (`/home` → `/var/home`) then resolves anew.
+    /// A network folder is matched by its spelling and never resolved.
     pub fn decide(
         &self,
         id: &str,
@@ -1736,14 +1966,20 @@ impl AccessStore {
         decision: Decision,
         by: &str,
     ) -> io::Result<Mutation<PluginAccessSnapshot>> {
-        let stored_path = resolve_stored(path).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the path must be absolute with no '..' component",
-            )
-        })?;
-        let asked =
-            |p: &PendingRequest| same_path(&p.path, &stored_path) || same_path(&p.path, path);
+        let stored_path = match self.net_key(id, path) {
+            Some(key) => key,
+            None => resolve_stored(path).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the path must be absolute with no '..' component",
+                )
+            })?,
+        };
+        let asked = |p: &PendingRequest| {
+            same_path(&p.path, &stored_path)
+                || same_path(&p.path, path)
+                || (p.network && netpath::same(&p.path, &stored_path))
+        };
         match decision {
             Decision::Allow => self.allow(id, &stored_path, &asked, by),
             Decision::Deny => self.deny(id, &stored_path, &asked),
@@ -1780,6 +2016,15 @@ impl AccessStore {
             }
             row
         };
+        if row.network {
+            let spelled = row.spelled.as_deref();
+            let found = Some(asked);
+            let access = self.store_net(id, &row.path, spelled, row.write, by, None, found)?;
+            return Ok(Mutation {
+                value: snapshot_of(id, &access, &self.load_pending()),
+                changed: true,
+            });
+        }
         if let Some(refused) = seat_refusal(Path::new(&row.path)) {
             return Err(refused);
         }
@@ -1816,6 +2061,7 @@ impl AccessStore {
                 by: by.to_string(),
                 forms: Vec::new(),
                 files: row.files,
+                network: false,
             });
         }
         if let Some(spelled) = row.spelled {
@@ -1869,15 +2115,15 @@ impl AccessStore {
         let mut access = self.load_access()?;
         let pending = self.load_pending();
         let (mut changed, mut ungranted, mut files) = (false, false, false);
+        let this = |g: &Grant| {
+            same_path(&g.path, stored_path) || (g.network && netpath::same(&g.path, stored_path))
+        };
         if let Some(entry) = access.get_mut(id) {
             let before = entry.grants.len() + entry.denied.len();
-            let granted = entry.grants.len();
-            files = entry
-                .grants
-                .iter()
-                .any(|g| g.files && same_path(&g.path, stored_path));
-            entry.grants.retain(|g| !same_path(&g.path, stored_path));
-            ungranted = entry.grants.len() != granted;
+            files = entry.grants.iter().any(|g| g.files && this(g));
+            // A network grant has no ACE to settle.
+            ungranted = entry.grants.iter().any(|g| !g.network && this(g));
+            entry.grants.retain(|g| !this(g));
             entry.denied.retain(|d| !same_path(d, stored_path));
             changed = entry.grants.len() + entry.denied.len() != before;
         }
@@ -1919,13 +2165,14 @@ impl AccessStore {
         Ok(snapshot_of(id, &self.load_access()?, &self.load_pending()))
     }
 
-    /// The grants the runner binds for `id` — empty when the file is absent or unreadable.
+    /// The grants the runner binds for `id` — empty when the file is absent or unreadable. A
+    /// network grant is never one: only the host reaches it ([`Self::net_grant_for`]).
     pub fn grants_for(&self, id: &str) -> Vec<Grant> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.granted()
-            .get(id)
-            .map(|a| a.grants.clone())
-            .unwrap_or_default()
+        let grants = self.granted().remove(id).map(|a| a.grants);
+        (grants.into_iter().flatten())
+            .filter(|g| !g.network)
+            .collect()
     }
 
     /// Every real path some sandbox binds: manifest `reads`/`writes` plus all grants, each
@@ -1933,36 +2180,29 @@ impl AccessStore {
     /// declared write outside `/tmp` waits for its grant. A path spelled through a
     /// link adds the real directory holding that link, which bwrap follows in the runner.
     /// A root inside a plugin-writable root is dropped: that plugin could swap it for a link.
+    /// A network grant and its links are no root.
     pub fn runner_roots(&self, manifests: &BTreeMap<String, PluginManifest>) -> Vec<RunnerRoot> {
         let access = {
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             self.granted()
         };
         let declared = manifests.values().flat_map(declared_entries);
-        let granted = access
-            .values()
-            .flat_map(|a| a.grants.iter().map(grant_entry));
-        let links = access.values().flat_map(|a| a.links.keys());
-        self.resolve_roots(declared.chain(granted), links.map(String::as_str))
+        let granted = access.values().flat_map(local_grants);
+        let links = access.values().flat_map(local_links);
+        self.resolve_roots(declared.chain(granted), links)
     }
 
     /// [`Self::runner_roots`] for one plugin: what its manifest declares plus its own grants,
-    /// which is what its own account or capability gets an ACE for.
+    /// which is what its own account or capability gets an ACE for. A network grant gets none.
     #[cfg_attr(not(windows), allow(dead_code, reason = "Windows grants per plugin"))]
     pub fn plugin_roots(&self, id: &str, manifest: &PluginManifest) -> Vec<RunnerRoot> {
         let access = {
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             self.granted()
         };
-        let granted = access
-            .get(id)
-            .into_iter()
-            .flat_map(|a| a.grants.iter().map(grant_entry));
-        let links = access.get(id).into_iter().flat_map(|a| a.links.keys());
-        self.resolve_roots(
-            declared_entries(manifest).chain(granted),
-            links.map(String::as_str),
-        )
+        let granted = access.get(id).into_iter().flat_map(local_grants);
+        let links = access.get(id).into_iter().flat_map(local_links);
+        self.resolve_roots(declared_entries(manifest).chain(granted), links)
     }
 
     /// What `manifest` declares, resolved as [`Self::plugin_roots`] resolves it, without grants.
@@ -2116,8 +2356,18 @@ impl AccessStore {
         keep: &[String],
     ) -> io::Result<Mutation<Vec<Grant>>> {
         let guard = self.exclusive()?;
-        let kept: Vec<String> = keep.iter().flat_map(|p| grant_keys(Path::new(p))).collect();
         let mut access = self.load_access()?;
+        let held = access.get(id).cloned().unwrap_or_default();
+        // A network path is kept by its spelling and its folder's, never stat'ed.
+        let kept: Vec<String> = (keep.iter())
+            .flat_map(|p| match self.net_spelled(p, &held, &[]) {
+                Some(unc) => {
+                    let folder = unc.rsplit_once('\\').map(|(dir, _)| dir.to_string());
+                    [Some(unc), folder].into_iter().flatten().collect()
+                }
+                None => grant_keys(Path::new(p)),
+            })
+            .collect();
         let Some(entry) = access.get_mut(id) else {
             return Ok(Mutation {
                 value: Vec::new(),
@@ -2126,14 +2376,18 @@ impl AccessStore {
         };
         let mut changed = false;
         let mut gone = Vec::new();
+        let kept_grant = |g: &Grant| {
+            (kept.iter()).any(|k| same_path(k, &g.path) || (g.network && netpath::same(k, &g.path)))
+        };
         entry.grants.retain_mut(|g| {
-            if !g.forms.iter().any(|f| f == form) || kept.iter().any(|k| same_path(k, &g.path)) {
+            if !g.forms.iter().any(|f| f == form) || kept_grant(g) {
                 return true;
             }
             g.forms.retain(|f| f != form);
             changed = true;
             let last = g.forms.is_empty() && g.by == BY_FORM;
-            if last {
+            // A network grant has no ACE to settle.
+            if last && !g.network {
                 gone.push((g.path.clone(), g.files));
             }
             !last
@@ -2152,6 +2406,7 @@ impl AccessStore {
         })
     }
 
+    /// A network folder goes to [`Self::store_net`] before anything here stats it.
     fn record(
         &self,
         id: &str,
@@ -2160,6 +2415,18 @@ impl AccessStore {
         by: &str,
         form: Option<&str>,
     ) -> io::Result<Vec<Grant>> {
+        let raw = dir.to_string_lossy();
+        let entry = self.granted().remove(id).unwrap_or_default();
+        let pending = self.load_pending().remove(id).unwrap_or_default();
+        match self.net_class(&raw, &entry, &pending) {
+            Class::Local => {}
+            Class::Unknown => return Err(io::Error::other(NetRefusal::SignedOut)),
+            Class::Network(unc) => {
+                let spelled = netpath::spelled(&raw).filter(|s| !s.starts_with(r"\\"));
+                let access = self.store_net(id, &unc, spelled.as_deref(), write, by, form, None)?;
+                return Ok(access.get(id).map(|e| e.grants.clone()).unwrap_or_default());
+            }
+        }
         // First, so a seat host says nothing of a folder its account can't see.
         if let Some(refused) = seat_refusal(dir) {
             return Err(refused);
@@ -2227,6 +2494,7 @@ impl AccessStore {
                 by: by.to_string(),
                 forms: form.map(|f| vec![f.to_string()]).unwrap_or_default(),
                 files: false,
+                network: false,
             }),
         }
         let grants = entry.grants.clone();
@@ -2242,26 +2510,124 @@ impl AccessStore {
         Ok(grants)
     }
 
+    /// Grant network folder `unc` once a probe as the desk user finds it, at the UNC path it
+    /// resolves to, with `spelled` as its link. No ACE and no seat check: the host alone reaches
+    /// it. With `asked`, a pending row must still match once the probe is back, so a no given
+    /// meanwhile stands; without, the grant answers the rows on its folder. Records as
+    /// [`Self::record`] does for a form, and as `allow` does without.
+    #[allow(clippy::too_many_arguments)]
+    fn store_net(
+        &self,
+        id: &str,
+        unc: &str,
+        spelled: Option<&str>,
+        write: bool,
+        by: &str,
+        form: Option<&str>,
+        asked: Option<&dyn Fn(&PendingRequest) -> bool>,
+    ) -> io::Result<BTreeMap<String, PluginAccess>> {
+        let net = (self.net.as_ref()).ok_or_else(|| io::Error::other("no network folders here"))?;
+        let refused = |path: &str| {
+            let rule = netpath::refusal(path, path, &net.computer())?;
+            let why = format!("'{path}' can't be granted ({rule})");
+            Some(io::Error::new(io::ErrorKind::InvalidInput, why))
+        };
+        if let Some(e) = refused(unc) {
+            return Err(e);
+        }
+        let path = probe_net(net, unc)?;
+        if let Some(e) = refused(&path) {
+            return Err(e);
+        }
+        let _guard = self.exclusive()?;
+        let mut access = self.load_access()?;
+        let mut pending_all = self.load_pending();
+        let this = |p: &PendingRequest| match asked {
+            Some(asked) => asked(p),
+            None => p.network && (netpath::same(&p.path, unc) || netpath::same(&p.path, &path)),
+        };
+        let answered = pending_all.get_mut(id).is_some_and(|rows| {
+            let before = rows.len();
+            rows.retain(|p| !this(p));
+            rows.len() != before
+        });
+        if asked.is_some() && !answered {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no pending request for that path",
+            ));
+        }
+        let entry = access.entry(id.to_string()).or_default();
+        let existing =
+            (entry.grants.iter()).position(|g| g.network && netpath::same(&g.path, &path));
+        if existing.is_none() && entry.grants.len() >= MAX_GRANTS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the grant limit is reached",
+            ));
+        }
+        match (existing, form) {
+            (Some(i), Some(form)) => {
+                let g = &mut entry.grants[i];
+                g.write |= write;
+                if !g.forms.iter().any(|f| f == form) {
+                    g.forms.push(form.to_string());
+                }
+            }
+            (Some(i), None) => {
+                let g = &mut entry.grants[i];
+                (g.write, g.at, g.by) = (write, now_rfc3339(), by.to_string());
+            }
+            (None, _) => entry.grants.push(Grant {
+                path: path.clone(),
+                write,
+                at: now_rfc3339(),
+                by: by.to_string(),
+                forms: form.map(|f| vec![f.to_string()]).unwrap_or_default(),
+                files: false,
+                network: true,
+            }),
+        }
+        // Each spelling that isn't the stored path stands for it: a drive letter, and a UNC path
+        // the share resolved elsewhere (a DFS name).
+        let resolved_from = (!netpath::same(unc, &path)).then_some(unc);
+        for from in spelled.into_iter().chain(resolved_from) {
+            if entry.links.len() < MAX_GRANTS || entry.links.contains_key(from) {
+                entry.links.insert(from.to_string(), path.clone());
+            }
+        }
+        self.write_access(&access)?;
+        if answered {
+            pending_all.retain(|_, rows| !rows.is_empty());
+            self.write_pending(&pending_all)?;
+        }
+        Ok(access)
+    }
+
     /// Remove a grant by its stored absolute spelling — no canonicalize, so an unplugged
-    /// drive's grant still comes off. A no-op revoke writes nothing.
+    /// drive's grant still comes off. A no-op revoke writes nothing. A network grant has no ACE
+    /// to settle.
     pub fn revoke(&self, id: &str, path: &Path) -> io::Result<Vec<Grant>> {
+        let raw = path.to_string_lossy();
+        let net = self.net_key(id, &raw);
         let guard = self.exclusive()?;
-        let stored = resolve_stored(&path.to_string_lossy()).ok_or_else(|| {
+        let stored = net.or_else(|| resolve_stored(&raw)).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the path must be absolute with no '..' component",
             )
         })?;
         let mut access = self.load_access()?;
-        let (mut changed, mut files) = (false, false);
+        let this = |g: &Grant| {
+            same_path(&g.path, &stored) || (g.network && netpath::same(&g.path, &stored))
+        };
+        let (mut changed, mut files, mut local) = (false, false, false);
         let grants = match access.get_mut(id) {
             Some(entry) => {
                 let before = entry.grants.len();
-                files = entry
-                    .grants
-                    .iter()
-                    .any(|g| g.files && same_path(&g.path, &stored));
-                entry.grants.retain(|g| !same_path(&g.path, &stored));
+                files = entry.grants.iter().any(|g| g.files && this(g));
+                local = entry.grants.iter().any(|g| !g.network && this(g));
+                entry.grants.retain(|g| !this(g));
                 changed = entry.grants.len() != before;
                 entry.grants.clone()
             }
@@ -2270,7 +2636,9 @@ impl AccessStore {
         if changed {
             self.write_access(&access)?;
             drop(guard);
-            settle_acl(&access, id, &stored, files);
+            if local {
+                settle_acl(&access, id, &stored, files);
+            }
         }
         Ok(grants)
     }
@@ -2330,6 +2698,19 @@ fn declared_entries(m: &PluginManifest) -> impl Iterator<Item = (&str, bool, boo
 
 fn grant_entry(g: &Grant) -> (&str, bool, bool, bool) {
     (g.path.as_str(), g.write, g.files, true)
+}
+
+/// `a`'s grants a runner binds, as [`AccessStore::resolve_roots`] takes them: no network grant.
+fn local_grants(a: &PluginAccess) -> impl Iterator<Item = (&str, bool, bool, bool)> + '_ {
+    a.grants.iter().filter(|g| !g.network).map(grant_entry)
+}
+
+/// `a`'s links a runner binds. A network folder's link targets its plain UNC spelling, which no
+/// local link does: those are canonical.
+fn local_links(a: &PluginAccess) -> impl Iterator<Item = &str> + '_ {
+    (a.links.iter())
+        .filter(|(_, to)| netpath::unc(to).as_deref() != Some(to.as_str()))
+        .map(|(from, _)| from.as_str())
 }
 
 fn snapshot_of(
@@ -2858,6 +3239,7 @@ mod tests {
             by: by.into(),
             forms: forms.iter().map(|form| (*form).to_string()).collect(),
             files: false,
+            network: false,
         };
         let demo = PluginAccess {
             grants: vec![
@@ -3196,6 +3578,7 @@ mod tests {
                     by: "legacy".into(),
                     forms: Vec::new(),
                     files: false,
+                    network: false,
                 }],
                 denied: Vec::new(),
                 links: BTreeMap::new(),
@@ -3332,6 +3715,7 @@ mod tests {
                     by: "legacy".into(),
                     forms: Vec::new(),
                     files: false,
+                    network: false,
                 },
                 Grant {
                     path: "/mnt/older".into(),
@@ -3340,6 +3724,7 @@ mod tests {
                     by: "legacy".into(),
                     forms: Vec::new(),
                     files: false,
+                    network: false,
                 },
             ]
         );
@@ -3528,6 +3913,7 @@ mod tests {
                     by: "cli".into(),
                     forms: Vec::new(),
                     files: false,
+                    network: false,
                 }],
                 denied: vec![gone.into()],
                 links: BTreeMap::new(),
@@ -3628,6 +4014,7 @@ mod tests {
             by: "cli".into(),
             forms: Vec::new(),
             files: false,
+            network: false,
         }
     }
 
@@ -3811,6 +4198,7 @@ mod tests {
                 core: None,
                 saves: false,
                 files: false,
+                network: false,
                 spelled: None,
             })
             .collect();
@@ -3849,6 +4237,7 @@ mod tests {
                 core: None,
                 saves: false,
                 files: false,
+                network: false,
                 spelled: None,
             }],
         );
@@ -4110,5 +4499,309 @@ mod tests {
                 .changed
         );
         assert_eq!(ask(8080, true), "pending");
+    }
+
+    use super::netpath::FakeNet;
+
+    /// A store over `f` whose desk user has `Z:` mapped to `\\nas\games`, where `roms` and
+    /// `saves` answer as folders.
+    fn net_store(f: &Fixture) -> (AccessStore, Arc<FakeNet>) {
+        net_store_with(f, FakeNet::default())
+    }
+
+    fn net_store_with(f: &Fixture, net: FakeNet) -> (AccessStore, Arc<FakeNet>) {
+        net.map('Z', Drive::Share(r"\\nas\games".into()));
+        for dir in [r"\\nas\games\roms", r"\\nas\games\saves"] {
+            net.answer(dir, Ok(dir));
+        }
+        let net = Arc::new(net);
+        (f.store().with_net(net.clone()), net)
+    }
+
+    fn ask_net(s: &AccessStore, raw: &str, write: bool) -> RequestOutcome {
+        let asked = [(raw.to_string(), write)];
+        s.request("demo", &asked, None).unwrap().value.remove(0)
+    }
+
+    /// The probe's answer inside a store error.
+    fn refusal_of(e: &io::Error) -> Option<NetRefusal> {
+        e.get_ref()?.downcast_ref::<NetRefusal>().copied()
+    }
+
+    /// A plugin's request for a share, by its UNC path or a mapped letter, becomes a row by its
+    /// spelling alone: nothing opens the folder before the operator's yes.
+    #[test]
+    fn a_network_request_pends_without_touching_the_share() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        let acl = acl_calls();
+        let unc = ask_net(&s, "//nas/games/roms/", false);
+        let mapped = ask_net(&s, r"Z:\saves", true);
+        assert_eq!(
+            (unc.path.as_str(), unc.outcome.as_str(), unc.network),
+            (r"\\nas\games\roms", "pending", true)
+        );
+        assert_eq!(
+            (
+                mapped.path.as_str(),
+                mapped.outcome.as_str(),
+                mapped.network
+            ),
+            (r"\\nas\games\saves", "pending", true)
+        );
+        assert_eq!(ask_net(&s, r"\\nas\games\roms", false).outcome, "pending");
+        assert_eq!(net.probes(), 0, "no probe before the yes");
+        assert_eq!(acl_calls(), acl);
+        let rows = s.snapshot_for("demo").unwrap().pending;
+        assert!(rows.iter().all(|r| r.network && !r.files));
+        assert_eq!(rows[0].spelled, None);
+        assert_eq!(rows[1].spelled.as_deref(), Some(r"Z:\saves"));
+        assert!(rows[1].write);
+    }
+
+    #[test]
+    fn a_network_path_is_refused_by_its_shape_before_any_row() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        for (raw, rule) in [
+            (r"\\nas\games", "refused:broad_root"),
+            (r"Z:\", "refused:broad_root"),
+            (r"\\HOSTPC\games\roms", "refused:protected_path"),
+            (r"\\localhost\games\roms", "refused:protected_path"),
+            (r"\\nas\c$\Users", "refused:protected_path"),
+            (r"\\nas\games\roms\..\private", "refused:parent_traversal"),
+            (r"Z:\roms\..\..\x", "refused:parent_traversal"),
+            (r"\\nas\games\roms\*", "refused:unsupported"),
+        ] {
+            let answer = ask_net(&s, raw, false);
+            assert_eq!(
+                (answer.outcome.as_str(), answer.network),
+                (rule, true),
+                "{raw}"
+            );
+        }
+        assert!(s.snapshot_for("demo").unwrap().pending.is_empty());
+        assert_eq!(net.probes(), 0);
+    }
+
+    /// A device spelling reaches a redirector as well as `\\server` does, so it is refused as
+    /// written and leaves no row.
+    #[test]
+    fn a_device_spelling_is_refused_before_anything_resolves_it() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        for raw in [
+            r"\\?\GLOBALROOT\Device\Mup\evil\share\x",
+            r"\\.\GLOBALROOT\Device\LanmanRedirector\evil\share",
+            r"\??\UNC\evil\share\x",
+            r"\\.\pipe\x",
+        ] {
+            let answer = ask_net(&s, raw, false);
+            assert_eq!(
+                (answer.path.as_str(), answer.outcome.as_str()),
+                (raw, "refused:not_absolute"),
+                "{raw}"
+            );
+        }
+        assert!(s.snapshot_for("demo").unwrap().pending.is_empty());
+        assert_eq!(net.probes(), 0);
+    }
+
+    /// With nobody signed in, a letter the host lacks can't be told; a letter a stored link pins
+    /// and a letter a pending row spells still can.
+    #[test]
+    fn a_signed_out_desk_answers_from_what_is_stored() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        net.map('X', Drive::Share(r"\\nas\other".into()));
+        assert_eq!(ask_net(&s, r"Z:\roms", false).outcome, "pending");
+        assert_eq!(ask_net(&s, r"X:\new", false).outcome, "pending");
+        s.decide("demo", r"\\nas\games\roms", Decision::Allow, "console")
+            .unwrap();
+        let gone = Drive::SignedOut { host_has: false };
+        for letter in ['X', 'Y', 'Z'] {
+            net.map(letter, gone.clone());
+        }
+        let unknown = ask_net(&s, r"Y:\roms", false);
+        assert_eq!(
+            (unknown.outcome.as_str(), unknown.network),
+            ("unreachable", true)
+        );
+        let linked = ask_net(&s, r"Z:\roms\snes", false);
+        assert_eq!(
+            (linked.path.as_str(), linked.outcome.as_str()),
+            (r"\\nas\games\roms\snes", "granted")
+        );
+        assert_eq!(ask_net(&s, r"X:\new", false).outcome, "pending");
+        net.map('D', Drive::SignedOut { host_has: true });
+        assert!(
+            !ask_net(&s, r"D:\Games", false).network,
+            "the host's own disk"
+        );
+        let err = s
+            .grant("demo", Path::new(r"Y:\roms"), false, "cli")
+            .unwrap_err();
+        assert_eq!(refusal_of(&err), Some(NetRefusal::SignedOut));
+    }
+
+    /// The yes probes the folder as the desk user, then stores its plain UNC path and the
+    /// spelling the plugin used, with no ACE. A probe that fails stores nothing.
+    #[test]
+    fn allowing_a_network_folder_stores_its_unc_path_and_its_link() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        assert_eq!(ask_net(&s, r"z:/roms", true).outcome, "pending");
+        let acl = acl_calls();
+        let snap = s
+            .decide("demo", r"\\nas\games\roms", Decision::Allow, "console")
+            .unwrap()
+            .value;
+        assert_eq!(acl_calls(), acl, "a network grant gets no ACE");
+        assert_eq!(net.probes(), 1);
+        assert!(snap.pending.is_empty());
+        let g = &snap.grants[0];
+        assert_eq!(
+            (g.path.as_str(), g.network, g.write, g.by.as_str()),
+            (r"\\nas\games\roms", true, true, "console")
+        );
+        let links = s.load_access().unwrap()["demo"].links.clone();
+        assert_eq!(
+            links,
+            BTreeMap::from([(r"Z:\roms".into(), r"\\nas\games\roms".into())])
+        );
+
+        for (found, want) in [
+            (Err(NetRefusal::SignedOut), NetRefusal::SignedOut),
+            (Err(NetRefusal::Offline), NetRefusal::Offline),
+            (Err(NetRefusal::NotFolder), NetRefusal::NotFolder),
+        ] {
+            net.answer(r"\\nas\games\saves", found);
+            assert_eq!(ask_net(&s, r"\\nas\games\saves", false).outcome, "pending");
+            let err = s
+                .decide("demo", r"\\nas\games\saves", Decision::Allow, "console")
+                .unwrap_err();
+            assert_eq!(refusal_of(&err), Some(want));
+            let snap = s.snapshot_for("demo").unwrap();
+            assert_eq!(snap.grants.len(), 1, "{want:?} stores nothing");
+            assert_eq!(snap.pending.len(), 1, "the row waits for another yes");
+        }
+        // A folder that resolves onto this computer is refused once the probe says so.
+        net.answer(r"\\nas\games\saves", Ok(r"\\localhost\c\saves"));
+        let err = s
+            .decide("demo", r"\\nas\games\saves", Decision::Allow, "console")
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(s.snapshot_for("demo").unwrap().grants.len(), 1);
+        assert_eq!(acl_calls(), acl);
+    }
+
+    /// A share that does not answer holds the probe, never the yes: it fails as offline in time.
+    #[test]
+    fn a_silent_share_fails_the_yes_in_time() {
+        let f = fixture();
+        let stall = PROBE_WAIT * 4;
+        let (s, _) = net_store_with(
+            &f,
+            FakeNet {
+                stall,
+                ..Default::default()
+            },
+        );
+        assert_eq!(ask_net(&s, r"\\nas\games\roms", false).outcome, "pending");
+        let started = std::time::Instant::now();
+        let err = s
+            .decide("demo", r"\\nas\games\roms", Decision::Allow, "console")
+            .unwrap_err();
+        assert!(started.elapsed() < stall);
+        assert_eq!(refusal_of(&err), Some(NetRefusal::Offline));
+        assert!(s.snapshot_for("demo").unwrap().grants.is_empty());
+    }
+
+    /// A granted letter resolves through its stored link: mapping `Z:` elsewhere later sends no
+    /// call to the new server.
+    #[test]
+    fn a_granted_letter_keeps_the_server_it_was_granted_on() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        s.grant("demo", Path::new(r"Z:\roms"), false, "cli")
+            .unwrap();
+        net.map('Z', Drive::Share(r"\\evil\games".into()));
+        let target = s.net_grant_for("demo", r"Z:\roms\x.sfc", false).unwrap();
+        assert_eq!(target.path, PathBuf::from(r"\\nas\games\roms\x.sfc"));
+        assert_eq!(target.root, PathBuf::from(r"\\nas\games\roms"));
+        let again = ask_net(&s, r"Z:\roms\snes", false);
+        assert_eq!(
+            (again.path.as_str(), again.outcome.as_str()),
+            (r"\\nas\games\roms\snes", "granted")
+        );
+    }
+
+    /// A share may resolve a path to another one (a DFS name). The grant stores where it
+    /// resolved, and the spelling asked for keeps standing for it: no second request.
+    #[test]
+    fn a_path_the_share_resolves_elsewhere_stays_granted_as_asked() {
+        let f = fixture();
+        let (s, net) = net_store(&f);
+        net.answer(r"\\dfs\ns\roms", Ok(r"\\real\share\roms"));
+        assert_eq!(ask_net(&s, r"\\dfs\ns\roms", false).outcome, "pending");
+        s.decide("demo", r"\\dfs\ns\roms", Decision::Allow, "console")
+            .unwrap();
+        let grants = s.snapshot_for("demo").unwrap().grants;
+        assert_eq!(grants[0].path, r"\\real\share\roms");
+        let again = ask_net(&s, r"\\dfs\ns\roms\snes", false);
+        assert_eq!(
+            (again.path.as_str(), again.outcome.as_str()),
+            (r"\\real\share\roms\snes", "granted")
+        );
+        let target = s
+            .net_grant_for("demo", r"\\dfs\ns\roms\a.sfc", false)
+            .unwrap();
+        assert_eq!(target.path, PathBuf::from(r"\\real\share\roms\a.sfc"));
+        assert!(s.snapshot_for("demo").unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn net_grant_for_holds_only_paths_inside_the_plugin_s_own_grants() {
+        let f = fixture();
+        let (s, _) = net_store(&f);
+        s.grant("demo", Path::new(r"\\nas\games\roms"), false, "cli")
+            .unwrap();
+        let held = |id: &str, raw: &str, write: bool| s.net_grant_for(id, raw, write).is_some();
+        assert!(held("demo", r"\\NAS\games\roms\snes\a.sfc", false));
+        assert!(held("demo", "//nas/games/roms", false));
+        assert!(!held("demo", r"\\nas\games\romsx\a.sfc", false));
+        assert!(!held("demo", r"\\nas\games", false));
+        assert!(!held("demo", r"\\nas\games\roms\..\saves\a", false));
+        assert!(!held("demo", r"\\nas\games\roms\*.sfc", false));
+        assert!(
+            !held("demo", r"\\nas\games\roms\a.sfc", true),
+            "a read grant"
+        );
+        assert!(!held("other", r"\\nas\games\roms\a.sfc", false));
+        assert!(!s.may_write("demo", Path::new(r"\\nas\games\roms\a.sfc")));
+        s.grant("demo", Path::new(r"\\nas\games\roms"), true, "cli")
+            .unwrap();
+        assert!(held("demo", r"\\nas\games\roms\a.sfc", true));
+        assert!(s.may_write("demo", Path::new(r"\\nas\games\roms\a.sfc")));
+    }
+
+    /// A network grant binds nothing for a runner and settles no ACE when it goes.
+    #[test]
+    fn a_network_grant_is_no_runner_root() {
+        let f = fixture();
+        let (s, _) = net_store(&f);
+        let games = f.dir("data/games");
+        s.grant("demo", &games, false, "cli").unwrap();
+        s.grant("demo", Path::new(r"Z:\roms"), true, "cli").unwrap();
+        let local = vec![(games.to_string_lossy().into_owned(), false)];
+        assert_eq!(targets(&s.runner_roots(&BTreeMap::new())), local);
+        let roots = s.plugin_roots("demo", &PluginManifest::default());
+        assert_eq!(targets(&roots), local);
+        assert_eq!(s.grants_for("demo").len(), 1);
+        assert_eq!(s.snapshot_for("demo").unwrap().grants.len(), 2);
+        let removes = acl_removes();
+        s.revoke("demo", Path::new(r"\\nas\games\roms")).unwrap();
+        assert_eq!(acl_removes(), removes);
+        assert_eq!(s.snapshot_for("demo").unwrap().grants.len(), 1);
     }
 }

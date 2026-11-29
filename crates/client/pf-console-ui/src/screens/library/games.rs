@@ -859,7 +859,7 @@ impl LibraryScreen {
             )
     }
 
-    /// A card in a band; Recently played captions it with when it was played.
+    /// A card in a band; on Recently played its meta line ends with when it was played.
     #[allow(clippy::too_many_arguments)]
     fn band_card(
         &self,
@@ -875,18 +875,18 @@ impl LibraryScreen {
     ) {
         let g = &self.games[i];
         let played = g.stats.as_ref().map_or(0, |s| s.last_played_unix_ms);
-        let caption = (section == Section::Recent && played > 0).then(|| {
+        let stat = (section == Section::Recent && played > 0).then(|| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
             crate::library::ago(now.saturating_sub(played))
         });
+        let meta = card::meta(g, &self.host.name, stat.as_deref());
         let card = Card {
             game: g,
             art: self.art.get(&g.id),
             title: &g.title,
-            host: &self.host,
-            caption: caption.as_deref(),
+            meta: &meta,
             focused: self.zone == z && !self.quiet,
         };
         card.paint(canvas, ui, fonts, slot, ch, k, 1.0);
@@ -956,12 +956,12 @@ fn draw_host_pill(
     );
 }
 
-/// A band's row height at grid poster height `ch`. Recently played holds a caption line.
+/// A band's row height at grid poster height `ch`: a poster band's is the grid's card.
 fn row_h(band: &Band, ch: f64, k: f64) -> f64 {
     match band.section {
         Section::Desktops => DESK_H * k,
         Section::Collections => TILE_H * k,
-        s => ch + card::text_h(s == Section::Recent) * k,
+        _ => ch + card::text_h() * k,
     }
 }
 
@@ -1140,6 +1140,19 @@ impl ScreenView for CustomizeScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every poster band stands as tall as a grid card, Recently played's figure included.
+    #[test]
+    fn a_poster_band_is_one_card_tall() {
+        let band = |section| Band {
+            section,
+            items: Vec::new(),
+        };
+        let (ch, k) = (240.0, 1.5);
+        for s in [Section::Recent, Section::Favorites, Section::Launchers] {
+            assert_eq!(row_h(&band(s), ch, k), ch + card::text_h() * k, "{s:?}");
+        }
+    }
 
     /// OK picks a row up, Down carries it, OK sets it down; Left hides the section.
     /// Each step lands in `library_sections` in the Mac's format.

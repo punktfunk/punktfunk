@@ -327,9 +327,10 @@ public final class StreamViewController: StreamViewControllerBase {
         pointerInteraction = interaction
         #endif
         #if os(iOS) || os(visionOS)
-        // The pad is the game's: on iOS 18+ and visionOS every press goes to GameController
-        // alone. Otherwise visionOS turns a press into a pinch, and iPadOS moves focus onto the
-        // stream view, which raises the soft keyboard or takes it down.
+        // The pad is the game's: iOS 18+ and visionOS are asked to send every press to
+        // GameController alone, or visionOS turns a press into a pinch. On iPadOS a press can
+        // still reach UIKit, which moves focus and dismisses keyboards with it: the view guards
+        // its first responder itself (`StreamLayerUIView.canBecomeFirstResponder`).
         if #available(iOS 18.0, *) {
             let pad = GCEventInteraction()
             pad.handledEventTypes = .gamepad
@@ -436,7 +437,11 @@ public final class StreamViewController: StreamViewControllerBase {
     ///
     /// Everything else goes to `super` untouched, as does every key while capture is released:
     /// Escape still dismisses sheets and exits full screen then.
+    ///
+    /// A press with no key is a pad's. The view hears of each while it is down
+    /// (`StreamLayerUIView.padPresses`).
     public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        streamView.padPresses.formUnion(presses.filter { $0.key == nil })
         let unclaimed = presses.filter { !takesPress($0, down: true) }
         if !unclaimed.isEmpty || presses.isEmpty {
             super.pressesBegan(unclaimed, with: event)
@@ -444,6 +449,7 @@ public final class StreamViewController: StreamViewControllerBase {
     }
 
     public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        streamView.padPresses.subtract(presses)
         let unclaimed = presses.filter { !takesPress($0, down: false) }
         if !unclaimed.isEmpty || presses.isEmpty {
             super.pressesEnded(unclaimed, with: event)
@@ -451,6 +457,7 @@ public final class StreamViewController: StreamViewControllerBase {
     }
 
     public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        streamView.padPresses.subtract(presses)
         // A release for the press feed. Never swallowed: UIKit keeps books on a claimed press.
         for press in presses { _ = takesPress(press, down: false) }
         super.pressesCancelled(presses, with: event)
@@ -1470,10 +1477,11 @@ final class StreamLayerUIView: UIView {
     func takeKeyChain() -> Bool {
         guard FullKeyboardAccess.proven, holdsKeyFocus, GCKeyboard.coalesced != nil
         else { return false }
-        // Asked before the view is in a window, UIKit takes it up once it is: the screen's
-        // first focus pick then lands here, not on an overlay button.
-        if !isFirstResponder { becomeFirstResponder() }
+        // Input mode first: it is what lets the view become first responder. Asked before the
+        // view is in a window, UIKit takes it up once it is: the screen's first focus pick then
+        // lands here, not on an overlay button.
         inInputMode = true
+        if !isFirstResponder { becomeFirstResponder() }
         return true
     }
 
@@ -1648,15 +1656,33 @@ final class StreamLayerUIView: UIView {
         frames.refresh(presents: false, taps: false)
         #endif
         fingerRoute = nil
+        padPresses = []
         setSoftKeyboardVisible(false) // a stream that's gone takes its keyboard with it
     }
 
-    /// The soft keyboard is keyed off first-responder status: the three-finger swipe
-    /// (TouchMouse) summons/dismisses it here, and the UIKeyInput conformance below turns
-    /// what it types into wire key events. Also the reason `canBecomeFirstResponder` is true
-    /// on iOS (tvOS anchors the responder chain on the CONTROLLER instead — see
-    /// StreamViewController.viewDidAppear).
-    override var canBecomeFirstResponder: Bool { true }
+    /// First responder raises the soft keyboard, and the UIKeyInput conformance below turns
+    /// what it types into wire key events. On iOS the view takes it only for a keyboard the
+    /// player asked for, or for the key chain under Full Keyboard Access. UIKit offers it
+    /// unasked when a pad press moves focus onto the view.
+    override var canBecomeFirstResponder: Bool {
+        #if os(iOS)
+        keyboardSummoned || inInputMode
+        #else
+        true
+        #endif
+    }
+
+    /// Pad presses UIKit has delivered and not ended (`StreamViewController.pressesBegan`).
+    var padPresses: Set<UIPress> = []
+
+    #if os(iOS)
+    /// UIKit reads a pad's B as a tap that dismisses the keyboard, and the pad is the game's:
+    /// refused while a pad press is down. The keyboard's own hide key resigns as ever, and so
+    /// does the stream, which drops `keyboardSummoned` or `inInputMode` first.
+    override var canResignFirstResponder: Bool {
+        !(keyboardSummoned || inInputMode) || padPresses.isEmpty
+    }
+    #endif
 
     func setSoftKeyboardVisible(_ visible: Bool) {
         #if os(iOS)

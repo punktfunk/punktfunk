@@ -438,10 +438,12 @@ pub const GAMEPAD_UI_KEY: &str = "gamepad_ui_enabled";
 pub const GAMEPAD_UI_MODE_KEY: &str = "gamepad_ui_mode";
 
 /// [`Settings::extra`] records rather than settings, which [`Settings::reset_to_defaults`] keeps:
-/// the GTK window's size, the library shelf it last showed, and each host's favorites.
+/// the GTK window's size, the library shelf it last showed, each host's favorites, and the mic
+/// mute the player last left ([`Settings::mic_muted`]).
 pub const SHELL_WINDOW_KEY: &str = "shell_window";
 pub const LIBRARY_SHELF_KEY: &str = "library_shelf";
 pub const FAVORITES_PREFIX: &str = "favorites.";
+pub const MIC_MUTED_KEY: &str = "mic_muted";
 
 /// The rate Fixed stores under PyroWave, kbps. The host pins the session at the quality, so
 /// only "not zero" counts. If the host picks another codec the session is Automatic
@@ -595,6 +597,21 @@ impl Settings {
     }
 }
 
+/// The rates the Refresh rate row offers, in Hz, as [`Settings::refresh_hz`] stores them. `0` is
+/// Native: the display's own refresh, resolved at connect.
+pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
+
+/// The Video codec row's options: `(stored value, label)`; a format's name is a literal. PyroWave
+/// is a preference only: the ladder never picks it by itself, and asking for it where either
+/// side can't do it falls back to HEVC.
+pub const CODECS: &[(&str, Label)] = &[
+    ("auto", pf_l10n::client::player_codec_auto),
+    ("hevc", || "HEVC"),
+    ("h264", || "H.264"),
+    ("av1", || "AV1"),
+    ("pyrowave", pf_l10n::client::player_codec_pyrowave),
+];
+
 /// The Native option of Refresh rate, named with the rate it asks for on `native`'s display:
 /// `Native (59.94 Hz)`. The bare name where the display states no rate.
 pub fn native_refresh_label(native: punktfunk_core::Mode) -> String {
@@ -706,6 +723,18 @@ impl Settings {
         }
     }
 
+    /// The in-stream mic mute as the player last left it on this device. Not a setting: the
+    /// toggle saves it ([`set_mic_muted`](Self::set_mic_muted)) and a new session starts from it.
+    /// With `mic_enabled` off the session has no mic, whatever this holds.
+    pub fn mic_muted(&self) -> bool {
+        self.extra_bool(MIC_MUTED_KEY, false)
+    }
+
+    pub fn set_mic_muted(&mut self, muted: bool) {
+        self.extra
+            .insert(MIC_MUTED_KEY.into(), serde_json::Value::Bool(muted));
+    }
+
     pub fn set_gamepad_ui_enabled(&mut self, on: bool) {
         self.extra
             .insert(GAMEPAD_UI_KEY.into(), serde_json::Value::Bool(on));
@@ -722,7 +751,8 @@ impl Settings {
     /// trust and presets live in other files.
     pub fn reset_to_defaults(&mut self) {
         let record = |k: &str| {
-            k.starts_with(FAVORITES_PREFIX) || k == SHELL_WINDOW_KEY || k == LIBRARY_SHELF_KEY
+            k.starts_with(FAVORITES_PREFIX)
+                || [SHELL_WINDOW_KEY, LIBRARY_SHELF_KEY, MIC_MUTED_KEY].contains(&k)
         };
         let mut extra = std::mem::take(&mut self.extra);
         extra.retain(|k, _| record(k));
@@ -869,7 +899,7 @@ impl Default for Settings {
 impl Settings {
     fn path() -> Result<PathBuf> {
         // GTK settings file on Linux, WinUI on Windows. Desktop shells and the session
-        // console write it; a plain `--connect` stream only reads.
+        // console write it; a plain `--connect` stream only reads, bar the mic mute it saves.
         #[cfg(windows)]
         return Ok(config_dir()?.join("client-windows-settings.json"));
         #[cfg(not(windows))]
@@ -880,6 +910,12 @@ impl Settings {
         Self::path()
             .map(|p| load_json_or_default(&p))
             .unwrap_or_default()
+    }
+
+    /// [`load`](Self::load), or `None` while the file is as `seen` recorded it.
+    pub fn load_if_changed(seen: &mut crate::trust::FileStamp) -> Option<Settings> {
+        let path = Self::path().ok()?;
+        seen.moved(&[&path]).then(Self::load)
     }
 
     /// Re-read the file, apply `f`, and save when it returns `true`, all under the file's
@@ -965,6 +1001,44 @@ pub fn effective_settings(
     match resolve_preset(&catalog, bound.as_deref(), per_game.as_deref(), one_off) {
         Some(p) => (p.overrides.apply(&base), Some(p)),
         None => (base, None),
+    }
+}
+
+/// Where a speed test's measured bitrate goes: the layer the tested host reads bitrate from,
+/// so the result never re-tunes every other host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BitrateLayer {
+    /// No preset applies: the default bitrate.
+    Global,
+    /// The preset overrides bitrate, so that override is what the host reads.
+    Preset(StreamPreset),
+    /// The preset inherits bitrate: either layer is defensible, so both are offered.
+    Ask(StreamPreset),
+}
+
+/// The [`BitrateLayer`] of `req`'s host. Its preset is `req`'s one-off, else the host's
+/// binding, each found by id or name; `Some("")` and a reference no preset answers are the
+/// default.
+pub fn bitrate_layer(
+    req: &crate::connect::ConnectRequest,
+    known: &KnownHosts,
+    catalog: &PresetsFile,
+) -> BitrateLayer {
+    let bound = known
+        .resolve(req.host.asked(), &req.host.addr, req.host.port)
+        .and_then(|h| h.preset_id.clone());
+    let reference = match req.preset.as_deref() {
+        Some("") => return BitrateLayer::Global,
+        Some(id) => Some(id.to_string()),
+        None => bound,
+    };
+    let Some(reference) = reference else {
+        return BitrateLayer::Global;
+    };
+    match catalog.resolve(&reference).0 {
+        Some(p) if p.overrides.bitrate_kbps.is_some() => BitrateLayer::Preset(p.clone()),
+        Some(p) => BitrateLayer::Ask(p.clone()),
+        None => BitrateLayer::Global,
     }
 }
 
@@ -1254,6 +1328,7 @@ mod tests {
         changed.set_fullscreen_always(true);
         changed.set_gamepad_ui_enabled(false);
         changed.set_gamepad_ui_always(true);
+        changed.set_mic_muted(true);
         for (key, value) in [
             ("host_sort", "name".into()),
             ("frob_mode", "fancy".into()),
@@ -1276,6 +1351,10 @@ mod tests {
             Some(serde_json::json!([1200, 800, 0]))
         );
         assert_eq!(kept(LIBRARY_SHELF_KEY), Some("ab12".into()));
+        assert!(
+            reset.mic_muted(),
+            "the last mute is a record, not a setting"
+        );
         let fresh = Settings {
             default_host: Some("desk".into()),
             last_window_w: 1600,
@@ -1284,10 +1363,30 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(reset, fresh, "every setting is back to its default");
-        assert_eq!(reset.extra.len(), 3, "the extra settings are gone");
+        assert_eq!(reset.extra.len(), 4, "the extra settings are gone");
         assert!(!reset.fullscreen_always());
         assert_eq!(reset.gamepad_ui(), GamepadUi::WithController);
         assert_eq!(load_json_or_default::<Settings>(&path), reset, "and saved");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The mic mute a session starts from is the one the last toggle saved: unmuted on a store
+    /// that never held one, and read back through the file.
+    #[test]
+    fn the_saved_mic_mute_reads_back() {
+        let _guard = crate::trust::store_health_lock();
+        let path = crate::presets::tests::scratch_dir("settings-mic-muted").join("settings.json");
+        assert!(!Settings::default().mic_muted(), "a fresh store is live");
+        Settings::update_at(&path, |s| {
+            s.set_mic_muted(true);
+            true
+        });
+        assert!(load_json_or_default::<Settings>(&path).mic_muted());
+        Settings::update_at(&path, |s| {
+            s.set_mic_muted(false);
+            true
+        });
+        assert!(!load_json_or_default::<Settings>(&path).mic_muted());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1532,6 +1631,53 @@ mod tests {
         );
         // Binding is by id only — a preset named like the bound id must not hijack it.
         assert_eq!(resolve_preset(&catalog, Some("Game"), None, None), None);
+    }
+
+    /// A measured bitrate goes where the tested host reads bitrate: the default with no preset,
+    /// the preset that overrides it, a choice of both for one that inherits it. A one-off
+    /// beats the binding, `""` forces the default, and a dangling reference is no preset.
+    #[test]
+    fn a_speed_test_writes_the_layer_its_host_reads() {
+        use crate::connect::{ConnectRequest, HostTarget};
+        use crate::presets::{PresetsFile, StreamPreset};
+        use crate::trust::KnownHost;
+        let mut fast = StreamPreset {
+            id: "aaaaaaaaaaaa".into(),
+            name: "Fast".into(),
+            ..StreamPreset::new("")
+        };
+        fast.overrides.bitrate_kbps = Some(80_000);
+        let plain = StreamPreset {
+            id: "bbbbbbbbbbbb".into(),
+            name: "Plain".into(),
+            ..StreamPreset::new("")
+        };
+        let catalog = PresetsFile {
+            version: 1,
+            presets: vec![fast.clone(), plain.clone()],
+        };
+        let layer = |bound: Option<&str>, one_off: Option<&str>| {
+            let host = KnownHost {
+                name: "Den".into(),
+                addr: "10.0.0.2".into(),
+                fp_hex: "f00d".into(),
+                preset_id: bound.map(str::to_string),
+                ..Default::default()
+            };
+            let req = ConnectRequest {
+                host: HostTarget::from(&host),
+                preset: one_off.map(str::to_string),
+                ..Default::default()
+            };
+            bitrate_layer(&req, &KnownHosts { hosts: vec![host] }, &catalog)
+        };
+        assert_eq!(layer(None, None), BitrateLayer::Global);
+        let (fast_id, plain_id) = (Some("aaaaaaaaaaaa"), Some("bbbbbbbbbbbb"));
+        assert_eq!(layer(fast_id, None), BitrateLayer::Preset(fast));
+        assert_eq!(layer(plain_id, None), BitrateLayer::Ask(plain.clone()));
+        assert_eq!(layer(fast_id, Some("plain")), BitrateLayer::Ask(plain));
+        assert_eq!(layer(fast_id, Some("")), BitrateLayer::Global);
+        assert_eq!(layer(Some("deleted00000"), None), BitrateLayer::Global);
     }
 
     /// A title's binding sits between the one-off and the host's default: more specific

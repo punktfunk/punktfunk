@@ -797,6 +797,29 @@ fn wake_gates_input_in_the_same_press() {
     assert!(s.handle_menu(MenuEvent::Move(MenuDir::Left)).is_some());
 }
 
+/// With Auto-wake off, OK on a sleeping host dials at once: no wake card is raised and the
+/// service is asked for no wake.
+#[test]
+fn ok_on_a_sleeping_host_dials_with_auto_wake_off() {
+    let (mut s, console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let mut rows = hosts();
+    rows[1].auto_wake_off = true;
+    console.set_hosts(rows);
+    s.sync();
+    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(s.wake.is_none(), "no wake card");
+    assert!(matches!(
+        s.take_action(),
+        Some(OverlayAction::Launch { launch: None, .. })
+    ));
+    let asked = s.bus.drain();
+    assert!(
+        !asked.iter().any(|c| matches!(c, ConsoleCmd::Wake { .. })),
+        "no wake asked of the service"
+    );
+}
+
 /// A on the wake card's Try Again acts on the card: the tab hidden under it does not dip.
 #[test]
 fn a_on_a_takeover_leaves_the_screen_under_it_still() {

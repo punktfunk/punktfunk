@@ -3,8 +3,11 @@
 //!
 //! [`picker_decision`] is the one rule every shell follows. `clients/shared/
 //! profile-picker-vectors.json` pins it here, in Swift and in Kotlin. The saved pick is
-//! [`crate::trust::KnownHost::profile`]: shown on the host card, never applied unseen.
+//! [`crate::trust::KnownHost::profile`]: shown on the host card, never applied unseen. A desktop
+//! shell's connect asks who plays through [`ask`], and reads the list again through [`relist`].
 
+use crate::connect::HostTarget;
+use crate::trust::KnownHost;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -197,15 +200,15 @@ pub struct Decision {
     pub remember: Option<ProfilePick>,
 }
 
-/// §10.1. `listed` is `None` for a box without profiles. `link` is a link's or a command's
-/// `as=`: it wins for this connect and leaves the saved pick alone. A kept pick keeps its
-/// `remember`.
+/// §10.1. `listed` is `None` for a box without profiles, and an empty list, with nothing to
+/// pick, decides the same. `link` is a link's or a command's `as=`: it wins for this connect
+/// and leaves the saved pick alone. A kept pick keeps its `remember`.
 pub fn picker_decision(
     listed: Option<&[ListedProfile]>,
     remembered: Option<&ProfilePick>,
     link: Option<&str>,
 ) -> Decision {
-    let Some(listed) = listed else {
+    let Some(listed) = listed.filter(|l| !l.is_empty()) else {
         return Decision {
             send: link.map(str::to_string),
             remember: remembered.cloned(),
@@ -265,6 +268,99 @@ pub fn picker_decision(
         gone: remembered.map(|r| r.display_name.clone()),
         ..Decision::default()
     }
+}
+
+/// The longest a desktop connect waits for the host's profile list. Past it, the connect dials
+/// as a failed list would.
+pub const ASK_BUDGET: Duration = Duration::from_secs(3);
+
+/// What a connect does once it knows who plays on its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Dial as `send`; `None` names no profile. `row` is that profile's row in the host's list,
+    /// whose seat and unlock come before the dial. Without a row the connect dials at once.
+    Dial {
+        send: Option<String>,
+        row: Option<ListedProfile>,
+    },
+    /// Open the picker over `listed`. `gone` names a saved pick the host no longer lists.
+    Pick {
+        listed: Vec<ListedProfile>,
+        gone: Option<String>,
+    },
+}
+
+/// Whether a connect asks `record`'s host who plays. The host lists its profiles only to a
+/// device it has paired; a host trusted on first use refuses this device the list.
+pub fn asks(record: Option<&KnownHost>) -> bool {
+    record.is_some_and(|h| h.paired)
+}
+
+/// Who plays on `record`'s host for one connect, and the saved pick afterwards. A host the
+/// connect doesn't ask ([`asks`]) dials with `link` alone. `fetch` reads the host's list, on a
+/// desktop shell [`fetch_within`] with [`ASK_BUDGET`]. A list that came late or failed (`None`)
+/// dials with `link`, else the saved pick, by its id. A list goes through [`picker_decision`].
+/// `link` is a link's `as=`, for this connect only.
+pub fn ask(
+    record: Option<&KnownHost>,
+    link: Option<&str>,
+    fetch: impl FnOnce() -> Option<Option<Vec<ListedProfile>>>,
+) -> (Ask, Option<ProfilePick>) {
+    let saved = record.and_then(|h| h.profile.as_ref());
+    if !asks(record) {
+        let send = link.map(str::to_string);
+        return (Ask::Dial { send, row: None }, saved.cloned());
+    }
+    let Some(listed) = fetch() else {
+        let send = link
+            .map(str::to_string)
+            .or_else(|| saved.map(|p| p.id.clone()));
+        return (Ask::Dial { send, row: None }, saved.cloned());
+    };
+    let d = picker_decision(listed.as_deref(), saved, link);
+    let rows = listed.unwrap_or_default();
+    if d.picker {
+        let gone = d.gone;
+        return (Ask::Pick { listed: rows, gone }, d.remember);
+    }
+    let row = rows
+        .into_iter()
+        .find(|p| Some(p.id.as_str()) == d.send.as_deref());
+    (Ask::Dial { send: d.send, row }, d.remember)
+}
+
+/// What the host's list says of a profile it just refused a dial as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Relisted {
+    /// Still listed: one more dial, as this row.
+    Listed(Box<ListedProfile>),
+    /// No longer listed, or the host has no profiles now: the refusal stands, the pick goes.
+    Gone,
+    /// The list came late or failed, so the host can't say: the refusal stands, the pick stays.
+    Unknown,
+}
+
+/// The host's list again, for profile `id`, by id or name ([`find`]). A seat host refuses a
+/// stale seat's profile as unknown too, so a connect reads the list before it gives up.
+/// `fetch` as for [`ask`].
+pub fn relist(id: &str, fetch: impl FnOnce() -> Option<Option<Vec<ListedProfile>>>) -> Relisted {
+    let Some(listed) = fetch() else {
+        return Relisted::Unknown;
+    };
+    match find(&listed.unwrap_or_default(), id) {
+        Some(row) => Relisted::Listed(Box::new(row.clone())),
+        None => Relisted::Gone,
+    }
+}
+
+/// Writes `pick` as the saved pick of the record `host` names, by its pin, else its address
+/// ([`crate::trust::KnownHosts::resolve_index`]); `None` drops it. Every other field stays.
+pub fn save_pick(host: &HostTarget, pick: Option<ProfilePick>) -> anyhow::Result<()> {
+    crate::trust::KnownHosts::update(|known| {
+        if let Some(i) = known.resolve_index(host.asked(), &host.addr, host.port) {
+            known.hosts[i].profile = pick;
+        }
+    })
 }
 
 /// What a client does with a picked profile's seat before it dials (§9.2).
@@ -808,5 +904,180 @@ mod tests {
             },
         );
         assert_eq!(seen, vec![Ok(row("starting"))]);
+    }
+
+    /// Who plays on a host for one connect: the shared picker cases through [`ask`], a list that
+    /// came late, failed or empty, and the list read again after a refusal. A row where the two
+    /// desktop shells compose apart holds `[GTK, WinUI]`.
+    #[test]
+    fn who_plays_table() {
+        use crate::connect::{Connect, ConnectOutcome, ConnectRequest, ExitRoute, WhoPlays};
+        use punktfunk_core::reject::RejectReason;
+
+        let row = |id: &str, name: &str| ListedProfile {
+            id: id.into(),
+            display_name: name.into(),
+            ..ListedProfile::default()
+        };
+        let (own, kid, guest) = (row("own", "Own"), row("kid", "Kid"), row("guest", "Guest"));
+        let listed = |rows: &[&ListedProfile]| Some(Some(rows.iter().copied().cloned().collect()));
+        let pin = "ab".repeat(32);
+        let host = |saved: Option<&ListedProfile>| KnownHost {
+            fp_hex: pin.clone(),
+            paired: true,
+            profile: saved.map(ListedProfile::pick),
+            ..KnownHost::default()
+        };
+        let dial = |send: Option<&str>| Ask::Dial {
+            send: send.map(str::to_string),
+            row: None,
+        };
+
+        // The shared picker cases, as `ask` meets them in a list.
+        let raw = include_str!("../../../../clients/shared/profile-picker-vectors.json");
+        let v: Vectors = serde_json::from_str(raw).expect("vectors parse");
+        for c in v.cases {
+            let record = KnownHost {
+                profile: c.remembered.clone(),
+                ..host(None)
+            };
+            let rows = c.listed.clone().unwrap_or_default();
+            let want = match c.expect.picker {
+                true => Ask::Pick {
+                    listed: rows,
+                    gone: c.expect.gone,
+                },
+                false => Ask::Dial {
+                    row: rows
+                        .into_iter()
+                        .find(|p| Some(&p.id) == c.expect.send.as_ref()),
+                    send: c.expect.send,
+                },
+            };
+            let (got, remember) = ask(Some(&record), c.link.as_deref(), || Some(c.listed));
+            assert_eq!(got, want, "{}", c.name);
+            assert_eq!(remember.map(|p| p.id), c.expect.remember, "{}", c.name);
+        }
+
+        // A list that came late or failed is one answer, `None`: it dials with the link's
+        // `as=`, else the saved pick. An empty list has nothing to pick, so it dials as a host
+        // without profiles does: with the link's `as=` alone, the saved pick kept.
+        let late = || None;
+        for (case, fetched, saved, link, want, kept) in [
+            (
+                "late, a saved pick",
+                late(),
+                Some(&kid),
+                None,
+                dial(Some("kid")),
+                true,
+            ),
+            (
+                "late, a link",
+                late(),
+                Some(&kid),
+                Some("own"),
+                dial(Some("own")),
+                true,
+            ),
+            ("late, nothing saved", late(), None, None, dial(None), true),
+            (
+                "an empty list",
+                listed(&[]),
+                Some(&kid),
+                None,
+                dial(None),
+                true,
+            ),
+            (
+                "an empty list, a link",
+                listed(&[]),
+                Some(&kid),
+                Some("own"),
+                dial(Some("own")),
+                true,
+            ),
+        ] {
+            let record = host(saved);
+            let (got, remember) = ask(Some(&record), link, || fetched);
+            assert_eq!(got, want, "{case}");
+            assert_eq!(
+                remember == record.profile,
+                kept,
+                "{case}: the saved pick stays"
+            );
+        }
+        #[cfg(desktop)]
+        {
+            let bad = (String::new(), String::new());
+            let failed = fetch_within("127.0.0.1", 1, 0, &bad, None, ASK_BUDGET);
+            assert_eq!(failed, None, "a failed list");
+        }
+
+        // A late list with a saved pick dials it by its id, so a refusal as unknown reads the
+        // list again before the pick goes.
+        let saved = host(Some(&kid));
+        let Ask::Dial { send, .. } = ask(Some(&saved), None, late).0 else {
+            panic!("a late list dials");
+        };
+        let refused = ConnectOutcome::Refused {
+            msg: "no".into(),
+            reason: RejectReason::ProfileUnknown,
+        };
+        let req = ConnectRequest {
+            host: HostTarget::from(&saved),
+            ..ConnectRequest::default()
+        };
+        let mut c = Connect::start(req, false, true);
+        let who = WhoPlays {
+            profile: Some(send),
+            ..WhoPlays::default()
+        };
+        c.dial(&pin, false, who);
+        let again = ExitRoute::RedialProfile {
+            id: "kid".into(),
+            msg: "no".into(),
+        };
+        assert_eq!(
+            c.on_exit(&refused, None),
+            again,
+            "a refusal after a late list"
+        );
+
+        // A saved pick the host no longer lists opens the picker, and the decision drops it:
+        // both shells save that before the picker shows.
+        let (got, remember) = ask(Some(&saved), None, || listed(&[&own, &guest]));
+        assert!(matches!(got, Ask::Pick { .. }) && remember.is_none());
+
+        // A host this device isn't paired with refuses the list, and a host with no record has
+        // none to give: neither is asked, and the link's `as=` alone dials.
+        let unpaired = KnownHost {
+            paired: false,
+            ..host(Some(&kid))
+        };
+        for (case, record) in [("unpaired", Some(&unpaired)), ("no record", None)] {
+            let asked = std::cell::Cell::new(false);
+            let (got, _) = ask(record, Some("own"), || {
+                asked.set(true);
+                None
+            });
+            assert_eq!((got, asked.get()), (dial(Some("own")), false), "{case}");
+            let (got, _) = ask(record, None, || None);
+            assert_eq!(got, dial(None), "{case}, no link");
+        }
+
+        // The list read again after the host refused `kid` as unknown.
+        for (case, fetched, want) in [
+            (
+                "still listed",
+                listed(&[&own, &kid]),
+                Relisted::Listed(Box::new(kid.clone())),
+            ),
+            ("no longer listed", listed(&[&own]), Relisted::Gone),
+            ("no profiles now", Some(None), Relisted::Gone),
+            ("late", late(), Relisted::Unknown),
+        ] {
+            assert_eq!(relist("kid", || fetched), want, "{case}");
+        }
     }
 }

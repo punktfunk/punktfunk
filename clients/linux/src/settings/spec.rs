@@ -303,7 +303,7 @@ mod tests {
             "screens" => strs(SCREENS),
             "present_priority" => strs(PRESENT_PRIORITIES),
             "smooth_buffer" => (0..SMOOTH_BUFFER_STEPS).map(|n| n.to_string()).collect(),
-            "codec" => strs(CODECS),
+            "codec" => CODECS.iter().map(|(v, _)| v.to_string()).collect(),
             "compositor" => strs(COMPOSITORS),
             "decoder" => strs(DECODERS),
             "touch_mode" => strs(TOUCH_MODES),

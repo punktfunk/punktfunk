@@ -1,30 +1,53 @@
 //! One title as the Games tab draws it, after the Apple library's card.
 //!
-//! The 2:3 poster carries its store badge top-left and the Running badge top-right, or the
-//! title's files badge when it isn't installed or is downloading. Under it
-//! run the title on two held lines, the host's OS mark and name, and a caption where the row
-//! or the sort has one. The focus plate is the lift, so the card never grows. The host desk
-//! tile, the section heading and the focused-title band sit here too.
+//! The 2:3 poster carries state only: the Running badge top-right, or the title's files
+//! badge when it isn't installed or is downloading. Under it run two lines, both always
+//! filled: the title, cut at the end, and the meta line ([`meta`]). Every card stands the
+//! same height under every sort. The focus plate is the lift, so the card never grows. The
+//! host desk tile, the section heading and the focused-title band sit here too.
 
 use super::art::draw_poster_placeholder;
-use crate::library::{store_label, LibraryGame, DESKTOP_ID};
+use crate::library::{badge_label, LibraryGame, DESKTOP_ID};
 use crate::model::HostRow;
 use crate::theme::{art_sampling, fill, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
+use std::borrow::Cow;
 
 /// Poster corner, design units.
 pub(super) const COVER_CORNER: f64 = 11.0;
 const TEXT_GAP: f64 = 8.0;
 const TITLE: f64 = 13.0;
 const TITLE_LINE: f64 = 16.5;
+const LINE_GAP: f64 = 2.0;
 const META: f64 = 11.5;
 const META_LINE: f64 = 15.0;
+/// The two baselines under the poster, design units from its foot.
+const TITLE_BASE: f64 = TEXT_GAP + TITLE_LINE * 0.78;
+const META_BASE: f64 = TEXT_GAP + TITLE_LINE + LINE_GAP + META_LINE * 0.76;
 /// The host desk tile, design units.
 pub(super) const DESK_W: f64 = 224.0;
 pub(super) const DESK_H: f64 = 124.0;
-/// Height under the poster, design units: two title lines, the host line, a caption line.
-pub(super) fn text_h(caption: bool) -> f64 {
-    TEXT_GAP + 2.0 * TITLE_LINE + 2.0 + META_LINE + if caption { META_LINE } else { 0.0 }
+/// Height under the poster, design units: the title line and the meta line.
+pub(super) const fn text_h() -> f64 {
+    TEXT_GAP + TITLE_LINE + LINE_GAP + META_LINE
+}
+
+/// The meta line under `g`'s title: "Launcher" or the badge's word, then `stat` after a dot
+/// where the sort or the row has one. The desktop tile's is its `host`'s name. The rule of
+/// `pf_client_core::library_rows::tile_meta`, which takes a wire `GameEntry`; this crate
+/// holds the shells' own `LibraryGame`. Borrowed unless there is a stat to join.
+pub(super) fn meta<'a>(g: &'a LibraryGame, host: &'a str, stat: Option<&str>) -> Cow<'a, str> {
+    let origin = if g.id == DESKTOP_ID {
+        host
+    } else if g.launcher {
+        pf_l10n::client::lib_launcher()
+    } else {
+        badge_label(&g.store, g.platform.as_deref())
+    };
+    match stat.filter(|s| !s.is_empty()) {
+        Some(stat) => Cow::Owned(format!("{origin} \u{b7} {stat}")),
+        None => Cow::Borrowed(origin),
+    }
 }
 
 /// What one card shows besides its poster.
@@ -32,14 +55,14 @@ pub(super) struct Card<'a> {
     pub game: &'a LibraryGame,
     pub art: Option<&'a Image>,
     pub title: &'a str,
-    pub host: &'a HostRow,
-    pub caption: Option<&'a str>,
+    /// The line under the title ([`meta`]).
+    pub meta: &'a str,
     pub focused: bool,
 }
 
 impl Card<'_> {
-    /// The card in `r`: the poster `ch` px tall, the text under it. `alpha` is the entrance
-    /// fade, carried by every piece's paint.
+    /// The card in `r`: the poster `ch` px tall, the title and the meta line under it.
+    /// `alpha` is the entrance fade, carried by every piece's paint.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint(
         &self,
@@ -53,7 +76,6 @@ impl Card<'_> {
     ) {
         let cover = Rect::from_xywh(r.left, r.top, r.width(), ch as f32);
         paint_cover(canvas, ui, fonts, self.game, self.art, cover, k, alpha);
-        store_badge(canvas, ui, fonts, self.game, cover, k, false, alpha);
         if self.game.running {
             running_badge(canvas, fonts, cover, k, alpha);
         } else if let Some(b) = self.game.install.as_ref().and_then(|f| {
@@ -66,71 +88,22 @@ impl Card<'_> {
             Color4f::new(c.r, c.g, c.b, c.a * alpha)
         };
         let (x, w) = (f64::from(r.left), f64::from(r.width()));
-        let mut top = f64::from(cover.bottom) + TEXT_GAP * k;
-        let (one, two) = two_lines(fonts, self.title, TITLE * k, w);
+        let foot = f64::from(cover.bottom);
         let title = ink(if self.focused { 1.0 } else { 0.72 });
-        for line in [one.as_str(), two.as_str()] {
-            let base = top + TITLE_LINE * 0.78 * k;
-            fonts.draw_clipped(canvas, line, x, base, W::Medium, TITLE * k, title, w);
-            top += TITLE_LINE * k;
-        }
-        top += 2.0 * k;
-        let base = top + META_LINE * 0.76 * k;
-        let side = META * k;
-        let mark = Rect::from_xywh(
-            x as f32,
-            (base - side * 0.86) as f32,
-            side as f32,
-            side as f32,
-        );
-        let name_x = match crate::os_marks::os_mark(&self.host.os, mark) {
-            Some(path) => {
-                canvas.draw_path(&path, &fill(ink(0.6)));
-                x + side + 5.0 * k
-            }
-            None => x,
-        };
-        let name = &self.host.name;
+        let base = foot + TITLE_BASE * k;
+        fonts.draw_clipped(canvas, self.title, x, base, W::Medium, TITLE * k, title, w);
+        let base = foot + META_BASE * k;
         fonts.draw_clipped(
             canvas,
-            name,
-            name_x,
+            self.meta,
+            x,
             base,
             W::Regular,
             META * k,
             ink(0.6),
-            w - (name_x - x),
+            w,
         );
-        if let Some(caption) = self.caption {
-            let base = base + META_LINE * k;
-            fonts.draw_clipped(canvas, caption, x, base, W::Regular, META * k, ink(0.45), w);
-        }
     }
-}
-
-/// `text` broken for two lines at `max_w`: at the last space that fits, else inside the
-/// word. The second line is whatever is left; the draw ellipsizes it.
-pub(super) fn two_lines(fonts: &Fonts, text: &str, size: f64, max_w: f64) -> (String, String) {
-    let fits = |s: &str| f64::from(fonts.measure(s, W::Medium, size)) <= max_w;
-    if fits(text) {
-        return (text.to_string(), String::new());
-    }
-    let mut end = 0;
-    for (i, _) in text.match_indices(' ') {
-        if !fits(&text[..i]) {
-            break;
-        }
-        end = i;
-    }
-    if end == 0 {
-        // One word longer than the card: break where it stops fitting.
-        end = (text.char_indices().map(|(i, _)| i).skip(1))
-            .take_while(|&i| fits(&text[..i]))
-            .last()
-            .unwrap_or(text.len());
-    }
-    let (a, b) = text.split_at(end);
-    (a.trim_end().to_string(), b.trim_start().to_string())
 }
 
 /// A poster cropped to fill `cell`, or the placeholder. `alpha` is the poster's own.
@@ -185,56 +158,8 @@ pub(super) fn crop(img: &Image, cell: Rect) -> Rect {
     }
 }
 
-/// The store's name in `cover`'s top-left. A launcher's is the accent; any other is a dark
-/// wash with white ink, since it sits on cover art the palette has no say over. `big` is
-/// the shelf's size; `alpha` is the cover's, so the badge never arrives ahead of it.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn store_badge(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    game: &LibraryGame,
-    cover: Rect,
-    k: f64,
-    big: bool,
-    alpha: f32,
-) {
-    if game.id == DESKTOP_ID {
-        return;
-    }
-    let s = if big { 1.15 } else { 1.0 };
-    let label = store_label(&game.store);
-    let size = 11.0 * k * s;
-    let tw = f64::from(fonts.measure(label, W::SemiBold, size));
-    let (bw, bh, inset) = (tw + 14.0 * k * s, 19.0 * k * s, 7.0 * k * s);
-    let (x, y) = (f64::from(cover.left) + inset, f64::from(cover.top) + inset);
-    let (face, ink) = if game.launcher {
-        (ui.accent(1.0), ui.on_accent())
-    } else {
-        (
-            Color4f::new(0.0, 0.0, 0.0, 0.58),
-            Color4f::new(1.0, 1.0, 1.0, 1.0),
-        )
-    };
-    let (face, ink) = (faded(face, alpha), faded(ink, alpha));
-    let r = Rect::from_xywh(x as f32, y as f32, bw as f32, bh as f32);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(r, r.height() / 2.0, r.height() / 2.0),
-        &fill(face),
-    );
-    fonts.draw(
-        canvas,
-        label,
-        x + 7.0 * k * s,
-        y + bh / 2.0 + size * 0.36,
-        W::SemiBold,
-        size,
-        ink,
-    );
-}
-
-/// The running badge in `rect`'s top-right, opposite the store badge. Fixed green on every
-/// palette; `alpha` is the cover's.
+/// The running badge in `rect`'s top-right. Fixed green on every palette; `alpha` is the
+/// cover's.
 pub(super) fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
     let label = pf_l10n::client::lib_badge_running();
     let size = 11.0 * k;
@@ -403,20 +328,70 @@ pub(super) struct TitleBand<'a> {
 mod tests {
     use super::*;
 
-    /// A title breaks at a space that fits; a single long word breaks inside itself; a
-    /// short one stays on one line.
+    /// The title and the meta line stand inside the text height, one under the other:
+    /// neither touches the poster, the other line or the card's foot.
     #[test]
-    fn a_title_breaks_for_two_lines() {
+    fn the_two_lines_fit_the_text_height() {
         let fonts = crate::theme::build_fonts().unwrap();
-        let w = f64::from(fonts.measure("Hollow Knight", W::Medium, 13.0)) + 1.0;
-        assert_eq!(
-            two_lines(&fonts, "Hollow Knight", 13.0, w),
-            ("Hollow Knight".into(), String::new())
+        let span = |w: W, size: f64, base: f64| {
+            let (_, m) = fonts.font(w, size).metrics();
+            (base + f64::from(m.ascent), base + f64::from(m.descent))
+        };
+        let title = span(W::Medium, TITLE, TITLE_BASE);
+        let meta = span(W::Regular, META, META_BASE);
+        assert!(
+            title.0 >= 0.0,
+            "the title stands under the poster: {title:?}"
         );
-        let (a, b) = two_lines(&fonts, "Hollow Knight Silksong", 13.0, w);
-        assert_eq!((a.as_str(), b.as_str()), ("Hollow Knight", "Silksong"));
-        let (a, b) = two_lines(&fonts, "Supercalifragilistic", 13.0, 40.0);
-        assert!(!a.is_empty() && !b.is_empty(), "{a:?} {b:?}");
-        assert_eq!(format!("{a}{b}"), "Supercalifragilistic");
+        assert!(
+            title.1 <= meta.0,
+            "the lines keep apart: {title:?} {meta:?}"
+        );
+        assert!(
+            meta.1 <= text_h(),
+            "the meta line ends in the card: {meta:?}"
+        );
+        assert_eq!(text_h(), 41.5);
+    }
+
+    /// The meta line reads as the shared rule's cases (`tile_meta` in
+    /// `clients/shared/library-collate-vectors.json`), and the desktop tile names its host.
+    #[test]
+    fn the_meta_line_reads_as_the_shared_vectors() {
+        let raw = include_str!("../../../../../../clients/shared/library-collate-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let game = |id: &str, store: &str, platform: Option<&str>, launcher: bool| LibraryGame {
+            id: id.into(),
+            title: "Title".into(),
+            store: store.into(),
+            launcher,
+            icon: String::new(),
+            platform: platform.map(Into::into),
+            developer: None,
+            year: None,
+            genres: Vec::new(),
+            stats: None,
+            running: false,
+            endable: false,
+            install: None,
+            overrides: None,
+        };
+        let cases = file["tile_meta"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for c in cases {
+            let g = game(
+                "steam:1",
+                c["store"].as_str().unwrap(),
+                c["platform"].as_str(),
+                c["launcher"].as_bool().unwrap(),
+            );
+            assert_eq!(
+                meta(&g, "Desk", c["stat"].as_str()),
+                c["out"].as_str().unwrap(),
+                "{c}"
+            );
+        }
+        let desk = game(DESKTOP_ID, "", None, false);
+        assert_eq!(meta(&desk, "Living Room PC", None), "Living Room PC");
     }
 }

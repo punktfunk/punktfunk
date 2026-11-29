@@ -5,10 +5,10 @@
 //! prompt as a root sheet, like the picker.
 
 use super::style::*;
-use super::{AppCtx, AsyncSetState, Screen, Target};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen};
 use crate::hello::{self, Hello};
 use pf_client_core::library::HostApi;
-use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+use pf_client_core::profiles::{ListedProfile, Relisted, UnlockNeed};
 use pf_client_core::unlock::{self, DeviceKey, Gate};
 use pf_fluent::Palette;
 use pf_l10n::{client, common};
@@ -65,7 +65,7 @@ impl UnlockAsk {
 /// own, since Hello blocks.
 pub(crate) fn before_dial(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     row: ListedProfile,
     set_screen: &AsyncSetState<Screen>,
@@ -97,7 +97,7 @@ pub(crate) fn before_dial(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn after_refusal(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     id: String,
     error: Option<String>,
@@ -111,7 +111,7 @@ pub(crate) fn after_refusal(
         .name("pf-unlock".into())
         .spawn(move || {
             let row = super::profiles::relisted(&ctx, &target, pin, &id);
-            let (Some(row), Some(box_fp)) = (row, pin) else {
+            let (Relisted::Listed(row), Some(box_fp)) = (row, pin) else {
                 st.call(error.unwrap_or_else(|| {
                     pf_client_core::trust::connect_reject_message(
                         punktfunk_core::reject::RejectReason::ProfileLocked,
@@ -125,14 +125,14 @@ pub(crate) fn after_refusal(
                 .as_ref()
                 .and_then(|h| DeviceKey::new(h, &box_fp, &row.id));
             let gate = unlock::after_refusal(row.unlock, key.as_ref(), sent, error);
-            Step::new(&ctx, target, box_fp, row, hello, &ss).run(gate, key.as_ref(), Box::new(go));
+            Step::new(&ctx, target, box_fp, *row, hello, &ss).run(gate, key.as_ref(), Box::new(go));
         });
 }
 
 /// One profile's unlock on a worker thread, from its gate to the dial.
 struct Step {
     ctx: Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,
@@ -142,7 +142,7 @@ struct Step {
 impl Step {
     fn new(
         ctx: &Arc<AppCtx>,
-        target: Target,
+        target: ConnectRequest,
         box_fp: [u8; 32],
         row: ListedProfile,
         hello: bool,
@@ -191,7 +191,7 @@ impl Step {
 }
 
 /// `target`'s management API, pinned to the box the proof names.
-fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
+fn api(ctx: &AppCtx, target: &ConnectRequest, box_fp: [u8; 32]) -> HostApi {
     let mgmt = target
         .host
         .mgmt_port
@@ -206,7 +206,7 @@ fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
 #[allow(clippy::too_many_arguments)]
 fn prompt(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,
@@ -256,11 +256,13 @@ fn prompt(
 }
 
 /// The prompt overlay, in its own root slot: the profile's name, the host's sentence, the
-/// masked field for the password or the PIN, the one switch (off), Cancel and Sign in.
+/// masked field for the password or the PIN, the one switch (off), Sign in and Cancel.
+/// `progress` is the sheet's entrance (0 → 1).
 pub(crate) fn unlock_slot(
     pal: &Palette,
     ask: &Option<UnlockAsk>,
     set_unlock: &AsyncSetState<Option<UnlockAsk>>,
+    progress: f64,
 ) -> View {
     let Some(a) = ask else {
         return Border::new().into();
@@ -270,11 +272,7 @@ pub(crate) fn unlock_slot(
         false => client::unlock_intro(&a.host),
     };
     let mut body: Vec<View> = vec![
-        text(client::unlock_title(&a.name))
-            .font_size(20.0)
-            .font_weight(FontWeight::BOLD)
-            .text_wrapping(TextWrapping::Wrap)
-            .into(),
+        sheet_title(&client::unlock_title(&a.name)),
         muted(pal, intro)
             .font_size(13.0)
             .text_wrapping(TextWrapping::Wrap)
@@ -339,16 +337,12 @@ pub(crate) fn unlock_slot(
         }
     };
     let click = cancel.clone();
-    body.push(
-        hstack((
-            button(common::common_cancel()).on_click(click),
-            button(client::unlock_sign_in())
-                .style(ButtonStyle::Accent)
-                .on_click(sign_in),
-        ))
-        .spacing(8.0)
-        .horizontal_alignment(HorizontalAlignment::Right)
-        .into(),
-    );
-    sheet(pal, vstack(body).spacing(14.0), 480.0, 1.0, cancel)
+    body.push(sheet_actions(vec![
+        button(client::unlock_sign_in())
+            .style(ButtonStyle::Accent)
+            .on_click(sign_in)
+            .into(),
+        button(common::common_cancel()).on_click(click).into(),
+    ]));
+    sheet(pal, vstack(body).spacing(14.0), 480.0, progress, cancel)
 }

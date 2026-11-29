@@ -5,23 +5,13 @@ use super::{
     setting_combo, setting_toggle, Cx,
 };
 use crate::trust::Settings;
-// The audio-format table lives in `pf_client_core::audio_format` (re-exported by `session`),
-// not here: the same stored values also have to reach the wire, and they are shared verbatim
-// with the Apple and Android clients so one preset round-trips. A second copy of the spellings
-// here is the drift the shared table prevents, so this row has no `const` beside AUDIO_CHANNELS.
-use pf_client_core::audio_format::surround_over_limit;
+// The audio-format and channel tables live in `pf_client_core::audio_format`, not here: the
+// stored values also reach the wire, and the Apple and Android clients share them verbatim so
+// one preset round-trips. The resolved channel count drives the WASAPI render layout.
+use pf_client_core::audio_format::{surround_over_limit, AUDIO_CHANNELS};
 use pf_client_core::session::AUDIO_FORMATS;
-use pf_client_core::settings::Label;
 use pf_l10n::client;
 use windows_reactor::*;
-
-/// Audio channel presets: `(channel count, label)`. The host clamps to what it can capture;
-/// the resolved count drives the decoder + WASAPI render layout.
-const AUDIO_CHANNELS: &[(u8, Label)] = &[
-    (2, client::player_audio_channels_2),
-    (6, client::player_audio_channels_6),
-    (8, client::player_audio_channels_8),
-];
 
 /// Audio: channels, format, host audio, microphone and this device's endpoints.
 pub(super) fn audio_section(cx: &Cx) -> Vec<View> {

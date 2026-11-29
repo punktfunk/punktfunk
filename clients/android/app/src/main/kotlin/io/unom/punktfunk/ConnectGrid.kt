@@ -77,8 +77,10 @@ internal fun ConnectGrid(
     /** Open the host page. */
     onDetails: (KnownHost) -> Unit,
     onWake: (KnownHost) -> Unit,
-    /** Open the profile picker for this host; offered once it has a saved pick. */
+    /** Open the profile picker for this host; offered where [canSwitchProfile]. */
     onSwitchProfile: (KnownHost) -> Unit,
+    /** The fingerprints of the hosts that list two profiles or more. */
+    multiProfile: Set<String> = emptySet(),
     /** What each paired host last said this device may stream, by fingerprint: the card's line. */
     screens: Map<String, DisplayTargets.Targets>,
     /** What each host has up, by fingerprint: "Playing …". */
@@ -110,7 +112,7 @@ internal fun ConnectGrid(
         if (kh.mac.isNotEmpty() && !kh.isOnline(reachable)) {
             add(HostMenuItem(stringResource(R.string.hostcard_wake)) { onWake(kh) })
         }
-        if (kh.paired && kh.asProfile != null) {
+        if (kh.canSwitchProfile(multiProfile)) {
             add(HostMenuItem(stringResource(R.string.hostcard_switch_profile)) { onSwitchProfile(kh) })
         }
         add(HostMenuItem(stringResource(R.string.hostcard_copy_link)) { onCopyLink(kh, null) })
@@ -183,15 +185,15 @@ internal fun ConnectGrid(
                             // A pinned card connects with its preset; the host's own follows the binding.
                             onConnect = { onConnect(kh, pin?.id) },
                             onDetails = if (pin == null) ({ onDetails(kh) }) else null,
-                            filled = kh.fpHex.isNotEmpty(),
+                            paired = kh.fpHex.isNotEmpty(),
                             presetLabel = shown?.name,
                             presetProminent = pin != null,
                             accent = accentColor(shown?.accent),
                             menuItems = hostMenu(kh, pin),
                             isDefault = pin == null && defaultHostId == kh.id,
-                            profileName = if (pin == null) kh.asProfile?.displayName else null,
-                            profilePicture = kh.asProfile?.avatar,
-                            profileArt = if (kh.asProfile?.avatar != null) rememberProfileArt(kh) else null,
+                            profileName = if (pin == null) kh.remembered?.displayName else null,
+                            profilePicture = kh.remembered?.avatar,
+                            profileArt = if (kh.remembered?.avatar != null) rememberProfileArt(kh) else null,
                             // Named only when it is not the only screen.
                             screenLine = screens[kh.fpHex]?.takeIf { kh.paired }?.cardLineUnder(shown, res),
                         )
@@ -208,13 +210,13 @@ internal fun ConnectGrid(
                     items(discoveredUnsaved, key = { "disc-${it.key}" }) { dh ->
                         HostCard(
                             name = dh.name,
-                            status = if (dh.pairingRequired) HostLine.PairingRequired else HostLine.Found,
+                            status = null,
                             os = dh.os,
                             enabled = !connecting,
                             onConnect = { onConnectDiscovered(dh) },
-                            filled = false,
-                            // No name of its own yet, so the address tells two apart.
+                            // The section's title says it was found; the address tells two apart.
                             address = "${dh.host}:${dh.port}",
+                            pairsFirst = dh.pairingRequired,
                         )
                     }
                 }

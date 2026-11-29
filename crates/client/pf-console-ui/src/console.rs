@@ -35,9 +35,12 @@ pub enum ConsoleEntry {
     /// `Box` because `HostRow` is larger than the other variant.
     Library(Box<HostRow>),
     /// [`Self::Library`] plus one connect to the host's desktop, raised before the first
-    /// frame (`start_in = stream`). Cancel or a refusal lands on the shelf underneath,
-    /// and nothing retries.
+    /// frame (`start_in = stream`, a link). Cancel or a refusal lands on the shelf
+    /// underneath, and nothing retries.
     Stream(Box<HostRow>),
+    /// [`Self::Stream`] into the title with this id, under its launch hold: a link to a
+    /// game, a home-screen shortcut.
+    Launch(Box<HostRow>, String),
     /// This host's Pair screen over the host list: a pairing the app asked for (the trust
     /// card's "Pair instead", a Mac host window). Back lands on Home.
     Pair(Box<HostRow>),
@@ -168,7 +171,7 @@ impl Console {
             shell.send_cmd(cmd);
         }
         if let Some(intent) = stream {
-            shell.start_connect(intent);
+            shell.start_connect_covered(intent);
         }
         let fonts = crate::theme::build_fonts()?;
         Ok(Console { shell, fonts })
@@ -345,7 +348,7 @@ impl Console {
         }
         self.shell.replace_stack(stack);
         if let Some(intent) = stream {
-            self.shell.start_connect(intent);
+            self.shell.start_connect_covered(intent);
         }
     }
 
@@ -369,35 +372,26 @@ impl Console {
     }
 }
 
-/// The desktop connect a [`ConsoleEntry::Stream`] carries. Built from the entry's own
-/// row, never from `Shell::hosts` — that list is empty until the first `sync()`. Same
-/// shape as the Options screen's "Connect to X": no launch, no preset override. This
-/// device's own host has nothing to stream: its entry is its shelf alone.
+/// The connect a [`ConsoleEntry::Stream`] or [`ConsoleEntry::Launch`] carries: the one a
+/// press on the row's card raises, its pin's preset included. Built from the entry's own
+/// row, never from `Shell::hosts` — that list is empty until the first `sync()`. This
+/// device's own host has no desktop to stream: that entry is its shelf alone.
 fn stream_intent(entry: &ConsoleEntry) -> Option<crate::screens::ConnectIntent> {
-    let ConsoleEntry::Stream(host) = entry else {
-        return None;
-    };
-    if host.local {
-        return None;
+    use crate::screens::ConnectIntent;
+    match entry {
+        ConsoleEntry::Stream(host) if !host.local => Some(ConnectIntent::to_host(host, None)),
+        ConsoleEntry::Launch(host, id) => {
+            Some(ConnectIntent::to_host(host, Some((id, &host.name))))
+        }
+        _ => None,
     }
-    Some(crate::screens::ConnectIntent {
-        addr: host.addr.clone(),
-        port: host.port,
-        fp_hex: host.fp_hex.clone(),
-        launch: None,
-        title: host.name.clone(),
-        request_access: false,
-        preset: None,
-        profile: host.remembered().map(|p| p.id.clone()),
-        ask: crate::screens::ProfileAsk::of(host),
-        seat: None,
-        local: false,
-    })
 }
 
 /// The fetch a shelf entry needs. Nothing else loads a pushed shelf.
 fn entry_fetch(entry: &ConsoleEntry) -> Option<ConsoleCmd> {
-    let (ConsoleEntry::Library(host) | ConsoleEntry::Stream(host)) = entry else {
+    let (ConsoleEntry::Library(host) | ConsoleEntry::Stream(host) | ConsoleEntry::Launch(host, _)) =
+        entry
+    else {
         return None;
     };
     Some(ConsoleCmd::fetch_library(host))
@@ -411,14 +405,16 @@ fn entry_stack(entry: ConsoleEntry, device_name: &str) -> Vec<Screen> {
             Screen::Pair(crate::screens::pair::PairScreen::new(&host, device_name)),
         ],
         // The Games tab's root.
-        ConsoleEntry::Library(host) | ConsoleEntry::Stream(host) => vec![Screen::Library(
+        ConsoleEntry::Library(host)
+        | ConsoleEntry::Stream(host)
+        | ConsoleEntry::Launch(host, _) => vec![Screen::Library(
             crate::screens::library::LibraryScreen::new(&host),
         )],
     }
 }
 
-/// A [`ConsoleEntry::Library`] whose shelf is `top`. A `Stream` entry always re-roots:
-/// it carries a connect the caller expects to start.
+/// A [`ConsoleEntry::Library`] whose shelf is `top`. A `Stream` or `Launch` entry always
+/// re-roots: it carries a connect the caller expects to start.
 fn already_showing(top: Option<&Screen>, entry: &ConsoleEntry) -> bool {
     match (top, entry) {
         (Some(Screen::Library(lib)), ConsoleEntry::Library(host)) => lib.shelf_of(host),
@@ -452,8 +448,31 @@ mod tests {
         }
     }
 
-    /// Stream is the Library stack plus a desktop connect. Nothing else raises one,
-    /// and the connect launches no title and overrides no preset.
+    /// A launch entry is the stream entry into a title: the same shelf and fetch, a connect
+    /// that names the title, and the row's pin as its preset.
+    #[test]
+    fn a_launch_entry_connects_into_its_title() {
+        let pinned = HostRow {
+            pin: Some(crate::model::PresetChip {
+                id: "p1".into(),
+                name: "Couch".into(),
+                accent: None,
+                bitrate_kbps: None,
+                host_screen: None,
+            }),
+            ..row()
+        };
+        let entry = ConsoleEntry::Launch(Box::new(pinned), "steam:570".into());
+        let intent = stream_intent(&entry).expect("a connect");
+        assert_eq!(intent.launch.as_deref(), Some("steam:570"));
+        assert_eq!(intent.preset.as_deref(), Some("p1"));
+        assert!(entry_fetch(&entry).is_some());
+        let stack = entry_stack(entry, "d");
+        assert!(matches!(stack.as_slice(), [Screen::Library(_)]));
+    }
+
+    /// Stream is the Library stack plus the desktop connect a press on the card raises. A
+    /// shelf or the host list raises none.
     #[test]
     fn only_a_stream_entry_carries_a_connect() {
         assert!(stream_intent(&ConsoleEntry::Home).is_none());

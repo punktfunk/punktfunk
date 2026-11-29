@@ -150,6 +150,8 @@ pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
 # deliberately doesn't need.
 log = "0.4"
 tracing-subscriber = { version = "0.3" }
+# `tests/wake_wait.rs` stands a QUIC endpoint up on loopback, which needs a runtime to live in.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 # The mDNS browse (`discovery`), which Android and the PS5 take without `desktop`.
 [target.'cfg(any(target_os = "linux", windows, target_os = "android", all(target_os = "freebsd", target_vendor = "sie"), target_os = "horizon"))'.dependencies]

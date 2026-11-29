@@ -608,6 +608,57 @@ describe("supervision", () => {
 		expect(active).toEqual({ one: 0, two: 0 });
 	});
 
+	test("a declared folder that appears or goes restarts only its plugin", async () => {
+		const d = mkdirs("late-folder");
+		const late = path.join("/tmp", `pf-late-folder-${process.pid}-${Date.now()}`);
+		const reads: Record<string, string[]> = { one: [late], two: [] };
+		for (const id of ["one", "two"]) {
+			const pkg = path.join(d.pluginsDir, "node_modules", `punktfunk-plugin-${id}`);
+			write(
+				path.join(pkg, "package.json"),
+				JSON.stringify({
+					name: `punktfunk-plugin-${id}`,
+					main: "index.js",
+					punktfunk: { schema: 1, id, reads: reads[id] },
+				}),
+			);
+			write(path.join(pkg, "index.js"), "export default {};");
+		}
+		write(
+			path.join(d.pluginsDir, "package.json"),
+			JSON.stringify({
+				dependencies: { "punktfunk-plugin-one": "1.0.0", "punktfunk-plugin-two": "1.0.0" },
+			}),
+		);
+		const starts: Record<string, number> = { one: 0, two: 0 };
+		const fiber = Effect.runFork(
+			runner({
+				...d,
+				sandbox: "on",
+				configDir: d.dir,
+				grantPollInterval: "20 millis",
+				log: () => {},
+				sandboxProbe: () => ({ ok: true }),
+				sandboxRun: (_unit, manifest) =>
+					Effect.sync(() => {
+						starts[manifest.id as "one" | "two"] += 1;
+					}).pipe(Effect.andThen(Effect.never), Effect.as("plugin" as const)),
+			}),
+		);
+		try {
+			await waitFor(() => starts.one === 1 && starts.two === 1);
+			fs.mkdirSync(late);
+			await waitFor(() => starts.one === 2);
+			fs.rmdirSync(late);
+			await waitFor(() => starts.one === 3);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			expect(starts).toEqual({ one: 3, two: 1 });
+		} finally {
+			fs.rmSync(late, { recursive: true, force: true });
+			await Effect.runPromise(Fiber.interrupt(fiber));
+		}
+	});
+
 	test("shutdown stops every sandboxed plugin at once", async () => {
 		const d = mkdirs("stop-together");
 		const packages = ["one", "two"];

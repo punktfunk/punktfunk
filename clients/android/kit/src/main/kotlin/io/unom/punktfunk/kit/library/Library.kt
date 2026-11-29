@@ -175,6 +175,24 @@ data class GameEntry(
      */
     val storeLabel: Say get() = storeName ?: say(R.string.lib_store_other)
 
+    /**
+     * The poster badge. A `custom` entry names its [platform] where it has one: an emulator's ROM
+     * reads "Wii", not "Custom". Every other store keeps [storeLabel]. Same rule as
+     * `pf_client_core::library::badge_label`.
+     */
+    val badgeLabel: Say get() =
+        platform?.trim()?.takeIf { store == "custom" && it.isNotEmpty() }?.let(Say::Text) ?: storeLabel
+
+    /**
+     * The line under a tile's title: "Launcher" or [badgeLabel], then [stat] where the sort or the
+     * row has one for this title. The screen joins the parts with " · ". Same rule as
+     * `pf_client_core::library_rows::tile_meta`.
+     */
+    fun tileMeta(stat: String?): List<Say> = listOfNotNull(
+        if (isLauncher) say(R.string.lib_launcher) else badgeLabel,
+        stat?.takeIf { it.isNotEmpty() }?.let(Say::Text),
+    )
+
     /** Whether [store] is an id this build has a name for; an unknown one reads as "Game". */
     val hasStoreName: Boolean get() = storeName != null
 

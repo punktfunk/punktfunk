@@ -1,4 +1,5 @@
-//! Stored `audio_format` values, the settings-menu table, and the wire pair each value asks for.
+//! Stored `audio_format` values, the settings-menu tables of formats and channel counts, and
+//! the wire pair each format asks for.
 //!
 //! No session or decoder deps: the Android console shell renders the same row without the
 //! session pump. `session` re-exports these names.
@@ -53,6 +54,14 @@ pub const AUDIO_FORMATS: &[(&str, crate::settings::Label)] = &[
         AUDIO_FORMAT_LOSSLESS_1764,
         pf_l10n::client::player_audio_format_lossless1764,
     ),
+];
+
+/// `(channel count, label)` the Audio channels row offers, as `Settings::audio_channels` stores
+/// them. The host clamps the count to what it can capture.
+pub const AUDIO_CHANNELS: &[(u8, crate::settings::Label)] = &[
+    (2, pf_l10n::client::player_audio_channels_2),
+    (6, pf_l10n::client::player_audio_channels_6),
+    (8, pf_l10n::client::player_audio_channels_8),
 ];
 
 /// `(rate_hz, bits)` for a stored [`AUDIO_FORMATS`] value. `None` is Opus: send wire `0`/`0`,

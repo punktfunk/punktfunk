@@ -10,42 +10,17 @@ import UIKit
 import AppKit
 #endif
 
-/// The store-provenance badge (Steam vs. a user-curated custom entry) overlaid on a poster.
-struct StoreBadge: View {
-    /// Which store surfaced the entry, already resolved to a display name (`GameEntry.storeLabel`).
-    let label: String
-    /// A launcher entry (design D4) gets the brand fill, so "opens Steam" is legible at poster size
-    /// without reading the title.
-    var isLauncher: Bool = false
-
-    private var fill: AnyShapeStyle {
-        isLauncher ? AnyShapeStyle(Color.brand) : AnyShapeStyle(.ultraThinMaterial)
-    }
-
-    var body: some View {
-        Text(label)
-            .font(.geist(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(isLauncher ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(fill, in: Capsule())
-            .padding(6)
-    }
-}
-
 /// "This one is already running on the host" — the Resume affordance, overlaid on a poster.
 ///
 /// A badge rather than a changed button title because the grid's tiles have no titles to change:
-/// the poster *is* the control. A glyph, not a word: the grid's tiles go down to ~130 pt wide and
-/// already carry the store chip in the opposite corner.
+/// the poster *is* the control. A glyph, not a word: a phone's tiles are ~100 pt wide.
 struct RunningBadge: View {
     var body: some View {
         Image(systemName: "play.fill")
             .font(.geist(11, .semibold, relativeTo: .caption2))
             .foregroundStyle(.white)
-            // Semantic green rather than the brand violet: this is a state the host reports, not a
-            // Punktfunk surface, and it has to stay distinguishable from the launcher badge — which
-            // already owns the brand fill one corner away.
+            // Semantic green rather than the brand violet: a state the host reports, not a
+            // Punktfunk surface.
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(Color.green.opacity(0.85), in: Capsule())

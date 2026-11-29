@@ -5,16 +5,17 @@
 //! scope in view on every change, as it does the ring's. Rows, defaults and rules are
 //! `pf_client_core::shortcuts`.
 
-use super::quick_actions::{action_picker, describe, held_modifiers, key_name, unshifted_key_name};
+use super::quick_actions::{action_picker, held_modifiers, key_name, unshifted_key_name};
 use crate::trust::Settings;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use pf_client_core::overlay_actions::{
-    catalogue, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, RingPlatform, SlotId,
+    catalogue, describe, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, RingPlatform,
+    SlotId,
 };
 use pf_client_core::shortcuts::{
-    resolve, Action, Binding, Client, Conflict, Device, Group, Item, Press, Shortcuts, Trigger,
-    BUTTONS, MODIFIERS,
+    resolve, with_button, Action, Binding, Client, Conflict, Device, Group, Item, Press, Shortcuts,
+    Trigger, BUTTONS, MODIFIERS,
 };
 use pf_l10n::{client, common, desktop};
 use std::cell::{Cell, RefCell};
@@ -183,21 +184,12 @@ fn lines(s: &Shortcuts, cfg: &OverlayConfig) -> Vec<(Group, Vec<Line>)> {
                 };
                 out.push(Line::Binding(i));
                 if matches!(item.keys, Press::Either(..)) {
-                    out.extend(partner(s, i).map(Line::Binding));
+                    out.extend(s.partner(i).map(Line::Binding));
                 }
             }
             (g, out)
         })
         .collect()
-}
-
-/// The binding an `Either` row names second: the next press of the same action on the device.
-fn partner(s: &Shortcuts, i: usize) -> Option<usize> {
-    let b = &s.bindings[i];
-    (i + 1..s.bindings.len()).find(|&j| {
-        let o = &s.bindings[j];
-        o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
-    })
 }
 
 /// An action's name, and why it does nothing here when it does not.
@@ -206,7 +198,7 @@ fn action_text(action: &Action, cfg: &OverlayConfig) -> (String, String) {
     match action {
         Action::Ring => (client::ring_open_ring().into(), String::new()),
         Action::Slot(SlotId::Shortcut(id)) if cfg.shortcut(id).is_none() => (action.id(), gone()),
-        Action::Slot(slot) => describe(cfg, slot),
+        Action::Slot(slot) => describe(cfg, RingPlatform::Desktop, slot),
         Action::Unknown(id) => (id.clone(), gone()),
     }
 }
@@ -427,26 +419,6 @@ fn key_trigger(held: &[String], key: &str) -> Trigger {
             .collect(),
         key: key.into(),
     }
-}
-
-/// `trigger` with `bit` pressed or let go, in the order chosen. One button is a hold; a
-/// second one starts as a press.
-fn with_button(trigger: Option<&Trigger>, bit: u32, on: bool) -> Option<Trigger> {
-    let (mut buttons, hold) = match trigger {
-        Some(Trigger::Pad { buttons, hold }) => (buttons.clone(), *hold),
-        _ => (Vec::new(), false),
-    };
-    let was = buttons.len();
-    buttons.retain(|&b| b != bit);
-    if on {
-        buttons.push(bit);
-    }
-    let hold = match buttons.len() {
-        0 => return None,
-        1 => true,
-        _ => hold && was > 1,
-    };
-    Some(Trigger::Pad { buttons, hold })
 }
 
 /// One shortcut being edited.
@@ -933,30 +905,13 @@ mod tests {
         );
     }
 
-    /// Recording keeps Ctrl, Alt and Shift in order and drops Win; choosing makes one button a
-    /// hold and a second a press.
+    /// Recording keeps Ctrl, Alt and Shift in order and drops Win.
     #[test]
-    fn recorded_keys_and_chosen_buttons_make_triggers() {
+    fn recorded_keys_make_a_trigger() {
         let held: Vec<String> = ["shift", "win", "ctrl"].map(String::from).into();
         assert_eq!(
             key_trigger(&held, "k").label(Client::Desktop),
             "Ctrl+Shift+K"
-        );
-        let select = button_bit("select").unwrap();
-        let a = button_bit("a").unwrap();
-        let one = with_button(None, select, true);
-        assert_eq!(
-            one.as_ref().map(|t| t.label(Client::Desktop)).as_deref(),
-            Some("Hold Select")
-        );
-        let two = with_button(one.as_ref(), a, true);
-        assert_eq!(
-            two.as_ref().map(|t| t.label(Client::Desktop)).as_deref(),
-            Some("Select + A")
-        );
-        assert_eq!(
-            with_button(with_button(None, a, true).as_ref(), a, false),
-            None
         );
     }
 

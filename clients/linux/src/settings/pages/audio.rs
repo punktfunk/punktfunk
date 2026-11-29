@@ -12,26 +12,16 @@ use pf_l10n::client;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The channel count behind a row of the Audio channels picker.
+/// The channel count behind a row of the Audio channels picker; a row past the list is stereo.
 fn channel_count(i: u32) -> u8 {
-    match i {
-        1 => 6,
-        2 => 8,
-        _ => 2,
-    }
+    AUDIO_CHANNELS.get(i as usize).map_or(2, |&(n, _)| n)
 }
 
 pub fn audio(b: &mut Build) {
     let mut p = b.page(Page::Audio, "audio-volume-high-symbolic");
     let g = p.group("", client::prefs_applies_next_session());
-    let channels = b.choice(
-        &spec::AUDIO_CHANNELS,
-        &[
-            client::player_audio_channels_2(),
-            client::player_audio_channels_6(),
-            client::player_audio_channels_8(),
-        ],
-    );
+    let names: Vec<&str> = AUDIO_CHANNELS.iter().map(|(_, l)| l()).collect();
+    let channels = b.choice(&spec::AUDIO_CHANNELS, &names);
     let labels: Vec<&str> = AUDIO_FORMATS.iter().map(|(_, l)| l()).collect();
     let format = b.choice(&spec::AUDIO_FORMAT, &labels);
     {

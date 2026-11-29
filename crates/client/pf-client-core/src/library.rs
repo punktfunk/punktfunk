@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
+#[cfg(any(desktop, test))]
+use std::time::Duration;
 #[cfg(desktop)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Matches host `mgmt::DEFAULT_PORT`. Discovered hosts override via mDNS `mgmt`
 /// TXT (`DiscoveredHost::mgmt_port`); a saved host that is not advertising falls
@@ -210,6 +212,15 @@ pub fn store_label(store: &str) -> &'static str {
     store_key_label(store_key(store))
 }
 
+/// The poster badge. A `custom` entry names its platform where it has one: an emulator's
+/// ROM reads `Wii`, not "Custom". Every other store keeps its brand.
+pub fn badge_label<'a>(store: &str, platform: Option<&'a str>) -> &'a str {
+    match platform.map(str::trim) {
+        Some(p) if store == "custom" && !p.is_empty() => p,
+        _ => store_label(store),
+    }
+}
+
 /// [`store_key`] of a store this build does not know.
 pub(crate) const UNKNOWN_STORE: &str = "Game";
 const CUSTOM_STORE: &str = "Custom";
@@ -257,7 +268,7 @@ impl GameEntry {
 }
 
 /// Classified so the UI can tell "not paired" from "wrong pin" from "down".
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum LibraryError {
     /// Host rejected the client cert — this device is not on the paired list.
     NotPaired,
@@ -291,18 +302,19 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
     }
 }
 
-/// mTLS agent: client cert from `identity`, server checked by `pin`.
-/// `pin = None` is TOFU (accept any cert), same as the QUIC connect.
+/// mTLS agent: client cert from `identity`, server checked by `pin`. A host with no pin has
+/// no certificate to be checked against, so no call goes out to it: it fails as not paired.
 #[cfg(desktop)]
 pub fn agent(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<ureq::Agent, LibraryError> {
     use rustls::pki_types::pem::PemObject;
+    let pin = pin.ok_or(LibraryError::NotPaired)?;
     let bad =
         |what: &str, e: &dyn std::fmt::Display| LibraryError::Unreachable(format!("{what}: {e}"));
-    let builder = punktfunk_core::tls::pinned_builder(punktfunk_core::tls::PinVerify::new(pin))
-        .map_err(|e| bad("tls config", &e))?;
+    let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
+    let builder = punktfunk_core::tls::pinned_builder(verify).map_err(|e| bad("tls config", &e))?;
     let cert = rustls::pki_types::CertificateDer::from_pem_slice(identity.0.as_bytes())
         .map_err(|e| bad("client cert pem", &e))?;
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(identity.1.as_bytes())
@@ -322,12 +334,15 @@ pub fn agent(
 }
 
 /// One answer of `GET /api/v1/library/page`. `total`, `platforms` and `not_installed` stay
-/// undecoded: every shell collates the whole catalog itself.
+/// undecoded: every shell collates the whole catalog itself. `event_seq` is absent from a host
+/// that has no library change route.
 #[derive(Deserialize)]
 struct LibraryPage<T> {
     items: Vec<T>,
     #[serde(default)]
     next_cursor: Option<String>,
+    #[serde(default)]
+    event_seq: Option<u64>,
 }
 
 /// Titles a request: the host's ceiling for one page.
@@ -340,15 +355,28 @@ const MAX_PAGES: usize = 500;
 /// the cursor of the page before and answers one page's body; `bad_reply` words a body
 /// that does not decode. Any page failing fails the walk: half a catalog is not one.
 pub fn walk_pages<T: serde::de::DeserializeOwned, E>(
-    mut get: impl FnMut(Option<&str>) -> Result<String, E>,
+    get: impl FnMut(Option<&str>) -> Result<String, E>,
     bad_reply: impl Fn(String) -> E,
 ) -> Result<Vec<T>, E> {
+    walk_pages_with_seq(get, bad_reply).map(|(games, _)| games)
+}
+
+/// [`walk_pages`], with the first page's `event_seq`: the oldest of the walk, so a library
+/// watch from it misses no change made while later pages were read.
+pub fn walk_pages_with_seq<T: serde::de::DeserializeOwned, E>(
+    mut get: impl FnMut(Option<&str>) -> Result<String, E>,
+    bad_reply: impl Fn(String) -> E,
+) -> Result<(Vec<T>, Option<u64>), E> {
     let mut games = Vec::new();
+    let mut seq = None;
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let body = get(cursor.as_deref())?;
         let page: LibraryPage<T> =
             serde_json::from_str(&body).map_err(|e| bad_reply(format!("bad JSON: {e}")))?;
+        if cursor.is_none() {
+            seq = page.event_seq;
+        }
         games.extend(page.items);
         match page.next_cursor {
             // A cursor that does not move would ask for the same page forever.
@@ -358,7 +386,7 @@ pub fn walk_pages<T: serde::de::DeserializeOwned, E>(
             _ => break,
         }
     }
-    Ok(games)
+    Ok((games, seq))
 }
 
 /// How long the stream port gets to answer a management connection before HTTPS is asked.
@@ -524,8 +552,20 @@ pub(crate) fn query_value(s: &str) -> String {
 /// `clients/shared/library-profile-vectors.json` pins this here, in Swift and in Kotlin.
 pub fn fetch_catalog(
     profile: Option<&str>,
-    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+    get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
 ) -> Result<(Vec<GameEntry>, Option<&str>), LibraryError> {
+    fetch_catalog_with_seq(profile, get).map(|(games, profile, _)| (games, profile))
+}
+
+/// A fetched catalog, the profile it was fetched as, and where a library watch starts.
+pub type Fetched<'p> = (Vec<GameEntry>, Option<&'p str>, Option<u64>);
+
+/// [`fetch_catalog`], with where a library watch starts: the first page's `event_seq` in the
+/// walk that stood. `None` from a host without the change route, or one that answered whole.
+pub fn fetch_catalog_with_seq(
+    profile: Option<&str>,
+    mut get: impl FnMut(&str) -> Result<(u16, Vec<u8>), LibraryError>,
+) -> Result<Fetched<'_>, LibraryError> {
     let gone = std::cell::Cell::new(false);
     let mut walk = |profile: Option<&str>| {
         let mut body = |mut path: String| {
@@ -541,7 +581,7 @@ pub fn fetch_catalog(
             let body = Reply { status, body }.ok()?;
             Ok(String::from_utf8_lossy(&body).into_owned())
         };
-        let paged = walk_pages(
+        let paged = walk_pages_with_seq(
             |cursor| {
                 let mut path = format!("/api/v1/library/page?limit={PAGE_LIMIT}");
                 if let Some(c) = cursor {
@@ -555,15 +595,16 @@ pub fn fetch_catalog(
         match paged {
             Err(LibraryError::NotPaired | LibraryError::Http(404)) if !gone.get() => {
                 let all = body("/api/v1/library".into())?;
-                serde_json::from_str(&all)
-                    .map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")))
+                let whole = serde_json::from_str(&all);
+                let whole = whole.map_err(|e| LibraryError::Unreachable(format!("bad JSON: {e}")));
+                whole.map(|games| (games, None))
             }
             walked => walked,
         }
     };
     match walk(profile) {
-        Err(_) if gone.replace(false) => walk(None).map(|games| (games, None)),
-        walked => walked.map(|games| (games, profile)),
+        Err(_) if gone.replace(false) => walk(None).map(|(games, seq)| (games, None, seq)),
+        walked => walked.map(|(games, seq)| (games, profile, seq)),
     }
 }
 
@@ -578,12 +619,36 @@ pub fn fetch_games<'p>(
     pin: Option<[u8; 32]>,
     profile: Option<&'p str>,
 ) -> Result<(Vec<GameEntry>, Option<&'p str>), LibraryError> {
-    let https = agent(identity, pin)?;
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
-    fetch_catalog(profile, |path| {
-        let reply = api.call(&https, "GET", path, None)?;
-        Ok((reply.status, reply.body))
-    })
+    api.fetch_games_with_seq(profile)
+        .map(|(games, profile, _)| (games, profile))
+}
+
+#[cfg(desktop)]
+impl HostApi {
+    /// [`fetch_games`] with where a library watch starts ([`fetch_catalog_with_seq`]).
+    pub fn fetch_games_with_seq<'p>(
+        &self,
+        profile: Option<&'p str>,
+    ) -> Result<Fetched<'p>, LibraryError> {
+        let https = agent(&self.identity, self.pin)?;
+        fetch_catalog_with_seq(profile, |path| {
+            let reply = self.call(&https, "GET", path, None)?;
+            Ok((reply.status, reply.body))
+        })
+    }
+
+    /// A watch on this host's library from `since`, the seq [`Self::fetch_games_with_seq`]
+    /// answered. `None` with no stream port or pin: the watch runs over the stream port alone.
+    pub fn watch(&self, since: u64) -> Option<punktfunk_core::client::library_watch::LibraryWatch> {
+        use punktfunk_core::client::library_watch::LibraryWatch;
+        let pin = self.pin.filter(|_| self.stream_port != 0)?;
+        let id = (self.identity.0.as_str(), self.identity.1.as_str());
+        let watch = LibraryWatch::open(self.dial(), self.stream_port, id, Some(pin), since);
+        watch
+            .inspect_err(|e| tracing::debug!(error = %e, "library watch did not start"))
+            .ok()
+    }
 }
 
 /// One title currently launched, from `GET /api/v1/status`. Partial
@@ -1191,6 +1256,134 @@ pub fn fetch_status(
     get_json::<HostStatus>(addr, mgmt_port, stream_port, identity, pin, path)
 }
 
+/// One step of a shelf's open, in the order [`open_shelf`] hands them out.
+#[derive(Debug)]
+pub enum ShelfStep<'a> {
+    /// The catalog this device last stored for the shelf, before the host is asked.
+    Cached(&'a [GameEntry]),
+    /// The host is being woken: after the first magic packet, then after each silent ask.
+    Waking,
+    /// The host's catalog, already stored on disk.
+    Live(&'a [GameEntry]),
+    /// What the host has up, read after its catalog.
+    Running(&'a [RunningGame]),
+    /// The host did not answer with a catalog; the cached shelf stays.
+    Offline(&'a LibraryError),
+    /// The host did not answer with a catalog, and none is cached.
+    Failed(&'a LibraryError),
+}
+
+/// What an open of a shelf reaches outside itself: the host, the magic packet and the clock.
+/// [`open_shelf`] hands in the real ones; the shelf table hands in a script.
+#[cfg(any(desktop, test))]
+struct ShelfIo<'o> {
+    /// The host's catalog, stored on disk when it answers.
+    catalog: &'o mut dyn FnMut() -> Result<Vec<GameEntry>, LibraryError>,
+    running: &'o mut dyn FnMut() -> Vec<RunningGame>,
+    /// A magic packet to these MACs.
+    packet: &'o mut dyn FnMut(&[String]),
+    /// How long the open has run.
+    elapsed: &'o mut dyn FnMut() -> Duration,
+    sleep: &'o mut dyn FnMut(Duration),
+}
+
+/// [`open_shelf`] over `io`. `cached` is the stored catalog; an empty one is none.
+#[cfg(any(desktop, test))]
+fn open_on(
+    host: &crate::connect::HostTarget,
+    cached: Option<Vec<GameEntry>>,
+    wake: bool,
+    io: ShelfIo<'_>,
+    each: &mut dyn FnMut(ShelfStep) -> bool,
+) {
+    use crate::connect::{WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS};
+    let cached = cached.filter(|games| !games.is_empty());
+    if let Some(games) = &cached {
+        if !each(ShelfStep::Cached(games)) {
+            return;
+        }
+    }
+    let waking = wake && !host.mac.is_empty();
+    if waking {
+        (io.packet)(&host.mac);
+        if !each(ShelfStep::Waking) {
+            return;
+        }
+    }
+    let resend = Duration::from_secs(WAKE_RESEND_SECS);
+    let mut sent = Duration::ZERO;
+    let answer = loop {
+        let e = match (io.catalog)() {
+            Ok(games) => break Ok(games),
+            Err(e) => e,
+        };
+        // A refusal stays a refusal however long it is asked: only silence is waited out.
+        let silent = matches!(e, LibraryError::Unreachable(_));
+        if !waking || !silent || (io.elapsed)() >= Duration::from_secs(WAKE_TIMEOUT_SECS) {
+            break Err(e);
+        }
+        if !each(ShelfStep::Waking) {
+            return;
+        }
+        if (io.elapsed)().saturating_sub(sent) >= resend {
+            (io.packet)(&host.mac);
+            sent = (io.elapsed)();
+        }
+        (io.sleep)(resend);
+    };
+    match &answer {
+        Ok(games) => {
+            if each(ShelfStep::Live(games)) {
+                each(ShelfStep::Running(&(io.running)()));
+            }
+        }
+        Err(e) if cached.is_some() => {
+            each(ShelfStep::Offline(e));
+        }
+        Err(e) => {
+            each(ShelfStep::Failed(e));
+        }
+    }
+}
+
+/// Open `host`'s shelf as `profile`, on this thread: the cached catalog first, then the host's,
+/// stored on disk, then what the host has up. With `wake` (Auto-wake) and a MAC on the target,
+/// a magic packet goes out first, and a silent host is asked again every [`WAKE_RESEND_SECS`]
+/// for [`WAKE_TIMEOUT_SECS`]; a refusal is asked once. `each` takes every step and returns
+/// `false` once a newer open owns the shelf, which ends this one.
+///
+/// [`WAKE_RESEND_SECS`]: crate::connect::WAKE_RESEND_SECS
+/// [`WAKE_TIMEOUT_SECS`]: crate::connect::WAKE_TIMEOUT_SECS
+#[cfg(desktop)]
+pub fn open_shelf(
+    host: &crate::connect::HostTarget,
+    profile: Option<&str>,
+    identity: &(String, String),
+    wake: bool,
+    mut each: impl FnMut(ShelfStep) -> bool,
+) {
+    let fp = host.pin();
+    let pin = fp.and_then(crate::trust::parse_hex32);
+    let mgmt = host.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT);
+    let cached = fp.and_then(|fp| crate::library_cache::load(fp, profile));
+    let started = Instant::now();
+    let io = ShelfIo {
+        catalog: &mut || {
+            let (games, served) = fetch_games(&host.addr, mgmt, host.port, identity, pin, profile)?;
+            // Stored before the shelf shows it: a title's launch reads its overrides from here.
+            if let Some(fp) = fp {
+                crate::library_cache::store(fp, served, &games);
+            }
+            Ok(games)
+        },
+        running: &mut || fetch_running(&host.addr, mgmt, host.port, identity, pin),
+        packet: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
+        elapsed: &mut || started.elapsed(),
+        sleep: &mut std::thread::sleep,
+    };
+    open_on(host, cached.map(|c| c.games), wake, io, &mut each);
+}
+
 /// A process-wide list per host fingerprint, so every tile, shelf and menu reading it
 /// agrees. [`FpCache::refresh`] fetches on a worker at most once a `ttl`, stamping the
 /// entry before the request so a hung host cannot spawn a worker per tick.
@@ -1315,6 +1508,23 @@ pub fn now_playing(fp_hex: &str) -> String {
 pub fn refresh_running(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &str) {
     let ports = (mgmt_port, stream_port);
     RUNNING.refresh(addr, ports, fp_hex, fetch_running, RunningGame::is_up);
+}
+
+/// Keep each paired host that `online` says answers warm: its own actions, its screens and
+/// what it has up, asked at the port `mgmt_port` names, so a menu, a page or a status is built
+/// from a settled answer. Every cache is TTL-gated and fetches on a worker.
+#[cfg(desktop)]
+pub fn refresh_host_state(
+    hosts: &[crate::trust::KnownHost],
+    online: impl Fn(&crate::trust::KnownHost) -> bool,
+    mgmt_port: impl Fn(&crate::trust::KnownHost) -> u16,
+) {
+    for k in hosts.iter().filter(|k| k.paired && online(k)) {
+        let mgmt = mgmt_port(k);
+        crate::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        crate::display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
+    }
 }
 
 /// What this host last said it has up, from the [`refresh_running`] cache.
@@ -1615,6 +1825,18 @@ mod tests {
         );
     }
 
+    /// A host with no pin has no certificate to be checked against: no call goes out, and the
+    /// caller reads it as not paired, whatever the identity holds.
+    #[cfg(desktop)]
+    #[test]
+    fn a_management_call_needs_the_hosts_pin() {
+        let identity = (String::new(), String::new());
+        assert!(matches!(
+            agent(&identity, None),
+            Err(LibraryError::NotPaired)
+        ));
+    }
+
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that
     /// could not be reached.
     #[cfg(desktop)]
@@ -1649,6 +1871,150 @@ mod tests {
 
     fn row(json: &str) -> RunningGame {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// One open over a scripted host: each ask takes 8 s and pops the next answer (`Ok(n)` is a
+    /// catalog of `n` titles), a sleep moves the clock, and `each` refuses its call number
+    /// `stop`, counted from 0. The steps seen, a repeat shown once, the asks made, and the second
+    /// each packet went out at.
+    fn open_script(
+        cached: Option<usize>,
+        (wake, mac): (bool, bool),
+        answers: Vec<Result<usize, LibraryError>>,
+        stop: Option<usize>,
+    ) -> (Vec<String>, usize, Vec<u64>) {
+        let titles = |n: usize| -> Vec<GameEntry> {
+            let title =
+                |i| serde_json::json!({"id": format!("t{i}"), "store": "steam", "title": "T"});
+            (0..n)
+                .map(|i| serde_json::from_value(title(i)).unwrap())
+                .collect()
+        };
+        let mut host = crate::connect::HostTarget::typed("Desk".into(), "10.0.0.5".into(), 47984);
+        if mac {
+            host.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+        }
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut answers = std::collections::VecDeque::from(answers);
+        let (mut asks, mut packets, mut steps, mut calls) = (0, Vec::new(), Vec::new(), 0);
+        let io = ShelfIo {
+            catalog: &mut || {
+                asks += 1;
+                clock.set(clock.get() + Duration::from_secs(8));
+                answers
+                    .pop_front()
+                    .expect("an answer for each ask")
+                    .map(titles)
+            },
+            running: &mut || vec![row(r#"{"app_id":"t0","state":"running"}"#)],
+            // The packet goes to the MACs of the target the shelf opens (d6601f7ebc).
+            packet: &mut |macs| {
+                assert_eq!(macs, host.mac);
+                packets.push(clock.get().as_secs());
+            },
+            elapsed: &mut || clock.get(),
+            sleep: &mut |d| clock.set(clock.get() + d),
+        };
+        open_on(&host, cached.map(titles), wake, io, &mut |step| {
+            let label = match step {
+                ShelfStep::Cached(g) => format!("cached {}", g.len()),
+                ShelfStep::Waking => "waking".into(),
+                ShelfStep::Live(g) => format!("live {}", g.len()),
+                ShelfStep::Running(r) => format!("running {}", r.len()),
+                ShelfStep::Offline(_) => "offline".into(),
+                ShelfStep::Failed(_) => "failed".into(),
+            };
+            if steps.last() != Some(&label) {
+                steps.push(label);
+            }
+            calls += 1;
+            stop != Some(calls - 1)
+        });
+        (steps, asks, packets)
+    }
+
+    /// Every open of a shelf, against a host that answers, stays silent or refuses. A row: why,
+    /// the cached titles, (Auto-wake, a MAC), the host's answers, the step a newer open refuses,
+    /// then the steps seen, the asks and the second each packet went out at.
+    #[test]
+    fn open_shelf_table() {
+        let silent = || Err(LibraryError::Unreachable("no route to host".into()));
+        let (off, on, no_mac) = ((false, true), (true, true), (true, false));
+        let rows = vec![
+            (
+                "the cached shelf, then the host's, then what it has up",
+                (Some(2), off, vec![Ok(3)], None),
+                (vec!["cached 2", "live 3", "running 1"], 1, vec![]),
+            ),
+            (
+                "Auto-wake off: no packet, one ask, the cached shelf stays (7d3e2605d8)",
+                (Some(2), off, vec![silent()], None),
+                (vec!["cached 2", "offline"], 1, vec![]),
+            ),
+            (
+                "no MAC: no packet, one ask",
+                (None, no_mac, vec![silent()], None),
+                (vec!["failed"], 1, vec![]),
+            ),
+            (
+                "an empty cache is no cache",
+                (Some(0), off, vec![silent()], None),
+                (vec!["failed"], 1, vec![]),
+            ),
+            (
+                "a silent waking host is asked across the wake window",
+                (Some(1), on, (0..7).map(|_| silent()).collect(), None),
+                (
+                    vec!["cached 1", "waking", "offline"],
+                    7,
+                    vec![0, 8, 22, 36, 50, 64, 78],
+                ),
+            ),
+            (
+                "a waking host that answers fills the shelf",
+                (Some(1), on, vec![silent(), silent(), Ok(4)], None),
+                (
+                    vec!["cached 1", "waking", "live 4", "running 1"],
+                    3,
+                    vec![0, 8, 22],
+                ),
+            ),
+            (
+                "a refusal is not waited out",
+                (None, on, vec![Err(LibraryError::NotPaired)], None),
+                (vec!["waking", "failed"], 1, vec![0]),
+            ),
+            (
+                "an error status is not waited out either",
+                (Some(1), on, vec![Err(LibraryError::Http(500))], None),
+                (vec!["cached 1", "waking", "offline"], 1, vec![0]),
+            ),
+            (
+                "a newer open ends this one before it asks",
+                (Some(2), on, vec![], Some(0)),
+                (vec!["cached 2"], 0, vec![]),
+            ),
+            (
+                "a newer open ends a wait before its first ask",
+                (None, on, vec![], Some(0)),
+                (vec!["waking"], 0, vec![0]),
+            ),
+            (
+                "a newer open ends a wait between its asks",
+                (None, on, vec![silent()], Some(1)),
+                (vec!["waking"], 1, vec![0]),
+            ),
+            (
+                "a newer open drops what the host has up (3aa204daa2)",
+                (None, off, vec![Ok(2)], Some(0)),
+                (vec!["live 2"], 1, vec![]),
+            ),
+        ];
+        for (why, (cached, wake, answers, stop), (steps, asks, packets)) in rows {
+            let steps = steps.into_iter().map(String::from).collect();
+            let seen = open_script(cached, wake, answers, stop);
+            assert_eq!(seen, (steps, asks, packets), "{why}");
+        }
     }
 
     /// Only a game this device launched and still streams is the in-stream End game's.
@@ -2152,6 +2518,8 @@ mod tests {
         #[serde(rename = "as")]
         served: Option<String>,
         ids: Option<Vec<String>>,
+        #[serde(default)]
+        event_seq: Option<u64>,
     }
 
     #[test]
@@ -2161,18 +2529,23 @@ mod tests {
         assert!(!v.cases.is_empty());
         for c in v.cases {
             let mut asked = Vec::new();
-            let shown = fetch_catalog(c.pick.as_deref(), |path| {
+            let shown = fetch_catalog_with_seq(c.pick.as_deref(), |path| {
                 asked.push(path.to_string());
                 Ok(c.host.get(path).map_or((404, Vec::new()), |a| {
                     (a.status, a.body.to_string().into_bytes())
                 }))
             });
             assert_eq!(asked, c.expect.asked, "{}: asked", c.name);
-            let served = shown.as_ref().ok().and_then(|(_, p)| p.map(str::to_string));
+            let served = shown
+                .as_ref()
+                .ok()
+                .and_then(|(_, p, _)| p.map(str::to_string));
             assert_eq!(served, c.expect.served, "{}: as", c.name);
+            let seq = shown.as_ref().ok().and_then(|(.., seq)| *seq);
+            assert_eq!(seq, c.expect.event_seq, "{}: event_seq", c.name);
             let shown = shown
                 .ok()
-                .map(|(g, _)| g.into_iter().map(|g| g.id).collect());
+                .map(|(g, ..)| g.into_iter().map(|g| g.id).collect());
             assert_eq!(shown, c.expect.ids, "{}: ids", c.name);
         }
     }

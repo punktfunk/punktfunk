@@ -40,6 +40,8 @@ enum Action {
     HomeScreen,
     /// The title's link as a launcher file a frontend opens. Android off TV only.
     LauncherFile,
+    /// A launcher file for each title of the host, in one folder. Android off TV only.
+    LauncherFiles,
     Details,
     Unpin,
     Pair,
@@ -264,7 +266,7 @@ impl CardMenu {
                 device.platform,
                 Platform::Desktop | Platform::Android | Platform::Apple
             ),
-            Action::HomeScreen | Action::LauncherFile => handheld,
+            Action::HomeScreen | Action::LauncherFile | Action::LauncherFiles => handheld,
             _ => true,
         });
         rows
@@ -359,6 +361,7 @@ impl CardMenu {
                 | Action::SpeedTest
                 | Action::Clipboard
                 | Action::Wake
+                | Action::LauncherFiles
         )
     }
 
@@ -392,6 +395,9 @@ impl CardMenu {
         if host.paired && host.id.is_some() {
             a.push(Action::MakeDefault);
         }
+        if host.paired {
+            a.push(Action::LauncherFiles);
+        }
         a.push(Action::Pair);
         if host.paired {
             a.push(Action::Unpair);
@@ -414,7 +420,8 @@ impl CardMenu {
             | Action::Clipboard
             | Action::KeepAddress
             | Action::Edit
-            | Action::MakeDefault => Section::Connection,
+            | Action::MakeDefault
+            | Action::LauncherFiles => Section::Connection,
             Action::Pair | Action::Unpair => Section::Pairing,
             Action::Wake | Action::Host(_) => Section::Power,
             Action::SendLogs => Section::Logs,
@@ -433,7 +440,7 @@ impl CardMenu {
             Action::Wake => "power",
             Action::CopyLink => "link",
             Action::HomeScreen => "house",
-            Action::LauncherFile => "save",
+            Action::LauncherFile | Action::LauncherFiles => "save",
             Action::Clipboard => "copy",
             Action::KeepAddress => "pin",
             Action::Details => "info",
@@ -513,6 +520,7 @@ impl CardMenu {
             Action::CopyLink => pf_l10n::client::hostcard_copy_link().into(),
             Action::HomeScreen => pf_l10n::client::link_home_screen().into(),
             Action::LauncherFile => pf_l10n::client::link_launcher_file().into(),
+            Action::LauncherFiles => pf_l10n::client::link_launcher_files().into(),
             Action::Details => pf_l10n::client::hostcard_details().into(),
             Action::Unpin => pf_l10n::client::hostcard_unpin_card().into(),
             Action::Pair if self.host().paired => {
@@ -810,6 +818,14 @@ impl CardMenu {
                             _ => OverlayAction::SaveLauncherFile { url, title },
                         });
                     }
+                    None => fx.toast = Some(pf_l10n::console::console_card_not_saved_body().into()),
+                }
+                fx.pop();
+            }
+            // No toast: the OS's folder picker follows, and the shell reports what it wrote.
+            Action::LauncherFiles => {
+                match self.link(store) {
+                    Some(url) => fx.action = Some(OverlayAction::SaveLauncherFiles { url }),
                     None => fx.toast = Some(pf_l10n::console::console_card_not_saved_body().into()),
                 }
                 fx.pop();
@@ -2288,6 +2304,68 @@ mod tests {
             "the desktop's file is its host's link, named after it: {:?}",
             fx.action
         );
+    }
+
+    /// An Android handheld's host details offer a launcher file for every title, on the
+    /// Connection tab; a TV and the desktop do not. The row hands the OS the host's link.
+    #[test]
+    fn android_saves_a_launcher_file_for_every_title_of_a_host() {
+        use pf_client_core::trust::{KnownHost, KnownHosts, Settings};
+        let phone = Device {
+            platform: Platform::Android,
+            ..Device::test()
+        };
+        let tv = Device {
+            tv: true,
+            ..phone.clone()
+        };
+        let sections = details(&host()).sections(crate::store::file_store());
+        let tab = sections
+            .iter()
+            .position(|s| *s == Section::Connection)
+            .unwrap();
+        let connection = CardMenu {
+            tab,
+            ..details(&host())
+        };
+        assert!(rows_on(&connection, &phone).contains(&Action::LauncherFiles));
+        assert!(!rows_on(&connection, &tv).contains(&Action::LauncherFiles));
+        assert!(!rows_on(&connection, &Device::test()).contains(&Action::LauncherFiles));
+
+        let store = std::sync::Arc::new(crate::store::SnapshotStore::new(
+            Settings::default(),
+            Vec::new(),
+        ));
+        store.set_known_hosts(KnownHosts {
+            hosts: vec![KnownHost {
+                name: "Desk".into(),
+                addr: "10.0.0.5".into(),
+                port: 9777,
+                fp_hex: "aa".into(),
+                paired: true,
+                ..Default::default()
+            }],
+        });
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            store: store.as_ref(),
+            device: &phone,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut fx = Outbox::default();
+        CardMenu {
+            tab,
+            ..details(&host())
+        }
+        .run(Action::LauncherFiles, &mut ctx, &mut fx);
+        assert!(
+            matches!(&fx.action, Some(OverlayAction::SaveLauncherFiles { url })
+                if url.starts_with("punktfunk://connect/") && !url.contains("launch=")),
+            "the folder takes the host's link: {:?}",
+            fx.action
+        );
+        assert!(fx.toast.is_none() && matches!(fx.nav, Some(Nav::Pop)));
     }
 
     /// The Screen tab sits between Presets and Connection. An older host's rows come in its

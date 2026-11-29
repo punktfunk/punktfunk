@@ -27,6 +27,7 @@ import {
 	Scope,
 } from "effect";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PunktfunkHost } from "./client.js";
@@ -34,7 +35,13 @@ import { discoverUnits } from "./discover.js";
 import { layer as hostLayer } from "./effect.js";
 import { type ConnectOptions, configDir } from "./config.js";
 import { connect, type PluginDef, type Punktfunk } from "./index.js";
-import { grantedPorts, grantedRoots, type PluginManifest, sandboxProbe } from "./sandbox.js";
+import {
+	grantedPorts,
+	grantedRoots,
+	optionalBinds,
+	type PluginManifest,
+	sandboxProbe,
+} from "./sandbox.js";
 import { pluginToken, runSandboxed } from "./runner-linux.js";
 import { defaultLog, type LogSink, type RunnerLogLevel } from "./runner-log.js";
 import { runSeatbelt } from "./runner-macos.js";
@@ -334,28 +341,23 @@ export const runOneUnit = (
 	);
 };
 
-type FileStamp = { mtimeMs: number; size: number } | undefined;
-
-/** The grants file's rename-safe polling stamp; absence is a stable state too. */
-const grantFileStamp = (config: string): FileStamp => {
-	try {
-		const stat = fs.statSync(path.join(config, "plugin-run", "plugin-grants.json"));
-		return { mtimeMs: stat.mtimeMs, size: stat.size };
-	} catch {
-		return undefined;
-	}
-};
-
-const sameStamp = (a: FileStamp, b: FileStamp): boolean =>
-	a === undefined ? b === undefined : b !== undefined && a.mtimeMs === b.mtimeMs && a.size === b.size;
-
-/** What the operator granted a unit: its folders, and its ports on this computer. */
+/**
+ * What a unit's sandbox reaches: the folders the operator granted, its ports on this computer,
+ * and which of its optional folders exist ({@link optionalBinds}).
+ */
 const grantKey = (config: string, unit: Unit): string => {
 	const id = unit.manifest?.id ?? unit.name;
-	return JSON.stringify([grantedRoots(config, id), grantedPorts(config, id)]);
+	const roots = grantedRoots(config, id);
+	const paths = { home: os.homedir(), configDir: config };
+	const present = unit.manifest
+		? optionalBinds(unit.manifest, paths, roots)
+				.map((bind) => bind.path)
+				.filter((p) => fs.existsSync(p))
+		: [];
+	return JSON.stringify([roots, grantedPorts(config, id), present]);
 };
 
-/** Poll effective grants and replace only the supervisor whose roots changed. */
+/** Poll what each unit's sandbox reaches and replace only the supervisor whose access changed. */
 const watchGrantChanges = (
 	config: string,
 	units: Unit[],
@@ -364,14 +366,10 @@ const watchGrantChanges = (
 	log: LogSink,
 ) => {
 	const grantKeys = new Map(units.map((unit) => [unit.name, grantKey(config, unit)]));
-	let stamp = grantFileStamp(config);
 	return Effect.forever(
 		Effect.sleep(options.grantPollInterval ?? "2 seconds").pipe(
 			Effect.andThen(
 				Effect.gen(function* () {
-					const nextStamp = grantFileStamp(config);
-					if (sameStamp(stamp, nextStamp)) return;
-					stamp = nextStamp;
 					for (const unit of units) {
 						const nextKey = grantKey(config, unit);
 						if (grantKeys.get(unit.name) === nextKey) continue;

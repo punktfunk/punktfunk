@@ -8,7 +8,7 @@ use std::time::Duration;
 /// through) that fades in and out — the card itself never changes size, so nothing shifts.
 fn option_card(
     w: &Wizard,
-    cx: &ViewContext<'_, Wizard>,
+    cx: &ViewContext<Wizard>,
     custom: bool,
     title: &str,
     detail: &str,
@@ -131,7 +131,7 @@ fn lockup(t: f64, shades: brand::Shades) -> View {
         .into()
 }
 
-pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> View {
+pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     let uninstall = || -> View {
         Button::new()
             .content(tools::wizard_uninstall())

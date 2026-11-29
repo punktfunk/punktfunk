@@ -68,7 +68,7 @@ the console settings form and the CLI. Four files:
   },
   "dependencies": {
     "@punktfunk/host": "^0.6.0",
-    "@punktfunk/plugin-kit": "^0.15.0",
+    "@punktfunk/plugin-kit": "^0.16.0",
     "effect": "4.0.1"
   },
   "punktfunk": {

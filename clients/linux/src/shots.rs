@@ -1,6 +1,7 @@
 //! The CI screenshot scenes: one mock-populated scene per run, captured by the app itself.
 
 use crate::app::AppModel;
+use crate::discovery::DiscoveryEvent::Resolved;
 use crate::hosts::{ConnectRequest, HostsMsg};
 use gtk::glib;
 use gtk::prelude::*;
@@ -42,20 +43,6 @@ pub fn shot_size() -> Option<(i32, i32)> {
 /// needed.
 pub fn run_shot(ctx: &ShotCtx, scene: &str) {
     let sender = &ctx.sender;
-    // A plausible host for the trust/pair dialogs (fp_hex = 64 hex chars).
-    let mock_req = || ConnectRequest {
-        host: HostTarget {
-            name: "Living Room PC".to_string(),
-            addr: "192.168.1.42".to_string(),
-            port: 9777,
-            fp_hex: Some(
-                "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00".to_string(),
-            ),
-            ..HostTarget::default()
-        },
-        pair_optional: true,
-        ..ConnectRequest::default()
-    };
     let mock_advert =
         |key: &str, name: &str, addr: &str, fp: &str| crate::discovery::DiscoveredHost {
             key: key.to_string(),
@@ -70,6 +57,17 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             os: "linux/arch/steamos".to_string(),
             wire: Vec::new(),
         };
+    // A plausible host for the trust/pair dialogs (fp_hex = 64 hex chars).
+    let mock_req = || ConnectRequest {
+        host: HostTarget::advert(&mock_advert(
+            "living-room",
+            "Living Room PC",
+            "192.168.1.42",
+            "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00",
+        )),
+        pair_optional: true,
+        ..ConnectRequest::default()
+    };
 
     // What the self-capture renders: the main window, its dialogs included.
     let target: gtk::Widget = ctx.window.clone().upcast();
@@ -78,18 +76,18 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         // Saved hosts come from the seeded known-hosts store; on top, inject synthetic
         // adverts through the same path the mDNS stream feeds.
         "hosts" | "02-hosts" => {
-            let _ = hosts.send(HostsMsg::Advert(mock_advert(
+            let _ = hosts.send(HostsMsg::Discovery(Resolved(mock_advert(
                 "mock-online",
                 "Living Room PC",
                 "192.168.1.42",
                 "9f8e7d6c5b4a39281706f5e4d3c2b1a0998877665544332211ffeeddccbbaa00",
-            )));
-            let _ = hosts.send(HostsMsg::Advert(mock_advert(
+            ))));
+            let _ = hosts.send(HostsMsg::Discovery(Resolved(mock_advert(
                 "mock-new",
                 "steamdeck",
                 "192.168.1.77",
                 "00aabbccddeeff112233445566778899a0b1c2d3e4f5061728394a5b6c7d8e9f",
-            )));
+            ))));
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
         }
         // The first saved host's page, its host answering.
@@ -114,13 +112,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "streaming" => {
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
             if let Some(k) = ctx.store.hosts().hosts.first() {
-                sender.input(crate::app::AppMsg::SessionReady {
-                    req: ConnectRequest {
-                        host: HostTarget::from(k),
-                        ..ConnectRequest::default()
-                    },
-                    fp_hex: k.fp_hex.clone(),
-                });
+                sender.input(crate::app::AppMsg::SessionReady(k.card_key()));
             }
         }
         "about" | "08-about" => {
@@ -173,13 +165,9 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             }
         }
         "trust" | "04-trust" => crate::app::gate::tofu_dialog(&ctx.window, sender, mock_req()),
-        "pair" | "05-pair" => crate::app::gate::pin_dialog(
-            &ctx.window,
-            sender,
-            ctx.identity.clone(),
-            mock_req(),
-            false,
-        ),
+        "pair" | "05-pair" => {
+            crate::app::gate::pin_dialog(&ctx.window, sender, ctx.identity.clone(), mock_req())
+        }
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }
@@ -245,14 +233,9 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
 }
 
 /// A probe sweep that found the first saved host, the rest asleep.
-fn mock_online(ctx: &ShotCtx) -> std::collections::HashMap<String, bool> {
-    ctx.store
-        .hosts()
-        .hosts
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.card_key(), i == 0))
-        .collect()
+fn mock_online(ctx: &ShotCtx) -> pf_client_core::trust::Presence {
+    let first = ctx.store.hosts().hosts.first().map(|k| k.card_key());
+    pf_client_core::trust::Presence::as_if_swept(first)
 }
 
 /// The mock game set for the `library` scene: mixed stores exercising the badge set,

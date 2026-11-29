@@ -13,7 +13,7 @@ mod model;
 pub mod picture;
 pub mod speed;
 
-use crate::discovery::{self, DiscoveredHost, DiscoveryEvent};
+use crate::discovery::{self, Adverts, DiscoveryEvent};
 use crate::store::{Changed, Store};
 use crate::trust::{self, HostEdit, KnownHost, KnownHosts, Settings};
 use adw::prelude::*;
@@ -21,44 +21,15 @@ pub(crate) use card::os_icon_name;
 use gtk::{gio, glib};
 pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
+use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{self, Pick};
-use pf_client_core::host_order;
-use pf_client_core::orchestrate::HostTarget;
+use pf_client_core::{host_list, host_order};
 use pf_l10n::{client, desktop};
 use relm4::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// What the user asked to connect to: the host, plus this connect's own asks. A saved card's
-/// `host` is [`HostTarget::from`] its record; a discovered one's carries the advertised pin,
-/// which drives the trust decision *before* connecting. `pair_optional` is true ONLY when a
-/// discovered host advertised `pair=optional` — the sole case in which the reduced-security
-/// TOFU path may be offered; every other case mandates PIN pairing.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ConnectRequest {
-    pub host: HostTarget,
-    pub pair_optional: bool,
-    /// A library title id to launch on connect.
-    pub launch: Option<String>,
-    /// A ONE-OFF settings preset for this connect ("Connect with ▸ X"): `Some(id)` overrides
-    /// the host's binding for this launch, `Some("")` forces the global defaults on a bound
-    /// host, `None` honors the binding. It never rebinds anything — the host's default changes
-    /// only through an explicit pick on its page (design/client-settings-profiles.md §5.2).
-    pub preset: Option<String>,
-    /// A link's `as=`: the profile this connect asks for, which wins over the saved pick.
-    pub profile: Option<String>,
-}
-
-impl ConnectRequest {
-    /// The key the page tracks an in-flight connect under (the card that swaps its avatar for
-    /// a spinner): the pin, else the address, as [`KnownHost::card_key`] keys the card.
-    pub fn card_key(&self) -> String {
-        self.host.pin().map_or_else(
-            || format!("{}:{}", self.host.addr, self.host.port),
-            str::to_string,
-        )
-    }
-}
+pub use pf_client_core::connect::ConnectRequest;
 
 /// Which saved record an act is about: its stable id, with `addr:port` behind it for a
 /// record older than ids. Never a fingerprint, which an unpaired record leaves empty.
@@ -94,7 +65,7 @@ pub enum Act {
     SwitchProfile(ConnectRequest),
     SendLogs(ConnectRequest),
     /// End the stream from the host of this [`ConnectRequest::card_key`].
-    Disconnect(String),
+    Disconnect(CardKey),
     /// One of the host's own actions (`design/host-actions.md` §7); `danger` asks first.
     HostAction {
         req: ConnectRequest,
@@ -143,15 +114,13 @@ pub struct HostsPage {
     identity: (String, String),
     nav: adw::NavigationView,
     sender: relm4::Sender<HostsMsg>,
-    adverts: HashMap<String, DiscoveredHost>,
-    /// Each live advert's stream port and pin, for the sweep to ask at loopback whether it is
-    /// this device's own host. Rewritten on every rebuild.
-    advert_pins: Rc<std::cell::RefCell<Vec<(u16, String)>>>,
-    /// Saved hosts proven reachable by the periodic QUIC probe (mDNS-independent), keyed by
-    /// [`KnownHost::card_key`].
-    probed: HashMap<String, bool>,
+    adverts: Adverts,
+    /// The live adverts as the next sweep asks them. Rewritten on every rebuild.
+    swept_adverts: Rc<std::cell::RefCell<Adverts>>,
+    /// Who answered the last sweep as themselves.
+    presence: trust::Presence,
     /// This device's sessions, by card key.
-    sessions: HashMap<String, Phase>,
+    sessions: HashMap<CardKey, Phase>,
     /// What is on screen; a build equal to it redraws nothing.
     drawn: Option<(Vec<Band>, Vec<CardModel>, Vec<Preset>)>,
     detail: Option<detail::DetailPage>,
@@ -174,21 +143,18 @@ struct PageWidgets {
 
 #[derive(Debug)]
 pub enum HostsMsg {
-    /// A resolved mDNS advert (also the CI scenes' injection path).
-    Advert(DiscoveredHost),
-    AdvertRemoved {
-        fullname: String,
-    },
+    /// An mDNS advert came or went (also the CI scenes' injection path).
+    Discovery(DiscoveryEvent),
     /// Re-render: the store changed, or the console handed the window back.
     Refresh,
     /// Re-query mDNS *and* re-render — the header's Refresh button. After a while `mdns-sd`
     /// re-queries about once an hour, so a host that appeared since needs an actual query.
     Rescan,
-    /// A completed reachability sweep: saved-host key → reachable.
-    Probed(HashMap<String, bool>),
+    /// A completed reachability sweep.
+    Probed(trust::Presence),
     /// This device's session with the card of `ConnectRequest::card_key`; `None` when it
     /// ended.
-    SetSession(String, Option<Phase>),
+    SetSession(CardKey, Option<Phase>),
     ShowError(String),
     ClearError,
     ShowAddHost,
@@ -203,7 +169,7 @@ pub enum HostsMsg {
 pub enum HostsOutput {
     Connect(ConnectRequest),
     /// End the stream from this card key's host.
-    Disconnect(String),
+    Disconnect(CardKey),
     /// A one-line confirmation for the window's toast overlay.
     Toast(String),
     WakeConnect(ConnectRequest),
@@ -211,7 +177,8 @@ pub enum HostsOutput {
     SpeedTest(ConnectRequest),
     Library(ConnectRequest),
     SwitchProfile(ConnectRequest),
-    /// With the advertised mgmt port when a live advert carries one.
+    /// With the management port the request's host carries: a card's is its advert's, else
+    /// its record's.
     SendLogs(ConnectRequest, Option<u16>),
     /// Run one of the host's own actions — same mgmt-port resolution as [`HostsOutput::SendLogs`].
     HostAction {
@@ -366,67 +333,34 @@ impl SimpleComponent for HostsPage {
             let sender = sender.clone();
             glib::spawn_future_local(async move {
                 while let Ok(event) = rx.recv().await {
-                    match event {
-                        DiscoveryEvent::Resolved(h) => sender.input(HostsMsg::Advert(h)),
-                        DiscoveryEvent::Removed { fullname } => {
-                            sender.input(HostsMsg::AdvertRemoved { fullname })
-                        }
-                    }
+                    sender.input(HostsMsg::Discovery(event));
                 }
             });
         }
 
-        // The reachability sweep — the only thing presence is made of, since an advert outlives
-        // the machine it describes. Each cycle probes every saved host off the main thread
-        // (bounded QUIC handshake, then the addresses a silent host left); the first sweep runs
-        // at once, then every `trust::PROBE_INTERVAL`. First, saved hosts and adverts are asked
-        // at loopback whether they are this device's own host.
-        let advert_pins = Rc::new(std::cell::RefCell::new(Vec::new()));
-        {
-            let (sender, store, adverts) = (sender.clone(), store.clone(), advert_pins.clone());
-            glib::spawn_future_local(async move {
-                loop {
-                    let hosts: Vec<KnownHost> = store
-                        .hosts()
-                        .hosts
-                        .iter()
-                        .filter(|h| !h.addr.is_empty())
-                        .cloned()
-                        .collect();
-                    let mut here: Vec<(u16, String)> =
-                        hosts.iter().map(|h| (h.port, h.fp_hex.clone())).collect();
-                    here.extend(adverts.borrow().iter().cloned());
-                    if !here.is_empty() {
-                        let (tx, rx) = async_channel::bounded(1);
-                        std::thread::Builder::new()
-                            .name("punktfunk-probe".into())
-                            .spawn(move || {
-                                use pf_client_core::trust::local;
-                                local::look(&here, local::LOOK_TIMEOUT);
-                                let results =
-                                    crate::trust::probe_known(&hosts, crate::trust::PROBE_TIMEOUT);
-                                let map: HashMap<String, bool> =
-                                    hosts.iter().map(KnownHost::card_key).zip(results).collect();
-                                let _ = tx.send_blocking(map);
-                            })
-                            .expect("spawn probe thread");
-                        if let Ok(map) = rx.recv().await {
-                            sender.input(HostsMsg::Probed(map));
-                        }
-                    }
-                    glib::timeout_future(crate::trust::PROBE_INTERVAL).await;
+        // The reachability sweep, the only thing presence is made of: an advert outlives the
+        // machine it describes. The first runs at once, then one every `trust::PROBE_INTERVAL`.
+        let swept_adverts = Rc::new(std::cell::RefCell::new(Adverts::default()));
+        let (tick, adverts) = (sender.clone(), swept_adverts.clone());
+        glib::spawn_future_local(async move {
+            loop {
+                let adverts = adverts.borrow().clone();
+                let ran = gio::spawn_blocking(move || trust::sweep(&KnownHosts::read(), &adverts));
+                if let Ok(presence) = ran.await {
+                    tick.input(HostsMsg::Probed(presence));
                 }
-            });
-        }
+                glib::timeout_future(trust::PROBE_INTERVAL).await;
+            }
+        });
 
         let mut model = HostsPage {
             identity,
             store,
             nav,
             sender: sender.input_sender().clone(),
-            adverts: HashMap::new(),
-            advert_pins,
-            probed: HashMap::new(),
+            adverts: Adverts::default(),
+            swept_adverts,
+            presence: trust::Presence::default(),
             sessions: HashMap::new(),
             drawn: None,
             detail: None,
@@ -448,13 +382,9 @@ impl SimpleComponent for HostsPage {
 
     fn update(&mut self, msg: HostsMsg, sender: ComponentSender<Self>) {
         match msg {
-            HostsMsg::Advert(h) => {
-                self.learn(&h);
-                self.adverts.insert(h.key.clone(), h);
-                self.rebuild();
-            }
-            HostsMsg::AdvertRemoved { fullname } => {
-                self.adverts.retain(|_, a| a.fullname != fullname);
+            HostsMsg::Discovery(ev) => {
+                self.adverts.fold(ev);
+                self.learn();
                 self.rebuild();
             }
             HostsMsg::Refresh => self.rebuild(),
@@ -464,14 +394,16 @@ impl SimpleComponent for HostsPage {
                 }
                 self.rebuild();
             }
-            HostsMsg::Probed(map) => {
-                self.probed = map;
-                // A host saved after its advert arrived learns from it here, within a sweep.
-                let adverts: Vec<DiscoveredHost> = self.adverts.values().cloned().collect();
-                for a in &adverts {
-                    self.learn(a);
-                }
-                self.refresh_reachable();
+            HostsMsg::Probed(presence) => {
+                self.presence = presence;
+                // A host saved after its advert arrived learns from it here, within a sweep,
+                // the advert's management port among the rest, which keep-warm then asks.
+                self.learn();
+                pf_client_core::library::refresh_host_state(
+                    &self.store.hosts().hosts,
+                    |k| self.presence.online(&k.card_key()),
+                    KnownHost::effective_mgmt_port,
+                );
                 self.rebuild();
             }
             HostsMsg::SetSession(key, phase) => {
@@ -576,36 +508,11 @@ fn arrange_menu(store: &Rc<Store>) -> (gtk::MenuButton, gio::SimpleAction, gio::
 }
 
 impl HostsPage {
-    /// What a live advert teaches the saved host it matches: its name, its wake MACs, its OS
-    /// chain (so the icon survives it going offline), its management port, and an address the
-    /// probe sweep asks. `learn_from_advert` writes only when something moved.
-    fn learn(&self, a: &DiscoveredHost) {
-        let target = self
-            .store
-            .hosts()
-            .hosts
-            .iter()
-            .find(|k| discovery::same_host(k, a))
-            .map(|k| (k.fp_hex.clone(), k.addr.clone(), k.port));
-        let Some((fp, addr, port)) = target else {
-            return;
-        };
-        trust::learn_from_advert(&fp, &addr, port, a);
-        self.store.reload(Changed::Hosts);
-    }
-
-    /// Keep each paired, reachable host's own actions, screens and what it has up warm, so a
-    /// menu, a page or a status is built from a settled answer. Every cache is TTL-gated and
-    /// fetches on a worker.
-    fn refresh_reachable(&self) {
-        for k in self.store.hosts().hosts.iter() {
-            if !k.paired || !self.probed.get(&k.card_key()).copied().unwrap_or(false) {
-                continue;
-            }
-            let mgmt = self.mgmt_port(&k.fp_hex, &k.addr, k.port);
-            pf_client_core::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-            display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
-            pf_client_core::library::refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
+    /// What each live advert teaches the saved host it matches (its name, wake MACs, OS chain,
+    /// management port, and an address the probe sweep asks), then the store read back.
+    fn learn(&self) {
+        if trust::learn_from_adverts(&self.store.hosts(), &self.adverts) {
+            self.store.reload(Changed::Hosts);
         }
     }
 
@@ -623,26 +530,28 @@ impl HostsPage {
             .collect()
     }
 
-    /// Build the models, redraw the cards when they changed, and refresh an open host page. The
-    /// adverts' pins go to the next sweep's loopback ask.
+    /// Build the models from the host list, redraw the cards when they changed, and refresh an
+    /// open host page. The adverts go to the next sweep.
     fn rebuild(&mut self) {
-        *self.advert_pins.borrow_mut() = (self.adverts.values())
-            .map(|a| (a.port, a.fp_hex.clone()))
-            .collect();
+        *self.swept_adverts.borrow_mut() = self.adverts.clone();
         let hosts = self.store.hosts().hosts.clone();
         let settings = self.store.settings().clone();
         let presets = self.presets();
+        let entries = host_list::entries(
+            &self.store.hosts(),
+            &self.adverts,
+            |key| self.presence.online(key),
+            pf_client_core::trust::local::is_this_device,
+        );
         let playing = |fp: &str| pf_client_core::library::now_playing(fp);
         let screen = |fp: &str| display_targets::cached(fp);
         let live = Live {
-            probed: &self.probed,
             sessions: &self.sessions,
             playing: &playing,
             screen: &screen,
-            here: &pf_client_core::trust::local::is_this_device,
         };
-        let bands = model::saved_bands(&hosts, &presets, &settings, &live);
-        let discovered = model::discovered_cards(self.adverts.values(), &hosts, &self.sessions);
+        let bands = model::saved_bands(&entries, &presets, &settings, &live);
+        let discovered = model::discovered_cards(&entries, &self.sessions);
         let next = (bands, discovered, presets);
         if self.drawn.as_ref() != Some(&next) {
             self.draw(&next);
@@ -716,7 +625,7 @@ impl HostsPage {
     /// What `k`'s page shows beside its record. This device's own host has no Screen answer to
     /// show: nothing streams it.
     fn detail_live(&self, k: &KnownHost, settings: &Settings) -> detail::Live {
-        let online = self.probed.get(&k.card_key()).copied().unwrap_or(false);
+        let online = self.presence.online(&k.card_key());
         let playing = if k.fp_hex.is_empty() {
             String::new()
         } else {
@@ -757,7 +666,7 @@ impl HostsPage {
             Act::SwitchProfile(req) => out(HostsOutput::SwitchProfile(req)),
             Act::Disconnect(key) => out(HostsOutput::Disconnect(key)),
             Act::SendLogs(req) => {
-                let mgmt = self.mgmt_port_for(&req);
+                let mgmt = req.host.mgmt_port;
                 out(HostsOutput::SendLogs(req, mgmt));
             }
             Act::HostAction {
@@ -765,16 +674,13 @@ impl HostsPage {
                 action_id,
                 label,
                 danger,
-            } => {
-                let mgmt = self.mgmt_port_for(&req);
-                out(HostsOutput::HostAction {
-                    req,
-                    mgmt,
-                    action_id,
-                    label,
-                    danger,
-                });
-            }
+            } => out(HostsOutput::HostAction {
+                mgmt: req.host.mgmt_port,
+                req,
+                action_id,
+                label,
+                danger,
+            }),
             Act::Screen { req, pick, label } => self.set_screen(req, pick, label),
             Act::Wake { mac, addr } => crate::wol::wake(&mac, addr.parse().ok()),
             Act::CopyLink { host, preset } => {
@@ -810,15 +716,12 @@ impl HostsPage {
     /// Write a Screen row's pick on a worker, then redraw from the rows `set_pick` read back:
     /// the radio stays where the host says. Only a refusal says anything.
     fn set_screen(&self, req: ConnectRequest, pick: Pick, label: String) {
-        let mgmt = self
-            .mgmt_port_for(&req)
-            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
+        let mgmt = (req.host.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
         let (identity, sender) = (self.identity.clone(), self.sender.clone());
         std::thread::Builder::new()
             .name("punktfunk-screen".into())
             .spawn(move || {
-                let (addr, port) = (&req.host.addr, req.host.port);
-                let fp = req.host.fp_hex.as_deref().unwrap_or_default();
+                let (addr, port, fp) = (&req.host.addr, req.host.port, req.host.pin_or_empty());
                 if let Err(e) = display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick) {
                     tracing::warn!(?pick, error = %e, "screen pick refused");
                     let said = client::hostcard_action_failed(&label, e);
@@ -854,39 +757,5 @@ impl HostsPage {
         let settings = self.store.settings().clone();
         page.refresh(&k, &self.detail_live(&k, &settings));
         self.detail = Some(page);
-    }
-
-    /// The mgmt port for `req`'s host: a matching live advert's `mgmt` TXT first, else the port
-    /// an earlier advert taught the saved record. Over a VPN or any multicast-dead network there
-    /// is no advert, and a host that moved off 47990 would otherwise lose its library there.
-    fn mgmt_port_for(&self, req: &ConnectRequest) -> Option<u16> {
-        self.learned_mgmt_port(
-            req.host.fp_hex.as_deref().unwrap_or(""),
-            &req.host.addr,
-            req.host.port,
-        )
-    }
-
-    fn learned_mgmt_port(&self, fp: &str, addr: &str, port: u16) -> Option<u16> {
-        let matches =
-            |f: &str, a: &str, p: u16| (!fp.is_empty() && f == fp) || (a == addr && p == port);
-        self.adverts
-            .values()
-            .find(|a| matches(&a.fp_hex, &a.addr, a.port))
-            .and_then(|a| a.mgmt_port)
-            .or_else(|| {
-                self.store
-                    .hosts()
-                    .hosts
-                    .iter()
-                    .find(|h| matches(&h.fp_hex, &h.addr, h.port))
-                    .and_then(|h| h.mgmt_port)
-            })
-    }
-
-    /// [`Self::mgmt_port_for`] with the default filled in.
-    fn mgmt_port(&self, fp: &str, addr: &str, port: u16) -> u16 {
-        self.learned_mgmt_port(fp, addr, port)
-            .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT)
     }
 }

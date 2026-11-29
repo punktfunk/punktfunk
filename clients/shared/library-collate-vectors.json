@@ -55,6 +55,22 @@
     "steam": "Steam", "custom": "Custom", "heroic": "Heroic", "lutris": "Lutris",
     "epic": "Epic", "gog": "GOG", "xbox": "Xbox", "weird": "Game", "": "Game"
   },
+  "badge_labels": [
+    {"store": "custom", "platform": "Wii", "out": "Wii"},
+    {"store": "custom", "platform": " SNES ", "out": "SNES"},
+    {"store": "custom", "platform": "  ", "out": "Custom"},
+    {"store": "custom", "platform": null, "out": "Custom"},
+    {"store": "steam", "platform": "PC", "out": "Steam"},
+    {"store": "weird", "platform": "PS2", "out": "Game"}
+  ],
+  "tile_meta": [
+    {"store": "steam", "platform": null, "launcher": false, "stat": null, "out": "Steam"},
+    {"store": "steam", "platform": "PC", "launcher": false, "stat": "", "out": "Steam"},
+    {"store": "custom", "platform": "Wii", "launcher": false, "stat": "14 hr", "out": "Wii \u00b7 14 hr"},
+    {"store": "weird", "platform": null, "launcher": false, "stat": "2 hr. ago", "out": "Game \u00b7 2 hr. ago"},
+    {"store": "steam", "platform": null, "launcher": true, "stat": null, "out": "Launcher"},
+    {"store": "custom", "platform": "Wii", "launcher": true, "stat": "14 hr", "out": "Launcher \u00b7 14 hr"}
+  ],
   "sort_keys": [
     {"stored": "host", "key": "host"},
     {"stored": "title", "key": "title"},

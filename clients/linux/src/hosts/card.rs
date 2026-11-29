@@ -1,58 +1,53 @@
-//! One host card: a tile, two lines (a third when `Targets::card_line_under` names a host
-//! screen) and a menu of at most five rows (design/linux-client-overhaul.md §2.2–2.3). Built
-//! from a [`CardModel`]; the page rebuilds cards only when the models change, so an open menu
-//! survives an unchanged probe sweep. Everything else about a host is on its page.
+//! One host card: a tile that says whether the host answers, two lines, and a menu of at most
+//! five rows (design/linux-client-overhaul.md §2.2–2.3). Built from a [`CardModel`]; the page
+//! rebuilds cards only when the models change, so an open menu survives an unchanged probe
+//! sweep. Everything else about a host is on its page.
 
 use super::model::{CardKind, CardModel, Preset, Status};
 use super::{Act, HostRef, HostsMsg};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use pf_client_core::host_status::{Found, Tile};
+use pf_client_core::library::initials;
 use pf_l10n::{client, desktop};
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-/// The card for `m`, wrapped in the FlowBox child the page appends. `presets` feeds
-/// Connect with ▸; the screen line, when there is one, also ends the accessible label. A click
-/// connects, wakes first, or on this device's own host opens its library.
+/// The card for `m`, wrapped in the FlowBox child the page appends: the tile, the name over
+/// one line, and ⓘ on a saved card. `presets` feeds Connect with ▸. A click connects, wakes
+/// first, or on this device's own host opens its library.
 pub fn build(
     m: &CardModel,
     presets: &[Preset],
     identity: &(String, String),
     sender: &relm4::Sender<HostsMsg>,
 ) -> gtk::FlowBoxChild {
+    let paired = matches!(m.kind, CardKind::Saved { paired: true, .. });
+    let state = match m.kind {
+        CardKind::Discovered(found) if m.status != Status::Connecting => found.tile,
+        _ => m.status.tile(paired),
+    };
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    // `activatable`: the card's fill lifts under the pointer (data/style.css lifts its edge).
     row.add_css_class("card");
+    row.add_css_class("activatable");
     row.add_css_class("pf-host-card");
     row.set_size_request(280, -1);
-    row.append(&tile(m, identity));
+    row.append(&tile(m, state, identity));
 
     let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_valign(gtk::Align::Center);
     text.set_hexpand(true);
-    let name = gtk::Label::builder()
-        .label(&m.name)
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["heading"])
-        .build();
-    text.append(&name);
+    text.append(&name_line(m, state));
     text.append(&status_line(m));
-    if let Some(screen) = &m.screen {
-        let line = gtk::Label::builder()
-            .label(screen)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["caption", "dim-label"])
-            .build();
-        text.append(&line);
-    }
     row.append(&text);
-    // The address is identity for a machine, not what a click does: it lives on the host page
-    // and here, one hover away (design/apple-touch-ui-overhaul.md P4).
-    row.set_tooltip_text(Some(&m.address));
 
     let host = saved_ref(m);
     if let Some(host) = &host {
+        // The address is identity for a machine, not what a click does: it lives on the host
+        // page and here, one hover away (design/apple-touch-ui-overhaul.md P4).
+        row.set_tooltip_text(Some(&m.address));
+        // libadwaita's circular button: a 34 px target for a pointer.
         let info = crate::widgets::lucide::button("info");
         info.set_tooltip_text(Some(client::hostcard_details_hint()));
         info.update_property(&[gtk::accessible::Property::Label(
@@ -70,10 +65,7 @@ pub fn build(
 
     let child = gtk::FlowBoxChild::new();
     child.set_child(Some(&row));
-    let mut said = format!("{}, {}", m.name, line_text(m));
-    if let Some(screen) = &m.screen {
-        said = format!("{said}, {screen}");
-    }
+    let said = format!("{}, {}", m.name, line_text(m));
     child.update_property(&[gtk::accessible::Property::Label(&said)]);
     if m.status == Status::Connecting {
         child.set_sensitive(false);
@@ -110,41 +102,43 @@ fn saved_ref(m: &CardModel) -> Option<HostRef> {
     })
 }
 
-/// The OS mark in a circle — which machine this is, not the letter it starts with — dimmed
-/// while it cannot answer, a spinner while connecting, a star on the default host's own card.
-fn tile(m: &CardModel, identity: &(String, String)) -> gtk::Widget {
-    if m.status == Status::Connecting {
+/// The rounded square in `state`'s fill (data/style.css). It holds the OS mark, which says
+/// which machine this is better than its initials, or the initials where there is no mark; a
+/// spinner while connecting; and on its corner the profile this device plays as.
+fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
+    let mark: gtk::Widget = if m.status == Status::Connecting {
         let spinner = adw::Spinner::new();
-        spinner.set_size_request(48, 48);
-        return spinner.upcast();
+        spinner.set_size_request(24, 24);
+        spinner.upcast()
+    } else if let Some(icon) = os_icon_name(&m.os) {
+        let image = gtk::Image::from_icon_name(&icon);
+        image.set_pixel_size(24);
+        image.upcast()
+    } else {
+        gtk::Label::builder()
+            .label(initials(&m.name))
+            .css_classes(["title-3"])
+            .build()
+            .upcast()
+    };
+    if state == Tile::Asleep {
+        mark.add_css_class("dim-label");
     }
-    let avatar = adw::Avatar::new(48, Some(&m.name), true);
-    if let Some(icon) = os_icon_name(&m.os) {
-        // Adwaita's Avatar prefers initials whenever it may; the icon shows once they are off.
-        avatar.set_show_initials(false);
-        avatar.set_icon_name(Some(&icon));
-    }
-    if matches!(m.kind, CardKind::Saved { .. }) && !m.status.live() {
-        avatar.set_opacity(0.55);
-    }
+    mark.set_halign(gtk::Align::Center);
+    mark.set_valign(gtk::Align::Center);
+    let state = match state {
+        Tile::Lit => "pf-lit",
+        Tile::Asleep => "pf-asleep",
+        Tile::Outline => "pf-outline",
+    };
+    // A Bin gives the mark the whole square, and the mark centres itself in it.
+    let face = adw::Bin::builder()
+        .child(&mark)
+        .css_classes(["pf-host-tile", state])
+        .build();
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&avatar));
+    overlay.set_child(Some(&face));
     overlay.set_valign(gtk::Align::Center);
-    if matches!(
-        m.kind,
-        CardKind::Saved {
-            is_default: true,
-            pinned: None,
-            ..
-        }
-    ) {
-        let star = crate::widgets::lucide::icon("star", 12);
-        star.add_css_class("pf-star");
-        star.set_halign(gtk::Align::End);
-        star.set_valign(gtk::Align::Start);
-        star.set_tooltip_text(Some(client::hostcard_default_host()));
-        overlay.add_overlay(&star);
-    }
     if let CardKind::Saved {
         profile: Some(pick),
         pinned: None,
@@ -163,40 +157,79 @@ fn tile(m: &CardModel, identity: &(String, String)) -> gtk::Widget {
     overlay.upcast()
 }
 
-/// Line two's words, also the card's accessible description.
+/// Line one: the name, in quieter ink while the host sleeps, then the default host's star.
+fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let name = gtk::Label::builder()
+        .label(&m.name)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    if state == Tile::Asleep {
+        name.add_css_class("dim-label");
+    }
+    line.append(&name);
+    if matches!(
+        m.kind,
+        CardKind::Saved {
+            is_default: true,
+            pinned: None,
+            ..
+        }
+    ) {
+        let star = crate::widgets::lucide::icon("star", 12);
+        star.add_css_class("pf-star");
+        star.set_tooltip_text(Some(client::hostcard_default_host()));
+        line.append(&star);
+    }
+    line
+}
+
+/// Line two's words, also the card's accessible description: a saved card's status, a found
+/// card's address after "Pairing required" when a click pairs first ([`Found`]), then the host
+/// screen.
 fn line_text(m: &CardModel) -> String {
-    match &m.kind {
+    let words = match &m.kind {
         CardKind::Saved { .. } => m.status.sentence(),
-        CardKind::Discovered { .. } if m.status == Status::Connecting => m.status.sentence(),
-        CardKind::Discovered {
-            pair_optional: true,
-        } => client::hostcard_status_found().into(),
-        CardKind::Discovered { .. } => client::hostcard_status_pairing_required().into(),
+        CardKind::Discovered(_) if m.status == Status::Connecting => m.status.sentence(),
+        CardKind::Discovered(found) if found.pairs => format!(
+            "{} \u{b7} {}",
+            client::hostcard_status_pairing_required(),
+            m.address
+        ),
+        CardKind::Discovered(_) => m.address.clone(),
+    };
+    match &m.screen {
+        Some(screen) => format!("{words} \u{b7} {screen}"),
+        None => words,
     }
 }
 
-/// Line two: a presence dot and one sentence, then the preset chip. The chip says what a click
-/// connects with; when space runs short the sentence shortens, never the chip.
+/// Line two: a lock where a click pairs first, the words, and the preset chip at the line's
+/// end. The chip says what a click connects with; the words shorten, never the chip. Only a
+/// game up reads in colour: the tile says whether the host answers.
 fn status_line(m: &CardModel) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    if matches!(m.kind, CardKind::Saved { .. }) {
-        let pip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        pip.add_css_class("pf-pip");
-        if m.status.live() {
-            pip.add_css_class("pf-online");
-        }
-        pip.set_valign(gtk::Align::Center);
-        line.append(&pip);
+    if matches!(m.kind, CardKind::Discovered(Found { pairs: true, .. }))
+        && m.status != Status::Connecting
+    {
+        let lock = crate::widgets::lucide::icon("lock", 12);
+        lock.add_css_class("dim-label");
+        line.append(&lock);
     }
     let words = gtk::Label::builder()
         .label(line_text(m))
         .xalign(0.0)
+        .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["caption"])
         .build();
-    if !m.status.live() || matches!(m.kind, CardKind::Discovered { .. }) {
-        words.add_css_class("dim-label");
-    }
+    words.add_css_class(if matches!(m.status, Status::Playing(_)) {
+        "success"
+    } else {
+        "dim-label"
+    });
     line.append(&words);
     if let Some(p) = &m.chip {
         line.append(&preset_pill(p));
@@ -450,4 +483,48 @@ fn tint_class(hex: &str) -> String {
 /// than injected.
 fn is_hex_colour(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(status: Status, kind: CardKind, screen: Option<&str>) -> CardModel {
+        CardModel {
+            key: super::super::ConnectRequest::default().card_key(),
+            name: "Desk".into(),
+            address: "10.0.0.2:9777".into(),
+            os: String::new(),
+            status,
+            chip: None,
+            screen: screen.map(String::from),
+            kind,
+            request: super::super::ConnectRequest::default(),
+            last_used: None,
+        }
+    }
+
+    /// One line under the name: the screen follows the sentence, and a found card says where
+    /// it is.
+    #[test]
+    fn a_card_says_one_line() {
+        let saved = CardKind::Saved {
+            id: None,
+            paired: true,
+            pinned: None,
+            is_default: false,
+            profile: None,
+            local: false,
+        };
+        let line = line_text(&card(Status::Online, saved, Some("LG TV")));
+        assert_eq!(line, format!("{} \u{b7} LG TV", Status::Online.sentence()));
+        let found = |pair_optional| CardKind::Discovered(Found::of(pair_optional, true));
+        assert_eq!(
+            line_text(&card(Status::Online, found(true), None)),
+            "10.0.0.2:9777"
+        );
+        let pairs = line_text(&card(Status::Online, found(false), None));
+        let lead = client::hostcard_status_pairing_required();
+        assert_eq!(pairs, format!("{lead} \u{b7} 10.0.0.2:9777"));
+    }
 }

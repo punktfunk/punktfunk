@@ -683,7 +683,14 @@ pub(crate) fn settings_page(shell: &Shell) -> View {
     let sheet_slot: View = if shell.settings_edit && preset_mode {
         // The preset sheet — "Edit preset…" in the bar. The bar owns the scope choice,
         // so the sheet carries only the preset being edited.
-        preset_sheet::edit_preset_modal(&cx, active.as_ref(), &set_scope, &set_delete, &set_edit)
+        preset_sheet::edit_preset_modal(
+            &cx,
+            active.as_ref(),
+            &set_scope,
+            &set_delete,
+            &set_edit,
+            shell.sheet_enter.eased(),
+        )
     } else {
         Border::new().into()
     };

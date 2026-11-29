@@ -44,6 +44,7 @@ pub(crate) enum Call {
     SetFirstInGroup(bool),
     KeptDisplayAlive(u32),
     ResizeKept(Option<String>, Mode),
+    RejoinKept(Option<String>),
     /// The keepalive of the create that returned this node dropped.
     KeepaliveDropped(u32),
     /// The topology restore the create of this node prepared ran.
@@ -391,6 +392,10 @@ impl VirtualDisplay for FakeDisplay {
     fn resize_kept(&mut self, seat: Option<&str>, mode: Mode) -> bool {
         self.log(Call::ResizeKept(seat.map(str::to_string), mode));
         self.answer(|s| s.resizes)
+    }
+
+    fn rejoin_kept(&mut self, seat: Option<&str>) {
+        self.log(Call::RejoinKept(seat.map(str::to_string)));
     }
 }
 

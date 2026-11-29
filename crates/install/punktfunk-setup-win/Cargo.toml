@@ -76,9 +76,5 @@ windows-reactor-setup = { workspace = true }
 # The branded icon (the client's build.rs pattern) — Apps & features and the taskbar show it.
 winresource = "0.1"
 
-# The headless harness the flow tests drive the whole wizard through.
-[target.'cfg(windows)'.dev-dependencies]
-windows-reactor = { workspace = true, features = ["test"] }
-
 [lints]
 workspace = true

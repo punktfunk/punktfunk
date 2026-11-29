@@ -47,12 +47,13 @@ mod style;
 /// The password prompt for a profile on a person's own account, and Windows Hello beside it.
 mod unlock;
 
-use crate::trust::{KnownHosts, Settings};
+use crate::trust::{KnownHosts, Presence, Settings};
 use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
-use pf_client_core::discovery::{self, DiscoveredHost};
+use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
-use pf_client_core::orchestrate::{self, HostTarget};
+use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget, LinkStep, Opens};
+use pf_client_core::presets::PresetsFile;
 use pf_client_core::settings::GamepadUi;
 use pf_client_core::start;
 use pf_fluent::motion::Tween;
@@ -60,7 +61,6 @@ use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop};
 use rules::LinkGate;
 use speed::{SpeedProps, SpeedState};
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -101,30 +101,6 @@ pub(crate) enum Dest {
     Library,
 }
 
-/// The host we're about to connect to / pair with / speed-test (carried into those screens
-/// via `Shared::target`), plus this connect's own asks.
-#[derive(Clone, Default)]
-pub(crate) struct Target {
-    /// A saved tile's is [`HostTarget::from`] its record; a discovered one's carries the
-    /// advert's pin, MACs and mgmt port, which the library screen fetches from.
-    pub(crate) host: HostTarget,
-    pub(crate) pair_optional: bool,
-    /// A ONE-OFF settings preset for this connect ("Connect with"): `Some(id)` overrides the
-    /// host's binding for this launch, `Some("")` forces the global defaults on a bound host,
-    /// `None` honors the binding. It never rebinds anything — the default changes only through
-    /// the picker on the host's page (design/client-settings-profiles.md §5.2).
-    pub(crate) preset: Option<String>,
-    /// A library title id (`steam:570`, …) to launch on connect — carried on the target so it
-    /// survives a detour through the PIN ceremony (a deep link's `launch=` toward an unpaired
-    /// host must still launch the game once pairing succeeds).
-    pub(crate) launch: Option<String>,
-    /// A link's `as=`: the profile this connect plays as, an id or a name. It wins over the
-    /// saved pick for this connect only.
-    pub(crate) link_profile: Option<String>,
-    /// Opened by a link: a pairing on its way continues into this connect.
-    pub(crate) from_link: bool,
-}
-
 /// Finish a store write from a page: bump `rev`, so the page redraws from the files it reads
 /// while drawing, and put a failure on the status line. `Some` holds what the edit returned.
 pub(crate) fn saved<R, E: std::fmt::Display>(
@@ -144,7 +120,12 @@ pub(crate) fn saved<R, E: std::fmt::Display>(
 /// cancel flag and the discovery/library/speed-test generation guards.
 #[derive(Default)]
 pub(crate) struct Shared {
-    pub(crate) target: Mutex<Target>,
+    pub(crate) target: Mutex<ConnectRequest>,
+    /// The connect a page holds while the player decides: the Trust page's, the Pair page's
+    /// when its pairing goes on into a connect, and the parked wake's.
+    pub(crate) connect: Mutex<Option<Connect>>,
+    /// The Pair page offers a request for access beside the PIN, as its opener said.
+    pub(crate) pair_request: AtomicBool,
     /// Forces the app's single LAN browse to re-query — the hosts page's Scan again. Installed by
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).
@@ -184,9 +165,9 @@ pub(crate) struct Shared {
     /// Re-renders the settings page when a device probe lands ([`settings::probe_devices`]).
     pub(crate) set_devices: Mutex<Option<AsyncSetState<()>>>,
     pub(crate) pictures: Mutex<profiles::Pictures>,
-    /// Each live advert's stream port and pin, for the probe sweep to ask at loopback whether
-    /// it is this device's own host. Written by `browse_hosts`.
-    pub(crate) advert_pins: Mutex<Vec<(u16, String)>>,
+    /// The live adverts, for the probe sweep: it asks their pins at loopback whether one is this
+    /// device's own host, and teaches each saved host its advert. Written by `browse_hosts`.
+    pub(crate) adverts: Mutex<Adverts>,
 }
 
 pub struct AppCtx {
@@ -289,8 +270,8 @@ pub(crate) enum Msg {
     Status(String),
     /// A status line that reports no failure, cleared after [`NOTE_LIFE`].
     Note((String, InfoBarSeverity)),
-    Hosts(Vec<DiscoveredHost>),
-    Probed(HashMap<String, bool>),
+    Hosts(Adverts),
+    Probed(Presence),
     Hud(Box<stream::HudSample>),
     Speed(SpeedState),
     Library(library::LibraryState),
@@ -307,6 +288,8 @@ pub(crate) enum Msg {
     Reload,
     /// A settings write changed what the Library shows: favorites, sections.
     LibraryBump,
+    /// The shelf has loaded for [`LIBRARY_PATIENCE`]: its spinner shows.
+    LibrarySlow,
     /// The title whose details sheet is up.
     Details(Option<String>),
     /// Put the caret in the Library's search box.
@@ -340,7 +323,7 @@ pub(crate) enum Msg {
     Devices,
     /// A `punktfunk://` link, from argv or a later instance.
     Link(String),
-    LinkConfirm(Option<Box<orchestrate::ConnectPlan>>),
+    LinkConfirm(Option<Box<LinkStep>>),
     Pads(usize),
     Width(f64),
     Scheme(ColorScheme),
@@ -360,12 +343,19 @@ pub(crate) enum Anim {
     /// Home's content, on a change of destination or of the host whose page is up.
     Page,
     Section,
-    AddHost,
+    /// Whichever sheet is up.
+    Sheet,
+    /// The Library's rows, on a shelf's first catalog.
+    Rows,
 }
 
-/// Tween length in frames of `pf_fluent::motion::FRAME`: a navigation, the Add-host sheet.
+/// Tween length in frames of `pf_fluent::motion::FRAME`: a navigation, a sheet.
 const ENTER_FRAMES: u32 = 14;
-const ADD_FRAMES: u32 = 12;
+const SHEET_FRAMES: u32 = 12;
+
+/// How long a shelf loads before its spinner shows. A remembered catalog lands well inside
+/// it, so a switch between shelves shows no spinner.
+const LIBRARY_PATIENCE: Duration = Duration::from_millis(250);
 
 /// Outlasts the connect timeout of `pf_client_core::library::agent` behind an in-flight note,
 /// so a dead host's failure replaces the note rather than following a blank line.
@@ -390,9 +380,9 @@ pub(crate) struct Shell {
     status_severity: InfoBarSeverity,
     /// Clears a note. Any later status write drops it, which cancels the clear.
     note_timer: Option<ComponentTimer>,
-    hosts: Vec<DiscoveredHost>,
-    /// Saved-host reachability, keyed by `KnownHost::card_key`, from the probe sweep.
-    probed: HashMap<String, bool>,
+    hosts: Adverts,
+    /// Who answered the last probe sweep as themselves.
+    probed: Presence,
     hud: stream::HudSample,
     speed: SpeedState,
     library: library::LibraryState,
@@ -410,6 +400,9 @@ pub(crate) struct Shell {
     search: ElementRef<AutoSuggestBox>,
     /// Fires `FocusSearch` once the box is on screen.
     focus_search: Option<ComponentTimer>,
+    /// The shelf has loaded for [`LIBRARY_PATIENCE`], and the timer that says so.
+    library_slow: bool,
+    library_wait: Option<ComponentTimer>,
     /// The shelf's order: the shared `library_sort`, read at start and written on each pick.
     library_sort: SortKey,
     show_add: bool,
@@ -433,12 +426,14 @@ pub(crate) struct Shell {
     seat: Option<profiles::SeatWait>,
     unlock: Option<unlock::UnlockAsk>,
     /// A link that named its host by something guessable, awaiting "Open this link?".
-    link_confirm: Option<Box<orchestrate::ConnectPlan>>,
+    link_confirm: Option<Box<LinkStep>>,
     pads: usize,
     enter: Tween,
     page_enter: Tween,
     section_enter: Tween,
-    add_enter: Tween,
+    sheet_enter: Tween,
+    /// The frame the Library's rows stand at in their entrance (`library::row_progress`).
+    rows_enter: Tween,
     /// Keeps [`Msg::Colors`] arriving while the window lives.
     _colors: Option<pf_fluent::Watch>,
 }
@@ -487,8 +482,8 @@ impl Component for Shell {
             status: String::new(),
             status_severity: InfoBarSeverity::Error,
             note_timer: None,
-            hosts: Vec::new(),
-            probed: HashMap::new(),
+            hosts: Adverts::default(),
+            probed: Presence::default(),
             hud: stream::HudSample::default(),
             speed: SpeedState::Running,
             library: library::LibraryState::default(),
@@ -501,6 +496,8 @@ impl Component for Shell {
             details: None,
             search: ElementRef::new(),
             focus_search: None,
+            library_slow: false,
+            library_wait: None,
             library_sort,
             show_add: false,
             hosts_rev: 0,
@@ -521,7 +518,8 @@ impl Component for Shell {
             enter: Tween::start(0.0, 1.0, ENTER_FRAMES, Msg::Tick(Anim::Screen), cx),
             page_enter: Tween::settled(1.0),
             section_enter: Tween::settled(1.0),
-            add_enter: Tween::settled(0.0),
+            sheet_enter: Tween::settled(1.0),
+            rows_enter: Tween::settled(f64::from(library::ROWS_ENTER_FRAMES)),
             _colors: {
                 let queue = cx.completion();
                 pf_fluent::watch(move || {
@@ -539,10 +537,14 @@ impl Component for Shell {
         // Before the link poll starts: a link queued at startup is explicit intent and wins.
         open_start_screen(&shell.svc());
         poll_links(shell.set(Msg::Link));
-        browse_hosts(&ctx, shell.set(Msg::Hosts));
+        browse_hosts(&ctx, shell.set(Msg::Hosts), shell.set(|()| Msg::HostsBump));
         poll_pads(ctx.gamepad.clone(), shell.set(Msg::Pads));
         poll_hud(ctx.shared.clone(), shell.set(|h| Msg::Hud(Box::new(h))));
-        probe_saved_hosts(ctx.shared.clone(), shell.set(Msg::Probed));
+        probe_saved_hosts(
+            ctx.shared.clone(),
+            shell.set(Msg::Probed),
+            shell.set(|()| Msg::HostsBump),
+        );
         let _ = cx.run_window(|w| {
             crate::shell_window::adopt(w.as_raw());
             Msg::Window
@@ -551,6 +553,11 @@ impl Component for Shell {
     }
 
     fn update(&mut self, msg: Msg, cx: &ComponentContext<Self>) {
+        let sheet = self.sheet_open();
+        let loading = |s: &Self| {
+            (s.library.phase == library::LibraryPhase::Loading).then(|| s.library.shelf.clone())
+        };
+        let loaded = loading(self);
         match msg {
             Msg::Screen(s) => {
                 if s != self.screen {
@@ -580,6 +587,17 @@ impl Component for Shell {
             Msg::Library(l) => {
                 // A worker's answer for a shelf that is no longer the one shown is dropped.
                 if l.shelf == self.library.shelf {
+                    // A shelf's first catalog: its rows come in one after another.
+                    let ready = library::LibraryPhase::Ready;
+                    if l.phase == ready && self.library.phase != ready {
+                        self.rows_enter = Tween::start(
+                            0.0,
+                            f64::from(library::ROWS_ENTER_FRAMES),
+                            library::ROWS_ENTER_FRAMES,
+                            Msg::Tick(Anim::Rows),
+                            cx,
+                        );
+                    }
                     self.library = l;
                     self.shelf_games = self.hide.shelf(&self.library.games);
                 }
@@ -609,6 +627,7 @@ impl Component for Shell {
             }
             Msg::Reload => self.sync_library(true),
             Msg::LibraryBump => {}
+            Msg::LibrarySlow => self.library_slow = true,
             Msg::Details(d) => self.details = d,
             Msg::FocusSearch => {
                 self.focus_search = None;
@@ -663,17 +682,7 @@ impl Component for Shell {
                 }
             }
             Msg::Key(key) => self.key(key, cx),
-            Msg::ShowAdd(open) => {
-                if open != self.show_add {
-                    self.show_add = open;
-                    // Closing unmounts the sheet at once: nothing to animate.
-                    self.add_enter = if open {
-                        Tween::start(0.0, 1.0, ADD_FRAMES, Msg::Tick(Anim::AddHost), cx)
-                    } else {
-                        Tween::settled(0.0)
-                    };
-                }
-            }
+            Msg::ShowAdd(open) => self.show_add = open,
             Msg::HostsBump => {
                 self.hosts_rev += 1;
                 // A host paired, renamed or removed changes the shelves there are.
@@ -744,19 +753,30 @@ impl Component for Shell {
                 Anim::Screen => self.enter.tick(Msg::Tick(anim), cx),
                 Anim::Page => self.page_enter.tick(Msg::Tick(anim), cx),
                 Anim::Section => self.section_enter.tick(Msg::Tick(anim), cx),
-                Anim::AddHost => self.add_enter.tick(Msg::Tick(anim), cx),
+                Anim::Sheet => self.sheet_enter.tick(Msg::Tick(anim), cx),
+                Anim::Rows => self.rows_enter.tick(Msg::Tick(anim), cx),
             },
             Msg::Window => {}
         }
+        // A sheet that opens rises in. One that closes unmounts at once.
+        if !sheet && self.sheet_open() {
+            self.sheet_enter = Tween::start(0.0, 1.0, SHEET_FRAMES, Msg::Tick(Anim::Sheet), cx);
+        }
+        // A shelf that starts to load: its spinner waits.
+        let now = loading(self);
+        if now.is_some() && now != loaded {
+            self.library_slow = false;
+            self.library_wait = Some(cx.set_timeout(LIBRARY_PATIENCE, Msg::LibrarySlow));
+        }
     }
 
-    fn view(&self, _input: &ShellInput, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, _input: &ShellInput, cx: &mut ViewContext<Self>) -> View {
         cx.window_title("Punktfunk");
         // A floor under every layout: below it the header and cards would clip rather than
         // reflow (the pages adapt down to it).
         cx.window_visuals(
             WindowVisuals::new()
-                .backdrop(WindowBackdrop::Mica)
+                .backdrop(SystemBackdrop::Mica)
                 .constraints(WindowConstraints {
                     min_width: Some(420.0),
                     min_height: Some(360.0),
@@ -771,6 +791,7 @@ impl Component for Shell {
 
         let svc = self.svc();
         let pal = &self.pal;
+        let sheet = self.sheet_enter.eased();
         let body: View = match &self.screen {
             Screen::Home => home::home(self, cx),
             Screen::Connecting => connect::connecting_page(pal, &self.ctx, &self.status),
@@ -836,9 +857,9 @@ impl Component for Shell {
                         caption,
                         Grid::new().grid_row(1).children((
                             entrance(body, &self.screen, self.enter.eased()),
-                            profiles::picker_slot(pal, &self.picker, &self.set(Msg::Picker)),
-                            profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat)),
-                            unlock::unlock_slot(pal, &self.unlock, &self.set(Msg::Unlock)),
+                            profiles::picker_slot(pal, &self.picker, &self.set(Msg::Picker), sheet),
+                            profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat), sheet),
+                            unlock::unlock_slot(pal, &self.unlock, &self.set(Msg::Unlock), sheet),
                         )),
                     )),
             )
@@ -997,21 +1018,17 @@ impl Shell {
         self.width - pane
     }
 
-    /// The "Open this link?" confirmation for a guessable-reference link: Connect runs the
-    /// plan a stable-id link would have dialled, Cancel (and Escape) does nothing.
+    /// The "Open this link?" confirmation for a link that named its host by something guessable:
+    /// Connect starts the connect a record id's link would have, Cancel (and Escape) does nothing.
     fn link_confirmation(&self) -> ContentDialog {
         let pending = self.link_confirm.clone();
-        let content = pending
-            .as_ref()
-            .map(|p| {
-                rules::link_prompt(
-                    &p.host.name,
-                    &p.host.addr,
-                    p.launch.as_deref(),
-                    p.overrides.as_ref(),
-                )
-            })
-            .unwrap_or_default();
+        let content = match pending.as_deref() {
+            Some(LinkStep::Connect {
+                confirm: Some(body),
+                ..
+            }) => body.clone(),
+            _ => String::new(),
+        };
         let (svc, sc, reload) = (
             self.svc(),
             self.set(Msg::LinkConfirm),
@@ -1026,9 +1043,9 @@ impl Shell {
             .on_closed(move |r: ContentDialogResult| {
                 sc.call(None);
                 if r == ContentDialogResult::Primary
-                    && let Some(plan) = &pending
+                    && let Some(LinkStep::Connect { req, wake, .. }) = pending.as_deref()
                 {
-                    dial_link(&svc, plan, &reload);
+                    dial_link(&svc, req.clone(), *wake, &reload);
                 }
             })
     }
@@ -1126,18 +1143,11 @@ fn open_start_screen(svc: &Svc) {
         return;
     }
     let known = pf_client_core::trust::KnownHosts::load();
-    let (default, source) = start::default_host_with_source(&settings, &known);
-    tracing::info!(
-        start_in = start::StartIn::parse(&settings.start_in).as_str(),
-        default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-        source = source.as_str(),
-        "client start"
-    );
-    let screen = start::start_screen(&settings, &known);
+    let screen = start::start_screen_logged(&settings, &known, "client");
     let Some(i) = screen.host_index() else { return };
-    let target = Target {
+    let target = ConnectRequest {
         host: HostTarget::from(&known.hosts[i]),
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     library::open_library(svc, target.clone());
     // Stream is the library PLUS a connect, never a screen of its own: the session
@@ -1152,213 +1162,146 @@ fn open_start_screen(svc: &Svc) {
         std::thread::Builder::new()
             .name("pf-start".into())
             .spawn(move || {
-                let fp = target.host.fp_hex.clone().unwrap_or_default();
-                pf_client_core::trust::local::look_once(target.host.port, &fp);
-                if !pf_client_core::trust::local::is_this_device(&fp) {
-                    connect::initiate_waking(&ctx, target, &ss, &st);
+                if let Opens::Connect(target) = orchestrate::opens(target) {
+                    connect::initiate(&ctx, target, true, &ss, &st);
                 }
             })
             .ok();
     }
 }
 
-/// The app's single LAN browse: installs its rescan handle and mirrors the live advert list
-/// into `set_hosts` from a worker thread, and its pins into `Shared::advert_pins`. A saved
-/// host stays on the page from the trust store when its advert goes.
-fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Vec<DiscoveredHost>>) {
+/// The app's single LAN browse, on a worker thread: installs its rescan handle, folds each
+/// event into `Shared::adverts`, teaches the saved hosts what their adverts say, then posts the
+/// adverts to `set_hosts`. A learn that changed a record also posts `bump`, so the page redraws
+/// from the store as written even when the adverts read the same. A saved host stays on the
+/// page from the trust store when its advert goes.
+fn browse_hosts(ctx: &AppCtx, set_hosts: AsyncSetState<Adverts>, bump: AsyncSetState<()>) {
     let (rx, rescan) = discovery::browse();
     *ctx.shared.rescan.lock().unwrap() = Some(rescan);
     let shared = ctx.shared.clone();
     std::thread::spawn(move || {
-        let mut acc: Vec<DiscoveredHost> = Vec::new();
+        let mut adverts = Adverts::default();
         while let Ok(event) = rx.recv_blocking() {
-            rules::fold_advert(&mut acc, event);
-            *shared.advert_pins.lock().unwrap() =
-                acc.iter().map(|a| (a.port, a.fp_hex.clone())).collect();
-            set_hosts.call(acc.clone());
+            adverts.fold(event);
+            *shared.adverts.lock().unwrap() = adverts.clone();
+            if crate::trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
+                bump.call(());
+            }
+            set_hosts.call(adverts.clone());
         }
     });
 }
 
-/// Periodic reachability sweep: a saved host reached only over a routed network (Tailscale or
-/// VPN) never advertises on mDNS, so presence can't come from the discovery stream alone. Probes
-/// every saved host (bounded, trust-agnostic QUIC handshake) and posts each changed result to
-/// `set_probed`, which is the whole of the Online pip. First, saved hosts and adverts are asked
-/// at loopback whether they are this device's own host; a new answer posts too.
-fn probe_saved_hosts(shared: Arc<Shared>, set_probed: AsyncSetState<HashMap<String, bool>>) {
-    use pf_client_core::trust::local;
+/// The reachability sweep, the whole of the Online pip: `trust::sweep` every
+/// `PROBE_INTERVAL`, posted to `set_probed` when it or this device's own host changed. Then each
+/// saved host learns from its advert (`bump` when a record changed) and each paired host that
+/// answered has its actions, screens and running title kept warm: here, never in a draw.
+fn probe_saved_hosts(
+    shared: Arc<Shared>,
+    set_probed: AsyncSetState<Presence>,
+    bump: AsyncSetState<()>,
+) {
+    use crate::trust;
     std::thread::Builder::new()
         .name("pf-probe".into())
         .spawn(move || {
-            let (mut last, mut last_here) = (HashMap::new(), 0);
+            let (mut last, mut last_here) = (Presence::default(), 0);
             loop {
-                // A spawned session/browse child is running: the shell is hidden
-                // (nobody sees the pips) and one of these hosts is mid-stream —
-                // probing it is pure noise. Sleep through and sweep after it ends.
+                // A session child runs: the shell is hidden and one of these hosts streams, so
+                // probing it is noise. The sweep waits until it ends.
                 if shared.session.lock().unwrap().is_running() {
-                    std::thread::sleep(crate::trust::PROBE_INTERVAL);
+                    std::thread::sleep(trust::PROBE_INTERVAL);
                     continue;
                 }
-                // `probe_known`, not a probe per host: it fans out, asks who answered
-                // (so a stranger on a sleeping host's lease cannot light its pip), and
-                // re-points a host found at an address it left.
-                let hosts: Vec<_> = KnownHosts::load()
-                    .hosts
-                    .into_iter()
-                    .filter(|h| !h.addr.is_empty())
-                    .collect();
-                let mut pins: Vec<(u16, String)> =
-                    hosts.iter().map(|h| (h.port, h.fp_hex.clone())).collect();
-                pins.extend(shared.advert_pins.lock().unwrap().iter().cloned());
-                local::look(&pins, local::LOOK_TIMEOUT);
-                let here = (hosts.iter())
-                    .filter(|h| local::is_this_device(&h.fp_hex))
+                let (known, adverts) = (KnownHosts::load(), shared.adverts.lock().unwrap().clone());
+                let presence = trust::sweep(&known, &adverts);
+                let here = (known.hosts.iter())
+                    .filter(|h| pf_client_core::trust::local::is_this_device(&h.fp_hex))
                     .count();
-                let online = crate::trust::probe_known(&hosts, crate::trust::PROBE_TIMEOUT);
-                let map: HashMap<String, bool> =
-                    hosts.iter().map(|h| h.card_key()).zip(online).collect();
-                if map != last || here != last_here {
-                    (last, last_here) = (map.clone(), here);
-                    set_probed.call(map);
+                // A host saved after its advert arrived learns from it here, within a sweep.
+                if trust::learn_from_adverts(&KnownHosts::load(), &adverts) {
+                    bump.call(());
                 }
-                std::thread::sleep(crate::trust::PROBE_INTERVAL);
+                pf_client_core::library::refresh_host_state(
+                    &known.hosts,
+                    |h| presence.online(&h.card_key()),
+                    |h| (h.mgmt_port).unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
+                );
+                if presence != last || here != last_here {
+                    (last, last_here) = (presence.clone(), here);
+                    set_probed.call(presence);
+                }
+                std::thread::sleep(trust::PROBE_INTERVAL);
             }
         })
         .ok();
 }
 
-/// Route an arriving link. Parsing, preset resolution and every refusal rule (only a stable
-/// record id dials unattended) live in `plan_from_link`. This end turns the outcome into the
-/// call a tile click makes, so a link gets the tile's wake, trust and error handling. `reload`
-/// reads the shelf again after a title starts on this device.
+/// Route an arriving link by [`orchestrate::link_step`], which holds every rule a link keeps.
+/// This end makes the call a tile click makes, so a link gets the tile's wake, trust and error
+/// handling. `reload` reads the shelf again after a title starts on this device.
 fn route_link(
     svc: &Svc,
     url: &str,
     screen_now: &Screen,
-    set_link_confirm: &AsyncSetState<Option<Box<pf_client_core::orchestrate::ConnectPlan>>>,
+    set_link_confirm: &AsyncSetState<Option<Box<LinkStep>>>,
     reload: &AsyncSetState<()>,
 ) {
     let (ctx, set_screen, set_status) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-    let refuse = |msg: String| {
+    let hold = |msg: String| {
         tracing::info!(%msg, "deep link refused");
         set_status.call(msg);
+    };
+    let refuse = |msg: String| {
+        hold(msg);
         set_screen.call(Screen::Home);
     };
-    // Rule 2 of §3: never preempt a live session. Only this layer knows one is running,
-    // which is why the brain leaves the check here.
+    // A link never preempts a session, and only this layer knows one is running.
     let running = ctx.shared.session.lock().unwrap().is_running();
     let link = match rules::gate_link(url, screen_now, running) {
         LinkGate::Plan(l) => l,
         LinkGate::Refuse(msg) => return refuse(msg),
-        LinkGate::Hold(msg) => {
-            tracing::info!(%msg, "deep link refused");
-            set_status.call(msg);
-            return;
-        }
+        LinkGate::Hold(msg) => return hold(msg),
     };
-    let known = KnownHosts::load();
-    let plan = pf_client_core::orchestrate::plan_from_link(
-        &link,
-        &known,
-        &pf_client_core::presets::PresetsFile::load(),
-        &ctx.settings.lock().unwrap().clone(),
-    );
-    use pf_client_core::orchestrate::PlanOutcome;
-    match plan {
-        Ok(PlanOutcome::Connect(mut p)) => {
-            // The plan's profile is the link's `as=`, else the saved pick: only the
-            // link's own wins over the picker.
-            p.play_as(link.as_profile.clone());
-            dial_link(svc, &p, reload)
+    let settings = ctx.settings.lock().unwrap().clone();
+    let (known, presets) = (KnownHosts::load(), PresetsFile::load());
+    match orchestrate::link_step(&link, &known, &presets, &settings) {
+        Ok(LinkStep::Connect { req, wake, confirm }) if confirm.is_none() => {
+            dial_link(svc, req, wake, reload)
         }
-        // A pinned host named by its label or address, which any web page could guess: arm
-        // the confirmation, whose OK runs `dial_link` on this same plan. Not the PIN
-        // ceremony: re-pairing would throw the pin away.
-        Ok(PlanOutcome::ConfirmConnect(mut p)) => {
-            p.play_as(link.as_profile.clone());
-            set_link_confirm.call(Some(p))
+        Ok(step @ LinkStep::Connect { .. }) => set_link_confirm.call(Some(Box::new(step))),
+        Ok(LinkStep::Pair(req)) => {
+            set_status.call(desktop::desktop_link_unpaired_host(&req.host.name));
+            let request = pair::route_offers(&req);
+            let connect = Connect::start(req.clone(), false, false);
+            pair::open(ctx, req, Some(connect), request, set_screen);
         }
-        // Known but never pinned, or unknown: a link may not pair or trust on its own,
-        // so it opens the PIN ceremony seeded with what it CLAIMED: the name as claimed,
-        // the fingerprint pre-filling the pin (verified, not blind TOFU), and the launch,
-        // preset and `as=` profile kept through the detour (§3.1, as in the GTK shell).
-        Ok(PlanOutcome::ConfirmUnknown(u)) => {
-            let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
-            // A link carries no mgmt port (nor a MAC), so those stay unknown until an advert
-            // teaches them — same fallback as the hand-added case.
-            *ctx.shared.target.lock().unwrap() = Target {
-                host: HostTarget {
-                    name: name.clone(),
-                    addr: u.addr.clone(),
-                    port: u.port,
-                    fp_hex: u.fp.clone(),
-                    ..HostTarget::default()
-                },
-                preset: u.preset.clone(),
-                launch: u.launch.clone(),
-                link_profile: u.profile.clone(),
-                from_link: true,
-                ..Target::default()
-            };
-            set_status.call(desktop::desktop_link_unpaired_host(&name));
-            set_screen.call(Screen::Pair);
-        }
-        Ok(PlanOutcome::Unsupported(route)) => {
-            refuse(client::link_route_unsupported(route.as_str()))
-        }
+        // Only a paired host has a shelf.
+        Ok(LinkStep::Browse(host)) => match known.resolve(host.asked(), &host.addr, host.port) {
+            Some(h) if h.paired => svc.open_shelf.call(library::shelf_key(&host, None)),
+            _ => hold(desktop::desktop_lib_pair_to_browse(&host.name)),
+        },
+        Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }
 }
 
-/// Run a resolved link plan: the same four calls a host tile's click makes, so a link gets the
-/// identical wake, trust and error surfaces rather than a second connect path of its own. Shared
-/// by the two outcomes that dial — `PlanOutcome::Connect` (the link named the stable record id)
-/// and a confirmed `PlanOutcome::ConfirmConnect` — so the confirmation is one click in front of
-/// this, never a second implementation of it. This device's own host is never dialed: its shelf
-/// opens and plays the link's title as a tile click does. Whether the host is this device is
-/// asked once, on a worker.
-fn dial_link(
-    svc: &Svc,
-    plan: &pf_client_core::orchestrate::ConnectPlan,
-    reload: &AsyncSetState<()>,
-) {
-    let target = Target {
-        host: plan.host.clone(),
-        preset: plan.preset_override.clone(),
-        launch: None, // routed explicitly below (initiate_launch*)
-        link_profile: plan.profile.clone(),
-        ..Target::default()
-    };
-    let (svc, reload, launch) = (svc.clone(), reload.clone(), plan.launch.clone());
-    let wake = plan.wake && !target.host.mac.is_empty();
+/// Starts a link's connect as a tile click does, so a link gets the tile's wake, trust and error
+/// surfaces, waking first on `wake`. This device's own host is never dialed: its shelf opens and
+/// plays the link's title. Whether the host is this device is asked once, on a worker.
+fn dial_link(svc: &Svc, req: ConnectRequest, wake: bool, reload: &AsyncSetState<()>) {
+    let (svc, reload) = (svc.clone(), reload.clone());
     let _ = std::thread::Builder::new()
         .name("pf-link".into())
-        .spawn(move || {
-            let fp = target.host.fp_hex.clone().unwrap_or_default();
-            pf_client_core::trust::local::look_once(target.host.port, &fp);
-            if pf_client_core::trust::local::is_this_device(&fp) {
-                let host = target.host.clone();
-                library::open_library(
-                    &svc,
-                    Target {
-                        host,
-                        ..Target::default()
-                    },
-                );
-                if let Some(id) = launch {
-                    library::launch_here(&svc, &target.host, &id, &reload);
+        .spawn(move || match orchestrate::opens(req) {
+            Opens::Shelf(req) => {
+                library::open_library(&svc, req.clone());
+                if let Some(id) = &req.launch {
+                    library::launch_here(&svc, &req.host, id, &reload);
                 }
-                return;
             }
-            // With a MAC it takes the dial first wake path, so a sleeping host wakes instead
-            // of erroring — exactly what clicking its tile would do. The link's `launch=` id
-            // must reach the session (`--launch`), or a game link opens a plain desktop session.
-            let (ctx, ss, st) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-            match (launch, wake) {
-                (Some(id), true) => connect::initiate_launch_waking(ctx, target, id, ss, st),
-                (Some(id), false) => connect::initiate_launch(ctx, target, id, ss, st),
-                (None, true) => connect::initiate_waking(ctx, target, ss, st),
-                (None, false) => connect::initiate(ctx, target, ss, st),
+            Opens::Connect(req) => {
+                connect::initiate(&svc.ctx, req, wake, &svc.set_screen, &svc.set_status)
             }
         });
 }

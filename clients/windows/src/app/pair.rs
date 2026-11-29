@@ -1,16 +1,41 @@
 //! The SPAKE2 PIN pairing screen: the host is armed and displays a 4-digit PIN; proving
 //! knowledge of it pins the host's certificate (and registers ours) with no offline-guessable
-//! transcript. Also offers the no-PIN "request access" (delegated-approval) alternative.
+//! transcript. Also offers the no-PIN "request access" (delegated-approval) alternative where
+//! its opener allows one.
 
-use super::connect::{connect, request_access};
+use super::connect::{request_access, resume};
 use super::style::*;
-use super::{Screen, Svc};
-use crate::trust;
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen, Svc};
+use crate::trust::{self, KnownHosts};
+use pf_client_core::orchestrate::{trust_route, Connect};
 use pf_l10n::{client, common, desktop};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use windows_reactor::*;
+
+/// Opens the pairing screen on `target`. `connect` goes on once the pairing holds
+/// ([`resume`]). `request`: the screen offers a request for access beside the PIN, as the
+/// opener's `Gate::Pair` says.
+pub(crate) fn open(
+    ctx: &AppCtx,
+    target: ConnectRequest,
+    connect: Option<Connect>,
+    request: bool,
+    set_screen: &AsyncSetState<Screen>,
+) {
+    *ctx.shared.target.lock().unwrap() = target;
+    *ctx.shared.connect.lock().unwrap() = connect;
+    ctx.shared.pair_request.store(request, Ordering::SeqCst);
+    set_screen.call(Screen::Pair);
+}
+
+/// Whether the stored hosts' trust route lets `target`'s pairing offer a request for access.
+pub(crate) fn route_offers(target: &ConnectRequest) -> bool {
+    let (host, known) = (&target.host, KnownHosts::load());
+    let optional = target.pair_optional;
+    trust_route(&known, host.asked(), &host.addr, host.port, optional).offers_request(host)
+}
 
 /// The pairing screen. Its state is the PIN as typed, which Pair reads at click time; the box
 /// is never re-declared, so redraws leave the caret alone.
@@ -26,7 +51,7 @@ impl Component for PairPage {
         PairPage { pin: Rc::default() }
     }
 
-    fn view(&self, props: &Svc, _cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &Svc, _cx: &mut ViewContext<Self>) -> View {
         pair_page(props, &self.pin)
     }
 }
@@ -60,24 +85,16 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
                 let generation = ctx3.shared.pair_gen.fetch_add(1, Ordering::SeqCst) + 1;
                 std::thread::spawn(move || {
                     let current = || ctx3.shared.pair_gen.load(Ordering::SeqCst) == generation;
-                    match trust::pair_and_save(
-                        &target3.host.addr,
-                        target3.host.port,
-                        &ctx3.identity,
-                        &pin,
-                        &trust::device_name(),
-                        &target3.host.name,
-                        &target3.host.mac,
-                    ) {
+                    let at = trust::listed_at(&KnownHosts::load(), &target3.host);
+                    match trust::pair_and_save(&at, &ctx3.identity, &pin, &trust::device_name()) {
                         Ok(paired) => {
                             if !current() {
                                 return;
                             }
-                            // Only a link's pairing streams; elsewhere the saved host's
-                            // Connect dials it. `connect` clears the status line, so a save
+                            // Only a link's connect streams; elsewhere the saved host's
+                            // Connect dials it. Its dial clears the status line, so a save
                             // error goes after it.
-                            if target3.from_link {
-                                connect(&ctx3, &target3, Some(paired.fp), &ss, &st);
+                            if resume(&ctx3, &paired.fp_hex, &ss, &st) {
                                 if let Err(e) = paired.saved {
                                     st.call(client::pair_saved_failed(format!("{e:#}")));
                                 }
@@ -122,8 +139,8 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
     let mut rows: Vec<View> = vec![
         Grid::new()
             .children((
-                // `Target` holds no OS chain, so the pairing card keeps the monogram.
-                host_tile(pal, &target.host.name, "", true, 44.0)
+                // The request holds no OS chain, so the pairing card keeps the monogram.
+                host_tile(pal, &target.host.name, "", Tile::Lit, 44.0)
                     .grid_column(0)
                     .vertical_alignment(VerticalAlignment::Center),
                 vstack((
@@ -153,15 +170,8 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .into(),
         hstack((pair_btn, cancel_btn)).spacing(8.0).into(),
     ];
-    // A request names the fingerprint the host must show. A typed address has none, so it
-    // pairs by PIN, which proves the host.
-    if target
-        .host
-        .fp_hex
-        .as_deref()
-        .and_then(trust::parse_hex32)
-        .is_some()
-    {
+    // The opener decides whether a request may go out ([`open`]).
+    if ctx.shared.pair_request.load(Ordering::SeqCst) {
         rows.push(
             muted(pal, client::pair_no_pin_hint())
                 .font_size(12.0)

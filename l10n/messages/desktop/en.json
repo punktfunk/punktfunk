@@ -82,6 +82,7 @@
 	"desktop_speedtest_legend_measured": "Measured",
 	"desktop_speedtest_findings_title": "What the check found",
 	"desktop_speedtest_save_failed": "Couldn't save the bitrate — {reason}",
+	"desktop_speedtest_stream_running": "Couldn't start the speed test while a stream is running. End the stream, then try again.",
 	"desktop_lib_pair_to_browse": "Pair {host} to browse its library.",
 	"desktop_lib_failed_pin": "{host}'s certificate changed since you paired. Pair again to see its games.",
 	"desktop_lib_failed_not_paired": "{host} doesn't recognize this device anymore. Pair again to see its games.",

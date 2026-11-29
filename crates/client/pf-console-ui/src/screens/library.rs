@@ -226,6 +226,9 @@ pub(crate) struct LibraryScreen {
     quiet: bool,
     /// [`LibraryShared`]'s in-place edits as last synced: a title hidden or shown is no new list.
     edits: u64,
+    /// The host whose list the screen holds. Another host's list is a new one; the same
+    /// host's, refreshed, keeps the place.
+    list_host: Option<String>,
     /// What a profile hides, in place of the host's list ([`Self::hidden`]).
     hidden: Option<Box<Hidden>>,
 }
@@ -291,6 +294,7 @@ impl LibraryScreen {
             embedded: false,
             quiet: false,
             edits: 0,
+            list_host: None,
             hidden: None,
         }
     }
@@ -572,6 +576,15 @@ impl LibraryScreen {
         self.art.get(id)
     }
 
+    /// The launch hold over this shelf draws `id`'s cover: decoded and kept like a tile in
+    /// view, wherever its tile sits.
+    pub(crate) fn keep_cover(&mut self, id: &str) {
+        match self.art_seen.get_mut(id) {
+            Some(frame) => *frame = self.frame,
+            None => drop(self.art_seen.insert(id.to_string(), self.frame)),
+        }
+    }
+
     /// Where this title's tile was last drawn — what the launch hold flies its cover
     /// out of. Empty when the shelf has not drawn it (culled, or never laid out), which
     /// the hold reads as "no tile" and arrives in place instead.
@@ -634,15 +647,11 @@ impl LibraryScreen {
             // A title hidden or shown in place keeps the shelf: the cursor stays on its index.
             let edited = !self.games.is_empty() && snap.edits != self.edits;
             self.edits = snap.edits;
-            // Multiset of ids. An order-only change (running-first from `/status`) is not freshness.
+            // A list arrives afresh on an empty screen or from another host. The same host's,
+            // cached then live or refreshed with titles added and gone, keeps the place.
             let fresh = !edited
-                && (self.games.len() != games.len() || {
-                    let mut before: Vec<&str> = self.games.iter().map(|g| g.id.as_str()).collect();
-                    let mut after: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
-                    before.sort_unstable();
-                    after.sort_unstable();
-                    before != after
-                });
+                && (self.games.is_empty() || self.list_host.as_deref() != Some(&*snap.host));
+            self.list_host = Some(snap.host);
             // Title under the cursor. Stack survives a stream; only a moving list can lose it.
             let anchor = (!fresh)
                 .then(|| self.focused().map(|g| g.id.clone()))
@@ -1048,13 +1057,7 @@ impl LibraryScreen {
         !self.embedded && !self.quiet
     }
 
-    /// The sort says something a card can caption: when it was played, or for how long.
-    fn sort_captions(&self) -> bool {
-        use crate::collate::SortKey;
-        matches!(self.sort, SortKey::Recent | SortKey::PlayTime)
-    }
-
-    /// The caption the sort gives `g`, if it has one to give.
+    /// The figure the sort gives `g` for its meta line, if it has one to give.
     fn sort_caption(&self, g: &LibraryGame) -> Option<String> {
         use crate::collate::SortKey;
         let s = g.stats.as_ref()?;
@@ -1121,9 +1124,9 @@ impl LibraryScreen {
         let land = snap || ui.reduce_motion;
         let applied = self.applied();
         self.bar.step(fonts, k, avail, true, applied, dt, land);
-        // Where the scroll stood before this frame's glide: the reveal starts from there.
+        // Where the scroll was headed before this frame's glide: the reveal starts from there.
         let grid = Id::new(GRID, 0);
-        let stood = f64::from(self.grid.borrow().offset(grid));
+        let aim = f64::from(self.grid.borrow().destination(grid));
         self.grid.get_mut().tick(dt as f32);
 
         // The recoil moves the drawing on its axis, never the cells a pointer hits.
@@ -1189,13 +1192,13 @@ impl LibraryScreen {
                 canvas.translate((-cx, -cy));
                 let art = this.art.get(&game.id);
                 let desk = (game.id == crate::library::DESKTOP_ID).then(|| this.desktop_caption());
-                let caption = this.sort_caption(game);
+                let stat = this.sort_caption(game);
+                let meta = card::meta(game, &this.host.name, stat.as_deref());
                 let card = card::Card {
                     game,
                     art,
                     title: desk.as_deref().unwrap_or(&game.title),
-                    host: &this.host,
-                    caption: caption.as_deref(),
+                    meta: &meta,
                     focused: focused && !this.quiet,
                 };
                 let dim = this.dim(focused);
@@ -1301,7 +1304,7 @@ impl LibraryScreen {
         let mut tree = this.grid.borrow_mut();
         let mut frame = tree.layout(build(), viewport);
         // A landing moved the scroll this frame: lay out again for the rows now in view.
-        if this.follow_reveal(&mut tree, &frame, &lines, &g, stood, land) {
+        if this.follow_reveal(&mut tree, &frame, &lines, &g, aim, land) {
             frame = tree.layout(build(), viewport);
         }
         // The chips line and each band keep their focused item in view, centred; the
@@ -1375,7 +1378,7 @@ impl LibraryScreen {
             shape,
             cw,
             ch,
-            card_h: ch + card::text_h(self.sort_captions()) * k,
+            card_h: ch + card::text_h() * k,
             pitch_x,
             gap_y: ROW_GAP * k,
             grid_w: cols as f64 * pitch_x - GRID_GAP * k * fit,
@@ -1396,10 +1399,11 @@ impl LibraryScreen {
         }
     }
 
-    /// While the list follows focus, take the field's scroll from where it `stood` to the
-    /// reveal of the focused item as `frame` laid it out. The tree glides there and parks
-    /// under a finger ([`Tree::follow`]); a pan lets go until a move asks again. True when
-    /// the scroll landed elsewhere this frame.
+    /// While the list follows focus, take the field's scroll from `aim`, where it was headed
+    /// ([`Tree::destination`]), to the reveal of the focused item as `frame` laid it out. A
+    /// target the scroll already reaches is kept, so a landed scroll rests. The tree glides
+    /// there and parks under a finger ([`Tree::follow`]); a pan lets go until a move asks
+    /// again. True when the scroll landed elsewhere this frame.
     #[allow(clippy::too_many_arguments)]
     fn follow_reveal(
         &self,
@@ -1407,7 +1411,7 @@ impl LibraryScreen {
         frame: &crate::el::Frame<'_>,
         lines: &[Line],
         g: &FieldGeom,
-        stood: f64,
+        aim: f64,
         land: bool,
     ) -> bool {
         if !self.follow {
@@ -1417,7 +1421,7 @@ impl LibraryScreen {
         let laid = tree.offset(grid);
         let (top, h) = self.focus_span(frame, lines, g);
         let max = frame.scroll(grid).map_or(0.0, |s| f64::from(s.1));
-        let want = reveal(stood, top, h, g.usable, g.breath).clamp(0.0, max);
+        let want = reveal(aim, top, h, g.usable, g.breath).clamp(0.0, max);
         tree.follow(grid, want as f32, land);
         tree.offset(grid) != laid
     }
@@ -1550,8 +1554,9 @@ impl LibraryScreen {
         );
     }
 
-    /// What the title band says for the focus: the title and, on the grid, where it comes
-    /// from — `Store · Platform`, or `Store · Launcher`, drawn as the data and message read.
+    /// What the title band says for the focus: the title and where it comes from, `Store ·
+    /// Platform` or `Store · Launcher`, drawn as the data and message read. A coverflow's
+    /// covers carry no text, so the band is the one place that names the store there.
     fn title_band(&self, ctx: &Ctx) -> card::TitleBand<'static> {
         let note = self.stale.note();
         let game = match self.zone {
@@ -1564,9 +1569,8 @@ impl LibraryScreen {
             (None, Some(g)) => Some(g.title.clone()),
             (None, None) => None,
         };
-        let grid = self.view_mode == LibraryView::Grid || self.zone != Zone::Grid;
         let subtitle = game
-            .filter(|g| grid && g.id != crate::library::DESKTOP_ID)
+            .filter(|g| g.id != crate::library::DESKTOP_ID)
             .map(|g| {
                 let store = store_label(&g.store);
                 match (g.launcher, g.platform.as_deref().map(str::trim)) {
@@ -1677,9 +1681,7 @@ impl LibraryScreen {
         let centred = !self.sectioned();
         let strip = El::paint(move |canvas, r| {
             if let Some(label) = heading {
-                let (size, track) = (14.0 * k, 1.1 * k);
-                let tw = f64::from(fonts.measure(label, W::SemiBold, size))
-                    + track * label.chars().count().saturating_sub(1) as f64;
+                let tw = f64::from(fonts.measure(label, W::SemiBold, 14.0 * k));
                 let x = match centred {
                     true => f64::from(r.center_x()) - tw / 2.0,
                     false => f64::from(r.left),
@@ -1779,8 +1781,7 @@ impl LibraryScreen {
             }
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
-        // The cover's alpha, so a neighbour's badges fade with it.
-        card::store_badge(canvas, ui, fonts, game, crect, k, true, alpha);
+        // The cover's alpha, so a neighbour's badge fades with it.
         if game.running {
             card::running_badge(canvas, fonts, crect, k, alpha);
         }

@@ -1155,6 +1155,10 @@ fn decode_ahead_is_a_window_of_places() {
         s.art.insert(id, poster.clone());
     }
     assert_eq!(s.art_wanted(), Vec::<String>::new());
+    // A launch hold's cover is wanted wherever its tile sits.
+    let far = s.games[s.view[299]].id.clone();
+    s.keep_cover(&far);
+    assert_eq!(s.art_wanted().first(), Some(&far));
 }
 
 /// First list is always "fresh" on an empty screen; adopted art must survive that, not a later one.
@@ -1175,9 +1179,75 @@ fn handed_over_posters_survive_the_first_list_and_only_that_one() {
     s.sync(&library);
     assert_eq!(s.art.len(), 1, "the hand-over was wiped by the first list");
 
+    library.begin(&crate::model::RequestKey::new("bb"));
     library.set_games(&library.req(), games(&[("Rez", Some("PS2"))]));
     s.sync(&library);
-    assert!(s.art.is_empty(), "a different library kept the old covers");
+    assert!(
+        s.art.is_empty(),
+        "another host's library kept the old covers"
+    );
+    assert_eq!(s.cursor, 0, "another host's library starts at the front");
+}
+
+/// The same host's list again, with titles added and gone, is no new list: the focused title
+/// keeps the focus, its cover stays, and the shelf does not arrive again.
+#[test]
+fn a_refreshed_list_keeps_the_focused_title_and_the_covers() {
+    let (mut s, library) = plain_shelf();
+    let bravo = s.view.iter().position(|&i| s.games[i].title == "Bravo");
+    s.cursor = bravo.expect("Bravo is listed") as i32;
+    let poster = skia_safe::surfaces::raster_n32_premul((4, 6))
+        .expect("a raster surface")
+        .image_snapshot();
+    s.art.insert("g3".into(), poster);
+    let entrance = s.entrance_armed;
+
+    // Zeta (g0) leaves, Echo joins ahead of Bravo in every order.
+    let mut list = games(&[
+        ("Alpha", None),
+        ("Nimbus", None),
+        ("Bravo", None),
+        ("Kilo", None),
+        ("Delta", None),
+        ("Echo", None),
+    ]);
+    for (g, id) in list.iter_mut().zip(["g1", "g2", "g3", "g4", "g5", "g6"]) {
+        g.id = id.into();
+    }
+    library.set_games(&library.req(), list);
+    s.sync(&library);
+
+    assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Bravo"));
+    assert!(
+        s.art.contains_key("g3"),
+        "the focused title's cover was dropped"
+    );
+    assert_eq!(s.entrance_armed, entrance, "the shelf arrived again");
+}
+
+/// A refresh that drops the focused title hands the focus to the title now in its place.
+#[test]
+fn a_title_gone_from_a_refresh_hands_focus_to_its_neighbour() {
+    let (mut s, library) = plain_shelf();
+    let nimbus = s.view.iter().position(|&i| s.games[i].title == "Nimbus");
+    let at = nimbus.expect("Nimbus is listed") as i32;
+    s.cursor = at;
+
+    let mut list = games(&[
+        ("Zeta", None),
+        ("Alpha", None),
+        ("Bravo", None),
+        ("Kilo", None),
+        ("Delta", None),
+    ]);
+    for (g, id) in list.iter_mut().zip(["g0", "g1", "g3", "g4", "g5"]) {
+        g.id = id.into();
+    }
+    library.set_games(&library.req(), list);
+    s.sync(&library);
+
+    assert_eq!(s.cursor, at, "the focus left its place");
+    assert!(s.focused().is_some_and(|g| g.title != "Nimbus"));
 }
 
 /// The tile is the host, not a title: Confirm streams it with no launch id, and Y
@@ -1714,4 +1784,43 @@ fn the_plate_lands_on_a_band_item() {
         off.0.abs() < 1.0 && off.1.abs() < 1.0 && off.2.abs() < 1.0 && off.3.abs() < 1.0,
         "plate {plate:?} vs tile {item:?}: off by {off:?}"
     );
+}
+
+/// Once a move's glide lands, the grid rests: the offset and the focused card hold still. A
+/// reveal started from the moving offset aimed at the last frame's position and swapped
+/// between two offsets a fraction of a pixel apart, every frame, for as long as it showed.
+#[test]
+fn a_landed_grid_rests() {
+    let (mut s, library, mut settings) = long_grid();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
+    for step in 0..6 {
+        let mut fx = Outbox::default();
+        s.menu(
+            MenuEvent::Move(MenuDir::Down),
+            &mut Ctx::test(&mut settings, &library),
+            &mut fx,
+        );
+        let mut seen = Vec::new();
+        for f in 0..150 {
+            s.render(
+                surface.canvas(),
+                rect,
+                1.0,
+                1.0 / 60.0,
+                &fonts,
+                &mut Ctx::test(&mut settings, &library),
+            );
+            if f >= 120 {
+                let card = s.geom[s.cursor.max(0) as usize];
+                seen.push((s.grid.borrow().offset(Id::new(GRID, 0)), card));
+            }
+        }
+        assert!(
+            seen.iter().all(|f| *f == seen[0]),
+            "move {step} still moving after 2 s: {:?}",
+            &seen[..4]
+        );
+    }
 }

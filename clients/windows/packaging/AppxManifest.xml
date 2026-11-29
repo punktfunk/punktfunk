@@ -25,7 +25,8 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap5 rescap">
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
+  IgnorableNamespaces="uap uap5 rescap desktop2">
 
   <Identity
     Name="io.unom.punktfunk"
@@ -138,4 +139,31 @@
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
   </Capabilities>
+
+  <!--
+    Inbound rules for the exes that open sockets: mDNS discovery in the shell and the CLI, the
+    stream in the session. Windows writes them for this version's install path and removes them
+    on uninstall. Without them the firewall prompt keys its rule to the versioned path and asks
+    again after every update. Private networks only, the prompt's default answer.
+  -->
+  <Extensions>
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="punktfunk-client.exe">
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="private" />
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="private" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="punktfunk-session.exe">
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="private" />
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="private" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="punktfunk.exe">
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="private" />
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="private" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
 </Package>
