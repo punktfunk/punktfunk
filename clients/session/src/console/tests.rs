@@ -65,6 +65,7 @@ fn rows_of(
         |key| up.contains(&key.as_str()),
         seed,
         |_| false,
+        true,
     )
 }
 
@@ -159,6 +160,7 @@ fn one_host_under_two_instance_names() {
         |_| false,
         None,
         |_| false,
+        true,
     );
     assert_eq!(r.len(), 1);
 }
@@ -224,10 +226,47 @@ fn this_devices_own_host_is_marked_and_never_woken() {
         |_| false,
         None,
         |fp_hex| fp_hex == here || fp_hex == found,
+        true,
     );
     assert_eq!(
         r.iter().map(|r| (r.local, r.can_wake)).collect::<Vec<_>>(),
         [(true, false), (false, false), (true, false)]
+    );
+}
+
+/// A sleeping saved host with a MAC can be woken whatever Auto-wake says, so the menu's Wake
+/// stays; with the setting off its row says so, and OK on it dials.
+#[test]
+fn a_row_says_when_auto_wake_is_off() {
+    let asleep = trust::KnownHost {
+        mac: vec!["aa:bb:cc:dd:ee:ff".into()],
+        ..saved("Desk", "10.0.0.2", &fp('a'))
+    };
+    let row = |auto_wake| {
+        let known = trust::KnownHosts {
+            hosts: vec![asleep.clone()],
+        };
+        let catalog = PresetsFile::default();
+        let none = adverts(vec![]);
+        build_rows(
+            &known,
+            &catalog,
+            &none,
+            |_| false,
+            None,
+            |_| false,
+            auto_wake,
+        )
+        .remove(0)
+    };
+    let (on, off) = (row(true), row(false));
+    assert_eq!(
+        (on.can_wake, on.auto_wake_off, on.wakes_on_ok()),
+        (true, false, true)
+    );
+    assert_eq!(
+        (off.can_wake, off.auto_wake_off, off.wakes_on_ok()),
+        (true, true, false)
     );
 }
 

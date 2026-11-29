@@ -489,7 +489,7 @@ impl ScreenView for HomeScreen {
                     )),
                     // This device's own host has nothing to stream: OK opens its games.
                     Slot::Host(h) if h.local => fx.tab = Some(crate::shell::Tab::Games),
-                    Slot::Host(h) if !h.online && h.can_wake => {
+                    Slot::Host(h) if h.wakes_on_ok() => {
                         // Wake first; the overlay connects once the host answers.
                         fx.cmds.push(ConsoleCmd::wake(&h.key, true));
                     }
@@ -676,7 +676,7 @@ impl ScreenView for HomeScreen {
                 HintKey::Confirm,
                 pf_l10n::console::console_verb_games(),
             )),
-            Slot::Host(h) if !h.online && h.can_wake => hints.push(Hint::new(
+            Slot::Host(h) if h.wakes_on_ok() => hints.push(Hint::new(
                 HintKey::Confirm,
                 pf_l10n::console::console_hint_wake_connect(),
             )),
@@ -1157,7 +1157,7 @@ fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChi
 /// draws over a stream, so there is no session phase.
 fn host_status(h: &HostRow) -> Status {
     if !h.online {
-        match h.can_wake && !h.local {
+        match h.wakes_on_ok() && !h.local {
             true => Status::OfflineWakes,
             false => Status::Offline,
         }
@@ -1881,6 +1881,25 @@ mod tests {
         assert_eq!(confirm(&s), "Connect");
         s.cursor = 1;
         assert_eq!(confirm(&s), "Resume");
+    }
+
+    /// With Auto-wake off a sleeping card reads Offline and promises no wake. Its Wake verb,
+    /// the explicit one, stays.
+    #[test]
+    fn a_sleeping_card_promises_no_wake_with_auto_wake_off() {
+        let asleep = HostRow {
+            online: false,
+            can_wake: true,
+            ..HostRow::fixture("aa", "Tower")
+        };
+        assert_eq!(host_status(&asleep), Status::OfflineWakes);
+        let off = HostRow {
+            auto_wake_off: true,
+            ..asleep
+        };
+        assert_eq!(host_status(&off), Status::Offline);
+        let book = ProfileBook::default();
+        assert!(verbs(&Slot::Host(&off), &book).contains(&Verb::Wake));
     }
 
     /// Back offers Quit only where the app can close itself.

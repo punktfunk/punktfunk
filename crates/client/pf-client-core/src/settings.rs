@@ -912,6 +912,12 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// [`load`](Self::load), or `None` while the file is as `seen` recorded it.
+    pub fn load_if_changed(seen: &mut crate::trust::FileStamp) -> Option<Settings> {
+        let path = Self::path().ok()?;
+        seen.moved(&[&path]).then(Self::load)
+    }
+
     /// Re-read the file, apply `f`, and save when it returns `true`, all under the file's
     /// [`StoreLock`]: an edit that keeps what another process wrote. Returns the settings as
     /// edited. Fire-and-forget like [`save`](Self::save). A file that exists but can't be read
