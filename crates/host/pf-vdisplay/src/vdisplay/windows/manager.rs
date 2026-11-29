@@ -886,18 +886,25 @@ impl DerefMut for Transition<'_> {
     }
 }
 
+/// The thread of [`VirtualDisplayManager::ensure_linger_timer`], parked while no slot lingers.
+static LINGER_TIMER: std::sync::OnceLock<thread::Thread> = std::sync::OnceLock::new();
+
 impl Drop for Transition<'_> {
     fn drop(&mut self) {
         let inner = std::mem::take(&mut self.inner);
         let view = View::of(&inner);
         let (backend, now) = (self.mgr.driver.name(), Instant::now());
         let after = view.managed(backend, now);
+        let lingers = view.lingering();
         *self.mgr.state.lock().unwrap_or_else(|e| e.into_inner()) = inner;
         let before = std::mem::replace(
             &mut *self.mgr.view.lock().unwrap_or_else(|e| e.into_inner()),
             view,
         )
         .managed(backend, now);
+        if let Some(timer) = LINGER_TIMER.get().filter(|_| lingers) {
+            timer.unpark();
+        }
         // After the view, so the console's refetch on the event reads this commit. The sink
         // takes only the event bus's own lock and never blocks, so `turn` held here is safe.
         for event in display_changes(&before, &after) {
@@ -2729,8 +2736,9 @@ impl VirtualDisplayManager {
         }
     }
 
-    /// Background timer: [`Self::expire`] every 500 ms, so a physical-screen user gets their
-    /// screen back. Marked started only once the spawn succeeded, as
+    /// Background timer: [`Self::expire`] every 500 ms while a slot lingers, so a
+    /// physical-screen user gets their screen back. It parks while none does, and a commit
+    /// that leaves one lingering unparks it. Marked started only once the spawn succeeded, as
     /// `registry::linux::ensure_timer`: a `Once` would spend itself on a failed spawn and leave
     /// every kept monitor unreaped.
     fn ensure_linger_timer(&'static self) {
@@ -2744,13 +2752,22 @@ impl VirtualDisplayManager {
             .spawn(move || {
                 let mut watch = crate::suspend::Watch::new();
                 loop {
-                    thread::sleep(Duration::from_millis(500));
+                    if self.view.lock().unwrap().lingering() {
+                        thread::sleep(Duration::from_millis(500));
+                    } else {
+                        thread::park();
+                        // Sleep while nothing lingered ages nothing.
+                        watch = crate::suspend::Watch::new();
+                    }
                     self.age(watch.missed());
                     self.expire(Instant::now());
                 }
             });
         match spawned {
-            Ok(_) => *started = true,
+            Ok(timer) => {
+                let _ = LINGER_TIMER.set(timer.thread().clone());
+                *started = true;
+            }
             Err(e) => tracing::error!(
                 error = %e,
                 "virtual display: could not start the linger timer — kept monitors will not \

@@ -78,6 +78,11 @@ impl View {
         slots.map(|c| c.client_fp).collect()
     }
 
+    /// Some slot lingers: the linger timer has a deadline to watch.
+    pub(super) fn lingering(&self) -> bool {
+        (self.0.iter()).any(|c| matches!(c.life, lifecycle::State::Lingering { .. }))
+    }
+
     /// Some slot lingered past its deadline at `now`.
     pub(super) fn expired(&self, now: Instant) -> bool {
         self.0
