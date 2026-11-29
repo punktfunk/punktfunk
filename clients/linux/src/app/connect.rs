@@ -218,25 +218,25 @@ impl AppModel {
         req: ConnectRequest,
         fp_hex: String,
         tofu: bool,
-        opts: SpawnOpts,
+        dial: Dial,
         sender: &ComponentSender<Self>,
     ) {
         let key = req.card_key();
         if !self.flights.hold(&key) {
             return;
         }
-        let profile = opts.profile.as_ref().and_then(|p| p.as_deref());
-        let unlock = opts.unlock.is_some();
+        let profile = dial.profile.as_ref().and_then(|p| p.as_deref());
+        let unlock = dial.unlock.is_some();
         self.flights
             .of(&key)
             .attempt
-            .dial(tofu, profile, opts.redial, unlock);
+            .dial(tofu, profile, dial.redial, unlock);
         self.hosts.emit(HostsMsg::ClearError);
         self.hosts
             .emit(HostsMsg::SetSession(key.clone(), Some(Phase::Connecting)));
         // No settings ride along: the spawner resolves this host's effective ones
         // (globals + its preset) for both the argv and the child's spec.
-        match spawn::spawn_session(sender.input_sender().clone(), req, fp_hex, tofu, opts) {
+        match spawn::spawn_session(sender.input_sender().clone(), req, fp_hex, tofu, dial) {
             Ok(child) => {
                 self.flights.of(&key).slot = Slot::Session(child, None);
                 self.show_streams();

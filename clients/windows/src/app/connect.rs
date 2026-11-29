@@ -4,30 +4,29 @@
 //! (delegated-approval) flow parks an identified connect until the operator approves it.
 
 use super::profiles;
-use super::rules::reentry;
 use super::style::*;
-use super::{AppCtx, AsyncSetState, Screen, Svc, Target};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen, Svc};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
-    self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute,
-    TrustRoute, Woken,
+    self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, Dial,
+    ExitRoute, TrustRoute, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop};
-use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows_reactor::*;
 
-/// A tile's plain connect, through the trust gate in [`initiate_opts`].
+/// A tile's connect, a Play or a link's, through the trust gate in [`initiate_opts`]. A title to
+/// launch rides the request.
 pub(crate) fn initiate(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
 ) {
-    initiate_opts(ctx, target, None, set_screen, set_status, false)
+    initiate_opts(ctx, target, set_screen, set_status, false)
 }
 
 /// Dial-first for a saved host that isn't advertising but has a known MAC: the magic packet goes
@@ -36,16 +35,16 @@ pub(crate) fn initiate(
 /// failed dial falls into the visible [`wake_and_connect`] wait.
 pub(crate) fn initiate_waking(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
 ) {
     let wake = send_wake(ctx, &target);
-    initiate_opts(ctx, target, None, set_screen, set_status, wake)
+    initiate_opts(ctx, target, set_screen, set_status, wake)
 }
 
 /// The dial-first magic packet, when auto-wake is on. `true` arms the wake fallback.
-fn send_wake(ctx: &Arc<AppCtx>, target: &Target) -> bool {
+fn send_wake(ctx: &Arc<AppCtx>, target: &ConnectRequest) -> bool {
     let on = ctx.settings.lock().unwrap().auto_wake;
     if on {
         crate::wol::wake(&target.host.mac, target.host.addr.parse().ok());
@@ -55,17 +54,16 @@ fn send_wake(ctx: &Arc<AppCtx>, target: &Target) -> bool {
 
 /// Opens the surface [`trust_route`] picks: the stored pin dials, a changed fingerprint or an
 /// unpaired host gets [`Screen::Pair`], and a new `pair=optional` host gets [`Screen::Trust`],
-/// which shows its fingerprint before anything is pinned. `launch` rides the connect.
+/// which shows its fingerprint before anything is pinned. `wake_on_fail` rides the dial.
 fn initiate_opts(
     ctx: &Arc<AppCtx>,
-    target: Target,
-    launch: Option<String>,
+    target: ConnectRequest,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
     wake_on_fail: bool,
 ) {
-    // Every route reads the target back for its screen copy ("Connecting to X",
-    // "Streaming from X") — stash it up front, not just on the pairing route.
+    // Every route reads the request back for its screen copy ("Connecting to X",
+    // "Streaming from X") and the Trust page dials it — stash it up front.
     *ctx.shared.target.lock().unwrap() = target.clone();
     let known = KnownHosts::load();
     let pin = match trust_route(
@@ -77,10 +75,6 @@ fn initiate_opts(
     ) {
         TrustRoute::Pinned(fp_hex) => trust::parse_hex32(&fp_hex),
         TrustRoute::OfferTofu(_) => {
-            // The page reads the target back, so the launch has to be on it.
-            if launch.is_some() {
-                ctx.shared.target.lock().unwrap().launch = launch;
-            }
             set_screen.call(Screen::Trust);
             return;
         }
@@ -94,23 +88,18 @@ fn initiate_opts(
             return;
         }
     };
-    let opts = ConnectOpts {
-        launch,
-        wake_on_fail,
-        ..ConnectOpts::default()
-    };
-    ask_then_connect(ctx, target, pin, set_screen, set_status, opts);
+    ask_then_connect(ctx, target, pin, set_screen, set_status, wake_on_fail);
 }
 
-/// A paired host is asked who plays first; its pick (or the link's `as=`) rides the connect.
-/// Any other host dials at once, with the link's `as=`.
+/// A paired host is asked who plays first; its pick (or the link's `as=`) rides the dial. Any
+/// other host dials at once, with the link's `as=`. `wake_on_fail` rides the dial.
 fn ask_then_connect(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    mut opts: ConnectOpts,
+    wake_on_fail: bool,
 ) {
     let fp = pin
         .map(|p| trust::hex(&p))
@@ -120,9 +109,20 @@ fn ask_then_connect(
         .filter(|h| h.paired)
         .map(|h| h.profile.clone());
     let Some(saved) = saved else {
-        opts.profile = target.link_profile.clone();
+        let dial = Dial {
+            profile: Some(target.profile.clone()),
+            ..Dial::default()
+        };
         // `None` is TOFU: the spawn pins the advertised fingerprint.
-        return connect_with(ctx, &target, pin, set_screen, set_status, opts);
+        return connect_with(
+            ctx,
+            &target,
+            pin,
+            set_screen,
+            set_status,
+            dial,
+            wake_on_fail,
+        );
     };
     let (ctx2, t, ss, st) = (
         ctx.clone(),
@@ -138,12 +138,12 @@ fn ask_then_connect(
         set_screen,
         set_status,
         move |profile, unlock| {
-            let opts = ConnectOpts {
-                profile,
+            let dial = Dial {
+                profile: Some(profile),
                 unlock,
-                ..opts
+                ..Dial::default()
             };
-            connect_with(&ctx2, &t, pin, &ss, &st, opts)
+            connect_with(&ctx2, &t, pin, &ss, &st, dial, wake_on_fail)
         },
     );
 }
@@ -153,7 +153,7 @@ fn ask_then_connect(
 /// gate. Otherwise `give_up` shows the refusal.
 fn redial_profile(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     id: String,
     set_screen: &AsyncSetState<Screen>,
@@ -175,105 +175,58 @@ fn redial_profile(
                 row.id.clone(),
             );
             profiles::seat_then(&ctx, target, pin, &ss, &st, Some(row), move |unlock| {
-                let opts = ConnectOpts {
-                    profile: Some(id),
-                    retried: true,
+                let dial = Dial {
+                    profile: Some(Some(id)),
+                    redial: true,
                     unlock,
-                    ..ConnectOpts::default()
                 };
-                connect_with(&ctx2, &t, pin, &ss2, &st2, opts)
+                connect_with(&ctx2, &t, pin, &ss2, &st2, dial, false)
             });
         });
-}
-
-/// Start a stream that launches a library title on connect (`--launch id`): the library page's
-/// tap-to-play and a deep link's `launch=`. Same trust gate as [`initiate`], so a host forgotten
-/// mid-visit routes to the PIN ceremony.
-pub(crate) fn initiate_launch(
-    ctx: &Arc<AppCtx>,
-    target: Target,
-    launch: String,
-    set_screen: &AsyncSetState<Screen>,
-    set_status: &AsyncSetState<String>,
-) {
-    initiate_opts(ctx, target, Some(launch), set_screen, set_status, false)
-}
-
-/// [`initiate_launch`] with the dial-first wake of [`initiate_waking`] — a deep link's
-/// `launch=` toward a saved host that isn't advertising but has a known MAC.
-pub(crate) fn initiate_launch_waking(
-    ctx: &Arc<AppCtx>,
-    target: Target,
-    launch: String,
-    set_screen: &AsyncSetState<Screen>,
-    set_status: &AsyncSetState<String>,
-) {
-    let wake = send_wake(ctx, &target);
-    initiate_opts(ctx, target, Some(launch), set_screen, set_status, wake)
-}
-
-/// What one dial carries beyond its target. `Default` is a plain connect.
-#[derive(Default)]
-pub(crate) struct ConnectOpts {
-    /// Fall into the Wake-on-LAN wait ([`wake_and_connect`]) when THIS dial fails with a plain
-    /// connect failure (not a trust rejection). Set by the dial-first path, with auto-wake on,
-    /// for a saved host that isn't advertising but has a known MAC. The wait's own redial
-    /// clears the flag, so it can't loop.
-    wake_on_fail: bool,
-    /// A library title id (`steam:570`, …) the host launches during the connect handshake —
-    /// the library page's tap-to-play, passed to the spawned session child as `--launch`.
-    launch: Option<String>,
-    /// The profile id the session names: the picker's answer, or a link's `as=`. `None` names none.
-    profile: Option<String>,
-    /// This dial is the one retry after the host refused the profile as unknown.
-    retried: bool,
-    /// The profile's unlock, for the child's stdin only. It wipes on drop and prints lengths.
-    unlock: Option<ProfileUnlock>,
 }
 
 /// A fresh pairing's first connect: it asks who plays, as any connect to a paired host does.
 pub(crate) fn connect(
     ctx: &Arc<AppCtx>,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
 ) {
-    ask_then_connect(
-        ctx,
-        target.clone(),
-        pin,
-        set_screen,
-        set_status,
-        ConnectOpts::default(),
-    );
+    ask_then_connect(ctx, target.clone(), pin, set_screen, set_status, false);
 }
 
+/// One dial of `target`. `wake_on_fail`: a plain connect failure of THIS dial (not a trust
+/// rejection) falls into the Wake-on-LAN wait ([`wake_and_connect`]). The dial-first path sets
+/// it, with auto-wake on, for a saved host that isn't advertising but has a known MAC; the
+/// wait's own redial clears it, so it can't loop.
 fn connect_with(
     ctx: &Arc<AppCtx>,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    opts: ConnectOpts,
+    dial: Dial,
+    wake_on_fail: bool,
 ) {
     // Session-always: every stream runs in the spawned punktfunk-session Vulkan binary.
-    connect_spawn(ctx, target, pin, set_screen, set_status, opts)
+    connect_spawn(ctx, target, pin, set_screen, set_status, dial, wake_on_fail)
 }
 
 /// Spawn-mode connect: run the stream in the punktfunk-session binary and turn its events
 /// into screens. The child never connects unpinned: a stored or ceremony pin, else the
 /// advertised fingerprint (TOFU, saved once ready proves the host holds it); no fingerprint
 /// routes to the PIN ceremony. One [`ConnectAttempt`] reads its ready and its exit;
-/// `opts.unlock` rides the child's stdin. A wake, a profile redial and an unlock prompt
-/// re-enter with the dial's title ([`reentry`]).
+/// `dial.unlock` rides the child's stdin. A wake, a profile redial and an unlock prompt
+/// re-enter with the dial's request, its title included.
 fn connect_spawn(
     ctx: &Arc<AppCtx>,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    opts: ConnectOpts,
+    dial: Dial,
+    wake_on_fail: bool,
 ) {
     let tofu = pin.is_none();
     let fp_hex = pin.map(|p| trust::hex(&p)).or_else(|| {
@@ -303,21 +256,17 @@ fn connect_spawn(
     let target = target.clone();
     // The closure owns `target`/`fp_hex`; the call takes copies, the pin it dials included.
     let host = target.host.dialing(&fp_hex);
-    let preset_arg = target.preset.clone();
-    let profile_arg = opts.profile.clone();
-    // The launch id: an explicit opts pick (the library's tap-to-play), else one riding
-    // the target — a deep link's `launch=` that detoured through the PIN ceremony.
-    let launch_arg = opts.launch.clone().or_else(|| target.launch.clone());
-    let retry_launch = launch_arg.clone();
+    let (launch_arg, preset_arg) = (target.launch.clone(), target.preset.clone());
+    let profile_arg = dial.profile.clone().flatten();
     let mut attempt = ConnectAttempt::default();
-    if opts.wake_on_fail {
+    if wake_on_fail {
         attempt.arm_wake(&host);
     }
     attempt.dial(
         tofu,
-        opts.profile.as_deref(),
-        opts.retried,
-        opts.unlock.is_some(),
+        profile_arg.as_deref(),
+        dial.redial,
+        dial.unlock.is_some(),
     );
     // A dial with an unlock waits for its desktop on this screen, with a progress line.
     let mut starting = false;
@@ -327,7 +276,7 @@ fn connect_spawn(
         launch_arg.as_deref(),
         preset_arg.as_deref(),
         profile_arg.as_deref(),
-        opts.unlock,
+        dial.unlock,
         child,
         move |event| {
             use crate::spawn::SpawnEvent;
@@ -391,13 +340,11 @@ fn connect_spawn(
                             ss.call(Screen::Pair);
                         }
                         ExitRoute::RedialProfile { id, msg } => {
-                            let target = reentry(&target, retry_launch.clone());
                             let give_up = forget_then(msg);
-                            redial_profile(&ctx2, target, pin, id, &ss, &st, give_up);
+                            redial_profile(&ctx2, target.clone(), pin, id, &ss, &st, give_up);
                         }
                         ExitRoute::ForgetProfileThen(msg) => forget_then(msg)(),
                         ExitRoute::Unlock { id, error, sent } => {
-                            let target = reentry(&target, retry_launch.clone());
                             let (ctx, t, ss2, st2, id2) = (
                                 ctx2.clone(),
                                 target.clone(),
@@ -406,21 +353,26 @@ fn connect_spawn(
                                 id.clone(),
                             );
                             let go = move |unlock| {
-                                let opts = ConnectOpts {
-                                    profile: Some(id2),
+                                let dial = Dial {
+                                    profile: Some(Some(id2)),
                                     unlock,
-                                    ..ConnectOpts::default()
+                                    ..Dial::default()
                                 };
-                                connect_with(&ctx, &t, pin, &ss2, &st2, opts)
+                                connect_with(&ctx, &t, pin, &ss2, &st2, dial, false)
                             };
                             super::unlock::after_refusal(
-                                &ctx2, target, pin, id, error, sent, &ss, &st, go,
+                                &ctx2,
+                                target.clone(),
+                                pin,
+                                id,
+                                error,
+                                sent,
+                                &ss,
+                                &st,
+                                go,
                             );
                         }
-                        ExitRoute::Wake => {
-                            let target = reentry(&target, retry_launch.clone());
-                            wake_and_connect(&ctx2, target, &ss, &st)
-                        }
+                        ExitRoute::Wake => wake_and_connect(&ctx2, target.clone(), &ss, &st),
                     }
                 }
             }
@@ -485,7 +437,7 @@ pub(crate) fn open_console(
 /// approves this device in its console (or web UI), under a cancelable "waiting" screen.
 /// Approval saves the target's host as paired, with its MACs, so later connects are silent.
 /// Only a link's request goes on to stream.
-pub(crate) fn request_access(props: &Svc, target: &Target) {
+pub(crate) fn request_access(props: &Svc, target: &ConnectRequest) {
     let ctx = &props.ctx;
     // The request names the advertised certificate, so an impostor cannot answer while we wait.
     // A typed host has none and pairs by PIN; the pair page offers a request only with one.
@@ -548,7 +500,7 @@ pub(crate) fn request_access(props: &Svc, target: &Target) {
 /// the host list.
 fn wake_and_connect(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
 ) {
@@ -563,7 +515,7 @@ fn wake_and_connect(
     let (ctx, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     std::thread::spawn(move || {
         match wake_and_wait(&target.host, |_| !cancel.load(Ordering::SeqCst)) {
-            Woken::At(host) => initiate(&ctx, Target { host, ..target }, &ss, &st),
+            Woken::At(host) => initiate(&ctx, ConnectRequest { host, ..target }, &ss, &st),
             Woken::TimedOut => ss.call(Screen::WakeParked),
             // Cancel already returned the UI to the host list.
             Woken::Stopped => {}
@@ -611,12 +563,8 @@ pub(crate) fn trust_page(
         icon_button("check", client::trust_accept())
             .style(ButtonStyle::Accent)
             .on_click(move || {
-                let opts = ConnectOpts {
-                    launch: target.launch.clone(),
-                    ..ConnectOpts::default()
-                };
                 // `None`: the dial pins the advertised fingerprint.
-                ask_then_connect(&ctx, target.clone(), None, &ss, &st, opts)
+                ask_then_connect(&ctx, target.clone(), None, &ss, &st, false)
             })
     };
     let pair_btn = {

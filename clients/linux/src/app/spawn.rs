@@ -11,20 +11,7 @@
 
 use crate::app::AppMsg;
 use crate::hosts::ConnectRequest;
-use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, SessionEvent};
-use punktfunk_core::quic::v2::msg::ProfileUnlock;
-
-/// Spawn tunables beyond a plain connect.
-#[derive(Debug, Default)]
-pub struct SpawnOpts {
-    /// The picker's verdict, which replaces the saved pick on the plan: `Some(None)` sends no
-    /// profile, `None` leaves the saved pick in force.
-    pub profile: Option<Option<String>>,
-    /// This dial is the one retry after the host refused the profile as unknown.
-    pub redial: bool,
-    /// The profile's unlock, for the child's stdin only. It wipes on drop and prints lengths.
-    pub unlock: Option<ProfileUnlock>,
-}
+use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, Dial, SessionEvent};
 
 pub use orchestrate::{session_process, CancelHandle};
 
@@ -42,7 +29,7 @@ fn plan_for(
     req: &ConnectRequest,
     fp_hex: &str,
     tofu: bool,
-    opts: &SpawnOpts,
+    dial: &Dial,
     here: impl Fn(&str) -> bool,
 ) -> Option<ConnectPlan> {
     if here(fp_hex) {
@@ -62,7 +49,7 @@ fn plan_for(
     plan.tofu = tofu;
     // This shell prompts for a locked profile's password and spawns again with it.
     plan.prompts_unlock = true;
-    if let Some(profile) = &opts.profile {
+    if let Some(profile) = &dial.profile {
         plan.play_as(profile.clone());
     }
     Some(plan)
@@ -71,7 +58,7 @@ fn plan_for(
 /// Spawns the session with `fp_hex` pinned and translates its lifecycle into [`AppMsg`]s.
 ///
 /// `tofu` marks the plan's pin as an advertised one. The plan supplies all effective
-/// settings, including preset fullscreen policy. `opts.unlock` goes to the child's stdin and
+/// settings, including preset fullscreen policy. `dial.unlock` goes to the child's stdin and
 /// is wiped before this returns.
 ///
 /// The caller takes the slot; [`AppMsg::SessionExited`] frees it. `Ok` is the child's
@@ -82,14 +69,14 @@ pub fn spawn_session(
     req: ConnectRequest,
     fp_hex: String,
     tofu: bool,
-    mut opts: SpawnOpts,
+    mut dial: Dial,
 ) -> Result<CancelHandle, String> {
     let here = pf_client_core::trust::local::is_this_device;
-    let Some(plan) = plan_for(&req, &fp_hex, tofu, &opts, here) else {
+    let Some(plan) = plan_for(&req, &fp_hex, tofu, &dial, here) else {
         tracing::info!(host = %req.host.addr, "stream to this device's own host refused");
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
-    let unlock = opts.unlock.take();
+    let unlock = dial.unlock.take();
     let (cmd, spec) = orchestrate::session_command(&plan);
     let (mut error, mut ended) = (None::<orchestrate::SessionError>, None::<String>);
     let stderr = std::io::stderr();
@@ -177,7 +164,7 @@ mod tests {
             ..ConnectRequest::default()
         };
         for tofu in [false, true] {
-            let plan = plan_for(&req, &here, tofu, &SpawnOpts::default(), |fp| fp == here);
+            let plan = plan_for(&req, &here, tofu, &Dial::default(), |fp| fp == here);
             assert!(plan.is_none());
         }
     }
@@ -254,7 +241,7 @@ mod tests {
             host: HostTarget::from(&known.hosts[0]),
             ..ConnectRequest::default()
         };
-        let opts = SpawnOpts::default();
+        let opts = Dial::default();
 
         // A card click: globals, with the BOUND preset's overrides on top.
         let plan = plan_for(&req, &"a".repeat(64), false, &opts, |_| false).unwrap();
@@ -265,9 +252,9 @@ mod tests {
         assert!(plan.clipboard, "the host's own opt-in");
         // The saved pick rides until the picker's verdict replaces it, `None` included.
         assert_eq!(plan.profile.as_deref(), Some("saved"));
-        let pick = |profile| SpawnOpts {
+        let pick = |profile| Dial {
             profile: Some(profile),
-            ..SpawnOpts::default()
+            ..Dial::default()
         };
         let plan_pick = plan_for(
             &req,

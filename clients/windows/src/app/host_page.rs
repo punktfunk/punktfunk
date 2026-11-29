@@ -10,7 +10,7 @@ use super::hosts::{self, CardPreset, Draft, HostRef};
 use super::library::open_library;
 use super::speed::SpeedState;
 use super::style::*;
-use super::{lucide, saved, Screen, Svc, Target};
+use super::{lucide, saved, ConnectRequest, Screen, Svc};
 use crate::trust::{HostEdit, KnownHosts, Settings};
 use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, ScreenRow};
@@ -359,9 +359,9 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
     let settings = Settings::load();
     let online = props.probed.online(&k.card_key());
     let status = hosts::status_of(k, online, settings.auto_wake);
-    let target = Target {
+    let target = ConnectRequest {
         host: HostTarget::from(k),
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     let presets = CardPreset::catalog();
     // This device's own host: no presets, no screen, nothing that streams it.
@@ -419,7 +419,13 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
 
 /// The page's head: the host's tile, lit as its card's is, its name and state, then what a
 /// card's click does. This device's own host has no Connect: its library is the way in.
-fn header(svc: &Svc, k: &KnownHost, status: &Status, target: &Target, online: bool) -> View {
+fn header(
+    svc: &Svc,
+    k: &KnownHost,
+    status: &Status,
+    target: &ConnectRequest,
+    online: bool,
+) -> View {
     let pal = &svc.pal;
     let connect = icon_button(
         "play",
@@ -550,7 +556,7 @@ fn presets_group(svc: &Svc, k: &KnownHost, who: &HostRef, presets: &[CardPreset]
 fn screen_groups(
     svc: &Svc,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     presets: &[CardPreset],
     online: bool,
 ) -> Vec<View> {
@@ -609,7 +615,7 @@ fn connection_group(
     page: &HostPage,
     props: &HostPageProps,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
     let (svc, pal) = (&props.svc, &props.svc.pal);
@@ -766,7 +772,7 @@ fn pairing_group(
     svc: &Svc,
     k: &KnownHost,
     settings: &Settings,
-    target: &Target,
+    target: &ConnectRequest,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
     let pal = &svc.pal;
@@ -878,7 +884,7 @@ fn pairing_group(
 fn power_group(
     svc: &Svc,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     online: bool,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
@@ -931,7 +937,7 @@ fn confirm_dialog(
     svc: &Svc,
     who: &HostRef,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     page: &HostPage,
     msgs: Callback<PageMsg>,
 ) -> ContentDialog {
@@ -991,7 +997,7 @@ fn confirm_dialog(
 }
 
 /// Runs one of the host's own actions on a worker thread, the outcome on the status line.
-fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
+fn run_host_action(svc: &Svc, target: &ConnectRequest, a: &ActionInfo) {
     let (action_id, label) = (a.id.clone(), a.label().to_string());
     if !a.available {
         // The host already said it cannot do this right now.
@@ -1026,7 +1032,7 @@ fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
 
 /// Uploads this device's log ring to the host. Blocking network (bounded by the timeouts of
 /// `pf_client_core::library::agent`), so on a worker thread, the outcome on the status line.
-fn send_logs(svc: &Svc, target: &Target) {
+fn send_logs(svc: &Svc, target: &ConnectRequest) {
     let identity = svc.ctx.identity.clone();
     let (svc, target) = (svc.clone(), target.clone());
     svc.note(client::hostcard_sending_logs(&target.host.name));

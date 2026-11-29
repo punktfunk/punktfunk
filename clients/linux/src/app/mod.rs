@@ -19,7 +19,7 @@ use crate::trust;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::orchestrate::{
-    self, trust_route, ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget, TrustRoute,
+    self, trust_route, ConnectAttempt, ConnectOutcome, Dial, ExitRoute, HostTarget, TrustRoute,
 };
 use pf_client_core::profiles::{ListedProfile as ProfileRow, ProfilePick};
 use pf_client_core::settings::GamepadUi;
@@ -27,7 +27,7 @@ use pf_client_core::start;
 use pf_client_core::unlock::{starting_line, Pending};
 use pf_l10n::{client, desktop};
 use relm4::prelude::*;
-use spawn::{CancelHandle, SpawnOpts};
+use spawn::CancelHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -145,7 +145,7 @@ pub enum AppMsg {
         req: ConnectRequest,
         fp_hex: String,
         tofu: bool,
-        opts: SpawnOpts,
+        dial: Dial,
     },
     /// The child presented its first frame.
     SessionReady {
@@ -601,8 +601,8 @@ impl SimpleComponent for AppModel {
                 req,
                 fp_hex,
                 tofu,
-                opts,
-            } => self.start_session(req, fp_hex, tofu, opts, &sender),
+                dial,
+            } => self.start_session(req, fp_hex, tofu, dial, &sender),
             AppMsg::SessionReady { req, fp_hex } => self.session_ready(req, fp_hex),
             AppMsg::SessionExited {
                 req,

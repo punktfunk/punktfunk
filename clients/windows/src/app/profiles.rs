@@ -7,7 +7,7 @@
 //! frame, [`SeatWait`].
 
 use super::style::*;
-use super::{unlock, AppCtx, AsyncSetState, Screen, Target};
+use super::{unlock, AppCtx, AsyncSetState, ConnectRequest, Screen};
 use crate::trust::KnownHosts;
 use pf_client_core::library::HostApi;
 use pf_client_core::orchestrate::HostTarget;
@@ -73,7 +73,7 @@ pub(crate) fn card_picture(
 /// The pictures `listed` names, as far as [`PICTURES_CUTOFF`] allows. Blocks.
 fn picker_pictures(
     ctx: &Arc<AppCtx>,
-    target: &Target,
+    target: &ConnectRequest,
     listed: Option<&[ListedProfile]>,
 ) -> HashMap<String, EncodedImage> {
     let rows = listed.into_iter().flatten();
@@ -122,7 +122,7 @@ impl PickerAsk {
     /// Reads the rows' pictures first, so a worker thread calls this. Blocks.
     fn new(
         ctx: &Arc<AppCtx>,
-        target: &Target,
+        target: &ConnectRequest,
         listed: Option<Vec<ListedProfile>>,
         saved: Option<ProfilePick>,
         gone: Option<String>,
@@ -193,7 +193,7 @@ pub(crate) fn save_pick(host: &HostTarget, pick: Option<ProfilePick>) {
 /// The host's list within [`FETCH_CUTOFF`]. `None`: it failed or came late.
 fn fetch(
     ctx: &AppCtx,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
 ) -> Option<Option<Vec<ListedProfile>>> {
     let mgmt = target
@@ -219,7 +219,7 @@ fn row_of(listed: Option<&[ListedProfile]>, id: Option<&str>) -> Option<ListedPr
 /// `None` when the host no longer lists it. Blocks; run it off the UI thread.
 pub(crate) fn relisted(
     ctx: &AppCtx,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
     id: &str,
 ) -> Option<ListedProfile> {
@@ -234,7 +234,7 @@ pub(crate) fn relisted(
 /// picker's click may call this.
 pub(crate) fn seat_then(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
@@ -321,7 +321,7 @@ pub(crate) fn seat_then(
 /// with the link's `as=`, else the saved pick.
 pub(crate) fn then_connect(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     saved: Option<ProfilePick>,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
@@ -333,7 +333,7 @@ pub(crate) fn then_connect(
     let _ = std::thread::Builder::new()
         .name("pf-profiles".into())
         .spawn(move || {
-            let link = target.link_profile.clone();
+            let link = target.profile.clone();
             let fetched = fetch(&ctx, &target, pin);
             let d = match &fetched {
                 Some(listed) => {
@@ -385,7 +385,7 @@ pub(crate) fn then_connect(
 /// `done` runs after it so the card can redraw.
 pub(crate) fn switch(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     saved: Option<ProfilePick>,
     pin: Option<[u8; 32]>,
     done: impl FnOnce() + Send + 'static,

@@ -52,7 +52,7 @@ use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
-use pf_client_core::orchestrate::{self, HostTarget};
+use pf_client_core::orchestrate::{self, ConnectRequest, HostTarget};
 use pf_client_core::settings::GamepadUi;
 use pf_client_core::start;
 use pf_fluent::motion::Tween;
@@ -100,30 +100,6 @@ pub(crate) enum Dest {
     Library,
 }
 
-/// The host we're about to connect to / pair with / speed-test (carried into those screens
-/// via `Shared::target`), plus this connect's own asks.
-#[derive(Clone, Default)]
-pub(crate) struct Target {
-    /// A saved tile's is [`HostTarget::from`] its record; a discovered one's carries the
-    /// advert's pin, MACs and mgmt port, which the library screen fetches from.
-    pub(crate) host: HostTarget,
-    pub(crate) pair_optional: bool,
-    /// A ONE-OFF settings preset for this connect ("Connect with"): `Some(id)` overrides the
-    /// host's binding for this launch, `Some("")` forces the global defaults on a bound host,
-    /// `None` honors the binding. It never rebinds anything — the default changes only through
-    /// the picker on the host's page (design/client-settings-profiles.md §5.2).
-    pub(crate) preset: Option<String>,
-    /// A library title id (`steam:570`, …) to launch on connect — carried on the target so it
-    /// survives a detour through the PIN ceremony (a deep link's `launch=` toward an unpaired
-    /// host must still launch the game once pairing succeeds).
-    pub(crate) launch: Option<String>,
-    /// A link's `as=`: the profile this connect plays as, an id or a name. It wins over the
-    /// saved pick for this connect only.
-    pub(crate) link_profile: Option<String>,
-    /// Opened by a link: a pairing on its way continues into this connect.
-    pub(crate) from_link: bool,
-}
-
 /// Finish a store write from a page: bump `rev`, so the page redraws from the files it reads
 /// while drawing, and put a failure on the status line. `Some` holds what the edit returned.
 pub(crate) fn saved<R, E: std::fmt::Display>(
@@ -143,7 +119,7 @@ pub(crate) fn saved<R, E: std::fmt::Display>(
 /// cancel flag and the discovery/library/speed-test generation guards.
 #[derive(Default)]
 pub(crate) struct Shared {
-    pub(crate) target: Mutex<Target>,
+    pub(crate) target: Mutex<ConnectRequest>,
     /// Forces the app's single LAN browse to re-query — the hosts page's Scan again. Installed by
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).
@@ -1138,9 +1114,9 @@ fn open_start_screen(svc: &Svc) {
     );
     let screen = start::start_screen(&settings, &known);
     let Some(i) = screen.host_index() else { return };
-    let target = Target {
+    let target = ConnectRequest {
         host: HostTarget::from(&known.hosts[i]),
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     library::open_library(svc, target.clone());
     // Stream is the library PLUS a connect, never a screen of its own: the session
@@ -1293,13 +1269,13 @@ fn route_link(
             let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
             // A link carries no mgmt port (nor a MAC), so those stay unknown until an advert
             // teaches them — same fallback as the hand-added case.
-            *ctx.shared.target.lock().unwrap() = Target {
+            *ctx.shared.target.lock().unwrap() = ConnectRequest {
                 host: HostTarget::claimed(&u),
                 preset: u.preset.clone(),
                 launch: u.launch.clone(),
-                link_profile: u.profile.clone(),
+                profile: u.profile.clone(),
                 from_link: true,
-                ..Target::default()
+                ..ConnectRequest::default()
             };
             set_status.call(desktop::desktop_link_unpaired_host(&name));
             set_screen.call(Screen::Pair);
@@ -1311,7 +1287,7 @@ fn route_link(
     }
 }
 
-/// Run a resolved link plan: the same four calls a host tile's click makes, so a link gets the
+/// Run a resolved link plan: the same calls a host tile's click makes, so a link gets the
 /// identical wake, trust and error surfaces rather than a second connect path of its own. Shared
 /// by the two outcomes that dial — `PlanOutcome::Connect` (the link named the stable record id)
 /// and a confirmed `PlanOutcome::ConfirmConnect` — so the confirmation is one click in front of
@@ -1323,14 +1299,14 @@ fn dial_link(
     plan: &pf_client_core::orchestrate::ConnectPlan,
     reload: &AsyncSetState<()>,
 ) {
-    let target = Target {
+    let target = ConnectRequest {
         host: plan.host.clone(),
         preset: plan.preset_override.clone(),
-        launch: None, // routed explicitly below (initiate_launch*)
-        link_profile: plan.profile.clone(),
-        ..Target::default()
+        launch: plan.launch.clone(),
+        profile: plan.profile.clone(),
+        ..ConnectRequest::default()
     };
-    let (svc, reload, launch) = (svc.clone(), reload.clone(), plan.launch.clone());
+    let (svc, reload) = (svc.clone(), reload.clone());
     let wake = plan.wake && !target.host.mac.is_empty();
     let _ = std::thread::Builder::new()
         .name("pf-link".into())
@@ -1343,25 +1319,23 @@ fn dial_link(
                 let host = target.host.clone();
                 library::open_library(
                     &svc,
-                    Target {
+                    ConnectRequest {
                         host,
-                        ..Target::default()
+                        ..ConnectRequest::default()
                     },
                 );
-                if let Some(id) = launch {
-                    library::launch_here(&svc, &target.host, &id, &reload);
+                if let Some(id) = &target.launch {
+                    library::launch_here(&svc, &target.host, id, &reload);
                 }
                 return;
             }
             // With a MAC it takes the dial first wake path, so a sleeping host wakes instead
             // of erroring — exactly what clicking its tile would do. The link's `launch=` id
-            // must reach the session (`--launch`), or a game link opens a plain desktop session.
+            // rides the request to the session (`--launch`).
             let (ctx, ss, st) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-            match (launch, wake) {
-                (Some(id), true) => connect::initiate_launch_waking(ctx, target, id, ss, st),
-                (Some(id), false) => connect::initiate_launch(ctx, target, id, ss, st),
-                (None, true) => connect::initiate_waking(ctx, target, ss, st),
-                (None, false) => connect::initiate(ctx, target, ss, st),
+            match wake {
+                true => connect::initiate_waking(ctx, target, ss, st),
+                false => connect::initiate(ctx, target, ss, st),
             }
         });
 }

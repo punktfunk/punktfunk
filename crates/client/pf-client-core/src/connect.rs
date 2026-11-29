@@ -1,16 +1,17 @@
 //! The connect decisions every front-end shares, with no process, session pump or cache
 //! behind them (`design/client-architecture-split.md`): the key a host's card goes by
-//! ([`CardKey`]), the dial target ([`HostTarget`]), the trust gate before a dial
-//! ([`trust_route`]), the route after an exit ([`exit_route`], [`ConnectAttempt`]), how a
-//! session exit reads ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking
-//! host is asked and dialed ([`wake_asks`], [`woken_at`], pinned by
-//! `clients/shared/wake-vectors.json`).
+//! ([`CardKey`]), the dial target ([`HostTarget`]), what the player asked for and what one dial
+//! adds to it ([`ConnectRequest`], [`Dial`]), the trust gate before a dial ([`trust_route`]),
+//! the route after an exit ([`exit_route`], [`ConnectAttempt`]), how a session exit reads
+//! ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking host is asked and
+//! dialed ([`wake_asks`], [`woken_at`], pinned by `clients/shared/wake-vectors.json`).
 //!
 //! Portable, so these tables run on every target, the Mac included. `orchestrate` builds the
 //! plans, spawns the session and re-exports every item here.
 
 use crate::trust::{same_pin, KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
+use punktfunk_core::quic::v2::msg::ProfileUnlock;
 
 /// The key a host's card, its presence and its connect go by: the pin, else `addr:port`, so
 /// unpinned records at two addresses never share one. A pinned-preset card's key is its host's
@@ -217,6 +218,48 @@ impl From<&KnownHost> for HostTarget {
             mgmt_port: h.mgmt_port,
         }
     }
+}
+
+/// What the player asked to connect to: the host, plus this connect's own asks. One value from
+/// the click to the session's exit, so a detour gets the whole request back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConnectRequest {
+    /// A card's host as core's host list built it. A found host's carries the advertised pin,
+    /// which the trust gate reads before the dial.
+    pub host: HostTarget,
+    /// The advert said `pair=optional`, the one case where first-use trust may be offered.
+    /// Every other host pairs by PIN.
+    pub pair_optional: bool,
+    /// A library title id to launch on connect.
+    pub launch: Option<String>,
+    /// A one-off settings preset for this connect: `Some(id)` overrides the host's binding,
+    /// `Some("")` forces the global defaults on a bound host, `None` honours the binding. It
+    /// never rebinds anything (`design/client-settings-profiles.md` §5.2).
+    pub preset: Option<String>,
+    /// A link's `as=`, an id or a name: the profile this connect asks for, which wins over the
+    /// saved pick for this connect only.
+    pub profile: Option<String>,
+    /// Opened by a link: a pairing on its way continues into this connect.
+    pub from_link: bool,
+}
+
+impl ConnectRequest {
+    /// The key of the card this connect came from, which an in-flight connect is tracked by.
+    pub fn card_key(&self) -> CardKey {
+        CardKey::of_target(&self.host)
+    }
+}
+
+/// What one dial adds to its request: who plays, and the proof.
+#[derive(Debug, Default)]
+pub struct Dial {
+    /// Who plays, in place of the saved pick: `Some(None)` sends no profile, `None` leaves the
+    /// saved pick in force.
+    pub profile: Option<Option<String>>,
+    /// This dial is the one retry after the host refused the profile as unknown.
+    pub redial: bool,
+    /// The profile's unlock, for the session's stdin only. It wipes on drop and prints lengths.
+    pub unlock: Option<ProfileUnlock>,
 }
 
 /// Where a connect goes before it dials. Each front-end opens its own surface per arm.

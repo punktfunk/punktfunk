@@ -2,13 +2,12 @@
 //! delegated (request-access) approval. The trust GATE itself is `orchestrate::trust_route`;
 //! `AppModel::connect` opens these surfaces for it, each resolving into typed [`AppMsg`]s.
 
-use crate::app::spawn::SpawnOpts;
 use crate::app::{AppModel, AppMsg};
 use crate::hosts::ConnectRequest;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
-use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Woken};
+use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Dial, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,7 +119,7 @@ pub fn tofu_dialog(
             req: req.clone(),
             fp_hex: fp.clone(),
             tofu: true,
-            opts: SpawnOpts::default(),
+            dial: Dial::default(),
         }),
         "pair" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}
@@ -210,9 +209,9 @@ pub fn pin_dialog(
                             req,
                             fp_hex: paired.fp_hex,
                             tofu: false,
-                            opts: SpawnOpts {
+                            dial: Dial {
                                 profile,
-                                ..SpawnOpts::default()
+                                ..Dial::default()
                             },
                         });
                     }

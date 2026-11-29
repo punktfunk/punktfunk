@@ -121,7 +121,7 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
     let mut rows: Vec<View> = vec![
         Grid::new()
             .children((
-                // `Target` holds no OS chain, so the pairing card keeps the monogram.
+                // The request holds no OS chain, so the pairing card keeps the monogram.
                 host_tile(pal, &target.host.name, "", Tile::Lit, 44.0)
                     .grid_column(0)
                     .vertical_alignment(VerticalAlignment::Center),

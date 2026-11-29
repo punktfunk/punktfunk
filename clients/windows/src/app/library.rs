@@ -11,11 +11,11 @@
 //!
 //! The rows are one virtualized list, so a library of thousands builds what is on screen.
 
-use super::connect::{initiate, initiate_launch, initiate_launch_waking, initiate_waking};
+use super::connect::{initiate, initiate_waking};
 use super::hosts::{self, CardPreset, MenuRows};
 use super::lucide;
 use super::style::*;
-use super::{AppCtx, AsyncSetState, Dest, Msg, Screen, Shell, Svc, Target};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Screen, Shell, Svc};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
 use pf_client_core::library::{self, initials, store_label, GameEntry, LibraryError, DESKTOP_ID};
@@ -53,7 +53,7 @@ pub(crate) struct Shelf {
     /// "Desk", or "Desk · Work" for a pinned shelf.
     label: String,
     /// The host, with a pinned shelf's preset as the one-off its titles launch with.
-    pub(crate) target: Target,
+    pub(crate) target: ConnectRequest,
     /// The saved pick's id: the library is the one that profile plays.
     profile: Option<String>,
 }
@@ -87,9 +87,9 @@ pub(crate) fn shelves(known: &KnownHosts, presets: &[CardPreset]) -> Vec<Shelf> 
         out.push(Shelf {
             key: shelf_key(&host, None),
             label: k.name.clone(),
-            target: Target {
+            target: ConnectRequest {
                 host: host.clone(),
-                ..Target::default()
+                ..ConnectRequest::default()
             },
             profile: profile.clone(),
         });
@@ -100,10 +100,10 @@ pub(crate) fn shelves(known: &KnownHosts, presets: &[CardPreset]) -> Vec<Shelf> 
             out.push(Shelf {
                 key: shelf_key(&host, Some(id)),
                 label: format!("{} \u{b7} {}", k.name, p.name),
-                target: Target {
+                target: ConnectRequest {
                     host: host.clone(),
                     preset: Some(id.clone()),
-                    ..Target::default()
+                    ..ConnectRequest::default()
                 },
                 profile: profile.clone(),
             });
@@ -262,7 +262,7 @@ pub(crate) struct EndGameUi {
 }
 
 /// Show the shelf `target` names: a card's Browse library, Start in, a host's page.
-pub(crate) fn open_library(svc: &Svc, target: Target) {
+pub(crate) fn open_library(svc: &Svc, target: ConnectRequest) {
     svc.open_shelf
         .call(shelf_key(&target.host, target.preset.as_deref()));
 }
@@ -284,7 +284,7 @@ pub(crate) fn launch_here(svc: &Svc, host: &HostTarget, id: &str, reload: &Async
 }
 
 /// The host's API as this device reaches `target`'s management lane, with its pin.
-fn host_api(ctx: &AppCtx, target: &Target) -> library::HostApi {
+fn host_api(ctx: &AppCtx, target: &ConnectRequest) -> library::HostApi {
     let pin = target.host.pin().and_then(crate::trust::parse_hex32);
     let mgmt = target.host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
     library::HostApi::new(
@@ -593,7 +593,7 @@ struct Desk {
     online: bool,
     /// What the host has up; empty when nothing.
     playing: String,
-    target: Target,
+    target: ConnectRequest,
 }
 
 /// What a row's tiles read and act through. One per render, shared by the rows the list
@@ -658,11 +658,14 @@ impl RowCx {
         if id == DESKTOP_ID || self.running.contains_key(id) {
             return self.connect();
         }
-        let (svc, target, id) = (&self.svc, self.shelf.target.clone(), id.to_string());
-        let (ss, st) = (&svc.set_screen, &svc.set_status);
+        let target = ConnectRequest {
+            launch: Some(id.to_string()),
+            ..self.shelf.target.clone()
+        };
+        let (svc, ss, st) = (&self.svc, &self.svc.set_screen, &self.svc.set_status);
         match target.host.mac.is_empty() {
-            true => initiate_launch(&svc.ctx, target, id, ss, st),
-            false => initiate_launch_waking(&svc.ctx, target, id, ss, st),
+            true => initiate(&svc.ctx, target, ss, st),
+            false => initiate_waking(&svc.ctx, target, ss, st),
         }
     }
 
@@ -1487,9 +1490,9 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                         true => library::now_playing(&k.fp_hex),
                         false => String::new(),
                     },
-                    target: Target {
+                    target: ConnectRequest {
                         host: HostTarget::from(k),
-                        ..Target::default()
+                        ..ConnectRequest::default()
                     },
                 }
             })

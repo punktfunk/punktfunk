@@ -6,7 +6,7 @@
 use super::connect::{initiate, initiate_waking};
 use super::library::open_library;
 use super::style::*;
-use super::{lucide, saved, AsyncSetState, Svc, Target};
+use super::{lucide, saved, AsyncSetState, ConnectRequest, Svc};
 use crate::trust::{HostEdit, KnownHosts, Settings};
 use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, BoundPreset, DisplayTarget, Pick, Targets};
@@ -195,7 +195,7 @@ pub(super) fn rescan(svc: &Svc) {
 /// MAC, then the dial at once. Looking unreachable is not unreachable (a routed host answers
 /// a dial it never advertised for); only a failed dial falls into the "Waking…" wait. This
 /// device's own host has nothing to stream: the click opens its library.
-pub(super) fn connect_saved(svc: &Svc, target: Target, online: bool) {
+pub(super) fn connect_saved(svc: &Svc, target: ConnectRequest, online: bool) {
     if is_here(&target.host) {
         open_library(svc, target);
     } else if !online && !target.host.mac.is_empty() {
@@ -790,10 +790,10 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
     let (k, online) = (c.host, c.status.live());
     let who = HostRef::of(k);
     // A pinned card connects with its own preset; the host's own honors the binding.
-    let target = Target {
+    let target = ConnectRequest {
         host: c.target.clone(),
         preset: c.pinned.map(|p| p.id.clone()),
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     let rows = match c.pinned {
         Some(_) => pinned_menu_rows(k),
@@ -805,7 +805,7 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         let (saved_pick, pin) = (k.profile.clone(), crate::trust::parse_hex32(&k.fp_hex));
         rows.build(svc.bump_hosts.clone(), move |action| match action {
             MenuAction::ConnectWith(id) => {
-                let target = Target {
+                let target = ConnectRequest {
                     preset: Some(id.clone()),
                     ..target.clone()
                 };
@@ -917,7 +917,7 @@ pub(super) fn pin_card(svc: &Svc, who: &HostRef, id: &str, on: bool) {
 
 /// Writes a Screen row's pick on a worker thread. `set_pick` reads the host's rows back, so
 /// the status line says the pick and the cards redraw from them; a refusal says why.
-pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &str) {
+pub(super) fn set_host_screen(svc: &Svc, target: &ConnectRequest, pick: &Pick, name: &str) {
     let identity = svc.ctx.identity.clone();
     let (svc, target, pick) = (svc.clone(), target.clone(), pick.clone());
     let picked = match &pick.screen {
@@ -950,10 +950,10 @@ pub(super) fn set_host_screen(svc: &Svc, target: &Target, pick: &Pick, name: &st
 /// tile reads asleep while it does not answer the probe sweep.
 fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
     let (svc, pal) = (&props.svc, &props.svc.pal);
-    let target = Target {
+    let target = ConnectRequest {
         host: e.host.clone(),
         pair_optional: e.pair_optional,
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     let address = format!("{}:{}", e.host.addr, e.host.port);
     let found = Found::of(e.pair_optional, e.online);

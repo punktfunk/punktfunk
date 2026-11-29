@@ -23,39 +23,13 @@ pub use model::Phase;
 use model::{Band, CardModel, Live, Preset, Status};
 use pf_client_core::connect::CardKey;
 use pf_client_core::display_targets::{self, Pick};
-use pf_client_core::orchestrate::HostTarget;
 use pf_client_core::{host_list, host_order};
 use pf_l10n::{client, desktop};
 use relm4::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// What the user asked to connect to: the host, plus this connect's own asks. A card's `host` is
-/// its entry's in core's host list; a discovered one's carries the advertised pin, which
-/// drives the trust decision *before* connecting. `pair_optional` is true ONLY when a
-/// discovered host advertised `pair=optional` — the sole case in which the reduced-security
-/// TOFU path may be offered; every other case mandates PIN pairing.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ConnectRequest {
-    pub host: HostTarget,
-    pub pair_optional: bool,
-    /// A library title id to launch on connect.
-    pub launch: Option<String>,
-    /// A ONE-OFF settings preset for this connect ("Connect with ▸ X"): `Some(id)` overrides
-    /// the host's binding for this launch, `Some("")` forces the global defaults on a bound
-    /// host, `None` honors the binding. It never rebinds anything — the host's default changes
-    /// only through an explicit pick on its page (design/client-settings-profiles.md §5.2).
-    pub preset: Option<String>,
-    /// A link's `as=`: the profile this connect asks for, which wins over the saved pick.
-    pub profile: Option<String>,
-}
-
-impl ConnectRequest {
-    /// The key the page tracks an in-flight connect under: the key of the card it came from.
-    pub fn card_key(&self) -> CardKey {
-        CardKey::of_target(&self.host)
-    }
-}
+pub use pf_client_core::connect::ConnectRequest;
 
 /// Which saved record an act is about: its stable id, with `addr:port` behind it for a
 /// record older than ids. Never a fingerprint, which an unpaired record leaves empty.

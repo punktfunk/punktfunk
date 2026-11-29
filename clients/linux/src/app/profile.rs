@@ -105,9 +105,9 @@ impl AppModel {
                 req,
                 fp_hex,
                 tofu: false,
-                opts: SpawnOpts {
+                dial: Dial {
                     profile,
-                    ..SpawnOpts::default()
+                    ..Dial::default()
                 },
             });
         };

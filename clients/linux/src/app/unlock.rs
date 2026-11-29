@@ -31,10 +31,10 @@ impl AppModel {
             req,
             fp_hex,
             tofu: false,
-            opts: SpawnOpts {
+            dial: Dial {
                 profile: Some(id),
                 redial,
-                ..SpawnOpts::default()
+                ..Dial::default()
             },
         });
     }
@@ -132,7 +132,7 @@ impl AppModel {
                     req: req.clone(),
                     fp_hex: fp_hex.clone(),
                     tofu: false,
-                    opts: SpawnOpts {
+                    dial: Dial {
                         profile: Some(Some(row.id.clone())),
                         redial,
                         unlock: Some(u),

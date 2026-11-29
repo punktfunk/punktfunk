@@ -5,7 +5,7 @@
 //! prompt as a root sheet, like the picker.
 
 use super::style::*;
-use super::{AppCtx, AsyncSetState, Screen, Target};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen};
 use crate::hello::{self, Hello};
 use pf_client_core::library::HostApi;
 use pf_client_core::profiles::{ListedProfile, UnlockNeed};
@@ -65,7 +65,7 @@ impl UnlockAsk {
 /// own, since Hello blocks.
 pub(crate) fn before_dial(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     row: ListedProfile,
     set_screen: &AsyncSetState<Screen>,
@@ -97,7 +97,7 @@ pub(crate) fn before_dial(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn after_refusal(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     id: String,
     error: Option<String>,
@@ -132,7 +132,7 @@ pub(crate) fn after_refusal(
 /// One profile's unlock on a worker thread, from its gate to the dial.
 struct Step {
     ctx: Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,
@@ -142,7 +142,7 @@ struct Step {
 impl Step {
     fn new(
         ctx: &Arc<AppCtx>,
-        target: Target,
+        target: ConnectRequest,
         box_fp: [u8; 32],
         row: ListedProfile,
         hello: bool,
@@ -191,7 +191,7 @@ impl Step {
 }
 
 /// `target`'s management API, pinned to the box the proof names.
-fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
+fn api(ctx: &AppCtx, target: &ConnectRequest, box_fp: [u8; 32]) -> HostApi {
     let mgmt = target
         .host
         .mgmt_port
@@ -206,7 +206,7 @@ fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
 #[allow(clippy::too_many_arguments)]
 fn prompt(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,

@@ -1,7 +1,6 @@
 //! The shell's decisions as plain functions over plain data: what holds the console back, how a
-//! link meets the shell, what a detour re-enters with, where Back leads, how the pane sits, what
-//! a key does. `mod.rs` owns the reactor wiring and calls these, so a table test pins each rule
-//! without a window.
+//! link meets the shell, where Back leads, how the pane sits, what a key does. `mod.rs` owns the
+//! reactor wiring and calls these, so a table test pins each rule without a window.
 
 use super::{Dest, Screen};
 use pf_client_core::deeplink::{self, DeepLink};
@@ -73,15 +72,6 @@ pub(super) fn link_prompt(
     s.push_str("\n\n");
     s.push_str(client::link_confirm_guessable());
     s
-}
-
-/// The target a detour after a dial re-enters with: the dial's target, carrying the title
-/// `launch` the dial carried. A Play and a link's `launch=` carry the title beside the target.
-pub(super) fn reentry(target: &super::Target, launch: Option<String>) -> super::Target {
-    super::Target {
-        launch,
-        ..target.clone()
-    }
 }
 
 /// Below this client width the pane leaves the page and opens over it.
@@ -363,24 +353,5 @@ mod tests {
         // A bare letter is typing, and AltGr (Ctrl+Alt) is a character.
         assert_eq!(shortcut(0x46, false, false), None);
         assert_eq!(shortcut(0x31, true, true), None);
-    }
-
-    /// A wake, a profile redial and an unlock re-enter with the dial's title, which a Play
-    /// carries beside the target, and with everything else the target held.
-    #[test]
-    fn a_detour_keeps_the_dials_title() {
-        let target = super::super::Target {
-            preset: Some("night".into()),
-            link_profile: Some("kid".into()),
-            from_link: true,
-            ..Default::default()
-        };
-        let again = reentry(&target, Some("steam:570".into()));
-        assert_eq!(again.launch.as_deref(), Some("steam:570"));
-        assert_eq!(
-            (again.preset.as_deref(), again.link_profile.as_deref()),
-            (Some("night"), Some("kid"))
-        );
-        assert!(again.from_link);
     }
 }
