@@ -134,13 +134,13 @@ fn au_dump(_target_id: u32) -> Option<AuDump> {
 }
 
 /// NVIDIA's clocks, held up while the proxy lives. Opt-in: without it the card sits in its
-/// idle clocks under a stream.
+/// idle clocks under a stream. The knob is read first, so an open with it off enumerates no
+/// adapter.
 #[cfg(target_os = "windows")]
 fn clock_hold(backend_opened: u32) -> Option<super::clock_boost::ClockBoost> {
-    (backend_opened == encode::backend::NVENC)
+    (backend_opened == encode::backend::NVENC && crate::knobs::Knobs::from_env().nvenc_clock_boost)
         .then(pf_gpu::selected_gpu)
         .flatten()
-        .filter(|_| crate::knobs::Knobs::from_env().nvenc_clock_boost)
         .and_then(|gpu| super::clock_boost::ClockBoost::hold(gpu.info.luid()))
 }
 
