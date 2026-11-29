@@ -98,21 +98,16 @@ public enum CscRows {
         }
         // rgb = M * (yuv + off). `yuv` is the sampled (packed) value, so offsets divide by the
         // packing factor. Neutral chroma is code 128 (512 at 10 bits) in both ranges, not 0.5.
+        // SIMD values, not arrays: the presenter calls this every frame, and it allocates nothing.
         let oc = -(128.0 * step) / max
-        let off = [oy / pack, oc / pack, oc / pack]
-        let m: [[Double]] = [
-            [sy, 0.0, 2.0 * (1.0 - kr) * sc],
-            [
-                sy,
-                -2.0 * (1.0 - kb) * kb / kg * sc,
-                -2.0 * (1.0 - kr) * kr / kg * sc,
-            ],
-            [sy, 2.0 * (1.0 - kb) * sc, 0.0],
-        ]
-        func row(_ r: Int) -> SIMD4<Float> {
-            let w = (0..<3).reduce(0.0) { $0 + m[r][$1] * off[$1] }
-            return SIMD4(Float(m[r][0]), Float(m[r][1]), Float(m[r][2]), Float(w))
+        let off = SIMD3(oy / pack, oc / pack, oc / pack)
+        func row(_ m: SIMD3<Double>) -> SIMD4<Float> {
+            let w = m.x * off.x + m.y * off.y + m.z * off.z
+            return SIMD4(Float(m.x), Float(m.y), Float(m.z), Float(w))
         }
-        return CscUniform(r0: row(0), r1: row(1), r2: row(2))
+        return CscUniform(
+            r0: row(SIMD3(sy, 0.0, 2.0 * (1.0 - kr) * sc)),
+            r1: row(SIMD3(sy, -2.0 * (1.0 - kb) * kb / kg * sc, -2.0 * (1.0 - kr) * kr / kg * sc)),
+            r2: row(SIMD3(sy, 2.0 * (1.0 - kb) * sc, 0.0)))
     }
 }
