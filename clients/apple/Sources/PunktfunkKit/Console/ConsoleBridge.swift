@@ -124,6 +124,12 @@ public final class ConsoleBridge {
             insets, scale)
     }
 
+    /// Whether `frame` at this size would draw now. `false` while an idle console holds its
+    /// last frame: the tick then takes no drawable.
+    public func wantsFrame(width: Int, height: Int) -> Bool {
+        punktfunk_console_wants_frame(handle, UInt32(width), UInt32(height))
+    }
+
     /// Whether a Back would leave the console rather than pop a screen. A TV host binds the
     /// Menu button only while this is false, so at the root the press reaches the system.
     public var atRoot: Bool { punktfunk_console_at_root(handle) }
@@ -193,9 +199,9 @@ public final class ConsoleBridge {
         return String(cString: raw)
     }
 
-    /// Every `ConsoleCmd` queued since the last call, as a JSON array.
-    public func drainCmds() -> String {
-        guard let raw = punktfunk_console_drain_cmds(handle) else { return "[]" }
+    /// Every `ConsoleCmd` queued since the last call, as a JSON array, or nil when none.
+    public func drainCmds() -> String? {
+        guard let raw = punktfunk_console_drain_cmds(handle) else { return nil }
         defer { punktfunk_console_string_free(raw) }
         return String(cString: raw)
     }

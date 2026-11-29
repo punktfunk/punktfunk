@@ -139,6 +139,14 @@ bool punktfunk_console_frame(const PunktfunkConsole *c,
                              PunktfunkInsets insets,
                              double scale);
 
+// Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
+// drawable: a tick an idle console holds then takes none, and the frame that follows judges
+// by this call's instant. A pushed navigate or prompt draws.
+//
+// # Safety
+// `c` is live.
+bool punktfunk_console_wants_frame(const PunktfunkConsole *c, uint32_t width, uint32_t height);
+
 // A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
 // 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts
 // on release, held it is the card's menu). `source` 1 = a pad (its glyphs), 0 = a remote or
@@ -235,7 +243,7 @@ void punktfunk_console_avatar(const PunktfunkConsole *c,
 // `c` is live.
 char *punktfunk_console_next_event(const PunktfunkConsole *c);
 
-// Every `ConsoleCmd` queued since the last call, as a JSON array (`[]` when none). Free with
+// Every `ConsoleCmd` queued since the last call, as a JSON array, or NULL when none. Free with
 // `punktfunk_console_string_free`.
 //
 // # Safety

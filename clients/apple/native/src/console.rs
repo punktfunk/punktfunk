@@ -2,10 +2,10 @@
 //! hands over each display-link tick. Swift keeps the device, the queue and the drawables, and
 //! presents after `punktfunk_console_frame` returns; Skia's work is already on that queue.
 //!
-//! The shell is bound to the thread that created it: `frame`, `menu`, `at_root`, `holds_launch`,
-//! `pointer`, `key`, `text`, `phase` and `free` run there (the main thread). `push`, `art`,
-//! `avatar`, `take_unlock`, `next_event` and `drain_cmds` are safe from any thread. The JSON is
-//! `pf_console_ui::bridge`'s, which Android speaks too.
+//! The shell is bound to the thread that created it: `frame`, `wants_frame`, `menu`, `at_root`,
+//! `holds_launch`, `pointer`, `key`, `text`, `phase` and `free` run there (the main thread).
+//! `push`, `art`, `avatar`, `take_unlock`, `next_event` and `drain_cmds` are safe from any
+//! thread. The JSON is `pf_console_ui::bridge`'s, which Android speaks too.
 
 use pf_client_core::console::OverlayAction;
 use pf_console_ui::bridge::{
@@ -128,12 +128,41 @@ struct Shell {
     context: DirectContext,
     published: Published,
     cost: FrameCost,
-    /// When the last frame was drawn, and at what size.
-    drawn: Option<(Instant, u32, u32)>,
+    clock: IdleClock,
     /// The colour type the layer's texture last wrapped as. Swift owns the format; Skia
     /// refuses a mismatch, so a refused wrap tries [`COLOR_TYPES`] and sticks with the one
     /// that takes.
     color_type: ColorType,
+}
+
+/// The idle redraw's clock. `wants_frame` asks before Swift takes a drawable, and the frame
+/// that follows judges and stamps by that same instant, so the interval between idle frames is
+/// measured at one point of the tick.
+#[derive(Default)]
+struct IdleClock {
+    /// When the last frame was drawn, and at what size.
+    drawn: Option<(Instant, u32, u32)>,
+    /// The instant `wants_frame` read on this tick, for the frame that follows.
+    asked: Option<Instant>,
+}
+
+impl IdleClock {
+    /// An idle console redraws at most every [`IDLE_FRAME`]; a new size draws at once.
+    fn holds(&self, idle: bool, now: Instant, width: u32, height: u32) -> bool {
+        self.drawn
+            .is_some_and(|(at, w, h)| idle && now - at < IDLE_FRAME && (w, h) == (width, height))
+    }
+
+    /// `wants_frame` at `now`: whether a frame draws, with `now` kept for that frame.
+    fn ask(&mut self, idle: bool, now: Instant, width: u32, height: u32) -> bool {
+        self.asked = Some(now);
+        !self.holds(idle, now, width, height)
+    }
+
+    /// The instant a frame judges and stamps by: the one this tick asked at, else `now`.
+    fn tick(&mut self, now: Instant) -> Instant {
+        self.asked.take().unwrap_or(now)
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -262,7 +291,7 @@ pub unsafe extern "C" fn punktfunk_console_new(
                 context,
                 published,
                 cost: FrameCost::default(),
-                drawn: None,
+                clock: IdleClock::default(),
                 color_type: ColorType::BGRA1010102,
             }),
             handles,
@@ -328,12 +357,11 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         if let Some(prompt) = lock(&c.prompt).take() {
             shell.console.prompt(prompt);
         }
-        let now = Instant::now();
-        if let Some((at, w, h)) = shell.drawn {
-            if shell.console.idle() && now - at < IDLE_FRAME && (w, h) == (width, height) {
-                return false;
-            }
+        let now = shell.clock.tick(Instant::now());
+        if shell.clock.holds(shell.console.idle(), now, width, height) {
+            return false;
         }
+        let started = Instant::now();
         // SAFETY: a live texture from this device, per the contract; Skia retains it while
         // the render target lives.
         let info = unsafe { mtl::TextureInfo::new(mtl_texture.cast_const()) };
@@ -358,6 +386,7 @@ pub unsafe extern "C" fn punktfunk_console_frame(
             return false;
         };
         if shell
+            .clock
             .drawn
             .is_none_or(|(_, w, h)| (w, h) != (width, height))
         {
@@ -387,8 +416,8 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         drop(surface);
         shell.context.flush_and_submit();
         let done = Instant::now();
-        shell.drawn = Some((now, width, height));
-        if let Some(r) = shell.cost.add(done - now, done) {
+        shell.clock.drawn = Some((now, width, height));
+        if let Some(r) = shell.cost.add(done - started, done) {
             tracing::info!(
                 "console: {width}×{height}, {} frames in {:?} — {:.1} ms/frame mean, {:.1} ms peak",
                 r.frames,
@@ -399,6 +428,32 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         }
         c.publish(&mut shell);
         true
+    })
+}
+
+/// Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
+/// drawable: a tick an idle console holds then takes none, and the frame that follows judges
+/// by this call's instant. A pushed navigate or prompt draws.
+///
+/// # Safety
+/// `c` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_wants_frame(
+    c: *const PunktfunkConsole,
+    width: u32,
+    height: u32,
+) -> bool {
+    guard(true, || {
+        // SAFETY: live per the contract.
+        let Some(c) = (unsafe { c.as_ref() }) else {
+            return false;
+        };
+        let Some(mut shell) = c.shell() else {
+            return false;
+        };
+        let idle = shell.console.idle();
+        let draws = shell.clock.ask(idle, Instant::now(), width, height);
+        draws || lock(&c.navigate).is_some() || lock(&c.prompt).is_some()
     })
 }
 
@@ -788,7 +843,7 @@ pub unsafe extern "C" fn punktfunk_console_next_event(c: *const PunktfunkConsole
     })
 }
 
-/// Every `ConsoleCmd` queued since the last call, as a JSON array (`[]` when none). Free with
+/// Every `ConsoleCmd` queued since the last call, as a JSON array, or NULL when none. Free with
 /// `punktfunk_console_string_free`.
 ///
 /// # Safety
@@ -801,6 +856,9 @@ pub unsafe extern "C" fn punktfunk_console_drain_cmds(c: *const PunktfunkConsole
             return std::ptr::null_mut();
         };
         let cmds = c.handles.bus.drain();
+        if cmds.is_empty() {
+            return std::ptr::null_mut();
+        }
         out_string(serde_json::to_string(&cmds).unwrap_or_else(|_| "[]".into()))
     })
 }
@@ -854,6 +912,35 @@ mod tests {
 
     fn unlock(kind: u8, secret: &[u8], stay: bool) -> ProfileUnlock {
         ProfileUnlock::new(kind, Zeroizing::new(secret.to_vec()), stay, 0, Vec::new()).unwrap()
+    }
+
+    /// Asking before the drawable arrives keeps the idle cadence of a frame call that judged
+    /// alone: the check and the stamp move together, so the drawable's wait cancels out.
+    #[test]
+    fn asking_first_keeps_the_idle_cadence() {
+        const W: u32 = 1920;
+        const H: u32 = 1080;
+        let late = Duration::from_millis(3); // the drawable comes this long after the ask
+        for period in [Duration::from_micros(16_667), Duration::from_micros(8_333)] {
+            let start = Instant::now();
+            let (mut alone, mut asked) = (IdleClock::default(), IdleClock::default());
+            for i in 0..600 {
+                let at = start + period * i;
+                let before = !alone.holds(true, at + late, W, H);
+                if before {
+                    alone.drawn = Some((at + late, W, H));
+                }
+                let after = asked.ask(true, at, W, H) && {
+                    let now = asked.tick(at + late);
+                    let draws = !asked.holds(true, now, W, H);
+                    if draws {
+                        asked.drawn = Some((now, W, H));
+                    }
+                    draws
+                };
+                assert_eq!(before, after, "tick {i} at {period:?}");
+            }
+        }
     }
 
     /// The palette names the picker offers are messages, read in the thread's language.

@@ -9,7 +9,7 @@ import PunktfunkShared
 
 extension ConsoleModel {
     func drainCommands() {
-        guard let data = bridge.drainCmds().data(using: .utf8),
+        guard let data = bridge.drainCmds()?.data(using: .utf8),
             let cmds = try? JSONSerialization.jsonObject(with: data) as? [Any]
         else { return }
         for cmd in cmds {
