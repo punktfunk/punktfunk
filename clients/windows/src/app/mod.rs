@@ -1240,10 +1240,11 @@ fn route_link(
             let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);
         }
-        // This shell opens no shelf from a link.
-        Ok(LinkStep::Browse(_)) | Err(orchestrate::PlanError::HostNotSaved) => refuse(
-            client::link_route_unsupported(pf_client_core::deeplink::Route::Browse.as_str()),
-        ),
+        // Only a paired host has a shelf.
+        Ok(LinkStep::Browse(host)) => match known.resolve(host.asked(), &host.addr, host.port) {
+            Some(h) if h.paired => svc.open_shelf.call(library::shelf_key(&host, None)),
+            _ => hold(desktop::desktop_lib_pair_to_browse(&host.name)),
+        },
         Ok(LinkStep::Unsupported(route)) => refuse(client::link_route_unsupported(route.as_str())),
         Err(e) => refuse(e.message()),
     }

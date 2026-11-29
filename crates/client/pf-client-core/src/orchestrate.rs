@@ -1640,25 +1640,23 @@ mod tests {
             assert_eq!(step(&url), want, "{case}");
         }
 
-        // The browse route: GTK opens the saved host's shelf, WinUI can't open browse links.
+        // The browse route: both shells open the saved host's shelf, where an unpaired host
+        // says to pair it first.
         #[derive(Debug, PartialEq)]
         enum Then {
             Shelf,
             Notice(String),
         }
-        let shells: [fn(Result<LinkStep, PlanError>) -> Then; 2] = [
-            |s| match s {
-                Ok(LinkStep::Browse(_)) => Then::Shelf,
-                Ok(other) => panic!("not a browse step: {other:?}"),
-                Err(e) => Then::Notice(e.message()),
-            },
-            |_| Then::Notice(pf_l10n::client::link_route_unsupported("browse")),
-        ];
-        let unsupported = || Then::Notice(pf_l10n::client::link_route_unsupported("browse"));
-        let not_saved = Then::Notice(pf_l10n::client::link_host_not_saved().into());
+        let shell = |s: Result<LinkStep, PlanError>| match s {
+            Ok(LinkStep::Browse(_)) => Then::Shelf,
+            Ok(other) => panic!("not a browse step: {other:?}"),
+            Err(e) => Then::Notice(e.message()),
+        };
+        let shells: [fn(Result<LinkStep, PlanError>) -> Then; 2] = [shell, shell];
+        let not_saved = || Then::Notice(pf_l10n::client::link_host_not_saved().into());
         for (url, want) in [
-            ("punktfunk://browse/Desk", [Then::Shelf, unsupported()]),
-            ("punktfunk://browse/10.0.0.9", [not_saved, unsupported()]),
+            ("punktfunk://browse/Desk", [Then::Shelf, Then::Shelf]),
+            ("punktfunk://browse/10.0.0.9", [not_saved(), not_saved()]),
         ] {
             assert_eq!(shells.map(|s| s(step(url))), want, "{url}: GTK, WinUI");
         }
