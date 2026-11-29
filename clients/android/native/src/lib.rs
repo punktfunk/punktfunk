@@ -115,6 +115,8 @@ mod vsync_grid;
 mod wol;
 // Ungated like `wol`: pure `jni` + `punktfunk_core::client::mgmt`.
 mod mgmt;
+// Ungated like `wol`: pure `jni` + `punktfunk_core::client::library_watch`.
+mod library_watch;
 // Ungated like `wol`: pure `jni` + `punktfunk_core::client` (the reachability probe). Kotlin calls
 // it off the main thread to light saved-host "online" pips independently of mDNS.
 mod probe;

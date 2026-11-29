@@ -62,6 +62,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -71,6 +72,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
@@ -273,6 +275,11 @@ internal fun TouchLibrary(
         LibrarySectionsSheet(layout, onLayout) { customize = false }
     }
     // The title as the shelf has it now: a favorite or a download may have moved since it opened.
+    // A title that left the shelf closes it, so it does not come back with the title.
+    LaunchedEffect(ready?.games) {
+        val open = detail ?: return@LaunchedEffect
+        if (ready != null && ready.games.none { it.id == open.id }) detail = null
+    }
     detail?.let { opened -> ready?.games?.firstOrNull { it.id == opened.id } }?.let { game ->
         val up = ready!!.running[game.id]
         TitleDetailSheet(
@@ -535,6 +542,8 @@ private class TileContext(
     val onFavorite: ((GameEntry) -> Unit)?,
     val onDetails: ((GameEntry) -> Unit)?,
     val onHide: (GameEntry) -> Unit,
+    /** A tile showing this title took focus (`true`) or lost it. */
+    val onFocus: (id: String, focused: Boolean) -> Unit = { _, _ -> },
 )
 
 /**
@@ -596,10 +605,36 @@ internal fun TouchGrid(
     // A title that leaves hands focus to the next one in the grid, else the one before.
     val flat = rows.games.flatMap { it.games }
     fun next(game: GameEntry) = flat.indexOf(game).let { i -> (flat.getOrNull(i + 1) ?: flat.getOrNull(i - 1))?.id }
+    // The focused title. A tile that loses focus while its title is still listed clears it; one
+    // that loses it because a new list took its title away keeps it, so focus moves on below.
+    var focused by remember { mutableStateOf<String?>(null) }
+    var handed by remember { mutableStateOf<String?>(null) }
+    var before by remember { mutableStateOf(flat) }
+    val listed by rememberUpdatedState(flat)
+    // A hand-off lasts until focus lands anywhere or the next list: a neighbour out of the
+    // composed range never grabs focus later.
+    LaunchedEffect(flat) {
+        val at = focused?.let { id -> before.indexOfFirst { it.id == id } } ?: -1
+        val stays = { g: GameEntry -> flat.any { it.id == g.id } }
+        handed = if (at >= 0 && refocus == null && flat.none { it.id == focused }) {
+            (before.drop(at + 1).firstOrNull(stays) ?: before.take(at).lastOrNull(stays))?.id
+        } else {
+            null
+        }
+        before = flat
+    }
     val tiles = loader?.let {
         TileContext(
             it, running, downloads, grants, favorites, hidden, hideLabel, onLaunch, onLink, onEndGame, onFiles,
             onFavorite, onDetails, onHide = { game -> onHide(game, next(game)) },
+            onFocus = { id, has ->
+                if (has) {
+                    focused = id
+                    handed = null
+                } else if (focused == id && listed.any { it.id == id }) {
+                    focused = null
+                }
+            },
         )
     }
 
@@ -700,7 +735,11 @@ internal fun TouchGrid(
                 is Cell.Tile -> if (tiles != null) {
                     TouchPoster(
                         cell.game, tiles, cell.stat,
-                        takeFocus = refocus == cell.game.id, onFocused = onRefocused,
+                        takeFocus = refocus == cell.game.id || handed == cell.game.id,
+                        onFocused = {
+                            onRefocused()
+                            handed = null
+                        },
                     )
                 }
             }
@@ -857,6 +896,7 @@ private fun TouchPoster(
         Column(
             Modifier
                 .focusRequester(focus)
+                .onFocusChanged { tiles.onFocus(game.id, it.isFocused) }
                 .combinedClickable(
                     onClickLabel = stringResource(
                         if (hidden) R.string.lib_title_more_a11y else R.string.lib_title_launch_a11y,

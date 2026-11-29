@@ -433,6 +433,7 @@ object SkiaConsole {
             this.onSaveLauncherFiles = onSaveLauncherFiles
         }
         resumeDiscovery()
+        watchWhile(attached = true)
         // The touch UI may have paired/forgotten/edited hosts or presets while we were away.
         pushHosts()
         pushKnownHosts()
@@ -443,6 +444,8 @@ object SkiaConsole {
         // Parked behind the touch UI, which runs the browse itself: hold it here too and the two
         // screens would both be subscribers, so neither could ever quiet it for a measurement.
         pauseDiscovery()
+        // The touch UI watches its own shelf.
+        watchWhile(attached = false)
         state.now {
             onConnected = null
             onSettingsChange = null

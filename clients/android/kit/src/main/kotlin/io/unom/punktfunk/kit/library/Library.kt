@@ -220,8 +220,11 @@ fun List<GameEntry>.launchersFirst(): List<GameEntry> {
 
 /** Fetch outcome — three states so the UI can guide setup (the common case is "not paired yet"). */
 sealed class LibraryResult {
-    /** [profile]: the one the catalog was fetched as, which its cache entry is filed under; null the box's. */
-    data class Ok(val games: List<GameEntry>, val profile: String? = null) : LibraryResult()
+    /**
+     * [profile]: the one the catalog was fetched as, which its cache entry is filed under; null
+     * the box's. [seq]: where a [LibraryWatch] starts, the first page's `event_seq`; null opens none.
+     */
+    data class Ok(val games: List<GameEntry>, val profile: String? = null, val seq: Long? = null) : LibraryResult()
     data class Unauthorized(val message: Say) : LibraryResult()
     data class Error(val message: Say) : LibraryResult()
 
@@ -538,9 +541,13 @@ object LibraryClient {
     /** 500 pages of 200 is 100 000 titles. A host whose cursor never runs out stops here. */
     internal const val MAX_PAGES = 500
 
-    /** What walking the pages came to: the catalog, or the status that stopped it. */
+    /**
+     * What walking the pages came to: the catalog and the first page's `event_seq` (the oldest of
+     * the walk, so a watch from it misses no change made while later pages were read), or the
+     * status that stopped it.
+     */
     internal sealed class Walk {
-        data class Done(val games: List<GameEntry>) : Walk()
+        data class Done(val games: List<GameEntry>, val seq: Long? = null) : Walk()
         data class Refused(val code: Int) : Walk()
     }
 
@@ -560,26 +567,29 @@ object LibraryClient {
         get: (cursor: String?) -> Pair<Int, String>,
     ): Walk {
         val games = ArrayList<GameEntry>()
+        var seq: Long? = null
         var cursor: String? = null
-        repeat(MAX_PAGES) {
+        repeat(MAX_PAGES) { at ->
             val (code, body) = get(cursor)
             if (code != 200) return Walk.Refused(code)
             val page = JSONObject(body)
+            if (at == 0 && !page.isNull("event_seq")) seq = page.optLong("event_seq")
             games += parseItems(page.getJSONArray("items"), base, keep)
             val next = str(page, "next_cursor")
             // A cursor that does not move would ask for the same page forever.
-            if (next == null || next == cursor) return Walk.Done(games)
+            if (next == null || next == cursor) return Walk.Done(games, seq)
             cursor = next
         }
-        return Walk.Done(games)
+        return Walk.Done(games, seq)
     }
 
     /**
      * The catalog as [profile] plays it (`as=`), else the box's. [get] answers one path's status
      * and body. A host older than the paged route refuses it, so `GET /api/v1/library` answers
      * whole instead. A profile the host no longer holds (404 `profile_unknown`) is asked once more
-     * as the box, and that answer stands, as the box's. `clients/shared/library-profile-vectors.json`
-     * pins this here, in Rust and in Swift. A refusal maps through [refused].
+     * as the box, and that answer stands, as the box's. The seq is the first page's `event_seq` in
+     * the walk that stood. `clients/shared/library-profile-vectors.json` pins this here, in Rust
+     * and in Swift. A refusal maps through [refused].
      */
     internal fun catalog(profile: String?, base: String, get: (path: String) -> Pair<Int, String>): LibraryResult {
         var gone = false
@@ -593,7 +603,7 @@ object LibraryClient {
                 }
             }
             return when (val walked = walkPages(base) { cursor -> ask(pagePath(cursor)) }) {
-                is Walk.Done -> LibraryResult.Ok(walked.games.launchersFirst(), profile)
+                is Walk.Done -> LibraryResult.Ok(walked.games.launchersFirst(), profile, walked.seq)
                 is Walk.Refused -> if (walked.code in setOf(401, 403, 404) && !gone) {
                     val (code, body) = ask("/api/v1/library")
                     if (code == 200) LibraryResult.Ok(parse(body, base), profile) else refused(code)

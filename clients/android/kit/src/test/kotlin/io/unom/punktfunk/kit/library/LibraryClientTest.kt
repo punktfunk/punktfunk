@@ -65,6 +65,8 @@ class LibraryClientTest {
             assertEquals("$name: as", served, (shown as? LibraryResult.Ok)?.profile)
             val ids = expect.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.getString(it) } }
             assertEquals("$name: ids", ids, (shown as? LibraryResult.Ok)?.games?.map { it.id })
+            val seq = if (expect.isNull("event_seq")) null else expect.getLong("event_seq")
+            assertEquals("$name: event_seq", seq, (shown as? LibraryResult.Ok)?.seq)
         }
     }
 

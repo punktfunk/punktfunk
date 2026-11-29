@@ -63,10 +63,11 @@ class LibraryCache(private val directory: File) {
                 .put("fetchedAt", fetchedAt)
                 .put("games", JSONArray().apply { games.forEach { put(encode(it)) } })
             // Write-then-rename: an app killed mid-write must not leave a half-file that the next
-            // launch reads as a corrupt catalog.
+            // launch reads as a corrupt catalog. Each write has its own temp file, so two writers
+            // of one host (a load and a library watch) never interleave in it.
             val target = pathFor(hostKey, profile)
             target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val tmp = File.createTempFile(target.name, ".tmp", target.parentFile)
             tmp.writeText(root.toString())
             if (!tmp.renameTo(target)) {
                 tmp.delete()
