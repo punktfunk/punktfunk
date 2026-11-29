@@ -29,6 +29,18 @@ impl WebTransportPlane {
     pub(crate) fn v2(&self) -> &Arc<V2Session> {
         &self.v2
     }
+
+    /// Send `packet` as a `DGRAM_MEDIA` datagram, built in `d`. `false` when the connection would
+    /// not take it.
+    fn send_media(&self, d: &mut Vec<u8>, packet: &[u8]) -> bool {
+        d.clear();
+        punktfunk_core::quic::v2::field::put_varint(
+            d,
+            punktfunk_core::quic::v2::registry::DGRAM_MEDIA,
+        );
+        d.extend_from_slice(packet);
+        self.conn.send_datagram(d.as_slice()).is_ok()
+    }
 }
 
 impl Transport for WebTransportPlane {
@@ -36,13 +48,16 @@ impl Transport for WebTransportPlane {
     /// UDP send buffer has, which the caller counts and FEC covers. Each media packet goes out as
     /// a `DGRAM_MEDIA` datagram.
     fn send(&self, packet: &[u8]) -> io::Result<bool> {
-        let mut d = Vec::with_capacity(1 + packet.len());
-        punktfunk_core::quic::v2::field::put_varint(
-            &mut d,
-            punktfunk_core::quic::v2::registry::DGRAM_MEDIA,
-        );
-        d.extend_from_slice(packet);
-        Ok(self.conn.send_datagram(&d).is_ok())
+        Ok(self.send_media(&mut Vec::with_capacity(1 + packet.len()), packet))
+    }
+
+    /// [`send`](Self::send) for each packet, all built in one buffer.
+    fn send_batch(&self, packets: &[&[u8]]) -> io::Result<usize> {
+        let mut d = Vec::new();
+        Ok(packets
+            .iter()
+            .filter(|p| self.send_media(&mut d, p))
+            .count())
     }
 
     /// Nothing, always: the session loop owns inbound datagrams (see the module doc).
