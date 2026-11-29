@@ -13,10 +13,10 @@
 
 use super::nvenc_core::{
     apply_low_latency_config, build_init_params, cached_ceiling, cached_split_verdict, encode_cap,
-    force_frame_mode, open_split_mode, plan_range_recovery, prefix_diverged, preset_guid,
-    resolve_slices, resolve_split_subframe, resolve_subframe, seed_config, seed_pic_params,
-    seed_preset_config, session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling,
-    store_split_verdict, subframe_env_forced, ArbAction, BitstreamLock, CeilingKey, EncodeApi,
+    force_frame_mode, open_split_mode, plan_range_recovery, preset_guid, resolve_slices,
+    resolve_split_subframe, resolve_subframe, seed_config, seed_pic_params, seed_preset_config,
+    session_wave_cycle, slice_offsets_len, slice_ready, store_ceiling, store_split_verdict,
+    subframe_env_forced, unsent_tail, ArbAction, BitstreamLock, CeilingKey, EncodeApi,
     LowLatencyConfig, NvStatusExt, RangePlan, SplitArbiter, SplitKey,
 };
 use super::nvenc_status;
@@ -1644,8 +1644,9 @@ impl NvSession {
         // The most bytes this call's samples showed. An earlier call's ended in a chunk, which
         // `emitted` covers.
         let mut seen = 0;
-        // The sample that showed every slice. R620 hands a complete AU out once, to that sample.
-        let mut complete: Option<Vec<u8>> = None;
+        // The sample that showed every slice, as [`unsent_tail`] judges it. R620 hands a complete
+        // AU out once, to that sample.
+        let mut complete: Option<(usize, Option<Vec<u8>>)> = None;
         loop {
             let emitted = self.chunk.as_ref().map_or(0, |c| c.emitted);
             let slices_out = self.chunk.as_ref().map_or(0, |c| c.slices_out);
@@ -1668,7 +1669,8 @@ impl NvSession {
                 if n >= self.slices {
                     // Every slice readable: finish through the blocking lock (`numSlices`
                     // alone is not trusted across driver branches), with this read in hand.
-                    complete = Some(lock.bytes().to_vec());
+                    let shadow = self.chunk.as_ref().map_or(&[][..], |c| &c.shadow[..]);
+                    complete = Some(unsent_tail(shadow, emitted, seen, lock.bytes()));
                     drop(lock);
                     break;
                 }
@@ -1717,15 +1719,14 @@ impl NvSession {
             }
         };
         // An empty finish after a sample saw the AU complete: that sample took it.
-        let full = match (lock.bytes(), complete.as_deref()) {
+        let (total, tail) = match (lock.bytes(), complete) {
             ([], Some(sampled)) => sampled,
-            (full, _) => full,
+            (full, _) => unsent_tail(&cs.shadow, cs.emitted, seen, full),
         };
-        let total = full.len();
         // The finished AU must start with the emitted bytes and must not be empty after a sample
         // saw bytes, or the wire carries undetectable corruption. Latch sub-frame off and bail
         // into stall recovery (rebuild without sub-frame, IDR).
-        if prefix_diverged(&cs.shadow, cs.emitted, seen, full) {
+        let Some(data) = tail else {
             drop(lock);
             // SAFETY: the mapping for this retired encode, unmapped once.
             unsafe { self.unmap(p.map) };
@@ -1744,8 +1745,7 @@ impl NvSession {
                 cs.emitted,
                 total
             );
-        }
-        let data = full[cs.emitted..].to_vec();
+        };
         let keyframe = lock.keyframe();
         let unlocked = lock.unlock();
         // SAFETY: the mapping for this retired encode, unmapped once.
