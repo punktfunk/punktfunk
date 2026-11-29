@@ -171,17 +171,21 @@ pub struct UhidDevice {
 impl UhidDevice {
     /// `id` opened here, or `kind` as a seat that can't write `/dev/uhid` gets it: the supervisor
     /// builds it from its own table, stamped ([`crate::pad_broker::brokered`]), and marked
-    /// [`GAMEPAD_ONLY_NAME`] when `gamepad_only`, as `id` is.
+    /// [`GAMEPAD_ONLY_NAME`] when `gamepad_only`, as `id` is. Either fd wakes the input thread
+    /// when the kernel asks the pad something ([`crate::pad_wake`]).
     pub fn open_kind(
         kind: crate::pad_broker::PadKind,
         index: u8,
         gamepad_only: bool,
         id: &Identity,
     ) -> Result<UhidDevice> {
-        if crate::pad_broker::brokered(std::path::Path::new(UHID_PATH)) {
-            return UhidDevice::relayed(crate::pad_broker::request(kind, index, gamepad_only)?);
-        }
-        UhidDevice::open(&id.as_create2())
+        let dev = if crate::pad_broker::brokered(std::path::Path::new(UHID_PATH)) {
+            UhidDevice::relayed(crate::pad_broker::request(kind, index, gamepad_only)?)?
+        } else {
+            UhidDevice::open(&id.as_create2())?
+        };
+        crate::pad_wake::watch(dev.as_fd());
+        Ok(dev)
     }
 
     /// The seat's end of a relay the supervisor answered.

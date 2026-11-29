@@ -777,6 +777,60 @@ pub(super) enum ClientInput {
     Touchpad(punktfunk_core::quic::TouchpadFrame),
     /// A captured Steam Controller's serial and feature replies, off the control stream.
     PadIdentity(punktfunk_core::quic::PadIdentity),
+    /// A pad has a request waiting: pump feedback now ([`PadWakeup`]).
+    #[cfg(target_os = "linux")]
+    Wake,
+    /// A sender of this queue, its first item ([`queue`]): the pads wake the thread through it.
+    #[cfg(target_os = "linux")]
+    WakeVia(std::sync::mpsc::SyncSender<ClientInput>),
+}
+
+/// The session's input queue. On Linux its first item is a sender of the queue itself, which
+/// the input thread gives its pads' waker.
+pub(super) fn queue(
+    depth: usize,
+) -> (
+    std::sync::mpsc::SyncSender<ClientInput>,
+    std::sync::mpsc::Receiver<ClientInput>,
+) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(depth);
+    #[cfg(target_os = "linux")]
+    let _ = tx.try_send(ClientInput::WakeVia(tx.clone()));
+    (tx, rx)
+}
+
+/// Wakes the input thread when one of its pads has a request waiting, so a game's `EVIOCSFF`
+/// or GET_REPORT is answered at once instead of at the next poll. At most one
+/// [`ClientInput::Wake`] waits in the queue, so a busy pad cannot fill it.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct PadWakeup {
+    queued: Arc<AtomicBool>,
+    watch: Option<crate::inject::pad_wake::PadWake>,
+}
+
+#[cfg(target_os = "linux")]
+impl PadWakeup {
+    /// Watch the pads this thread builds from now on. Without it they answer on the poll.
+    fn start(&mut self, tx: std::sync::mpsc::SyncSender<ClientInput>) {
+        let queued = self.queued.clone();
+        let wake = move || {
+            if !queued.swap(true, Ordering::AcqRel) && tx.try_send(ClientInput::Wake).is_err() {
+                queued.store(false, Ordering::Release);
+            }
+        };
+        match crate::inject::pad_wake::PadWake::install(wake) {
+            Ok(watch) => self.watch = Some(watch),
+            Err(e) => {
+                tracing::warn!(error = %e, "pad wake-up unavailable; pads answer on the poll")
+            }
+        }
+    }
+
+    /// The loop took the queued wake; the next readable pad queues another.
+    fn taken(&self) {
+        self.queued.store(false, Ordering::Release);
+    }
 }
 
 /// Whether `input` is a person acting. A pad's 10 Hz snapshot beacon, its gyro and its raw HID
@@ -789,6 +843,8 @@ fn is_activity(input: &ClientInput) -> bool {
         ClientInput::Rich(RichInput::Touchpad { .. } | RichInput::TouchpadEx { .. }) => true,
         ClientInput::Rich(_) | ClientInput::PadIdentity(_) => false,
         ClientInput::Pen(_) | ClientInput::Touchpad(_) => true,
+        #[cfg(target_os = "linux")]
+        ClientInput::Wake | ClientInput::WakeVia(_) => false,
     }
 }
 
@@ -1356,6 +1412,8 @@ struct InputLoop {
     rumble_seen: Option<u32>,
     /// Buddy side: the lead output stamp last sent.
     out_seen: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pad_wake: PadWakeup,
 }
 
 impl InputLoop {
@@ -1794,13 +1852,15 @@ impl InputLoop {
 /// Per-session input thread. Pointer/keyboard go through [`InputRoute`]; gamepad through
 /// [`Pads`] (Hello kind is the per-pad default), and every pad state that reaches `Pads` also
 /// reaches `pad_feed`, which the console's Controllers page draws. Rich input applies on
-/// arrival; rumble and HID-output pump between events. Gamepads die with the session; the
-/// pointer/keyboard injector (and its portal grant) outlives it.
+/// arrival; rumble and HID-output pump between events and whenever a pad wakes the thread
+/// ([`PadWakeup`]). Gamepads die with the session; the pointer/keyboard injector (and its portal
+/// grant) outlives it.
 ///
-/// Ends on `stop` or when `rx` disconnects ([`InputLoop::finish`]). `pad_id` names the device
-/// its pads belong to and the player slot the operator picked for it; `pad_slots` and `pad_tx`
-/// publish the slots it ends up with, to `/status` and to the client's overlay. `touchpad_on`
-/// and `pen_on` are what the Welcome offered: frames for a device it left out build nothing.
+/// Ends on `stop` ([`InputLoop::finish`]), or when `rx` disconnects, which a [`queue`] does not
+/// while the pads' waker holds its sender. `pad_id` names the device its pads belong to and the
+/// player slot the operator picked for it; `pad_slots` and `pad_tx` publish the slots it ends up
+/// with, to `/status` and to the client's overlay. `touchpad_on` and `pen_on` are what the
+/// Welcome offered: frames for a device it left out build nothing.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn input_thread(
     rx: std::sync::mpsc::Receiver<ClientInput>,
@@ -1863,6 +1923,8 @@ pub(super) fn input_thread(
         posts_seen: [0; MAX_WIRE_PADS],
         rumble_seen: None,
         out_seen: None,
+        #[cfg(target_os = "linux")]
+        pad_wake: PadWakeup::default(),
     };
     // A reconnect or steal sets `stop` while this connection is still open and
     // claims this session's OS slots 1.5 s later; the channel outlives that.
@@ -1873,6 +1935,10 @@ pub(super) fn input_thread(
         let arrived = rx.recv_timeout(lp.poll_interval());
         lp.log_uplink_window();
         match arrived {
+            #[cfg(target_os = "linux")]
+            Ok(ClientInput::Wake) => lp.pad_wake.taken(),
+            #[cfg(target_os = "linux")]
+            Ok(ClientInput::WakeVia(tx)) => lp.pad_wake.start(tx),
             Ok(input) => lp.on_input(input),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,

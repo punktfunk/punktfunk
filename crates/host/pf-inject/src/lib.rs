@@ -1116,6 +1116,11 @@ mod pad_shm_ring;
 /// everywhere or nowhere.
 #[path = "inject/pad_slots.rs"]
 pub mod pad_slots;
+/// Wakes a session's input thread when one of its pads has a request waiting
+/// ([`pad_wake::PadWake`]).
+#[cfg(target_os = "linux")]
+#[path = "inject/linux/pad_wake.rs"]
+pub mod pad_wake;
 /// The IMU clock virtual pads stamp into their input reports ([`sensor_clock::SensorClock`]):
 /// elapsed time in DualSense 1/3 µs, DualShock 4 5.33 µs, and µs for 8BitDo and HORIPAD.
 #[path = "inject/sensor_clock.rs"]

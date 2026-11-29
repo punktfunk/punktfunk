@@ -1806,7 +1806,7 @@ fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) 
     // consumer; pen batches amplify. Drop is correct — stale input is already worthless;
     // the injector re-syncs from the next event.
     const INPUT_QUEUE_DEPTH: usize = 1024;
-    let input = std::sync::mpsc::sync_channel::<ClientInput>(INPUT_QUEUE_DEPTH);
+    let input = input::queue(INPUT_QUEUE_DEPTH);
     // The client's feedback datagrams, datagram reader → control task. Bounded: the peer sets
     // the rate, and each datagram repeats the last closed window, so a full lane drops.
     const FEEDBACK_DEPTH: usize = 64;

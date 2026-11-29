@@ -280,8 +280,9 @@ pub(crate) struct UsbipAttachment {
 
 impl UsbipAttachment {
     /// Starts the thread that reads `relay`, raised by the [`crate::set_thread_boost`] hook:
-    /// outputs queue for [`outputs`](Self::outputs), audio goes straight to `audio`, so neither
-    /// waits for the input loop.
+    /// outputs queue for [`outputs`](Self::outputs) and wake the input thread that built the pad
+    /// ([`crate::pad_wake::Ring`]); audio goes straight to `audio`, so neither waits for the
+    /// input loop.
     fn linked(
         vhci_port: u16,
         client_sock: Option<TcpStream>,
@@ -295,11 +296,12 @@ impl UsbipAttachment {
         let reader = {
             let relay = relay.try_clone().context("clone the pad relay")?;
             let (pending, alive) = (pending.clone(), alive.clone());
+            let ring = crate::pad_wake::Ring::here();
             std::thread::Builder::new()
                 .name("pf-usbip-pad".into())
                 .spawn(move || {
                     crate::boost_this_thread();
-                    read_outputs(&relay, &pending, audio.as_ref());
+                    read_outputs(&relay, &pending, audio.as_ref(), ring.as_ref());
                     alive.store(false, Ordering::Relaxed);
                 })
                 .context("spawn the usbip pad reader")?
@@ -349,11 +351,13 @@ impl UsbipAttachment {
     }
 }
 
-/// The pad's side of the relay, until the server hangs up.
+/// The pad's side of the relay, until the server hangs up. `ring` sounds after each queued
+/// output.
 fn read_outputs(
     relay: &UnixDatagram,
     pending: &Mutex<VecDeque<Output>>,
     audio: Option<&SyncSender<Vec<f32>>>,
+    ring: Option<&crate::pad_wake::Ring>,
 ) {
     let mut buf = vec![0u8; MAX_MESSAGE];
     let mut dropped = 0u64;
@@ -383,11 +387,16 @@ fn read_outputs(
                 }
             }
             Some(report) => {
-                let mut q = pending.lock().unwrap_or_else(|e| e.into_inner());
-                if q.len() >= MAX_PENDING_OUTPUTS {
-                    q.pop_front();
+                {
+                    let mut q = pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if q.len() >= MAX_PENDING_OUTPUTS {
+                        q.pop_front();
+                    }
+                    q.push_back(report);
                 }
-                q.push_back(report);
+                if let Some(ring) = ring {
+                    ring.sound();
+                }
             }
             None => tracing::debug!(n, "usbip relay: dropped what the server sent"),
         }
@@ -872,7 +881,7 @@ mod tests {
         drop(server);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(1);
         let pending = Mutex::default();
-        read_outputs(&pad, &pending, Some(&tx));
+        read_outputs(&pad, &pending, Some(&tx), None);
         let pcm = rx.try_recv().expect("one decoded chunk");
         assert!(rx.try_recv().is_err(), "the rest were dropped");
         assert_eq!(pcm.len(), 8, "2 frames x 4 channels");
