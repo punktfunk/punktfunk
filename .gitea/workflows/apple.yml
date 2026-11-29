@@ -440,6 +440,9 @@ jobs:
         # notarized DMG is a Gatekeeper/direct-download artifact, not relevant to TestFlight
         # testers (the canary channel).
         if: startsWith(gitea.ref, 'refs/tags/v') || inputs.dmg == 'true'
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: |
           # Archive UNSIGNED, then codesign with the Developer ID Application identity from the
           # login keychain. Unsigned archive sidesteps Xcode's keychain-access-groups
@@ -493,18 +496,19 @@ jobs:
             --entitlements "$RESOLVED" \
             --sign "Developer ID Application" "$APP"
           codesign --verify --strict --verbose=2 "$APP"
-          # Notarized DMG.
+          # As macos-host.yml: notarize and staple the app, so a copy dragged out of the image
+          # opens offline, then sign, notarize and staple the image.
+          export ASC_API_KEY_PATH="$RUNNER_TEMP/asc.p8" DEVELOPER_DIR="$XCODE_DEV_DIR"
+          sh packaging/macos/notarize.sh "$APP"
           STAGE="$RUNNER_TEMP/dmg-stage"
           mkdir -p "$STAGE"
           cp -R "$APP" "$STAGE/"
           ln -s /Applications "$STAGE/Applications"
           DMG="$RUNNER_TEMP/Punktfunk-$VERSION.dmg"
           hdiutil create -volname "Punktfunk" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
-          DEVELOPER_DIR="$XCODE_DEV_DIR" xcrun notarytool submit "$DMG" --wait \
-            --key "$RUNNER_TEMP/asc.p8" \
-            --key-id "${{ secrets.ASC_API_KEY_ID }}" \
-            --issuer "${{ secrets.ASC_API_ISSUER_ID }}"
-          DEVELOPER_DIR="$XCODE_DEV_DIR" xcrun stapler staple "$DMG"
+          codesign --force --timestamp --sign "Developer ID Application" "$DMG"
+          codesign --verify --strict --verbose=2 "$DMG"
+          sh packaging/macos/notarize.sh "$DMG"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
 
       - name: Attach DMG to the Gitea release (stable tags only)
