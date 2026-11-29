@@ -5,9 +5,9 @@ package io.unom.punktfunk.kit
  * knows which reports may be thrown away and which may not. [T] is what one write carries —
  * the bytes on USB, the bytes and their characteristic on BLE.
  *
- * The queue exists because only one thread may drive a connection's `UsbRequest`s, so writes from
- * the feedback threads are handed to the reader thread rather than submitted directly — and on
- * BLE because Android takes one GATT operation per connection at a time. It has to
+ * The queue exists because a USB OUT endpoint carries one transfer at a time here, so a write that
+ * arrives while one is in flight waits for it — and on BLE because Android takes one GATT
+ * operation per connection at a time. It has to
  * be bounded — a stalled or unplugged device would otherwise grow it without limit — and the
  * question is what to discard when it fills.
  *
@@ -29,7 +29,7 @@ package io.unom.punktfunk.kit
  *    one-shots — which needs [cap] distinct one-shots outstanding, far beyond what a real pad
  *    produces.
  *
- * Thread-safe: offered by the feedback threads, drained by the reader thread.
+ * Thread-safe: offered by the feedback threads, drained by whichever thread submits the next write.
  */
 internal class OutReportQueue<T>(private val cap: Int = CAP) {
     private class Entry<T>(val key: Int, val data: T)
