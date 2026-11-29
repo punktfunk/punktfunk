@@ -70,7 +70,7 @@ struct LibraryTabView: View {
     @State private var showCustomize = false
     /// Reload presses for the shelf (`LibraryView.reloadRequest`).
     @State private var reloadRequest = 0
-    /// The shelf whose hidden titles are pushed; another shelf mounts with them closed.
+    /// The shelf whose hidden titles are pushed; another shelf or profile closes them.
     @State private var hiddenShelf: String?
     /// Customize's hidden-titles row was picked: the push waits for the panel to close.
     @State private var hiddenAfterPanel = false
@@ -100,7 +100,7 @@ struct LibraryTabView: View {
         NavigationStack {
             if let search {
                 if let shelf {
-                    Group { library(shelf, query: search.wrappedValue).id(shelf.id) }
+                    Group { library(shelf, query: search.wrappedValue).id(identity(shelf)) }
                         #if os(iOS) || os(visionOS)
                         .modifier(SearchScreen(text: search, host: shelf.title(in: presets)))
                         #endif
@@ -110,7 +110,7 @@ struct LibraryTabView: View {
             } else {
                 Group {
                     if let shelf {
-                        Group { library(shelf, query: query).id(shelf.id) }
+                        Group { library(shelf, query: query).id(identity(shelf)) }
                             #if !os(tvOS)
                             .toolbar { toolbar }
                             .modifier(InlineSearch(text: $query))
@@ -126,6 +126,7 @@ struct LibraryTabView: View {
             }
         }
         .onChange(of: shelfID) { _, id in if id != pickedID { pickedID = nil } }
+        .onChange(of: shelf.map(identity)) { hiddenShelf = nil }
         #if DEBUG && os(iOS)
         .task {
             guard shotCustomize else { return }
@@ -137,6 +138,12 @@ struct LibraryTabView: View {
         // The host grid's floor, so the window can't squeeze the Library past it.
         .frame(minWidth: 480, minHeight: 360)
         #endif
+    }
+
+    /// A shelf's view identity: the shelf and the profile its host plays as, so a profile
+    /// switch remounts it on that profile's own titles.
+    private func identity(_ shelf: LibraryTarget) -> String {
+        "\(shelf.id)|\(shelf.host.pickedProfile?.id ?? "")"
     }
 
     /// Whether `id`'s hidden titles are pushed.
