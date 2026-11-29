@@ -16,6 +16,7 @@ import {
 	setResponseStatus,
 	useSession,
 } from "h3";
+import { consoleCsp } from "../../src/lib/csp";
 import {
 	authConfigured,
 	csrfRequestOrigin,
@@ -78,15 +79,9 @@ export default defineEventHandler(async (event) => {
 		return { error: "this origin serves plugin UIs only" };
 	}
 
-	// Baseline response headers for everything this server emits. Deliberately modest: a plugin's
-	// own UI is third-party code we don't control, so a script-src policy tight enough to be worth
-	// having would break the pages it serves. What is safe to assert unconditionally still closes
-	// the cheap holes:
-	//   nosniff        — a plugin serving text/plain that "looks like" HTML can't be sniffed into it
-	//   frame-ancestors— who may frame this; see below, it differs per origin
-	//   object-src     — no Flash/applet embedding anywhere
-	//   base-uri       — a stray <base> can't repoint every relative URL on the page
-	//   Referrer-Policy— never leak a console path (which can carry ids) to an external homepage link
+	// No answer is sniffed into HTML or sends a console path as its referrer. The console origin
+	// runs only its own script files; a rendered page swaps in the same policy with its nonce
+	// (src/lib/csp.ts).
 	setResponseHeader(event, "X-Content-Type-Options", "nosniff");
 	setResponseHeader(event, "Referrer-Policy", "no-referrer");
 	// The plugin origin names the console as its only framer, where 'self' would name itself, and
@@ -96,7 +91,7 @@ export default defineEventHandler(async (event) => {
 		"Content-Security-Policy",
 		listener === "plugin"
 			? `${PLUGIN_PAGE_SANDBOX}; frame-ancestors ${consoleFrameAncestor(event)}; object-src 'none'; base-uri 'self'`
-			: "frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+			: consoleCsp(),
 	);
 
 	const method = event.method?.toUpperCase?.() ?? "GET";

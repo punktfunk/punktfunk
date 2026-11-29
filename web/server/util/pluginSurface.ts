@@ -5,6 +5,7 @@ import {
 	getRequestHeader,
 	type H3Event,
 	readRawBody,
+	setResponseHeader,
 	setResponseStatus,
 } from "h3";
 import { GRANT_HEADER } from "../../src/lib/handed-paths";
@@ -23,7 +24,7 @@ type Method = "GET" | "PUT" | "POST";
  * password (`PASSWORD_HEADER`), and merges its `access` outcome into the answer. `notFound` is the
  * body a plugin's 404 becomes: marked, so the host API's own 404 under `bun run dev` never reads as
  * it. A plugin's 401 refuses our secret, not the session, so it answers 502 like an unreachable
- * plugin.
+ * plugin. The answer is always JSON text with its type set, whatever value the plugin sent.
  */
 export async function pluginSurface(
 	event: H3Event,
@@ -74,6 +75,7 @@ export async function pluginSurface(
 		return opts.notFound;
 	}
 	setResponseStatus(event, res.status);
+	setResponseHeader(event, "content-type", "application/json");
 	const json = await pluginJson(res, id);
-	return access ? { ...(json as object), access } : json;
+	return JSON.stringify(access ? { ...(json as object), access } : json);
 }
