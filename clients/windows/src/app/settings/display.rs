@@ -13,13 +13,12 @@ use pf_fluent::Token;
 use pf_l10n::{client, common, desktop};
 use windows_reactor::*;
 
+use pf_client_core::settings::REFRESH;
+/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
+use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 /// Sizes by family; the Resolution combo lists one family at a time behind the Aspect combo.
 /// `(0, 0)` = the native size of the display the window is on, resolved at connect.
 use punktfunk_core::resolutions::{aspect_of, nearest, ASPECTS};
-/// `0` = the display's native refresh, resolved at connect.
-const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
-use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 
 /// A compact label for a render-scale multiplier: "Native" / "1.5×" / "2× (supersample)".
 fn render_scale_label(scale: f64) -> String {

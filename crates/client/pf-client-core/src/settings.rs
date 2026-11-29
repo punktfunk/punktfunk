@@ -597,6 +597,10 @@ impl Settings {
     }
 }
 
+/// The rates the Refresh rate row offers, in Hz, as [`Settings::refresh_hz`] stores them. `0` is
+/// Native: the display's own refresh, resolved at connect.
+pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
+
 /// The Native option of Refresh rate, named with the rate it asks for on `native`'s display:
 /// `Native (59.94 Hz)`. The bare name where the display states no rate.
 pub fn native_refresh_label(native: punktfunk_core::Mode) -> String {

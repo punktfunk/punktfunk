@@ -17,13 +17,12 @@ pub fn texts(table: &[Text]) -> Vec<&'static str> {
     table.iter().map(|t| t()).collect()
 }
 
+pub use pf_client_core::settings::REFRESH;
+/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
+pub use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 /// Sizes by family; the Resolution row lists one family at a time behind the Aspect row.
 /// `(0, 0)` = the native size of the monitor the window is on, resolved at connect.
 pub use punktfunk_core::resolutions::{aspect_of, nearest, ASPECTS};
-/// `0` = the monitor's native refresh, resolved at connect.
-pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
-pub use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 
 /// Where each picker sits for a given settings snapshot. Factored out because two places need
 /// exactly this: seeding the dialog, and putting ONE row back to the inherited value when its

@@ -180,9 +180,13 @@ mod tests {
         }
     }
 
-    /// The pages' tables, by the catalog key they hold: the page's source and the const.
+    const CORE_SETTINGS: &str =
+        include_str!("../../../../../crates/client/pf-client-core/src/settings.rs");
+
+    /// The tables the pages draw, by the catalog key they hold: the source that holds the
+    /// const, a page's or core's, and its name.
     const TABLES: &[(&str, &str, &str)] = &[
-        ("refresh_hz", include_str!("display.rs"), "REFRESH"),
+        ("refresh_hz", CORE_SETTINGS, "REFRESH"),
         ("decoder", include_str!("display.rs"), "DECODERS"),
         ("codec", include_str!("display.rs"), "CODECS"),
         ("video_fit", include_str!("display.rs"), "VIDEO_FITS"),
