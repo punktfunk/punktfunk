@@ -588,7 +588,10 @@ impl SimpleComponent for AppModel {
                 code,
                 error,
                 ended,
-            } => self.session_exited(key, code, error, ended, &sender),
+            } => {
+                self.library.emit(LibraryMsg::StreamEnded);
+                self.session_exited(key, code, error, ended, &sender)
+            }
             AppMsg::OpenConsole => self.open_console(&sender, false),
             AppMsg::Pads(n) => {
                 let prev = std::mem::replace(&mut self.pads, n);

@@ -136,6 +136,8 @@ pub enum LibraryMsg {
     ShowHidden(bool),
     HiddenListed(u64, Result<Vec<GameEntry>, LibraryError>),
     FocusSearch,
+    /// A stream from this device ended: what a host has up has changed.
+    StreamEnded,
     /// The shelf's host no longer takes this device's pin: pair again.
     Pair,
     /// Screenshot scenes: these titles and posters on the selected shelf, no network.
@@ -584,6 +586,7 @@ impl SimpleComponent for LibraryPage {
                     out(LibraryOutput::Pair(shelf.req));
                 }
             }
+            LibraryMsg::StreamEnded => self.ask_running(),
             LibraryMsg::FocusSearch => {
                 self.widgets.search_bar.set_search_mode(true);
                 self.widgets.search_entry.grab_focus();
@@ -1014,6 +1017,28 @@ impl LibraryPage {
                 }
             })
             .expect("spawn library thread");
+    }
+
+    /// Ask the host of the shelf on screen again what it has up, on a worker: a title left
+    /// running there resumes, and Play never starts a second copy of it.
+    fn ask_running(&self) {
+        let Some(shelf) = self.loaded.clone() else {
+            return;
+        };
+        let (sender, identity, generation) = (
+            self.view.sender.clone(),
+            self.identity.clone(),
+            self.generation,
+        );
+        let (host, mgmt) = (shelf.req.host, shelf.mgmt_port);
+        std::thread::Builder::new()
+            .name("punktfunk-running".into())
+            .spawn(move || {
+                let pin = host.pin().and_then(crate::trust::parse_hex32);
+                let running = library::fetch_running(&host.addr, mgmt, host.port, &identity, pin);
+                let _ = sender.send(LibraryMsg::Loaded(generation, Loaded::Running(running)));
+            })
+            .expect("spawn running thread");
     }
 
     /// Another shelf takes the page: it plays as its own profile, asked anew, and the titles,
