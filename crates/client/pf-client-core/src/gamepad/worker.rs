@@ -20,7 +20,7 @@ use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{gamepad as wire, InputEvent, InputKind};
 use punktfunk_core::quic::{HidOutput, RichInput};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1895,9 +1895,11 @@ pub(super) fn run(
     menu_tx: &async_channel::Sender<MenuEvent>,
     shortcut_tx: &async_channel::Sender<ShortcutFired>,
 ) -> Result<(), String> {
-    // Off-main-thread, no video: keep SDL away from signals; poll pads on this thread.
+    // Off-main-thread, no video: keep SDL away from signals; poll pads on this thread. A shell
+    // keeps the system timer at its default: SDL would otherwise hold Windows at 1 ms.
     sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
     sdl3::hint::set("SDL_JOYSTICK_THREAD", "1");
+    sdl3::hint::set("SDL_TIMER_RESOLUTION", "0");
     // SDL defaults the Deck HIDAPI on; mere enumeration kills lizard mode.
     set_valve_hidapi(false);
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
@@ -1927,11 +1929,21 @@ pub(super) fn run(
             return Ok(());
         }
 
-        // Wait, don't sleep+poll. 10 ms attached/menu bounds a shortcut hold's and haptic
-        // jitter (`shortcuts::HOLD` is 1 s). Idle wakes at 30 ms for hotplug + ctl.
+        // 10 ms attached/menu bounds a shortcut hold's and haptic jitter (`shortcuts::HOLD` is
+        // 1 s); a rumble update ends SDL's wait at once. With no video device SDL waits by
+        // pumping every 1 ms, so idle sleeps on the control channel and pumps every 30 ms.
         let menu = w.gates.input_route(false).opens_menu_pads();
-        let timeout = Duration::from_millis(if w.attached.is_some() || menu { 10 } else { 30 });
-        if let Some(event) = pump.wait_event_timeout(timeout) {
+        let first = if w.attached.is_some() || menu {
+            pump.wait_event_timeout(Duration::from_millis(10))
+        } else {
+            match ctl.recv_timeout(Duration::from_millis(30)) {
+                Ok(msg) => w.apply_ctl(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            pump.poll_event()
+        };
+        if let Some(event) = first {
             w.handle_event(event);
             while let Some(event) = pump.poll_event() {
                 w.handle_event(event);
