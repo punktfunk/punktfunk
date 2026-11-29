@@ -275,7 +275,6 @@ struct HomeView: View {
             Text(hostActionResult?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
-        .sensoryFeedback(.success, trigger: linkCopied) { _, new in new != nil }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif

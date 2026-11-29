@@ -445,16 +445,19 @@ struct LibraryView: View {
         }
     }
 
-    /// Headed poster sections: put back where the player was, and measured for the keyboard
-    /// cursor. Leaving a stream re-presents this view, so the last title opened from this shelf
-    /// is scrolled back to once, without animation. Search results stay at their top.
+    /// Poster sections, each under its group's sub-header when `showsHeaders`: put back where
+    /// the player was, and measured for the keyboard cursor. Leaving a stream re-presents this
+    /// view, so the last title opened from this shelf is scrolled back to once, without
+    /// animation. Search results stay at their top.
     private func gridBlock(
         _ sections: [LibraryShelf.Section], showsHeaders: Bool, proxy: ScrollViewProxy
     ) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                if showsHeaders { sectionHeader(section.label) }
-                tiles(section.games)
+                VStack(alignment: .leading, spacing: 8) {
+                    if showsHeaders { sectionHeader(section.label) }
+                    tiles(section.games)
+                }
             }
         }
         .padding(.horizontal)
@@ -507,9 +510,9 @@ struct LibraryView: View {
     // MARK: - The Library tab
 
     /// The Library tab: the stored sections in order, each hidden while it has nothing to show.
-    /// The rows are computed once here, over the titles the search leaves. Under an animation
-    /// (`animateIn`, a cold load's first titles) the sections rise in, a beat apart; a touch
-    /// screen reloads the shelf with a pull.
+    /// The rows are computed once here, over the titles the search leaves; a word that leaves
+    /// none says so. Under an animation (`animateIn`, a cold load's first titles) the sections
+    /// rise in, a beat apart; a touch screen reloads the shelf with a pull.
     private var tabBody: some View {
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
@@ -537,6 +540,10 @@ struct LibraryView: View {
                             }
                         }
                         shelfState
+                        if !query.isEmpty, !shelf.games.isEmpty, rows.launchers.isEmpty,
+                           rows.games.isEmpty {
+                            noMatches
+                        }
                     }
                     .padding(.vertical)
                 }
@@ -592,11 +599,7 @@ struct LibraryView: View {
                             if !found.titles.isEmpty {
                                 gridBlock(results, showsHeaders: false, proxy: proxy)
                             } else if found.hosts.isEmpty, !shelf.games.isEmpty {
-                                ContentUnavailableView {
-                                    Label(L10n.libNoMatches, systemImage: "magnifyingglass")
-                                } description: {
-                                    Text(L10n.libNoMatchBody(query: query))
-                                }
+                                noMatches
                             }
                         }
                         shelfState
@@ -642,8 +645,13 @@ struct LibraryView: View {
                 }
             }
         case .games:
+            // Headed "Games" whatever the grouping; a platform or store heads each group under it.
             if !rows.games.isEmpty {
-                gridBlock(rows.games, showsHeaders: true, proxy: proxy)
+                VStack(alignment: .leading, spacing: 8) {
+                    shelfHeader(section.label)
+                        .padding(.horizontal)
+                    gridBlock(rows.games, showsHeaders: groupBy != nil, proxy: proxy)
+                }
             }
         }
     }
@@ -662,14 +670,14 @@ struct LibraryView: View {
         }
     }
 
-    /// A headed horizontal row.
+    /// A horizontal row under its shelf heading, 8 pt apart, with a scroll bar on a Mac.
     private func row<Content: View>(
         _ section: LibrarySection, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionHeader(section.label)
+            shelfHeader(section.label)
                 .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: Self.rowIndicators) {
                 LazyHStack(alignment: .top, spacing: gridMetrics.spacing) {
                     content()
                 }
@@ -688,7 +696,8 @@ struct LibraryView: View {
         #endif
     }
 
-    /// Loading, error or empty, in place of the shelf's sections. Desktops still show above it.
+    /// Loading, error or empty, in place of the shelf's sections. Desktops still show above it,
+    /// and `stateHeight` keeps it clear of the host filter.
     @ViewBuilder private var shelfState: some View {
         if shelf.games.isEmpty {
             Group {
@@ -700,9 +709,18 @@ struct LibraryView: View {
                     emptyState
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 24)
+            .frame(maxWidth: .infinity, minHeight: Self.stateHeight)
         }
+    }
+
+    /// A typed word that matches no title, in the tab's filter and the search tab alike.
+    private var noMatches: some View {
+        ContentUnavailableView {
+            Label(L10n.libNoMatches, systemImage: "magnifyingglass")
+        } description: {
+            Text(L10n.libNoMatchBody(query: query))
+        }
+        .frame(maxWidth: .infinity, minHeight: Self.stateHeight)
     }
 
     private var sectionLayout: LibrarySectionLayout {
@@ -729,19 +747,37 @@ struct LibraryView: View {
 
     /// The grid's column minimum and its gap, both ways and between a row's tiles. A compact
     /// width takes a smaller minimum and a tighter gap, three covers across a phone. A TV's gap
-    /// leaves a focused card room to grow.
-    private var gridMetrics: (minimum: CGFloat, spacing: CGFloat) {
+    /// leaves a focused card room to grow. The hidden titles' grid shares them.
+    static func gridMetrics(compact: Bool) -> (minimum: CGFloat, spacing: CGFloat) {
         #if os(tvOS)
         (220, 40)
         #else
-        sizeClass == .compact ? (100, 12) : (130, 18)
+        compact ? (100, 12) : (130, 18)
         #endif
+    }
+
+    private var gridMetrics: (minimum: CGFloat, spacing: CGFloat) {
+        Self.gridMetrics(compact: sizeClass == .compact)
     }
 
     #if os(tvOS)
     private static let rowLift: CGFloat = 20
     #else
     private static let rowLift: CGFloat = 0
+    #endif
+
+    /// A loading, error, empty or no-match state's least height in the tab, clear of the filter.
+    #if os(tvOS)
+    private static let stateHeight: CGFloat = 480
+    #else
+    private static let stateHeight: CGFloat = 320
+    #endif
+
+    /// A mouse has no sideways scroll, so a Mac's rows show their scroll bar.
+    #if os(macOS)
+    static let rowIndicators = true
+    #else
+    static let rowIndicators = false
     #endif
 
     private var favoriteIDs: [String] {
@@ -830,7 +866,7 @@ struct LibraryView: View {
                     #if os(tvOS)
                     .buttonStyle(TVCardButtonStyle())
                     #else
-                    .buttonStyle(.plain)
+                    .buttonStyle(PosterButtonStyle())
                     #endif
                     #if os(visionOS)
                     // Concentric with the poster's corners, 6 pt out.
@@ -849,9 +885,10 @@ struct LibraryView: View {
         .contextMenu { titleMenu(game) }
     }
 
+    /// The tile's card. The keyboard ring marks only the tile `frameID` names.
     private func card(_ game: GameEntry, caption: String?, frameID: String) -> GameCard {
         GameCard(
-            game: game, artLoader: artLoader, selected: isKeyCursor(game),
+            game: game, artLoader: artLoader, selected: isKeyCursor(frameID),
             isRunning: shelf.running[game.id] != nil,
             badge: TileBadge.forTitle(game.install, download: shelf.downloads[game.id]),
             caption: caption, hostName: shelfTitle, frameID: frameID, artRound: shelf.artRound)
@@ -875,10 +912,13 @@ struct LibraryView: View {
             canCopyLink: LinkClipboard.isAvailable, hides: hidesFor?.displayName)
     }
 
+    /// Runs a title act from its menu or its details sheet. A favorite joins or leaves the
+    /// Favorites row animated.
     private func perform(_ act: LibraryShelf.Act, on game: GameEntry) {
         switch act {
         case .play, .resume, .desktop: launch(game.id)
-        case .favorite, .unfavorite: favorites.toggle(game.id, host: host.id.uuidString)
+        case .favorite, .unfavorite:
+            withAnimation(shelfMotion) { favorites.toggle(game.id, host: host.id.uuidString) }
         case .hide: setHidden(game, true)
         case .details: detailGame = game
         case .copyLink: copyLink(game)
@@ -926,14 +966,17 @@ struct LibraryView: View {
         }
     }
 
-    /// The host took `game` off this shelf (`hidden`) or gave it back. The shelf and the cached
-    /// catalog follow with no new fetch; focus and the keyboard cursor take the tile in its place.
+    /// The host took `game` off this shelf (`hidden`) or gave it back. The shelf, animated, and
+    /// the cached catalog follow with no new fetch; focus and the keyboard cursor take the tile
+    /// in its place.
     private func moved(_ game: GameEntry, hidden: Bool) {
-        if hidden {
-            handOff(from: [game.id])
-            shelf.games.removeAll { $0.id == game.id }
-        } else if !shelf.games.contains(where: { $0.id == game.id }) {
-            shelf.games.append(game)
+        withAnimation(shelfMotion) {
+            if hidden {
+                handOff(from: [game.id])
+                shelf.games.removeAll { $0.id == game.id }
+            } else if !shelf.games.contains(where: { $0.id == game.id }) {
+                shelf.games.append(game)
+            }
         }
         let (hostID, profile) = (host.id.uuidString, hidesFor?.id)
         Task {
@@ -1088,7 +1131,8 @@ struct LibraryView: View {
     /// Put this title's self-emitted `punktfunk://` link on the clipboard: the shelf's host,
     /// the pinned card's preset when a pin opened it, and the game's own `launch=` id — so
     /// the URL boots straight into the title, the way a host card's link opens the desktop
-    /// (design/client-deep-links.md §5).
+    /// (design/client-deep-links.md §5). The shelf's done line says so, unless the details sheet
+    /// is up: the sheet says it there.
     ///
     /// Addressed to the STORE's current record rather than the one the shelf was opened with,
     /// so a host re-addressed while browsing hands out the address it actually has now.
@@ -1096,27 +1140,47 @@ struct LibraryView: View {
         let current = store.hosts.first { $0.id == host.id } ?? host
         LinkClipboard.copy(
             DeepLink.forHost(current, launch: game.id, preset: target.pinnedPresetID).urlString)
+        if detailGame == nil { doneLine = String(localized: L10n.hostcardLinkCopied) }
     }
 
-    /// Whether the keyboard cursor is on this tile (always false where there is no keyboard
-    /// navigation to have moved it).
-    private func isKeyCursor(_ game: GameEntry) -> Bool {
+    /// A title joining or leaving the shelf or a row: a short ease, none under Reduce Motion.
+    private var shelfMotion: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.25)
+    }
+
+    /// Whether the keyboard cursor is on the tile `key` names (`tileKey`); a row's copy of the
+    /// title is another tile. Always false where no keyboard navigation moves it.
+    private func isKeyCursor(_ key: String) -> Bool {
         #if os(iOS) || os(visionOS) || os(macOS)
-        keyCursor == game.id
+        keyCursor == key
         #else
         false
         #endif
     }
 
+    /// A shelf's heading: Desktops, Recently played, Favorites, Launchers, Games.
+    private func shelfHeader(_ text: String) -> some View {
+        #if os(tvOS)
+        let size: CGFloat = 24
+        #else
+        let size: CGFloat = 17
+        #endif
+        return Text(text)
+            .font(.geist(size, .semibold, relativeTo: .headline))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// A group's heading inside a poster grid: a platform, a store, or the launchers.
     private func sectionHeader(_ text: String) -> some View {
         #if os(tvOS)
         let size: CGFloat = 24
         #else
-        let size: CGFloat = 12
+        let size: CGFloat = 13
         #endif
         return Text(text)
-            .font(.geist(size, .semibold, relativeTo: .caption))
+            .font(.geist(size, .semibold, relativeTo: .subheadline))
             .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var columns: [GridItem] {
@@ -1124,23 +1188,21 @@ struct LibraryView: View {
         [GridItem(.adaptive(minimum: gridMetrics.minimum), spacing: gridMetrics.spacing, alignment: .top)]
     }
 
+    /// A load that failed with no titles to show: why, then Wake when it is offered, and Retry.
+    /// `text` is a whole sentence of what went wrong, so it stands under the symbol with no
+    /// headline over it.
     private func errorState(_ text: String) -> some View {
-        VStack(spacing: 16) {
+        ContentUnavailableView {
             Image(systemName: "exclamationmark.triangle")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
+        } description: {
             Text(text)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 420)
+        } actions: {
             HStack(spacing: 12) {
                 wakeButton
                 Button(L10n.commonRetry) { reloadToken += 1 }
                     .glassProminentButtonStyle()
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// The wake offer: the explicit wake, then a reload once the host answers.
@@ -1153,15 +1215,13 @@ struct LibraryView: View {
         }
     }
 
+    /// The host answered with no titles: where titles come from.
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "square.grid.2x2")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-            Text(L10n.libEmpty)
-                .foregroundStyle(.secondary)
+        ContentUnavailableView {
+            Label(L10n.libEmptyTitle, systemImage: "square.grid.2x2")
+        } description: {
+            Text(L10n.libEmptyBody)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var reloadButton: some View {
@@ -1393,6 +1453,8 @@ struct GameCard: View {
     var frameID: String? = nil
     /// The shelf's art round (`PosterImage.round`).
     var artRound = 0
+    /// The cover's opacity: a hidden title's is dimmed, its words are not.
+    var posterOpacity = 1.0
 
     #if os(tvOS)
     @Environment(\.isFocused) private var focused
@@ -1414,6 +1476,8 @@ struct GameCard: View {
     static let coverRadius: CGFloat = 10
     #endif
 
+    /// One element to VoiceOver: the title, its line and its badges. The cover is not read; its
+    /// placeholder would say the title twice.
     var body: some View {
         #if os(tvOS)
         // One card, the cover inset on it and the title under it. Focused, it turns white as a
@@ -1432,11 +1496,13 @@ struct GameCard: View {
             focused ? Color.white : Color.primary.opacity(0.1),
             in: RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
         #else
         VStack(alignment: .leading, spacing: 6) {
             poster
             text
         }
+        .accessibilityElement(children: .combine)
         #endif
     }
 
@@ -1463,6 +1529,8 @@ struct GameCard: View {
         return game.tileMeta(stat: caption)
     }
 
+    /// The cover at `posterOpacity`, hidden from VoiceOver, with the cursor ring and the badges
+    /// over it at full strength.
     private var poster: some View {
         PosterImage(
             candidates: game.art.posterCandidates, title: game.title, loader: artLoader,
@@ -1470,6 +1538,8 @@ struct GameCard: View {
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Self.coverRadius, style: .continuous))
+            .opacity(posterOpacity)
+            .accessibilityHidden(true)
             .overlay {
                 if selected {
                     RoundedRectangle(cornerRadius: Self.coverRadius, style: .continuous)
@@ -1561,6 +1631,39 @@ struct TVCardButtonStyle: ButtonStyle {
                 .shadow(color: .black.opacity(focused ? 0.45 : 0), radius: 14, y: 8)
                 .opacity(pressed ? 0.85 : 1)
                 .animation(.easeOut(duration: 0.18), value: focused)
+        }
+    }
+}
+#else
+/// A poster tile's button: the tile settles to 0.96 under a press, with no haptic, since a grid
+/// is pressed often. An iPad pointer lifts it and a Mac pointer brightens it; a Vision Pro's
+/// gaze highlight is `cardHover` on the button.
+private struct PosterButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Press(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct Press: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        #if os(macOS)
+        @State private var hovered = false
+        #endif
+
+        var body: some View {
+            label
+                .scaleEffect(pressed ? 0.96 : 1)
+                .animation(.spring(response: 0.3, dampingFraction: 0.65), value: pressed)
+                #if os(iOS)
+                .contentShape(
+                    .hoverEffect,
+                    RoundedRectangle(cornerRadius: GameCard.coverRadius, style: .continuous))
+                .hoverEffect(.lift)
+                #elseif os(macOS)
+                .brightness(hovered ? 0.06 : 0)
+                .onHover { hovered = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovered)
+                #endif
         }
     }
 }

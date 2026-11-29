@@ -297,7 +297,7 @@ private struct ShelfFilter: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: LibraryView.rowIndicators) {
                 HStack(spacing: chipSpacing) {
                     ForEach(shelves) { shelf in
                         chip(shelf).id(shelf.id)
@@ -348,6 +348,8 @@ private struct ShelfFilter: View {
     /// Room for the focused chip to grow without the scroll view clipping it.
     private let chipLift: CGFloat = 16
     #else
+    /// A capsule chip, the current shelf's filled. On a touch screen its tap target stands
+    /// 44 pt tall round the smaller capsule.
     private func chip(_ shelf: LibraryTarget) -> some View {
         let on = shelf.id == current
         return Button { pick(shelf.id) } label: {
@@ -364,6 +366,11 @@ private struct ShelfFilter: View {
             .padding(.vertical, 6)
             .background(Capsule().fill(on ? AnyShapeStyle(Color.brand) : AnyShapeStyle(.regularMaterial)))
             .overlay { if !on { Capsule().strokeBorder(.quaternary, lineWidth: 1) } }
+            #if os(iOS)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .contentShape(.hoverEffect, Capsule())
+            #endif
         }
         .buttonStyle(.plain)
         #if os(visionOS)

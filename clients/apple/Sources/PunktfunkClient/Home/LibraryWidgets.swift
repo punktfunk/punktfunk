@@ -18,9 +18,9 @@ struct RunningBadge: View {
     var body: some View {
         Image(systemName: "play.fill")
             .font(.geist(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(.white)
-            // Semantic green rather than the brand violet: a state the host reports, not a
-            // Punktfunk surface.
+            // Black on the green: white reads at about 2:1 there. Semantic green rather than the
+            // brand violet: a state the host reports, not a Punktfunk surface.
+            .foregroundStyle(.black)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(Color.green.opacity(0.85), in: Capsule())
@@ -365,6 +365,8 @@ struct LibraryDesktopTile: View {
     let nowPlaying: String?
     let action: () -> Void
 
+    /// A fixed width and at least the card's height: large type makes it taller, never cut.
+    /// VoiceOver reads the dot as Online or Offline.
     var body: some View {
         let m = Metrics.current
         return Button(action: action) {
@@ -395,7 +397,8 @@ struct LibraryDesktopTile: View {
                     .lineLimit(1)
             }
             .padding(m.padding)
-            .frame(width: m.width, height: m.height, alignment: .leading)
+            .frame(width: m.width, alignment: .leading)
+            .frame(minHeight: m.height, idealHeight: m.height)
             #if !os(tvOS)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
@@ -414,6 +417,7 @@ struct LibraryDesktopTile: View {
         .cardHover(RoundedRectangle(cornerRadius: 12, style: .continuous))
         #endif
         .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(isOnline ? L10n.hostcardStatusOnline : L10n.hostcardStatusOffline))
     }
 
     /// Touch and pointer sizes, and 10-foot ones on a TV.

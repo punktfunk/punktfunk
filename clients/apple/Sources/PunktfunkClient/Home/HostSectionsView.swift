@@ -102,7 +102,6 @@ struct HostSectionsView: View {
             Text(outcome?.message ?? "")
         }
         .modifier(DoneLine(line: $linkCopied))
-        .sensoryFeedback(.success, trigger: linkCopied) { _, new in new != nil }
         .onAppear {
             if let host = store.hosts.first(where: { $0.id == hostID }) {
                 hostPower.refresh(host)
