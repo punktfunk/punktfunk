@@ -166,7 +166,8 @@ pub(crate) fn wait_stop(stop: &AtomicBool, period: Duration) -> bool {
 }
 
 /// Wakes every [`wait_stop`]. Call it after raising a stop flag. Taking the lock first means a
-/// waiter between its flag check and its wait still hears this.
+/// waiter between its flag check and its wait still hears this. The Linux door raises none.
+#[cfg(any(windows, test))]
 pub(crate) fn wake_stopped() {
     let (lock, wake) = &STOP_WAKE;
     drop(lock.lock().unwrap_or_else(PoisonError::into_inner));
