@@ -200,15 +200,15 @@ pub struct Decision {
     pub remember: Option<ProfilePick>,
 }
 
-/// §10.1. `listed` is `None` for a box without profiles. `link` is a link's or a command's
-/// `as=`: it wins for this connect and leaves the saved pick alone. A kept pick keeps its
-/// `remember`.
+/// §10.1. `listed` is `None` for a box without profiles, and an empty list, with nothing to
+/// pick, decides the same. `link` is a link's or a command's `as=`: it wins for this connect
+/// and leaves the saved pick alone. A kept pick keeps its `remember`.
 pub fn picker_decision(
     listed: Option<&[ListedProfile]>,
     remembered: Option<&ProfilePick>,
     link: Option<&str>,
 ) -> Decision {
-    let Some(listed) = listed else {
+    let Some(listed) = listed.filter(|l| !l.is_empty()) else {
         return Decision {
             send: link.map(str::to_string),
             remember: remembered.cloned(),
@@ -949,12 +949,9 @@ mod tests {
         }
 
         // A list that came late or failed is one answer, `None`: it dials with the link's
-        // `as=`, else the saved pick. An empty list opens a picker with no rows.
+        // `as=`, else the saved pick. An empty list has nothing to pick, so it dials as a host
+        // without profiles does: with the link's `as=` alone, the saved pick kept.
         let late = || None;
-        let gone_kid = Ask::Pick {
-            listed: Vec::new(),
-            gone: Some("Kid".into()),
-        };
         for (case, fetched, saved, link, want, kept) in [
             (
                 "late, a saved pick",
@@ -978,8 +975,16 @@ mod tests {
                 listed(&[]),
                 Some(&kid),
                 None,
-                gone_kid,
-                false,
+                dial(None),
+                true,
+            ),
+            (
+                "an empty list, a link",
+                listed(&[]),
+                Some(&kid),
+                Some("own"),
+                dial(Some("own")),
+                true,
             ),
         ] {
             let record = host(saved);
