@@ -94,7 +94,7 @@ impl Component for ShortcutsPage {
         self.ui = ui;
     }
 
-    fn view(&self, props: &Props, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &Props, cx: &mut ViewContext<Self>) -> View {
         let (ui, set_ui) = (&self.ui, &cx.forward());
         let s = effective(props);
         let cfg = OverlayConfig::parse(&s.overlay_actions, RingPlatform::Desktop);

@@ -56,7 +56,7 @@ impl Component for SpeedPage {
         SpeedPage
     }
 
-    fn view(&self, props: &SpeedProps, _cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &SpeedProps, _cx: &mut ViewContext<Self>) -> View {
         speed_page(props)
     }
 }

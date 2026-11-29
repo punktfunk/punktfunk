@@ -5,7 +5,7 @@ use super::*;
 /// One titled section: its rows in a single card, divided, never a card per row.
 fn section(
     w: &Wizard,
-    cx: &ViewContext<'_, Wizard>,
+    cx: &ViewContext<Wizard>,
     section_title: &str,
     fields: &[Field],
     lead: Option<View>,
@@ -39,7 +39,7 @@ fn section(
         .into()
 }
 
-pub(super) fn configure_page(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> View {
+pub(super) fn configure_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     // The D11 coexistence note leads the Network section: a visible row, never a dialog.
     let coexistence = w.screen.coexistence_note().map(|text| {
         StackPanel::new()
@@ -96,7 +96,7 @@ pub(super) fn configure_page(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> View {
     )
 }
 
-fn config_row(w: &Wizard, cx: &ViewContext<'_, Wizard>, field: Field) -> View {
+fn config_row(w: &Wizard, cx: &ViewContext<Wizard>, field: Field) -> View {
     let editor: View = match w.screen.editor(field) {
         Editor::Toggle(on) => ToggleSwitch::new()
             .is_on(on)

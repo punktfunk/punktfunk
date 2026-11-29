@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn install_page(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> View {
+pub(super) fn install_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     let dim = |text: String, size: f64| -> View {
         TextBlock::new()
             .text(text)

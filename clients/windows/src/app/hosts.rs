@@ -176,7 +176,7 @@ impl Component for HostsPage {
         self.refused = refused;
     }
 
-    fn view(&self, props: &HostsProps, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &HostsProps, cx: &mut ViewContext<Self>) -> View {
         hosts_page(self, props, cx.callback(|refused: String| refused))
     }
 }

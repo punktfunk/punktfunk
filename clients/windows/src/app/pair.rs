@@ -51,7 +51,7 @@ impl Component for PairPage {
         PairPage { pin: Rc::default() }
     }
 
-    fn view(&self, props: &Svc, _cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &Svc, _cx: &mut ViewContext<Self>) -> View {
         pair_page(props, &self.pin)
     }
 }

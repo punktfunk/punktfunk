@@ -166,7 +166,7 @@ impl Component for HostPage {
         }
     }
 
-    fn view(&self, props: &HostPageProps, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &HostPageProps, cx: &mut ViewContext<Self>) -> View {
         host_page(self, props, cx.callback(|m: PageMsg| m))
     }
 }

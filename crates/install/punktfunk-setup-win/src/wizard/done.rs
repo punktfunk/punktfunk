@@ -12,7 +12,7 @@ const GLYPH_COPY: &str = "\u{E8C8}";
 const GLYPH_ACCEPT: &str = "\u{E8FB}";
 
 /// A square, icon-only button; `name` is what UI Automation (and the flow tests) call it.
-fn icon_button(cx: &ViewContext<'_, Wizard>, glyph: &str, name: &str, msg: Msg) -> View {
+fn icon_button(cx: &ViewContext<Wizard>, glyph: &str, name: &str, msg: Msg) -> View {
     Button::new()
         .content(FontIcon::new().glyph(glyph))
         .width(32.0)
@@ -56,7 +56,7 @@ fn next_step(w: &Wizard, title: &str, detail: &str, label: &str, uri: &str) -> B
     )
 }
 
-pub(super) fn done_page(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> View {
+pub(super) fn done_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     let children = if w.uninstall {
         done_uninstalled(w)
     } else {
@@ -94,7 +94,7 @@ fn done_uninstalled(w: &Wizard) -> Vec<View> {
 
 /// The outcome, the password card on a fresh host, the next steps, and the D11/D12
 /// footnotes in the transcript's words as attention cards.
-fn done_installed(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> Vec<View> {
+fn done_installed(w: &Wizard, cx: &ViewContext<Wizard>) -> Vec<View> {
     use punktfunk_setup::facts::DOCS;
     let fresh = w.screen.fresh();
     let mut children: Vec<View> = vec![TextBlock::new()
@@ -155,7 +155,7 @@ fn done_installed(w: &Wizard, cx: &ViewContext<'_, Wizard>) -> Vec<View> {
 /// The fresh host's console password, masked until Show: a finish page can sit on a screen
 /// for a while. Copy works either way. Changing it later is a file edit and a service
 /// restart (docs: forgot-password.md), not a console feature.
-fn password_card(w: &Wizard, cx: &ViewContext<'_, Wizard>, pw: &str) -> View {
+fn password_card(w: &Wizard, cx: &ViewContext<Wizard>, pw: &str) -> View {
     let reveal = w.reveal_done;
     card(
         StackPanel::new().spacing(6.0).children((

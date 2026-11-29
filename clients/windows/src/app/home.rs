@@ -13,7 +13,7 @@ use windows_reactor::*;
 pub(super) const PANE_OPEN: f64 = 220.0;
 pub(super) const PANE_RAIL: f64 = 48.0;
 
-pub(super) fn home(shell: &Shell, cx: &mut ViewContext<'_, Shell>) -> View {
+pub(super) fn home(shell: &Shell, cx: &mut ViewContext<Shell>) -> View {
     let pal = &shell.pal;
     let item = |tag: &'static str, label: &str, mark: &str, picked: bool| {
         KeyedView::new(

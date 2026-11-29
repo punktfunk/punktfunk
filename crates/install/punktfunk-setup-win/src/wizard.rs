@@ -336,11 +336,11 @@ impl Component for Wizard {
         }
     }
 
-    fn view(&self, _input: &WizardInput, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, _input: &WizardInput, cx: &mut ViewContext<Self>) -> View {
         cx.window_title(tools::wizard_window_title());
         // One size: every page is laid out for 980×700, so min = max pins the frame.
         let mut visuals = WindowVisuals::new()
-            .backdrop(WindowBackdrop::Mica)
+            .backdrop(SystemBackdrop::Mica)
             .constraints(WindowConstraints {
                 min_width: Some(WINDOW_W),
                 min_height: Some(WINDOW_H),
@@ -674,7 +674,7 @@ fn frame(w: &Wizard, step: WizStep, content: impl Into<View>, buttons: Vec<View>
         .into()
 }
 
-fn continue_button(cx: &ViewContext<'_, Wizard>, cur: WizStep, label: &str) -> View {
+fn continue_button(cx: &ViewContext<Wizard>, cur: WizStep, label: &str) -> View {
     Button::new()
         .content(label)
         .style(ButtonStyle::Accent)
@@ -683,7 +683,7 @@ fn continue_button(cx: &ViewContext<'_, Wizard>, cur: WizStep, label: &str) -> V
         .into()
 }
 
-fn back_button(cx: &ViewContext<'_, Wizard>, cur: WizStep) -> View {
+fn back_button(cx: &ViewContext<Wizard>, cur: WizStep) -> View {
     Button::new()
         .content(common::common_back())
         .min_width(92.0)
