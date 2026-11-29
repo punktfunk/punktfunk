@@ -76,7 +76,7 @@ pub fn serverinfo_xml(
 /// The routed one is cached on first success only: a latched miss would advertise zeros after
 /// a boot with no address yet.
 fn host_mac(reached: Option<std::net::IpAddr>) -> Option<String> {
-    if let Some(mac) = reached.and_then(|ip| crate::wol::wake_macs(ip).into_iter().next()) {
+    if let Some(mac) = reached.and_then(reached_mac) {
         return Some(mac);
     }
     static MAC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -90,6 +90,24 @@ fn host_mac(reached: Option<std::net::IpAddr>) -> Option<String> {
     }
     cached.clone()
 }
+
+/// The first wake MAC for `ip`, kept per address for [`MAC_TTL`]: Moonlight polls serverinfo
+/// every few seconds, and each lookup enumerates every NIC. A miss is never kept.
+fn reached_mac(ip: std::net::IpAddr) -> Option<String> {
+    type Kept = std::sync::Mutex<Vec<(std::net::IpAddr, std::time::Instant, String)>>;
+    static KEPT: Kept = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|p| p.into_inner());
+    kept.retain(|(_, at, _)| at.elapsed() < MAC_TTL);
+    if let Some((.., mac)) = kept.iter().find(|(at_ip, ..)| *at_ip == ip) {
+        return Some(mac.clone());
+    }
+    let mac = crate::wol::wake_macs(ip).into_iter().next()?;
+    kept.push((ip, std::time::Instant::now(), mac.clone()));
+    Some(mac)
+}
+
+/// 60 s: a swapped NIC shows in serverinfo within a minute.
+const MAC_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `<ServerCodecModeSupport>`: SDR baseline ([`base_codec_mode_support`]) plus each
 /// codec's 10-bit bit the host can actually deliver ([`apply_hdr`] /
