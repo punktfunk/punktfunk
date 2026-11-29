@@ -826,6 +826,29 @@ pub(crate) fn heal_runner_roots() {
     converge_runner_roots();
 }
 
+/// The minute's check that the runner reaches every folder its unit binds: one made after the
+/// runner started stays outside its view until the runner restarts. Sits out a store job, whose
+/// install restarts the runner itself.
+#[cfg(target_os = "linux")]
+pub(crate) fn heal_runner_roots() {
+    if crate::store::jobs::busy() {
+        return;
+    }
+    let Some(home) = manifest::home_dir() else {
+        return;
+    };
+    let manifests = manifest::runner_plugins();
+    let roots = access::AccessStore::open(pf_paths::config_dir()).runner_roots(&manifests);
+    match plat::restart_for_late_roots(&roots, &home) {
+        Ok(Some(path)) => tracing::info!(
+            path = %path.display(),
+            "plugin runner restarted onto a folder made after it started"
+        ),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "plugin runner not restarted"),
+    }
+}
+
 /// Tell the runner whether `host.env` turned the sandbox off. The serving host calls this
 /// before it converges roots, because the grantee depends on the answer.
 #[cfg(windows)]
