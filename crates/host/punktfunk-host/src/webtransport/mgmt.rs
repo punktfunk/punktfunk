@@ -22,11 +22,13 @@
 use super::Serving;
 use crate::https::{LocalAddr, PeerAddr, PeerCertFingerprint};
 use crate::mgmt::shared::api_error;
+use crate::native_pairing::Relay;
 use anyhow::{Context, Result};
 use axum::body::{Body, HttpBody as _};
 use axum::http::{header, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
+use punktfunk_core::provenance::{CLIENT_ADDR_HEADER, CLIENT_ADDR_UNKNOWN};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -134,7 +136,8 @@ impl Drop for TunnelSlot {
 }
 
 /// A `/mgmt` session on the plane: dispatch into the published router until the page goes.
-pub(super) async fn serve(connection: Connection, serving: &Serving) -> Result<()> {
+/// `relay` is what a page server said about the browser behind the session.
+pub(super) async fn serve(connection: Connection, serving: &Serving, relay: Relay) -> Result<()> {
     let peer = connection.remote_address();
     let Some(router) = ROUTER.get() else {
         connection.close(
@@ -151,16 +154,18 @@ pub(super) async fn serve(connection: Connection, serving: &Serving) -> Result<(
         );
         return Ok(());
     };
-    tunnel(connection, router.clone(), peer, serving.plane.bind).await
+    tunnel(connection, router.clone(), peer, serving.plane.bind, relay).await
 }
 
 /// Serve every stream the page opens, [`MAX_STREAMS`] at a time, until the page closes the
-/// session or leaves it idle. The router is a parameter so a test hands in its own.
+/// session or leaves it idle. Every request carries the session's `relay`. The router is a
+/// parameter so a test hands in its own.
 pub(crate) async fn tunnel(
     connection: Connection,
     router: Router,
     peer: SocketAddr,
     local: SocketAddr,
+    relay: Relay,
 ) -> Result<()> {
     let streams = Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS));
     tracing::info!(%peer, "management tunnel open");
@@ -182,6 +187,7 @@ pub(crate) async fn tunnel(
             peer,
             local,
             None,
+            relay,
         ));
     }
 }
@@ -211,8 +217,8 @@ pub(crate) async fn serve_quic(
     tunnel_quic(conn, first, router.clone(), local).await
 }
 
-/// [`serve_quic`]'s streams, served like [`tunnel`]'s. The router is a parameter so a test hands
-/// in its own.
+/// [`serve_quic`]'s streams, served like [`tunnel`]'s. No page server relays the native plane.
+/// The router is a parameter so a test hands in its own.
 pub(crate) async fn tunnel_quic(
     conn: quinn::Connection,
     first: (quinn::SendStream, quinn::RecvStream),
@@ -252,15 +258,26 @@ pub(crate) async fn tunnel_quic(
                     return;
                 }
             }
-            answer(streams, rx, tx, router, peer, local, fingerprint).await;
+            answer(
+                streams,
+                rx,
+                tx,
+                router,
+                peer,
+                local,
+                fingerprint,
+                Relay::Direct,
+            )
+            .await;
         });
     }
 }
 
 /// One stream's request answered once it holds one of the tunnel's `streams`: refused when none
 /// frees within [`REQUEST_TIMEOUT`], timed out, or dispatched with the client certificate its
-/// connection proved, if any. A burst waits for its turn; the turn is held until the answer is
-/// written or cut at [`MIN_ANSWER_RATE`].
+/// connection proved, if any, and the session's `relay`. A burst waits for its turn; the turn is
+/// held until the answer is written or cut at [`MIN_ANSWER_RATE`].
+#[allow(clippy::too_many_arguments)]
 async fn answer<R, W>(
     streams: Arc<tokio::sync::Semaphore>,
     mut rx: R,
@@ -269,6 +286,7 @@ async fn answer<R, W>(
     peer: SocketAddr,
     local: SocketAddr,
     fingerprint: Option<String>,
+    relay: Relay,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -279,7 +297,9 @@ async fn answer<R, W>(
         .and_then(Result::ok);
     let response = match &permit {
         Some(_) => match tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut rx)).await {
-            Ok(Ok((head, body))) => dispatch(&router, peer, local, fingerprint, head, body).await,
+            Ok(Ok((head, body))) => {
+                dispatch(&router, peer, local, fingerprint, relay, head, body).await
+            }
             Ok(Err(refusal)) => refusal,
             Err(_) => api_error(
                 StatusCode::REQUEST_TIMEOUT,
@@ -337,14 +357,15 @@ async fn read_request<R: AsyncRead + Unpin>(rx: &mut R) -> Result<(Head, Vec<u8>
 /// or under `/api/v1/local/` (the position-authenticated lane, which a LAN peer must never
 /// reach), and a malformed header name or [`PASSED`] header value. Other headers are dropped.
 /// What passes is stamped like a request off the HTTPS listener — the peer, the bound
-/// address, and the client certificate its connection proved (`fingerprint`, hex), never one a
-/// request could name — so `require_auth` judges it as that request, `PUT` and `PATCH` as over
-/// HTTPS.
+/// address, the client certificate its connection proved (`fingerprint`, hex), never one a
+/// request could name, and the relay header a page server put on the session (`relay`) — so
+/// `require_auth` judges it as that request, `PUT` and `PATCH` as over HTTPS.
 pub(crate) async fn dispatch(
     router: &Router,
     peer: SocketAddr,
     local: SocketAddr,
     fingerprint: Option<String>,
+    relay: Relay,
     head: Head,
     body: Vec<u8>,
 ) -> Response {
@@ -379,6 +400,11 @@ pub(crate) async fn dispatch(
             return api_error(StatusCode::BAD_REQUEST, "a header value is not one");
         };
         req = req.header(name, value);
+    }
+    match relay {
+        Relay::Direct => {}
+        Relay::For(ip) => req = req.header(CLIENT_ADDR_HEADER, ip.to_string()),
+        Relay::Unnamed => req = req.header(CLIENT_ADDR_HEADER, CLIENT_ADDR_UNKNOWN),
     }
     let Ok(mut req) = req.body(Body::from(body)) else {
         return api_error(StatusCode::BAD_REQUEST, "the request path is not one");
@@ -679,7 +705,7 @@ mod tests {
             .map(|(n, v)| (n.to_string(), v.to_string()))
             .collect(),
         };
-        let res = dispatch(&router, lan, plane, None, head, Vec::new()).await;
+        let res = dispatch(&router, lan, plane, None, Relay::Direct, head, Vec::new()).await;
         assert_eq!(res.status(), StatusCode::OK);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(
@@ -692,7 +718,7 @@ mod tests {
             p: "/api/v1/seen".into(),
             h: vec![("authorization".into(), "Bearer\r\nX: y".into())],
         };
-        let res = dispatch(&router, lan, plane, None, bad, Vec::new()).await;
+        let res = dispatch(&router, lan, plane, None, Relay::Direct, bad, Vec::new()).await;
         assert_eq!(
             res.status(),
             StatusCode::BAD_REQUEST,
@@ -701,7 +727,8 @@ mod tests {
     }
 
     /// A page's whole conversation over a real loopback WebTransport session: a read, a post
-    /// with a body, a refused method, and the in-flight cap.
+    /// with a body, a refused method, the in-flight cap, and the page server's relay header on
+    /// every request.
     #[tokio::test]
     async fn a_page_reaches_the_router_through_a_loopback_tunnel() {
         let router = Router::new()
@@ -709,6 +736,12 @@ mod tests {
             .route(
                 "/api/v1/echo",
                 post(|body: String| async move { format!("echo:{body}") }),
+            )
+            .route(
+                "/api/v1/relayed",
+                get(|headers: axum::http::HeaderMap| async move {
+                    format!("{:?}", headers.get(CLIENT_ADDR_HEADER))
+                }),
             );
         let identity = wtransport::Identity::self_signed(["localhost"]).unwrap();
         let cert = identity.certificate_chain().as_slice()[0].hash();
@@ -727,7 +760,8 @@ mod tests {
             assert_eq!(request.path(), "/mgmt");
             let conn = request.accept().await.unwrap();
             let peer = conn.remote_address();
-            let _ = tunnel(conn, router, peer, bind).await;
+            let relay = Relay::For("192.168.5.80".parse().unwrap());
+            let _ = tunnel(conn, router, peer, bind, relay).await;
         });
         let page = wtransport::Endpoint::client(
             wtransport::ClientConfig::builder()
@@ -756,6 +790,9 @@ mod tests {
 
         let (status, _, _) = call(&page, r#"{"m":"TRACE","p":"/api/v1/health"}"#, b"").await;
         assert_eq!(status, 405);
+
+        let (_, _, body) = call(&page, r#"{"m":"GET","p":"/api/v1/relayed"}"#, b"").await;
+        assert_eq!(body, br#"Some("192.168.5.80")"#);
 
         // Sixteen streams opened and left without FIN hold every slot; the seventeenth waits for
         // one rather than failing, and is answered once one frees.
