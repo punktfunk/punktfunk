@@ -19,7 +19,7 @@ use crate::trust;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::orchestrate::{
-    self, trust_route, ConnectAttempt, ConnectOutcome, Dial, ExitRoute, HostTarget, TrustRoute,
+    self, trust_route, ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget, TrustRoute, WhoPlays,
 };
 use pf_client_core::profiles::{ListedProfile as ProfileRow, ProfilePick};
 use pf_client_core::settings::GamepadUi;
@@ -145,7 +145,7 @@ pub enum AppMsg {
         req: ConnectRequest,
         fp_hex: String,
         tofu: bool,
-        dial: Dial,
+        dial: WhoPlays,
     },
     /// The child presented its first frame.
     SessionReady {

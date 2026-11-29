@@ -6,7 +6,7 @@
 //! navigation closure.
 
 use pf_client_core::orchestrate::{
-    self, CancelHandle, ConnectOutcome, ConnectPlan, ConnectRequest, Dial, SessionEvent,
+    self, CancelHandle, ConnectOutcome, ConnectPlan, ConnectRequest, SessionEvent, WhoPlays,
 };
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::os::windows::process::CommandExt as _;
@@ -44,7 +44,7 @@ pub(crate) fn spawn_session(
     req: ConnectRequest,
     fp_hex: String,
     tofu: bool,
-    dial: Dial,
+    dial: WhoPlays,
     slot: CancelHandle,
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {

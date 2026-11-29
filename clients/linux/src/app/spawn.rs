@@ -11,7 +11,7 @@
 
 use crate::app::AppMsg;
 use crate::hosts::ConnectRequest;
-use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, Dial, SessionEvent};
+use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, SessionEvent, WhoPlays};
 
 pub use orchestrate::{session_process, CancelHandle};
 
@@ -29,7 +29,7 @@ pub fn spawn_session(
     req: ConnectRequest,
     fp_hex: String,
     tofu: bool,
-    mut dial: Dial,
+    mut dial: WhoPlays,
 ) -> Result<CancelHandle, String> {
     let Some(plan) = ConnectPlan::for_dial(&req, &fp_hex, tofu, &dial) else {
         tracing::info!(host = %req.host.addr, "stream to this device's own host refused");

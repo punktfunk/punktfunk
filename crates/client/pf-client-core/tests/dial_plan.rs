@@ -3,7 +3,7 @@
 
 mod common;
 
-use pf_client_core::orchestrate::{ConnectPlan, ConnectRequest, Dial, HostTarget};
+use pf_client_core::orchestrate::{ConnectPlan, ConnectRequest, HostTarget, WhoPlays};
 use pf_client_core::presets::{PresetsFile, SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{KnownHost, KnownHosts, Settings};
@@ -76,7 +76,7 @@ fn plan_in(_home: &Path) {
         ..ConnectRequest::default()
     };
     let fp = "a".repeat(64);
-    let dial = Dial::default();
+    let dial = WhoPlays::default();
 
     // A card click: globals, with the BOUND preset's overrides on top.
     let plan = ConnectPlan::for_dial(&req, &fp, false, &dial).unwrap();
@@ -87,9 +87,9 @@ fn plan_in(_home: &Path) {
     assert!(plan.clipboard, "the host's own opt-in");
     // The saved pick rides until the picker's verdict replaces it, `None` included.
     assert_eq!(plan.profile.as_deref(), Some("saved"));
-    let pick = |profile| Dial {
+    let pick = |profile| WhoPlays {
         profile: Some(profile),
-        ..Dial::default()
+        ..WhoPlays::default()
     };
     let plan_pick = ConnectPlan::for_dial(&req, &fp, false, &pick(Some("other".into()))).unwrap();
     assert_eq!(plan_pick.profile.as_deref(), Some("other"));

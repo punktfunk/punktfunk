@@ -105,9 +105,9 @@ impl AppModel {
                 req,
                 fp_hex,
                 tofu: false,
-                dial: Dial {
+                dial: WhoPlays {
                     profile,
-                    ..Dial::default()
+                    ..WhoPlays::default()
                 },
             });
         };

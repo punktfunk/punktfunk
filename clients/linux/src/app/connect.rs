@@ -218,7 +218,7 @@ impl AppModel {
         req: ConnectRequest,
         fp_hex: String,
         tofu: bool,
-        dial: Dial,
+        dial: WhoPlays,
         sender: &ComponentSender<Self>,
     ) {
         let key = req.card_key();

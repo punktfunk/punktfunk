@@ -7,7 +7,7 @@ use crate::hosts::ConnectRequest;
 use crate::trust;
 use adw::prelude::*;
 use gtk::glib;
-use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, Dial, Woken};
+use pf_client_core::orchestrate::{wake_and_wait, wake_parked_line, WhoPlays, Woken};
 use pf_l10n::{client, common, desktop};
 use relm4::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,7 +119,7 @@ pub fn tofu_dialog(
             req: req.clone(),
             fp_hex: fp.clone(),
             tofu: true,
-            dial: Dial::default(),
+            dial: WhoPlays::default(),
         }),
         "pair" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}
@@ -209,9 +209,9 @@ pub fn pin_dialog(
                             req,
                             fp_hex: paired.fp_hex,
                             tofu: false,
-                            dial: Dial {
+                            dial: WhoPlays {
                                 profile,
-                                ..Dial::default()
+                                ..WhoPlays::default()
                             },
                         });
                     }

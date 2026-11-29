@@ -31,10 +31,10 @@ impl AppModel {
             req,
             fp_hex,
             tofu: false,
-            dial: Dial {
+            dial: WhoPlays {
                 profile: Some(id),
                 redial,
-                ..Dial::default()
+                ..WhoPlays::default()
             },
         });
     }
@@ -132,7 +132,7 @@ impl AppModel {
                     req: req.clone(),
                     fp_hex: fp_hex.clone(),
                     tofu: false,
-                    dial: Dial {
+                    dial: WhoPlays {
                         profile: Some(Some(row.id.clone())),
                         redial,
                         unlock: Some(u),

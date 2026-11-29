@@ -1,7 +1,7 @@
 //! The connect decisions every front-end shares, with no process, session pump or cache
 //! behind them (`design/client-architecture-split.md`): the key a host's card goes by
 //! ([`CardKey`]), the dial target ([`HostTarget`]), what the player asked for and what one dial
-//! adds to it ([`ConnectRequest`], [`Dial`]), the trust gate before a dial ([`trust_route`]),
+//! adds to it ([`ConnectRequest`], [`WhoPlays`]), the trust gate before a dial ([`trust_route`]),
 //! the route after an exit ([`exit_route`], [`ConnectAttempt`]), how a session exit reads
 //! ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking host is asked and
 //! dialed ([`wake_asks`], [`woken_at`], pinned by `clients/shared/wake-vectors.json`).
@@ -252,7 +252,7 @@ impl ConnectRequest {
 
 /// What one dial adds to its request: who plays, and the proof.
 #[derive(Debug, Default)]
-pub struct Dial {
+pub struct WhoPlays {
     /// Who plays, in place of the saved pick: `Some(None)` sends no profile, `None` leaves the
     /// saved pick in force.
     pub profile: Option<Option<String>>,

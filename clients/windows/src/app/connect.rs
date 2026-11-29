@@ -8,8 +8,8 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState, ConnectRequest, Screen, Svc};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
-    self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, Dial,
-    ExitRoute, TrustRoute, Woken,
+    self, trust_route, wake_and_wait, wake_parked_line, CancelHandle, ConnectAttempt, ExitRoute,
+    TrustRoute, WhoPlays, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
@@ -109,9 +109,9 @@ fn ask_then_connect(
         .filter(|h| h.paired)
         .map(|h| h.profile.clone());
     let Some(saved) = saved else {
-        let dial = Dial {
+        let dial = WhoPlays {
             profile: Some(target.profile.clone()),
-            ..Dial::default()
+            ..WhoPlays::default()
         };
         // `None` is TOFU: the spawn pins the advertised fingerprint.
         return connect_with(
@@ -138,10 +138,10 @@ fn ask_then_connect(
         set_screen,
         set_status,
         move |profile, unlock| {
-            let dial = Dial {
+            let dial = WhoPlays {
                 profile: Some(profile),
                 unlock,
-                ..Dial::default()
+                ..WhoPlays::default()
             };
             connect_with(&ctx2, &t, pin, &ss, &st, dial, wake_on_fail)
         },
@@ -175,7 +175,7 @@ fn redial_profile(
                 row.id.clone(),
             );
             profiles::seat_then(&ctx, target, pin, &ss, &st, Some(row), move |unlock| {
-                let dial = Dial {
+                let dial = WhoPlays {
                     profile: Some(Some(id)),
                     redial: true,
                     unlock,
@@ -206,7 +206,7 @@ fn connect_with(
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    dial: Dial,
+    dial: WhoPlays,
     wake_on_fail: bool,
 ) {
     // Session-always: every stream runs in the spawned punktfunk-session Vulkan binary.
@@ -225,7 +225,7 @@ fn connect_spawn(
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
-    dial: Dial,
+    dial: WhoPlays,
     wake_on_fail: bool,
 ) {
     let tofu = pin.is_none();
@@ -345,10 +345,10 @@ fn connect_spawn(
                                 id.clone(),
                             );
                             let go = move |unlock| {
-                                let dial = Dial {
+                                let dial = WhoPlays {
                                     profile: Some(Some(id2)),
                                     unlock,
-                                    ..Dial::default()
+                                    ..WhoPlays::default()
                                 };
                                 connect_with(&ctx, &t, pin, &ss2, &st2, dial, false)
                             };

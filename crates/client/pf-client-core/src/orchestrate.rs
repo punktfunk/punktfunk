@@ -13,7 +13,7 @@
 use crate::deeplink::{DeepLink, HostResolution, Route};
 use crate::library::GameOverrides;
 use crate::presets::{PresetsFile, Resolution, StreamPreset};
-use crate::session::{self, Probes, SessionParams};
+use crate::session::{Dial, Probes, SessionParams};
 use crate::settings::GamepadUi;
 use crate::trust::{KnownHost, KnownHosts, Settings};
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,8 @@ use std::time::Duration;
 
 pub use crate::connect::{
     exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
-    ConnectAttempt, ConnectOutcome, ConnectRequest, Dial, ExitRoute, HostTarget, SessionError,
-    TrustRoute, WakeOutcome, WakeTick, WakeWait, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
+    ConnectAttempt, ConnectOutcome, ConnectRequest, ExitRoute, HostTarget, SessionError,
+    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
 };
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
@@ -147,7 +147,7 @@ impl ConnectPlan {
         req: &ConnectRequest,
         fp_hex: &str,
         tofu: bool,
-        dial: &Dial,
+        dial: &WhoPlays,
     ) -> Option<ConnectPlan> {
         let here = crate::trust::local::is_this_device;
         Self::for_dial_unless(req, fp_hex, tofu, dial, here)
@@ -158,7 +158,7 @@ impl ConnectPlan {
         req: &ConnectRequest,
         fp_hex: &str,
         tofu: bool,
-        dial: &Dial,
+        dial: &WhoPlays,
         here: impl Fn(&str) -> bool,
     ) -> Option<ConnectPlan> {
         let host = req.host.dialing(fp_hex);
@@ -270,7 +270,7 @@ impl ConnectPlan {
     /// [`Self::connect_timeout_secs`] is [`DEFAULT_CONNECT_TIMEOUT_SECS`].
     pub fn session_params(&self, pin: [u8; 32], probes: Probes) -> SessionParams {
         self.spec(self.clipboard).session_params(
-            session::Dial {
+            Dial {
                 host: self.host.addr.clone(),
                 port: self.host.port,
                 pin,
@@ -574,7 +574,7 @@ impl ResolvedSpec {
     /// Pump parameters for a direct connect. Same fill as
     /// [`ConnectPlan::session_params`]. Host, pin, launch, and timeout come from
     /// the command line; this spec already holds settings, clipboard, preset and overrides.
-    pub fn session_params(&self, dial: session::Dial, probes: Probes) -> SessionParams {
+    pub fn session_params(&self, dial: Dial, probes: Probes) -> SessionParams {
         SessionParams::from_plan(
             &self.settings,
             self.clipboard,
@@ -1142,7 +1142,9 @@ mod tests {
         };
         for tofu in [false, true] {
             let plan =
-                ConnectPlan::for_dial_unless(&req, &here, tofu, &Dial::default(), |fp| fp == here);
+                ConnectPlan::for_dial_unless(&req, &here, tofu, &WhoPlays::default(), |fp| {
+                    fp == here
+                });
             assert!(plan.is_none());
         }
     }
