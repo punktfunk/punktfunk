@@ -354,6 +354,8 @@ struct ConsoleState {
     hidden: Vec<(String, String, HiddenAnswer)>,
     /// Answers to [`ConsoleCmd::SetHidden`], in order.
     hide_answers: Vec<HideAnswer>,
+    /// A session streams from this console's process: the host list is off screen.
+    streaming: bool,
 }
 
 /// What a host answered [`ConsoleCmd::FetchHidden`] with.
@@ -426,6 +428,16 @@ pub struct LicenseSection {
 pub struct ConsoleShared(Arc<Mutex<ConsoleState>>);
 
 impl ConsoleShared {
+    /// A session streams, from its first frame until it ends or fails. The service leaves
+    /// the hosts alone meanwhile: one of them is streaming.
+    pub fn streaming(&self) -> bool {
+        self.0.lock().unwrap().streaming
+    }
+
+    pub(crate) fn set_streaming(&self, on: bool) {
+        self.0.lock().unwrap().streaming = on;
+    }
+
     pub fn set_hosts(&self, hosts: Vec<HostRow>) {
         let mut s = self.0.lock().unwrap();
         if s.hosts != hosts {
@@ -931,25 +943,72 @@ impl ConsoleCmd {
 }
 
 /// Overlay→binary command queue. Same locking as the shared models. Drain cadence
-/// is not latency-critical: every effect arrives via a model snapshot.
+/// is not latency-critical: every effect arrives via a model snapshot. A binary that waits
+/// for work blocks in [`Self::wait`].
 #[derive(Clone, Default)]
-pub struct ConsoleBus(Arc<Mutex<VecDeque<ConsoleCmd>>>);
+pub struct ConsoleBus(Arc<Bus>);
+
+#[derive(Default)]
+struct Bus {
+    /// The commands not yet drained, and whether a [`ConsoleBus::nudge`] came since the last
+    /// wait.
+    queued: Mutex<(VecDeque<ConsoleCmd>, bool)>,
+    arrived: std::sync::Condvar,
+}
 
 impl ConsoleBus {
     /// Queue a command. The binary may seed one too (direct-entry library fetch) —
     /// same lane, same handler.
     pub fn send(&self, cmd: ConsoleCmd) {
-        self.0.lock().unwrap().push_back(cmd);
+        self.0.queued.lock().unwrap().0.push_back(cmd);
+        self.0.arrived.notify_all();
     }
 
     pub fn drain(&self) -> Vec<ConsoleCmd> {
-        self.0.lock().unwrap().drain(..).collect()
+        self.0.queued.lock().unwrap().0.drain(..).collect()
+    }
+
+    /// End a [`Self::wait`] with no command: something the binary reads changed.
+    pub fn nudge(&self) {
+        self.0.queued.lock().unwrap().1 = true;
+        self.0.arrived.notify_all();
+    }
+
+    /// [`Self::drain`] once a command or a nudge comes, or `timeout` passes.
+    pub fn wait(&self, timeout: std::time::Duration) -> Vec<ConsoleCmd> {
+        let queued = self.0.queued.lock().unwrap();
+        let idle = |q: &mut (VecDeque<ConsoleCmd>, bool)| q.0.is_empty() && !q.1;
+        let (mut queued, _) = (self.0.arrived)
+            .wait_timeout_while(queued, timeout, idle)
+            .unwrap();
+        queued.1 = false;
+        queued.0.drain(..).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait ends on a command or a nudge, and otherwise when its time is up.
+    #[test]
+    fn a_bus_wait_ends_on_a_command_or_a_nudge() {
+        use std::time::{Duration, Instant};
+        let bus = ConsoleBus::default();
+        let started = Instant::now();
+        assert!(bus.wait(Duration::from_millis(20)).is_empty());
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        let sender = bus.clone();
+        let t = std::thread::spawn(move || sender.send(ConsoleCmd::LoadLicenses));
+        assert_eq!(bus.wait(Duration::from_secs(30)).len(), 1);
+        t.join().unwrap();
+        let nudger = bus.clone();
+        let started = Instant::now();
+        let t = std::thread::spawn(move || nudger.nudge());
+        assert!(bus.wait(Duration::from_secs(30)).is_empty());
+        assert!(started.elapsed() < Duration::from_secs(30));
+        t.join().unwrap();
+    }
 
     fn tower() -> HostRow {
         HostRow {

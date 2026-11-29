@@ -600,8 +600,20 @@ impl Shell {
 
     /// Host session edge. `Connecting` is a no-op: the shell already showed
     /// the takeover when it raised Launch.
+    /// A session's phase. The model says a stream plays from its first frame until it ends or
+    /// fails, and the binary is nudged when it stops.
     pub(crate) fn session_phase(&mut self, phase: pf_client_core::console::SessionPhase) {
         use pf_client_core::console::SessionPhase;
+        match phase {
+            SessionPhase::Streaming | SessionPhase::Reconnecting(_) => {
+                self.console.set_streaming(true)
+            }
+            SessionPhase::Ended(_) | SessionPhase::Failed(_) => {
+                self.console.set_streaming(false);
+                self.bus.nudge();
+            }
+            SessionPhase::Connecting | SessionPhase::AwaitingApproval => {}
+        }
         match phase {
             SessionPhase::Connecting => {}
             SessionPhase::AwaitingApproval => self.session_awaiting_approval(),

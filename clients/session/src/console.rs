@@ -484,6 +484,8 @@ fn fake_host_row() -> HostRow {
 /// The background service: owns discovery, probing, waking, pairing and persistence.
 struct Service {
     stop: Arc<AtomicBool>,
+    /// Woken on `stop`, so the loop ends at once.
+    bus: pf_console_ui::ConsoleBus,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -497,13 +499,14 @@ impl Service {
     ) -> Service {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = stop.clone();
+        let bus_w = bus.clone();
         let thread = std::thread::Builder::new()
             .name("punktfunk-console".into())
             .spawn(move || {
                 ServiceState {
                     console,
                     library: library_model,
-                    bus,
+                    bus: bus_w,
                     identity,
                     seed,
                     discovered: discovery::Adverts::default(),
@@ -521,11 +524,12 @@ impl Service {
                 .run(stop_w)
             })
             .ok();
-        Service { stop, thread }
+        Service { stop, bus, thread }
     }
 
     fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.bus.nudge();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -652,24 +656,35 @@ impl Stores {
     }
 }
 
+/// How often the rows are rebuilt with nothing new: probe results and cached host state
+/// change with no event.
+const ROWS_FLOOR: Duration = Duration::from_millis(500);
+
 impl ServiceState {
+    /// The service loop. It sleeps until a command or a nudge comes, the rows' floor or the
+    /// next sweep is due, and passes again 100 ms after a woken host's rows, which its status
+    /// follows. While a stream plays it leaves the hosts alone: the list is off screen and one
+    /// of them is streaming. The stores under the rows are read again only when a file changed.
     fn run(mut self, stop: Arc<AtomicBool>) {
         let (discovery_rx, rescan) = discovery::browse();
         self.rescan = Some(rescan);
-        // The rows hold probe results and cached host state that change with no event, so they
-        // are rebuilt on a floor as well as when something could have moved them. The stores
-        // under them are read again only when a file changed.
         let mut dirty = true;
         let mut last_rows = Instant::now();
+        let mut wait = Duration::ZERO;
         while !stop.load(Ordering::SeqCst) {
+            // Shell commands (plus the binary's own seeded initial fetch).
+            let cmds = self.bus.wait(wait);
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+
             // mDNS churn.
             while let Ok(ev) = discovery_rx.try_recv() {
                 dirty = true;
                 self.on_discovery(ev);
             }
 
-            // Shell commands (plus the binary's own seeded initial fetch).
-            for cmd in self.bus.drain() {
+            for cmd in cmds {
                 dirty = true;
                 self.handle(cmd);
                 self.stores.forget();
@@ -686,15 +701,23 @@ impl ServiceState {
                 dirty = true;
             }
 
-            let probe_due = self
-                .last_probe
-                .is_none_or(|t| t.elapsed() >= trust::PROBE_INTERVAL);
-            if dirty || probe_due || last_rows.elapsed() >= Duration::from_millis(500) {
+            let streaming = self.console.streaming();
+            let to_probe = (self.last_probe).map_or(Duration::ZERO, |t| {
+                trust::PROBE_INTERVAL.saturating_sub(t.elapsed())
+            });
+            let probe_due = !streaming && to_probe.is_zero();
+            let floor_due = !streaming && last_rows.elapsed() >= ROWS_FLOOR;
+            if dirty || probe_due || floor_due {
                 self.publish_rows(probe_due);
                 last_rows = Instant::now();
                 dirty = false;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            wait = match () {
+                _ if self.woken.held.is_some() => Duration::from_millis(100),
+                // Discovery still lands now and then; the stream's end nudges.
+                _ if streaming => trust::PROBE_INTERVAL,
+                _ => (ROWS_FLOOR.saturating_sub(last_rows.elapsed())).min(to_probe),
+            };
         }
         if let Some(c) = &self.wake_cancel {
             c.store(true, Ordering::SeqCst);
@@ -1504,7 +1527,11 @@ impl ServiceState {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
-        let woken = self.woken.from_wake.clone();
+        let (slot, bus) = (self.woken.from_wake.clone(), self.bus.clone());
+        let woken = move |status| {
+            *slot.lock().unwrap() = Some(status);
+            bus.nudge();
+        };
         spawn_wake(
             self.console.clone(),
             woken,
@@ -1774,7 +1801,7 @@ fn build_rows(
 /// send after the rows that carry it.
 fn spawn_wake(
     console: ConsoleShared,
-    woken: Arc<Mutex<Option<WakeStatus>>>,
+    woken: impl FnOnce(WakeStatus) + Send + 'static,
     row: HostRow,
     host: orchestrate::HostTarget,
     then_connect: bool,
@@ -1810,7 +1837,7 @@ fn spawn_wake(
             if let orchestrate::Woken::At(at) = ended {
                 // The pin answered there, so the card moves, unless it keeps its address.
                 trust::rekey_addr(&row.fp_hex, &at.addr, at.port);
-                *woken.lock().unwrap() = Some(status(seconds, false, true));
+                woken(status(seconds, false, true));
             }
         })
         .ok();
