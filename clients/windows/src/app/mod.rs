@@ -288,6 +288,8 @@ pub(crate) enum Msg {
     Reload,
     /// A settings write changed what the Library shows: favorites, sections.
     LibraryBump,
+    /// The shelf has loaded for [`LIBRARY_PATIENCE`]: its spinner shows.
+    LibrarySlow,
     /// The title whose details sheet is up.
     Details(Option<String>),
     /// Put the caret in the Library's search box.
@@ -341,12 +343,19 @@ pub(crate) enum Anim {
     /// Home's content, on a change of destination or of the host whose page is up.
     Page,
     Section,
-    AddHost,
+    /// Whichever sheet is up.
+    Sheet,
+    /// The Library's rows, on a shelf's first catalog.
+    Rows,
 }
 
-/// Tween length in frames of `pf_fluent::motion::FRAME`: a navigation, the Add-host sheet.
+/// Tween length in frames of `pf_fluent::motion::FRAME`: a navigation, a sheet.
 const ENTER_FRAMES: u32 = 14;
-const ADD_FRAMES: u32 = 12;
+const SHEET_FRAMES: u32 = 12;
+
+/// How long a shelf loads before its spinner shows. A remembered catalog lands well inside
+/// it, so a switch between shelves shows no spinner.
+const LIBRARY_PATIENCE: Duration = Duration::from_millis(250);
 
 /// Outlasts the connect timeout of `pf_client_core::library::agent` behind an in-flight note,
 /// so a dead host's failure replaces the note rather than following a blank line.
@@ -391,6 +400,9 @@ pub(crate) struct Shell {
     search: ElementRef<AutoSuggestBox>,
     /// Fires `FocusSearch` once the box is on screen.
     focus_search: Option<ComponentTimer>,
+    /// The shelf has loaded for [`LIBRARY_PATIENCE`], and the timer that says so.
+    library_slow: bool,
+    library_wait: Option<ComponentTimer>,
     /// The shelf's order: the shared `library_sort`, read at start and written on each pick.
     library_sort: SortKey,
     show_add: bool,
@@ -419,7 +431,9 @@ pub(crate) struct Shell {
     enter: Tween,
     page_enter: Tween,
     section_enter: Tween,
-    add_enter: Tween,
+    sheet_enter: Tween,
+    /// The frame the Library's rows stand at in their entrance (`library::row_progress`).
+    rows_enter: Tween,
     /// Keeps [`Msg::Colors`] arriving while the window lives.
     _colors: Option<pf_fluent::Watch>,
 }
@@ -482,6 +496,8 @@ impl Component for Shell {
             details: None,
             search: ElementRef::new(),
             focus_search: None,
+            library_slow: false,
+            library_wait: None,
             library_sort,
             show_add: false,
             hosts_rev: 0,
@@ -502,7 +518,8 @@ impl Component for Shell {
             enter: Tween::start(0.0, 1.0, ENTER_FRAMES, Msg::Tick(Anim::Screen), cx),
             page_enter: Tween::settled(1.0),
             section_enter: Tween::settled(1.0),
-            add_enter: Tween::settled(0.0),
+            sheet_enter: Tween::settled(1.0),
+            rows_enter: Tween::settled(f64::from(library::ROWS_ENTER_FRAMES)),
             _colors: {
                 let queue = cx.completion();
                 pf_fluent::watch(move || {
@@ -536,6 +553,11 @@ impl Component for Shell {
     }
 
     fn update(&mut self, msg: Msg, cx: &ComponentContext<Self>) {
+        let sheet = self.sheet_open();
+        let loading = |s: &Self| {
+            (s.library.phase == library::LibraryPhase::Loading).then(|| s.library.shelf.clone())
+        };
+        let loaded = loading(self);
         match msg {
             Msg::Screen(s) => {
                 if s != self.screen {
@@ -570,6 +592,17 @@ impl Component for Shell {
                     if !Arc::ptr_eq(&l.games, &self.library.games) {
                         self.hide.list_landed();
                     }
+                    // A shelf's first catalog: its rows come in one after another.
+                    let ready = library::LibraryPhase::Ready;
+                    if l.phase == ready && self.library.phase != ready {
+                        self.rows_enter = Tween::start(
+                            0.0,
+                            f64::from(library::ROWS_ENTER_FRAMES),
+                            library::ROWS_ENTER_FRAMES,
+                            Msg::Tick(Anim::Rows),
+                            cx,
+                        );
+                    }
                     self.library = l;
                     self.shelf_games = self.hide.shelf(&self.library.games);
                     let listed = |id: &String| self.shelf_games.iter().any(|g| &g.id == id);
@@ -603,6 +636,7 @@ impl Component for Shell {
             }
             Msg::Reload => self.sync_library(true),
             Msg::LibraryBump => {}
+            Msg::LibrarySlow => self.library_slow = true,
             Msg::Details(d) => self.details = d,
             Msg::FocusSearch => {
                 self.focus_search = None;
@@ -657,17 +691,7 @@ impl Component for Shell {
                 }
             }
             Msg::Key(key) => self.key(key, cx),
-            Msg::ShowAdd(open) => {
-                if open != self.show_add {
-                    self.show_add = open;
-                    // Closing unmounts the sheet at once: nothing to animate.
-                    self.add_enter = if open {
-                        Tween::start(0.0, 1.0, ADD_FRAMES, Msg::Tick(Anim::AddHost), cx)
-                    } else {
-                        Tween::settled(0.0)
-                    };
-                }
-            }
+            Msg::ShowAdd(open) => self.show_add = open,
             Msg::HostsBump => {
                 self.hosts_rev += 1;
                 // A host paired, renamed or removed changes the shelves there are.
@@ -738,9 +762,20 @@ impl Component for Shell {
                 Anim::Screen => self.enter.tick(Msg::Tick(anim), cx),
                 Anim::Page => self.page_enter.tick(Msg::Tick(anim), cx),
                 Anim::Section => self.section_enter.tick(Msg::Tick(anim), cx),
-                Anim::AddHost => self.add_enter.tick(Msg::Tick(anim), cx),
+                Anim::Sheet => self.sheet_enter.tick(Msg::Tick(anim), cx),
+                Anim::Rows => self.rows_enter.tick(Msg::Tick(anim), cx),
             },
             Msg::Window => {}
+        }
+        // A sheet that opens rises in. One that closes unmounts at once.
+        if !sheet && self.sheet_open() {
+            self.sheet_enter = Tween::start(0.0, 1.0, SHEET_FRAMES, Msg::Tick(Anim::Sheet), cx);
+        }
+        // A shelf that starts to load: its spinner waits.
+        let now = loading(self);
+        if now.is_some() && now != loaded {
+            self.library_slow = false;
+            self.library_wait = Some(cx.set_timeout(LIBRARY_PATIENCE, Msg::LibrarySlow));
         }
     }
 
@@ -765,6 +800,7 @@ impl Component for Shell {
 
         let svc = self.svc();
         let pal = &self.pal;
+        let sheet = self.sheet_enter.eased();
         let body: View = match &self.screen {
             Screen::Home => home::home(self, cx),
             Screen::Connecting => connect::connecting_page(pal, &self.ctx, &self.status),
@@ -830,9 +866,9 @@ impl Component for Shell {
                         caption,
                         Grid::new().grid_row(1).children((
                             entrance(body, &self.screen, self.enter.eased()),
-                            profiles::picker_slot(pal, &self.picker, &self.set(Msg::Picker)),
-                            profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat)),
-                            unlock::unlock_slot(pal, &self.unlock, &self.set(Msg::Unlock)),
+                            profiles::picker_slot(pal, &self.picker, &self.set(Msg::Picker), sheet),
+                            profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat), sheet),
+                            unlock::unlock_slot(pal, &self.unlock, &self.set(Msg::Unlock), sheet),
                         )),
                     )),
             )

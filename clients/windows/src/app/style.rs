@@ -11,6 +11,16 @@ use pf_fluent::{Palette, Token};
 use pf_l10n::common;
 use windows_reactor::*;
 
+/// WinUI's two corner radii: a control's, and a card's or an overlay's. A shape inside a card
+/// takes the control's, as the system's own nested shapes do.
+pub(crate) const RADIUS_CONTROL: f64 = 4.0;
+pub(crate) const RADIUS_CARD: f64 = 8.0;
+
+/// A button's corners as its resources: a WinUI button reads its radius from them.
+pub(crate) fn corners(radius: f64) -> ResourceOverrides {
+    ResourceOverrides::new().set("ControlCornerRadius", CornerRadius::uniform(radius))
+}
+
 pub(crate) fn uniform(v: f64) -> Thickness {
     Thickness::uniform(v)
 }
@@ -69,6 +79,18 @@ pub(crate) fn mark_button(mark: &str, name: &str) -> Button {
         .automation_name(name)
 }
 
+/// `button` in `style` while `on`, in the default style otherwise. Keyed by `on`, so a flip
+/// mounts a new button: a mounted one that leaves a style loses its corners with it.
+pub(crate) fn restyled(button: Button, style: ButtonStyle, on: bool) -> View {
+    let (key, button) = match on {
+        true => ("on", button.style(style)),
+        false => ("off", button),
+    };
+    Grid::new()
+        .keyed_children([KeyedView::new(key, button)])
+        .into()
+}
+
 /// One group of a header flyout: a heading over radio buttons, the choice in force picked.
 /// `on_pick` runs for a pick that changes it.
 pub(crate) fn choice_group(
@@ -106,7 +128,7 @@ pub(crate) fn card(child: impl Into<View>) -> Border {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0))
-        .corner_radius(8.0)
+        .corner_radius(RADIUS_CARD)
         .padding(uniform(16.0))
 }
 
@@ -124,8 +146,26 @@ pub(crate) fn dialog_surface(pal: &Palette, child: impl Into<View>) -> Border {
         .background(ThemeBrush::SolidBackground)
         .border_brush(pal.get(Token::SurfaceStroke))
         .border_thickness(uniform(1.0))
-        .corner_radius(8.0)
-        .padding(uniform(20.0))
+        .corner_radius(RADIUS_CARD)
+        .padding(uniform(24.0))
+}
+
+/// A sheet's title, at the size of a system dialog's.
+pub(crate) fn sheet_title(title: &str) -> View {
+    text(title)
+        .font_size(20.0)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .text_wrapping(TextWrapping::Wrap)
+        .into()
+}
+
+/// A sheet's buttons at its end, the one that confirms first, as a system dialog orders them.
+pub(crate) fn sheet_actions(buttons: Vec<View>) -> View {
+    hstack(buttons)
+        .spacing(8.0)
+        .horizontal_alignment(HorizontalAlignment::Right)
+        .margin(edges(0.0, 8.0, 0.0, 0.0))
+        .into()
 }
 
 /// A fully transparent brush: paints nothing but (unlike a null background) makes the whole
@@ -387,26 +427,6 @@ pub(crate) fn switch(
     .into()
 }
 
-/// A card that is a button: it takes focus, Enter and Space, and the control's own hover and
-/// pressed fills, inset in the card as a list row's are. `content` fills the card; `name` is
-/// what a screen reader announces.
-pub(crate) fn card_button(
-    content: impl Into<View>,
-    name: &str,
-    click: impl Fn() + 'static,
-) -> Border {
-    card_flush(
-        Button::new()
-            .content(content)
-            .style(ButtonStyle::Subtle)
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .horizontal_content_alignment(HorizontalAlignment::Stretch)
-            .automation_name(name)
-            .on_click(click)
-            .margin(uniform(3.0)),
-    )
-}
-
 /// A full-screen centred "busy" scene: [`notice_page`] under a spinner. Shared by Connecting /
 /// RequestAccess / Waking / SpeedTest and the library's loading state.
 pub(crate) fn busy_page(pal: &Palette, headline: &str, detail: &str, extra: Vec<View>) -> View {
@@ -453,9 +473,6 @@ pub(crate) fn notice_page(
         .into()
 }
 
-/// A host tile's corner radius, as a share of its side.
-pub(crate) const TILE_CORNER: f64 = 0.18;
-
 /// The fill of a host that doesn't answer: grey enough for the white mark on either theme.
 const ASLEEP_FILL: Color = Color {
     a: 255,
@@ -498,7 +515,11 @@ pub(crate) fn host_tile(pal: &Palette, name: &str, os: &str, state: Tile, size: 
             .into()
         }
     };
-    let radius = size * TILE_CORNER;
+    // In a card the tile is a nested shape; a page's head is no card.
+    let radius = match size > 48.0 {
+        true => RADIUS_CARD,
+        false => RADIUS_CONTROL,
+    };
     let ground = Border::new().corner_radius(radius);
     let layers: Vec<View> = match state {
         Tile::Lit => vec![ground.background(ThemeBrush::Accent).into(), face],
@@ -592,15 +613,4 @@ pub(crate) fn pill(pal: &Palette, label: &str, kind: Pill) -> Border {
         .border_thickness(uniform(1.0))
         .corner_radius(10.0)
         .padding(edges(9.0, 2.0, 9.0, 2.0))
-}
-
-/// A small presence dot (host online/offline).
-pub(crate) fn presence_dot(pal: &Palette, online: bool) -> Border {
-    blank(8.0, 8.0)
-        .background(pal.get(if online {
-            Token::SystemSuccess
-        } else {
-            Token::SystemNeutral
-        }))
-        .corner_radius(4.0)
 }

@@ -323,7 +323,7 @@ fn ring(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0))
-        .corner_radius(22.0)
+        .corner_radius(RADIUS_CARD)
         .into()];
     // The centre: what the sheet opens from in-stream — not editable here, dimmed and inert.
     // It wears the ring's own `more` mark, so the editor's centre is the centre people press.
@@ -626,11 +626,6 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
             client::ring_reset()
         },
     )
-    .style(if ui.reset_armed {
-        ButtonStyle::Accent
-    } else {
-        ButtonStyle::Default
-    })
     .on_click({
         let (props, ui, set_ui) = (props.clone(), ui.clone(), set_ui.clone());
         move || {
@@ -648,8 +643,9 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
             u.reset_armed = !ui.reset_armed;
             set_ui.call(u);
         }
-    })
-    .tooltip(desktop::desktop_ring_reset_tooltip());
+    });
+    let reset = restyled(reset, ButtonStyle::Accent, ui.reset_armed)
+        .tooltip(desktop::desktop_ring_reset_tooltip());
     let actions = hstack((
         icon_button("plus", client::ring_shortcut_add()).on_click({
             let (ui, set_ui) = (ui.clone(), set_ui.clone());

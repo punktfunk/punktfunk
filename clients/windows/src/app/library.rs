@@ -39,9 +39,21 @@ use windows_reactor::*;
 const POSTER_MIN_WIDTH: f64 = 150.0;
 const POSTER_GAP: f64 = 14.0;
 const POSTER_RATIO: f64 = 1.5;
-/// A Desktops tile.
-const DESKTOP_WIDTH: f64 = 200.0;
-const DESKTOP_HEIGHT: f64 = 104.0;
+/// A Desktops tile: a host's card, narrower than the Hosts page lets one get.
+const DESKTOP_WIDTH: f64 = 260.0;
+/// A shelf chip's corners, half a button's height, and the room beside its label.
+const CHIP_RADIUS: f64 = 16.0;
+const CHIP_PAD: f64 = 14.0;
+/// The rows' entrance, in frames of `pf_fluent::motion::FRAME`: the rows that come in one
+/// after another, how far a row rises, the frames it takes, and the frames it waits on the
+/// row above it.
+const ENTER_ROWS: usize = 6;
+const ENTER_RISE: f64 = 18.0;
+const ENTER_FRAMES: f64 = 14.0;
+const ENTER_STEP: f64 = 3.0;
+/// The frames the whole entrance takes: the last staggered row's wait, then its own.
+pub(crate) const ROWS_ENTER_FRAMES: u32 =
+    (ENTER_FRAMES + ENTER_STEP * (ENTER_ROWS - 1) as f64) as u32;
 /// How long arriving posters gather before the shelf is told: about ten renders a second at
 /// most, however fast the workers stream.
 const ART_BATCH: std::time::Duration = std::time::Duration::from_millis(100);
@@ -626,6 +638,10 @@ struct RowCx {
     here: bool,
     /// The width of one grid column.
     tile_w: f64,
+    /// The frame the rows' entrance stands at ([`row_progress`]).
+    enter: f64,
+    /// The details sheet's entrance (0 → 1).
+    sheet: f64,
     now_ms: u64,
     set_end_game: AsyncSetState<EndGameUi>,
     set_hide: AsyncSetState<HideEdit>,
@@ -840,7 +856,10 @@ fn poster_face(cx: &RowCx, g: Option<&GameEntry>, width: f64) -> View {
         Some(image.stretch(Stretch::UniformToFill).height(height))
     });
     if let Some(image) = cached {
-        return image.into();
+        // The ground shows while the file decodes, and under one that did not load.
+        return Grid::new()
+            .children((placeholder(Border::new().into()), image))
+            .into();
     }
     match super::launcher_icons::image(g.icon_token()) {
         // `Uniform`, not `UniformToFill`: filling a 2:3 frame would crop a mark to a strip.
@@ -922,7 +941,7 @@ fn poster(cx: &Rc<RowCx>, tile: Tile, caption: Caption, width: f64) -> View {
     }
     let framed = Border::new()
         .content(Grid::new().children(layers))
-        .corner_radius(6.0)
+        .corner_radius(RADIUS_CONTROL)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0));
     // Room for the overflow button beside both lines.
@@ -957,6 +976,8 @@ fn poster(cx: &Rc<RowCx>, tile: Tile, caption: Caption, width: f64) -> View {
     let tile = Button::new()
         .content(vstack(below).margin(edges(0.0, 6.0, 0.0, 4.0)))
         .style(ButtonStyle::Subtle)
+        // The fill under the pointer is a card round the cover.
+        .resource_overrides(corners(RADIUS_CARD))
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .vertical_alignment(VerticalAlignment::Top)
@@ -989,47 +1010,41 @@ fn poster(cx: &Rc<RowCx>, tile: Tile, caption: Caption, width: f64) -> View {
     }
 }
 
-/// One Desktops tile: the host's mark and whether it answers, its name, and Desktop or the
-/// title it has up. A click streams that host's desktop.
+/// One Desktops tile: the host's card as the Hosts page draws it, its tile lit while the host
+/// answers, its line Desktop or the title it has up. A click streams that host's desktop.
 fn desktop_tile(cx: &Rc<RowCx>, i: usize) -> View {
     let pal = &cx.pal;
     let Some(d) = cx.desks.get(i) else {
         return Border::new().into();
     };
-    let second = match d.playing.is_empty() {
+    let line = match d.playing.is_empty() {
         true => muted(pal, client::lib_desktop()),
         false => {
             text(client::lib_resume_title(&d.playing)).foreground(pal.get(Token::SystemSuccess))
         }
     };
-    let body = Grid::new()
-        .children((
-            host_tile(pal, &d.name, &d.os, super::style::Tile::Lit, 28.0)
-                .opacity(if d.online { 1.0 } else { 0.55 })
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .vertical_alignment(VerticalAlignment::Top),
-            presence_dot(pal, d.online)
-                .horizontal_alignment(HorizontalAlignment::Right)
-                .vertical_alignment(VerticalAlignment::Top)
-                .margin(edges(0.0, 4.0, 0.0, 0.0)),
-            vstack((
-                text(&d.name)
-                    .font_size(15.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .text_trimming(TextTrimming::CharacterEllipsis),
-                second
-                    .font_size(12.0)
-                    .text_trimming(TextTrimming::CharacterEllipsis),
-            ))
-            .spacing(2.0)
-            .vertical_alignment(VerticalAlignment::Bottom),
-        ))
-        .height(DESKTOP_HEIGHT - 28.0);
+    let face = hosts::Face {
+        name: &d.name,
+        os: &d.os,
+        tile: match d.online {
+            true => super::style::Tile::Lit,
+            false => super::style::Tile::Asleep,
+        },
+        line: line
+            .font_size(12.0)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .into(),
+        star: false,
+        profile: None,
+        tooltip: client::lib_desktop_stream_host(&d.name),
+        found: false,
+    };
     let click = {
         let (svc, target, online) = (cx.svc.clone(), d.target.clone(), d.online);
         move || hosts::connect_saved(&svc, target.clone(), online)
     };
-    card_button(body, &client::lib_desktop_stream_host(&d.name), click)
+    Border::new()
+        .content(hosts::host_card(pal, face, click, None, None))
         .width(DESKTOP_WIDTH)
         .into()
 }
@@ -1047,10 +1062,29 @@ fn band(tiles: Vec<View>, gap: f64) -> View {
         .into()
 }
 
+/// How far row `i` has come in (0 → 1) with the entrance at `frame`: a row starts `ENTER_STEP`
+/// frames after the one above it and eases out. Rows past `ENTER_ROWS` come with the last.
+fn row_progress(i: usize, frame: f64) -> f64 {
+    let waited = ENTER_STEP * i.min(ENTER_ROWS - 1) as f64;
+    let t = ((frame - waited) / ENTER_FRAMES).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Row `i` of the list inside its entrance: it fades in and rises. The wrapper stays once the
+/// row is in, so the row under it is never mounted anew.
+fn row_view(cx: &Rc<RowCx>, row: &Row, i: usize) -> View {
+    let p = row_progress(i, cx.enter);
+    Border::new()
+        .content(row_body(cx, row))
+        .opacity(p)
+        .translation(0.0, (1.0 - p) * ENTER_RISE)
+        .into()
+}
+
 /// One row of the list. A poster's button pads itself, so posters sit edge to edge and the
 /// gap between two is their paddings. A band's posters take the grid's column width, so a
 /// band stands on the grid's columns.
-fn row_view(cx: &Rc<RowCx>, row: &Row) -> View {
+fn row_body(cx: &Rc<RowCx>, row: &Row) -> View {
     match row {
         Row::Heading(label) => text(label)
             .font_weight(FontWeight::SEMI_BOLD)
@@ -1107,17 +1141,17 @@ fn row_keys(rows: &[Row], games: &[GameEntry]) -> Vec<String> {
         .collect()
 }
 
-/// The shelf chips: one per shelf, the picked one in the accent.
+/// The shelf chips: one pill per shelf, the picked one in the accent.
 fn shelf_chips(all: &[Shelf], picked: &str, set_shelf: &AsyncSetState<String>) -> View {
+    let pill = corners(CHIP_RADIUS).set("ButtonPadding", edges(CHIP_PAD, 5.0, CHIP_PAD, 6.0));
     let chips: Vec<View> = all
         .iter()
         .map(|s| {
             let (set, key) = (set_shelf.clone(), s.key.clone());
-            let chip = button(text(&s.label)).on_click(move || set.call(key.clone()));
-            match s.key == picked {
-                true => chip.style(ButtonStyle::Accent).into(),
-                false => chip.into(),
-            }
+            let chip = button(text(&s.label))
+                .resource_overrides(pill.clone())
+                .on_click(move || set.call(key.clone()));
+            restyled(chip, ButtonStyle::Accent, s.key == picked)
         })
         .collect();
     ScrollViewer::new()
@@ -1416,6 +1450,8 @@ pub(crate) fn library_page(shell: &Shell) -> View {
 
     // What stands in the list's place while there is nothing to list.
     let instead: Option<View> = match (hidden, &state.phase) {
+        // The shelf's spinner waits: a remembered catalog lands before it would show.
+        (None, LibraryPhase::Loading) if !shell.library_slow => Some(Border::new().into()),
         (Some((_, HiddenView::Loading)), _) | (None, LibraryPhase::Loading) => {
             Some(busy_page(pal, client::lib_loading(), "", Vec::new()))
         }
@@ -1504,6 +1540,8 @@ pub(crate) fn library_page(shell: &Shell) -> View {
             .collect(),
         here: here(fp),
         tile_w,
+        enter: shell.rows_enter.linear(),
+        sheet: shell.sheet_enter.eased(),
         now_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),
@@ -1536,7 +1574,7 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                 revision,
                 keys.len(),
                 move |i| key_of[i].clone(),
-                move |i| row_view(&row_cx, &listed[i]),
+                move |i| row_view(&row_cx, &listed[i], i),
             );
             let list = ScrollViewer::new()
                 .content(
@@ -1625,9 +1663,10 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
         }
     };
     let up = cx.running.get(&g.id).copied();
-    let favorite = match cx.favorites.contains(&g.id) {
-        true => (client::lib_favorite_remove(), ButtonStyle::Accent),
-        false => (client::lib_favorite_add(), ButtonStyle::Default),
+    let favorite = cx.favorites.contains(&g.id);
+    let favorite_name = match favorite {
+        true => client::lib_favorite_remove(),
+        false => client::lib_favorite_add(),
     };
     let mut acts: Vec<View> = vec![
         icon_button(
@@ -1641,10 +1680,12 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
         .style(ButtonStyle::Accent)
         .on_click(act(TitleAct::Play, true))
         .into(),
-        mark_button("heart", favorite.0)
-            .style(favorite.1)
-            .on_click(act(TitleAct::Favorite, false))
-            .tooltip(favorite.0),
+        restyled(
+            mark_button("heart", favorite_name).on_click(act(TitleAct::Favorite, false)),
+            ButtonStyle::Accent,
+            favorite,
+        )
+        .tooltip(favorite_name),
         mark_button("link", client::hostcard_copy_link())
             .on_click(act(TitleAct::CopyLink, false))
             .tooltip(client::hostcard_copy_link()),
@@ -1662,7 +1703,7 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
             .children((
                 Border::new()
                     .content(poster_face(cx, Some(g), 132.0))
-                    .corner_radius(6.0)
+                    .corner_radius(RADIUS_CONTROL)
                     .width(132.0)
                     .grid_column(0)
                     .vertical_alignment(VerticalAlignment::Top),
@@ -1711,13 +1752,10 @@ fn details_sheet(cx: &Rc<RowCx>, g: &GameEntry, known: &KnownHosts) -> View {
             )],
         ));
     }
-    body.push(
-        button(common::common_done())
-            .on_click(close.clone())
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .into(),
-    );
-    sheet(pal, vstack(body).spacing(16.0), 520.0, 1.0, close)
+    body.push(sheet_actions(vec![button(common::common_done())
+        .on_click(close.clone())
+        .into()]));
+    sheet(pal, vstack(body).spacing(16.0), 520.0, cx.sheet, close)
 }
 
 /// The End game confirmation, armed by `is_open`. A yes ends the title on a worker thread,
@@ -1888,6 +1926,19 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), a.len());
+    }
+
+    #[test]
+    fn rows_come_in_one_after_another_and_all_arrive() {
+        let end = f64::from(ROWS_ENTER_FRAMES);
+        assert_eq!(row_progress(0, 0.0), 0.0);
+        // A row waits on the one above it, and the rows past the stagger come with its last.
+        assert!(row_progress(0, 6.0) > row_progress(1, 6.0));
+        assert_eq!(row_progress(1, ENTER_STEP), 0.0);
+        assert_eq!(row_progress(40, 9.0), row_progress(ENTER_ROWS - 1, 9.0));
+        for i in [0, 1, ENTER_ROWS - 1, 40] {
+            assert_eq!(row_progress(i, end), 1.0);
+        }
     }
 
     #[test]

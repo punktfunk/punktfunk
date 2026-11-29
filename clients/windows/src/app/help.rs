@@ -23,7 +23,7 @@ pub(super) fn key_chip(pal: &Palette, keys: &str) -> Border {
         .background(pal.get(Token::SubtleFill))
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(uniform(1.0))
-        .corner_radius(6.0)
+        .corner_radius(RADIUS_CONTROL)
         .padding(edges(8.0, 3.0, 8.0, 3.0))
         .horizontal_alignment(HorizontalAlignment::Left)
 }
