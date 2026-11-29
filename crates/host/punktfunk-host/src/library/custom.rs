@@ -398,6 +398,21 @@ pub(crate) fn library_id_for(e: &CustomEntry) -> String {
     }
 }
 
+/// Whether `e` surfaces as `library_id`: [`library_id_for`] without building the id, for a scan
+/// of the whole catalog.
+pub(crate) fn has_library_id(e: &CustomEntry, library_id: &str) -> bool {
+    match (e.store.as_deref(), e.external_id.as_deref()) {
+        (Some(store), Some(external)) => {
+            library_id
+                .strip_prefix(store)
+                .and_then(|rest| rest.strip_prefix(':'))
+                == Some(external)
+        }
+        _ if is_own_id(&e.id) => e.id == library_id,
+        _ => library_id.strip_prefix("custom:") == Some(e.id.as_str()),
+    }
+}
+
 /// Toggle key: claimed store, else provider. `None` for a manual row — the custom store is
 /// not a source and cannot be switched off. Store and provider share the string, so a
 /// disabled state carries over.
@@ -422,7 +437,7 @@ fn entry_in(view: &View, library_id: &str) -> Option<CustomEntry> {
     catalog()
         .entries
         .iter()
-        .find(|e| library_id_for(e) == library_id)
+        .find(|e| has_library_id(e, library_id))
         .filter(|e| !source_off(e, &gate))
         .cloned()
 }
@@ -1162,6 +1177,10 @@ mod tests {
         u.provider = Some("romm".into());
         u.external_id = Some("rom-1".into());
         assert_eq!(library_id_for(&u), "custom:abc");
+        for (entry, other) in [(&e, "steam:62"), (&u, "custom:ab")] {
+            assert!(has_library_id(entry, &library_id_for(entry)));
+            assert!(!has_library_id(entry, other));
+        }
         assert_eq!(GameEntry::from(u).store, "custom");
 
         assert_eq!(source_id_for(&e), Some("steam"));

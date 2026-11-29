@@ -1967,7 +1967,11 @@ pub(crate) async fn get_library_art(
             .map(str::to_owned)
             .or_else(|| value.as_deref().map(crate::library::art_version));
         let listed = lists_asked_version(asked.v.as_deref(), version.as_deref());
-        let own = |value: Option<&str>| value.and_then(crate::library::resolve_art_bytes);
+        let own = |value: Option<&str>| {
+            value
+                .and_then(crate::library::resolve_art_bytes)
+                .map(|art| tagged(art, listed))
+        };
         if listed && let Some(art) = own(value.as_deref()) {
             return (Looked::Here(Some(art)), listed);
         }
@@ -1988,21 +1992,22 @@ pub(crate) async fn get_library_art(
             let turn = crate::seats::turn(there.host.clone(), caller).await;
             let asked = tokio::task::spawn_blocking(move || {
                 let theirs = turn.and_then(|turn| there.fetch(&turn));
-                theirs.or_else(|| own.as_deref().and_then(crate::library::resolve_art_bytes))
+                theirs
+                    .or_else(|| own.as_deref().and_then(crate::library::resolve_art_bytes))
+                    .map(|art| tagged(art, listed))
             });
             asked.await.ok().flatten()
         }
     };
-    let Some((bytes, ctype)) = art else {
+    let Some((bytes, ctype, etag)) = art else {
         return api_error(StatusCode::NOT_FOUND, "no art of that kind for this title");
     };
-    if !listed {
+    let Some(etag) = etag else {
         let uncached = (header::CACHE_CONTROL, "no-store".to_string());
         return ([uncached, (header::CONTENT_TYPE, ctype)], bytes).into_response();
-    }
-    // The tag is the bytes' hash: a replaced cover misses, an unchanged one revalidates
-    // for free. A day of freshness keeps a shelf revisit off the network entirely.
-    let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&bytes)[..16]));
+    };
+    // A day of freshness keeps a shelf revisit off the network entirely.
+    let etag = format!("\"{etag}\"");
     let cache = [
         (header::CACHE_CONTROL, "public, max-age=86400".to_string()),
         (header::ETAG, etag.clone()),
@@ -2029,10 +2034,20 @@ pub(super) fn lists_asked_version(asked: Option<&str>, listed: Option<&str>) -> 
     asked.is_none_or(|v| listed == Some(v))
 }
 
+/// A cover's bytes, its content type, and its tag when this host lists the version asked for.
+type Cover = (Vec<u8>, String, Option<String>);
+
+/// The cover with its tag, the hash of its bytes, taken on the blocking pool that read them: a
+/// replaced cover misses, an unchanged one revalidates for free. An unlisted cover has none.
+fn tagged((bytes, ctype): (Vec<u8>, String), listed: bool) -> Cover {
+    let etag = listed.then(|| hex::encode(&Sha256::digest(&bytes)[..16]));
+    (bytes, ctype, etag)
+}
+
 /// Where a cover comes from: this host's own copy, or the host that keeps it.
 enum Looked {
     /// This host's own cover, or none anywhere.
-    Here(Option<(Vec<u8>, String)>),
+    Here(Option<Cover>),
     /// That host's, then this host's own art value when it has one.
     There(Box<ArtHost>, Option<String>),
 }
