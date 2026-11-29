@@ -138,16 +138,30 @@ pub struct TapCapturer {
     silence_noted: bool,
     io: IoProc,
     _aggregate: Aggregate,
-    tap: Tap,
+    _tap: Tap,
     /// Mutes the replayers the tap leaves out; read on the aggregate, its samples never used.
     _silencer: Option<Tap>,
-    tap_hz: f64,
-    last_format_check: Instant,
+    /// Shared with the [`watch_tap`] thread, which `watcher` names.
+    watch: Arc<TapWatch>,
+    watcher: std::thread::Thread,
+}
+
+/// The replayers the taps were built around, and the probes judging every other process that
+/// could be one. Owned by the [`watch_tap`] thread.
+struct Replayers {
     /// The process list at the last check, and the replayers in it the taps were built for.
     processes: Vec<AudioObjectID>,
     replayers: Vec<AudioObjectID>,
     /// One for each process that could be a replayer and is not known yet.
     probes: Vec<Probe>,
+}
+
+/// What the [`watch_tap`] thread tells the capturer: why the tap must reopen. `stop` ends the
+/// thread.
+#[derive(Default)]
+struct TapWatch {
+    stop: AtomicBool,
+    reopen: Mutex<Option<anyhow::Error>>,
 }
 
 impl TapCapturer {
@@ -210,7 +224,22 @@ impl TapCapturer {
                  multichannel virtual output device exists"
             );
         }
-        let mut capturer = TapCapturer {
+        let watch = Arc::new(TapWatch::default());
+        let replay = Replayers {
+            processes,
+            replayers,
+            probes: Vec::new(),
+        };
+        let watcher = {
+            let (watch, id, hz) = (watch.clone(), tap.id, format.mSampleRate);
+            std::thread::Builder::new()
+                .name("punktfunk-tapwatch".into())
+                .spawn(move || watch_tap(&watch, id, hz, replay))
+                .context("spawn the process tap watcher")?
+                .thread()
+                .clone()
+        };
+        Ok(TapCapturer {
             chunks: rx,
             spare,
             channels,
@@ -221,21 +250,68 @@ impl TapCapturer {
             silence_noted: false,
             io,
             _aggregate: aggregate,
-            tap,
+            _tap: tap,
             _silencer: silencer,
-            tap_hz: format.mSampleRate,
-            last_format_check: Instant::now(),
-            processes,
-            replayers,
-            probes: Vec::new(),
-        };
-        capturer.start_probes();
-        Ok(capturer)
+            watch,
+            watcher,
+        })
     }
 
+    /// Once: a tap that never carried a sample past [`SILENCE_NOTE_AFTER`]. A refused grant and a
+    /// quiet Mac look the same, and an app holding its output open while silent counts as
+    /// playing, so this is a note, not a verdict.
+    fn note_silence(&mut self) {
+        if self.silence_noted || self.opened.elapsed() < SILENCE_NOTE_AFTER {
+            return;
+        }
+        self.silence_noted = true;
+        if !self.heard.load(Ordering::Relaxed) {
+            tracing::info!(
+                "no audio captured in the first 30 s — fine if the Mac is quiet; if it should \
+                 be playing, this host may lack the System Audio Recording permission"
+            );
+        }
+    }
+}
+
+/// Every [`FORMAT_CHECK_EVERY`], and at once when a probe's verdict unparks it: the tap's
+/// rate, then the replayers. One check is a few dozen Core Audio reads, milliseconds in all,
+/// so it runs here and not on the thread that paces the audio. Puts the first reason to reopen
+/// in `watch.reopen` and ends; also ends when the capturer drops.
+fn watch_tap(watch: &TapWatch, tap: AudioObjectID, tap_hz: f64, mut replay: Replayers) {
+    replay.start_probes();
+    let mut checked = Instant::now();
+    while !watch.stop.load(Ordering::Relaxed) {
+        // A verdict is acted on at once: until then a replayer's copy is in every chunk.
+        let judged = replay.probes.iter().any(|p| p.verdict().is_some());
+        if judged || checked.elapsed() >= FORMAT_CHECK_EVERY {
+            checked = Instant::now();
+            if let Err(e) = check_tap(tap, tap_hz).and_then(|()| replay.check()) {
+                *watch.reopen.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                return;
+            }
+        }
+        std::thread::park_timeout(FORMAT_CHECK_EVERY.saturating_sub(checked.elapsed()));
+    }
+}
+
+/// The tap still delivers at the rate the capture resamples from. Either error reopens the
+/// lease, with a resampler for the tap as it now is.
+fn check_tap(tap: AudioObjectID, tap_hz: f64) -> Result<()> {
+    match tap_format(tap) {
+        Ok(f) if f.mSampleRate == tap_hz => Ok(()),
+        Ok(f) => anyhow::bail!(
+            "process tap rate changed from {tap_hz} Hz to {} Hz",
+            f.mSampleRate
+        ),
+        Err(e) => Err(e.context("process tap gone")),
+    }
+}
+
+impl Replayers {
     /// A replayer that started, restarted, quit or was just found: the taps leave out the
     /// wrong processes, so the lease reopens. Verdicts are read only when something changed.
-    fn check_replayers(&mut self) -> Result<()> {
+    fn check(&mut self) -> Result<()> {
         let now = process_list();
         let judged = self.settle_probes();
         if judged || now != self.processes {
@@ -292,26 +368,11 @@ impl TapCapturer {
             }
         }
     }
-
-    /// Once: a tap that never carried a sample past [`SILENCE_NOTE_AFTER`]. A refused grant and a
-    /// quiet Mac look the same, and an app holding its output open while silent counts as
-    /// playing, so this is a note, not a verdict.
-    fn note_silence(&mut self) {
-        if self.silence_noted || self.opened.elapsed() < SILENCE_NOTE_AFTER {
-            return;
-        }
-        self.silence_noted = true;
-        if !self.heard.load(Ordering::Relaxed) {
-            tracing::info!(
-                "no audio captured in the first 30 s — fine if the Mac is quiet; if it should \
-                 be playing, this host may lack the System Audio Recording permission"
-            );
-        }
-    }
 }
 
 const SILENCE_NOTE_AFTER: Duration = Duration::from_secs(30);
-/// How often the consumer re-reads the tap's format. A new output device can change its rate.
+/// How often [`watch_tap`] re-reads the tap's format and the process list. A new output device
+/// can change the tap's rate.
 const FORMAT_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 impl AudioCapturer for TapCapturer {
@@ -319,23 +380,17 @@ impl AudioCapturer for TapCapturer {
         self.next_chunk_within(Duration::from_secs(5))
     }
 
+    /// A reason [`watch_tap`] found to reopen comes back first, as the error.
     fn next_chunk_within(&mut self, budget: Duration) -> Result<Vec<f32>> {
         self.note_silence();
-        // A verdict is acted on at once: until then a replayer's copy is in every chunk.
-        let judged = self.probes.iter().any(|p| p.verdict().is_some());
-        if judged || self.last_format_check.elapsed() >= FORMAT_CHECK_EVERY {
-            self.last_format_check = Instant::now();
-            // Either way the lease reopens, with a resampler for the tap as it now is.
-            match tap_format(self.tap.id) {
-                Ok(f) if f.mSampleRate == self.tap_hz => {}
-                Ok(f) => anyhow::bail!(
-                    "process tap rate changed from {} Hz to {} Hz",
-                    self.tap_hz,
-                    f.mSampleRate
-                ),
-                Err(e) => return Err(e.context("process tap gone")),
-            }
-            self.check_replayers()?;
+        if let Some(e) = self
+            .watch
+            .reopen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            return Err(e);
         }
         match self.chunks.recv_timeout(budget) {
             // The copy is made here, off the IO thread, so its buffer can go back.
@@ -371,9 +426,12 @@ impl AudioCapturer for TapCapturer {
 }
 
 impl Drop for TapCapturer {
+    /// The watcher is not joined: it ends after the check it may be in.
     fn drop(&mut self) {
         self.active.store(false, Ordering::Relaxed);
         self.io.stop();
+        self.watch.stop.store(true, Ordering::Relaxed);
+        self.watcher.unpark();
     }
 }
 
@@ -458,6 +516,7 @@ struct Probe {
 }
 
 impl Probe {
+    /// Judges `process`; the verdict unparks the thread that called this.
     fn start(process: AudioObjectID) -> Result<Probe> {
         let rest = Tap::global(CATapMuteBehavior::Unmuted, &[process])?;
         let own = Tap::only(&[process], CATapMuteBehavior::Unmuted)?;
@@ -465,7 +524,8 @@ impl Probe {
         // The rest goes first: the IOProc reads the taps as pairs of channels in this order.
         let aggregate = Aggregate::create(&[&rest.uid, &own.uid])?;
         let verdict = Arc::new(OnceLock::new());
-        let io = IoProc::start(aggregate.id, ProbeState::new(hz, verdict.clone()))?;
+        let state = ProbeState::new(hz, verdict.clone(), std::thread::current());
+        let io = IoProc::start(aggregate.id, state)?;
         Ok(Probe {
             process,
             verdict,
@@ -487,18 +547,25 @@ struct ProbeState {
     own: Decimator,
     judge: Judge,
     verdict: Arc<OnceLock<Verdict>>,
+    /// Unparked once, when the verdict is set.
+    watcher: std::thread::Thread,
     stereo: Vec<f32>,
     rest_low: Vec<f32>,
     own_low: Vec<f32>,
 }
 
 impl ProbeState {
-    fn new(tap_hz: u32, verdict: Arc<OnceLock<Verdict>>) -> ProbeState {
+    fn new(
+        tap_hz: u32,
+        verdict: Arc<OnceLock<Verdict>>,
+        watcher: std::thread::Thread,
+    ) -> ProbeState {
         ProbeState {
             rest: Decimator::new(tap_hz),
             own: Decimator::new(tap_hz),
             judge: Judge::default(),
             verdict,
+            watcher,
             stereo: Vec::new(),
             rest_low: Vec::new(),
             own_low: Vec::new(),
@@ -527,6 +594,7 @@ impl Cycle for ProbeState {
         }
         if let Some(verdict) = self.judge.feed(&self.rest_low, &self.own_low) {
             let _ = self.verdict.set(verdict);
+            self.watcher.unpark();
         }
     }
 }
@@ -1019,11 +1087,12 @@ mod tests {
         assert!(!second.is_empty());
     }
 
-    /// Two taps side by side in one buffer, the second the first 21 ms late.
+    /// Two taps side by side in one buffer, the second the first 21 ms late. The verdict
+    /// unparks the watcher.
     #[test]
     fn a_probe_calls_a_late_copy_a_replayer() {
         let verdict = Arc::new(OnceLock::new());
-        let mut state = ProbeState::new(48_000, verdict.clone());
+        let mut state = ProbeState::new(48_000, verdict.clone(), std::thread::current());
         let (frames, late) = (512, 1_008);
         let mut seed = 1u32;
         let app: Vec<f32> = (0..48_000 * 2)
@@ -1047,6 +1116,9 @@ mod tests {
             state.cycle(&list);
         }
         assert_eq!(verdict.get(), Some(&Verdict::Replays));
+        let parked = Instant::now();
+        std::thread::park_timeout(Duration::from_secs(5));
+        assert!(parked.elapsed() < Duration::from_secs(1), "unparked");
     }
 
     #[test]
