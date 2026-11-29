@@ -485,7 +485,7 @@ internal fun padShaped(code: Int): Boolean =
  * grant dialogs, the DualSense pad-audio self test. The touch Controllers screen keeps its own
  * buttons for the same actions; both routes end in the same helpers ([testRumble], the grant
  * intents, `nativePadAudioSelfTest`), so the support answer cannot drift between interfaces.
- * Runs on the main thread (the command drain lives there); results ride [SkiaConsole.notice].
+ * Runs on the main thread, where every console command runs; results ride [SkiaConsole.notice].
  */
 private fun padAction(activity: MainActivity?, action: String, padKey: String) {
     if (activity == null) return

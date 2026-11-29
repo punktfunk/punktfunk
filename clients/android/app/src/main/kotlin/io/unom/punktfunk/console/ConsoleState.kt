@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -70,4 +71,10 @@ internal class ConsoleState {
 
     /** The last `FetchLibrary`'s host and `req`. A refetch this shell starts answers under it. */
     var libraryReq: Pair<String, JSONObject>? = null
+
+    /** Command batches the console raised before the first identity load ended; null once it has. */
+    var heldCmds: MutableList<JSONArray>? = mutableListOf()
+
+    /** This device's code has reached the console. */
+    var codeSent = false
 }

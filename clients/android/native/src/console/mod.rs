@@ -1,7 +1,7 @@
 //! Skia console UI drawn onto Android's `SurfaceView` through an owned EGL context.
 //!
 //! Kotlin retains trust, discovery, library, wake, and pairing services and exchanges their serde
-//! models through JNI. Console actions return through a blocking event poll and command drain.
+//! models through JNI. Console actions and commands return through a blocking event poll.
 //!
 //! `nativeConsoleCreate` returns an opaque integer key into an `Arc<ConsoleHost>` table. The console
 //! lives for the process, so nothing removes its key. Surface, model, menu, pointer, key, and text
@@ -27,11 +27,6 @@ use pf_console_ui::{
     Stale, WakeStatus,
 };
 use punktfunk_core::quic::v2::msg::UNLOCK_PASSWORD;
-use std::time::Duration;
-
-/// How long `nativeConsoleNextEvent` blocks at most — short enough that Kotlin's poll thread
-/// notices `running = false` promptly on teardown (the rumble poll's cadence).
-const EVENT_TIMEOUT: Duration = Duration::from_millis(100);
 
 static CONSOLES: HandleTable<ConsoleHost> = HandleTable::new(0x2000_0000_0000_0001);
 
@@ -411,11 +406,12 @@ json_pusher!(
     }
 );
 
-/// `NativeBridge.nativeConsoleNextEvent(handle): String` — block up to [`EVENT_TIMEOUT`] for the
-/// next event: `{"action": <OverlayAction>}`, `{"pulse": "move"|"confirm"|"boundary"}`,
+/// `NativeBridge.nativeConsoleNextEvent(handle): String` — block until the next event:
+/// `{"action": <OverlayAction>}`, `{"pulse": "move"|"confirm"|"boundary"}`,
 /// `{"editing": bool}`, `{"edit_text": <EditField>}`, `{"announce": "…"}`,
-/// `{"settings": <Settings>}` (persist it), `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string
-/// on timeout / no handle. Run from a Kotlin poll thread.
+/// `{"settings": <Settings>}` (persist it), `{"cmds": [<ConsoleCmd>]}` (run them),
+/// `{"gles": 2|3}`, `{"dead": "<why>"}`. Empty string for an unknown handle. Run from a
+/// Kotlin thread of its own.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNextEvent<'local>(
     mut env: EnvUnowned<'local>,
@@ -423,33 +419,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleNext
     handle: jlong,
 ) -> JString<'local> {
     env.with_env(|env| -> jni::errors::Result<JString<'local>> {
-        let out = match CONSOLES
-            .get(handle)
-            .and_then(|h| h.shared.next_event(EVENT_TIMEOUT))
-        {
+        let out = match CONSOLES.get(handle).and_then(|h| h.shared.next_event()) {
             Some(ev) => ev.to_json(),
             None => String::new(),
-        };
-        env.new_string(out)
-    })
-    .resolve::<LogErrorAndDefault>()
-}
-
-/// `NativeBridge.nativeConsoleDrainCmds(handle): String` — every `ConsoleCmd` queued since the
-/// last call, as a JSON array (`[]` when none). Poll on a short cadence from the service side.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleDrainCmds<'local>(
-    mut env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-    handle: jlong,
-) -> JString<'local> {
-    env.with_env(|env| -> jni::errors::Result<JString<'local>> {
-        let out = match CONSOLES.get(handle) {
-            Some(h) => {
-                let cmds = h.handles.bus.drain();
-                serde_json::to_string(&cmds).unwrap_or_else(|_| "[]".into())
-            }
-            None => "[]".into(),
         };
         env.new_string(out)
     })

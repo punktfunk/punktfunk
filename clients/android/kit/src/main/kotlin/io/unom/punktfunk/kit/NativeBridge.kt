@@ -1094,14 +1094,12 @@ object NativeBridge {
     external fun nativeNextHidout(handle: Long, buf: java.nio.ByteBuffer): Int
 
     // ---- The Skia console UI (crates/client/pf-console-ui over EGL/GLES — clients/android/native/src/console) ----
-    //
-    // The same console shell the Linux/Windows session binary shows, drawn by native onto a
-    // SurfaceView. Kotlin keeps the services and feeds the console's models as JSON in the model
-    // types' own serde shape (HostRow, LibraryGame, ConsoleCmd, OverlayAction, Settings — see
-    // `crates/client/pf-console-ui/src/model.rs` and `pf-client-core/src/trust.rs`); what the console
-    // raises comes back through [nativeConsoleNextEvent]. Every call is main-thread-safe and cheap
-    // except [nativeConsoleNextEvent], which blocks ~100 ms and belongs on its own thread, and
-    // [nativeConsoleSurfaceDestroyed], which waits for the render thread.
+
+    // The console shell the Linux and Windows clients show, drawn by native onto a SurfaceView.
+    // Kotlin feeds its models as JSON in their serde shape (`pf-console-ui/src/model.rs`,
+    // `pf-client-core/src/trust.rs`). Every call is main-thread-safe and cheap except
+    // [nativeConsoleNextEvent], which blocks until the console raises something and belongs on
+    // its own thread, and [nativeConsoleSurfaceDestroyed], which waits for the render thread.
 
     /**
      * Whether this `.so` carries the console host at all. Every shipping ABI does today (the
@@ -1213,15 +1211,13 @@ object NativeBridge {
     external fun nativeConsoleSetPads(handle: Long, padsJson: String)
 
     /**
-     * Block up to ~100 ms for the next event: `{"action": <OverlayAction>}`, `{"pulse": "move" |
-     * "confirm" | "boundary"}`, `{"editing": bool}`, `{"edit_text": <EditField>}`,
+     * Block until the next event: `{"action": <OverlayAction>}`, `{"pulse": "move" | "confirm" |
+     * "boundary"}`, `{"editing": bool}`, `{"edit_text": <EditField>}`,
      * `{"announce": "<focused row>"}` (speak it), `{"settings": <Settings>}` (persist it),
-     * `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` on timeout. Call from a dedicated poll thread.
+     * `{"cmds": [<ConsoleCmd>]}` (run them), `{"gles": 2 | 3}`, `{"dead": "<why>"}`. `""` for an
+     * unknown handle. Call from a thread of its own.
      */
     external fun nativeConsoleNextEvent(handle: Long): String
-
-    /** Every `ConsoleCmd` queued since the last call, as a JSON array (`[]` when none). */
-    external fun nativeConsoleDrainCmds(handle: Long): String
 
     /** The home carousel's rows: `[HostRow]`. */
     external fun nativeConsoleSetHosts(handle: Long, json: String)
