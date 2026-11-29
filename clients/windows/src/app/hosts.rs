@@ -807,7 +807,8 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
                     preset: Some(id.clone()),
                     ..target.clone()
                 };
-                initiate(&svc.ctx, target, false, &svc.set_screen, &svc.set_status)
+                // A one-off preset is still a connect: a sleeping host wakes as on a click.
+                initiate(&svc.ctx, target, !online, &svc.set_screen, &svc.set_status)
             }
             MenuAction::Screen(pick, name) => set_host_screen(&svc, &target, pick, name),
             MenuAction::Library => open_library(&svc, target.clone()),

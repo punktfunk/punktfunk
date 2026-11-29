@@ -1496,18 +1496,14 @@ pub(crate) mod tests {
         }
 
         // Steps the shells still compose apart. GTK asks who plays for any saved pin, WinUI
-        // only for a paired record. "Connect with" on a sleeping card wakes it on GTK, never
-        // on WinUI. A link's connect repaired after a refused fingerprint goes back to the
-        // hosts on GTK and dials on WinUI.
+        // only for a paired record. A link's connect repaired after a refused fingerprint goes
+        // back to the hosts on GTK and dials on WinUI.
         let unpaired = KnownHost {
             paired: false,
             ..desk.clone()
         };
         let asks = |h: &KnownHost| [true, h.paired];
         assert_eq!(asks(&unpaired), [true, false], "who plays: GTK, WinUI");
-        let connect_with = |sleeping: bool| [sleeping, false];
-        let starts = connect_with(true).map(|asleep| Connect::start(card(), asleep, true).1);
-        assert_eq!(starts, [Start::PacketThenGate, Start::Gate], "Connect with");
         let repaired: [fn(&ConnectRequest) -> ConnectRequest; 2] = [
             |r| ConnectRequest {
                 from_link: false,
