@@ -662,6 +662,39 @@ pub fn catalogue(cfg: &OverlayConfig, platform: RingPlatform) -> Vec<CatalogueGr
     g
 }
 
+/// The word a disc carries in the desktop editors: the slot's short label, which the console's
+/// ring draws too, or a shortcut's chord. A shortcut the blob does not hold reads empty.
+pub fn short_label(cfg: &OverlayConfig, slot: &SlotId) -> String {
+    use pf_l10n::client as c;
+    match slot {
+        SlotId::EndStream => c::ring_end_stream_short().into(),
+        SlotId::EndGame => c::ring_end_game_short().into(),
+        SlotId::DisconnectLinger => c::ring_disconnect_linger_short().into(),
+        SlotId::TouchMode => c::ring_touch_mode_short().into(),
+        SlotId::Keyboard => c::ring_keyboard_short().into(),
+        SlotId::Stats => c::ring_stats_short().into(),
+        SlotId::Mic => c::ring_mic_short().into(),
+        SlotId::Pad => c::ring_pad_short().into(),
+        SlotId::SendText => c::ring_send_text_short().into(),
+        SlotId::Guide => c::ring_guide_short().into(),
+        SlotId::Qam => c::ring_qam_short().into(),
+        SlotId::PadMouse => c::ring_pad_mouse_short().into(),
+        SlotId::PadType => c::ring_pad_type_short().into(),
+        SlotId::StreamMute => c::ring_stream_mute_short().into(),
+        SlotId::SwapScreens => c::ring_swap_screens_short().into(),
+        SlotId::ReleaseInput => c::ring_release_input_short().into(),
+        SlotId::MouseMode => c::ring_mouse_mode_short().into(),
+        SlotId::Fullscreen => c::ring_fullscreen_short().into(),
+        SlotId::Minimize => c::ring_minimize_short().into(),
+        SlotId::Clipboard => c::ring_clipboard_short().into(),
+        SlotId::Host(_) => c::ring_host_short().into(),
+        SlotId::Shortcut(id) => cfg
+            .shortcut(id)
+            .map(|s| chord_chip(&s.keys))
+            .unwrap_or_default(),
+    }
+}
+
 /// Lucide name for a wire id. `mic` swaps to `mic-off` while `muted`; `more` is
 /// the ring centre. `None` for a shortcut (the chord is the face) and any host
 /// action beyond the three powers. One table so stream and editor cannot
@@ -776,6 +809,22 @@ mod tests {
             RingPlatform::Desktop,
         );
         assert!(none.iter().all(|g| g.id != GroupId::Shortcuts));
+    }
+
+    /// A disc carries the slot's short word, a shortcut its chord, and a shortcut the blob
+    /// lost nothing.
+    #[test]
+    fn a_disc_carries_its_short_word_or_its_chord() {
+        let blob = r#"{"v":2,"ring":[],"shortcuts":[{"id":"s1","label":"Tasks","keys":["ctrl","shift","escape"]}]}"#;
+        let cfg = OverlayConfig::parse(blob, RingPlatform::Desktop);
+        assert_eq!(short_label(&cfg, &SlotId::EndStream), "End");
+        assert_eq!(
+            short_label(&cfg, &SlotId::Host("power.sleep".into())),
+            "Power"
+        );
+        let chord = short_label(&cfg, &SlotId::Shortcut("s1".into()));
+        assert_eq!(chord, "Ctrl+Shift+Esc");
+        assert_eq!(short_label(&cfg, &SlotId::Shortcut("gone".into())), "");
     }
 
     #[test]

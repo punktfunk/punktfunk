@@ -16,8 +16,8 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState};
 use crate::trust::Settings;
 use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, key_legend, slot_icon, CatalogueGroup, Chord, GroupId, OverlayConfig,
-    RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
+    catalogue, chord_chip, key_legend, short_label, slot_icon, CatalogueGroup, Chord, GroupId,
+    OverlayConfig, RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
 use pf_fluent::Palette;
@@ -137,37 +137,6 @@ fn write(props: &Props, cfg: &OverlayConfig) {
             s.overlay_actions = blob;
         },
     );
-}
-
-/// The word a disc carries — the console ring's short labels, so the desktop rings read alike.
-fn short_label(cfg: &OverlayConfig, slot: &SlotId) -> String {
-    match slot {
-        SlotId::EndStream => client::ring_end_stream_short().into(),
-        SlotId::EndGame => client::ring_end_game_short().into(),
-        SlotId::DisconnectLinger => client::ring_disconnect_linger_short().into(),
-        SlotId::TouchMode => client::ring_touch_mode_short().into(),
-        SlotId::Keyboard => client::ring_keyboard_short().into(),
-        SlotId::Stats => client::ring_stats_short().into(),
-        SlotId::Mic => client::ring_mic_short().into(),
-        SlotId::Pad => client::ring_pad_short().into(),
-        SlotId::SendText => client::ring_send_text_short().into(),
-        SlotId::Guide => client::ring_guide_short().into(),
-        SlotId::Qam => client::ring_qam_short().into(),
-        SlotId::PadMouse => client::ring_pad_mouse_short().into(),
-        SlotId::PadType => client::ring_pad_type_short().into(),
-        SlotId::StreamMute => client::ring_stream_mute_short().into(),
-        SlotId::SwapScreens => client::ring_swap_screens_short().into(),
-        SlotId::ReleaseInput => client::ring_release_input_short().into(),
-        SlotId::MouseMode => client::ring_mouse_mode_short().into(),
-        SlotId::Fullscreen => client::ring_fullscreen_short().into(),
-        SlotId::Minimize => client::ring_minimize_short().into(),
-        SlotId::Clipboard => client::ring_clipboard_short().into(),
-        SlotId::Host(_) => client::ring_host_short().into(),
-        SlotId::Shortcut(id) => cfg
-            .shortcut(id)
-            .map(|s| chord_chip(&s.keys))
-            .unwrap_or_default(),
-    }
 }
 
 /// A slot's name with its availability note after it, where there is one.
