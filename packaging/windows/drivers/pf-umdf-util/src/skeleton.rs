@@ -1,5 +1,5 @@
 //! The WDF skeleton every punktfunk HID driver stands on: `DriverEntry`, the default parallel
-//! queue, the manual queue pended reads wait in, and the periodic timer that completes them.
+//! queue, the manual queue pended reads wait in, and the timer that completes them.
 //! Shared so the zeroed-config traps (a parallel queue presents ZERO requests unless told
 //! otherwise, a timer's attributes must inherit or WDF refuses it) are handled once.
 
@@ -119,9 +119,7 @@ pub unsafe fn create_manual_queue(device: WDFDEVICE) -> Result<WDFQUEUE, NTSTATU
 }
 
 /// A started periodic timer parented to `parent` (a queue, so the timer dies with it), firing
-/// `evt_timer` every `period_ms`, serialized as UMDF requires (the vhidmini2 pattern). The
-/// attributes inherit execution level and scope from the parent: zeroed (`Invalid`) is refused
-/// with 0xc0200209 / 0xc00000bb.
+/// `evt_timer` every `period_ms`, serialized as UMDF requires (the vhidmini2 pattern).
 ///
 /// # Safety
 /// `parent` must be a live WDF object of the current `EvtDeviceAdd`.
@@ -129,6 +127,47 @@ pub unsafe fn create_periodic_timer(
     parent: WDFOBJECT,
     evt_timer: PFN_WDF_TIMER,
     period_ms: u32,
+) -> Result<WDFTIMER, NTSTATUS> {
+    // SAFETY: the caller's contract, passed on.
+    unsafe { create_timer(parent, evt_timer, period_ms, period_ms) }
+}
+
+/// A started timer that fires `evt_timer` once, `due_ms` from now. The callback starts it again
+/// with [`restart_timer`]; WDF ignores a start once the timer is being deleted.
+///
+/// # Safety
+/// `parent` must be a live WDF object of the current `EvtDeviceAdd`.
+pub unsafe fn create_oneshot_timer(
+    parent: WDFOBJECT,
+    evt_timer: PFN_WDF_TIMER,
+    due_ms: u32,
+) -> Result<WDFTIMER, NTSTATUS> {
+    // SAFETY: the caller's contract, passed on.
+    unsafe { create_timer(parent, evt_timer, 0, due_ms) }
+}
+
+/// Start `timer` to fire once, `due_ms` from now.
+///
+/// # Safety
+/// `timer` must be a live WDF timer, as the one an `EvtTimerFunc` is handed.
+pub unsafe fn restart_timer(timer: WDFTIMER, due_ms: u32) {
+    // The due time in 100 ns units, negative = relative.
+    let due = -(i64::from(due_ms)) * 10_000;
+    // SAFETY: `timer` is live per the contract.
+    let _started = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStart, timer, due) };
+}
+
+/// A timer parented to `parent`, firing first after `due_ms`, then every `period_ms` (0: once).
+/// The attributes inherit execution level and scope from the parent: zeroed (`Invalid`) is
+/// refused with 0xc0200209 / 0xc00000bb.
+///
+/// # Safety
+/// `parent` must be a live WDF object of the current `EvtDeviceAdd`.
+unsafe fn create_timer(
+    parent: WDFOBJECT,
+    evt_timer: PFN_WDF_TIMER,
+    period_ms: u32,
+    due_ms: u32,
 ) -> Result<WDFTIMER, NTSTATUS> {
     let mut tcfg = WDF_TIMER_CONFIG {
         Size: core::mem::size_of::<WDF_TIMER_CONFIG>() as ULONG,
@@ -152,9 +191,7 @@ pub unsafe fn create_periodic_timer(
     if !nt_success(st) {
         return Err(st);
     }
-    // The due time in 100 ns units, negative = relative: the first tick is one period out.
-    let due = -(i64::from(period_ms)) * 10_000;
     // SAFETY: `timer` was just created and is live.
-    let _started = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStart, timer, due) };
+    unsafe { restart_timer(timer, due_ms) };
     Ok(timer)
 }

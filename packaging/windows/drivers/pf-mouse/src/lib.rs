@@ -11,19 +11,20 @@
 //!
 //! Delivery is event-driven: reports wait in the shared ring until a READ_REPORT takes them,
 //! drained when a read arrives, when the host rings the doorbell, and on each timer tick. An
-//! idle device sends nothing — a constant stream would read as user activity.
+//! idle device sends nothing — a constant stream would read as user activity. The timer ticks
+//! every 8 ms, and every 250 ms once the host holds the doorbell and the ring has gone quiet.
 
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
-use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use pf_driver_proto::gamepad::ChannelProof;
 use pf_driver_proto::mouse::{
-    DOORBELL_REPORT_LEN, MOUSE_FEATURE_RING, MOUSE_PID, MOUSE_RDESC, MOUSE_RDESC_LEN,
-    MOUSE_REL_FEATURE_LEN, MOUSE_REL_REPORT_ID, MOUSE_REPORT_ID, MOUSE_REPORT_LEN, MOUSE_RING_LEN,
-    MOUSE_RING_SLOT, MOUSE_SHM_LEGACY_SIZE, MOUSE_VER, MOUSE_VID, MouseShm, WHEEL_MULTIPLIER,
-    input_report_len, ring_slot_off,
+    DOORBELL_REPORT_LEN, MOUSE_FEATURE_RING, MOUSE_HOST_DOORBELL, MOUSE_PID, MOUSE_RDESC,
+    MOUSE_RDESC_LEN, MOUSE_REL_FEATURE_LEN, MOUSE_REL_REPORT_ID, MOUSE_REPORT_ID, MOUSE_REPORT_LEN,
+    MOUSE_RING_LEN, MOUSE_RING_SLOT, MOUSE_SHM_LEGACY_SIZE, MOUSE_VER, MOUSE_VID, MouseShm,
+    WHEEL_MULTIPLIER, input_report_len, ring_slot_off,
 };
 use pf_umdf_util::channel::{ChannelClient, ChannelConfig};
 use pf_umdf_util::hid::{
@@ -32,6 +33,7 @@ use pf_umdf_util::hid::{
     IOCTL_HID_WRITE_REPORT, IOCTL_UMDF_HID_GET_FEATURE, IOCTL_UMDF_HID_GET_INPUT_REPORT,
     IOCTL_UMDF_HID_SET_FEATURE, IOCTL_UMDF_HID_SET_OUTPUT_REPORT, string_request_id,
 };
+use pf_umdf_util::section::MappedView;
 use pf_umdf_util::skeleton::{
     self, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
 };
@@ -77,6 +79,20 @@ static MULTIPLIERS: AtomicU8 = AtomicU8::new(0);
 /// One drain at a time: READ_REPORT, the doorbell and the timer all drain.
 static DRAIN: Mutex<()> = Mutex::new(());
 
+/// The timer's period while a report may wait on it: the pf-gamepad cadence.
+const ACTIVE_MS: u32 = 8;
+/// The timer's period once the host holds the doorbell and the ring went quiet. Every report
+/// then rings or meets a pended read, so the tick only stamps the heartbeat, inside the host's
+/// 1 s staleness bound.
+const IDLE_MS: u32 = 250;
+/// Active ticks with no new report before the timer idles: about 0.5 s, since WUDFHost fires
+/// the 8 ms due time at its 15.6 ms system tick.
+const QUIET_TICKS: u32 = 32;
+/// `ring_head` at the last tick, and how many ticks in a row it stood still. The timer callback
+/// is serialised, so only it touches these.
+static LAST_HEAD: AtomicU32 = AtomicU32::new(0);
+static QUIET: AtomicU32 = AtomicU32::new(0);
+
 // ---- the sealed host channel: layouts + offsets from pf_driver_proto (drift = compile error) ----
 const SHM_MAGIC: u32 = pf_driver_proto::mouse::MOUSE_MAGIC; // "PFMO"
 const SHM_SIZE: usize = core::mem::size_of::<MouseShm>();
@@ -91,6 +107,7 @@ const OFF_RING_HEAD: usize = core::mem::offset_of!(MouseShm, ring_head);
 const OFF_RING_TAIL: usize = core::mem::offset_of!(MouseShm, ring_tail);
 const OFF_WHEEL_COUNTS: usize = core::mem::offset_of!(MouseShm, wheel_counts);
 const OFF_PAN_COUNTS: usize = core::mem::offset_of!(MouseShm, pan_counts);
+const OFF_HOST_FEATURES: usize = core::mem::offset_of!(MouseShm, host_features);
 
 /// The sealed-channel client (`ProcessSharingDisabled` gives the mouse its own WUDFHost, so this
 /// static is per-device). The handshake/adoption/validation state machine lives in `pf_umdf_util`.
@@ -176,10 +193,11 @@ extern "C" fn evt_device_add(_driver: WDFDRIVER, mut device_init: PWDFDEVICE_INI
     };
     MANUAL_QUEUE.store(manual_queue, Ordering::SeqCst);
 
-    // Periodic timer (parent = manual queue): sealed-channel pump, health marks, and a drain that
-    // backs up the doorbell. 8 ms — the proven pf-gamepad cadence.
+    // The tick (parent = manual queue): sealed-channel pump, health marks, and a drain that backs
+    // up the doorbell. One-shot: each tick picks the next period ([`next_period`]).
     // SAFETY: `manual_queue` is the live queue just created.
-    let timer = unsafe { skeleton::create_periodic_timer(manual_queue.cast(), Some(evt_timer), 8) };
+    let timer =
+        unsafe { skeleton::create_oneshot_timer(manual_queue.cast(), Some(evt_timer), ACTIVE_MS) };
     if let Err(st) = timer {
         dbglog!("[pf-mouse] WdfTimerCreate failed 0x{:08x}", st as u32);
         return st;
@@ -319,10 +337,16 @@ fn counts_per_notch(bits: u8) -> u32 {
 }
 
 extern "C" fn evt_timer(timer: WDFTIMER) {
-    // One sealed-channel tick: publish our pid / adopt a delivery / detect host-gone (all safe,
-    // via pf_umdf_util), then stamp the health marks the host watches.
+    let next = tick(timer);
+    // SAFETY: `timer` is the framework-provided live timer of this callback.
+    unsafe { skeleton::restart_timer(timer, next) };
+}
+
+/// One sealed-channel tick: publish our pid / adopt a delivery / detect host-gone (all safe,
+/// via pf_umdf_util), stamp the health marks the host watches, drain. Returns the next period.
+fn tick(timer: WDFTIMER) -> u32 {
     let Some(view) = CHANNEL.pump(&channel_cfg()) else {
-        return; // host gone or not attached — nothing to deliver, nothing to mark
+        return ACTIVE_MS; // host gone or not attached — nothing to deliver, nothing to mark
     };
     view.write_u32(OFF_DRIVER_PROTO, GAMEPAD_PROTO_VERSION);
     let hb = view.read_u32(OFF_DRIVER_HEARTBEAT).wrapping_add(1);
@@ -339,6 +363,29 @@ extern "C" fn evt_timer(timer: WDFTIMER) {
     let queue =
         unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) } as WDFQUEUE;
     drain(queue);
+    next_period(view)
+}
+
+/// [`IDLE_MS`] once the host stamped [`MOUSE_HOST_DOORBELL`] and `ring_head` stood still for
+/// [`QUIET_TICKS`]; [`ACTIVE_MS`] otherwise. A host without a doorbell, or one that predates the
+/// stamp, keeps the timer as its only drain while no read is pended.
+fn next_period(view: &MappedView) -> u32 {
+    if view.mapped_len() < SHM_SIZE {
+        return ACTIVE_MS;
+    }
+    let head = view.load_u32(OFF_RING_HEAD, Ordering::Relaxed);
+    let quiet = if LAST_HEAD.swap(head, Ordering::Relaxed) == head {
+        (QUIET.load(Ordering::Relaxed) + 1).min(QUIET_TICKS)
+    } else {
+        0
+    };
+    QUIET.store(quiet, Ordering::Relaxed);
+    let doorbell = view.load_u32(OFF_HOST_FEATURES, Ordering::Acquire) & MOUSE_HOST_DOORBELL != 0;
+    if doorbell && quiet >= QUIET_TICKS {
+        IDLE_MS
+    } else {
+        ACTIVE_MS
+    }
 }
 
 /// Hand ring reports to pended READ_REPORTs, in order, until one side runs out. A report waits

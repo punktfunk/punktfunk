@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use pf_driver_proto::mouse::{
     abs_report, keyboard_report, mouse_boot_name, relative_moves, relative_report, ring_slot_off,
     set_key, wheel_turns, MouseShm, DOORBELL_REPORT_ID, DOORBELL_USAGE_PAGE, KEYBOARD_BITMAP_LEN,
-    MOUSE_FEATURE_RING, MOUSE_MAGIC, MOUSE_RING_LEN,
+    MOUSE_FEATURE_RING, MOUSE_HOST_DOORBELL, MOUSE_MAGIC, MOUSE_RING_LEN,
 };
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::Ordering;
@@ -34,6 +34,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
+use windows::Win32::System::Threading::WaitForSingleObject;
 
 const SHM_SIZE: usize = core::mem::size_of::<MouseShm>();
 const OFF_DRIVER_PROTO: usize = core::mem::offset_of!(MouseShm, driver_proto);
@@ -45,13 +46,21 @@ const OFF_RING_HEAD: usize = core::mem::offset_of!(MouseShm, ring_head);
 const OFF_RING_TAIL: usize = core::mem::offset_of!(MouseShm, ring_tail);
 const OFF_WHEEL_COUNTS: usize = core::mem::offset_of!(MouseShm, wheel_counts);
 const OFF_PAN_COUNTS: usize = core::mem::offset_of!(MouseShm, pan_counts);
+const OFF_HOST_FEATURES: usize = core::mem::offset_of!(MouseShm, host_features);
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
-/// The driver's timer stamps the heartbeat every 8–16 ms; a second without one means it
+/// The driver's timer stamps the heartbeat at least every 250 ms; a second without one means it
 /// stopped taking reports.
 const DRIVER_STALE: Duration = Duration::from_secs(1);
-/// Between doorbell lookups while hidclass has not published the collection yet.
+/// The first wait between doorbell lookups while hidclass has not published the collection.
+/// Each miss doubles it, up to [`SETTLED_TICK`]: a lookup enumerates the HID children.
 const DOORBELL_RETRY: Duration = Duration::from_secs(1);
+/// The keeper's pump until the device is settled, and the input path's while input flows: how
+/// soon a restarted driver gets its section back.
+const PUMP_TICK: Duration = Duration::from_millis(250);
+/// The keeper's longest sleep once the device is settled ([`VirtualMouse::settled`]). Input
+/// pumps the channel itself, and the exit of the driver's WUDFHost wakes the keeper sooner.
+const SETTLED_TICK: Duration = Duration::from_secs(30);
 /// `PUNKTFUNK_HID_INPUT=0` keeps every event on `SendInput`.
 const HID_INPUT_ENV: &str = "PUNKTFUNK_HID_INPUT";
 
@@ -86,9 +95,14 @@ pub struct VirtualMouse {
     /// The HID children carry this host's session. `false` while no driver has made any:
     /// [`Self::service`] reads them once they exist, and no input goes through before that.
     fenced: bool,
-    /// Write handle on the doorbell collection; `None` until hidclass publishes it.
+    /// Write handle on the doorbell collection; `None` until hidclass publishes it. Only
+    /// [`Self::set_doorbell`] writes it, which keeps the section's `host_features` in step.
     doorbell: Option<OwnedHandle>,
     doorbell_next_try: Instant,
+    /// The wait before the next lookup after a miss ([`DOORBELL_RETRY`]).
+    doorbell_retry: Duration,
+    /// When the channel was last pumped.
+    pumped: Instant,
     /// Heartbeat last seen, and when it last moved.
     beat: (u32, Instant),
     /// Whether the last [`Self::ready`] said yes, to log each change once.
@@ -178,6 +192,8 @@ impl VirtualMouse {
             fenced,
             doorbell: None,
             doorbell_next_try: Instant::now(),
+            doorbell_retry: DOORBELL_RETRY,
+            pumped: Instant::now(),
             beat: (0, Instant::now()),
             was_ready: false,
             full_warned: false,
@@ -187,13 +203,18 @@ impl VirtualMouse {
         })
     }
 
-    /// Pump sealed-channel delivery and feed the attach watcher (8 ms timer stamps `driver_proto`).
-    /// An unfenced device reads the fence once a late driver made its HID children. `false` means
-    /// they carry another session: the caller drops the device.
+    /// Pump sealed-channel delivery and feed the attach watcher (the driver's timer stamps
+    /// `driver_proto`). An unfenced device reads the fence once a late driver made its HID
+    /// children; a fenced one opens the doorbell once hidclass publishes it. `false` means the
+    /// children carry another session: the caller drops the device.
     pub fn service(&mut self) -> bool {
-        self.channel.pump();
+        self.pump();
         self.attach.observe(self.driver_proto());
-        if self.fenced || !self.has_hid_children() {
+        if self.fenced {
+            self.open_doorbell_when_due();
+            return true;
+        }
+        if !self.has_hid_children() {
             return true;
         }
         match verify_fence(
@@ -205,6 +226,40 @@ impl VirtualMouse {
             Err(_) => {}
         }
         true
+    }
+
+    /// A delivery means a new driver process with a new doorbell collection. The old handle is
+    /// dead, so `host_features` reads 0 until the new doorbell opens.
+    fn pump(&mut self) {
+        if self.channel.pump() {
+            self.set_doorbell(None);
+            self.doorbell_retry = DOORBELL_RETRY;
+            self.doorbell_next_try = Instant::now();
+        }
+        self.pumped = Instant::now();
+    }
+
+    /// Pump once [`PUMP_TICK`] has passed since the last one, so a driver that restarts while
+    /// input flows gets its section back as soon as the keeper's cadence would have.
+    fn pump_when_due(&mut self) {
+        if self.pumped.elapsed() >= PUMP_TICK {
+            self.pump();
+        }
+    }
+
+    /// Fenced, the driver attached, and the doorbell open: nothing is left for the keeper to
+    /// bring up, and every report rings the driver.
+    fn settled(&self) -> bool {
+        self.fenced && self.driver_proto() != 0 && self.doorbell.is_some()
+    }
+
+    /// The driver's WUDFHost while the device is settled, for the keeper to wait on.
+    fn settled_driver(&self) -> Option<OwnedHandle> {
+        if self.settled() {
+            self.channel.delivered_process()
+        } else {
+            None
+        }
     }
 
     /// Asked before [`verify_fence`], which waits 500 ms for a child that is not there yet.
@@ -281,10 +336,7 @@ impl VirtualMouse {
 
     /// Make the driver drain now. Without a doorbell its timer drains within a tick.
     fn ring_doorbell(&mut self) {
-        if self.doorbell.is_none() && Instant::now() >= self.doorbell_next_try {
-            self.doorbell_next_try = Instant::now() + DOORBELL_RETRY;
-            self.doorbell = self.open_doorbell();
-        }
+        self.open_doorbell_when_due();
         let Some(h) = &self.doorbell else {
             return;
         };
@@ -301,8 +353,36 @@ impl VirtualMouse {
         };
         if let Err(e) = r {
             tracing::debug!(error = %e, "virtual HID doorbell write failed — reopening");
-            self.doorbell = None;
+            self.set_doorbell(None);
         }
+    }
+
+    /// Open the doorbell if it is closed and the retry wait has passed since the last try.
+    fn open_doorbell_when_due(&mut self) {
+        if self.doorbell.is_none() && Instant::now() >= self.doorbell_next_try {
+            let opened = self.open_doorbell();
+            if opened.is_some() {
+                self.doorbell_retry = DOORBELL_RETRY;
+            } else {
+                self.doorbell_next_try = Instant::now() + self.doorbell_retry;
+                self.doorbell_retry = (self.doorbell_retry * 2).min(SETTLED_TICK);
+            }
+            self.set_doorbell(opened);
+        }
+    }
+
+    /// Hold `doorbell` and tell the driver whether it may idle its timer
+    /// ([`MOUSE_HOST_DOORBELL`]). A driver that predates the stamp ignores it.
+    fn set_doorbell(&mut self, doorbell: Option<OwnedHandle>) {
+        let features = if doorbell.is_some() {
+            MOUSE_HOST_DOORBELL
+        } else {
+            0
+        };
+        self.doorbell = doorbell;
+        self.channel
+            .data()
+            .store_u32(OFF_HOST_FEATURES, features, Ordering::Release);
     }
 
     fn open_doorbell(&self) -> Option<OwnedHandle> {
@@ -431,8 +511,9 @@ static RESIDENT: Mutex<Option<VirtualMouse>> = Mutex::new(None);
 /// `None` = use `SendInput`.
 pub(crate) fn with_hid<R>(f: impl FnOnce(&mut VirtualMouse) -> R) -> Option<R> {
     let mut resident = RESIDENT.lock().unwrap_or_else(PoisonError::into_inner);
-    let m = resident.as_mut()?;
-    (m.route_input && m.fenced && m.ready()).then(|| f(m))
+    let m = resident.as_mut().filter(|m| m.route_input && m.fenced)?;
+    m.pump_when_due();
+    m.ready().then(|| f(m))
 }
 
 /// Let go of every button and key the resident device holds. A no-op while it carries no input.
@@ -465,11 +546,13 @@ pub(crate) fn ensure_resident() {
     });
 }
 
-/// Open-with-retry, then publish the device to [`RESIDENT`] and pump it every 250 ms. Open
-/// fails on a mailbox squat (another host) or a devnode in another session. A missing driver
-/// is not an open failure: the devnode stays and `DriverAttach` diagnoses via the pump, since
-/// each retry is a device arrival and removal the desktop announces. A late driver that
-/// breaks the fence ends the pump; the device goes and the open is retried.
+/// Open-with-retry, then publish the device to [`RESIDENT`] and service it every [`PUMP_TICK`]
+/// until it is settled. Settled, it waits on the driver's WUDFHost for up to [`SETTLED_TICK`],
+/// so a driver restart is re-delivered at once. Open fails on a mailbox squat (another
+/// host) or a devnode in another session. A missing driver is not an open failure: the devnode
+/// stays and `DriverAttach` diagnoses via the pump, since each retry is a device arrival and
+/// removal the desktop announces. A late driver that breaks the fence ends the pump; the device
+/// goes and the open is retried.
 fn keeper_thread() {
     loop {
         match VirtualMouse::open() {
@@ -481,12 +564,17 @@ fn keeper_thread() {
                 *RESIDENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
                 loop {
                     let mut resident = RESIDENT.lock().unwrap_or_else(PoisonError::into_inner);
-                    if resident.as_mut().is_some_and(|m| !m.service()) {
+                    let Some(m) = resident.as_mut() else { break };
+                    if !m.service() {
                         *resident = None;
                         break;
                     }
+                    let driver = m.settled_driver();
                     drop(resident);
-                    std::thread::sleep(Duration::from_millis(250));
+                    match driver {
+                        Some(process) => wait_for_exit(&process, SETTLED_TICK),
+                        None => std::thread::sleep(PUMP_TICK),
+                    }
                 }
             }
             Err(e) => {
@@ -499,6 +587,13 @@ fn keeper_thread() {
         }
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+/// Returns once `process` exits or `timeout` passes.
+fn wait_for_exit(process: &OwnedHandle, timeout: Duration) {
+    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: `process` is a live handle with `SYNCHRONIZE`, borrowed for this call.
+    let _ = unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), ms) };
 }
 
 /// Open a stand-alone device for the devtests and wait up to 10 s for its driver to take

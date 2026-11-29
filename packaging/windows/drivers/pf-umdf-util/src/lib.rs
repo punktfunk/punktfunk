@@ -16,7 +16,7 @@
 //!   how a driver tells the host which process serves its devnode over the device stack rather
 //!   than the LocalService-writable bootstrap mailbox.
 //! * [`log`] — [`log::FileLog`] plus [`file_log!`] / [`dbglog!`]: the opt-in bring-up file log.
-//! * [`skeleton`] — `DriverEntry`, both queues and the periodic timer the HID drivers share.
+//! * [`skeleton`] — `DriverEntry`, both queues and the timers the HID drivers share.
 //!
 //! Lint gates (workspace-wide, enforced by the drivers CI clippy step): `unsafe_op_in_unsafe_fn`
 //! + `clippy::undocumented_unsafe_blocks`.
