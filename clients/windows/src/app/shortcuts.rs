@@ -131,15 +131,6 @@ fn action_line(cfg: &OverlayConfig, action: &Action) -> (String, String) {
     }
 }
 
-/// The second chord of an `Either` row: the next press of the same action on the device.
-fn partner(sc: &Shortcuts, i: usize) -> Option<usize> {
-    let b = &sc.bindings[i];
-    (i + 1..sc.bindings.len()).find(|&j| {
-        let o = &sc.bindings[j];
-        o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
-    })
-}
-
 /// The bindings without the one at `index`. Another writer may have shortened the list since
 /// the editor opened; an index past its end removes nothing.
 fn without(sc: &Shortcuts, index: Option<usize>) -> Shortcuts {
@@ -257,7 +248,7 @@ fn list(props: &Props, cfg: &OverlayConfig, sc: &Shortcuts, ui: &Ui, set_ui: &Se
                     let (label, note) = action_line(cfg, &sc.bindings[i].action);
                     let mut chips = vec![chip_button(i, &label)];
                     if matches!(item.keys, Press::Either(..)) {
-                        chips.extend(partner(sc, i).map(|j| chip_button(j, &label)));
+                        chips.extend(sc.partner(i).map(|j| chip_button(j, &label)));
                     }
                     children.push(
                         hstack(chips)

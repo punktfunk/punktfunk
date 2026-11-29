@@ -184,21 +184,12 @@ fn lines(s: &Shortcuts, cfg: &OverlayConfig) -> Vec<(Group, Vec<Line>)> {
                 };
                 out.push(Line::Binding(i));
                 if matches!(item.keys, Press::Either(..)) {
-                    out.extend(partner(s, i).map(Line::Binding));
+                    out.extend(s.partner(i).map(Line::Binding));
                 }
             }
             (g, out)
         })
         .collect()
-}
-
-/// The binding an `Either` row names second: the next press of the same action on the device.
-fn partner(s: &Shortcuts, i: usize) -> Option<usize> {
-    let b = &s.bindings[i];
-    (i + 1..s.bindings.len()).find(|&j| {
-        let o = &s.bindings[j];
-        o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
-    })
 }
 
 /// An action's name, and why it does nothing here when it does not.

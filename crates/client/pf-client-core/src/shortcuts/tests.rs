@@ -323,6 +323,23 @@ fn rows_point_at_their_bindings() {
     );
 }
 
+/// The second chord of an `Either` row is the next press of the same action on the same
+/// device; a binding with no such twin has none.
+#[test]
+fn an_either_row_names_its_partner() {
+    let desktop = defaults(Client::Desktop, true, "auto");
+    let at = |label: &str| {
+        let found = desktop
+            .bindings
+            .iter()
+            .position(|b| b.trigger.label(Client::Desktop) == label);
+        found.unwrap_or_else(|| panic!("no {label}"))
+    };
+    assert_eq!(desktop.partner(at("F11")), Some(at("Alt+Enter")));
+    assert_eq!(desktop.partner(at("Alt+Enter")), None);
+    assert_eq!(desktop.partner(at("Hold Select")), None);
+}
+
 /// A client that writes chords and headings as text gets whole English lines.
 #[test]
 fn a_chord_and_a_group_read_as_one_line() {
