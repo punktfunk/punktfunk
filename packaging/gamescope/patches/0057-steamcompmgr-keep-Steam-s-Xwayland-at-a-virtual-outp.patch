@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sun, 29 Nov 2026 18:00:00 +0100
+Subject: [PATCH 57/58] steamcompmgr: keep Steam's Xwayland at a virtual output's size
+
+In Game Mode Steam draws its own interface at 1920x1080 on an external
+display larger than 1920x1200. It asks for a smaller server 0 through
+GAMESCOPE_XWAYLAND_MODE_CONTROL, then reads the shrunken wl_output mode
+as the display's native size, so a game at its default resolution starts
+at 1080p as well. Only a Steam developer setting turns this off.
+
+A headless output is a virtual display at the size its viewer asked
+for. Upscaling Steam and its games into that mode throws away the detail
+the viewer asked for.
+
+On a backend with a virtual output, and with more than one Xwayland,
+server 0 keeps the output's size and the request is acknowledged. Other
+servers and every other backend are unchanged.
+---
+ src/Backends/HeadlessBackend.cpp |  5 +++++
+ src/backend.h                    |  3 +++
+ src/steamcompmgr.cpp             | 22 +++++++++++++++++++---
+ 3 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/src/Backends/HeadlessBackend.cpp b/src/Backends/HeadlessBackend.cpp
+--- a/src/Backends/HeadlessBackend.cpp
++++ b/src/Backends/HeadlessBackend.cpp
+@@ -293,6 +293,11 @@
+ 			return true;
+ 		}
+ 
++		virtual bool HasVirtualOutput() const override
++		{
++			return true;
++		}
++
+ 		virtual bool PollState() override
+ 		{
+ 			return std::exchange( m_bStateDirty, false );
+diff --git a/src/backend.h b/src/backend.h
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -340,6 +340,9 @@
+         // Tell such a backend the physical size, in millimetres, its display has on the screen
+         // that shows it. Zero is unknown. `false` means the size is a real connector's.
+         virtual bool SetVirtualOutputSizeMM( uint32_t uWidthMM, uint32_t uHeightMM ) { return false; }
++
++        // True when this backend's output is a virtual display, whose size its caller chose.
++        virtual bool HasVirtualOutput() const { return false; }
+ 
+         virtual std::shared_ptr<BackendBlob> CreateBackendBlob( const std::type_info &type, std::span<const uint8_t> data ) = 0;
+         template <typename T>
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -7769,14 +7769,30 @@
+ 				height = std::min<int>(height, currentOutputHeight);
+ 			}
+ 
++			// Steam asks for less than a large external display's mode for its own interface, and
++			// then calls that size native. A virtual display is the size its viewer asked for, so
++			// Steam's Xwayland, server 0 in Game Mode, keeps the output's size.
++			const bool bKeepOutputSize = server_idx == 0 && g_nXWaylandCount > 1 && GetBackend()->HasVirtualOutput();
++			if ( bKeepOutputSize && ( width != int( currentOutputWidth ) || height != int( currentOutputHeight ) ) )
++			{
++				xwm_log.infof( "Steam asked for %dx%d on its own Xwayland; the virtual output keeps %ux%u",
++					width, height, currentOutputWidth, currentOutputHeight );
++				width = currentOutputWidth;
++				height = currentOutputHeight;
++			}
++
+ 			gamescope_xwayland_server_t *server = wlserver_get_xwayland_server( server_idx );
+ 			if ( server )
+ 			{
+ 				bool root_size_identical = server->ctx->root_width == width && server->ctx->root_height == height;
+ 
+-				wlserver_lock();
+-				wlserver_set_xwayland_server_mode( server_idx, width, height, g_nOutputRefresh );
+-				wlserver_unlock();
++				// Already at the output's size: acknowledge below, with nothing to commit.
++				if ( !( bKeepOutputSize && root_size_identical ) )
++				{
++					wlserver_lock();
++					wlserver_set_xwayland_server_mode( server_idx, width, height, g_nOutputRefresh );
++					wlserver_unlock();
++				}
+ 
+ 				if ( root_size_identical )
+ 				{
+-- 
+2.47.0
+

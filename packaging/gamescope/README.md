@@ -67,6 +67,8 @@ The patches here add the missing half, and nothing else. See
 | `0054-punktfunk-stamp-pfhdr43.patch` | Stamp `+pfhdr43`, so a banner shows whether the box has `0053` | **No** — ours only, as `0005` |
 | `0055-headless-take-the-size-of-the-screen-the-display-is-.patch` | `--output-size-mm 598x336` gives the headless output a physical size, and `GAMESCOPE_SET_OUTPUT_SIZE_MM` (two root cardinals, millimetres, zero for unknown) changes it while the session runs. `wl_output` and Xwayland's RandR output carry it, as they carry a real connector's EDID size. Steam reads it there and scales its interface for that screen; with no size it knows the resolution alone. Every other backend refuses through `IBackend`'s default | **Yes** — a headless display is shown on a screen its caller knows |
 | `0056-punktfunk-stamp-pfhdr44.patch` | Stamp `+pfhdr44`: an older gamescope refuses `--output-size-mm` and does not start, so the host passes the size only from this level | **No** — ours only, as `0005` |
+| `0057-steamcompmgr-keep-Steam-s-Xwayland-at-a-virtual-outp.patch` | In Game Mode Steam asks `GAMESCOPE_XWAYLAND_MODE_CONTROL` for a 1920x1080 server 0 on any external display larger than 1920x1200, then calls that size native, so its interface and every game at the default resolution are upscaled. A backend with a virtual output keeps server 0 at the output's size and acknowledges the request. Other servers and other backends are unchanged | **No** — a real external display keeps Valve's default |
+| `0058-punktfunk-stamp-pfhdr45.patch` | Stamp `+pfhdr45`, so a banner shows whether the box has `0057` | **No** — ours only, as `0005` |
 
 ### Why the headless patch matters
 
@@ -187,10 +189,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr42` | …and the WSI layer corrects Proton's fullscreen hack for a game that is not BGRA8; `+pfhdr41` shows such a game in a DPI-scaled prefix with wrong colours (no new capability) |
 | `+pfhdr43` | …and a key injected over EIS carries its modifiers; under Xwayland 26 `+pfhdr42` types every letter lowercase (no new capability) |
 | `+pfhdr44` | …and `--output-size-mm` with `GAMESCOPE_SET_OUTPUT_SIZE_MM`: the headless display reports the size of the client's screen; the host passes it from this level |
+| `+pfhdr45` | …and in Game Mode Steam's own Xwayland keeps the headless output's size; `+pfhdr44` lets Steam draw itself and default its games at 1080p on a larger client (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.0.pfhdr44-1`; its build checks the complete upstream version and capability level.
+`3.17.0.pfhdr45-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 
