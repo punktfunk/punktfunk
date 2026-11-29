@@ -4,8 +4,8 @@
 
 .DESCRIPTION
   Builds a packaging layout from a release `cargo build` output (exes + the SDL3 auto-staged DLL
-  + the checked-in Assets + the manifest), runs makeappx, and
-  signs with signtool. Idempotent; safe to re-run.
+  + the checked-in Assets + the manifest), signs each exe and SDL3.dll, runs makeappx, and
+  signs the package with signtool. Idempotent; safe to re-run.
 
   No FFmpeg DLLs and no FFmpeg LGPL notice (design/client-native-decode.md §6): the client
   decodes natively (pf-vkdecode / pf-dxvadec / openh264+rav1d) and link-imports no libav*.
@@ -192,19 +192,24 @@ Move-Item $priOut (Join-Path $layout 'resources.pri') -Force
 Write-Host "layout assembled at $layout :"
 Get-ChildItem $layout -Recurse -File | ForEach-Object { "  $($_.FullName.Substring($layout.Length + 1))" }
 
-# --- pack ---
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$msix = Join-Path $OutDir "punktfunk-client-windows_${Version}_${Arch}.msix"
-& $makeappx pack /o /d $layout /p $msix
-if ($LASTEXITCODE -ne 0) { throw "makeappx pack failed ($LASTEXITCODE)" }
-
-# --- sign (signing.ps1: Azure, then MSIX_CERT_PFX_B64, then ephemeral) ---
+# --- sign the binaries, pack, sign the package (signing.ps1: Azure, then MSIX_CERT_PFX_B64, then ephemeral) ---
 # The .pfx modes export the .cer users import once (Trusted People); a stable .pfx keeps that import
 # good across upgrades. Azure emits none, so MSIX_CER_PATH stays unset.
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $cerPath = Join-Path $OutDir "punktfunk-client-windows_${Version}_${Arch}.cer"
 $signing = Resolve-SigningMode -OutDir $OutDir -Publisher $Publisher -FriendlyName 'punktfunk MSIX (self-signed)' `
     -PfxBase64 $PfxBase64 -PfxPassword $PfxPassword -AzureEndpoint $AzureEndpoint -AzureAccount $AzureAccount `
     -AzureProfile $AzureProfile -AzureDlib $AzureDlib -RequireSignedCert $RequireSignedCert -CerPath $cerPath
+# Each exe and SDL3.dll carries its own signature. The package signature vouches for them only
+# inside the package; the firewall, Defender and the portable build read the file. Signed before
+# makeappx, which hashes every file into the block map.
+foreach ($f in $required) {
+    $name = if ($shippedAs.ContainsKey($f)) { $shippedAs[$f] } else { $f }
+    Sign-File $signing (Join-Path $layout $name)
+}
+$msix = Join-Path $OutDir "punktfunk-client-windows_${Version}_${Arch}.msix"
+& $makeappx pack /o /d $layout /p $msix
+if ($LASTEXITCODE -ne 0) { throw "makeappx pack failed ($LASTEXITCODE)" }
 Sign-File $signing $msix -Package
 Remove-SigningPfx
 Remove-Item $signing.Metadata -Force -ErrorAction SilentlyContinue
