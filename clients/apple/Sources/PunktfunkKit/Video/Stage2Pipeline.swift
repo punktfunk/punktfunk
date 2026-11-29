@@ -109,7 +109,10 @@ public final class FrameStore<Frame>: @unchecked Sendable {
         }
     }
 
+    /// Store a decoded frame. Newest-wins replaces the one waiting, in the array's own storage,
+    /// and releases it after the unlock: the render thread's take never waits on that release.
     func submit(_ f: Frame) {
+        var replaced: Frame?
         lock.lock()
         if keepsTwo {
             frames.append(f)
@@ -126,10 +129,13 @@ public final class FrameStore<Frame>: @unchecked Sendable {
             }
         } else {
             dropped += frames.count
-            frames = [f] // newest wins; the replaced frame is the intended drop point
+            replaced = frames.popLast() // newest wins: the replaced frame is the intended drop
+            frames.removeAll(keepingCapacity: true)
+            frames.append(f)
         }
         total += 1
         lock.unlock()
+        withExtendedLifetime(replaced) {}
     }
 
     func submittedTotal() -> Int {
@@ -217,7 +223,7 @@ public final class FrameStore<Frame>: @unchecked Sendable {
         } else if isFifo {
             frames.insert(f, at: 0)
         } else if frames.isEmpty {
-            frames = [f]
+            frames.append(f)
         }
         lock.unlock()
     }
