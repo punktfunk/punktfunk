@@ -309,7 +309,7 @@ pub(crate) fn seat_then(
 pub(crate) fn then_connect(
     ctx: &Arc<AppCtx>,
     target: ConnectRequest,
-    record: KnownHost,
+    record: Option<KnownHost>,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
@@ -320,8 +320,10 @@ pub(crate) fn then_connect(
     let _ = std::thread::Builder::new()
         .name("pf-profiles".into())
         .spawn(move || {
-            let (saved, link) = (record.profile.clone(), target.profile.as_deref());
-            let (ask, remember) = profiles::ask(Some(&record), link, || fetch(&ctx, &target, pin));
+            let saved = record.as_ref().and_then(|h| h.profile.clone());
+            let link = target.profile.as_deref();
+            let (ask, remember) =
+                profiles::ask(record.as_ref(), link, || fetch(&ctx, &target, pin));
             let (listed, gone) = match ask {
                 Ask::Dial { send, row } => {
                     if remember != saved {

@@ -1479,15 +1479,8 @@ pub(crate) mod tests {
             assert_eq!([false, winui], want, "{case}: GTK, WinUI");
         }
 
-        // Steps the shells still compose apart. GTK asks who plays for any saved pin, WinUI
-        // only for a paired record. A link's connect repaired after a refused fingerprint goes
-        // back to the hosts on GTK and dials on WinUI.
-        let unpaired = KnownHost {
-            paired: false,
-            ..desk.clone()
-        };
-        let asks = |h: &KnownHost| [true, h.paired];
-        assert_eq!(asks(&unpaired), [true, false], "who plays: GTK, WinUI");
+        // A step the shells still compose apart. A link's connect repaired after a refused
+        // fingerprint goes back to the hosts on GTK and dials on WinUI.
         let repaired: [fn(&ConnectRequest) -> ConnectRequest; 2] = [
             |r| ConnectRequest {
                 from_link: false,

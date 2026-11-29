@@ -91,8 +91,9 @@ pub(crate) fn resume(
     true
 }
 
-/// A paired host is asked who plays first; its pick (or the link's `as=`) rides the dial. Any
-/// other host dials at once, with the link's `as=`. `pin` is `None` for a first-use pin.
+/// Who plays ([`profiles::then_connect`]), then the dial with that pick, or with the link's
+/// `as=` where the host isn't asked. `pin` is `None` for a first-use pin, which the spawn takes
+/// from the advert.
 fn ask_then_connect(
     ctx: &Arc<AppCtx>,
     connect: Connect,
@@ -106,16 +107,7 @@ fn ask_then_connect(
         .or_else(|| target.host.asked().map(str::to_string));
     let record = KnownHosts::load()
         .resolve(fp.as_deref(), &target.host.addr, target.host.port)
-        .filter(|h| h.paired)
         .cloned();
-    let Some(record) = record else {
-        let dial = WhoPlays {
-            profile: Some(target.profile.clone()),
-            ..WhoPlays::default()
-        };
-        // `None` is TOFU: the spawn pins the advertised fingerprint.
-        return connect_spawn(ctx, connect, pin, set_screen, set_status, dial);
-    };
     let (ctx2, ss, st) = (ctx.clone(), set_screen.clone(), set_status.clone());
     profiles::then_connect(
         ctx,

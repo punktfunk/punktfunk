@@ -20,7 +20,8 @@ pub(super) struct SeatWait {
 
 impl AppModel {
     /// Asks the host for its profiles off the UI thread. A connect holds the card in its
-    /// connecting state meanwhile; `switch` only opens the picker.
+    /// connecting state meanwhile; `switch` only opens the picker. A connect to a host
+    /// [`profiles::asks`] leaves out decides at once, with no list.
     pub(super) fn ask_profile(
         &mut self,
         req: ConnectRequest,
@@ -28,6 +29,10 @@ impl AppModel {
         switch: bool,
         sender: &ComponentSender<Self>,
     ) {
+        let asks = profiles::asks(self.store.hosts().find_by_fp(&fp_hex));
+        if !switch && !asks {
+            return self.profile_asked(req, fp_hex, false, None, sender);
+        }
         if !switch {
             let key = req.card_key();
             self.flights.hold(&key);
@@ -75,8 +80,8 @@ impl AppModel {
             })
     }
 
-    /// The list came back: "Switch profile…" opens the picker over it, a connect asks
-    /// [`profiles::ask`] who plays and saves the pick it settles on first.
+    /// The list came back, or a connect's host isn't asked: "Switch profile…" opens the picker
+    /// over it, a connect asks [`profiles::ask`] who plays and saves the pick it settles on first.
     pub(super) fn profile_asked(
         &mut self,
         req: ConnectRequest,

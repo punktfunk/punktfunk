@@ -290,16 +290,27 @@ pub enum Ask {
     },
 }
 
-/// Who plays on `record`'s host for one connect, and the saved pick afterwards. `fetch` reads
-/// the host's list, on a desktop shell [`fetch_within`] with [`ASK_BUDGET`]. A list that came
-/// late or failed (`None`) dials with `link`, else the saved pick, by its id. A list goes
-/// through [`picker_decision`]. `link` is a link's `as=`, for this connect only.
+/// Whether a connect asks `record`'s host who plays. The host lists its profiles only to a
+/// device it has paired; a host trusted on first use refuses this device the list.
+pub fn asks(record: Option<&KnownHost>) -> bool {
+    record.is_some_and(|h| h.paired)
+}
+
+/// Who plays on `record`'s host for one connect, and the saved pick afterwards. A host the
+/// connect doesn't ask ([`asks`]) dials with `link` alone. `fetch` reads the host's list, on a
+/// desktop shell [`fetch_within`] with [`ASK_BUDGET`]. A list that came late or failed (`None`)
+/// dials with `link`, else the saved pick, by its id. A list goes through [`picker_decision`].
+/// `link` is a link's `as=`, for this connect only.
 pub fn ask(
     record: Option<&KnownHost>,
     link: Option<&str>,
     fetch: impl FnOnce() -> Option<Option<Vec<ListedProfile>>>,
 ) -> (Ask, Option<ProfilePick>) {
     let saved = record.and_then(|h| h.profile.as_ref());
+    if !asks(record) {
+        let send = link.map(str::to_string);
+        return (Ask::Dial { send, row: None }, saved.cloned());
+    }
     let Some(listed) = fetch() else {
         let send = link
             .map(str::to_string)
@@ -1048,19 +1059,22 @@ mod tests {
             "a gone pick at the picker: GTK, WinUI"
         );
 
-        // A host this device isn't paired with. GTK asks it; WinUI asks only a paired record and
-        // dials with the link's `as=`.
+        // A host this device isn't paired with refuses the list, and a host with no record has
+        // none to give: neither is asked, and the link's `as=` alone dials.
         let unpaired = KnownHost {
             paired: false,
-            ..host(None)
+            ..host(Some(&kid))
         };
-        let asked = std::cell::Cell::new(false);
-        ask(Some(&unpaired), Some("kid"), || {
-            asked.set(true);
-            None
-        });
-        let asks = [asked.get(), unpaired.paired];
-        assert_eq!(asks, [true, false], "an unpaired host is asked: GTK, WinUI");
+        for (case, record) in [("unpaired", Some(&unpaired)), ("no record", None)] {
+            let asked = std::cell::Cell::new(false);
+            let (got, _) = ask(record, Some("own"), || {
+                asked.set(true);
+                None
+            });
+            assert_eq!((got, asked.get()), (dial(Some("own")), false), "{case}");
+            let (got, _) = ask(record, None, || None);
+            assert_eq!(got, dial(None), "{case}, no link");
+        }
 
         // The list read again after the host refused `kid` as unknown.
         for (case, fetched, want) in [
