@@ -16,6 +16,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONArray
@@ -988,6 +989,8 @@ fun mgmtCall(
  * [streamPort] > 0: every request to [host] tries the host's stream port first ([StreamPortFirst]),
  * which needs no TCP 47990.
  *
+ * A reply past [MAX_REPLY_BYTES] fails the call ([CapReply]), on either lane.
+ *
  * One connection pool per identity, host and pin, shared by every caller: a pool per call leaves
  * each connection idle for five minutes, and the host drops a peer's 33rd connection.
  */
@@ -1043,6 +1046,26 @@ internal fun tunnelReply(reply: ByteArray): Pair<Int, ByteArray>? =
     if (reply.size < 2) null
     else (((reply[0].toInt() and 0xff) shl 8) or (reply[1].toInt() and 0xff)) to reply.copyOfRange(2, reply.size)
 
+/** 16 MiB, the reply cap of the Rust and Apple management clients. */
+internal const val MAX_REPLY_BYTES = 16L shl 20
+
+/**
+ * Reads each reply into memory before any caller sees it. A body that states or reaches more than
+ * [MAX_REPLY_BYTES] fails the call with an IOException, read no further than one 8 KiB segment past
+ * the cap. It sees the body after OkHttp has gunzipped it, so it counts decoded bytes. A caller
+ * that streams a body needs another client.
+ */
+internal object CapReply : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(chain.request()).use { resp ->
+        val source = resp.body.source()
+        if (resp.body.contentLength() > MAX_REPLY_BYTES || source.request(MAX_REPLY_BYTES + 1)) {
+            throw java.io.IOException("reply over $MAX_REPLY_BYTES bytes")
+        }
+        val whole = Buffer().apply { writeAll(source) }
+        resp.newBuilder().body(whole.asResponseBody(resp.body.contentType(), whole.size)).build()
+    }
+}
+
 private val mtlsClients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
 
 private fun buildMtlsClient(certPem: String, keyPem: String, host: String, fpHex: String): OkHttpClient {
@@ -1095,6 +1118,7 @@ private fun buildMtlsClient(certPem: String, keyPem: String, host: String, fpHex
     }
 
     return OkHttpClient.Builder()
+        .addInterceptor(CapReply)
         .sslSocketFactory(ssl.socketFactory, trustManager)
         .hostnameVerifier(verifier)
         .connectTimeout(8, TimeUnit.SECONDS)

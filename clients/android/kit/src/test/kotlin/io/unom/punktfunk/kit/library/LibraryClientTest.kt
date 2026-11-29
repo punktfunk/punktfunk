@@ -3,8 +3,17 @@ package io.unom.punktfunk.kit.library
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.KnownHost
+import java.io.IOException
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -156,6 +165,20 @@ class LibraryClientTest {
         onWaking = { run.wakingCalls++ },
         sleep = { run.slept += it },
     )
+
+    /** [CapReply] passes a body of [MAX_REPLY_BYTES] and fails one a byte longer, stated or not. */
+    @Test
+    fun a_reply_past_the_cap_fails_the_call() {
+        fun call(body: ResponseBody) = OkHttpClient.Builder().addInterceptor(CapReply).addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body).build()
+        }.build().newCall(Request.Builder().url("https://h:47990/").build()).execute()
+        fun unsized(n: Long) = Buffer().write(ByteArray(n.toInt())).asResponseBody(null, -1)
+
+        assertEquals(MAX_REPLY_BYTES, call(unsized(MAX_REPLY_BYTES)).use { it.body.bytes().size.toLong() })
+        assertThrows(IOException::class.java) { call(unsized(MAX_REPLY_BYTES + 1)) }
+        assertThrows(IOException::class.java) { call(Buffer().asResponseBody(null, MAX_REPLY_BYTES + 1)) }
+    }
 
     /** A stream-port reply is two bytes of status, then a body that may be binary. */
     @Test
