@@ -399,33 +399,44 @@ pub(crate) async fn get_library(
     who: AsProfile,
 ) -> Response {
     let scoped = scoped!(who, st);
-    let view = &scoped.view;
-    // Operator list is a different type, not a flag, so a hidden title cannot reach a paired
-    // client by forgetting a filter. Skip redaction here: this arm is the operator's token,
-    // and the command line being shown is the one they typed.
-    if lane.is_operator() {
-        let mut rows = crate::library::all_games_for_operator(view);
-        rows.retain(|r| matches_query(&r.entry, &q));
-        crate::library::downloads::fill_free(rows.iter_mut().map(|r| &mut r.entry));
-        scoped.fill(rows.iter_mut().map(|r| &mut r.entry));
-        for r in &mut rows {
-            proxy_art_in(view, &r.entry.id, &mut r.entry.art);
+    off_runtime(move || {
+        let view = &scoped.view;
+        // Operator list is a different type, not a flag, so a hidden title cannot reach a paired
+        // client by forgetting a filter. Skip redaction here: this arm is the operator's token,
+        // and the command line being shown is the one they typed.
+        if lane.is_operator() {
+            let mut rows = crate::library::all_games_for_operator(view);
+            rows.retain(|r| matches_query(&r.entry, &q));
+            crate::library::downloads::fill_free(rows.iter_mut().map(|r| &mut r.entry));
+            scoped.fill(rows.iter_mut().map(|r| &mut r.entry));
+            for r in &mut rows {
+                proxy_art_in(view, &r.entry.id, &mut r.entry.art);
+            }
+            return Json(rows).into_response();
         }
-        return Json(rows).into_response();
-    }
-    let mut games = crate::library::all_games_for(view);
-    games.retain(|g| matches_query(g, &q));
-    crate::library::downloads::fill_free(games.iter_mut());
-    scoped.fill(games.iter_mut());
-    // Rewrite to the art proxy: an on-host path a client cannot reach, and a CDN URL every
-    // client would otherwise fetch over the WAN for itself.
-    for g in &mut games {
-        proxy_art_in(view, &g.id, &mut g.art);
-    }
-    for g in &mut games {
-        redact_for_lane(g, &lane);
-    }
-    Json(games).into_response()
+        let mut games = crate::library::all_games_for(view);
+        games.retain(|g| matches_query(g, &q));
+        crate::library::downloads::fill_free(games.iter_mut());
+        scoped.fill(games.iter_mut());
+        // Rewrite to the art proxy: an on-host path a client cannot reach, and a CDN URL every
+        // client would otherwise fetch over the WAN for itself.
+        for g in &mut games {
+            proxy_art_in(view, &g.id, &mut g.art);
+        }
+        for g in &mut games {
+            redact_for_lane(g, &lane);
+        }
+        Json(games).into_response()
+    })
+    .await
+}
+
+/// Runs a library list on the blocking pool. A list reads files and hashes every art slot, and
+/// the runtime's workers also carry the native session's tasks.
+async fn off_runtime(list: impl FnOnce() -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(list)
+        .await
+        .unwrap_or_else(|e| host_error("library list did not finish", &e))
 }
 
 /// What a lane other than the operator's may not read. `cert_may_access` allows the library
@@ -563,7 +574,6 @@ pub(crate) async fn get_library_page(
     who: AsProfile,
 ) -> Response {
     let scoped = scoped!(who, st);
-    let view = &scoped.view;
     let after = match q.cursor.as_deref().filter(|c| !c.is_empty()) {
         None => None,
         Some(c) => match decode_cursor(c) {
@@ -579,99 +589,106 @@ pub(crate) async fn get_library_page(
     };
     let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
     let only_hidden = q.hidden.as_deref() == Some("true")
-        && (lane.is_operator() || (view.layer().is_some() && who.person(&st).await));
-    // Read before the list: a change that lands while it builds replays to a reader of the page.
-    let event_seq = crate::events::bus().newest();
-    // Rows borrow the kept list: only the titles of this page are copied out of it.
-    let library = crate::library::sorted_games_for(view);
-    let (by_box, by_profile) = crate::library::hidden_layers(view);
-    let needle = punktfunk_core::search::fold(q.q.as_deref().map(str::trim).unwrap_or(""));
-    let narrow = LibraryQuery {
-        provider: q.provider.clone(),
-        platform: None,
-    };
-    let mut rows: Vec<(&crate::library::GameEntry, bool)> = library
-        .iter()
-        // A profile's view leaves out what the box hides; only the box brings it back.
-        .filter(|g| view.layer().is_none() || !by_box.contains(&g.id))
-        .map(|g| (g, by_box.contains(&g.id) || by_profile.contains(&g.id)))
-        // Only the operator's lane sees a hidden title, and a person the ones its profile hides.
-        .filter(|(_, hidden)| match only_hidden {
-            true => *hidden,
-            false => lane.is_operator() || !hidden,
-        })
-        .filter(|(g, _)| {
-            matches_query(g, &narrow)
-                && (needle.is_empty() || punktfunk_core::search::fold(&g.title).contains(&needle))
-                && q.id.as_deref().is_none_or(|id| g.id == id)
-                && match q.role.as_deref() {
-                    Some("launcher") => g.role == crate::library::GameRole::Launcher,
-                    Some("game") => g.role != crate::library::GameRole::Launcher,
-                    _ => true,
-                }
-        })
-        .collect();
-    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
-    for (g, _) in &rows {
-        if let Some(p) = g.meta.platform.as_deref().filter(|p| !p.is_empty()) {
-            *counts.entry(p.to_string()).or_default() += 1;
+        && (lane.is_operator() || (scoped.view.layer().is_some() && who.person(&st).await));
+    off_runtime(move || {
+        let view = &scoped.view;
+        // Read before the list: a change that lands while it builds replays to a reader of the
+        // page.
+        let event_seq = crate::events::bus().newest();
+        // Rows borrow the kept list: only the titles of this page are copied out of it.
+        let library = crate::library::sorted_games_for(view);
+        let (by_box, by_profile) = crate::library::hidden_layers(view);
+        let needle = punktfunk_core::search::fold(q.q.as_deref().map(str::trim).unwrap_or(""));
+        let narrow = LibraryQuery {
+            provider: q.provider.clone(),
+            platform: None,
+        };
+        let mut rows: Vec<(&crate::library::GameEntry, bool)> = library
+            .iter()
+            // A profile's view leaves out what the box hides; only the box brings it back.
+            .filter(|g| view.layer().is_none() || !by_box.contains(&g.id))
+            .map(|g| (g, by_box.contains(&g.id) || by_profile.contains(&g.id)))
+            // Only the operator's lane sees a hidden title, and a person the ones its profile hides.
+            .filter(|(_, hidden)| match only_hidden {
+                true => *hidden,
+                false => lane.is_operator() || !hidden,
+            })
+            .filter(|(g, _)| {
+                matches_query(g, &narrow)
+                    && (needle.is_empty()
+                        || punktfunk_core::search::fold(&g.title).contains(&needle))
+                    && q.id.as_deref().is_none_or(|id| g.id == id)
+                    && match q.role.as_deref() {
+                        Some("launcher") => g.role == crate::library::GameRole::Launcher,
+                        Some("game") => g.role != crate::library::GameRole::Launcher,
+                        _ => true,
+                    }
+            })
+            .collect();
+        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+        for (g, _) in &rows {
+            if let Some(p) = g.meta.platform.as_deref().filter(|p| !p.is_empty()) {
+                *counts.entry(p.to_string()).or_default() += 1;
+            }
         }
-    }
-    let mut platforms: Vec<PlatformCount> = counts
-        .into_iter()
-        .map(|(platform, count)| PlatformCount { platform, count })
-        .collect();
-    platforms.sort_by(|a, b| b.count.cmp(&a.count).then(a.platform.cmp(&b.platform)));
+        let mut platforms: Vec<PlatformCount> = counts
+            .into_iter()
+            .map(|(platform, count)| PlatformCount { platform, count })
+            .collect();
+        platforms.sort_by(|a, b| b.count.cmp(&a.count).then(a.platform.cmp(&b.platform)));
 
-    let by_platform = LibraryQuery {
-        provider: None,
-        platform: q.platform.clone(),
-    };
-    rows.retain(|(g, _)| matches_query(g, &by_platform));
-    let missing = |g: &crate::library::GameEntry| g.install.as_ref().is_some_and(|i| i.missing());
-    let not_installed = rows.iter().filter(|(g, _)| missing(g)).count();
-    match q.install.as_deref() {
-        Some("missing") => rows.retain(|(g, _)| missing(g)),
-        Some("installed") => rows.retain(|(g, _)| !missing(g)),
-        _ => {}
-    }
-    let total = rows.len();
-    // The library arrives sorted by `sort_key` and the filters keep that order.
-    let start = after.map_or(0, |key| rows.partition_point(|(g, _)| sort_key(g) <= key));
-    let more = rows.len() > start + limit;
-    let own = if lane.is_operator() {
-        crate::library::OwnValues::load(view)
-    } else {
-        Default::default()
-    };
-    let mut items: Vec<crate::library::OperatorGameEntry> = rows
-        .into_iter()
-        .skip(start)
-        .take(limit)
-        .map(|(g, hidden)| crate::library::OperatorGameEntry {
-            entry: g.clone(),
-            hidden,
-            profile: own.of(&g.id),
+        let by_platform = LibraryQuery {
+            provider: None,
+            platform: q.platform.clone(),
+        };
+        rows.retain(|(g, _)| matches_query(g, &by_platform));
+        let missing =
+            |g: &crate::library::GameEntry| g.install.as_ref().is_some_and(|i| i.missing());
+        let not_installed = rows.iter().filter(|(g, _)| missing(g)).count();
+        match q.install.as_deref() {
+            Some("missing") => rows.retain(|(g, _)| missing(g)),
+            Some("installed") => rows.retain(|(g, _)| !missing(g)),
+            _ => {}
+        }
+        let total = rows.len();
+        // The library arrives sorted by `sort_key` and the filters keep that order.
+        let start = after.map_or(0, |key| rows.partition_point(|(g, _)| sort_key(g) <= key));
+        let more = rows.len() > start + limit;
+        let own = if lane.is_operator() {
+            crate::library::OwnValues::load(view)
+        } else {
+            Default::default()
+        };
+        let mut items: Vec<crate::library::OperatorGameEntry> = rows
+            .into_iter()
+            .skip(start)
+            .take(limit)
+            .map(|(g, hidden)| crate::library::OperatorGameEntry {
+                entry: g.clone(),
+                hidden,
+                profile: own.of(&g.id),
+            })
+            .collect();
+        let next_cursor = more
+            .then(|| items.last().map(|r| encode_cursor(&sort_key(&r.entry))))
+            .flatten();
+        crate::library::downloads::fill_free(items.iter_mut().map(|r| &mut r.entry));
+        scoped.fill(items.iter_mut().map(|r| &mut r.entry));
+        for r in &mut items {
+            proxy_art_in(view, &r.entry.id, &mut r.entry.art);
+            redact_for_lane(&mut r.entry, &lane);
+        }
+        Json(LibraryPage {
+            items,
+            next_cursor,
+            total,
+            platforms,
+            not_installed,
+            event_seq,
         })
-        .collect();
-    let next_cursor = more
-        .then(|| items.last().map(|r| encode_cursor(&sort_key(&r.entry))))
-        .flatten();
-    crate::library::downloads::fill_free(items.iter_mut().map(|r| &mut r.entry));
-    scoped.fill(items.iter_mut().map(|r| &mut r.entry));
-    for r in &mut items {
-        proxy_art_in(view, &r.entry.id, &mut r.entry.art);
-        redact_for_lane(&mut r.entry, &lane);
-    }
-    Json(LibraryPage {
-        items,
-        next_cursor,
-        total,
-        platforms,
-        not_installed,
-        event_seq,
+        .into_response()
     })
-    .into_response()
+    .await
 }
 
 /// Shared by both `get_library` arms so the filters cannot drift.

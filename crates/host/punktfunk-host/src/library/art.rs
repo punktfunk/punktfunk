@@ -556,10 +556,39 @@ fn art_refused_path(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("{key}.refused"))
 }
 
-/// True once a fetch refused this URL. [`proxy_art`] then leaves it in the catalog verbatim, so
-/// the client fetches it itself.
-fn remote_art_refused(url: &str) -> bool {
-    art_refused_path(&art_store_dir(), &art_key(url)).exists()
+/// The [`art_key`]s of the store's `.refused` markers, for [`proxy_art`], which runs per listed
+/// row. One `read_dir` per [`REFUSED_REREAD`]; a marker this process writes or evicts drops the
+/// set at once. A marker another process deletes leaves the set at the next read.
+fn refused_keys() -> std::sync::Arc<HashSet<String>> {
+    let dir = art_store_dir();
+    let mut kept = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((.., keys)) = kept
+        .as_ref()
+        .filter(|(at_dir, at, _)| *at_dir == dir && at.elapsed() < REFUSED_REREAD)
+    {
+        return keys.clone();
+    }
+    let keys: HashSet<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".refused")?.to_owned()))
+        .collect();
+    let keys = std::sync::Arc::new(keys);
+    *kept = Some((dir, std::time::Instant::now(), keys.clone()));
+    keys
+}
+
+/// The kept [`refused_keys`]: the store it was read from, when, and the keys.
+type RefusedKeys = Option<(PathBuf, std::time::Instant, std::sync::Arc<HashSet<String>>)>;
+static REFUSED: std::sync::Mutex<RefusedKeys> = std::sync::Mutex::new(None);
+
+/// 60 s: how long a `library art --clear` from another process can leave a URL verbatim.
+const REFUSED_REREAD: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Drop the kept [`refused_keys`] after this process adds or deletes a marker.
+fn forget_refused_keys() {
+    *REFUSED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Fresh until the CDN's `max-age`, and never for less than [`ART_REVALIDATE_S`]. A `data:`
@@ -649,6 +678,7 @@ fn evict_art_store(dir: &Path) {
             total = total.saturating_sub(len);
         }
     }
+    forget_refused_keys();
 }
 
 /// Delete every stored cover and every refusal marker; the next request for one fetches it
@@ -669,6 +699,7 @@ pub fn clear_art_store() -> Result<(usize, u64)> {
         files += 1;
         bytes += meta.len();
     }
+    forget_refused_keys();
     Ok((files, bytes))
 }
 
@@ -727,6 +758,7 @@ fn stored_remote_art(url: &str) -> Option<(Vec<u8>, String)> {
                 if matches!(other, Fetch::Refused) {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::File::create(art_refused_path(&dir, &key));
+                    forget_refused_keys();
                 }
                 None
             }
@@ -773,13 +805,22 @@ fn seat_may_serve(v: &str) -> bool {
 /// Each path carries `?v=`, the head of the source value's own hash, so pointing an entry at a
 /// different cover moves the path and every cache in front of the host — a browser holding
 /// `max-age`, a client's disk cache keyed by URL — asks again. It costs no I/O and moves exactly
-/// when the source does; the same source serving new bytes is still the ETag's job.
+/// when the source does; the same source serving new bytes is still the ETag's job. A remote
+/// URL is hashed once, for both its refusal marker and its `?v=`.
 pub fn proxy_art(id: &str, art: &mut Artwork) {
+    let refused = refused_keys();
+    let version = |v: &str| {
+        if is_local_art_path(v) {
+            return Some(art_version(v));
+        }
+        let key = is_remote_art_url(v).then(|| art_key(v))?;
+        (!refused.contains(&key)).then(|| key[..16].to_owned())
+    };
     let rw = |field: &mut Option<String>, kind: &str| {
         let proxied = field
             .as_deref()
-            .filter(|v| is_local_art_path(v) || (is_remote_art_url(v) && !remote_art_refused(v)))
-            .map(|v| format!("/api/v1/library/art/{id}/{kind}?v={}", art_version(v)));
+            .and_then(version)
+            .map(|v| format!("/api/v1/library/art/{id}/{kind}?v={v}"));
         if let Some(path) = proxied {
             *field = Some(path);
         }
@@ -1525,6 +1566,32 @@ mod tests {
             Some(url.as_str()),
             "a refused cover stays the client's own fetch"
         );
+    }
+
+    /// A list read after a refusal keeps the URL verbatim, and one after a cleared store proxies
+    /// it again: the kept refusal set follows the markers this process writes and deletes.
+    #[test]
+    fn a_refusal_shows_in_the_next_list_until_the_store_is_cleared() {
+        let store = tempfile::tempdir().expect("temp store");
+        let _env = store_in(store.path());
+        let (url, _seen, _server) = stub_cdn(vec![http_response(
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            b"<html>not a cover</html>",
+        )]);
+        let listed = || {
+            let mut art = Artwork {
+                portrait: Some(url.clone()),
+                ..Default::default()
+            };
+            proxy_art("custom:abc", &mut art);
+            art.portrait.expect("a portrait")
+        };
+        assert_ne!(listed(), url, "a URL nothing refused is proxied");
+        assert!(stored_remote_art(&url).is_none());
+        assert_eq!(listed(), url, "a refused URL stays verbatim");
+        clear_art_store().expect("clear the store");
+        assert_ne!(listed(), url, "a cleared refusal is proxied again");
     }
 
     #[test]
