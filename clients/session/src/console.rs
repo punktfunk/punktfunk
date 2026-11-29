@@ -450,6 +450,7 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
             .or_else(|| k.and_then(|h| h.mgmt_port))
             .unwrap_or(library::DEFAULT_MGMT_PORT),
         can_wake: false,
+        auto_wake_off: false,
         clipboard_sync: k.is_some_and(|h| h.clipboard_sync),
         keep_addr: k.is_some_and(|h| h.keep_addr),
         last_used: k.and_then(|h| h.last_used),
@@ -612,14 +613,16 @@ impl WokenSlot {
     }
 }
 
-/// The saved hosts and the preset catalog as last read. Each is read again only when its file
-/// changed, so a rebuild with nothing new costs two `stat`s and no lock.
+/// The saved hosts, the preset catalog and the settings as last read. Each is read again only
+/// when its file changed, so a rebuild with nothing new costs three `stat`s and no lock.
 #[derive(Default)]
 struct Stores {
     known: trust::KnownHosts,
     known_seen: trust::FileStamp,
     catalog: pf_client_core::presets::PresetsFile,
     catalog_seen: trust::FileStamp,
+    settings: trust::Settings,
+    settings_seen: trust::FileStamp,
 }
 
 impl Stores {
@@ -630,6 +633,9 @@ impl Stores {
         {
             self.catalog = c;
         }
+        if let Some(s) = trust::Settings::load_if_changed(&mut self.settings_seen) {
+            self.settings = s;
+        }
         let Some(k) = trust::KnownHosts::load_if_changed(&mut self.known_seen) else {
             return false;
         };
@@ -637,11 +643,12 @@ impl Stores {
         true
     }
 
-    /// Read both again at the next `refresh`. A command writes the store, and its write can
-    /// carry the timestamp of the read before it.
+    /// Read all three again at the next `refresh`. A command writes a store, and its write
+    /// can carry the timestamp of the read before it.
     fn forget(&mut self) {
         self.known_seen = trust::FileStamp::default();
         self.catalog_seen = trust::FileStamp::default();
+        self.settings_seen = trust::FileStamp::default();
     }
 }
 
@@ -1646,6 +1653,7 @@ impl ServiceState {
             |key| presence.online(key) || seed_up.as_ref() == Some(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
+            self.stores.settings.auto_wake,
         )
     }
 }
@@ -1655,7 +1663,8 @@ impl ServiceState {
 /// `--browse` seed. `home::arrange` applies the player's sort; the Apple and Android producers
 /// send the same order (`clients/shared/host-row-vectors.json`). `answered` says whether a row
 /// key's host answered the last sweep; `here` whether a fingerprint is this device's own host
-/// ([`trust::local::is_this_device`]), which never wakes from here.
+/// ([`trust::local::is_this_device`]), which never wakes from here. `auto_wake` is the setting:
+/// off, a saved row says so, and OK on it dials without a wake.
 fn build_rows(
     known: &trust::KnownHosts,
     catalog: &pf_client_core::presets::PresetsFile,
@@ -1663,6 +1672,7 @@ fn build_rows(
     answered: impl Fn(&CardKey) -> bool,
     seed: Option<&HostRow>,
     here: impl Fn(&str) -> bool,
+    auto_wake: bool,
 ) -> Vec<HostRow> {
     let chip = |p: &pf_client_core::presets::StreamPreset| pf_console_ui::PresetChip {
         id: p.id.clone(),
@@ -1698,6 +1708,7 @@ fn build_rows(
             let row = HostRow {
                 paired: h.paired,
                 can_wake: !e.online && !h.mac.is_empty() && !e.local,
+                auto_wake_off: !auto_wake,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,
                 last_used: h.last_used,
