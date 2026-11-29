@@ -312,6 +312,33 @@ object NativeBridge {
     ): ByteArray?
 
     /**
+     * A watch on the host's library over its stream port, as this device, refusing any host but
+     * [pinHex], from [since]: the `event_seq` of the catalog on screen. `0` when none opened.
+     * [io.unom.punktfunk.kit.library.LibraryWatch] drives it.
+     */
+    external fun nativeLibraryWatchOpen(
+        host: String,
+        port: Int,
+        certPem: String,
+        keyPem: String,
+        pinHex: String,
+        since: Long,
+    ): Long
+
+    /**
+     * Waits up to [timeoutMs], 1000 at most, for a change: `1` the library changed since the last
+     * `1`, `0` nothing yet, `-1` the host refused the watch, so stop asking. Blocking; one thread
+     * calls it.
+     */
+    external fun nativeLibraryWatchNext(handle: Long, timeoutMs: Int): Int
+
+    /** The seq a watch opened later on the same host resumes from; `0` for a gone handle. */
+    external fun nativeLibraryWatchCursor(handle: Long): Long
+
+    /** Ends the watch. Zero, stale and repeated closes are no-ops. */
+    external fun nativeLibraryWatchClose(handle: Long)
+
+    /**
      * Bounded QUIC reachability probe to [host]:[port] (mDNS-independent): the lowercase-hex
      * SHA-256 of the certificate that answered within [timeoutMs], or `null` if nothing did.
      * Lets a saved host reached over a routed network (Tailscale/VPN/another subnet) — which

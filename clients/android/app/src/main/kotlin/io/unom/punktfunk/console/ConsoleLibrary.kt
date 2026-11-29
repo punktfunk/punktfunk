@@ -11,6 +11,7 @@ import io.unom.punktfunk.kit.library.InstallOutcome
 import io.unom.punktfunk.kit.library.LibraryCache
 import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.LibraryResult
+import io.unom.punktfunk.kit.library.LibraryWatch
 import io.unom.punktfunk.kit.library.mgmtBase
 import io.unom.punktfunk.kit.pictureUrl
 import io.unom.punktfunk.kit.security.ClientIdentity
@@ -18,6 +19,7 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.posterHttp
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -120,6 +122,7 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
         c.optJSONObject("req")?.also { libraryReq = fp to it } ?: libraryReq?.takeIf { it.first == fp }?.second
     } ?: return // the console has moved off this host: no shelf to refill
     val gen = fetchGen.incrementAndGet()
+    shelfWatch = null
     NativeBridge.nativeConsoleLibraryBegin(handle)
     if (id == null) {
         NativeBridge.nativeConsoleLibraryPhase(
@@ -157,6 +160,9 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                     NativeBridge.nativeConsoleLibraryRunning(handle, ConsoleJson.runningGames(up))
                 }
                 pumpArt(games, gen, id, addr, fp, offline = false)
+                val since = r.seq ?: return@execute
+                val known = games.mapTo(HashSet()) { it.id }
+                watchShelf(ShelfWatch(req, gen, id, addr, mgmt, port, fp, profile, cache, cacheKey, since, known))
             }
             is LibraryResult.Unauthorized -> {
                 if (cached != null) pumpArt(cached, gen, id, addr, fp, offline = true)
@@ -179,6 +185,74 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
                 }
             }
             null -> {}
+        }
+    }
+}
+
+/** The shelf's library watch (its generation; a newer watch or a [watchWhile] ends it). */
+private val watchGen = AtomicLong(0)
+
+/** The open shelf's watch, which [watchWhile] starts again; null until a list fetch answers a seq. */
+@Volatile private var shelfWatch: ShelfWatch? = null
+
+/** Parked behind the touch UI or a stream, and the app in the background: no watch runs then. */
+@Volatile private var parked = true
+@Volatile private var backgrounded = false
+
+/** The fetch a shelf's watch follows, and where it resumes: the [cursor] and the titles [known] of the list shown. */
+private class ShelfWatch(
+    val req: JSONObject,
+    val gen: Long,
+    val id: ClientIdentity,
+    val addr: String,
+    val mgmt: Int,
+    val port: Int,
+    val fp: String,
+    val profile: String?,
+    val cache: LibraryCache,
+    val cacheKey: String,
+    @Volatile var cursor: Long,
+    @Volatile var known: Set<String>,
+)
+
+/**
+ * The console was attached or parked ([attached]), the app started or stopped ([started]). The
+ * running watch ends, and the open shelf's starts again where it stood once the console is
+ * attached with the app started.
+ */
+internal fun SkiaConsole.watchWhile(attached: Boolean? = null, started: Boolean? = null) {
+    attached?.let { parked = !it }
+    started?.let { backgrounded = !it }
+    watchGen.incrementAndGet()
+    shelfWatch?.let { watchShelf(it) }
+}
+
+/**
+ * Replaces the console's titles in place as the host's library changes, from [w]'s cursor, on a
+ * thread of its own while [w]'s fetch owns the shelf, the console is attached and the app started:
+ * no Begin, so the console keeps its place, and posters only for titles new to it. A fetch that
+ * a newer one replaced starts nothing.
+ */
+private fun SkiaConsole.watchShelf(w: ShelfWatch) {
+    if (w.gen != fetchGen.get()) return
+    shelfWatch = w
+    if (parked || backgrounded) return
+    val mine = watchGen.incrementAndGet()
+    val live = { w.gen == fetchGen.get() && mine == watchGen.get() && !parked && !backgrounded }
+    thread(name = "pf-library-watch", isDaemon = true) {
+        LibraryWatch.watch(
+            w.addr, w.mgmt, w.port, w.id.certPem, w.id.privateKeyPem, w.fp, w.profile, w.cursor, live,
+        ) { catalog, cursor ->
+            w.cache.store(w.cacheKey, catalog.profile, catalog.games)
+            pumpArt(catalog.games.filter { it.id !in w.known }, w.gen, w.id, w.addr, w.fp, offline = false)
+            // The cursor moves with the list the console shows, so a resume replays a list it dropped.
+            state.launch {
+                if (!live()) return@launch
+                NativeBridge.nativeConsoleLibraryGames(handle, ConsoleJson.libraryGames(w.req, catalog.games), false)
+                w.cursor = cursor
+                w.known = catalog.games.mapTo(HashSet()) { it.id }
+            }
+            true
         }
     }
 }

@@ -17,6 +17,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import io.unom.punktfunk.kit.ListedProfile
 import io.unom.punktfunk.kit.R
@@ -31,6 +34,7 @@ import io.unom.punktfunk.kit.library.InstallOutcome
 import io.unom.punktfunk.kit.library.LibraryCache
 import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.LibraryResult
+import io.unom.punktfunk.kit.library.LibraryWatch
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.say
@@ -169,16 +173,28 @@ internal fun LibraryScreen(
     val snackbar = remember { SnackbarHostState() }
     BackHandler(enabled = hiddenView != null) { hiddenView = null }
 
-    // Keyed on the mgmt port too: a discovery tick can learn it after this screen is composed, and
-    // the fetch must redo itself against the real port rather than stay on a stale 47990 failure.
-    // And on the saved pick: the shelf is the library that profile plays, and only it hides.
+    // Keyed on the mgmt port, which a discovery tick can learn after this screen is composed, and
+    // on the saved pick: the shelf is the library that profile plays, and only it hides. The
+    // host's library is then watched while the screen is started, resuming where it stood.
+    val lifecycle = (context as? LifecycleOwner)?.lifecycle
     LaunchedEffect(host.address, host.port, host.fpHex, host.effectiveMgmtPort, host.asProfile?.id, reloadKey) {
         val offer = { row: ListedProfile? ->
             hides = row
             if (row == null) hiddenView = null
         }
         if (hides?.id != host.asProfile?.id) offer(null)
-        loadLibrary(context, host, settings.autoWakeEnabled, offer) { state = it }
+        val loaded = loadLibrary(context, host, settings.autoWakeEnabled, offer) { state = it } ?: return@LaunchedEffect
+        var since = loaded.seq
+        lifecycle?.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            watchLibrary(context, host, loaded.identity, since) { games, cursor ->
+                since = cursor
+                // The titles replace the shelf's in place; an empty shelf becomes one.
+                state = when (val s = state) {
+                    is LibState.Ready -> s.copy(games = games, stale = Stale.No)
+                    else -> LibState.Ready(games, loaded.loader, loaded.identity)
+                }
+            }
+        }
     }
     val hiddenOpen = hiddenView != null
     LaunchedEffect(hiddenOpen, hiddenReload) {
@@ -519,7 +535,8 @@ internal fun LibraryScreen(
  *   5. last, the profile the shelf was fetched as goes to [offer] when its `enumerate` row lets
  *      this device hide its titles ([Hide.offer]), else null.
  * A cached catalog also outranks a failure: if the host never answers, the titles on screen are
- * still the right ones to choose from.
+ * still the right ones to choose from. Returns where a [watchLibrary] starts when the host
+ * answered a catalog with a seq, else null.
  */
 private suspend fun loadLibrary(
     context: Context,
@@ -527,13 +544,13 @@ private suspend fun loadLibrary(
     autoWake: Boolean,
     offer: (ListedProfile?) -> Unit,
     set: (LibState) -> Unit,
-) {
+): Loaded? {
     set(LibState.Loading)
     val cache = LibraryCache.standard(context.cacheDir)
     val key = LibraryCache.keyFor(host, host.fpHex)
     val (identity, loader) = prepareLoader(context, host) ?: run {
         set(LibState.Message(say(R.string.android_lib_identity_unavailable)))
-        return
+        return null
     }
     val profile = host.asProfile?.id
     val cached = withContext(Dispatchers.IO) { cache.load(key, profile)?.games }?.takeIf { it.isNotEmpty() }
@@ -587,6 +604,7 @@ private suspend fun loadLibrary(
                 } as? ProfilesAnswer.Listed
             }
             offer(Hide.offer(listed?.rows, res.profile))
+            return res.seq?.let { Loaded(it, identity, loader) }
         }
         // The shelf stays if we have one; only the words change. The player can still pick a
         // title — the launch dials and wakes the host on its own.
@@ -605,6 +623,36 @@ private suspend fun loadLibrary(
                 )
             },
         )
+    }
+    return null
+}
+
+/** What a load leaves a [watchLibrary]: where it starts, and the shelf's identity and art loader. */
+private class Loaded(val seq: Long, val identity: ClientIdentity, val loader: ImageLoader)
+
+/**
+ * [host]'s library as it changes ([LibraryWatch]), from [since], as [identity], until cancelled:
+ * each catalog is cached and handed to [changed] on the main thread, with the cursor a watch
+ * opened later resumes from. Quiet: no Loading, no stale line, no error.
+ */
+private suspend fun watchLibrary(
+    context: Context,
+    host: KnownHost,
+    identity: ClientIdentity,
+    since: Long,
+    changed: (List<GameEntry>, Long) -> Unit,
+) {
+    val cache = LibraryCache.standard(context.cacheDir)
+    val key = LibraryCache.keyFor(host, host.fpHex)
+    withContext(Dispatchers.IO) {
+        LibraryWatch.watch(
+            host.address, host.effectiveMgmtPort, host.port, identity.certPem, identity.privateKeyPem,
+            host.fpHex, host.asProfile?.id, since, live = { isActive },
+        ) { catalog, cursor ->
+            cache.store(key, catalog.profile, catalog.games)
+            launch(Dispatchers.Main) { changed(catalog.games, cursor) }
+            true
+        }
     }
 }
 

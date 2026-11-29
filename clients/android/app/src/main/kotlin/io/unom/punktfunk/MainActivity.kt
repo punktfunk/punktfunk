@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import io.unom.punktfunk.console.watchWhile
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
@@ -509,14 +510,17 @@ class MainActivity : FragmentActivity() {
         StreamKeepAliveService.renameChannel(this)
     }
 
-    // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed.
+    // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed, and so
+    // does the console's library watch.
     override fun onStart() {
         super.onStart()
         HostDiscovery.shared(this).onAppStart()
+        io.unom.punktfunk.console.SkiaConsole.watchWhile(started = true)
     }
 
     override fun onStop() {
         HostDiscovery.shared(this).onAppStop()
+        io.unom.punktfunk.console.SkiaConsole.watchWhile(started = false)
         super.onStop()
     }
 
