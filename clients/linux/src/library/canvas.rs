@@ -145,7 +145,8 @@ mod imp {
 
         /// Sum the tops at `w` when they are stale, bind the rows in view, place them. A new
         /// width moves the grid's columns, so the rows on screen bind again: a band's tiles
-        /// and a row's gap follow them.
+        /// and a row's gap follow them. After new rows, focus goes back to its tile
+        /// ([`Self::restore`]).
         fn lay_out(&self, width: i32, height: i32) {
             let w = width.min(self.max_w.get().max(1));
             let x0 = (width - w) / 2;
@@ -227,17 +228,22 @@ mod imp {
         }
 
         /// Focus to the tile showing the title that had it, else to the tile now in its place:
-        /// a title that left hands focus to its neighbour.
+        /// a title that left hands focus to its neighbour. Rows nearest the focused one come
+        /// first, so a title shown in a band and in the grid keeps the copy that had focus.
         fn restore(&self, focused: &Focused) {
-            let live = self.live.borrow();
+            let mut rows: Vec<(usize, Vec<Poster>)> = (self.live.borrow().iter())
+                .map(|(&row, holder)| (row, tiles(holder)))
+                .filter(|(_, tiles)| !tiles.is_empty())
+                .collect();
+            rows.sort_by_key(|(row, _)| row.abs_diff(focused.row));
             let by_id = focused.id.as_ref().and_then(|id| {
-                (live.values())
-                    .flat_map(tiles)
+                (rows.iter())
+                    .flat_map(|(_, tiles)| tiles)
                     .find(|p| p.title_id().as_ref() == Some(id))
             });
             let in_place = || {
-                let row = tiles(live.get(&focused.row)?);
-                row.get(focused.slot).or(row.last()).cloned()
+                let (_, row) = rows.first()?;
+                row.get(focused.slot).or(row.last())
             };
             if let Some(p) = by_id.or_else(in_place) {
                 p.widget().grab_focus();
@@ -333,7 +339,10 @@ impl Canvas {
     /// tile with keyboard focus keeps it, on its title or in its place.
     pub fn set_rows(&self, rows: Vec<Row>) {
         let imp = self.imp();
-        imp.refocus.replace(self.focused());
+        // A second call before the layout finds no tile bound, so it keeps the first one's.
+        if let Some(focused) = self.focused() {
+            imp.refocus.replace(Some(focused));
+        }
         let live: Vec<(usize, gtk::Box)> = imp.live.borrow_mut().drain().collect();
         {
             let old = imp.rows.borrow();

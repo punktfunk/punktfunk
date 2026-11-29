@@ -195,8 +195,9 @@ pub struct LibraryPage {
     hidden_titles: HashMap<String, GameEntry>,
     /// The page the shelf showed before its hidden titles took its place.
     shelf_page: Option<glib::GString>,
-    /// The open details dialog and its title's id; it closes when the title leaves the shelf.
-    details: Option<(String, adw::Dialog)>,
+    /// The last details dialog, its title's id, and whether it is still open: an open one
+    /// closes when the title leaves the shelf. Closing a closed one warns.
+    details: Option<(String, adw::Dialog, Rc<Cell<bool>>)>,
     widgets: Widgets,
 }
 
@@ -531,7 +532,12 @@ impl SimpleComponent for LibraryPage {
                 if let Some(shelf) = self.shelf() {
                     let root = &self.widgets.root;
                     let shown = details::show(root, &self.view, &self.store, &shelf, &id);
-                    self.details = shown.map(|dialog| (id, dialog));
+                    self.details = shown.map(|dialog| {
+                        let open = Rc::new(Cell::new(true));
+                        let flag = open.clone();
+                        dialog.connect_closed(move |_| flag.set(false));
+                        (id, dialog, open)
+                    });
                 }
             }
             LibraryMsg::CopyLink(id) => match self.link(&id) {
@@ -896,6 +902,9 @@ impl LibraryPage {
         self.draw_chips();
         match pick {
             None => {
+                // The last shelf's load and watch end with it.
+                self.generation += 1;
+                self.opening.store(self.generation, Ordering::Relaxed);
                 self.loaded = None;
                 self.widgets.banner.set_revealed(false);
                 self.widgets.stack.set_visible_child_name("nohost");
@@ -1100,8 +1109,8 @@ impl LibraryPage {
             // Rows hold indexes into the list, so they are drawn again; the canvas keeps the
             // scroll and the focused title. The details of a title that left close.
             Loaded::Changed(games) => {
-                if let Some((id, dialog)) = &self.details {
-                    if !games.iter().any(|g| &g.id == id) {
+                if let Some((id, dialog, open)) = &self.details {
+                    if open.get() && !games.iter().any(|g| &g.id == id) {
                         dialog.close();
                     }
                 }

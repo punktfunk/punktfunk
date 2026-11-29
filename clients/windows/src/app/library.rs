@@ -185,13 +185,13 @@ pub(crate) struct Hides {
     name: String,
 }
 
-/// Hide for me on the open shelf: what the host took since the shelf loaded, and the hidden
+/// Hide for me on the open shelf: what the host took since its last list landed, and the hidden
 /// titles while they show in its place. Another shelf starts it afresh.
 #[derive(Clone, Default)]
 pub(crate) struct HideUi {
-    /// Hidden from the shelf since it loaded.
+    /// Hidden from the shelf since the last list landed.
     gone: Vec<String>,
-    /// Shown again since it loaded, and not on the list it loaded.
+    /// Shown again since the last list landed.
     back: Vec<GameEntry>,
     view: Option<HiddenView>,
 }
@@ -243,16 +243,18 @@ impl HideUi {
         self.back.clear();
     }
 
-    /// `loaded` as it stands now: without what left it, with what came back. The same list
-    /// when nothing moved.
+    /// `loaded` as it stands now: without what left it, with what came back and it lacks. A
+    /// list that landed before its own show already holds the title. The same list when
+    /// nothing moved.
     pub(crate) fn shelf(&self, loaded: &Arc<Vec<GameEntry>>) -> Arc<Vec<GameEntry>> {
         if self.gone.is_empty() && self.back.is_empty() {
             return loaded.clone();
         }
+        let back = (self.back.iter()).filter(|b| !loaded.iter().any(|g| g.id == b.id));
         Arc::new(
             (loaded.iter())
                 .filter(|g| !self.gone.contains(&g.id))
-                .chain(&self.back)
+                .chain(back)
                 .cloned()
                 .collect(),
         )
@@ -1965,11 +1967,12 @@ mod tests {
         hide.took(game("z"), false);
         hide.list_landed();
         let refreshed = Arc::new(vec![game("b"), game("z")]);
-        let ids: Vec<String> = hide
-            .shelf(&refreshed)
-            .iter()
-            .map(|g| g.id.clone())
-            .collect();
-        assert_eq!(ids, ["b", "z"]);
+        let ids = |h: &HideUi| -> Vec<String> {
+            h.shelf(&refreshed).iter().map(|g| g.id.clone()).collect()
+        };
+        assert_eq!(ids(&hide), ["b", "z"]);
+        // The show's own answer lands after the list that holds it.
+        hide.took(game("z"), false);
+        assert_eq!(ids(&hide), ["b", "z"]);
     }
 }

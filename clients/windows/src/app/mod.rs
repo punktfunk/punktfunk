@@ -998,6 +998,8 @@ impl Shell {
         let known = KnownHosts::load();
         let shelves = library::shelves(&known, &hosts::CardPreset::catalog());
         let Some(shelf) = library::resting(&shelves, &self.library_shelf, &known) else {
+            // The last shelf's open and watch end with it.
+            (self.ctx.shared.library_gen).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.library = library::LibraryState::default();
             self.shelf_games = Arc::default();
             return;

@@ -1440,9 +1440,10 @@ fn watch_on(io: WatchIo<'_>, live: &dyn Fn() -> bool, each: &mut dyn FnMut(&[Gam
 
 /// Watches `host`'s library from `since`, the seq [`open_shelf`] answered, on this thread. On
 /// each change the catalog is fetched again as `profile`, quietly: no cached step, no wake, and
-/// nothing on screen when it fails, which is tried again shortly. It is stored on disk and handed
-/// to `each`. Ends once `live` turns false or `each` returns false, which a shell does when a
-/// newer open owns the shelf, or when the host refuses the watch.
+/// nothing on screen when it fails, which is tried again shortly. A catalog with titles is
+/// stored on disk and handed to `each`; an empty one keeps the shelf. Ends once `live` turns
+/// false or `each` returns false, which a shell does when a newer open owns the shelf, or when
+/// the host refuses the watch or no watch opens.
 #[cfg(desktop)]
 pub fn watch_shelf(
     host: &crate::connect::HostTarget,
