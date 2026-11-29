@@ -188,7 +188,7 @@ mod tests {
     const TABLES: &[(&str, &str, &str)] = &[
         ("refresh_hz", CORE_SETTINGS, "REFRESH"),
         ("decoder", include_str!("display.rs"), "DECODERS"),
-        ("codec", include_str!("display.rs"), "CODECS"),
+        ("codec", CORE_SETTINGS, "CODECS"),
         ("video_fit", include_str!("display.rs"), "VIDEO_FITS"),
         ("screens", include_str!("display.rs"), "SCREENS"),
         (

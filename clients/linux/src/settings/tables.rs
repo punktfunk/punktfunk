@@ -17,7 +17,7 @@ pub fn texts(table: &[Text]) -> Vec<&'static str> {
     table.iter().map(|t| t()).collect()
 }
 
-pub use pf_client_core::settings::REFRESH;
+pub use pf_client_core::settings::{CODECS, REFRESH};
 /// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
 pub use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 /// Sizes by family; the Resolution row lists one family at a time behind the Aspect row.
@@ -72,7 +72,7 @@ pub mod index {
     }
 
     pub fn codec(s: &Settings) -> u32 {
-        CODECS.iter().position(|&c| c == s.codec).unwrap_or(0) as u32
+        CODECS.iter().position(|&(c, _)| c == s.codec).unwrap_or(0) as u32
     }
 
     pub fn compositor(s: &Settings) -> u32 {
@@ -218,17 +218,6 @@ pub const COMPOSITORS: &[&str] = &[
     "wlroots",
     "gamescope",
 ];
-/// Codec setting values (persisted) paired with their display labels below. PyroWave is
-/// preference-only by design (`Settings::preferred_codec`) — the ladder falls back to
-/// HEVC when either side can't do it.
-pub const CODECS: &[&str] = &["auto", "hevc", "h264", "av1", "pyrowave"];
-pub const CODEC_LABELS: &[Text] = &[
-    client::player_codec_auto,
-    || "HEVC",
-    || "H.264",
-    || "AV1",
-    client::player_codec_pyrowave,
-];
 // Stored decoder-preference values. `pf_client_core::video::migrate_decoder_pref` maps an
 // older bare "vulkan"/"vaapi" onto its `native-*` entry; `pages::display` applies it before
 // it looks a stored value up here.
@@ -345,7 +334,7 @@ pub fn resolution_names(family: usize) -> Vec<String> {
 /// The SELECTED codec explained: the PyroWave entry is the one that needs its trade-off
 /// spelled out.
 pub fn codec_caption(i: u32) -> &'static str {
-    if CODECS.get(i as usize) == Some(&"pyrowave") {
+    if CODECS.get(i as usize).map(|c| c.0) == Some("pyrowave") {
         client::player_codec_pyrowave_hint()
     } else {
         client::player_codec_hint()

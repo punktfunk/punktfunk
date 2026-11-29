@@ -601,6 +601,17 @@ impl Settings {
 /// Native: the display's own refresh, resolved at connect.
 pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
 
+/// The Video codec row's options: `(stored value, label)`; a format's name is a literal. PyroWave
+/// is a preference only: the ladder never picks it by itself, and asking for it where either
+/// side can't do it falls back to HEVC.
+pub const CODECS: &[(&str, Label)] = &[
+    ("auto", pf_l10n::client::player_codec_auto),
+    ("hevc", || "HEVC"),
+    ("h264", || "H.264"),
+    ("av1", || "AV1"),
+    ("pyrowave", pf_l10n::client::player_codec_pyrowave),
+];
+
 /// The Native option of Refresh rate, named with the rate it asks for on `native`'s display:
 /// `Native (59.94 Hz)`. The bare name where the display states no rate.
 pub fn native_refresh_label(native: punktfunk_core::Mode) -> String {
