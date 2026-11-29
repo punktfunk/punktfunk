@@ -1339,17 +1339,16 @@ pub(crate) mod tests {
         }
 
         // A pairing that held: a link's connect dials with its title, preset and profile
-        // (91e161e6af, 82dbfe9b66), a card's goes back to the hosts. Then GTK dials as the
-        // link's `as=` without asking who plays, and WinUI asks.
+        // (91e161e6af, 82dbfe9b66), a card's goes back to the hosts. Both shells ask who plays
+        // before that dial, as before the gate's own.
         #[derive(Debug, PartialEq)]
         enum Then {
             Ask,
-            DialAs(Option<String>),
             Hosts,
         }
         let shells: [fn(&Gate, &ConnectRequest) -> Then; 2] = [
-            |g, r| match g {
-                Gate::Dial { .. } => Then::DialAs(r.profile.clone()),
+            |g, _| match g {
+                Gate::Dial { .. } => Then::Ask,
                 _ => Then::Hosts,
             },
             |g, _| match g {
@@ -1357,9 +1356,13 @@ pub(crate) mod tests {
                 _ => Then::Hosts,
             },
         ];
-        let as_kid = Then::DialAs(Some("kid".into()));
         for (case, req, want, then) in [
-            ("a link's", link.clone(), dial(&other), [as_kid, Then::Ask]),
+            (
+                "a link's",
+                link.clone(),
+                dial(&other),
+                [Then::Ask, Then::Ask],
+            ),
             (
                 "a card's",
                 titled.clone(),

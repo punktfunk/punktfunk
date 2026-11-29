@@ -227,17 +227,15 @@ impl AppModel {
         }
     }
 
-    /// A link's PIN pairing held as `fp_hex`: its connect dials, as the link's `as=`.
+    /// A link's PIN pairing held as `fp_hex`: its connect asks who plays, as the gate's own
+    /// dial does, where the link's `as=` wins over the saved pick.
     pub(super) fn paired(&mut self, key: CardKey, fp_hex: String, sender: &ComponentSender<Self>) {
         let Some(connect) = &self.flights.of(&key).connect else {
             return;
         };
         if let Gate::Dial { fp_hex } = connect.paired(&fp_hex) {
-            let dial = WhoPlays {
-                profile: connect.request().profile.clone().map(Some),
-                ..WhoPlays::default()
-            };
-            self.start_session(key, fp_hex, false, dial, sender);
+            let req = connect.request().clone();
+            self.ask_profile(req, fp_hex, false, sender);
         }
     }
 
