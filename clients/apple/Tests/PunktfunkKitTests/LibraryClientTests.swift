@@ -127,6 +127,7 @@ final class LibraryClientTests: XCTestCase {
             XCTAssertEqual(asked, expect["asked"] as? [String], "\(name): asked")
             XCTAssertEqual(shown?.profile, expect["as"] as? String, "\(name): as")
             XCTAssertEqual(shown?.games.map(\.id), expect["ids"] as? [String], "\(name): ids")
+            XCTAssertEqual(shown?.seq, expect["event_seq"] as? UInt64, "\(name): event_seq")
         }
     }
 

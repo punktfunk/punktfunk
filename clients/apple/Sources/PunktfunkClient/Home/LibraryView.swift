@@ -153,6 +153,9 @@ struct LibraryView: View {
     @State private var shelf = LibraryShelf.State()
     /// Bumped by Reload and Retry: the load runs in the view's task, which leaving cancels.
     @State private var reloadToken = 0
+    /// Where the library watch resumes (`watchLibrary`), from the last catalog the host answered.
+    /// nil watches nothing.
+    @State private var watchCursor: UInt64?
     /// Held back a moment, so a cache that answers at once never flashes a spinner.
     @State private var spinnerDue = false
     /// The catalogs this run has shown, by host: a shelf the filter switches back to opens on its
@@ -295,7 +298,12 @@ struct LibraryView: View {
                 if let seen = Self.shown[host.id.uuidString] { shelf.games = seen } else { shelf.loading = true }
             }
             .task(id: reloadToken) {
-                if keptForDetail { keptForDetail = false } else { await load() }
+                if keptForDetail {
+                    keptForDetail = false
+                    await watchLibrary()
+                } else {
+                    await load()
+                }
             }
             .task(id: shelf.loading) {
                 spinnerDue = false
@@ -803,17 +811,7 @@ struct LibraryView: View {
     /// catalog follow with no new fetch; focus and the keyboard cursor take the tile in its place.
     private func moved(_ game: GameEntry, hidden: Bool) {
         if hidden {
-            let lists = tileKeys()
-            let leaving = Set(([""] + Self.rowScopes).map { Self.tileKey(game.id, scope: $0) })
-            #if os(tvOS)
-            if let key = focusedTile, leaving.contains(key) {
-                focusedTile = LibraryShelf.neighbour(of: key, in: lists, leaving: leaving)
-            }
-            #else
-            if keyCursor == game.id {
-                keyCursor = LibraryShelf.neighbour(of: game.id, in: lists, leaving: leaving)
-            }
-            #endif
+            handOff(from: [game.id])
             shelf.games.removeAll { $0.id == game.id }
         } else if !shelf.games.contains(where: { $0.id == game.id }) {
             shelf.games.append(game)
@@ -823,6 +821,47 @@ struct LibraryView: View {
         Task {
             await LibraryCache.shared?.noteHidden(
                 game.id, back: hidden ? nil : game, hostID: hostID, profile: profile)
+        }
+    }
+
+    /// Focus and the keyboard cursor leave the titles in `gone`, which are still on the shelf, for
+    /// the tile in their place.
+    private func handOff(from gone: Set<String>) {
+        guard !gone.isEmpty else { return }
+        let lists = tileKeys()
+        let leaving = Set(gone.flatMap { id in
+            ([""] + Self.rowScopes).map { Self.tileKey(id, scope: $0) }
+        })
+        #if os(tvOS)
+        if let key = focusedTile, leaving.contains(key) {
+            focusedTile = LibraryShelf.neighbour(of: key, in: lists, leaving: leaving)
+        }
+        #else
+        if let id = keyCursor, gone.contains(id) {
+            keyCursor = LibraryShelf.neighbour(of: id, in: lists, leaving: leaving)
+        }
+        #endif
+    }
+
+    /// Replaces the titles in place as the host's library changes, from `watchCursor`, while the
+    /// view's task runs: no spinner, no stale note, no error. Focus and the keyboard cursor keep
+    /// their title, else take the tile in its place; an open details sheet follows its title
+    /// and closes when it left. tvOS's full-screen details end the task, so there the shelf
+    /// catches up once they close.
+    private func watchLibrary() async {
+        let current = store.hosts.first { $0.id == host.id } ?? host
+        guard let since = watchCursor, case .success(let target) = MgmtTarget.make(host: current)
+        else { return }
+        let hostID = current.id.uuidString
+        let changes = LibraryLoad.changes(
+            target: target, hostID: hostID, profile: current.pickedProfile?.id, since: since)
+        for await change in changes {
+            watchCursor = change.cursor
+            handOff(from: Set(shelf.games.map(\.id)).subtracting(change.games.map(\.id)))
+            shelf = LibraryShelf.reduce(
+                shelf, .fetched(change.games, seq: nil), autoWake: autoWake, canWake: false)
+            Self.shown[hostID] = shelf.games
+            if let open = detailGame { detailGame = change.games.first { $0.id == open.id } }
         }
     }
 
@@ -1086,10 +1125,14 @@ struct LibraryView: View {
             target: target, hostID: hostID, wakeMacs: current.wakeMacs, autoWake: autoWake,
             profile: current.pickedProfile?.id)
         let canWake = WakePolicy.canWake(current.wakeMacs)
+        watchCursor = nil
         for await event in events {
             shelf = LibraryShelf.reduce(shelf, event, autoWake: autoWake, canWake: canWake)
             switch event {
-            case .cached, .fetched: Self.shown[hostID] = shelf.games
+            case .cached: Self.shown[hostID] = shelf.games
+            case .fetched(_, let seq):
+                Self.shown[hostID] = shelf.games
+                watchCursor = seq
             case .status(let answer?): nowPlayingStore.adopt(answer.games, for: current)
             case .waking, .failed, .status(nil): break
             }
@@ -1099,7 +1142,9 @@ struct LibraryView: View {
         var listed: [ListedProfile]?
         let pick = current.pickedProfile?.id
         if pick != nil { listed = (try? await LibraryClient.profiles(target)) ?? nil }
-        if !Task.isCancelled { hidesFor = HideForMe.offer(listed: listed, pick: pick) }
+        if Task.isCancelled { return }
+        hidesFor = HideForMe.offer(listed: listed, pick: pick)
+        await watchLibrary()
     }
 
     #if DEBUG

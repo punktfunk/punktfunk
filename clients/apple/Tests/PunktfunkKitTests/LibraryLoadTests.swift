@@ -21,7 +21,7 @@ final class LibraryLoadTests: XCTestCase {
             fetch: { [title] in
                 fetches += 1
                 if let error = answers.removeFirst() { throw error }
-                return ([title], served)
+                return ([title], served, 7)
             },
             status: { ([], [], 7) },
             retryEvery: 0)
@@ -29,12 +29,58 @@ final class LibraryLoadTests: XCTestCase {
             switch event {
             case .cached(let shelf): events.append("cached \(shelf.games.count)")
             case .waking: events.append("waking")
-            case .fetched(let games): events.append("fetched \(games.count)")
+            case .fetched(let games, let seq): events.append("fetched \(games.count) at \(seq ?? 0)")
             case .failed(let error, let hadCache): events.append("failed \(error) \(hadCache)")
             case .status(let answer): events.append("status \(answer?.grants ?? 0)")
             }
         }
         return (events, fetches)
+    }
+
+    /// A watch over scripted ticks: `c` a change, `.` none, `u` the host refusing; past the
+    /// script the host refuses. Each fetch takes the next of `answers` (nil: `titles`). Returns
+    /// the cursor of each catalog handed on, the cursor being the tick count.
+    private func watch(
+        _ ticks: String, answers: [Error?], titles: [GameEntry]? = nil
+    ) async -> (emitted: [UInt64], fetches: Int) {
+        var ticks = Array(ticks)
+        var answers = answers
+        var (fetches, at) = (0, UInt64(0))
+        var emitted: [UInt64] = []
+        let load = LibraryLoad(
+            hostID: "host", fetch: { [title] in
+                fetches += 1
+                if let error = answers.removeFirst() { throw error }
+                return (titles ?? [title], nil, nil)
+            },
+            status: { nil }, retryEvery: 0)
+        await load.watch(
+            next: {
+                at += 1
+                switch ticks.isEmpty ? "u" : ticks.removeFirst() {
+                case "c": return .changed
+                case "u": return .unsupported
+                default: return .idle
+                }
+            },
+            cursor: { at }, emit: { _, cursor in emitted.append(cursor) })
+        return (emitted, fetches)
+    }
+
+    func testAWatchFetchesOncePerChangeAndRetriesAFailedFetch() async {
+        let down = LibraryError.unreachable("timed out")
+        let quiet = await watch("..", answers: [])
+        XCTAssertEqual(quiet.fetches, 0, "no change, no fetch")
+        let two = await watch("c.c", answers: [nil, nil])
+        XCTAssertEqual(two.emitted, [1, 3])
+        let retried = await watch("c..", answers: [down, nil])
+        XCTAssertEqual(retried.fetches, 2, "a failed fetch is tried again with no new change")
+        XCTAssertEqual(retried.emitted, [2])
+        let refused = await watch("uc", answers: [])
+        XCTAssertEqual(refused.fetches, 0, "a refused watch ends")
+        let empty = await watch("c", answers: [nil], titles: [])
+        XCTAssertEqual(empty.fetches, 1)
+        XCTAssertEqual(empty.emitted, [], "an empty answer keeps the shelf")
     }
 
     func testARefusedCertificateIsAskedOnce() async {
@@ -46,7 +92,7 @@ final class LibraryLoadTests: XCTestCase {
     func testAWokenHostIsAskedUntilItAnswers() async {
         let down = LibraryError.unreachable("timed out")
         let r = await run(wakes: true, answers: [down, down, nil])
-        XCTAssertEqual(r.events, ["waking", "fetched 1", "status 7"])
+        XCTAssertEqual(r.events, ["waking", "fetched 1 at 7", "status 7"])
         XCTAssertEqual(r.fetches, 3)
     }
 
@@ -80,12 +126,12 @@ final class LibraryLoadTests: XCTestCase {
         let cache = LibraryCache(directory: directory)
         await cache.store([title], hostID: "host", profile: nil)
         let kid = await run(cache: cache, profile: "kid", served: "kid", wakes: false, answers: [nil])
-        XCTAssertEqual(kid.events, ["fetched 1", "status 7"])
+        XCTAssertEqual(kid.events, ["fetched 1 at 7", "status 7"])
         let own = await cache.load(hostID: "host", profile: "kid")
         XCTAssertEqual(own?.games.map(\.id), [title.id])
 
         let gone = await run(cache: cache, profile: "ben", served: nil, wakes: false, answers: [nil])
-        XCTAssertEqual(gone.events, ["fetched 1", "status 7"])
+        XCTAssertEqual(gone.events, ["fetched 1 at 7", "status 7"])
         let ben = await cache.load(hostID: "host", profile: "ben")
         XCTAssertNil(ben)
     }

@@ -609,14 +609,17 @@ public struct HostAction: Codable, Hashable, Sendable, Identifiable {
 /// Stateless fetcher for a host's library.
 public enum LibraryClient {
     /// One answer of `GET /api/v1/library/page`. `total` and `platforms` stay undecoded: the
-    /// library screens collate the whole catalog themselves.
+    /// library screens collate the whole catalog themselves. `eventSeq` is absent from a host
+    /// that has no library change route.
     struct LibraryPage<Item: Decodable>: Decodable {
         var items: [Item]
         var nextCursor: String?
+        var eventSeq: UInt64?
 
         private enum CodingKeys: String, CodingKey {
             case items
             case nextCursor = "next_cursor"
+            case eventSeq = "event_seq"
         }
     }
 
@@ -656,33 +659,44 @@ public enum LibraryClient {
     static func walkPages<Item: Decodable>(
         of _: Item.Type, _ get: (String?) async throws -> Data
     ) async throws -> [Item] {
+        try await walkPagesWithSeq(of: Item.self, get).items
+    }
+
+    /// ``walkPages(of:_:)``, with the first page's `event_seq`: the oldest of the walk, so a
+    /// library watch from it misses no change made while later pages were read.
+    static func walkPagesWithSeq<Item: Decodable>(
+        of _: Item.Type, _ get: (String?) async throws -> Data
+    ) async throws -> (items: [Item], seq: UInt64?) {
         var games: [Item] = []
+        var seq: UInt64?
         var cursor: String?
-        for _ in 0..<maxPages {
+        for at in 0..<maxPages {
             let page = try JSONDecoder().decode(LibraryPage<Item>.self, from: try await get(cursor))
+            if at == 0 { seq = page.eventSeq }
             games += page.items
             // A cursor that does not move would ask for the same page forever.
             guard let next = page.nextCursor, !next.isEmpty, next != cursor else { break }
             cursor = next
         }
-        return games
+        return (games, seq)
     }
 
     /// A 404 `profile_unknown`: the host no longer holds the profile a call named.
     private struct ProfileGone: Error {}
 
-    /// The titles of a catalog, and the profile they were fetched as (nil: the box's).
-    public typealias Catalog = (games: [GameEntry], profile: String?)
+    /// The titles of a catalog, the profile they were fetched as (nil: the box's), and where a
+    /// library watch starts (nil: the host has no change route, or answered whole).
+    public typealias Catalog = (games: [GameEntry], profile: String?, seq: UInt64?)
 
     /// The catalog as `profile` plays it (`as=`), else the box's. `get` answers one path. A host
     /// older than the paged route refuses it, so `GET /api/v1/library` answers whole instead. A
     /// profile the host no longer holds is asked once more as the box, and that answer stands,
-    /// as the box's. `clients/shared/library-profile-vectors.json` pins this here, in Rust and
-    /// in Kotlin.
+    /// as the box's. The seq is the first page's `event_seq` in the walk that stood.
+    /// `clients/shared/library-profile-vectors.json` pins this here, in Rust and in Kotlin.
     static func catalog(
         as profile: String?, _ get: (String) async throws -> HTTPResponse
     ) async throws -> Catalog {
-        func walk(_ profile: String?) async throws -> [GameEntry] {
+        func walk(_ profile: String?) async throws -> (items: [GameEntry], seq: UInt64?) {
             func body(_ path: String) async throws -> Data {
                 var path = path
                 if let profile, let id = queryValue(profile) {
@@ -699,16 +713,21 @@ public enum LibraryClient {
                 return response.body
             }
             do {
-                return try await walkPages { cursor in try await body(pagePath(cursor: cursor)) }
+                return try await walkPagesWithSeq(of: GameEntry.self) { cursor in
+                    try await body(pagePath(cursor: cursor))
+                }
             } catch LibraryError.unauthorized, LibraryError.http(404) {
-                return try JSONDecoder().decode(
+                let whole = try JSONDecoder().decode(
                     [GameEntry].self, from: try await body("/api/v1/library"))
+                return (whole, nil)
             }
         }
         do {
-            return (try await walk(profile), profile)
+            let walked = try await walk(profile)
+            return (walked.items, profile, walked.seq)
         } catch is ProfileGone {
-            return (try await walk(nil), nil)
+            let walked = try await walk(nil)
+            return (walked.items, nil, walked.seq)
         }
     }
 
