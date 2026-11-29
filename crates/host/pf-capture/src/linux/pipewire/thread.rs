@@ -43,6 +43,39 @@ const UNDELIVERED_SWEEP: std::time::Duration = std::time::Duration::from_millis(
 pub(in crate::linux) enum PwCtl {
     /// Stop the loop; the thread unwinds.
     Quit,
+    /// The viewers' gate flipped: the stream follows it ([`Pausable::follow`]).
+    Active,
+}
+
+/// What a pause reaches: the stream and the undelivered sweep, once the loop thread has made
+/// them. Both pointers belong to the loop thread and outlive every dispatch of `on_ctl`.
+struct Pausable {
+    stream: Cell<*mut pw::sys::pw_stream>,
+    sweep: Cell<Option<RawTimer>>,
+}
+
+impl Pausable {
+    /// Pause the stream and the sweep while no viewer is active, and resume both when one
+    /// is. A paused stream keeps its portal session; the producer stops painting into it,
+    /// and resumes as from a fresh start. Before the stream exists this does nothing.
+    fn follow(&self, active: bool) {
+        let stream = self.stream.get();
+        if stream.is_null() {
+            return;
+        }
+        tracing::debug!(active, "pipewire: stream follows the viewers' gate");
+        // SAFETY: the loop thread runs this, and `stream` is the live stream
+        // `pipewire_thread` made, which no dispatch outlives.
+        unsafe { pw::sys::pw_stream_set_active(stream, active) };
+        if let Some(sweep) = self.sweep.get() {
+            let every = if active {
+                UNDELIVERED_SWEEP
+            } else {
+                std::time::Duration::ZERO
+            };
+            sweep.update(every, every);
+        }
+    }
 }
 
 /// The loop thread's ends of what it shares with the capturer: frames go out through `queue`
@@ -77,9 +110,16 @@ pub(super) fn pipewire_thread(
     // instead of blocking to process exit. Hold the attachment for the loop's life. The
     // registry probe below also runs the loop; `quit_seen` keeps a quit during it terminal.
     let quit_seen = Rc::new(Cell::new(false));
+    let pausable = Rc::new(Pausable {
+        stream: Cell::new(std::ptr::null_mut()),
+        sweep: Cell::new(None),
+    });
     let _quit_attach = {
         let (quit_loop, seen) = (mainloop.clone(), quit_seen.clone());
-        quit_rx.attach(loop_, move |ctl| on_ctl(ctl, &quit_loop, &seen))
+        let (pause, gate) = (pausable.clone(), ends.shared.active.clone());
+        quit_rx.attach(loop_, move |ctl| {
+            on_ctl(ctl, &quit_loop, &seen, &pause, &gate)
+        })
     };
     let context = pw::context::ContextRc::new(&mainloop, None).context("pw Context")?;
     let core = connect_core(&context, fd)?;
@@ -130,6 +170,7 @@ pub(super) fn pipewire_thread(
     if let Some(p) = &pacer {
         p.stream.set(stream.as_raw_ptr());
     }
+    pausable.stream.set(stream.as_raw_ptr());
 
     let _listener = stream
         .add_local_listener_with_user_data(data)
@@ -140,7 +181,13 @@ pub(super) fn pipewire_thread(
         .process(|stream, ud| on_process(&stream.as_raw_ptr(), ud))
         .register()
         .context("register stream listener")?;
-    let _requeue = install_ledger(loop_, &stream, &ledger, requeue_rx, sync.is_some());
+    let _requeue = install_ledger(
+        loop_,
+        &stream,
+        &ledger,
+        requeue_rx,
+        sync.is_some().then_some(&*pausable),
+    );
 
     log_format_offer(&cfg.opts);
     let pods = build_params(&cfg, &probe, &offer, sync.is_some())?;
@@ -155,14 +202,22 @@ pub(super) fn pipewire_thread(
     Ok(())
 }
 
-/// The capturer's control channel, on the loop thread.
-fn on_ctl(ctl: PwCtl, mainloop: &pw::main_loop::MainLoopRc, quit_seen: &Cell<bool>) {
+/// The capturer's control channel, on the loop thread. A gate flip reads the gate here, so
+/// two flips that arrive out of order still leave the stream as the gate is.
+fn on_ctl(
+    ctl: PwCtl,
+    mainloop: &pw::main_loop::MainLoopRc,
+    quit_seen: &Cell<bool>,
+    pausable: &Pausable,
+    gate: &std::sync::atomic::AtomicBool,
+) {
     match ctl {
         PwCtl::Quit => {
             tracing::debug!("pipewire: quit signal received — stopping capture loop");
             quit_seen.set(true);
             mainloop.quit();
         }
+        PwCtl::Active => pausable.follow(gate.load(Ordering::Relaxed)),
     }
 }
 
@@ -1159,15 +1214,16 @@ struct LedgerSources<'l> {
 }
 
 /// Wire the ledger to the loop: the receiver where a withheld buffer rejoins, and, with
-/// explicit sync (`sweep`), the timer that recovers buffers that never arrived. Holds on
-/// published frames park their release from whichever thread drops last and wake `requeue_rx`;
-/// a withheld buffer rejoins only on the loop thread — here or in `try_defer`.
+/// explicit sync, the timer that recovers buffers that never arrived. `sweep` is where a
+/// pause finds that timer. Holds on published frames park their release from whichever
+/// thread drops last and wake `requeue_rx`; a withheld buffer rejoins only on the loop
+/// thread — here or in `try_defer`.
 fn install_ledger<'l>(
     loop_: &'l pw::loop_::Loop,
     stream: &pw::stream::Stream,
     ledger: &Arc<PoolLedger>,
     requeue_rx: pw::channel::Receiver<()>,
-    sweep: bool,
+    sweep: Option<&Pausable>,
 ) -> LedgerSources<'l> {
     // A `BufferHold` dropping on any thread only parks and wakes; this loop-thread callback
     // (or `try_defer`, whichever runs first) is where a withheld buffer rejoins.
@@ -1180,12 +1236,17 @@ fn install_ledger<'l>(
     });
     // On a timer, not from `.process`: a producer whose whole pool went undelivered sends
     // nothing more, and `.process` never runs again.
-    let undelivered = sweep.then(|| {
+    let undelivered = sweep.map(|pausable| {
         let ledger = ledger.clone();
         // SAFETY: the loop thread dispatches this between callbacks, and the ledger lists only
         // buffers the stream still has.
         let timer = loop_.add_timer(move |_| unsafe { ledger.recover_undelivered() });
         let _ = timer.update_timer(Some(UNDELIVERED_SWEEP), Some(UNDELIVERED_SWEEP));
+        use pw::loop_::IsSource;
+        pausable.sweep.set(Some(RawTimer {
+            utils: loop_.as_raw().utils,
+            source: timer.as_ptr(),
+        }));
         timer
     });
     LedgerSources {

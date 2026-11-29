@@ -36,8 +36,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-/// Portal + PipeWire capturer, reused across streams. [`set_active`] gates
-/// the per-frame de-pad so the screencast stays up between reconnects.
+/// Portal + PipeWire capturer, reused across streams. [`set_active`] pauses the stream
+/// between reconnects; the screencast session stays up.
 pub struct PortalCapturer {
     /// Arrivals awaiting their renders. The wait on a render runs on this side, never on
     /// the PipeWire thread: that one hands the producer's buffers back.
@@ -58,6 +58,9 @@ pub struct PortalCapturer {
     /// First drop out of `Streaming` with no frame. Grace for a transient
     /// renegotiation; cleared on a frame or when `Streaming` again.
     stall_since: Option<std::time::Instant>,
+    /// The stream was `Streaming` when `set_active(false)` paused it. [`Capturer::is_alive`]
+    /// then takes the `Paused` that follows for this side's own pause.
+    paused_streaming: bool,
     /// Raw-dmabuf passthrough offer, copied from the thread's
     /// [`NegotiationPlan`](super::plan::NegotiationPlan) — never re-derived.
     /// A failed offer latches this capture's [`pf_zerocopy::ZeroCopyHealth`].
@@ -316,6 +319,7 @@ impl PwHandles {
             importer: self.core.importer.clone(),
             resent_acked: 0,
             stall_since: None,
+            paused_streaming: false,
             vaapi_dmabuf: self.core.vaapi_dmabuf,
             import_policy: self.core.import_policy,
             raw_for_encoder: self.core.raw_for_encoder,
@@ -540,9 +544,12 @@ impl Capturer for PortalCapturer {
 
     /// `Streaming` on a running loop thread, no frame consumed. A thread that exited keeps
     /// its last status, so the join handle decides. A static desktop stays `Streaming` (no
-    /// buffers) and is not reported dead.
+    /// buffers) and is not reported dead, nor is the `Paused` of a stream this capturer's
+    /// `set_active(false)` paused while it streamed.
     fn is_alive(&self) -> bool {
-        self.shared.status().is_streaming() && self.core.as_ref().is_some_and(|c| c.running())
+        let status = self.shared.status();
+        (status.is_streaming() || (self.paused_streaming && status == StreamStatus::Paused))
+            && self.core.as_ref().is_some_and(|c| c.running())
     }
 
     /// A re-sent buffer since the last call: the frame encoded from the earlier read may be
@@ -631,12 +638,25 @@ impl crate::Feed for PortalCapturer {
         self.nudge(true)
     }
 
+    /// The stream pauses once every viewer of it is idle, and resumes with the first active
+    /// one. A pause keeps the portal session, and the `Paused` it brings is not a loss.
     fn set_active(&mut self, active: bool) {
-        // The thread's per-frame work stops only once every viewer of the stream is idle.
-        match &self.core {
-            Some(core) => (core.viewers).set_active(self.seat, active, &self.shared.active),
-            None => self.shared.active.store(active, Ordering::Relaxed),
-        }
+        // Read before the pause is asked for: the loop thread may report it at once.
+        let streaming = self.shared.status().is_streaming();
+        let flipped = match &self.core {
+            Some(core) => {
+                let flipped = (core.viewers).set_active(self.seat, active, &self.shared.active);
+                if flipped {
+                    core.follow_gate();
+                }
+                flipped
+            }
+            None => {
+                self.shared.active.store(active, Ordering::Relaxed);
+                false
+            }
+        };
+        self.paused_streaming = !active && flipped && streaming;
         if !active {
             // Flush: a reused capturer would hand the next stream the previous
             // session's last frame (`pts_ns` from the old clock). Producer
@@ -982,11 +1002,14 @@ impl PortalCapturer {
 }
 
 impl PortalCapturer {
-    /// Let go of the stream. The last capturer to do so quits the PipeWire thread and joins
-    /// it here ([`StreamCore`]'s drop): the stream disconnects and EGL/CUDA are released.
+    /// Let go of the stream. A leave that leaves no viewer active pauses the stream for the
+    /// others. The last capturer to leave quits the PipeWire thread and joins it here
+    /// ([`StreamCore`]'s drop): the stream disconnects and EGL/CUDA are released.
     fn stop_stream(&mut self) {
         if let Some(core) = self.core.take() {
-            core.viewers.leave(self.seat, &self.shared.active);
+            if core.viewers.leave(self.seat, &self.shared.active) {
+                core.follow_gate();
+            }
         }
     }
 }
@@ -1164,6 +1187,7 @@ mod status_reader_tests {
             importer: Default::default(),
             resent_acked: 0,
             stall_since: None,
+            paused_streaming: false,
             vaapi_dmabuf: false,
             import_policy: Default::default(),
             raw_for_encoder: false,
@@ -1307,7 +1331,8 @@ mod status_reader_tests {
     }
 
     /// `try_latest`, past the grace, with the loop thread gone, `is_alive`, `wait_arrival`:
-    /// a broken capture is lost before anything else, and only `Streaming` is alive.
+    /// a broken capture is lost before anything else, and with no pause of its own only
+    /// `Streaming` is alive.
     #[test]
     fn the_tick_readers_answer_by_the_stream_state() {
         use At::*;
@@ -1333,6 +1358,24 @@ mod status_reader_tests {
             assert_eq!(waits(&mut r.cap), wait, "{at:?}");
             assert_eq!(latest(&mut r.gone().cap), gone, "{at:?}");
         }
+    }
+
+    /// The `Paused` of a stream this capturer paused while it streamed is alive. A stream
+    /// already out of `Streaming` when it paused is not, and a resume ends the excuse.
+    #[test]
+    fn only_its_own_pause_keeps_a_paused_stream_alive() {
+        let mut r = rig(At::Streaming, false);
+        r.cap.set_active(true);
+        r.cap.set_active(false);
+        r.cap.shared.report(StreamStatus::Paused);
+        assert!(r.cap.is_alive(), "paused by its own set_active(false)");
+        r.cap.set_active(true);
+        assert!(!r.cap.is_alive(), "resumed and still Paused");
+
+        let mut r = rig(At::Paused, false);
+        r.cap.set_active(true);
+        r.cap.set_active(false);
+        assert!(!r.cap.is_alive(), "Paused before its own pause");
     }
 
     /// A queued frame is served unless the capture is broken, and ends the stall grace.
