@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { configDir } from "./config.js";
+import { reapSandbox } from "./reaper-macos.js";
 import type { RunnerOptions, Unit } from "./runner.js";
 import {
 	adoptNestedState,
@@ -37,6 +38,10 @@ import { forwardUi, type UiForward } from "./ui-forward.js";
  * Run one plugin in its own Seatbelt sandbox. Resolves when the child exits; a non-zero exit fails
  * the effect, which the supervisor restarts with the usual backoff. The view lives in the per-user
  * temp dir: a socket path holds 104 bytes at most, and `/var/folders/…/T` is the operator's alone.
+ *
+ * The sandbox stays in the runner's process group, which the host ends with the runner. Every
+ * process its profile left behind, in that group or out of it, ends before a start and before the
+ * view goes ({@link reapSandbox}). A state dir that is a link fails the start.
  */
 export const runSeatbelt = (
 	unit: Unit,
@@ -48,6 +53,16 @@ export const runSeatbelt = (
 		const id = manifest.id ?? unit.name;
 		const config = options.configDir ?? configDir();
 		const stateDir = path.join(config, "plugin-state", id);
+		reapSandbox(stateDir, log);
+		// Only a folder: a link in its place would lead this runner and the profile elsewhere.
+		let linked = false;
+		try {
+			linked = fs.lstatSync(stateDir).isSymbolicLink();
+		} catch {}
+		if (linked) {
+			resume(Effect.fail(new Error(`prepare the sandbox of ${id}: ${stateDir} is a link`)));
+			return;
+		}
 		adoptNestedState(stateDir, id, log);
 		const home = os.homedir();
 		const grants = grantedRoots(config, id);
@@ -58,6 +73,7 @@ export const runSeatbelt = (
 		let forward: UiForward | undefined;
 		let proxy: { close(): void } | undefined;
 		const release = (): void => {
+			reapSandbox(stateDir, log);
 			proxy?.close();
 			forward?.close();
 			fs.rmSync(view, { recursive: true, force: true });
