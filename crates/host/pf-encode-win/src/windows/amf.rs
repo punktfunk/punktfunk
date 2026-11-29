@@ -915,7 +915,9 @@ const QUERY_TIMEOUT_MS: i64 = 50;
 /// What the retrieve thread and the encode thread share: `(pts_ns, forced-IDR, recovery-anchor)`
 /// per submitted frame. The component is deliberately not in here: AMF documents `SubmitInput` and
 /// `QueryOutput` as a thread pair, so only the queue needs a lock, and it is never held across a
-/// `QueryOutput`. The extra `bool` is "the component has answered EOF since the last Drain".
+/// `QueryOutput`. The extra `bool` keeps the retrieve thread querying with nothing pending: a
+/// Drain still waits for its EOF, or owed AUs went stale. `flush` sets it before a Drain, clears
+/// it if the Drain is refused, and sets it again if AUs went stale; an EOF clears it.
 type OutQueue = AuQueue<(u64, bool, bool), bool>;
 
 /// The retrieve thread and its queue. The thread owns every `QueryOutput` on the component, so
@@ -944,8 +946,9 @@ impl Retrieve {
     }
 }
 
-/// Block in `QueryOutput` and hand finished AUs to the encode thread. `QueryOutput` is the only
-/// call this thread makes on `comp`; its clone drops when the loop exits.
+/// Block in `QueryOutput` and hand finished AUs to the encode thread. With no submit pending and
+/// the queue's flag ([`OutQueue`]) clear, the thread parks until `try_submit` or `flush` wakes it. `QueryOutput` is the
+/// only call this thread makes on `comp`; its clone drops when the loop exits.
 fn retrieve_loop(
     comp: Arc<Component>,
     output_data_type: &'static HSTRING,
@@ -959,6 +962,15 @@ fn retrieve_loop(
     // submit, or a runtime that took the timeout and ignores it. Unpaced, that spins a core.
     const POLL: std::time::Duration = std::time::Duration::from_millis(1);
     while !stop.load(Ordering::Acquire) {
+        let idle = {
+            let g = q.lock();
+            g.pending.is_empty() && !g.extra
+        };
+        // A wake between the check and the park leaves the token set, so the park returns at once.
+        if idle {
+            std::thread::park();
+            continue;
+        }
         let asked = std::time::Instant::now();
         let pace = || {
             if !blocking || asked.elapsed() < POLL {
@@ -990,10 +1002,10 @@ fn retrieve_loop(
                 );
             }
             // `flush` owns the queue across a drain; a clear here could land on a frame queued
-            // behind the Drain. EOF repeats on every call while the component sits drained and
-            // the loop only exits on `stop`, so pace it like NotReady.
+            // behind the Drain. EOF repeats on every call while the component sits drained, so
+            // pace it like NotReady until the loop parks.
             Ok(DrainOutcome::Eof) => {
-                q.lock().extra = true;
+                q.lock().extra = false;
                 pace();
             }
             // Without `QueryTimeout` the call is a poll, sampled at this interval.
@@ -1889,6 +1901,7 @@ impl AmfEncoder {
             .lock()
             .pending
             .push_back((captured.pts_ns, forced, recovery_anchor));
+        inner.retrieve.thread.wake();
         let mut r = inner.comp.submit_input(&surf);
         // AMF_INPUT_FULL is "busy, drain and retry", not a wedge. Re-submit the same surface.
         if r == sys::AMF_INPUT_FULL {
@@ -2175,16 +2188,19 @@ impl Encoder for AmfEncoder {
         let Some(inner) = self.inner.as_mut() else {
             return Ok(());
         };
-        // Drain = EOS; remaining AUs surface until AMF_EOF.
-        inner.retrieve.q.lock().extra = false;
+        // Drain = EOS; remaining AUs surface until AMF_EOF. Set before the Drain so its EOF
+        // cannot land first; a refused Drain owes no EOF.
+        inner.retrieve.q.lock().extra = true;
         let r = inner.comp.drain();
         if r != sys::AMF_OK {
+            inner.retrieve.q.lock().extra = false;
             tracing::debug!(
                 result = result_name(r),
                 amf_code = r,
                 "AMF Drain returned non-OK at flush"
             );
         }
+        inner.retrieve.thread.wake();
         // The owed AUs surface on the retrieve thread; wait for the last of them here so no
         // frame submitted after this can be paired with one, and for the EOF behind them: the
         // component refuses input until `QueryOutput` has answered it. Past the budget what is
@@ -2192,12 +2208,19 @@ impl Encoder for AmfEncoder {
         let deadline = std::time::Instant::now() + INPUT_DRAIN_BUDGET;
         let draining = |q: &OutQueue| {
             let g = q.lock();
-            !g.pending.is_empty() || (r == sys::AMF_OK && !g.extra)
+            !g.pending.is_empty() || g.extra
         };
         while draining(&inner.retrieve.q) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_micros(250));
         }
-        let stale = std::mem::take(&mut inner.retrieve.q.lock().pending).len();
+        let stale = {
+            let mut g = inner.retrieve.q.lock();
+            let stale = std::mem::take(&mut g.pending).len();
+            // A stale AU that surfaces after all must meet an empty queue on an awake thread,
+            // which fails the queue, never pair with the next submit.
+            g.extra |= stale > 0;
+            stale
+        };
         if stale > 0 {
             tracing::warn!(stale, "AMF drain left frames without an AU");
         }
