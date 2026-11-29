@@ -11,8 +11,9 @@ public enum LibraryLoadEvent: Sendable {
     case cached(CachedLibrary)
     /// A Wake-on-LAN packet went out; the fetch retries while the host boots.
     case waking
-    /// The host's catalog, launchers first. The cache holds it too.
-    case fetched([GameEntry])
+    /// The host's catalog, launchers first. The cache holds it too. `seq` is where a library
+    /// watch starts (``LibraryLoad/changes(target:hostID:profile:since:)``); nil opens none.
+    case fetched([GameEntry], seq: UInt64?)
     /// The catalog fetch gave up. `hadCache`: a cached catalog is up and stays.
     case failed(LibraryError, hadCache: Bool)
     /// What the host runs and downloads, and this device's grants there; nil when the host
@@ -34,6 +35,7 @@ public struct LibraryLoad {
     var wake: (() -> Void)?
     var fetch: () async throws -> LibraryClient.Catalog
     var status: () async -> (games: [RunningGame], downloads: [HostDownload], grants: UInt32?)?
+    /// Between fetches while a woken box boots, and after a failed fetch a change asked for.
     var retryEvery: UInt64 = 5 * NSEC_PER_SEC
 
     /// The line a screen with no headline of its own shows for a failed load.
@@ -58,13 +60,30 @@ public struct LibraryLoad {
                 }
             }
             : nil
-        let load = LibraryLoad(
-            hostID: hostID, profile: profile, cache: LibraryCache.shared, wake: wake,
-            fetch: { try await LibraryClient.fetch(target, as: profile) },
-            status: { await LibraryClient.statusIfAnswered(target) })
+        let load = LibraryLoad(target: target, hostID: hostID, profile: profile, wake: wake)
         return AsyncStream { continuation in
             let task = Task {
                 await load.events { continuation.yield($0) }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// The host's library as it changes after a load, from `since` (``LibraryLoadEvent/fetched(_:seq:)``):
+    /// each catalog ``watch(next:cursor:emit:)`` fetches, with the cursor a watch opened later
+    /// resumes from. Ends when the host refuses the watch; cancelling the consumer ends it.
+    public static func changes(
+        target: MgmtTarget, hostID: String, profile: String?, since: UInt64
+    ) -> AsyncStream<(games: [GameEntry], cursor: UInt64)> {
+        let load = LibraryLoad(target: target, hostID: hostID, profile: profile, wake: nil)
+        return AsyncStream { continuation in
+            let task = Task {
+                if let watch = LibraryWatch(target, since: since) {
+                    await load.watch(next: watch.next, cursor: { watch.cursor }) {
+                        continuation.yield(($0, $1))
+                    }
+                }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -90,7 +109,7 @@ public struct LibraryLoad {
             do {
                 let fetched = try await fetch()
                 let games = fetched.games.launchersFirst
-                emit(.fetched(games))
+                emit(.fetched(games, seq: fetched.seq))
                 await cache?.store(games, hostID: hostID, profile: fetched.profile)
                 break
             } catch {
@@ -106,5 +125,49 @@ public struct LibraryLoad {
         }
         if Task.isCancelled { return }
         emit(.status(await status()))
+    }
+
+    /// After a load: each change `next` reports fetches the catalog again, quietly, with no
+    /// cached step, no wake and nothing on screen when it fails, which is tried again
+    /// `retryEvery` later. The catalog is cached and handed to `emit` with `cursor` as it stood
+    /// before the fetch. An empty answer keeps the shelf: that is a host between scans more
+    /// often than an empty library. Stops quietly once cancelled or `next` says unsupported.
+    func watch(
+        next: () async -> LibraryWatch.Next, cursor: () -> UInt64,
+        emit: (_ games: [GameEntry], _ cursor: UInt64) -> Void
+    ) async {
+        // When the fetch a change asked for is due: at once, or after a failed one.
+        var owed: ContinuousClock.Instant?
+        while !Task.isCancelled {
+            switch await next() {
+            case .unsupported: return
+            case .changed: owed = .now
+            case .idle: break
+            }
+            guard let due = owed, due <= .now else { continue }
+            let at = cursor()
+            do {
+                let fetched = try await fetch()
+                owed = nil
+                let games = fetched.games.launchersFirst
+                if Task.isCancelled { return }
+                if games.isEmpty { continue }
+                emit(games, at)
+                await cache?.store(games, hostID: hostID, profile: fetched.profile)
+            } catch {
+                owed = .now + .nanoseconds(Int64(retryEvery))
+            }
+        }
+    }
+}
+
+extension LibraryLoad {
+    /// The load of `target`'s catalog as `profile` plays it, cached under `hostID`. Out here, so
+    /// the struct keeps the memberwise init a test fakes the calls through.
+    fileprivate init(target: MgmtTarget, hostID: String, profile: String?, wake: (() -> Void)?) {
+        self.init(
+            hostID: hostID, profile: profile, cache: LibraryCache.shared, wake: wake,
+            fetch: { try await LibraryClient.fetch(target, as: profile) },
+            status: { await LibraryClient.statusIfAnswered(target) })
     }
 }

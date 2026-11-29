@@ -120,7 +120,7 @@ public enum LibraryShelf {
             next.servedFromCacheAt = cached.fetchedAt
         case .waking:
             break
-        case .fetched(let games):
+        case .fetched(let games, _):
             next.games = games
             next.servedFromCacheAt = nil
             next.errorText = nil

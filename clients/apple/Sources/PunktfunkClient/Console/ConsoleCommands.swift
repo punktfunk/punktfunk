@@ -264,7 +264,10 @@ extension ConsoleModel {
     // MARK: - library
 
     /// The shelf's catalog, its cached copy first so the grid is never empty while the fetch
-    /// runs, then what the host answers; a sleeping host is woken when auto-wake is on.
+    /// runs, then what the host answers; a sleeping host is woken when auto-wake is on. A live
+    /// answer is then watched (`LibraryLoad.changes`) until a newer list fetch or `detach`
+    /// cancels it: each change puts the titles in place under the same `req`, with no
+    /// `libraryBegin`, and posters only for titles that have none.
     /// `refreshOnly` asks about running titles alone. The list and phase go up under the last
     /// `FetchLibrary`'s `req`; a refetch this model starts reuses it, and `openShelf` says
     /// whether a fetch or an answer still belongs to the shelf the console has open.
@@ -273,6 +276,8 @@ extension ConsoleModel {
     func fetchLibrary(
         addr: String, port: UInt16 = 0, mgmt: UInt16, fp: String, refreshOnly: Bool
     ) {
+        // A list fetch ends the last shelf's load and watch, whichever way it goes on.
+        if !refreshOnly { fetching?.cancel() }
         let placeholder = store.hosts.first {
             $0.pinnedSHA256 == nil && $0.address == addr && $0.port == port
         }
@@ -315,7 +320,6 @@ extension ConsoleModel {
             }
             return
         }
-        fetching?.cancel()
         artTask?.cancel()
         artShown = []
         bridge.push(.libraryBegin, "{}")
@@ -323,10 +327,12 @@ extension ConsoleModel {
         let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
             ?? SettingDefault.autoWake
         // The console plays as a remembered pick only, so its shelf is that profile's.
+        let profile = host.pickedProfile.flatMap { $0.remember ? $0.id : nil }
         let events = LibraryLoad.run(
             target: target, hostID: host.id.uuidString, wakeMacs: host.wakeMacs, autoWake: autoWake,
-            profile: host.pickedProfile.flatMap { $0.remember ? $0.id : nil })
+            profile: profile)
         fetching = Task { [weak self] in
+            var since: UInt64?
             for await event in events {
                 guard let self, openShelf.accepts(.answer(serial: serial), fp: fp) else { return }
                 switch event {
@@ -336,11 +342,12 @@ extension ConsoleModel {
                     loadArt(cached.games, target: target, cachedOnly: true)
                 case .waking:
                     bridge.push(.libraryStale, "1")
-                case .fetched(let games):
+                case .fetched(let games, let seq):
                     bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, games))
                     let phase = games.isEmpty ? "Empty" : "Ready"
                     bridge.push(.libraryPhase, ConsoleJSON.libraryPhase(req, phase))
                     loadArt(games, target: target)
+                    since = seq
                 case .failed(_, hadCache: true):
                     // The cached shelf stays up, marked offline, with the covers the cache held.
                     bridge.push(.libraryStale, "2")
@@ -353,6 +360,14 @@ extension ConsoleModel {
                 case .status(let answer):
                     pushStatus(answer, serial: serial, fp: fp)
                 }
+            }
+            guard let since, !Task.isCancelled else { return }
+            let changes = LibraryLoad.changes(
+                target: target, hostID: host.id.uuidString, profile: profile, since: since)
+            for await change in changes {
+                guard let self, openShelf.accepts(.answer(serial: serial), fp: fp) else { return }
+                bridge.push(.libraryGames, ConsoleJSON.libraryGames(req, change.games))
+                loadArt(change.games, target: target)
             }
         }
     }
