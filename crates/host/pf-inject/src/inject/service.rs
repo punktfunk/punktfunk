@@ -62,15 +62,20 @@ struct InjectorSlot {
 
 impl InjectorSlot {
     /// Block for the next event, running the injector's `on_deadline` whenever its deadline
-    /// passes first, then drain the backlog behind it. `None` once every sender has dropped.
+    /// passes first, then drain the backlog behind it into `batch`, which keeps its capacity
+    /// from wake to wake. `false` once every sender has dropped.
     fn next_batch(
         &mut self,
         rx: &std::sync::mpsc::Receiver<InputEvent>,
-    ) -> Option<Vec<InputEvent>> {
+        batch: &mut Vec<InputEvent>,
+    ) -> bool {
         use std::sync::mpsc::RecvTimeoutError;
         let first = loop {
             let Some(due) = self.injector.as_ref().and_then(|i| i.deadline()) else {
-                break rx.recv().ok()?;
+                match rx.recv() {
+                    Ok(ev) => break ev,
+                    Err(_) => return false,
+                }
             };
             match rx.recv_timeout(due.saturating_duration_since(std::time::Instant::now())) {
                 Ok(ev) => break ev,
@@ -79,12 +84,13 @@ impl InjectorSlot {
                         self.fail(&e);
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Disconnected) => return false,
             }
         };
-        let mut batch = vec![first];
+        batch.clear();
+        batch.push(first);
         batch.extend(rx.try_iter());
-        Some(batch)
+        true
     }
 
     /// Drop a dead injector (portal or EIS worker gone). The next open waits out the backoff.
@@ -137,12 +143,12 @@ impl InjectorSlot {
 
     /// Inject in order. A failure drops the injector and the rest of the batch, which is stale
     /// by the time a later event reopens it.
-    fn inject_batch(&mut self, batch: Vec<InputEvent>) {
+    fn inject_batch(&mut self, batch: &[InputEvent]) {
         let Some(inj) = self.injector.as_mut() else {
             return;
         };
         for ev in batch {
-            if let Err(e) = inj.inject(&ev) {
+            if let Err(e) = inj.inject(ev) {
                 self.fail(&e);
                 return;
             }
@@ -154,15 +160,17 @@ impl InjectorSlot {
 /// Exits when every sender drops (host shutdown, or session end for a pin). `pin` is the
 /// gamescope relay ([`InjectorService::start_at`]); `None` follows [`default_backend`]. Each
 /// wake drains the backlog through [`coalesce`], so a slow backend cannot queue stale
-/// relative-mouse/scroll; buttons, keys, and absolute moves stay ordered.
+/// relative-mouse/scroll; buttons, keys, and absolute moves stay ordered. A wake allocates
+/// nothing: both batch buffers live as long as the thread.
 fn injector_service_thread(
     rx: std::sync::mpsc::Receiver<InputEvent>,
     pin: Option<std::path::PathBuf>,
 ) {
     crate::boost_this_thread();
     let mut slot = InjectorSlot::default();
-    let mut warped_gen = crate::aim().generation;
-    while let Some(batch) = slot.next_batch(&rx) {
+    let mut warped_gen = crate::aim_head().0;
+    let (mut batch, mut out) = (Vec::new(), Vec::new());
+    while slot.next_batch(&rx, &mut batch) {
         // `default_backend` reads the published backend from its `RwLock`, not `getenv`
         // (`SESSION_BACKEND` says why). A pin never follows; its target can only die.
         let want = pin.is_none().then(default_backend);
@@ -188,13 +196,10 @@ fn injector_service_thread(
             Ok(opened)
         });
         if let Some(reports) = slot.injector.as_ref().map(|i| i.motion_reports()) {
-            let aim = crate::aim();
-            slot.inject_batch(warp_onto_stream_head(
-                coalesce(batch, reports),
-                aim.generation,
-                &mut warped_gen,
-                aim.target.extent,
-            ));
+            let (generation, extent) = crate::aim_head();
+            coalesce(&batch, reports, &mut out);
+            warp_onto_stream_head(&mut out, generation, &mut warped_gen, extent);
+            slot.inject_batch(&out);
         }
     }
     tracing::debug!("injector service stopped (host shutting down)");
@@ -219,29 +224,27 @@ fn head_centre(extent: Option<(u16, u16)>) -> InputEvent {
 /// the operator left it — on an extended desktop that is another monitor, and a relative delta
 /// has no way to cross onto the streamed one. Absolute motion already lands there and only
 /// clears the debt. One warp per capture bring-up ([`crate::AimState::generation`]), and only
-/// once the client actually moves, so an idle session never takes the operator's pointer.
+/// once the client actually moves, so an idle session never takes the operator's pointer. The
+/// warp goes into `events` in place.
 fn warp_onto_stream_head(
-    events: Vec<InputEvent>,
+    events: &mut Vec<InputEvent>,
     aim: u64,
     warped_gen: &mut u64,
     extent: Option<(u16, u16)>,
-) -> Vec<InputEvent> {
+) {
     if aim == *warped_gen {
-        return events;
+        return;
     }
     let Some(at) = events
         .iter()
         .position(|e| matches!(e.kind, InputKind::MouseMove | InputKind::MouseMoveAbs))
     else {
-        return events;
+        return;
     };
     *warped_gen = aim;
-    if events[at].kind == InputKind::MouseMoveAbs {
-        return events;
+    if events[at].kind != InputKind::MouseMoveAbs {
+        events.insert(at, head_centre(extent));
     }
-    let mut out = events;
-    out.insert(at, head_centre(extent));
-    out
 }
 
 /// Sum same-axis, same-precision scroll, and the batch's runs of adjacent relative motion into
@@ -250,8 +253,8 @@ fn warp_onto_stream_head(
 /// its last move with the travel of all: it keeps that move's capture time, so the speed over
 /// the run reads true. A mouse's own counts never sum with finished distances. Buttons, keys,
 /// moves, and type changes pass through in order: a key between two moves flushes the motion
-/// before it first.
-fn coalesce(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
+/// before it first. The result replaces what `out` held.
+fn coalesce(events: &[InputEvent], motion_reports: usize, out: &mut Vec<InputEvent>) {
     let alike = |a: &InputEvent, b: &InputEvent| {
         a.kind == InputKind::MouseMove
             && b.kind == InputKind::MouseMove
@@ -270,8 +273,8 @@ fn coalesce(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
     } else {
         moves
     };
-    let mut out: Vec<InputEvent> = Vec::with_capacity(events.len());
-    let mut rest = events.as_slice();
+    out.clear();
+    let mut rest = events;
     while let Some(&ev) = rest.first() {
         if ev.kind == InputKind::MouseMove {
             let run = rest.iter().take_while(|e| alike(&ev, e)).count();
@@ -300,7 +303,6 @@ fn coalesce(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
         }
         rest = &rest[1..];
     }
-    out
 }
 
 #[cfg(test)]
@@ -309,6 +311,12 @@ mod tests {
     use punktfunk_core::input::{InputEvent, InputKind, SCROLL_FLAG_PRECISE};
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    fn coalesced(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
+        let mut out = Vec::new();
+        coalesce(&events, motion_reports, &mut out);
+        out
+    }
 
     fn mk(kind: InputKind, code: u32, x: i32, y: i32) -> InputEvent {
         InputEvent {
@@ -332,7 +340,7 @@ mod tests {
             mk(InputKind::MouseScroll, 0, 2, 0),
             mk(InputKind::MouseScroll, 1, 1, 0),
         ];
-        let out = coalesce(events, 1);
+        let out = coalesced(events, 1);
         assert_eq!(out.len(), 5);
         assert_eq!(
             (out[0].kind, out[0].x, out[0].y),
@@ -361,7 +369,7 @@ mod tests {
             mk(InputKind::Scroll, 0, 100, 0),
             mk(InputKind::Scroll, 0, 200, 0),
         ];
-        assert_eq!(coalesce(events, 1).len(), 2);
+        assert_eq!(coalesced(events, 1).len(), 2);
     }
 
     /// A backend that keeps reports apart gets a short backlog unsummed and a long one in
@@ -374,13 +382,13 @@ mod tests {
                 .collect()
         };
         let xs = |out: &[InputEvent]| out.iter().map(|e| e.x).collect::<Vec<_>>();
-        assert_eq!(xs(&coalesce(run(5), 32)), [1, 2, 3, 4, 5]);
-        let out = coalesce(run(70), 32);
+        assert_eq!(xs(&coalesced(run(5), 32)), [1, 2, 3, 4, 5]);
+        let out = coalesced(run(70), 32);
         assert_eq!(out.len(), 24); // groups of ceil(70 / (32 - 1 run)) = 3
         assert_eq!(xs(&out)[..2], [1 + 2 + 3, 4 + 5 + 6]);
         assert_eq!(out.iter().map(|e| e.x).sum::<i32>(), (1..=70).sum::<i32>());
         assert_eq!(out.iter().map(|e| e.y).sum::<i32>(), -(1..=70).sum::<i32>());
-        assert_eq!(xs(&coalesce(run(70), 1)), [(1..=70).sum::<i32>()]);
+        assert_eq!(xs(&coalesced(run(70), 1)), [(1..=70).sum::<i32>()]);
     }
 
     /// The cap holds for the whole batch: runs split by keys share it, and the keys keep room.
@@ -391,7 +399,7 @@ mod tests {
         events.push(mk(InputKind::KeyDown, 30, 0, 0));
         events.extend(moves(40));
         events.push(mk(InputKind::KeyUp, 30, 0, 0));
-        let out = coalesce(events, 32);
+        let out = coalesced(events, 32);
         assert!(out.len() <= 32, "{} reports", out.len());
         let keys: Vec<_> = (out.iter().enumerate())
             .filter(|(_, e)| e.kind != InputKind::MouseMove)
@@ -407,11 +415,12 @@ mod tests {
                 ]
             })
             .collect();
-        assert_eq!(coalesce(tight, 32).len(), 80); // one report per run, never fewer
+        assert_eq!(coalesced(tight, 32).len(), 80); // one report per run, never fewer
     }
 
-    fn warp(events: Vec<InputEvent>, aim: u64, warped: &mut u64) -> Vec<InputEvent> {
-        warp_onto_stream_head(events, aim, warped, Some((3840, 2160)))
+    fn warp(mut events: Vec<InputEvent>, aim: u64, warped: &mut u64) -> Vec<InputEvent> {
+        warp_onto_stream_head(&mut events, aim, warped, Some((3840, 2160)));
+        events
     }
 
     /// The operator's pointer is on another monitor and a delta cannot cross to the stream, so
@@ -439,12 +448,8 @@ mod tests {
     #[test]
     fn an_unknown_mode_warps_at_the_neutral_extent() {
         let mut warped = 0;
-        let out = warp_onto_stream_head(
-            vec![mk(InputKind::MouseMove, 0, 5, 5)],
-            1,
-            &mut warped,
-            None,
-        );
+        let mut out = vec![mk(InputKind::MouseMove, 0, 5, 5)];
+        warp_onto_stream_head(&mut out, 1, &mut warped, None);
         assert_eq!((out[0].x, out[0].y, out[0].flags), (1, 1, (2 << 16) | 2));
     }
 
@@ -523,7 +528,7 @@ mod tests {
         let log = Rc::default();
         let mut slot = InjectorSlot::default();
         slot.ensure_open(None, || fake(&log, Some(2)));
-        slot.inject_batch(keys(&[1, 2, 3]));
+        slot.inject_batch(&keys(&[1, 2, 3]));
         assert_eq!(*log.borrow(), [1, 2]);
         assert!(slot.injector.is_none() && slot.last_failed.is_some());
         let mut opened = false;
@@ -557,8 +562,10 @@ mod tests {
         }
         drop(tx);
         let mut slot = InjectorSlot::default();
-        assert_eq!(slot.next_batch(&rx).map(|b| b.len()), Some(3));
-        assert!(slot.next_batch(&rx).is_none());
+        let mut batch = Vec::new();
+        assert!(slot.next_batch(&rx, &mut batch));
+        assert_eq!(batch.len(), 3);
+        assert!(!slot.next_batch(&rx, &mut batch));
     }
 
     /// A summed backlog of a mouse's counts is stamped where its last move was captured, and
@@ -570,7 +577,7 @@ mod tests {
             flags: mouse_counts_flags(us),
             ..mk(InputKind::MouseMove, 0, x, 0)
         };
-        let out = coalesce(
+        let out = coalesced(
             vec![
                 counts(1, 1_000),
                 counts(2, 2_000),
@@ -585,9 +592,9 @@ mod tests {
 
     #[test]
     fn coalesce_handles_empty_and_singleton() {
-        assert!(coalesce(vec![], 1).is_empty());
+        assert!(coalesced(vec![], 1).is_empty());
         assert_eq!(
-            coalesce(vec![mk(InputKind::MouseMove, 0, 7, 8)], 1).len(),
+            coalesced(vec![mk(InputKind::MouseMove, 0, 7, 8)], 1).len(),
             1
         );
     }
@@ -599,7 +606,7 @@ mod tests {
         let wheel = mk(InputKind::MouseScroll, 0, 120, 0);
         let mut precise = mk(InputKind::MouseScroll, 0, 12, 0);
         precise.flags = SCROLL_FLAG_PRECISE;
-        let out = coalesce(vec![precise, precise, wheel, wheel], 1);
+        let out = coalesced(vec![precise, precise, wheel, wheel], 1);
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].x, out[0].flags), (24, SCROLL_FLAG_PRECISE));
         assert_eq!((out[1].x, out[1].flags), (240, 0));
@@ -612,7 +619,7 @@ mod tests {
         let log = Rc::default();
         let mut slot = InjectorSlot::default();
         slot.ensure_open(None, || fake(&log, None));
-        slot.inject_batch(keys(&[0x41, 0x41, 0x41]));
+        slot.inject_batch(&keys(&[0x41, 0x41, 0x41]));
         assert_eq!(*log.borrow(), [0x41, 0x41, 0x41]);
     }
 }

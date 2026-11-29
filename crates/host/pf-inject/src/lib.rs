@@ -216,6 +216,20 @@ pub(crate) fn aim() -> AimState {
     AIM.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The aim's generation and first head's extent in one read, without cloning its names: the
+/// injector service reads them on every wake.
+pub(crate) fn aim_head() -> (u64, Option<(u16, u16)>) {
+    let aim = AIM.read().unwrap_or_else(|e| e.into_inner());
+    (aim.generation, aim.target.extent)
+}
+
+/// `f` on the aim under its read lock: a reader on every motion takes the fields it needs
+/// without cloning the rest.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_aim<R>(f: impl FnOnce(&AimState) -> R) -> R {
+    f(&AIM.read().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// Write the aim under its lock. A capture bring-up bumps the generation after its head is in
 /// place, in the same write, so a reader that sees the new generation sees that head.
 pub(crate) fn publish_aim(bring_up: bool, write: impl FnOnce(&mut head_pick::StreamTarget)) {
