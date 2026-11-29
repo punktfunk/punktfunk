@@ -1261,9 +1261,10 @@ fn route_link(
         }
         // A pinned host named by its label or address, which any web page could guess: arm
         // the confirmation, whose OK runs `dial_link` on this same plan. Not the PIN
-        // ceremony: re-pairing would throw the pin away.
+        // ceremony: re-pairing would throw the pin away. The prompt keeps the title's
+        // settings as the plan resolved them, for the saved pick.
         Ok(PlanOutcome::ConfirmConnect(mut p)) => {
-            p.play_as(link.as_profile.clone());
+            p.profile = link.as_profile.clone();
             set_link_confirm.call(Some(p))
         }
         // Known but never pinned, or unknown: a link may not pair or trust on its own,
