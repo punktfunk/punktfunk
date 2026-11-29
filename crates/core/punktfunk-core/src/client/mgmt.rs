@@ -64,9 +64,10 @@ impl MgmtTunnel {
     ) -> Result<MgmtTunnel> {
         runtime()?.block_on(async {
             let addr = super::dial_addr(host, port).await?;
+            // A plain endpoint: the shared one starts a media reader that a tunnel never uses.
             let (made, observed) =
-                endpoint::client_shared(pin, Some(identity), &[registry::ALPN], addr.ip(), false);
-            let (ep, _media) = made.map_err(|e| io_err(&e))?;
+                endpoint::client_pinned_offering(pin, Some(identity), &[registry::ALPN], addr.ip());
+            let ep = made.map_err(|e| io_err(&e))?;
             let connecting = ep.connect(addr, "punktfunk").map_err(|e| io_err(&e))?;
             match tokio::time::timeout(timeout, connecting).await {
                 Err(_) => Err(PunktfunkError::Timeout),
