@@ -176,12 +176,14 @@ public enum LibraryCollation {
         return trimmed
     }
 
-    /// `sortTitle`, remembered: a shelf collates on every redraw, and its titles don't change.
-    /// 4096 titles is past any library; a full table starts over.
-    private static func sortKey(_ title: String) -> String {
+    /// `sortTitle`, remembered across collates: a catalog's titles don't change. A full table
+    /// starts over. Its room only grows, to twice the largest `shelf` sorted, at least 4096
+    /// titles: a small sort never empties what a large shelf filled.
+    private static func sortKey(_ title: String, shelf: Int) -> String {
         sortKeyLock.withLock {
             if let known = sortKeys[title] { return known }
-            if sortKeys.count >= 4096 { sortKeys.removeAll(keepingCapacity: true) }
+            sortKeyRoom = max(sortKeyRoom, 2 * shelf)
+            if sortKeys.count >= sortKeyRoom { sortKeys.removeAll(keepingCapacity: true) }
             let key = sortTitle(title)
             sortKeys[title] = key
             return key
@@ -190,6 +192,7 @@ public enum LibraryCollation {
 
     private static let sortKeyLock = NSLock()
     nonisolated(unsafe) private static var sortKeys: [String: String] = [:]
+    nonisolated(unsafe) private static var sortKeyRoom = 4096
 
     /// The desktop's fold table, scalar for scalar.
     private static func fold(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
@@ -341,7 +344,7 @@ public enum LibraryCollation {
         // Fold every title once; the comparator below runs O(n log n) times per group. Only
         // these three sorts read a title.
         let readsTitles = sort == .title || sort == .platform || sort == .store
-        let titleKeys = readsTitles ? games.map { sortKey($0.title) } : []
+        let titleKeys = readsTitles ? games.map { sortKey($0.title, shelf: games.count) } : []
         // Every comparator falls back to the index, so equal keys keep the host's order rather
         // than an arbitrary one — and the result is the same whether or not `sorted` is stable.
         func precedes(_ a: Int, _ b: Int) -> Bool {

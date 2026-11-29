@@ -242,7 +242,8 @@ final class HostStore: ObservableObject {
                 if !probedOnline.contains(id) { probedOnline.insert(id) }
             }
         }
-        probedOnline = online
+        // An unchanged set publishes nothing: every screen watching the store redraws on a publish.
+        if online != probedOnline { probedOnline = online }
     }
 
     /// Presence while a home is on screen, touch or console: a sweep every `presencePeriod`, each
