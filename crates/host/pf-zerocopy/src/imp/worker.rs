@@ -32,8 +32,8 @@ const FD_CACHE_CAP: usize = 64;
 
 /// Hidden `zerocopy-worker` subcommand. `--fd N` (default 3) is the socket the host `dup2`'d in.
 pub fn run_from_args(args: &[String]) -> Result<()> {
-    // Host execs a pinned exe fd (`ipc::PinnedExe`); kernel comm is that path's basename (an
-    // fd number). Rename so `top`/`pkill` see the worker.
+    // The worker re-executes itself through `/proc/self/exe`, so the kernel names it `exe`.
+    // Rename so `top`/`pkill` see the worker.
     // SAFETY: `PR_SET_NAME` copies at most 16 bytes from the given pointer; the C-string literal
     // is valid, NUL-terminated, and short enough. No pointer is retained past the call.
     unsafe {

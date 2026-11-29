@@ -315,33 +315,18 @@ pub fn run_from_args(args: &[String]) -> Result<()> {
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 1);
     }
-    // The host execs via a pinned `/proc/self/fd/<n>`, so the kernel would name us
-    // after a meaningless fd number.
+    // The worker re-executes itself through `/proc/self/exe`, so the kernel names it `exe`.
 
     // SAFETY: `PR_SET_NAME` copies at most 16 bytes from the given pointer; the C-string literal is
     // valid, NUL-terminated and short enough, and no pointer is retained past the call.
     unsafe {
         libc::prctl(libc::PR_SET_NAME, c"pf-encode-wk".as_ptr());
     }
-    sanitize_env();
     // Real `setpriority`: without `CAP_SYS_NICE`/`RLIMIT_NICE` it is a silent
     // no-op. The worker is single-threaded, so this is the encode thread.
     pf_frame::thread_qos::boost_thread_priority(true);
 
     run(ipc::adopt_spawned_socket(args)?)
-}
-
-/// Drop env this process must not act on. A denylist, not an allowlist: the
-/// Vulkan loader finds ICDs through the environment, so a strict allowlist
-/// leaves the worker with no GPU (NixOS). Strip the priority intent (it arrives
-/// in `Hello`) and the worker path (nothing here spawns a worker).
-fn sanitize_env() {
-    for k in ["PYROWAVE_QUEUE_PRIORITY", "PUNKTFUNK_ENCODE_WORKER"] {
-        // SAFETY: single-threaded — this runs before anything in this process creates a thread,
-        // which is the one situation where mutating the environment is sound (the `getenv` race
-        // `remove_var`'s contract is about needs a second thread).
-        unsafe { std::env::remove_var(k) };
-    }
 }
 
 fn run(sock: OwnedFd) -> Result<()> {

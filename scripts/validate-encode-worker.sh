@@ -585,10 +585,8 @@ stop_spike() {
 # the copy is uncapped by construction — no setcap, no sudo, nothing restored afterwards. The copy
 # is VERIFIED uncapped before use; an unverifiable copy is refused, never assumed.
 #
-# ⚠ It is also the only arm immune to R4: the real capped worker is AT_SECURE, so the dynamic loader
-# ignores LD_LIBRARY_PATH/LD_PRELOAD. On a box propped up by such a loader shim the copy will start
-# and the capped original will not — a v3a PASS beside a v3b spawn failure is that, not a
-# regression.
+# ⚠ Neither arm keeps a loader shim: the worker re-executes itself without LD_LIBRARY_PATH or
+# LD_PRELOAD, and the capped one is AT_SECURE as well. A box that needs such a shim fails both.
 UNCAPPED_COPY=''
 make_uncapped_copy() {
   [ -n "$UNCAPPED_COPY" ] && return 0
