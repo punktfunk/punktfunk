@@ -470,6 +470,7 @@ struct ShotTouchTabs<Hosts: View, Library: View>: View {
                 Tab(String(localized: L10n.hostsTabSettings), systemImage: "gearshape", value: TouchTab.settings) {
                     SettingsView(initialCategory: .display)
                 }
+                Tab(value: TouchTab.search, role: .search) { Color.clear }
             }
             .tabViewStyle(.sidebarAdaptable)
         } else {

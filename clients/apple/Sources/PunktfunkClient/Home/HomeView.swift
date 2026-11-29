@@ -651,24 +651,28 @@ struct TabTitle: ViewModifier {
         self.compact = compact
     }
 
+    /// `compact` switches modifier values, never the view's structure: a size-class change (an
+    /// iPad window resized, a large phone turned) must not rebuild the tab's content.
     func body(content: Content) -> some View {
         #if os(iOS)
-        if #available(iOS 26, *), compact {
+        if #available(iOS 26, *) {
             content
                 .navigationTitle(text)
-                .toolbarTitleDisplayMode(.inline)
-                .toolbar(removing: .title)
+                .toolbarTitleDisplayMode(compact ? .inline : .automatic)
+                .toolbar(removing: compact ? .title : nil)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        // At its own width: the bar clips it otherwise.
-                        Text(text)
-                            .font(.geist(34, .bold, relativeTo: .largeTitle))
-                            .fixedSize()
-                            // Past this size a long title runs into the toolbar's buttons.
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .accessibilityAddTraits(.isHeader)
+                    if compact {
+                        ToolbarItem(placement: .topBarLeading) {
+                            // At its own width: the bar clips it otherwise.
+                            Text(text)
+                                .font(.geist(34, .bold, relativeTo: .largeTitle))
+                                .fixedSize()
+                                // Past this size a long title runs into the toolbar's buttons.
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
                     }
-                    .sharedBackgroundVisibility(.hidden)
                 }
         } else {
             content.navigationTitle(text)
