@@ -253,7 +253,11 @@ enum ShotScenes {
             AnyView(ShotHideForMe(opensMenu: true))
         })
         scenes.append(ShotScene(name: "15h-library-hidden-entry", orientation: .natural, colorScheme: .dark) {
+            #if os(iOS)
+            AnyView(ShotHideForMe(opensCustomize: true))
+            #else
             AnyView(ShotHideForMe())
+            #endif
         })
         scenes.append(ShotScene(name: "15j-library-no-hide", orientation: .natural, colorScheme: .dark) {
             AnyView(ShotHideForMe(hides: false))

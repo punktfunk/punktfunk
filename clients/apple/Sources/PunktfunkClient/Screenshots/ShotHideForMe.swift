@@ -12,6 +12,8 @@ struct ShotHideForMe: View {
     var opensMenu = false
     /// The shelf's profile may hide titles.
     var hides = true
+    /// Opens Customize, which offers the hidden titles on a touch screen.
+    var opensCustomize = false
 
     static let kid = ListedProfile(id: "shot", displayName: "Kid", person: true)
 
@@ -29,7 +31,7 @@ struct ShotHideForMe: View {
             onConnectHost: { _ in }, showHosts: {},
             shotPhase: .catalog(ShotMock.games, running: []),
             shotLayout: "games,desktops,favorites,recent,launchers",
-            shotHides: hides ? Self.kid.displayName : nil)
+            shotHides: hides ? Self.kid.displayName : nil, shotCustomize: opensCustomize)
         .task {
             guard opensMenu else { return }
             try? await Task.sleep(for: .seconds(2))

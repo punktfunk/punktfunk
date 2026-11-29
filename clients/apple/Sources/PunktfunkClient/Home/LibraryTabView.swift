@@ -54,6 +54,8 @@ struct LibraryTabView: View {
     var shotLayout: String?
     var shotFavorites: [String]?
     var shotHides: String?
+    /// Shot harness: opens Customize once the shelf has reported who it hides for.
+    var shotCustomize = false
     #endif
     @ObservedObject private var presets = PresetStore.shared
     @AppStorage(DefaultsKey.libraryShelf) private var shelfID = ""
@@ -68,8 +70,8 @@ struct LibraryTabView: View {
     @State private var showCustomize = false
     /// Reload presses for the shelf (`LibraryView.reloadRequest`).
     @State private var reloadRequest = 0
-    /// The hidden titles are pushed over the shelf. Another shelf closes them.
-    @State private var showHidden = false
+    /// The shelf whose hidden titles are pushed; another shelf mounts with them closed.
+    @State private var hiddenShelf: String?
     /// Customize's hidden-titles row was picked: the push waits for the panel to close.
     @State private var hiddenAfterPanel = false
     /// The profile the shelf may hide titles for, reported by the shelf (`LibraryHidesFor`).
@@ -124,11 +126,22 @@ struct LibraryTabView: View {
             }
         }
         .onChange(of: shelfID) { _, id in if id != pickedID { pickedID = nil } }
-        .onChange(of: shelf?.id) { showHidden = false }
+        #if DEBUG && os(iOS)
+        .task {
+            guard shotCustomize else { return }
+            try? await Task.sleep(for: .seconds(1))
+            showCustomize = true
+        }
+        #endif
         #if os(macOS)
         // The host grid's floor, so the window can't squeeze the Library past it.
         .frame(minWidth: 480, minHeight: 360)
         #endif
+    }
+
+    /// Whether `id`'s hidden titles are pushed.
+    private func hiddenPushed(_ id: String) -> Binding<Bool> {
+        Binding(get: { hiddenShelf == id }, set: { hiddenShelf = $0 ? id : nil })
     }
 
     /// The shelf's view, filtered by `query`. A shelf picked from the filter comes in animated,
@@ -138,7 +151,7 @@ struct LibraryTabView: View {
         var view = LibraryView(
             store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
             onConnect: { onConnectShelf(shelf) }, inTab: true, query: query,
-            isSearch: search != nil, showHidden: $showHidden, reloadRequest: reloadRequest,
+            isSearch: search != nil, showHidden: hiddenPushed(shelf.id), reloadRequest: reloadRequest,
             onConnectHost: onConnectHost, tabHeader: filter(current: shelf, picked: picked),
             animateIn: picked, wake: wake)
         #if DEBUG
@@ -183,7 +196,7 @@ struct LibraryTabView: View {
             .onDisappear {
                 guard hiddenAfterPanel else { return }
                 hiddenAfterPanel = false
-                showHidden = true
+                hiddenShelf = shelf?.id
             }
             #if os(iOS)
             .frame(

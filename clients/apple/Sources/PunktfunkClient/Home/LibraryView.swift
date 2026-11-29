@@ -173,6 +173,8 @@ struct LibraryView: View {
     /// Held back a moment, so a cache that answers at once never flashes a spinner or the
     /// waking note.
     @State private var spinnerDue = false
+    /// A pull's spinner is up (`pull()`).
+    @State private var pulling = false
     /// The tab's sections are up: set on appear, animated only under `animateIn`. A later
     /// `animateIn` with no remount (the current chip picked again) finds it set.
     @State private var entered = false
@@ -297,7 +299,7 @@ struct LibraryView: View {
                 }
             }
             .preference(key: LibraryHidesFor.self, value: hidesFor)
-            .onChange(of: reloadRequest) { reloadToken += 1 }
+            .onChange(of: reloadRequest) { reload() }
             #if os(tvOS)
             // A TV's sheet is a narrow card; the details want the screen.
             .fullScreenCover(item: $detailGame, onDismiss: runAfterDetails) { detailSheet($0) }
@@ -307,13 +309,15 @@ struct LibraryView: View {
             // Before the first frame: a shelf seen this run opens as it was drawn, loading, so the
             // load re-derives its error, wake offer and note. Only a seen shelf builds the loader
             // here: a cold launch's Keychain read can block. A shelf kept behind details stays.
-            // Search takes the seen shelf as it stands, every time, since it runs no watch.
+            // Search takes the seen shelf as it stands, every time, since it runs no watch; with
+            // none (a new profile) it loads a fresh one.
             .onAppear {
                 withAnimation(animateIn && !entered ? .smooth(duration: 0.3) : nil) { entered = true }
                 let seen = Self.shown[shownKey]
                 if artLoader == nil, seen != nil { artLoader = makeArtLoader() }
-                if isSearch, let seen {
-                    shelf = seen
+                if isSearch {
+                    shelf = seen ?? LibraryShelf.State()
+                    if seen == nil { shelf.loading = true }
                     return
                 }
                 guard shelf.games.isEmpty, !keptForDetail else { return }
@@ -362,10 +366,11 @@ struct LibraryView: View {
     }
 
     /// The provenance the stale note states: a waking host only once the spinner hold has
-    /// passed, so a fetch that lands quickly shows no note at all. Search, and a typed filter
-    /// with the keyboard up, state none.
+    /// passed and no pull spins, so a fetch that lands quickly shows no note at all. The search
+    /// tab, and a non-empty filter, show no note.
     private var shownStaleness: LibraryStaleness {
-        if isSearch || !query.isEmpty || (shelf.staleness == .waking && !spinnerDue) { return .none }
+        if isSearch || !query.isEmpty { return .none }
+        if shelf.staleness == .waking, !spinnerDue || pulling { return .none }
         return shelf.staleness
     }
 
@@ -589,7 +594,7 @@ struct LibraryView: View {
                                 }
                             } else if !shelf.games.isEmpty {
                                 ContentUnavailableView {
-                                    Image(systemName: "magnifyingglass")
+                                    Label(L10n.libSearchTitles, systemImage: "magnifyingglass")
                                 } description: {
                                     Text(L10n.libSearchBlurb)
                                 }
@@ -1199,7 +1204,7 @@ struct LibraryView: View {
         } actions: {
             HStack(spacing: 12) {
                 wakeButton
-                Button(L10n.commonRetry) { reloadToken += 1 }
+                Button(L10n.commonRetry) { reload() }
                     .glassProminentButtonStyle()
             }
         }
@@ -1209,7 +1214,7 @@ struct LibraryView: View {
     @ViewBuilder private var wakeButton: some View {
         if shelf.wakeOffered, let wake {
             Button(L10n.hostcardWake) {
-                wake(store.hosts.first { $0.id == host.id } ?? host) { reloadToken += 1 }
+                wake(store.hosts.first { $0.id == host.id } ?? host) { reload() }
             }
             .buttonStyle(.bordered)
         }
@@ -1225,19 +1230,27 @@ struct LibraryView: View {
     }
 
     private var reloadButton: some View {
-        Button { reloadToken += 1 } label: {
+        Button { reload() } label: {
             Label(L10n.libReload, systemImage: "arrow.clockwise")
         }
         .disabled(shelf.loading)
     }
 
-    #if os(iOS) || os(visionOS)
-    /// Pull-to-refresh: the view's task reloads, and the pull's spinner lasts until the fetch
-    /// lands, 90 s at most. A pull while a load runs adds nothing.
-    private func pull() async {
-        guard !shelf.loading else { return }
+    /// Loads the shelf again, marked loading first: search loads only a shelf that is loading.
+    private func reload() {
         shelf.loading = true
         reloadToken += 1
+    }
+
+    #if os(iOS) || os(visionOS)
+    /// Pull-to-refresh: the view's task reloads, and the pull's spinner lasts until the fetch
+    /// lands, 90 s at most. A pull while a load runs adds nothing. While it spins it is the
+    /// waking note, so the note shows only if the host does not answer.
+    private func pull() async {
+        guard !shelf.loading else { return }
+        pulling = true
+        defer { pulling = false }
+        reload()
         let deadline = ContinuousClock.now + .seconds(90)
         while shelf.loading, !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
