@@ -49,6 +49,11 @@ struct LibraryTabView: View {
     @ObservedObject private var presets = PresetStore.shared
     @AppStorage(DefaultsKey.libraryShelf) private var shelfID = ""
     @AppStorage(DefaultsKey.defaultHost) private var defaultHostID = ""
+    /// The shelf last picked from the host filter. Only that pick animates its shelf in and
+    /// reopens the filter where it was; any other change of shelf clears it.
+    @State private var pickedID: String?
+    /// The filter row's leading chip, so the row rebuilt with each shelf opens where it was.
+    @State private var chipAnchor: String?
 
     /// Every shelf there is: each paired host, then each preset pinned to it.
     private var shelves: [LibraryTarget] {
@@ -75,35 +80,43 @@ struct LibraryTabView: View {
                 LibraryNoHostView(showHosts: showHosts)
             }
         }
+        .onChange(of: shelfID) { _, id in if id != pickedID { pickedID = nil } }
         #if os(macOS)
         // The host grid's floor, so the window can't squeeze the Library past it.
         .frame(minWidth: 480, minHeight: 360)
         #endif
     }
 
+    /// The shelf's view. A shelf picked from the filter comes in animated, any other at once.
     private func library(_ shelf: LibraryTarget) -> LibraryView {
+        let picked = pickedID == shelf.id
         #if DEBUG
-        LibraryView(
+        return LibraryView(
             store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
             onConnect: { onConnectShelf(shelf) }, inTab: true, onConnectHost: onConnectHost,
-            tabHeader: filter(current: shelf), wake: wake, shotPhase: shotPhase)
+            tabHeader: filter(current: shelf, picked: picked), animateIn: picked, wake: wake,
+            shotPhase: shotPhase)
         #else
-        LibraryView(
+        return LibraryView(
             store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
             onConnect: { onConnectShelf(shelf) }, inTab: true, onConnectHost: onConnectHost,
-            tabHeader: filter(current: shelf), wake: wake)
+            tabHeader: filter(current: shelf, picked: picked), animateIn: picked, wake: wake)
         #endif
     }
 
     /// The host filter, when there is more than one shelf to pick. A pick opens the shelf at its
     /// top: its remembered title is for coming back from a stream, not for switching hosts.
-    private func filter(current: LibraryTarget) -> AnyView? {
+    /// After a pick (`picked`) the row reopens where it was.
+    private func filter(current: LibraryTarget, picked: Bool) -> AnyView? {
         let all = shelves
         guard all.count > 1 else { return nil }
-        return AnyView(ShelfFilter(shelves: all, current: current.id) { id in
+        return AnyView(ShelfFilter(
+            shelves: all, current: current.id, anchor: $chipAnchor, restores: picked
+        ) { id in
             if let picked = all.first(where: { $0.id == id }) {
                 LibraryScrollMemory.forget(hostID: picked.host.id.uuidString)
             }
+            pickedID = id
             shelfID = id
         })
     }
@@ -113,6 +126,10 @@ struct LibraryTabView: View {
 private struct ShelfFilter: View {
     let shelves: [LibraryTarget]
     let current: String
+    /// The row's leading chip, kept across the rebuild each shelf brings.
+    @Binding var anchor: String?
+    /// The row opens at `anchor`; otherwise, or with no anchor yet, on the current chip.
+    let restores: Bool
     let pick: (String) -> Void
     @ObservedObject private var presets = PresetStore.shared
 
@@ -124,11 +141,18 @@ private struct ShelfFilter: View {
                         chip(shelf).id(shelf.id)
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal)
                 .padding(.vertical, chipLift)
             }
-            // The row is rebuilt with each shelf, so bring the current chip back into view.
-            .onAppear { proxy.scrollTo(current) }
+            .scrollPosition(id: $anchor)
+            // A shelf opened anywhere but this row brings its chip into view. The anchor is
+            // dropped first, so its restore cannot win over the scroll.
+            .onAppear {
+                guard anchor == nil || !restores else { return }
+                anchor = nil
+                proxy.scrollTo(current)
+            }
         }
         #if os(tvOS)
         // A full-width target, so a move down from the tab bar's row lands on a chip.
