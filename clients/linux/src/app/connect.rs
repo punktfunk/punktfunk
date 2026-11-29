@@ -185,15 +185,12 @@ impl AppModel {
         }
     }
 
-    /// Starts the connect for a click and files it in its card's flight. An earlier connect of
-    /// that card hands on a wake it armed.
+    /// Starts the connect for a click and files it in its card's flight, in place of an
+    /// earlier one and the wake that one armed.
     fn begin(&mut self, req: ConnectRequest, asleep: bool) {
         let auto_wake = self.store.settings().auto_wake;
         let flight = self.flights.of(&req.card_key());
-        let (connect, start) = match flight.connect.take() {
-            Some(earlier) => earlier.start_over(req, asleep, auto_wake),
-            None => Connect::start(req, asleep, auto_wake),
-        };
+        let (connect, start) = Connect::start(req, asleep, auto_wake);
         // Fire and forget: a routed host never advertises, so the dial goes at once, and only
         // its failure falls into the wake wait. The card menu's Wake stays ungated.
         if start == Start::PacketThenGate {

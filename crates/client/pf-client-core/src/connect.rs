@@ -548,21 +548,6 @@ impl Connect {
         )
     }
 
-    /// Another click on this connect's card before it dialed: [`Connect::start`], and a wake
-    /// this connect armed stays armed when the click arms none.
-    pub fn start_over(
-        self,
-        req: ConnectRequest,
-        asleep: bool,
-        auto_wake: bool,
-    ) -> (Connect, Start) {
-        let (mut next, start) = Connect::start(req, asleep, auto_wake);
-        if next.attempt.wake.is_none() {
-            next.attempt.wake = self.attempt.wake;
-        }
-        (next, start)
-    }
-
     pub fn request(&self) -> &ConnectRequest {
         &self.req
     }
@@ -1471,18 +1456,17 @@ pub(crate) mod tests {
         c.dial(&pin, false, redial);
         assert_eq!(c.on_exit(&ConnectOutcome::Cancelled, None), Silent);
 
-        // A click armed a wake and its dialog was cancelled. GTK keeps one connect per card
-        // across clicks, so the card's next failed dial wakes the host; WinUI drops the wake
-        // with the cancelled connect.
+        // A click armed a wake and its dialog was cancelled. In both shells the card's next
+        // click starts a connect of its own, so its failed dial wakes nothing.
         let next_click: [fn(Connect, ConnectRequest) -> Connect; 2] = [
-            |earlier, req| earlier.start_over(req, false, true).0,
+            |_, req| Connect::start(req, false, true).0,
             |_, req| Connect::start(req, false, true).0,
         ];
         let got = next_click.map(|click| {
             let earlier = Connect::start(card(), true, true).0;
             fail(&mut click(earlier, card()))
         });
-        assert_eq!(got, [Wake, banner.clone()], "GTK, WinUI");
+        assert_eq!(got, [banner.clone(), banner.clone()], "GTK, WinUI");
 
         // What a pairing surface offers beside the PIN where it opens outside the gate. GTK
         // offers a PIN alone. The WinUI pair page offers what its opener hands it: the route's
