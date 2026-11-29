@@ -198,6 +198,18 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 			empty: {},
 			fileName: "verdicts.json",
 		});
+		// True from a verdicts write until it lands: after a failed write the Ref is ahead of the file.
+		let unsaved = false;
+		const saveVerdicts = (f: Parameters<typeof verdicts.update>[0]) => {
+			unsaved = true;
+			return verdicts.update(f).pipe(
+				Effect.tap(() =>
+					Effect.sync(() => {
+						unsaved = false;
+					}),
+				),
+			);
+		};
 		const pins = yield* makeCacheStore({
 			schema: Pins,
 			empty: {},
@@ -283,7 +295,12 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 					),
 				{ concurrency, discard: true },
 			);
-			yield* verdicts.update(() => next);
+			// A round that looked nothing up and dropped nothing leaves the file alone, unless the
+			// last write failed.
+			const unchanged =
+				Object.keys(next).length === Object.keys(cached).length &&
+				Object.entries(next).every(([id, v]) => cached[id] === v);
+			if (!unchanged || unsaved) yield* saveVerdicts(() => next);
 			const entries = want
 				.flatMap((e) => {
 					const found = next[e.id]?.found;
@@ -438,7 +455,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 					const v = await run(
 						resolve(entry, cfg, key ?? undefined, Date.now()),
 					);
-					await run(verdicts.update((all) => ({ ...all, [entryId]: v })));
+					await run(saveVerdicts((all) => ({ ...all, [entryId]: v })));
 					await run(resync("manual"));
 					return json({ match: v.match, pinned: key !== null });
 				}
