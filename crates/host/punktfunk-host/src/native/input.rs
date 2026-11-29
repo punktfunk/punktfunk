@@ -741,8 +741,15 @@ impl PadAudioSlots {
         }
     }
 
-    /// Signal every streamer first so they wind down concurrently, then join.
-    /// Worst case is one ~5 s quiet-endpoint timeout, inside the session's 10 s
+    /// Stop every streamer, each reaped on its own detached thread, for a live session.
+    fn stop_each(&mut self) {
+        for idx in 0..self.slots.len() {
+            self.stop(idx);
+        }
+    }
+
+    /// Session end only: signal every streamer first so they wind down concurrently, then
+    /// join. Worst case is one ~5 s quiet-endpoint timeout, inside the session's 10 s
     /// side-thread grace — not one timeout per pad.
     fn stop_all(&mut self) {
         for s in self.slots.iter().flatten() {
@@ -1381,7 +1388,7 @@ impl InputLoop {
             Some(slot) => {
                 tracing::info!(slot, "gamepad: this session's pads share a player");
                 self.pads.unplug_all(&self.wire);
-                self.pad_streams.stop_all();
+                self.pad_streams.stop_each();
                 self.joined = Some(slot);
             }
             None => {
