@@ -43,8 +43,6 @@ const UNDELIVERED_SWEEP: std::time::Duration = std::time::Duration::from_millis(
 pub(in crate::linux) enum PwCtl {
     /// Stop the loop; the thread unwinds.
     Quit,
-    /// Raise a wake edge with no frame behind it: the consumer's arrival wait ends now.
-    Poke,
 }
 
 /// The loop thread's ends of what it shares with the capturer: frames go out through `queue`
@@ -52,7 +50,8 @@ pub(in crate::linux) enum PwCtl {
 pub(super) struct LoopEnds {
     /// Arrivals awaiting their renders. A consumer that falls behind loses the oldest.
     pub(super) queue: FrameQueue,
-    pub(super) wake: SyncSender<()>,
+    /// The only strong reference: the consumer sees the channel close when the loop ends.
+    pub(super) wake: Arc<SyncSender<()>>,
     pub(super) viewers: Arc<super::share::Viewers>,
     pub(super) shared: StreamShared,
     pub(super) cursor_slot: CursorSlot,
@@ -80,12 +79,7 @@ pub(super) fn pipewire_thread(
     let quit_seen = Rc::new(Cell::new(false));
     let _quit_attach = {
         let (quit_loop, seen) = (mainloop.clone(), quit_seen.clone());
-        // This clone dies with the thread, like the one `.process` holds: the consumer
-        // still sees the channel close when the loop ends.
-        let (poke_wake, viewers) = (ends.wake.clone(), ends.viewers.clone());
-        quit_rx.attach(loop_, move |ctl| {
-            on_ctl(ctl, &quit_loop, &seen, &poke_wake, &viewers)
-        })
+        quit_rx.attach(loop_, move |ctl| on_ctl(ctl, &quit_loop, &seen))
     };
     let context = pw::context::ContextRc::new(&mainloop, None).context("pw Context")?;
     let core = connect_core(&context, fd)?;
@@ -162,25 +156,12 @@ pub(super) fn pipewire_thread(
 }
 
 /// The capturer's control channel, on the loop thread.
-fn on_ctl(
-    ctl: PwCtl,
-    mainloop: &pw::main_loop::MainLoopRc,
-    quit_seen: &Cell<bool>,
-    wake: &SyncSender<()>,
-    viewers: &super::share::Viewers,
-) {
+fn on_ctl(ctl: PwCtl, mainloop: &pw::main_loop::MainLoopRc, quit_seen: &Cell<bool>) {
     match ctl {
         PwCtl::Quit => {
             tracing::debug!("pipewire: quit signal received — stopping capture loop");
             quit_seen.set(true);
             mainloop.quit();
-        }
-        // A full channel already holds an edge; the consumer wakes either way.
-        PwCtl::Poke => {
-            let _ = wake.try_send(());
-            if viewers.fanned() {
-                viewers.wake_joined();
-            }
         }
     }
 }
@@ -1880,6 +1861,7 @@ mod callbacks {
         fn new() -> Rig {
             static IDENTITY: AtomicU64 = AtomicU64::new(0x5e55_1200_0000);
             let (wake, _wake) = std::sync::mpsc::sync_channel(1);
+            let wake = Arc::new(wake);
             let (requeue, _requeue) = pipewire::channel::channel::<()>();
             let health = pf_zerocopy::zero_copy_health(IDENTITY.fetch_add(1, Relaxed));
             let shared = StreamShared::new(health);

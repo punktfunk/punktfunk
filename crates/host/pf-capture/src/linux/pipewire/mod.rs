@@ -118,7 +118,7 @@ struct UserData {
     modifier: u64,
     /// Arrivals awaiting their renders; write only through [`UserData::publish`].
     queue: FrameQueue,
-    wake: SyncSender<()>,
+    wake: std::sync::Arc<SyncSender<()>>,
     /// Every capturer this stream feeds; `queue` and `wake` are its opener's.
     viewers: std::sync::Arc<share::Viewers>,
     shared: super::StreamShared,

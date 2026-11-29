@@ -231,6 +231,8 @@ pub(super) struct ShareKey {
 /// capturer drops this.
 pub(super) struct StreamCore {
     pub(super) ctl: Option<::pipewire::channel::Sender<PwCtl>>,
+    /// The opener's wake sender, for a nudge. The loop thread holds the only strong one.
+    pub(super) poke_wake: Weak<SyncSender<()>>,
     pub(super) join: Mutex<Option<JoinHandle<()>>>,
     pub(super) viewers: Arc<Viewers>,
     pub(super) shared: StreamShared,

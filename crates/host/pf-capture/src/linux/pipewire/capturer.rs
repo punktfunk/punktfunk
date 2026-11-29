@@ -358,6 +358,8 @@ fn spawn_pipewire(
     // because the queue holds the frames.
     let queue = FrameQueue::default();
     let (wake_tx, wake_rx) = sync_channel::<()>(1);
+    let wake_tx = Arc::new(wake_tx);
+    let poke_wake = Arc::downgrade(&wake_tx);
     // Portal-fd vs virtual-output with the same node number are different sources.
     let identity = u64::from(node_id) | (u64::from(fd.is_some()) << 32);
     let shared = StreamShared::new(pf_zerocopy::zero_copy_health(health_identity(
@@ -459,6 +461,7 @@ fn spawn_pipewire(
         .context("spawn pipewire thread")?;
     let core = Arc::new(StreamCore {
         ctl: Some(quit_tx),
+        poke_wake,
         join: std::sync::Mutex::new(Some(join)),
         viewers,
         shared,
@@ -577,13 +580,22 @@ impl Capturer for PortalCapturer {
 }
 
 impl PortalCapturer {
-    /// Sets the nudge (`encoded`: an access unit, else a poke), then has the loop thread send
-    /// the wake edge. `None` without a loop thread to send it.
+    /// Sets the nudge (`encoded`: an access unit, else a poke), then sends a wake edge to
+    /// the opener and every joined viewer. `None` without a loop thread. Once the thread
+    /// ended the weak sender is dead and the nudge sends nothing.
     fn nudge(&self, encoded: bool) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        let (nudges, ctl) = (self.nudges.clone(), self.core.as_ref()?.ctl.clone()?);
+        let core = self.core.as_ref().filter(|c| c.ctl.is_some())?;
+        let (nudges, wake) = (self.nudges.clone(), core.poke_wake.clone());
+        let viewers = core.viewers.clone();
         Some(Arc::new(move || {
             nudges.flag(encoded).store(true, Ordering::Relaxed);
-            let _ = ctl.send(PwCtl::Poke);
+            // A full channel already holds an edge; the consumer wakes either way.
+            if let Some(wake) = wake.upgrade() {
+                let _ = wake.try_send(());
+            }
+            if viewers.fanned() {
+                viewers.wake_joined();
+            }
         }))
     }
 }
@@ -1162,6 +1174,7 @@ mod status_reader_tests {
             node_id: 7,
             core: Some(Arc::new(StreamCore {
                 ctl: None,
+                poke_wake: std::sync::Weak::new(),
                 join: std::sync::Mutex::new(Some(join)),
                 viewers: Default::default(),
                 shared: shared.clone(),
