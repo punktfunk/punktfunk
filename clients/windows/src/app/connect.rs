@@ -104,11 +104,11 @@ fn ask_then_connect(
     let fp = pin
         .map(|p| trust::hex(&p))
         .or_else(|| target.host.asked().map(str::to_string));
-    let saved = KnownHosts::load()
+    let record = KnownHosts::load()
         .resolve(fp.as_deref(), &target.host.addr, target.host.port)
         .filter(|h| h.paired)
-        .map(|h| h.profile.clone());
-    let Some(saved) = saved else {
+        .cloned();
+    let Some(record) = record else {
         let dial = WhoPlays {
             profile: Some(target.profile.clone()),
             ..WhoPlays::default()
@@ -120,7 +120,7 @@ fn ask_then_connect(
     profiles::then_connect(
         ctx,
         target,
-        saved,
+        record,
         pin,
         set_screen,
         set_status,
@@ -152,11 +152,12 @@ fn redial_profile(
         .name("pf-profiles".into())
         .spawn(move || {
             let target = connect.request().clone();
-            let Some(row) = profiles::relisted(&ctx, &target, pin, &id) else {
+            let relisted = profiles::relisted(&ctx, &target, pin, &id);
+            let pf_client_core::profiles::Relisted::Listed(row) = relisted else {
                 return give_up();
             };
             let (ctx2, ss2, st2, id) = (ctx.clone(), ss.clone(), st.clone(), row.id.clone());
-            profiles::seat_then(&ctx, target, pin, &ss, &st, Some(row), move |unlock| {
+            profiles::seat_then(&ctx, target, pin, &ss, &st, Some(*row), move |unlock| {
                 let dial = WhoPlays {
                     profile: Some(Some(id)),
                     redial: true,

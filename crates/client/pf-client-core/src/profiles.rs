@@ -995,7 +995,7 @@ mod tests {
         }
 
         // A late list with a saved pick dials it by its id, so a refusal as unknown reads the
-        // list again before the pick goes. Both shells name it.
+        // list again before the pick goes.
         let saved = host(Some(&kid));
         let Ask::Dial { send, .. } = ask(Some(&saved), None, late).0 else {
             panic!("a late list dials");
@@ -1008,23 +1008,20 @@ mod tests {
             host: HostTarget::from(&saved),
             ..ConnectRequest::default()
         };
-        let exits = [Some(send.clone()), Some(send)].map(|profile| {
-            let mut c = Connect::start(req.clone(), false, true);
-            let who = WhoPlays {
-                profile,
-                ..WhoPlays::default()
-            };
-            c.dial(&pin, false, who);
-            c.on_exit(&refused, None)
-        });
+        let mut c = Connect::start(req, false, true);
+        let who = WhoPlays {
+            profile: Some(send),
+            ..WhoPlays::default()
+        };
+        c.dial(&pin, false, who);
         let again = ExitRoute::RedialProfile {
             id: "kid".into(),
             msg: "no".into(),
         };
         assert_eq!(
-            exits,
-            [again.clone(), again],
-            "a refusal after a late list: GTK, WinUI"
+            c.on_exit(&refused, None),
+            again,
+            "a refusal after a late list"
         );
 
         // A saved pick the host no longer lists opens the picker, and the decision drops it. GTK

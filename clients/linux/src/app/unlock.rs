@@ -4,7 +4,7 @@
 //! prompt's one switch is "Stay signed in on this device".
 
 use super::*;
-use pf_client_core::profiles;
+use pf_client_core::profiles::{self, Relisted};
 use pf_client_core::unlock::{self, Gate};
 use pf_l10n::{client, common};
 use punktfunk_core::quic::v2::msg::Zeroizing;
@@ -83,16 +83,15 @@ impl AppModel {
         let key = req.card_key();
         self.flights.release(&key);
         self.hosts.emit(HostsMsg::SetSession(key, None));
-        let rows = listed.flatten().unwrap_or_default();
-        match profiles::find(&rows, &id) {
-            Some(row) => {
+        match profiles::relist(&id, || listed) {
+            Relisted::Listed(row) => {
                 let error = match unlock::after_refusal(row.unlock, None, sent, error) {
                     Gate::Prompt { error } => error,
                     Gate::Dial | Gate::Key => None,
                 };
-                self.unlock_prompt(req, fp_hex, row.clone(), false, error, sender)
+                self.unlock_prompt(req, fp_hex, *row, false, error, sender)
             }
-            None => self
+            Relisted::Gone => self
                 .hosts
                 .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
                     trust::connect_reject_message(
