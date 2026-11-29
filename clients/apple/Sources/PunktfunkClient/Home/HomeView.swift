@@ -509,55 +509,28 @@ struct HomeView: View {
     /// there is a list to arrange.
     private var showsArrangeMenu: Bool { store.hosts.count > 1 }
 
-    /// Sort and group, as two inline pickers in one menu — both are about the same list, and
-    /// splitting them across two toolbar items would say otherwise. A Vision Pro draws no inline
-    /// picker titles, so there each list sits under its heading (`MenuChoices`), and the button is
-    /// a circle, like its neighbours.
+    /// Sort and group as two submenu rows in one menu — both are about the same list, and
+    /// splitting them across two toolbar items would say otherwise.
     private var arrangeMenu: some View {
         Menu {
-            #if os(visionOS)
             MenuChoices(
                 title: String(localized: L10n.hostsSort),
+                symbol: "arrow.up.arrow.down",
                 choices: HostSort.allCases.map {
                     MenuChoice(label: $0.label, symbol: $0.symbol, tag: $0.rawValue)
                 },
                 selection: $sortRaw)
             MenuChoices(
                 title: String(localized: L10n.hostsGroup),
+                symbol: "rectangle.3.group",
                 choices: HostGrouping.allCases.map {
                     MenuChoice(label: $0.label, symbol: $0.symbol, tag: $0.rawValue)
                 },
                 selection: $groupingRaw)
-            #else
-            Picker(L10n.hostsSort, selection: $sortRaw) {
-                ForEach(HostSort.allCases) { option in
-                    Label(option.label, systemImage: option.symbol).tag(option.rawValue)
-                }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Picker(L10n.hostsGroup, selection: $groupingRaw) {
-                ForEach(HostGrouping.allCases) { option in
-                    Label(option.label, systemImage: option.symbol).tag(option.rawValue)
-                }
-            }
-            .pickerStyle(.inline)
-            #endif
         } label: {
-            Label(L10n.hostsArrange, systemImage: "line.3.horizontal.decrease.circle")
+            Label(L10n.hostsArrange, systemImage: "line.3.horizontal.decrease")
         }
-        #if os(visionOS)
-        // The menu indicator widened it to a capsule.
-        .menuIndicator(.hidden)
-        .buttonBorderShape(.circle)
-        #endif
-        #if os(macOS)
-        // A Menu draws its label in the ACCENT colour where a Button draws it in the label
-        // colour, so next to Add Host and Settings it would stand out. macOS only: on iOS
-        // every toolbar item is accent-tinted, and pinning this one to primary would make it
-        // the odd one out there instead.
-        .tint(.primary)
-        #endif
+        .viewOptionsMenuStyle()
     }
     #endif
 
@@ -633,35 +606,51 @@ struct MenuChoice: Identifiable {
     var id: String { tag }
 }
 
-/// A sort or group list in a menu, under its heading. A Vision Pro drops a section's heading over
-/// a picker and repeats it over a submenu, so there the options are checkmark rows of their own.
+/// A sort or group list in a menu: a submenu row showing the current value, with the options
+/// inside. tvOS has no submenus, so there the list sits under its heading.
 struct MenuChoices: View {
     let title: String
+    let symbol: String
     let choices: [MenuChoice]
     @Binding var selection: String
 
     var body: some View {
+        #if os(tvOS)
         Section(title) {
-            #if os(visionOS)
-            ForEach(choices) { choice in
-                Toggle(isOn: Binding(
-                    get: { selection == choice.tag },
-                    set: { if $0 { selection = choice.tag } })
-                ) { label(choice) }
-            }
-            #else
-            Picker(title, selection: $selection) {
-                ForEach(choices) { label($0).tag($0.tag) }
-            }
-            #endif
+            Picker(title, selection: $selection) { options }
         }
+        #else
+        Picker(selection: $selection) {
+            options
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .pickerStyle(.menu)
+        #endif
     }
 
-    @ViewBuilder private func label(_ choice: MenuChoice) -> some View {
-        if let symbol = choice.symbol {
-            Label(choice.label, systemImage: symbol)
-        } else {
-            Text(choice.label)
+    private var options: some View {
+        ForEach(choices) { choice in
+            if let symbol = choice.symbol {
+                Label(choice.label, systemImage: symbol).tag(choice.tag)
+            } else {
+                Text(choice.label).tag(choice.tag)
+            }
         }
+    }
+}
+
+extension View {
+    /// The sort/group button sits in the toolbar next to plain buttons and looks like them.
+    func viewOptionsMenuStyle() -> some View {
+        #if os(macOS)
+        // A Menu draws its label in the accent colour; a Button draws it in the label colour.
+        tint(.primary)
+        #elseif os(visionOS)
+        // The menu indicator would widen the button to a capsule.
+        menuIndicator(.hidden).buttonBorderShape(.circle)
+        #else
+        self
+        #endif
     }
 }

@@ -1055,16 +1055,17 @@ struct LibraryView: View {
 
     /// Sort and group for the plain grid — the console's bar, as a menu. The sort is the shared
     /// key (`LibrarySortKey`); the grouping is this grid's own (sections stand in for the
-    /// console's Collections place). Each list sits under its heading (`MenuChoices`): a menu
-    /// lists a picker's options without its title.
+    /// console's Collections place). Each list is a submenu row (`MenuChoices`).
     private var sortMenu: some View {
         Menu {
             MenuChoices(
                 title: String(localized: L10n.libSort),
+                symbol: "arrow.up.arrow.down",
                 choices: LibrarySortKey.all.map { MenuChoice(label: $0.label, tag: $0.stored) },
                 selection: $sortRaw)
             MenuChoices(
                 title: String(localized: L10n.libGroup),
+                symbol: "rectangle.3.group",
                 choices: [
                     MenuChoice(label: String(localized: L10n.libGroupNone), tag: ""),
                     MenuChoice(label: String(localized: L10n.libGroupPlatform), tag: "platform"),
@@ -1072,13 +1073,9 @@ struct LibraryView: View {
                 ],
                 selection: $groupByRaw)
         } label: {
-            Label(L10n.libSortGroup, systemImage: "line.3.horizontal.decrease.circle")
+            Label(L10n.libSortGroup, systemImage: "line.3.horizontal.decrease")
         }
-        #if os(visionOS)
-        // A circle like the toolbar's other buttons; the indicator widened it to a capsule.
-        .menuIndicator(.hidden)
-        .buttonBorderShape(.circle)
-        #endif
+        .viewOptionsMenuStyle()
     }
 
     /// The loader this shelf's posters draw with: canned art for the screenshot shelf and the
