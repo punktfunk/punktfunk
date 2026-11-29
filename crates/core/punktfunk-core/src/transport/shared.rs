@@ -235,6 +235,8 @@ pub struct ClientMedia {
     peer: Peer,
     /// The uplink's QoS mark, held for the host's lifetime (a dropped Windows flow unmarks).
     qos: Mutex<Option<super::QosFlow>>,
+    /// The demux queue's sending end, for [`Self::waker`].
+    wake: SyncSender<RecvBatch>,
 }
 
 /// Connect the socket to its host again on a fresh route, so XNU picks the source address for
@@ -283,6 +285,15 @@ fn drop_cached_route(_: &UdpSocket) -> std::io::Result<()> {
 impl ClientMedia {
     pub fn stats(&self) -> &Arc<SharedStats> {
         &self.stats
+    }
+
+    /// Ends a [`Transport::wait_owned`] in progress, or the next one, without a datagram: it
+    /// queues an empty batch, which the session reads past.
+    pub fn waker(&self) -> impl Fn() + Send + Sync + 'static {
+        let wake = self.wake.clone();
+        move || {
+            let _ = wake.try_send(RecvBatch::single(Vec::new()));
+        }
     }
 
     /// Accept media from `host` only, and mark what goes up to it (input, acks, the mic) as
@@ -350,7 +361,7 @@ pub fn client_socket(bind: SocketAddr) -> std::io::Result<(Arc<ClientSocket>, Cl
         socket: socket.clone(),
         state: state.clone(),
         quic: quic.clone(),
-        media: tx,
+        media: tx.clone(),
         pool,
         stats: stats.clone(),
         peer: peer.clone(),
@@ -377,6 +388,7 @@ pub fn client_socket(bind: SocketAddr) -> std::io::Result<(Arc<ClientSocket>, Cl
             #[cfg(target_vendor = "apple")]
             peer,
             qos: Mutex::new(None),
+            wake: tx,
         },
     ))
 }
@@ -1067,6 +1079,25 @@ impl Transport for MediaSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The waker ends a wait in progress with an empty batch, which holds no datagram.
+    #[test]
+    fn the_waker_ends_a_wait_without_a_datagram() {
+        let (_socket, media) = client_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+        let wake = media.waker();
+        let waking = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            wake();
+        });
+        let started = Instant::now();
+        let batch = media.wait_owned(Duration::from_secs(10)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wake ended the wait"
+        );
+        assert_eq!(batch.map(|b| b.remaining(0)), Some(0));
+        waking.join().unwrap();
+    }
 
     #[test]
     fn a_refused_call_logs_once_then_waits_a_second() {

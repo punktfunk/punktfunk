@@ -229,6 +229,7 @@ async fn dial(
         }
     });
     *args.shared.reconnect.lock().unwrap() = Some(Box::new(reconnect));
+    *args.shared.pump_wake.lock().unwrap() = Some(Box::new(media.waker()));
     // Inner future so a failure can read `conn.close_reason()`: a typed application
     // close is `Rejected`, not the generic transport error the failed read produces.
     let handshake = async {

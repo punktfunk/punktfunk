@@ -63,6 +63,8 @@ pub(crate) struct ClientShared {
     /// Re-picks the source address of the socket the session runs on after the device's path
     /// changed. Every dial replaces it: a redirect dials twice and keeps the second.
     pub(crate) reconnect: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Ends the data pump's wait between datagrams ([`Self::wake_pump`]). Every dial replaces it.
+    pub(crate) pump_wake: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     /// The host answered `Pending`: its operator is deciding about this device.
     pub(crate) pending: AtomicBool,
     /// Keyframe asks sent; the pump drains them per report window as the ABR recovery signal.
@@ -174,6 +176,7 @@ impl ClientShared {
             feedback: Mutex::default(),
             feedback_tx: std::sync::OnceLock::new(),
             reconnect: Mutex::new(None),
+            pump_wake: Mutex::new(None),
             pending: AtomicBool::new(false),
             recovery_kf: AtomicU32::new(0),
             starved_kf: AtomicU32::new(0),
@@ -226,6 +229,38 @@ impl ClientShared {
         }
     }
 
+    /// End the data pump's wait, so a timer armed on another thread runs on its 1 ms clock
+    /// from now: an ask's next copy, a freeze, a deferred RFI.
+    pub(crate) fn wake_pump(&self) {
+        if let Some(wake) = self.pump_wake.lock().unwrap().as_ref() {
+            wake();
+        }
+    }
+
+    /// Fold one recovery event under the lock and send what it asks for. A `report` makes the
+    /// driver's gate live from the first one; the pump's tick then asks for it. A step that
+    /// leaves the tick something to do by a deadline wakes the pump.
+    pub(crate) fn recovery_step(
+        &self,
+        ev: super::RecoveryEvent,
+        report: bool,
+    ) -> super::recovery::RecoveryStep {
+        let (step, armed) = {
+            let mut r = self.recovery.lock().unwrap();
+            if report {
+                r.engage(self.frames_dropped.load(Ordering::Relaxed));
+            }
+            let was = r.pending();
+            let step = r.step(ev, Instant::now());
+            (step, !was && r.pending())
+        };
+        if armed {
+            self.wake_pump();
+        }
+        super::send_recovery(self, step.ask);
+        step
+    }
+
     /// Ask for a keyframe, counted in `recovery_kf`. Every keyframe ask leaves here or through
     /// [`Self::ask_starved_keyframe`], so these two count them.
     pub(crate) fn ask_keyframe(&self) {
@@ -247,6 +282,7 @@ impl ClientShared {
             .unwrap()
             .ask(None, true, Instant::now());
         self.send_feedback(&fb);
+        self.wake_pump();
     }
 
     /// Ask the host to send a frame's missing shards again.
@@ -279,6 +315,7 @@ impl ClientShared {
             .unwrap()
             .ask(Some((first, last)), false, Instant::now());
         self.send_feedback(&ask);
+        self.wake_pump();
     }
 }
 

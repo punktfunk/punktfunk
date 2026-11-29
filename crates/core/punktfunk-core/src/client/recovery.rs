@@ -318,6 +318,12 @@ impl RecoveryDriver {
         self.own = false;
     }
 
+    /// The pump's tick owes something by a deadline: the freeze's backstop, or a range the
+    /// throttle deferred.
+    pub(crate) fn pending(&self) -> bool {
+        self.gate.as_ref().is_some_and(ReanchorGate::is_holding) || self.rfi.pending.is_some()
+    }
+
     /// The freeze's arm count; `0` with no gate.
     pub(crate) fn arms(&self) -> u64 {
         self.gate.as_ref().map_or(0, ReanchorGate::arms)
@@ -777,6 +783,11 @@ impl FeedbackOut {
             acked: Some(acked),
             ..self.levels()
         })
+    }
+
+    /// An ask is open, so [`Self::resend`] has a copy coming due.
+    pub(crate) fn asking(&self) -> bool {
+        self.open.is_some()
     }
 
     /// The open ask's next copy, when one is due. An ask nothing answered closes at

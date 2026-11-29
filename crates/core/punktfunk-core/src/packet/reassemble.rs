@@ -333,6 +333,11 @@ impl Reassembler {
         self.pending_partial.take()
     }
 
+    /// A partial is parked for [`Self::take_partial`].
+    pub fn partial_pending(&self) -> bool {
+        self.pending_partial.is_some()
+    }
+
     /// The frame a NACK is out for: a newer frame does not hand it up, since its resend may
     /// still land.
     pub fn set_partial_hold(&mut self, frame: Option<u32>) {
