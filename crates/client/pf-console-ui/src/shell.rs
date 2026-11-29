@@ -389,6 +389,9 @@ pub(crate) struct Shell {
     /// Host title of the last connect. [`Self::session_reconnecting`] has no
     /// `Launch` of its own, so nothing else can name the host.
     last_connect_title: Option<String>,
+    /// How far a takeover's field was up in the last frame drawn, 0 with none. The next
+    /// phase of a connect starts from it.
+    field_up: f64,
     /// The wake card, as the shared slot holds it. [`Self::send_cmd`] raises the slot with
     /// the `Wake`, so input is gated in the same press.
     wake: Option<WakeStatus>,
@@ -517,6 +520,7 @@ impl Shell {
             locked: None,
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
+            field_up: 0.0,
             wake: None,
             speed: None,
             speed_view: overlays::SpeedView::default(),
@@ -752,6 +756,7 @@ impl Shell {
         self.collect_pictures();
         self.home_shelf();
         self.games_follow_pick();
+        self.hold_once_listed();
         self.tick_launch();
         self.tick_downloads();
         self.settle_focus();
@@ -943,11 +948,6 @@ impl Shell {
                 self.wake = None;
                 if let Some(Some(intent)) = intent {
                     self.start_connect(intent);
-                    // Wake takeover was already full-screen; skip the connect
-                    // fade so home does not flash through.
-                    if let Some(c) = self.connect.card_mut() {
-                        c.appear = 1.0;
-                    }
                 }
             }
         }

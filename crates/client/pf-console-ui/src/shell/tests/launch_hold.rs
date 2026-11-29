@@ -756,3 +756,44 @@ fn a_connect_with_no_title_on_this_device_starts_nothing() {
         Some("This is this device's own host — there is nothing to stream.")
     );
 }
+
+/// A connect no press raised covers its screen before the first frame. Its title's hold
+/// comes once the shelf lists it, on the field the card left up.
+#[test]
+fn a_connect_no_press_raised_never_shows_the_shelf() {
+    let (mut s, library, _bus) = on_shelf();
+    s.start_connect_covered(intent("steam:730"));
+    assert_eq!(
+        s.connect.card().map(|c| c.appear),
+        Some(1.0),
+        "the card is whole before a frame is drawn"
+    );
+    frame(&mut s);
+    assert!(!s.holds_stream(), "the shelf does not list the title yet");
+    library.set_games(&library.req(), vec![game("steam:730", "Portal", false)]);
+    s.sync();
+    let hold = s.connect.launching().expect("listed, it gets its hold");
+    assert_eq!(hold.ground, 1.0, "the field stays up under the hold");
+    assert!(hold.from.is_empty(), "no tile shows for the cover to leave");
+    assert!(s.holds_stream());
+}
+
+/// A launcher tile listed after its dial keeps the card: the host tracks no launcher.
+#[test]
+fn a_launcher_listed_after_the_dial_keeps_its_card() {
+    let (mut s, library, _bus) = on_shelf();
+    s.start_connect(intent("steam:bp"));
+    library.set_games(&library.req(), vec![game("steam:bp", "Big Picture", true)]);
+    s.sync();
+    assert!(s.connect.card().is_some() && !s.holds_stream());
+}
+
+/// A press on a shelf tile still fades its hold in over the shelf, from the tile.
+#[test]
+fn a_press_on_a_tile_fades_its_hold_in() {
+    let (mut s, _library, _bus) = on_shelf();
+    frame(&mut s);
+    s.start_connect(intent("steam:570"));
+    let hold = s.connect.launching().expect("a hold");
+    assert_eq!((hold.appear, hold.ground), (0.0, 0.0));
+}

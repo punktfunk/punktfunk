@@ -189,12 +189,15 @@ object SkiaConsole {
      * the native handle (`0` = the console could not be built; [healthy] is false and the touch
      * UI takes over).
      *
-     * @param pendingLink true when a `punktfunk://` URL is waiting to be routed. Explicit intent
-     *   beats the start-screen policy, and the link is handled after composition — so the console
-     *   must not open a shelf first and make the link the second thing that happens.
+     * @param link a `punktfunk://` URL waiting to be routed, taken here so its connect is up
+     *   before the surface draws a frame: as the entry of the console this call builds, else
+     *   through [handleDeepLink]. A console built on a link it refuses opens on the host list.
      */
-    fun ensure(context: Context, initial: Settings, pendingLink: Boolean = false): Long {
-        if (handle != 0L) return handle
+    fun ensure(context: Context, initial: Settings, link: String? = null): Long {
+        if (handle != 0L) {
+            link?.let { handleDeepLink(it); state.now { entryLink = it } }
+            return handle
+        }
         val app = context.applicationContext
         appContext = app
         services = HostServices(KnownHostStore(app), JniHostNative(app))
@@ -239,7 +242,7 @@ object SkiaConsole {
             .put("settings", ConsoleJson.settings(initial, base))
             .put("presets", JSONArray(ConsoleJson.presets(presets)))
             .put("known_hosts", JSONObject(ConsoleJson.knownHosts(services.store.all())))
-            .put("entry", startEntry(initial, pendingLink, presets))
+            .put("entry", startEntry(initial, link, presets))
         // A phone's own shape leads the Aspect row; a TV's panel is a standard one.
         if (!io.unom.punktfunk.isTvDevice(app)) {
             val (panel, safe) = io.unom.punktfunk.panelScreens(app)
@@ -259,15 +262,20 @@ object SkiaConsole {
 
     /**
      * The console's entry screen: `{}` for the host list, `{"library": row}` for the default
-     * host's shelf, `{"stream": row}` to also dial its desktop. Once per process — this runs
-     * inside [ensure], which returns early on every later call.
+     * host's shelf, `{"stream": row}` to also dial its desktop. A [link] this console dials is
+     * its own entry. Once per process — this runs inside [ensure], which returns early on every
+     * later call.
      */
     private fun startEntry(
         s: Settings,
-        pendingLink: Boolean,
+        link: String?,
         presets: List<StreamPreset>,
     ): JSONObject {
-        if (pendingLink) return JSONObject()
+        if (link != null) {
+            val dial = linkAsk(link) as? LinkAsk.Dial ?: return JSONObject()
+            state.now { entryLink = link }
+            return dial.entry
+        }
         val hosts = services.store.all()
         val start = StartScreen.resolve(s.startIn, s.defaultHost, hosts)
         val host = start.host ?: return JSONObject()
@@ -372,8 +380,7 @@ object SkiaConsole {
         discovery = HostDiscovery.shared(app).also { it.addNetworkListener(onNetworkChanged) }
         resumeDiscovery()
         // Commands from the console, drained on a short cadence once the identity load ends:
-        // a start entry queues its shelf fetch or desktop dial before that, and a cold-start
-        // link waits in `parkedLink`.
+        // a start entry queues its shelf fetch and its connect's profile ask before that.
         main.post(object : Runnable {
             var codeSent = false
 
@@ -384,10 +391,7 @@ object SkiaConsole {
                     codeSent = true
                     id.deviceCode()?.let { NativeBridge.nativeConsoleSetDeviceCode(handle, it) }
                 }
-                if (identities.settled) {
-                    state.now { parkedLink.also { parkedLink = null } }?.let(::handleDeepLink)
-                    drainCommands()
-                }
+                if (identities.settled) drainCommands()
                 main.postDelayed(this, 100)
             }
         })
@@ -492,71 +496,68 @@ object SkiaConsole {
     }
 
     /**
-     * A `punktfunk://` link while the console is up. Named-by-id and pinned is the one-click
-     * contract (the same dial the console's own Launch takes); anything that would need a trust
-     * decision — or that named the host by a guessable label or address — is a notice here. A link
-     * may never establish trust, the console's Pair screen is reached from the host's tile rather
-     * than from a URL, and the console draws no prompt this shell could ask a question through.
-     * A cold start delivers the link before the identity load ends; it waits for that.
+     * A `punktfunk://` link while the console is up: the console re-roots on the link's shelf
+     * and connects, as a press on that card would. The link [ensure] routed is skipped once.
      */
     fun handleDeepLink(url: String) {
         if (handle == 0L) return
-        val app = appContext ?: return
-        if (!identities.settled) {
-            state.now { parkedLink = url }
-            return
+        if (state.now { entryLink.also { entryLink = null } } == url) return
+        when (val ask = linkAsk(url)) {
+            is LinkAsk.Dial -> NativeBridge.nativeConsoleNavigate(handle, ask.entry.toString())
+            is LinkAsk.Notice -> notice(ask.text)
+            null -> {}
         }
-        val parsed = io.unom.punktfunk.kit.link.DeepLinks.parse(url)
-        if (parsed is io.unom.punktfunk.kit.link.DeepLinkResult.Refused) {
-            if (parsed.error != io.unom.punktfunk.kit.link.LinkError.NOT_OUR_SCHEME) {
-                appContext?.let { notice(parsed.message().words(it.resources)) }
-            }
-            return
+    }
+
+    /** What a link asks of the console: the entry that connects it, or why it does not. */
+    private sealed interface LinkAsk {
+        class Dial(val entry: JSONObject) : LinkAsk
+        class Notice(val text: String) : LinkAsk
+    }
+
+    /**
+     * [url] as the console takes it; null for a URL that is not ours. Named-by-id and pinned is
+     * the one-click contract. Anything that would need a trust decision — or that named the host
+     * by a guessable label or address — is a notice: a link may never establish trust, and the
+     * console's Pair screen is reached from the host's tile, not from a URL.
+     */
+    private fun linkAsk(url: String): LinkAsk? {
+        val app = appContext ?: return null
+        fun no(id: Int, vararg args: Any) = LinkAsk.Notice(app.getString(id, *args))
+        val parsed = DeepLinks.parse(url)
+        if (parsed is DeepLinkResult.Refused) {
+            if (parsed.error == io.unom.punktfunk.kit.link.LinkError.NOT_OUR_SCHEME) return null
+            return LinkAsk.Notice(parsed.message().words(app.resources))
         }
-        val link = (parsed as io.unom.punktfunk.kit.link.DeepLinkResult.Parsed).link
+        val link = (parsed as DeepLinkResult.Parsed).link
         if (link.route != io.unom.punktfunk.kit.link.LinkRoute.CONNECT) {
-            notice(app.getString(R.string.link_route_unsupported, link.route.word))
-            return
+            return no(R.string.link_route_unsupported, link.route.word)
         }
-        val presetRef = link.preset
-        if (presetRef != null) {
-            val (_, resolution) = presetStore.resolve(presetRef)
+        // The link's preset rides as the row's pin: the shelf and the connect are that card's.
+        val pin = link.preset?.let { ref ->
+            val (preset, resolution) = presetStore.resolve(ref)
             if (resolution != io.unom.punktfunk.PresetResolution.FOUND) {
-                notice(app.getString(R.string.link_unknown_preset, presetRef))
-                return
+                return no(R.string.link_unknown_preset, ref)
             }
+            preset
         }
-        when (val resolved = io.unom.punktfunk.kit.link.DeepLinks.resolveHost(link, services.store.all())) {
-            is io.unom.punktfunk.kit.link.HostResolution.Record -> {
+        return when (val resolved = DeepLinks.resolveHost(link, services.store.all())) {
+            is HostResolution.Record -> {
                 val kh = resolved.host
-                if (link.pinConflict(kh)) {
-                    notice(app.getString(R.string.link_pin_conflict, kh.name))
-                    return
-                }
-                if (kh.fpHex.isEmpty() || !kh.paired) {
-                    notice(app.getString(R.string.android_link_pair_first, kh.name))
-                    return
-                }
-                if (resolved is io.unom.punktfunk.kit.link.HostResolution.Confirm) {
-                    notice(app.getString(R.string.android_link_by_id_only, kh.name))
-                    return
-                }
-                state.now {
-                    onLaunch(
+                when {
+                    link.pinConflict(kh) -> no(R.string.link_pin_conflict, kh.name)
+                    kh.fpHex.isEmpty() || !kh.paired -> no(R.string.android_link_pair_first, kh.name)
+                    resolved is HostResolution.Confirm -> no(R.string.android_link_by_id_only, kh.name)
+                    else -> LinkAsk.Dial(
                         JSONObject()
-                            .put("addr", kh.address).put("port", kh.port).put("fp_hex", kh.fpHex)
-                            .put("launch", link.launch ?: JSONObject.NULL)
-                            .put("preset", presetRef?.let { presetStore.resolve(it).first?.id } ?: JSONObject.NULL)
-                            .put("request_access", false),
+                            .put("stream", ConsoleJson.hostRow(kh, pin, presetStore.all()))
+                            .put("launch", link.launch ?: JSONObject.NULL),
                     )
                 }
             }
-            is io.unom.punktfunk.kit.link.HostResolution.Unknown ->
-                notice(app.getString(R.string.android_link_host_unpaired))
-            io.unom.punktfunk.kit.link.HostResolution.Ambiguous ->
-                notice(app.getString(R.string.link_ambiguous_host, link.hostRef))
-            io.unom.punktfunk.kit.link.HostResolution.Unresolvable ->
-                notice(app.getString(R.string.link_host_not_saved))
+            is HostResolution.Unknown -> no(R.string.android_link_host_unpaired)
+            HostResolution.Ambiguous -> no(R.string.link_ambiguous_host, link.hostRef)
+            HostResolution.Unresolvable -> no(R.string.link_host_not_saved)
         }
     }
 
@@ -946,8 +947,8 @@ object SkiaConsole {
                     .copy(launchedFromLibrary = launchId != null, libraryPresetId = presetId)
                 // The console learns the dial landed and keeps the screen while its launch hold
                 // waits on the game; `ShowStream` releases the session. Only the shell knows
-                // whether it holds: a link, a desktop and a launcher tile start none. A console
-                // whose render thread died never sends `ShowStream`, so it holds nothing.
+                // whether it holds: a desktop and a launcher tile start none. A console whose
+                // render thread died never sends `ShowStream`, so it holds nothing.
                 NativeBridge.nativeConsoleSessionPhase(handle, 1, "")
                 val take = onConnected
                 when {

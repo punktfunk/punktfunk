@@ -1155,6 +1155,10 @@ fn decode_ahead_is_a_window_of_places() {
         s.art.insert(id, poster.clone());
     }
     assert_eq!(s.art_wanted(), Vec::<String>::new());
+    // A launch hold's cover is wanted wherever its tile sits.
+    let far = s.games[s.view[299]].id.clone();
+    s.keep_cover(&far);
+    assert_eq!(s.art_wanted().first(), Some(&far));
 }
 
 /// First list is always "fresh" on an empty screen; adopted art must survive that, not a later one.

@@ -1161,7 +1161,7 @@ object NativeBridge {
 
     /**
      * Whether the console's launch hold is up: the session it launched waits for its `ShowStream`
-     * action. False for a launch the shell raised no hold for, such as a link's.
+     * action. False for a launch the shell raised no hold for, such as a desktop's.
      */
     external fun nativeConsoleHoldsLaunch(handle: Long): Boolean
 
@@ -1172,7 +1172,10 @@ object NativeBridge {
      */
     external fun nativeConsoleTakeUnlock(handle: Long, stays: BooleanArray): ByteArray?
 
-    /** Re-root the console: `{}` = Home, `{"library": <HostRow>}` = that host's shelf over Home. */
+    /**
+     * Re-root the console: `{}` = Home, `{"library": <HostRow>}` = that host's shelf,
+     * `{"stream": <HostRow>}` = the shelf plus a connect, into the title `"launch"` names.
+     */
     external fun nativeConsoleNavigate(handle: Long, entryJson: String)
 
     /**
