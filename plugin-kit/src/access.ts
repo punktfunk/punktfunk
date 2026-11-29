@@ -2,7 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { HostClient } from "./host-client.js";
-import { dirAccess } from "./library/parsers/fs.js";
+import { dirAccess, listDir } from "./library/parsers/fs.js";
 
 export interface AccessRequestPath {
 	readonly path: string;
@@ -190,8 +190,24 @@ const post = (
 	});
 
 /**
+ * A pattern's base and tail around its one `*` component, as the host splits it; `undefined`
+ * for a plain path.
+ */
+const patternOf = (dir: string): [string, string] | undefined => {
+	const parts = dir.split(process.platform === "win32" ? /[\\/]/ : "/");
+	const star = parts.indexOf("*");
+	if (star < 0) return undefined;
+	// `/` and `C:\` keep their separator: without it the base is empty or drive-relative.
+	const head = parts.slice(0, star).join(path.sep);
+	const base = head === "" || head.endsWith(":") ? head + path.sep : head;
+	return [base, parts.slice(star + 1).join(path.sep)];
+};
+
+/**
  * Folders unusable now. Inside a sandbox, missing may mean merely unbound, so ask the host. On
  * Windows it may be a drive the signed-in person mapped, which the plugin's account never sees.
+ * A pattern is unusable when its base is, or when a folder it names is closed. A folder it names
+ * that simply doesn't exist, like an account with no `grid`, leaves it usable.
  */
 export const unreachable = <T extends string | AccessRequestPath>(
 	dirs: ReadonlyArray<T>,
@@ -209,10 +225,21 @@ export const unreachable = <T extends string | AccessRequestPath>(
 				: { ...(entry as AccessRequestPath), path: dir }) as T,
 		);
 	}
+	const closed = (dir: string) => {
+		const access = dirAccess(dir);
+		return access === "denied" || (sandboxed && access === "missing");
+	};
 	return [...seen]
 		.filter(([dir]) => {
-			const access = dirAccess(dir);
-			return access === "denied" || (sandboxed && access === "missing");
+			const pattern = patternOf(dir);
+			if (!pattern) return closed(dir);
+			const [base, tail] = pattern;
+			return (
+				closed(base) ||
+				listDir(base).some(
+					(name) => dirAccess(path.join(base, name, tail)) === "denied",
+				)
+			);
 		})
 		.map(([, entry]) => entry);
 };
