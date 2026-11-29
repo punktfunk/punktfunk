@@ -235,16 +235,16 @@ struct SettingsView: View {
 
     private var macBody: some View {
         // The scope control heads the window — above the tabs, because it is about which layer
-        // every tab is editing, not about any one of them. About is the exception: it edits
-        // nothing, and directly above the acknowledgements the switcher read as belonging to
-        // them.
+        // every tab is editing, not about any one of them. About edits nothing: it hides the
+        // switcher but keeps its space, so the tab bar and page do not jump.
         VStack(alignment: .leading, spacing: 0) {
-            if macTab != .about {
-                scopeSwitcher
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 10)
-            }
+            scopeSwitcher
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .opacity(macTab == .about ? 0 : 1)
+                .allowsHitTesting(macTab != .about)
+                .accessibilityHidden(macTab == .about)
             macTabs
         }
         .frame(width: 500, height: 580)

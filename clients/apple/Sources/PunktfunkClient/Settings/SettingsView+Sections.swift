@@ -107,7 +107,7 @@ extension SettingsView {
     }
 
     /// One aspect family as a capsule, in the Library shelf chips' style. Plain style, so a tap in
-    /// the list row hits only this chip.
+    /// the list row hits only this chip, whose target is 44 pt around the capsule.
     private func aspectChip(_ label: String, index: Int) -> some View {
         let on = index == family
         return Button { aspectSelection.wrappedValue = index } label: {
@@ -119,6 +119,11 @@ extension SettingsView {
                 .padding(.vertical, 6)
                 .background(Capsule().fill(on ? AnyShapeStyle(Color.brand) : AnyShapeStyle(.regularMaterial)))
                 .overlay { if !on { Capsule().strokeBorder(.quaternary, lineWidth: 1) } }
+                #if os(iOS)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .contentShape(.hoverEffect, Capsule())
+                #endif
         }
         .buttonStyle(.plain)
         #if os(visionOS)
@@ -626,9 +631,9 @@ extension SettingsView {
     }
 
     #if !os(tvOS)
-    /// The automatic-bitrate toggle + manual slider (and the >1 Gbps warning) rows. Under
-    /// PyroWave only the toggle: its quality row stands in for the slider, and the stored rate
-    /// waits for the next codec.
+    /// The automatic-bitrate toggle + manual slider (and the >1 Gbps warning) rows. The slider
+    /// speaks the rate its row shows. Under PyroWave only the toggle: its quality row stands in
+    /// for the slider, and the stored rate waits for the next codec.
     @ViewBuilder private var bitrateRows: some View {
         if pyroWaveRate {
             pyrowaveAutomaticRow
@@ -638,11 +643,14 @@ extension SettingsView {
             }
         }
         if !pyroWaveRate, effective.bitrateKbps != 0 {
+            let rate = SpeedTestView.mbpsLabel(kbps: effective.bitrateKbps)
             HStack(spacing: 12) {
                 Slider(value: bitrateSlider, in: 0...1) {
                     Text(L10n.playerBitrateKbps)
                 }
-                Text(SpeedTestView.mbpsLabel(kbps: effective.bitrateKbps))
+                .accessibilityValue(rate)
+                Text(rate)
+                    .accessibilityHidden(true)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 76, alignment: .trailing)
@@ -754,6 +762,9 @@ extension SettingsView {
                         Text(L10n.playerPyrowaveBpp)
                     }
                     .labelsHidden()
+                    // The rate the caption below states.
+                    .accessibilityValue(PyroWaveQuality.rateLabel(
+                        kbps: PyroWaveQuality.kbps(s, mode: picture, displayHDR: displayHDR)))
                 }
             }
             if let warning = lines.warning {
@@ -1160,6 +1171,9 @@ extension SettingsView {
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.commonDone) { showQuickActions = false }
+                                #if os(macOS)
+                                .keyboardShortcut(.defaultAction)
+                                #endif
                         }
                     }
                 }
@@ -1195,6 +1209,9 @@ extension SettingsView {
                     shortcutsEditor.toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.commonDone) { showShortcuts = false }
+                                #if os(macOS)
+                                .keyboardShortcut(.defaultAction)
+                                #endif
                         }
                     }
                 }

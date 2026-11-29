@@ -70,6 +70,9 @@ struct AboutView: View {
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.commonDone) { showShortcuts = false }
+                                #if os(macOS)
+                                .keyboardShortcut(.defaultAction)
+                                #endif
                         }
                     }
             }
@@ -83,6 +86,9 @@ struct AboutView: View {
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.commonDone) { showAcknowledgements = false }
+                                #if os(macOS)
+                                .keyboardShortcut(.defaultAction)
+                                #endif
                         }
                     }
             }

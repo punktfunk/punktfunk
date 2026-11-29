@@ -59,6 +59,7 @@ struct PresetEditorSheet: View {
 
     @State private var name: String
     @State private var accent: String?
+    @FocusState private var nameFocused: Bool
     #if os(tvOS)
     /// The system keyboard for the name, full screen as tvOS text entry is.
     @State private var editingName = false
@@ -114,6 +115,8 @@ struct PresetEditorSheet: View {
 
     // MARK: - Form
 
+    /// A new preset's name field takes focus on appear and Return commits, so it needs no
+    /// pointer. An edit opens with the swatches in view.
     private var form: some View {
         Form {
             Section {
@@ -125,6 +128,10 @@ struct PresetEditorSheet: View {
             }
             Section {
                 TextField(L10n.presetName, text: $name, prompt: Text(L10n.presetNamePlaceholder))
+                    .focused($nameFocused)
+                    .submitLabel(.done)
+                    .onSubmit { commit() }
+                    .onAppear { nameFocused = draft.editingID == nil }
                     #if os(iOS) || os(visionOS)
                     .textInputAutocapitalization(.words)
                     #endif
