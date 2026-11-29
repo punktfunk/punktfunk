@@ -54,16 +54,18 @@ pub(super) fn place(stereo: &[f32], channels: usize, out: &mut Vec<f32>) {
 /// Taps either side of the output instant. 64 taps keep the Blackman transition band near
 /// 0.09 of the input rate, so a 44.1 kHz source stays flat to about 18 kHz.
 const HALF: usize = 32;
+// `dot_stereo` sums a row in steps of four taps.
+const _: () = assert!((2 * HALF) % 4 == 0);
 /// Cutoff as a fraction of the lower Nyquist: the stopband starts at that Nyquist.
 const CUTOFF: f64 = 0.91;
 /// Polyphase rows for one rate pair. Standard rates need at most 640; a pair needing more
 /// is refused rather than built.
 const MAX_PHASES: u64 = 4096;
 
-/// Streaming windowed-sinc resampler between two fixed rates, interleaved. Exact rational
-/// stepping: one row per output phase, so the output clock never drifts from the input.
+/// Streaming windowed-sinc resampler between two fixed rates, interleaved stereo. Exact
+/// rational stepping: one row per output phase, so the output clock never drifts from the
+/// input.
 pub(super) struct Resampler {
-    channels: usize,
     passthrough: bool,
     /// Input frames per output frame, in `1/phases` units.
     step: u64,
@@ -77,7 +79,7 @@ pub(super) struct Resampler {
 }
 
 impl Resampler {
-    pub(super) fn new(from_hz: u32, to_hz: u32, channels: usize) -> anyhow::Result<Resampler> {
+    pub(super) fn new(from_hz: u32, to_hz: u32) -> anyhow::Result<Resampler> {
         anyhow::ensure!(from_hz > 0 && to_hz > 0, "resample rates must be positive");
         let g = gcd(u64::from(from_hz), u64::from(to_hz));
         let (step, phases) = (u64::from(from_hz) / g, u64::from(to_hz) / g);
@@ -95,12 +97,11 @@ impl Resampler {
                 .collect()
         };
         Ok(Resampler {
-            channels,
             passthrough,
             step,
             phases,
             table,
-            hist: vec![0.0; (HALF - 1) * channels],
+            hist: vec![0.0; (HALF - 1) * 2],
             pos: (HALF as u64 - 1) * phases,
         })
     }
@@ -112,9 +113,8 @@ impl Resampler {
             out.extend_from_slice(input);
             return;
         }
-        let ch = self.channels;
         self.hist.extend_from_slice(input);
-        let frames = self.hist.len() / ch;
+        let frames = self.hist.len() / 2;
         let taps = 2 * HALF;
         loop {
             let i = (self.pos / self.phases) as usize;
@@ -123,24 +123,32 @@ impl Resampler {
             }
             let p = (self.pos % self.phases) as usize;
             let row = &self.table[p * taps..(p + 1) * taps];
-            let first = (i + 1 - HALF) * ch;
-            for c in 0..ch {
-                let acc: f32 = row
-                    .iter()
-                    .enumerate()
-                    .map(|(k, h)| h * self.hist[first + k * ch + c])
-                    .sum();
-                out.push(acc);
-            }
+            let first = (i + 1 - HALF) * 2;
+            let (l, r) = dot_stereo(row, &self.hist[first..first + 2 * taps]);
+            out.extend_from_slice(&[l, r]);
             self.pos += self.step;
         }
         // Frames before the next output's first tap are spent.
         let spent = ((self.pos / self.phases) as usize + 1)
             .saturating_sub(HALF)
             .min(frames);
-        self.hist.drain(..spent * ch);
+        self.hist.drain(..spent * 2);
         self.pos -= spent as u64 * self.phases;
     }
+}
+
+/// `row` against the stereo frames of `window`, both channels in one pass. Four running sums
+/// per channel let the multiply-adds overlap and vectorise; the result differs from an
+/// in-order sum only by float rounding.
+fn dot_stereo(row: &[f32], window: &[f32]) -> (f32, f32) {
+    let (mut l, mut r) = ([0.0f32; 4], [0.0f32; 4]);
+    for (h, x) in row.chunks_exact(4).zip(window.chunks_exact(8)) {
+        for j in 0..4 {
+            l[j] += h[j] * x[2 * j];
+            r[j] += h[j] * x[2 * j + 1];
+        }
+    }
+    ((l[0] + l[1]) + (l[2] + l[3]), (r[0] + r[1]) + (r[2] + r[3]))
 }
 
 /// One phase's taps, input offsets `1 - HALF ..= HALF` around an output `frac` past the
@@ -241,7 +249,7 @@ mod tests {
 
     #[test]
     fn equal_rates_pass_through_untouched() {
-        let mut r = Resampler::new(48_000, 48_000, 2).unwrap();
+        let mut r = Resampler::new(48_000, 48_000).unwrap();
         let input = tone(1_000.0, 48_000, 100);
         let mut out = Vec::new();
         r.process(&input, &mut out);
@@ -252,7 +260,7 @@ mod tests {
     /// tone at the new rate, delayed by nothing.
     #[test]
     fn upsampling_keeps_the_tone_and_the_clock() {
-        let mut r = Resampler::new(44_100, 48_000, 2).unwrap();
+        let mut r = Resampler::new(44_100, 48_000).unwrap();
         let mut out = Vec::new();
         r.process(&tone(1_000.0, 44_100, 44_100), &mut out);
         let frames = out.len() / 2;
@@ -269,10 +277,10 @@ mod tests {
     fn chunking_does_not_change_the_output() {
         let input = tone(3_000.0, 44_100, 4_410);
         let mut whole = Vec::new();
-        Resampler::new(44_100, 48_000, 2)
+        Resampler::new(44_100, 48_000)
             .unwrap()
             .process(&input, &mut whole);
-        let mut r = Resampler::new(44_100, 48_000, 2).unwrap();
+        let mut r = Resampler::new(44_100, 48_000).unwrap();
         let mut parts = Vec::new();
         let mut rest = &input[..];
         for n in [1usize, 7, 64, 441, 512, 3].iter().cycle() {
@@ -289,11 +297,11 @@ mod tests {
     /// 96 kHz to 48 kHz: a tone above the new Nyquist is filtered out, not folded down.
     #[test]
     fn downsampling_rejects_what_would_alias() {
-        let mut r = Resampler::new(96_000, 48_000, 2).unwrap();
+        let mut r = Resampler::new(96_000, 48_000).unwrap();
         let mut kept = Vec::new();
         r.process(&tone(10_000.0, 96_000, 9_600), &mut kept);
         assert!(peak(&kept[400..]) > 0.95);
-        let mut r = Resampler::new(96_000, 48_000, 2).unwrap();
+        let mut r = Resampler::new(96_000, 48_000).unwrap();
         let mut gone = Vec::new();
         r.process(&tone(30_000.0, 96_000, 9_600), &mut gone);
         assert!(
@@ -305,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_rate_pair_with_too_many_phases_is_refused() {
-        assert!(Resampler::new(48_001, 48_000, 2).is_err());
-        assert!(Resampler::new(22_050, 96_000, 2).is_ok());
+        assert!(Resampler::new(48_001, 48_000).is_err());
+        assert!(Resampler::new(22_050, 96_000).is_ok());
     }
 }
