@@ -3,7 +3,8 @@
 //! "the OS did not say". A fact nobody could sample is `0`, never a guess.
 
 // Crate-wide deny(unsafe_code) carve-out (lib.rs): `ioctl`s into records these functions own
-// (Apple) and the adapter-list walk (Windows); nothing here interprets network bytes.
+// and the address-list walk (Apple), the adapter-list walk (Windows); nothing here interprets
+// network bytes.
 #![allow(unsafe_code)]
 
 pub use super::LinkFacts;
@@ -15,8 +16,58 @@ pub fn iface_for(_ip: IpAddr) -> Option<String> {
     None
 }
 
+/// The interface holding `ip`, by name; `None` when no interface has it. One `getifaddrs`
+/// walk: `if_addrs` asks each entry's index, and Apple's `if_nametoindex` lists every
+/// interface again for each.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+pub fn iface_for(ip: IpAddr) -> Option<String> {
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `head` is a valid out-pointer; a list written on success is freed below.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return None;
+    }
+    let mut found = None;
+    let mut at = head;
+    while !at.is_null() && found.is_none() {
+        // SAFETY: `at` is a node of the list `getifaddrs` wrote, which lives until the
+        // `freeifaddrs` below. Its `ifa_addr` is null or a sockaddr as long as its family
+        // says, and `ifa_name` a NUL-terminated name.
+        unsafe {
+            let ifa = &*at;
+            let sa = ifa.ifa_addr;
+            let addr = match sa.as_ref().map(|s| i32::from(s.sa_family)) {
+                Some(libc::AF_INET) => {
+                    let v4 = sa.cast::<libc::sockaddr_in>().read_unaligned();
+                    Some(IpAddr::from(v4.sin_addr.s_addr.to_ne_bytes()))
+                }
+                Some(libc::AF_INET6) => {
+                    let v6 = sa.cast::<libc::sockaddr_in6>().read_unaligned();
+                    Some(IpAddr::from(v6.sin6_addr.s6_addr))
+                }
+                _ => None,
+            };
+            if addr == Some(ip) {
+                found = Some(
+                    std::ffi::CStr::from_ptr(ifa.ifa_name)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            at = ifa.ifa_next;
+        }
+    }
+    // SAFETY: `head` is the list the successful `getifaddrs` above wrote, freed once.
+    unsafe { libc::freeifaddrs(head) };
+    found
+}
+
 /// The interface holding `ip`, by name; `None` when no interface has it.
-#[cfg(not(target_os = "horizon"))]
+#[cfg(not(any(
+    target_os = "horizon",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+)))]
 pub fn iface_for(ip: IpAddr) -> Option<String> {
     if_addrs::get_if_addrs()
         .ok()?
@@ -328,6 +379,25 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-walk lookup names the interface `if_addrs` names, for every address it lists.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    #[test]
+    fn the_address_walk_names_what_if_addrs_names() {
+        let listed = if_addrs::get_if_addrs().unwrap();
+        assert!(!listed.is_empty());
+        for i in &listed {
+            let first = listed
+                .iter()
+                .find(|j| j.ip() == i.ip())
+                .map(|j| j.name.clone());
+            assert_eq!(iface_for(i.ip()), first, "{}", i.ip());
+        }
+        assert_eq!(
+            iface_for(std::net::Ipv4Addr::new(192, 0, 2, 1).into()),
+            None
+        );
+    }
 
     /// Loopback is above 1500 everywhere (Linux 65536, macOS 16384, Windows `u32::MAX`), so a
     /// reading of it proves the route lookup and this platform's reader.
