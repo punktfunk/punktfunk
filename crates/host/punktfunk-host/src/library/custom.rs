@@ -935,12 +935,17 @@ pub(crate) fn keeps_provider_rows() -> bool {
     provider_shelf() == Shelf::Own
 }
 
-/// `provider`'s rows, on the shelf it writes ([`provider_shelf`]).
-pub(crate) fn provider_rows(provider: &str) -> Vec<CustomEntry> {
+/// `provider`'s rows on the shelf it writes ([`provider_shelf`]), each through `f`. Rows are
+/// borrowed from the kept catalog: a provider may hold thousands, and a report reads a few
+/// strings of each.
+pub(crate) fn map_provider_rows<T>(
+    provider: &str,
+    f: impl FnMut(&CustomEntry) -> Option<T>,
+) -> Vec<T> {
     let catalog = catalog_of(provider_shelf());
     let rows = catalog.entries.iter();
     rows.filter(|e| e.provider.as_deref() == Some(provider))
-        .cloned()
+        .filter_map(f)
         .collect()
 }
 

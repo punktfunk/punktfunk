@@ -277,22 +277,25 @@ fn changed(app: &str, title: &str, state: &str) {
     });
 }
 
-/// `provider`'s titles by `external_id`: library id and title. Only published entries resolve,
-/// so a report can't name a title it doesn't own.
-fn owned_by(provider: &str) -> HashMap<String, (String, String)> {
-    super::provider_rows(provider)
-        .into_iter()
-        .filter_map(|e| {
-            let external = e.external_id.clone()?;
-            Some((external, (super::library_id_for(&e), e.title.clone())))
-        })
-        .collect()
+/// The titles of `provider` that `reports` name, by `external_id`: library id and title. Only
+/// published entries resolve, so a report can't name a title it doesn't own.
+fn owned_by(provider: &str, reports: &[DownloadReport]) -> HashMap<String, (String, String)> {
+    let named = |id: &&str| reports.iter().any(|r| r.external_id == *id);
+    super::map_provider_rows(provider, |e| {
+        let external = e.external_id.as_deref().filter(named)?;
+        Some((
+            external.to_owned(),
+            (super::library_id_for(e), e.title.clone()),
+        ))
+    })
+    .into_iter()
+    .collect()
 }
 
 /// Apply `provider`'s report. Returns how many rows matched one of its titles; the rest are
 /// dropped. Rows it leaves out age toward [`SILENCE`].
 pub fn report(provider: &str, reports: Vec<DownloadReport>) -> usize {
-    let owned = owned_by(provider);
+    let owned = owned_by(provider, &reports);
     let now = Instant::now();
     let stamp = now_rfc3339();
     let mut events = Vec::new();

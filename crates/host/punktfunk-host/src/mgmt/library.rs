@@ -1370,13 +1370,10 @@ pub(crate) async fn report_provider_running(
 ) -> Response {
     // Map the provider's `external_id`s to catalog library ids. Only published entries
     // resolve, so a report cannot name a title it does not own.
-    let mine: Vec<(String, String)> = crate::library::provider_rows(&provider)
-        .into_iter()
-        .filter_map(|e| {
-            let external = e.external_id.clone()?;
-            Some((external, crate::library::library_id_for(&e)))
-        })
-        .collect();
+    let mine: Vec<(String, String)> = crate::library::map_provider_rows(&provider, |e| {
+        let external = e.external_id.clone()?;
+        Some((external, crate::library::library_id_for(e)))
+    });
     let owned: std::collections::HashSet<String> = mine.iter().map(|(_, id)| id.clone()).collect();
 
     let mut running = std::collections::HashMap::new();
