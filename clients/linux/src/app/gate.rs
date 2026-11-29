@@ -122,7 +122,11 @@ pub fn tofu_dialog(
             key: req.card_key(),
             fp_hex: fp.clone(),
             tofu: true,
-            dial: WhoPlays::default(),
+            // A link's `as=`, as a dial of a pinned host names it.
+            dial: WhoPlays {
+                profile: req.profile.clone().map(Some),
+                ..WhoPlays::default()
+            },
         }),
         "pair" => sender.input(AppMsg::Pair(req.clone())),
         _ => {}
