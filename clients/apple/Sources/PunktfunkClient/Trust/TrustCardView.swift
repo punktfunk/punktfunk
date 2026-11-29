@@ -34,7 +34,7 @@ struct TrustCardView: View {
         .frame(maxWidth: 440)
         // Floating trust card over the blurred stream — Liquid Glass on 26+, .regularMaterial
         // fallback below. The inner fingerprint box stays .quaternary (content, not glass).
-        .glassBackground(RoundedRectangle(cornerRadius: 18))
+        .glassBackground(RoundedRectangle(cornerRadius: 18, style: .continuous))
         #if os(iOS) || os(visionOS) || os(macOS) || os(tvOS)
         .background {
             TrustControllerInput(onTrust: onTrust, onCancel: onCancel, onPairInstead: onPairInstead)
@@ -42,6 +42,8 @@ struct TrustCardView: View {
         #endif
         // Off a phone's edges in portrait.
         .padding(16)
+        // The stream behind it is not reachable until the choice is made.
+        .accessibilityAddTraits(.isModal)
     }
 
     private var content: some View {
@@ -57,14 +59,13 @@ struct TrustCardView: View {
                 .multilineTextAlignment(.center)
             Text(Self.format(fingerprint: fingerprint))
                 .font(.system(.callout, design: .monospaced))
-                // Always two lines of four groups: a narrow phone shrinks them instead.
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
+                // Every digit is the check: a narrow phone wraps the groups, never cuts or shrinks.
+                .fixedSize(horizontal: false, vertical: true)
                 #if !os(tvOS)
                 .textSelection(.enabled)
                 #endif
                 .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             HStack(spacing: 12) {
                 Button(L10n.commonCancel, role: .cancel, action: onCancel)
                     #if !os(tvOS)
@@ -85,7 +86,13 @@ struct TrustCardView: View {
             #endif
             // The verified alternative to eyeballing hex: drop this session and run the SPAKE2
             // PIN ceremony instead.
-            Button(L10n.pairUsePin, action: onPairInstead)
+            Button(action: onPairInstead) {
+                Text(L10n.pairUsePin)
+                    #if os(iOS) || os(visionOS)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    #endif
+            }
                 #if os(macOS)
                 .buttonStyle(.link)
                 #else

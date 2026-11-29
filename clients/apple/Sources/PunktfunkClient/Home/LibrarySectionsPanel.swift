@@ -1,7 +1,8 @@
 // The Library's Customize panel (design/apple-touch-ui-overhaul.md §2.5): every section with a
 // switch, in the order the tab draws them. It writes `punktfunk.librarySections`, which the tab
 // reads; a switched-off section stays listed. A sheet on the iPhone and the TV (a TV's rows move
-// from their context menu), a plain popover on the Mac, where each row carries a drag grip.
+// from their context menu), a plain popover on the Mac, where each row carries a drag grip. Off
+// the TV, a shelf whose profile hides titles lists them at the panel's foot.
 
 import PunktfunkKit
 import SwiftUI
@@ -18,6 +19,10 @@ struct LibrarySectionsPanel: View {
     @FocusState private var shotFocus: LibrarySection?
     #endif
     #endif
+    /// The hidden titles' row (`HideForMe.hiddenEntry`), nil for none. A TV's shelf has its own.
+    var hidden: String?
+    /// The row was picked: the presenter closes the panel, then pushes the hidden titles.
+    var openHidden: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
     private var note: String {
@@ -51,6 +56,7 @@ struct LibrarySectionsPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            hiddenButton
             restoreButton
         }
         .padding(16)
@@ -66,6 +72,11 @@ struct LibrarySectionsPanel: View {
                 } footer: {
                     Text(note)
                 }
+                #if !os(tvOS)
+                if hidden != nil {
+                    Section { hiddenButton }
+                }
+                #endif
                 Section { restoreButton }
             }
             #if os(iOS) || os(visionOS)
@@ -137,6 +148,24 @@ struct LibrarySectionsPanel: View {
     private var restoreButton: some View {
         Button(L10n.libSectionsRestore) { storedLayout = "" }
             .disabled(storedLayout.isEmpty)
+    }
+
+    @ViewBuilder private var hiddenButton: some View {
+        if let hidden {
+            Button(action: openHidden) {
+                HStack {
+                    Label(hidden, systemImage: "eye.slash")
+                        .foregroundStyle(.primary)
+                    #if !os(macOS)
+                    Spacer()
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    #endif
+                }
+            }
+        }
     }
 
     private func isOn(_ section: LibrarySection) -> Binding<Bool> {

@@ -10,7 +10,6 @@ import SwiftUI
 
 @MainActor
 struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     // Which LAYER this surface is editing (SettingsView+Scope): the global defaults, or one
     // preset's overrides. A TV picks it in its Editing pane.
     @ObservedObject var presets = PresetStore.shared
@@ -133,9 +132,7 @@ struct SettingsView: View {
     // General on iPad (a two-column layout should never open with an empty detail).
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var settingsSelection: SettingsCategory?
-    // Tracked so the detail can show its own Done whenever the sidebar (and its Done) is off screen
-    // — not just on iPhone, but on any iPad layout that collapses the sidebar to an overlay. Starts
-    // .doubleColumn so iPad reliably opens with the sidebar (and its Done) visible.
+    // Starts .doubleColumn so an iPad opens with the category list beside the page.
     @State private var columnVisibility: NavigationSplitViewVisibility = .doubleColumn
     #endif
     #if os(iOS) || os(visionOS) || os(macOS)
@@ -235,16 +232,16 @@ struct SettingsView: View {
 
     private var macBody: some View {
         // The scope control heads the window — above the tabs, because it is about which layer
-        // every tab is editing, not about any one of them. About is the exception: it edits
-        // nothing, and directly above the acknowledgements the switcher read as belonging to
-        // them.
+        // every tab is editing, not about any one of them. About edits nothing: it hides the
+        // switcher but keeps its space, so the tab bar and page do not jump.
         VStack(alignment: .leading, spacing: 0) {
-            if macTab != .about {
-                scopeSwitcher
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 10)
-            }
+            scopeSwitcher
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .opacity(macTab == .about ? 0 : 1)
+                .disabled(macTab == .about)
+                .accessibilityHidden(macTab == .about)
             macTabs
         }
         .frame(width: 500, height: 580)
@@ -358,28 +355,13 @@ struct SettingsView: View {
                     .tag(category)
                 }
             }
-            .navigationTitle(L10n.prefsTitle)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.commonDone) { dismiss() }
-                }
-            }
+            .modifier(TabTitle(L10n.prefsTitle, compact: horizontalSizeClass == .compact))
         } detail: {
             // NavigationSplitView hosts the detail in its own navigation context (its title bar),
             // so no inner NavigationStack — that would double the bar on iPad. On iPhone the split
             // view collapses to one stack and pushes this when a row is tapped. `?? .general` only
             // backs the brief pre-selection window; the list never auto-pushes on a nil selection.
             settingsDetail(settingsSelection ?? .general)
-                // Keep a Done on the detail whenever the sidebar (and its Done) isn't on screen: the
-                // iPhone push, or any iPad layout that collapsed the sidebar to an overlay. When the
-                // sidebar is showing, its Done is the only one — so this stays hidden to avoid two.
-                .toolbar {
-                    if horizontalSizeClass == .compact || columnVisibility == .detailOnly {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(L10n.commonDone) { dismiss() }
-                        }
-                    }
-                }
         }
         .onAppear {
             if horizontalSizeClass == .regular, settingsSelection == nil {

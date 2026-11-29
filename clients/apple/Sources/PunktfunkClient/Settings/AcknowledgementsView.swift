@@ -95,6 +95,7 @@ struct AcknowledgementsView: View {
         }
         #if !os(tvOS)
         .navigationTitle(L10n.aboutLicensesTitle)
+        .toolbarTitleDisplayMode(.inline)
         #endif
     }
 }

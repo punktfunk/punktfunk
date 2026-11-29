@@ -247,13 +247,17 @@ enum ShotScenes {
         })
         #endif
         #if os(iOS) || os(tvOS)
-        // Hide for me: a title's menu with its entry, the button to the hidden titles, those
-        // titles, and a shelf without the action, whose toolbar is as it was.
+        // Hide for me: a title's menu with its entry, a shelf that offers the hidden titles,
+        // those titles, and a shelf without the action.
         scenes.append(ShotScene(name: "15g-library-hide-menu", orientation: .natural, colorScheme: .dark) {
             AnyView(ShotHideForMe(opensMenu: true))
         })
         scenes.append(ShotScene(name: "15h-library-hidden-entry", orientation: .natural, colorScheme: .dark) {
+            #if os(iOS)
+            AnyView(ShotHideForMe(opensCustomize: true))
+            #else
             AnyView(ShotHideForMe())
+            #endif
         })
         scenes.append(ShotScene(name: "15j-library-no-hide", orientation: .natural, colorScheme: .dark) {
             AnyView(ShotHideForMe(hides: false))
@@ -447,7 +451,6 @@ private struct ShotHome: View {
             store: store, model: model, discovery: discovery,
             showAddHost: .constant(false), pairingTarget: .constant(nil),
             speedTestTarget: .constant(nil), libraryTarget: .constant(nil),
-            showSettings: .constant(false),
             connect: { _, _ in }, connectDiscovered: { _ in },
             onPaired: { _, _ in }, onLaunchTitle: { _, _ in }, onConnectShelf: { _ in },
             wake: { _ in })
@@ -456,7 +459,8 @@ private struct ShotHome: View {
 }
 
 #if os(iOS) || os(visionOS)
-/// Hosts and Library as ContentView's tabs: a tab bar on iPhone, a sidebar-able bar on iPad.
+/// Hosts, Library and Settings as ContentView's tabs: a tab bar on iPhone, a sidebar-able bar
+/// on iPad. Settings opens on Display.
 struct ShotTouchTabs<Hosts: View, Library: View>: View {
     let selection: TouchTab
     @ViewBuilder let hosts: Hosts
@@ -467,6 +471,10 @@ struct ShotTouchTabs<Hosts: View, Library: View>: View {
             TabView(selection: .constant(selection)) {
                 Tab(String(localized: L10n.hostsTab), systemImage: "desktopcomputer", value: TouchTab.hosts) { hosts }
                 Tab(String(localized: L10n.hostsTabLibrary), systemImage: "square.grid.2x2", value: TouchTab.library) { library }
+                Tab(String(localized: L10n.hostsTabSettings), systemImage: "gearshape", value: TouchTab.settings) {
+                    SettingsView(initialCategory: .display)
+                }
+                Tab(value: TouchTab.search, role: .search) { Color.clear }
             }
             .tabViewStyle(.sidebarAdaptable)
         } else {
@@ -477,6 +485,9 @@ struct ShotTouchTabs<Hosts: View, Library: View>: View {
                 library
                     .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                     .tag(TouchTab.library)
+                SettingsView(initialCategory: .display)
+                    .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
+                    .tag(TouchTab.settings)
             }
         }
     }
@@ -770,11 +781,9 @@ private struct ShotSettings: View {
         #if os(macOS)
         ShotMacSettingsWindow()
         #elseif os(iOS) || os(visionOS)
-        // SettingsView owns its NavigationSplitView (sidebar + detail) and Done button, so it is
-        // rendered directly — a wrapping NavigationStack would nest a split view in a stack. Open
-        // on Display rather than the bare category list: resolution, frame rate, bitrate, HDR and
-        // codec are what someone reads a streaming app's settings shot to find out.
-        SettingsView(initialCategory: .display)
+        // The Settings tab, on Display rather than the bare category list: resolution, frame
+        // rate, bitrate, HDR and codec are what a streaming app's settings shot is read for.
+        ShotTouchTabs(selection: .settings) { Color.clear } library: { Color.clear }
         #else
         NavigationStack { SettingsView() }
         #endif

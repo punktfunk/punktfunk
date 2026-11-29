@@ -1,6 +1,6 @@
 // "Hidden for <name>": what a locked profile hides on a host, pushed over its shelf from the
-// library's sort menu. The titles are dimmed; pressing one shows it for the profile again. Fetched
-// each time it opens and never cached (`HideForMe`).
+// library's sort menu. Their covers are dimmed; pressing one shows it for the profile again.
+// Fetched each time it opens and never cached (`HideForMe`).
 
 import PunktfunkKit
 import SwiftUI
@@ -29,6 +29,7 @@ struct HiddenTitlesView: View {
     #if os(tvOS)
     @FocusState private var focused: String?
     #endif
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var showLabel: String { L10n.libShowFor(name: profile.displayName) }
 
@@ -60,7 +61,7 @@ struct HiddenTitlesView: View {
                 description: Text(L10n.libHiddenNone(name: profile.displayName)))
         } else if let games {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: Self.spacing) {
+                LazyVGrid(columns: columns, spacing: metrics.spacing) {
                     ForEach(games) { card($0) }
                 }
                 .padding()
@@ -71,7 +72,7 @@ struct HiddenTitlesView: View {
         }
     }
 
-    /// A hidden title, dimmed, over what pressing it does at full strength.
+    /// A hidden title, its cover dimmed, over what pressing it does at full strength.
     private func card(_ game: GameEntry) -> some View {
         #if os(tvOS)
         let dim = focused == game.id ? 0.8 : 0.45
@@ -80,7 +81,7 @@ struct HiddenTitlesView: View {
         #endif
         return Button { show(game) } label: {
             VStack(alignment: .leading, spacing: 6) {
-                GameCard(game: game, artLoader: artLoader).opacity(dim)
+                GameCard(game: game, artLoader: artLoader, posterOpacity: dim)
                 Label(showLabel, systemImage: "eye")
                     .font(.geist(Self.actionSize, .medium, relativeTo: .caption))
                     .foregroundStyle(.secondary)
@@ -143,23 +144,27 @@ struct HiddenTitlesView: View {
     }
 
     #if os(tvOS)
-    private static let spacing: CGFloat = 40
     private static let actionSize: CGFloat = 22
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 220), spacing: Self.spacing, alignment: .top)]
-    }
     #else
-    private static let spacing: CGFloat = 18
     private static let actionSize: CGFloat = 12
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: 130), spacing: Self.spacing, alignment: .top)]
-    }
     #endif
+
+    /// The shelf's grid metrics (`LibraryView.gridMetrics`), so a hidden title stands as wide
+    /// as it does on the shelf.
+    private var metrics: (minimum: CGFloat, spacing: CGFloat) {
+        LibraryView.gridMetrics(compact: sizeClass == .compact)
+    }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: metrics.minimum), spacing: metrics.spacing, alignment: .top)]
+    }
 }
 
-/// A hide's or a show's line, a moment over the screen's foot. VoiceOver reads it as it shows.
+/// What an act came to (a hide, a show, a copied link), a moment over the screen's foot. It
+/// rises in with a success tap, VoiceOver reads it, and it fades out after 3 s.
 struct DoneLine: ViewModifier {
     @Binding var line: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if os(tvOS)
     private static let size: CGFloat = 26
@@ -168,26 +173,33 @@ struct DoneLine: ViewModifier {
     #endif
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottom) {
-            if let line {
-                Text(line)
-                    .font(.geist(Self.size, .medium, relativeTo: .footnote))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .glassBackground(Capsule())
-                    .padding(.horizontal)
-                    .padding(.bottom, 24)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .task(id: line) {
-                        AccessibilityNotification.Announcement(line).post()
-                        do {
-                            try await Task.sleep(for: .seconds(3))
-                            self.line = nil
-                        } catch {}
+        content
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if let line {
+                        Text(line)
+                            .font(.geist(Self.size, .medium, relativeTo: .footnote))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .glassBackground(Capsule())
+                            .padding(.horizontal)
+                            .padding(.bottom, 24)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .transition(
+                                reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                            .task(id: line) {
+                                AccessibilityNotification.Announcement(line).post()
+                                do {
+                                    try await Task.sleep(for: .seconds(3))
+                                    self.line = nil
+                                } catch {}
+                            }
                     }
+                }
+                .animation(.smooth(duration: 0.25), value: line)
             }
-        }
+            .sensoryFeedback(.success, trigger: line) { _, new in new != nil }
     }
 }

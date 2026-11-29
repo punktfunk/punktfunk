@@ -58,6 +58,7 @@ struct ConnectOverlay: View {
             // Dark over its black scrim, whatever the system look.
             .environment(\.colorScheme, .dark)
             .transition(.opacity)
+            .accessibilityAddTraits(.isModal)
             #if os(iOS) || os(visionOS) || os(macOS) || os(tvOS)
             .background { ConnectControllerInput(waker: waker, onCancelConnect: onCancelConnect) }
             #endif
@@ -85,7 +86,9 @@ struct ConnectOverlay: View {
                 Text(L10n.dialConnectingDetail)
                     .font(.geist(bodySize, relativeTo: .caption))
                     .foregroundStyle(overlayFG.opacity(0.6))
-                Button(L10n.commonCancel) { onCancelConnect() }.buttonStyle(.bordered).padding(.top, 6)
+                Button(L10n.commonCancel) { onCancelConnect() }
+                    .buttonStyle(.bordered).padding(.top, 6)
+                    .shortcut(.cancelAction)
             case .waking(let w) where w.timedOut:
                 Image(systemName: "moon.zzz.fill")
                     .font(.system(size: 34))
@@ -98,8 +101,10 @@ struct ConnectOverlay: View {
                     .foregroundStyle(overlayFG.opacity(0.6))
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
-                    Button(L10n.commonCancel) { waker.cancel() }.buttonStyle(.bordered)
-                    Button(L10n.commonRetry) { waker.retry() }.glassProminentButtonStyle()
+                    Button(L10n.commonCancel) { waker.cancel() }
+                        .buttonStyle(.bordered).shortcut(.cancelAction)
+                    Button(L10n.commonRetry) { waker.retry() }
+                        .glassProminentButtonStyle().shortcut(.defaultAction)
                 }
                 .padding(.top, 6)
             case .waking(let w):
@@ -113,10 +118,25 @@ struct ConnectOverlay: View {
                 // A wake-only wait (no dial after) offers "Stop Waiting"; a wake-&-connect is "Cancel".
                 Button(w.connectsAfter ? L10n.commonCancel : L10n.dialStopWaiting) { waker.cancel() }
                     .buttonStyle(.bordered).padding(.top, 6)
+                    .shortcut(.cancelAction)
             }
         }
     }
 }
+
+#if os(tvOS)
+/// tvOS has no `KeyboardShortcut`; the overlay's call sites name these instead, and nothing binds.
+private enum OverlayKey { case cancelAction, defaultAction }
+
+private extension View {
+    func shortcut(_: OverlayKey) -> some View { self }
+}
+#else
+private extension View {
+    /// Escape cancels and Return confirms the overlay's buttons.
+    func shortcut(_ shortcut: KeyboardShortcut) -> some View { keyboardShortcut(shortcut) }
+}
+#endif
 
 #if os(iOS) || os(visionOS) || os(macOS) || os(tvOS)
 /// Controller binding for the overlay: B cancels whatever's in flight (a dial or the wake wait); A

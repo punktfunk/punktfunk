@@ -1,7 +1,8 @@
-// Owns the ActivityKit Live Activity lifecycle for a streaming session (iPhone/iPad only). Driven
-// by ContentView from the session model's published state (phase / isBackgrounded / deadline) so
-// none of this leaks into the cross-platform SessionModel. Local updates only (`pushType: nil`) —
-// the app process is alive whenever there's a session to report, so there's no push token plumbing.
+// Owns the ActivityKit Live Activity lifecycle for a streaming session (iPhone/iPad only).
+// ContentView begins and updates it from the session model's published state (phase /
+// isBackgrounded / deadline); the model's `onEnded` ends it, which also runs while the scene is
+// backgrounded. Local updates only (`pushType: nil`) — the app process is alive whenever there's
+// a session to report, so there's no push token plumbing.
 //
 // Gated os(iOS): ActivityKit is iPhone/iPad only. Minimum deployment is iOS 17, so no @available
 // guards are needed (Activity has existed since 16.1).
@@ -9,6 +10,7 @@
 #if os(iOS)
 import ActivityKit
 import Foundation
+import UIKit
 // PunktfunkKit re-exports PunktfunkShared (@_exported), so the app target sees PunktfunkSessionAttributes
 // without linking the Shared product directly — same pattern as StoredHost in HostStore.
 import PunktfunkKit
@@ -66,7 +68,8 @@ final class SessionActivityController {
         Task { await activity.update(content(next)) }
     }
 
-    /// End with a final "ended" state, dismissed a few seconds later.
+    /// End with a final "ended" state, dismissed a few seconds later. A background task keeps
+    /// the app awake for the call: a closed session stops the audio that kept it running.
     func end() {
         guard let activity, var final = state else {
             self.activity = nil
@@ -77,14 +80,19 @@ final class SessionActivityController {
         state = nil
         final.stage = .ending
         final.backgroundDeadline = nil
+        let awake = UIApplication.shared.beginBackgroundTask(withName: "end-live-activity")
         Task {
             await activity.end(content(final), dismissalPolicy: .after(.now + 4))
+            UIApplication.shared.endBackgroundTask(awake)
         }
     }
 
+    /// A backgrounded session goes stale at its deadline, so the widget shows it ended even when
+    /// iOS suspended the app before the timer could fire.
     private func content(_ s: PunktfunkSessionAttributes.ContentState)
         -> ActivityContent<PunktfunkSessionAttributes.ContentState> {
-        ActivityContent(state: s, staleDate: Date().addingTimeInterval(Self.staleWindow))
+        ActivityContent(
+            state: s, staleDate: s.backgroundDeadline ?? Date().addingTimeInterval(Self.staleWindow))
     }
 }
 #endif

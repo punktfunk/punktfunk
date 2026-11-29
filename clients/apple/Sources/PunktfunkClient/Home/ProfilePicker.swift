@@ -104,7 +104,7 @@ struct SeatWaitView: View {
         VStack(spacing: 24) {
             ProgressView()
             Text(wait.title)
-                .font(.title2.bold())
+                .font(.geist(PickerType.title, .bold, relativeTo: .title2))
                 .multilineTextAlignment(.center)
             if let detail = wait.detail {
                 Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -169,6 +169,19 @@ final class ProfileSwitch: ObservableObject {
     }
 }
 
+/// The picker's type: Geist at the size each system style had, a TV's in ten-foot sizes.
+private enum PickerType {
+    #if os(tvOS)
+    static let title: CGFloat = 57
+    static let name: CGFloat = 38
+    static let note: CGFloat = 25
+    #else
+    static let title: CGFloat = 22
+    static let name: CGFloat = 17
+    static let note: CGFloat = 12
+    #endif
+}
+
 struct ProfilePickerView: View {
     let ask: ProfileAsk
     @Environment(\.dismiss) private var dismiss
@@ -178,7 +191,7 @@ struct ProfilePickerView: View {
     var body: some View {
         VStack(spacing: 24) {
             Text(L10n.profileTitle(host: ask.hostName))
-                .font(.title2.bold())
+                .font(.geist(PickerType.title, .bold, relativeTo: .title2))
                 .multilineTextAlignment(.center)
             switch ask.content {
             case .failed:
@@ -253,10 +266,13 @@ struct ProfilePickerView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityLabel(L10n.profileLocked)
                     }
-                    Text(row.displayName).font(.headline).lineLimit(1)
+                    Text(row.displayName)
+                        .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
+                        .lineLimit(1)
                 }
                 if let note = row.note {
-                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(note).font(.geist(PickerType.note, relativeTo: .caption))
+                        .foregroundStyle(.secondary).lineLimit(2)
                         .multilineTextAlignment(.center)
                 }
             }
@@ -280,7 +296,9 @@ struct ProfilePickerView: View {
                     .background(Circle().fill(Color.secondary.opacity(0.2)))
                     .overlay { ring(current) }
                     .padding(6)
-                Text(L10n.profileAskEveryTime).font(.headline).lineLimit(1)
+                Text(L10n.profileAskEveryTime)
+                    .font(.geist(PickerType.name, .semibold, relativeTo: .headline))
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
         }

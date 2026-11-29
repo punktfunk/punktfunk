@@ -142,8 +142,12 @@ struct UnlockPromptView: View {
                 }
             }
             .formStyle(.grouped)
+            #if os(macOS)
+            // The grouped form's system text is oversized next to the app's Geist on the Mac;
+            // iOS keeps the body size a touch target wants (as AddHostSheet does).
             .font(.geist(12, relativeTo: .callout))
             .controlSize(.small)
+            #endif
             HStack {
                 Button(L10n.commonCancel, role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)

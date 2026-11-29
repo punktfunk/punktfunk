@@ -195,13 +195,15 @@ struct HostActionSurface {
     var switchProfile: () -> Void = {}
     /// The host refused a screen pick: the sentence to show.
     var screenRefused: (String) -> Void = { _ in }
+    /// The link is on the clipboard: the surface says so, where it has a place to.
+    var linkCopied: () -> Void = {}
 }
 
 extension HostActions {
     /// What `host` offers (`HostOffers.resolve`), run on `surface`. A pinned card connects and
     /// browses with ITS preset. `screens` is the host's answer for this device, the pick it
     /// streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how many
-    /// profiles the host listed (`HostProfileStore`).
+    /// profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it has copied.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -223,7 +225,10 @@ extension HostActions {
             wake: offers.contains(.wake) ? surface.wake : nil,
             switchProfile: offers.contains(.switchProfile) ? surface.switchProfile : nil,
             copyLink: LinkClipboard.isAvailable
-                ? { LinkClipboard.copy(DeepLink.forHost(host, preset: pinned?.id).urlString) }
+                ? {
+                    LinkClipboard.copy(DeepLink.forHost(host, preset: pinned?.id).urlString)
+                    surface.linkCopied()
+                }
                 : nil,
             showDetails: offers.contains(.details) ? surface.showDetails : nil,
             power: offers.contains(.power) ? power : [],
@@ -389,8 +394,9 @@ struct HostCardView: View {
                                     .fixedSize()
                             }
                         }
-                        // One height with or without a chip, so preset cards line up with the rest.
-                        .frame(height: m.meta * 1.4, alignment: .leading)
+                        // One height with or without a chip, so preset cards line up with the rest;
+                        // a larger text size grows it.
+                        .frame(minHeight: m.meta * 1.4, alignment: .leading)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -410,6 +416,12 @@ struct HostCardView: View {
             .buttonStyle(.plain)
             #endif
             .disabled(isBusy)
+            #if !os(macOS)
+            // The lifted preview is the card's rounded rect, not its square bounds.
+            .contentShape(
+                .contextMenuPreview,
+                RoundedRectangle(cornerRadius: m.radius, style: .continuous))
+            #endif
             .contextMenu { menuItems }
             #if os(tvOS)
             // A TV card has no ⓘ: Play/Pause opens the page, as the menu's Host Details… does.
@@ -640,7 +652,7 @@ struct DiscoveredCardView: View {
                     .font(.geist(m.meta, .medium, relativeTo: .footnote))
                     .foregroundStyle(.secondary)
                     // A saved card's line height, so both kinds of card stand the same.
-                    .frame(height: m.meta * 1.4, alignment: .leading)
+                    .frame(minHeight: m.meta * 1.4, alignment: .leading)
                 }
                 Spacer(minLength: 0)
             }

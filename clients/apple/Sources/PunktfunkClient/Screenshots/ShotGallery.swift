@@ -341,19 +341,12 @@ struct ShotLibrarySections: View {
     @StateObject private var store = ShotMock.hostStore()
 
     var body: some View {
-        TabView(selection: .constant(TouchTab.library)) {
-            Color.clear
-                .tabItem { Label(L10n.hostsTab, systemImage: "desktopcomputer") }
-                .tag(TouchTab.hosts)
-            NavigationStack {
-                LibraryView(
-                    store: store, target: LibraryTarget(host: ShotMock.host), onLaunch: { _ in },
-                    onConnect: {}, inTab: true, onConnectHost: { _ in },
-                    shotPhase: .catalog(ShotMock.games, running: ["steam:starfall"]),
-                    shotLayout: "", shotFavorites: ["custom:aurora", "gog:ember"])
-            }
-            .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
-            .tag(TouchTab.library)
+        ShotTouchTabs(selection: .library) { Color.clear } library: {
+            LibraryTabView(
+                store: store, onLaunch: { _, _ in }, onConnectShelf: { _ in },
+                onConnectHost: { _ in }, showHosts: {},
+                shotPhase: .catalog(ShotMock.games, running: ["steam:starfall"]),
+                shotLayout: "", shotFavorites: ["custom:aurora", "gog:ember"])
         }
     }
 }

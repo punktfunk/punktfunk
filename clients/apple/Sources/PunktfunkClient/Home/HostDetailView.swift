@@ -339,6 +339,18 @@ struct HostDetailView: View {
         }
     }
 
+    /// The symbol that tells a power act from its neighbours: a moon for sleep, the loop for a
+    /// restart of the machine or the host, the plain power mark for shut down.
+    private static func powerSymbol(_ action: HostAction) -> String {
+        switch action.id {
+        case "power.sleep": "powersleep"
+        case "power.reboot", "host.restart": "restart"
+        default: "power"
+        }
+    }
+
+    /// Wake, then each act the host lets this device run, danger in red. An empty page says so
+    /// where this section is the whole page.
     @ViewBuilder private func powerSection(_ a: HostActions) -> some View {
         if a.wake != nil || !a.power.isEmpty {
             Section {
@@ -359,9 +371,9 @@ struct HostDetailView: View {
                                     : L10n.hostcardActionUnavailable(action: action.label))
                         } icon: {
                             if action.danger {
-                                Image(systemName: "power").foregroundStyle(.red)
+                                Image(systemName: Self.powerSymbol(action)).foregroundStyle(.red)
                             } else {
-                                Image(systemName: "power")
+                                Image(systemName: Self.powerSymbol(action))
                             }
                         }
                     }

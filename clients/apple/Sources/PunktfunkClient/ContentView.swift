@@ -111,6 +111,10 @@ struct ContentView: View {
     /// The touch and TV UIs' tab. A written `libraryTarget` lands on the Library tab.
     @State private var touchTab: TouchTab = .hosts
     #endif
+    #if os(iOS) || os(visionOS)
+    /// What the search tab is looking for.
+    @State private var librarySearch = ""
+    #endif
     @AppStorage(DefaultsKey.libraryShelf) private var libraryShelfID = ""
     #if os(macOS)
     /// The Mac's source-list selection. A written `libraryTarget` opens the Library row on it.
@@ -140,9 +144,6 @@ struct ContentView: View {
     /// on all three (§2.5, §2.6).
     @StateObject private var ring = RingState()
 
-    #if !os(macOS)
-    @State private var showSettings = false
-    #endif
     // A connected controller (+ the Settings toggle) swaps the whole home screen for the console
     // (ConsoleHomeView) instead of retrofitting HomeView's touch/desktop UI — see `home` below.
     // On tvOS the same screens are focus-engine-driven, so the Siri Remote keeps working;
@@ -372,6 +373,7 @@ struct ContentView: View {
             applyStartScreen()
             #if os(iOS)
             SessionActivityController.sweepOrphans() // end any Activity a prior killed launch left
+            model.onEnded = { [liveActivity] in liveActivity.end() }
             #endif
         }
         // Deep links (widget quick-launch, Siri/Shortcuts): route into the SAME connect path a card
@@ -618,11 +620,15 @@ struct ContentView: View {
     /// In the touch and TV UIs a shelf is a tab, not a presentation: a written `libraryTarget`
     /// becomes the Library tab's shelf and clears, so the gamepad shell never inherits it as an
     /// open layer. A stream shelf connects over it, so cancelling leaves the shelf underneath.
+    /// The search tab, now off screen, starts empty next time.
     private func showShelfInTab() {
         guard !gamepadUIActive, let shelf = libraryTarget else { return }
         libraryShelfID = shelf.id
         touchTab = .library
         libraryTarget = nil
+        #if os(iOS) || os(visionOS)
+        librarySearch = ""
+        #endif
         if shelf.stream { connectStart(shelf) }
     }
     #endif
@@ -908,6 +914,10 @@ struct ContentView: View {
                         connectingHostName: connectingOverlayName,
                         waker: waker,
                         onCancelConnect: { flow.cancelConnect() })
+                        // The overlay's own fade needs a driver to run on.
+                        .animation(
+                            .easeOut(duration: 0.2),
+                            value: connectingOverlayName != nil || waker.waking != nil)
                 }
             }
             .onChange(of: gamepadUIActive) { _, up in if up { handStartToConsole() } }
@@ -995,7 +1005,6 @@ struct ContentView: View {
             store: store, model: model, discovery: discovery,
             showAddHost: $showAddHost, pairingTarget: pairingBinding,
             speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
-            showSettings: $showSettings,
             connect: { flow.connect($0, preset: $1) }, connectDiscovered: flow.connectDiscovered,
             onPaired: handlePaired, onLaunchTitle: launchTitle,
             onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) })
@@ -1004,8 +1013,9 @@ struct ContentView: View {
 
     #if os(iOS) || os(visionOS) || os(tvOS)
     #if os(iOS) || os(visionOS)
-    /// Hosts and Library. On iPadOS 18 the tab bar turns into a sidebar at a tap, as iPad apps do;
-    /// iOS 17 keeps the plain tab bar.
+    /// Hosts, Library and Settings. iOS 18+ and visionOS add the search tab, whose field iOS 26
+    /// keeps in the tab bar; on iPadOS 18 the tab bar turns into a sidebar at a tap, as iPad apps
+    /// do. iOS 17 keeps the plain tab bar. Settings brings its own split view.
     @ViewBuilder private var touchTabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $touchTab) {
@@ -1016,17 +1026,26 @@ struct ContentView: View {
                 Tab(
                     String(localized: L10n.hostsTabLibrary), systemImage: "square.grid.2x2",
                     value: TouchTab.library
-                ) { libraryTab }
+                ) { libraryTab() }
+                Tab(
+                    String(localized: L10n.hostsTabSettings), systemImage: "gearshape",
+                    value: TouchTab.settings
+                ) { SettingsView() }
+                Tab(value: TouchTab.search, role: .search) { libraryTab(search: $librarySearch) }
             }
             .tabViewStyle(.sidebarAdaptable)
+            .modifier(TabBarSearch())
         } else {
             TabView(selection: $touchTab) {
                 touchHome
                     .tabItem { Label(L10n.hostsTab, systemImage: "desktopcomputer") }
                     .tag(TouchTab.hosts)
-                libraryTab
+                libraryTab()
                     .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                     .tag(TouchTab.library)
+                SettingsView()
+                    .tabItem { Label(L10n.hostsTabSettings, systemImage: "gearshape") }
+                    .tag(TouchTab.settings)
             }
         }
     }
@@ -1038,7 +1057,7 @@ struct ContentView: View {
             touchHome
                 .tabItem { TouchTab.hostsLabel }
                 .tag(TouchTab.hosts)
-            libraryTab
+            libraryTab()
                 .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                 .tag(TouchTab.library)
             NavigationStack { SettingsView() }
@@ -1049,11 +1068,13 @@ struct ContentView: View {
     }
     #endif
 
-    private var libraryTab: some View {
+    /// The Library tab, or with `search` the search tab over the same shelf.
+    private func libraryTab(search: Binding<String>? = nil) -> some View {
         LibraryTabView(
             store: store, onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-            showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) })
+            showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) },
+            search: search)
     }
     #endif
 
@@ -1092,22 +1113,26 @@ struct ContentView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.22), value: model.resizing)
-            if let fp = pendingFingerprint {
-                TrustCardView(
-                    fingerprint: fp,
-                    onCancel: { model.rejectTrust() },
-                    onTrust: {
-                        if let fp = model.confirmTrust(), let host = model.activeHost {
-                            store.pin(host.id, fingerprint: fp)
-                        }
-                    },
-                    onPairInstead: {
-                        let host = model.activeHost
-                        model.rejectTrust()
-                        pairingTarget = host
-                    })
-                    .overFlatPicture()
+            // Its own animation scope: the blur above must not animate.
+            Group {
+                if let fp = pendingFingerprint {
+                    TrustCardView(
+                        fingerprint: fp,
+                        onCancel: { model.rejectTrust() },
+                        onTrust: {
+                            if let fp = model.confirmTrust(), let host = model.activeHost {
+                                store.pin(host.id, fingerprint: fp)
+                            }
+                        },
+                        onPairInstead: {
+                            let host = model.activeHost
+                            model.rejectTrust()
+                            pairingTarget = host
+                        })
+                        .overFlatPicture()
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: pendingFingerprint != nil)
         }
         #if os(macOS)
         .frame(minWidth: 640, minHeight: 360)

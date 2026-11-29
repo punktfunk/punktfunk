@@ -123,10 +123,11 @@ struct PunktfunkClientApp: App {
         }
         .defaultSize(width: 720, height: 540)
         Settings {
-            // A separate scene — `.tint` does not cross scene boundaries, so re-apply the brand
-            // tint here or the Preferences window falls back to the (unreliable) asset accent.
+            // A separate scene: tint and font do not cross scene boundaries, so both are applied
+            // again here. Without them the window falls back to the asset accent and system type.
             SettingsView()
                 .tint(.brand)
+                .font(.geist(13, relativeTo: .body))
         }
         #endif
     }
