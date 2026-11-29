@@ -10,7 +10,8 @@
 //!
 //! The folder walk under both ([`sync_dir`], [`sync_each`], [`sync_files`]) opens each folder
 //! through the one above it. It copies a plain file with a safe name and a size within its
-//! limit; a link or an oversized entry is skipped.
+//! limit; a link or an oversized entry is skipped. A walk of a folder tree another account fills
+//! also stops at its [`Budget`].
 
 use super::layout::{box_library_dir, io_err, trust_dir};
 use super::safe_open;
@@ -18,6 +19,7 @@ use super::trust_copy::{open_copy, sync_file, unlink, Reader, MAX_TRUST_BYTES};
 use crate::backend::BackendError;
 use crate::model::SeatId;
 use rustix::fs::{AtFlags, Mode};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -66,6 +68,33 @@ const PLUGIN_STATE: &str = "plugin-state";
 const FIRMWARE: &str = "firmware";
 /// A PS3 update or a Switch firmware archive runs to hundreds of megabytes.
 const MAX_FIRMWARE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Names one walk lists, folders and refused entries included. A full firmware set is a few
+/// hundred files.
+const MAX_TREE_NAMES: usize = 4096;
+/// Bytes the copies of one walk hold.
+const MAX_TREE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Bytes one pass rewrites. A changed file found after that keeps its last copy until a later
+/// pass; the file that crosses it is copied whole.
+const MAX_PASS_REWRITE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// What one walk may still take: names it lists and bytes its copies hold, and the bytes its pass
+/// may still rewrite, which every walk of the pass shares.
+struct Budget<'a> {
+    names: Cell<usize>,
+    bytes: Cell<u64>,
+    rewrite: &'a Cell<u64>,
+}
+
+impl<'a> Budget<'a> {
+    fn tree(rewrite: &'a Cell<u64>) -> Self {
+        Self {
+            names: Cell::new(MAX_TREE_NAMES),
+            bytes: Cell::new(MAX_TREE_BYTES),
+            rewrite,
+        }
+    }
+}
 
 /// Brings the box's library level with the owner's own in `home`, for `reader`, the door's
 /// group. Returns whether anything changed. A config folder that isn't there, as in a home not
@@ -214,8 +243,9 @@ impl Tally {
 
 /// [`LIBRARY_PROFILES`] from `src` into `dst`: the folder of each profile id `keep` admits,
 /// holding [`PROFILE_FILES`] alone, and every other folder in `dst` emptied and removed. A name
-/// that is no profile id, or a link or file where a folder belongs, counts as absent. A folder
-/// on its way out loses the temp a cut-short copy left too.
+/// that is no profile id, or a link or file where a folder belongs, counts as absent, and so
+/// does a name past the first [`MAX_TREE_NAMES`]. A folder on its way out loses the temp a
+/// cut-short copy left too.
 fn sync_profiles(
     src: Option<&OwnedFd>,
     dst: &OwnedFd,
@@ -233,7 +263,7 @@ fn sync_profiles(
         tally.answer()
     };
     let profiles = |src: Option<&OwnedFd>, copy: &OwnedFd| {
-        let mut found = folders(src, |dir| Ok(Some(dir)))?;
+        let mut found = folders(src, &Cell::new(MAX_TREE_NAMES), |dir| Ok(Some(dir)))?;
         found.retain(|(name, _)| profile_id(name) && keep(name));
         sync_each(found, copy, reader, &files)
     };
@@ -244,16 +274,25 @@ fn sync_profiles(
 /// `plugin-state/<provider>/firmware/<platform>/<file>` from `src` into `dst`: what a plugin
 /// staged for an emulator. Each folder is opened through the one above it and only those are;
 /// a provider's other entries, and anything deeper than a platform's files, are never read.
+///
+/// The plugin fills its own state folder, so each provider's walk has its own [`Budget`], and
+/// every provider's rewrites share the pass's [`MAX_PASS_REWRITE_BYTES`]. The providers walked
+/// are the first [`MAX_TREE_NAMES`] names of `plugin-state`.
 fn sync_firmware(src: Option<&OwnedFd>, dst: &OwnedFd, reader: Reader) -> std::io::Result<bool> {
-    let platform =
-        |src: Option<&OwnedFd>, copy: &OwnedFd| sync_files(src, copy, reader, MAX_FIRMWARE_BYTES);
+    let rewrite = Cell::new(MAX_PASS_REWRITE_BYTES);
     let firmware = |src: Option<&OwnedFd>, copy: &OwnedFd| {
-        sync_each(folders(src, |dir| Ok(Some(dir)))?, copy, reader, &platform)
+        let budget = Budget::tree(&rewrite);
+        let platform = |src: Option<&OwnedFd>, copy: &OwnedFd| {
+            sync_files(src, copy, reader, MAX_FIRMWARE_BYTES, &budget)
+        };
+        let found = folders(src, &budget.names, |dir| Ok(Some(dir)))?;
+        sync_each(found, copy, reader, &platform)
     };
     let provider =
         |src: Option<&OwnedFd>, copy: &OwnedFd| sync_dir(src, copy, FIRMWARE, reader, &firmware);
     let state = |src: Option<&OwnedFd>, copy: &OwnedFd| {
-        let found = folders(src, |dir| safe_open::dir_at(&dir, FIRMWARE))?;
+        let providers = Cell::new(MAX_TREE_NAMES);
+        let found = folders(src, &providers, |dir| safe_open::dir_at(&dir, FIRMWARE))?;
         sync_each(found, copy, reader, &provider)
     };
     let src = sub(src, PLUGIN_STATE)?;
@@ -273,16 +312,18 @@ fn sub(src: Option<&OwnedFd>, name: &str) -> std::io::Result<Option<OwnedFd>> {
 }
 
 /// The folders in `src` with a safe name, each as `open` takes it on from its handle. An entry
-/// that is no folder, or that `open` refuses or finds nothing in, is left out.
+/// that is no folder, or that `open` refuses or finds nothing in, is left out. Each name `src`
+/// lists takes one of `left` ([`names_within`]).
 fn folders(
     src: Option<&OwnedFd>,
+    left: &Cell<usize>,
     open: impl Fn(OwnedFd) -> std::io::Result<Option<OwnedFd>>,
 ) -> std::io::Result<Vec<(String, OwnedFd)>> {
     let Some(src) = src else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for name in names(src)?.into_iter().filter(|n| safe_name(n)) {
+    for name in (names_within(src, left)?.into_iter()).filter(|n| safe_name(n)) {
         if let Ok(Some(dir)) = safe_open::dir_at(src, &name)
             && let Ok(Some(next)) = open(dir)
         {
@@ -356,19 +397,32 @@ pub(super) fn open_source(dir: &Path) -> std::io::Result<Option<OwnedFd>> {
 
 /// The names in `dir`, without `.` and `..`; a name that is not UTF-8 is left out.
 pub(super) fn names(dir: &OwnedFd) -> std::io::Result<Vec<String>> {
+    names_within(dir, &Cell::new(usize::MAX))
+}
+
+/// The names in `dir` as [`names`] lists them. Every entry but `.` and `..` takes one of `left`,
+/// a name that is not UTF-8 too, and the listing stops when `left` runs out.
+fn names_within(dir: &OwnedFd, left: &Cell<usize>) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir)? {
-        if let Ok(name) = entry?.file_name().to_str()
-            && !matches!(name, "." | "..")
-        {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if matches!(name, b"." | b"..") {
+            continue;
+        }
+        let Some(rest) = left.get().checked_sub(1) else {
+            break;
+        };
+        left.set(rest);
+        if let Ok(name) = std::str::from_utf8(name) {
             out.push(name.to_owned());
         }
     }
     Ok(out)
 }
 
-/// Mirrors the flat directory `dir` of `src` into `dst` ([`sync_files`]). A link where the
-/// directory should be is refused.
+/// Mirrors the flat directory `dir` of `src` into `dst` ([`sync_files`]), within one
+/// [`Budget`] and the rewrites of one pass. A link where the directory should be is refused.
 pub(super) fn sync_flat_dir(
     src: Option<&OwnedFd>,
     dst: &OwnedFd,
@@ -377,28 +431,46 @@ pub(super) fn sync_flat_dir(
     max: u64,
 ) -> std::io::Result<bool> {
     let src = sub(src, dir)?;
+    let rewrite = Cell::new(MAX_PASS_REWRITE_BYTES);
+    let budget = Budget::tree(&rewrite);
     sync_dir(src.as_ref(), dst, dir, reader, &|src, copies| {
-        sync_files(src, copies, reader, max)
+        sync_files(src, copies, reader, max, &budget)
     })
 }
 
-/// Copies each file of `src` with a safe name and at most `max` bytes into `copies`, and drops
-/// every copy whose source is gone or isn't such a file.
+/// Copies each file of `src` with a safe name into `copies`, and drops every copy whose source
+/// is gone or isn't such a file. A file takes at most `max` bytes and what `budget` has left of
+/// its bytes; each name `src` lists takes one of its names ([`names_within`]). Once the pass's
+/// rewrites are spent, a changed file within those limits keeps its last copy.
 fn sync_files(
     src: Option<&OwnedFd>,
     copies: &OwnedFd,
     reader: Reader,
     max: u64,
+    budget: &Budget<'_>,
 ) -> std::io::Result<bool> {
     let mut wanted = HashSet::new();
     let mut changed = false;
     if let Some(src) = src {
-        for name in names(src)?.into_iter().filter(|n| safe_name(n)) {
-            // A link, a second link or an oversized entry is skipped, not copied and not fatal.
-            if let Ok(did) = sync_file(Some(src), copies, &name, reader, max) {
-                changed |= did;
-                wanted.insert(name);
+        let listed = names_within(src, &budget.names)?;
+        for name in listed.into_iter().filter(|n| safe_name(n)) {
+            let max = max.min(budget.bytes.get());
+            // A link, a second link or an entry over `max` is skipped, not copied and not fatal.
+            let kept = if budget.rewrite.get() > 0 {
+                sync_file(Some(src), copies, &name, reader, max).ok()
+            } else {
+                matches!(safe_open::file_at(src, &name, max), Ok(Some(_))).then_some(false)
+            };
+            let Some(did) = kept else { continue };
+            let size = rustix::fs::statat(copies, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_or(0, |st| st.st_size as u64);
+            let spend = |left: &Cell<u64>| left.set(left.get().saturating_sub(size));
+            if did {
+                spend(budget.rewrite);
             }
+            spend(&budget.bytes);
+            changed |= did;
+            wanted.insert(name);
         }
     }
     for name in names(copies)? {
@@ -894,5 +966,59 @@ pub(super) mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(copied, ["native-cert.pem"]);
+    }
+
+    /// Every name a walk lists takes one of its budget's names, a folder too, and a file past
+    /// the budget's bytes loses its copy. Once the pass's rewrites are spent, a changed file keeps
+    /// its last copy until a later pass.
+    #[test]
+    fn a_copied_tree_stops_at_its_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let (src, dst) = (temp.path().join("src"), temp.path().join("dst"));
+        std::fs::create_dir_all(src.join("folder")).unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(src.join(name), "four").unwrap();
+        }
+        let (from, to) = (safe_open::dir(&src).unwrap(), safe_open::dir(&dst).unwrap());
+        let reader = Reader::group(own_gid(temp.path()));
+        let sync = |names: usize, bytes: u64, rewrite: u64| {
+            let rewrite = Cell::new(rewrite);
+            let budget = Budget {
+                names: Cell::new(names),
+                bytes: Cell::new(bytes),
+                rewrite: &rewrite,
+            };
+            sync_files(Some(&from), &to, reader, 100, &budget).unwrap();
+            (budget.names.get(), rewrite.get())
+        };
+        assert_eq!(sync(10, 100, 100), (6, 88), "the folder takes a name");
+        assert_eq!(listing(&dst), ["a", "b", "c"]);
+        assert_eq!(names_within(&from, &Cell::new(2)).unwrap().len(), 2);
+        let left = Cell::new(10);
+        assert_eq!(
+            folders(Some(&from), &left, |dir| Ok(Some(dir)))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(left.get(), 6, "the files take a name in a folder walk");
+
+        std::fs::write(src.join("a"), "FOUR").unwrap();
+        let a = std::fs::File::options().write(true).open(src.join("a"));
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        a.unwrap().set_modified(then).unwrap();
+        let copy_of_a = || std::fs::read_to_string(dst.join("a")).unwrap();
+        sync(10, 100, 0);
+        assert_eq!(copy_of_a(), "four", "a changed file waits for a later pass");
+        assert_eq!(
+            sync(10, 100, 1).1,
+            0,
+            "the file that crosses it is copied whole"
+        );
+        assert_eq!(copy_of_a(), "FOUR");
+
+        sync(10, 9, 100);
+        assert_eq!(listing(&dst).len(), 2, "the third file is past the bytes");
     }
 }
