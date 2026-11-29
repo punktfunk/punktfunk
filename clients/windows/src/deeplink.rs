@@ -12,7 +12,7 @@
 //! to running this instance normally rather than exiting quietly.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use windows::Win32::libloaderapi::GetModuleHandleW;
 use windows::Win32::minwindef::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::synchapi::{CreateMutexW, ReleaseMutex};
@@ -33,10 +33,13 @@ const COPYDATA_URL: usize = 0x7066_0001; // 'pf' + 1
 /// Window class of the primary's message-only receiver; later instances find it by this name.
 const RECEIVER_CLASS: windows::core::PCWSTR = windows::core::w!("io.unom.punktfunk.deeplink");
 
-/// URLs delivered by another instance, waiting for the app's poll to pick them up. A queue
+/// URLs delivered by another instance, waiting for the app to pick them up. A queue
 /// rather than a single slot: two shortcuts double-clicked in quick succession are two links,
 /// and dropping either would be exactly the silent loss this design forbids.
 static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Signalled after each push into [`INBOX`]; [`wait`] sleeps on it.
+static ARRIVED: Condvar = Condvar::new();
 
 /// The claimed mutex handle, held for the process lifetime. Stored so it is released on exit
 /// (Windows would release it anyway when the process dies; being explicit costs nothing and
@@ -238,6 +241,7 @@ unsafe extern "system" fn wnd_proc(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(url);
+                ARRIVED.notify_one();
                 return 1;
             }
         }
@@ -246,20 +250,25 @@ unsafe extern "system" fn wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Take everything delivered since the last call — the app polls this and routes each one.
-pub(crate) fn drain() -> Vec<String> {
-    std::mem::take(&mut *INBOX.lock().unwrap())
+/// Block until a link is queued, then take every one delivered since the last call. The app
+/// routes each one.
+pub(crate) fn wait() -> Vec<String> {
+    let inbox = INBOX.lock().unwrap();
+    let mut inbox = ARRIVED.wait_while(inbox, |q| q.is_empty()).unwrap();
+    std::mem::take(&mut *inbox)
 }
 
 /// Queue a link this process was launched with, so the cold start and the hand-off path feed
 /// the router through one door.
 pub(crate) fn queue(url: String) {
     INBOX.lock().unwrap().push(url);
+    ARRIVED.notify_one();
 }
 
 /// Is a link waiting? Read WITHOUT draining, so the start screen can stand down for one while
 /// leaving it for the router. The cold-start URL is queued before the app is built, so this is
-/// true until the app's poll first drains; the start effect reads it before that poll exists.
+/// true until the app's link thread first takes it; the start effect reads it before that
+/// thread exists.
 pub(crate) fn pending() -> bool {
     !INBOX.lock().unwrap().is_empty()
 }
