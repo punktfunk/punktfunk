@@ -222,14 +222,30 @@ impl CaptureStats {
         self.paused_us / 1_000
     }
 
-    /// Once [`STATS_EVERY`] has passed since `since`: log the window (with a warning when
-    /// chunks were dropped) and start the next. `device` names the endpoint on a backend
-    /// that picks one; `pauses` stays zero on a backend that never pauses.
+    /// Once [`STATS_EVERY`] has passed since `since`: log the window and start the next.
+    /// `device` names the endpoint on a backend that picks one.
     pub fn flush_window(&mut self, since: &mut Instant, rate_hz: u32, device: Option<&str>) {
-        if since.elapsed() < STATS_EVERY {
-            return;
+        if let Some((window, elapsed)) = self.take_window(since) {
+            window.log_window(elapsed, rate_hz, device);
         }
-        let (peak_db, rms_db, delivered_pct) = self.summary(since.elapsed(), rate_hz);
+    }
+
+    /// Once [`STATS_EVERY`] has passed since `since`: the finished window and its length, and
+    /// the next one starts. No log, no allocation: a realtime callback calls this and hands the
+    /// window to a thread that may log.
+    pub fn take_window(&mut self, since: &mut Instant) -> Option<(CaptureStats, Duration)> {
+        let elapsed = since.elapsed();
+        if elapsed < STATS_EVERY {
+            return None;
+        }
+        *since = Instant::now();
+        Some((std::mem::take(self), elapsed))
+    }
+
+    /// One finished window as a log line, with a warning when chunks were dropped. `pauses`
+    /// stays zero on a backend that never pauses.
+    pub fn log_window(&self, elapsed: Duration, rate_hz: u32, device: Option<&str>) {
+        let (peak_db, rms_db, delivered_pct) = self.summary(elapsed, rate_hz);
         let device = device.map(tracing::field::display);
         if self.dropped_chunks > 0 {
             tracing::warn!(
@@ -257,8 +273,6 @@ impl CaptureStats {
             dropped_chunks = self.dropped_chunks,
             "desktop audio capture"
         );
-        *self = CaptureStats::default();
-        *since = Instant::now();
     }
 
     /// `(peak dBFS, rms dBFS, delivered %)`. Silence is -120 dB, not -inf, so the log stays parseable.

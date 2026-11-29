@@ -128,6 +128,8 @@ pub struct TapCapturer {
     chunks: Receiver<Vec<f32>>,
     /// Each chunk's buffer goes back to the IOProc once copied out.
     spare: SyncSender<Vec<f32>>,
+    /// Finished vitals windows from the IOProc, logged here off the IO thread.
+    vitals: Receiver<(CaptureStats, Duration)>,
     channels: u32,
     rate_hz: u32,
     /// Shared with the IOProc, so drops count only while a session reads.
@@ -189,6 +191,7 @@ impl TapCapturer {
         let aggregate = Aggregate::create(&uids)?;
         let (tx, rx) = sync_channel::<Vec<f32>>(64);
         let (spare, spare_rx) = sync_channel::<Vec<f32>>(64);
+        let (vitals_tx, vitals) = sync_channel(2);
         let active = Arc::new(AtomicBool::new(true));
         let heard = Arc::new(AtomicBool::new(false));
         let state = IoState {
@@ -201,9 +204,9 @@ impl TapCapturer {
             stereo: Vec::new(),
             resampled: Vec::new(),
             tap_hz,
-            open_hz,
             stats: CaptureStats::default(),
             last_stats: Instant::now(),
+            vitals: vitals_tx,
             last_callback: None,
         };
         let io = IoProc::start(aggregate.id, state)?;
@@ -242,6 +245,7 @@ impl TapCapturer {
         Ok(TapCapturer {
             chunks: rx,
             spare,
+            vitals,
             channels,
             rate_hz: open_hz,
             active,
@@ -383,6 +387,9 @@ impl AudioCapturer for TapCapturer {
     /// A reason [`watch_tap`] found to reopen comes back first, as the error.
     fn next_chunk_within(&mut self, budget: Duration) -> Result<Vec<f32>> {
         self.note_silence();
+        while let Ok((window, elapsed)) = self.vitals.try_recv() {
+            window.log_window(elapsed, self.rate_hz, Some("process tap"));
+        }
         if let Some(e) = self
             .watch
             .reopen
@@ -750,14 +757,15 @@ struct IoState {
     stereo: Vec<f32>,
     resampled: Vec<f32>,
     tap_hz: u32,
-    open_hz: u32,
     stats: CaptureStats,
     last_stats: Instant,
+    /// Each finished window, to the capturer to log: the IO thread writes no log line.
+    vitals: SyncSender<(CaptureStats, Duration)>,
     last_callback: Option<Instant>,
 }
 
 impl Cycle for IoState {
-    /// Allocates nothing once the spare buffers have grown to the tap's cycle.
+    /// Allocates nothing once the spare buffers have grown to the tap's cycle, and logs nothing.
     fn cycle(&mut self, input: &AudioBufferList) {
         let (bufs, n) = buffers(input);
         self.stereo.clear();
@@ -784,8 +792,9 @@ impl Cycle for IoState {
         if self.tx.try_send(out).is_err() && self.active.load(Ordering::Relaxed) {
             self.stats.dropped_chunks += 1;
         }
-        self.stats
-            .flush_window(&mut self.last_stats, self.open_hz, Some("process tap"));
+        if let Some(window) = self.stats.take_window(&mut self.last_stats) {
+            let _ = self.vitals.try_send(window);
+        }
     }
 }
 
@@ -1063,9 +1072,9 @@ mod tests {
             stereo: Vec::new(),
             resampled: Vec::new(),
             tap_hz: 48_000,
-            open_hz: 48_000,
             stats: CaptureStats::default(),
             last_stats: Instant::now(),
+            vitals: sync_channel(1).0,
             last_callback: None,
         };
         let mut samples = vec![0.25f32; 512 * 2];

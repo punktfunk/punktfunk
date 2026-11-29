@@ -29,6 +29,10 @@ use std::time::Duration;
 /// `false` and the pump reopens against the new daemon ([`VirtualMic`]).
 pub struct PwMicSource {
     pcm: std::sync::mpsc::SyncSender<(std::time::Instant, Vec<f32>)>,
+    /// Frames the process callback has drained, back for [`VirtualMic::push`] to refill.
+    spares: Receiver<Vec<f32>>,
+    /// The consumer's quantum is logged once, here and not in the process callback.
+    announced: AtomicBool,
     channels: u32,
     quit: pipewire::channel::Sender<Terminate>,
     alive: Arc<AtomicBool>,
@@ -48,7 +52,18 @@ struct MicRingShared {
     prime: AtomicUsize,
     reprimes: AtomicU64,
     overflow: AtomicU64,
+    /// The first consumer's quantum and buffer capacity in frames, `0` until it connects.
+    quantum_frames: AtomicUsize,
+    capacity_frames: AtomicUsize,
 }
+
+/// Frames queued toward the process callback, and the spare frames coming back: every frame
+/// buffer in flight fits, so the callback never frees one.
+const MIC_QUEUE: usize = 64;
+const MIC_SPARES: usize = MIC_QUEUE + 8;
+/// Ring capacity per channel at open: the largest prime target, 9600 samples, plus a 2048-frame
+/// quantum, so the ring seldom grows on the process callback.
+const MIC_RING: usize = 9600 + 2048;
 
 impl PwMicSource {
     /// A 1- or 2-channel source under a caller-chosen `node.name`, so isolation can
@@ -62,7 +77,8 @@ impl PwMicSource {
             "virtual mic supports 1 or 2 channels, got {channels}"
         );
         let node_name = source_name.unwrap_or(stream_sink::MIC_NAME).to_string();
-        let (pcm_tx, pcm_rx) = sync_channel::<(std::time::Instant, Vec<f32>)>(64);
+        let (pcm_tx, pcm_rx) = sync_channel::<(std::time::Instant, Vec<f32>)>(MIC_QUEUE);
+        let (spares_tx, spares) = sync_channel::<Vec<f32>>(MIC_SPARES);
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
         let alive = Arc::new(AtomicBool::new(true));
         let flush = Arc::new(AtomicBool::new(false));
@@ -75,7 +91,7 @@ impl PwMicSource {
             Duration::from_secs(5),
             move |ready| {
                 if let Err(e) = mic_pw_thread(
-                    pcm_rx, quit_rx, channels, &node_name, flush_t, ring_t, ready,
+                    pcm_rx, spares_tx, quit_rx, channels, &node_name, flush_t, ring_t, ready,
                 ) {
                     // Setup/open failure only (the running mainloop exits Ok).
                     // Already reported via the ready handshake.
@@ -92,12 +108,33 @@ impl PwMicSource {
         )?;
         Ok(PwMicSource {
             pcm: pcm_tx,
+            spares,
+            announced: AtomicBool::new(false),
             channels,
             quit: quit_tx,
             alive,
             flush,
             ring,
         })
+    }
+}
+
+impl PwMicSource {
+    /// Once: the quantum the first consumer pulls, which the process callback recorded.
+    fn announce(&self) {
+        if self.announced.load(Ordering::Relaxed) {
+            return;
+        }
+        let quantum_frames = self.ring.quantum_frames.load(Ordering::Acquire);
+        if quantum_frames > 0 {
+            self.announced.store(true, Ordering::Relaxed);
+            tracing::info!(
+                quantum_frames,
+                capacity_frames = self.ring.capacity_frames.load(Ordering::Relaxed),
+                quantum_ms = quantum_frames as f32 / 48.0,
+                "virtual-mic consumer connected"
+            );
+        }
     }
 }
 
@@ -108,13 +145,19 @@ impl Drop for PwMicSource {
 }
 
 impl VirtualMic for PwMicSource {
+    /// Copies into a frame the process callback handed back; a new one only while frames are
+    /// still in flight.
     fn push(&self, pcm: &[f32]) -> bool {
         if !self.alive.load(Ordering::Acquire) {
             return false;
         }
+        self.announce();
+        let mut frame = self.spares.try_recv().unwrap_or_default();
+        frame.clear();
+        frame.extend_from_slice(pcm);
         // Timestamped so the process callback can age out chunks that sat in
         // the channel while no recorder was attached.
-        match self.pcm.try_send((std::time::Instant::now(), pcm.to_vec())) {
+        match self.pcm.try_send((std::time::Instant::now(), frame)) {
             Ok(()) => true,
             // Behind is fine (drop the chunk); a gone receiver means the loop exited.
             Err(std::sync::mpsc::TrySendError::Full(_)) => true,
@@ -150,6 +193,8 @@ impl VirtualMic for PwMicSource {
 /// PipeWire buffers through [`MicGate`].
 struct MicUserData {
     rx: Receiver<(std::time::Instant, Vec<f32>)>,
+    /// Drained frames, back to [`PwMicSource::push`].
+    spares: std::sync::mpsc::SyncSender<Vec<f32>>,
     ring: VecDeque<f32>,
     channels: usize,
     gate: MicGate,
@@ -219,8 +264,10 @@ impl MicGate {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mic_pw_thread(
     pcm_rx: Receiver<(std::time::Instant, Vec<f32>)>,
+    spares: std::sync::mpsc::SyncSender<Vec<f32>>,
     quit_rx: pipewire::channel::Receiver<Terminate>,
     channels: u32,
     node_name: &str,
@@ -285,7 +332,8 @@ fn mic_pw_thread(
 
         let ud = MicUserData {
             rx: pcm_rx,
-            ring: VecDeque::new(),
+            spares,
+            ring: VecDeque::with_capacity(MIC_RING * channels as usize),
             channels: channels as usize,
             gate: MicGate::default(),
             flush,
@@ -340,10 +388,13 @@ fn mic_pw_thread(
                         ud.gate = MicGate::default();
                     }
                     ud.last_run = Some(now);
-                    while let Ok((t, frame)) = ud.rx.try_recv() {
+                    // Each frame goes back to the pump, used or stale: none is freed here.
+                    while let Ok((t, mut frame)) = ud.rx.try_recv() {
                         if now.duration_since(t) <= MIC_STALE {
-                            ud.ring.extend(frame);
+                            ud.ring.extend(&frame);
                         }
+                        frame.clear();
+                        let _ = ud.spares.try_send(frame);
                     }
                     let stride = 4 * ud.channels; // F32LE interleaved
                     let datas = buffer.datas_mut();
@@ -357,15 +408,14 @@ fn mic_pw_thread(
                         r => r.min(max_frames),
                     };
                     let want = want_frames * ud.channels;
-                    static FIRST: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(true);
-                    if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                        tracing::info!(
-                            quantum_frames = want_frames,
-                            capacity_frames = max_frames,
-                            quantum_ms = want_frames as f32 / 48.0,
-                            "virtual-mic consumer connected"
-                        );
+                    // Logged by `PwMicSource::announce`, off this realtime thread.
+                    if ud.shared.quantum_frames.load(Ordering::Relaxed) == 0 {
+                        ud.shared
+                            .capacity_frames
+                            .store(max_frames, Ordering::Relaxed);
+                        ud.shared
+                            .quantum_frames
+                            .store(want_frames, Ordering::Release);
                     }
 
                     let pump_target = ud.shared.target.load(Ordering::Relaxed);

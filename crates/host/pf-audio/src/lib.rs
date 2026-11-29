@@ -66,6 +66,10 @@ pub trait AudioCapturer: Send {
         self.next_chunk()
     }
 
+    /// Hands back a chunk whose samples are copied out, so a backend that fills chunks on a
+    /// realtime callback refills it there instead of allocating. Default: drop it.
+    fn recycle(&mut self, _chunk: Vec<f32>) {}
+
     fn channels(&self) -> u32 {
         CHANNELS as u32
     }

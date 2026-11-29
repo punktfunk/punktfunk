@@ -1057,6 +1057,7 @@ fn run_plane(args: &PlaneArgs, plane: super::handshake::AudioPlane, seq_io: &mut
             // exactly what makes a fast clock unrecoverable and the sample-exact stamp mandatory.
             clock.reanchor(anchor);
         }
+        lease.recycle(chunk);
         pacer.wake();
         loop {
             let now = std::time::Instant::now();

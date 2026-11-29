@@ -208,7 +208,15 @@ pub struct PwAudioCapturer {
     negotiated_rate: Arc<AtomicU32>,
     /// Settings this capturer opened under; see [`AudioCapturer::reusable`].
     policy: OpenPolicy,
+    /// Chunks back to the capture callback for reuse ([`AudioCapturer::recycle`]).
+    spares: std::sync::mpsc::SyncSender<Vec<f32>>,
+    /// What the capture callback has to log ([`CapNote`]).
+    notes: Receiver<CapNote>,
 }
+
+/// Chunks the capturer holds for the capture callback to refill. A few cover the chunks in
+/// flight; past that a returned chunk is freed on the capturer's thread.
+const SPARE_CHUNKS: usize = 8;
 
 impl PwAudioCapturer {
     pub fn open(channels: u32, rate_hz: u32) -> Result<PwAudioCapturer> {
@@ -265,6 +273,13 @@ impl PwAudioCapturer {
             target,
         };
         let (tx, rx) = sync_channel::<Vec<f32>>(64);
+        let (spares, spares_rx) = sync_channel::<Vec<f32>>(SPARE_CHUNKS);
+        let (notes_tx, notes) = sync_channel::<CapNote>(8);
+        let ends = CapEnds {
+            tx,
+            spares: spares_rx,
+            notes: notes_tx,
+        };
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
         let (host_tx, host_rx) = pipewire::channel::channel::<Option<String>>();
         let sink_name = nodes.sink.clone().or_else(|| nodes.target.clone());
@@ -280,7 +295,7 @@ impl PwAudioCapturer {
             Duration::from_secs(5),
             move |ready| {
                 if let Err(e) = pw_thread(
-                    tx,
+                    ends,
                     quit_rx,
                     host_rx,
                     channels,
@@ -318,7 +333,16 @@ impl PwAudioCapturer {
             active,
             negotiated_rate,
             policy,
+            spares,
+            notes,
         })
+    }
+
+    /// Logs what the capture callback reported since the last chunk.
+    fn log_notes(&self) {
+        while let Ok(note) = self.notes.try_recv() {
+            note.log();
+        }
     }
 }
 
@@ -342,12 +366,21 @@ impl AudioCapturer for PwAudioCapturer {
     }
 
     fn next_chunk_within(&mut self, budget: Duration) -> Result<Vec<f32>> {
+        self.log_notes();
         match self.chunks.recv_timeout(budget) {
             Ok(c) => Ok(c),
             // Quiet sink is not a failure — empty chunk keeps the capturer alive.
             // Only a dead capture thread is Err (caller reopens).
             Err(RecvTimeoutError::Timeout) => Ok(Vec::new()),
             Err(RecvTimeoutError::Disconnected) => Err(anyhow!("pipewire audio thread ended")),
+        }
+    }
+
+    /// The callback clears and refills it. An empty `Vec` from a timeout holds nothing to
+    /// reuse.
+    fn recycle(&mut self, chunk: Vec<f32>) {
+        if chunk.capacity() > 0 {
+            let _ = self.spares.try_send(chunk);
         }
     }
 
@@ -368,7 +401,11 @@ impl AudioCapturer for PwAudioCapturer {
     }
 
     fn drain(&mut self) {
-        while self.chunks.try_recv().is_ok() {}
+        while let Ok(chunk) = self.chunks.try_recv() {
+            self.recycle(chunk);
+        }
+        // A parked capturer's notes are about no session.
+        while self.notes.try_recv().is_ok() {}
         // After the backlog drain, so the producer never counts a drop against
         // a channel this call is still emptying.
         self.active.store(true, Ordering::Relaxed);
@@ -516,7 +553,9 @@ impl QuantumTracker {
 /// is libpipewire's realtime data thread, while `state_changed` and `param_changed` run on
 /// the main loop, so those two reach it through [`CapEvents`] and never take `ud`.
 struct CapUd {
-    tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+    ends: CapEnds,
+    /// A chunk a full channel bounced back, refilled next instead of freed here.
+    spare: Option<Vec<f32>>,
     channels: u32,
     stats: crate::capture_policy::CaptureStats,
     last_stats: std::time::Instant,
@@ -535,6 +574,93 @@ struct CapUd {
     /// Denominator for every frames↔time conversion. At 96 kHz a hardcoded 48 000 would
     /// report every quantum as twice as long. `param_changed` stores the grant.
     negotiated_rate: Arc<AtomicU32>,
+}
+
+/// The capture callback's ends of its channels to the [`PwAudioCapturer`].
+struct CapEnds {
+    /// Filled chunks.
+    tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+    /// Chunks the capturer is done with, to refill.
+    spares: Receiver<Vec<f32>>,
+    /// Lines for the capturer's thread to log.
+    notes: std::sync::mpsc::SyncSender<CapNote>,
+}
+
+/// What the capture callback has to say, logged by the thread that reads the chunks: on the
+/// realtime data thread nothing formats or writes a log line. A full channel drops the note.
+enum CapNote {
+    /// The scheduling of the thread that runs the callback, once per open.
+    Sched {
+        policy: &'static str,
+        rt_priority: i32,
+        nice: i32,
+    },
+    /// The quantum at first data (`was` 0), or after the graph re-planned it; `want` is the ask.
+    Quantum {
+        was: usize,
+        frames: usize,
+        want: usize,
+        rate_hz: u32,
+    },
+    /// A finished vitals window, its length and the rate it was captured at.
+    Vitals(crate::capture_policy::CaptureStats, Duration, u32),
+}
+
+impl CapNote {
+    fn log(&self) {
+        match *self {
+            CapNote::Sched {
+                policy,
+                rt_priority,
+                nice,
+            } => tracing::info!(
+                policy,
+                rt_priority,
+                nice,
+                "audio capture callback scheduling"
+            ),
+            CapNote::Quantum {
+                was,
+                frames,
+                want,
+                rate_hz,
+            } => {
+                let negotiated_ms = format!("{:.1}", frames as f32 * 1000.0 / rate_hz as f32);
+                if was != 0 {
+                    // Moves the gap threshold under a reader comparing windows.
+                    tracing::info!(
+                        previous_frames = was,
+                        negotiated_frames = frames,
+                        negotiated_ms,
+                        "the audio graph re-planned our quantum mid-stream"
+                    );
+                } else if frames > want {
+                    // Asked vs granted. Stock `pipewire.conf` (1.4, 1.6) raises
+                    // `default.clock.min-quantum` to 1024 in a VM (`cpu.vm.name` set), so a 5 ms
+                    // ask becomes 21.3 ms.
+                    tracing::warn!(
+                        requested_frames = want,
+                        negotiated_frames = frames,
+                        negotiated_ms,
+                        "the audio graph refused our low-latency quantum — capture \
+                         arrives in bursts this size, and the client must buffer at \
+                         least that much to play them smoothly. On a VM this is \
+                         PipeWire's `default.clock.min-quantum = 1024` rule; check \
+                         `pw-metadata -n settings`"
+                    );
+                } else {
+                    tracing::info!(
+                        requested_frames = want,
+                        negotiated_frames = frames,
+                        "audio capture quantum negotiated"
+                    );
+                }
+            }
+            CapNote::Vitals(ref window, elapsed, rate_hz) => {
+                window.log_window(elapsed, rate_hz, None)
+            }
+        }
+    }
 }
 
 /// What the main-loop callbacks hand the data thread. Atomics only: the data thread takes
@@ -564,7 +690,7 @@ struct CapWatch {
 
 impl CapUd {
     fn new(
-        tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+        ends: CapEnds,
         channels: u32,
         rate_hz: u32,
         active: Arc<AtomicBool>,
@@ -572,7 +698,8 @@ impl CapUd {
         events: Arc<CapEvents>,
     ) -> CapUd {
         CapUd {
-            tx,
+            ends,
+            spare: None,
             channels,
             stats: Default::default(),
             last_stats: std::time::Instant::now(),
@@ -612,75 +739,65 @@ impl CapUd {
             // The thread that actually runs this callback, once per open. The mainloop
             // boost never reaches here.
             let (policy, rt_priority, nice) = pf_frame::thread_qos::current_thread_sched();
-            tracing::info!(
+            self.note(CapNote::Sched {
                 policy,
                 rt_priority,
                 nice,
-                "audio capture callback scheduling"
-            );
+            });
         }
+    }
+
+    fn note(&self, note: CapNote) {
+        let _ = self.ends.notes.try_send(note);
     }
 
     /// One dequeued buffer, negotiated as F32LE interleaved. The graph re-plans its quantum
     /// when anything else asks for a different latency, so the size is tracked, not latched.
+    /// Allocates nothing once the capturer's spare chunks have grown to the quantum.
     fn on_region(&mut self, region: &[u8]) {
         let frames = region.len() / 4 / (self.channels.max(1) as usize);
         if let Some(was) = self.quantum_frames.observe(frames) {
             self.note_quantum(was, frames);
         }
-        let samples: Vec<f32> = region
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect();
+        let mut samples = (self.spare.take())
+            .or_else(|| self.ends.spares.try_recv().ok())
+            .unwrap_or_default();
+        samples.clear();
+        samples.extend(
+            region
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
         self.stats.observe(&samples, self.channels);
         // Lossy and non-blocking. Count only while a session is reading: a full channel
         // under a live consumer is a click plus a permanent shift; under a parked capturer
-        // it is nothing.
-        if self.tx.try_send(samples).is_err() && self.active.load(Ordering::Relaxed) {
-            self.stats.dropped_chunks += 1;
+        // it is nothing. The bounced chunk is kept, not freed here.
+        if let Err(e) = self.ends.tx.try_send(samples) {
+            if self.active.load(Ordering::Relaxed) {
+                self.stats.dropped_chunks += 1;
+            }
+            let (std::sync::mpsc::TrySendError::Full(back)
+            | std::sync::mpsc::TrySendError::Disconnected(back)) = e;
+            self.spare = Some(back);
         }
-        let rate_hz = self.rate_hz();
-        self.stats.flush_window(&mut self.last_stats, rate_hz, None);
+        if let Some((window, elapsed)) = self.stats.take_window(&mut self.last_stats) {
+            self.note(CapNote::Vitals(window, elapsed, self.rate_hz()));
+        }
     }
 
     fn note_quantum(&mut self, was: usize, frames: usize) {
-        let rate_hz = self.rate_hz();
-        let rate = rate_hz.max(1);
-        self.quantum = Duration::from_micros(frames as u64 * 1_000_000 / rate as u64);
+        let rate_hz = self.rate_hz().max(1);
+        self.quantum = Duration::from_micros(frames as u64 * 1_000_000 / rate_hz as u64);
         let want = match self.events.forced_frames.load(Ordering::Relaxed) {
             0 => capture_quantum_frames(rate_hz),
             forced => forced,
         } as usize;
-        let negotiated_ms = format!("{:.1}", frames as f32 * 1000.0 / rate as f32);
-        if was != 0 {
-            // Moves the gap threshold under a reader comparing windows.
-            tracing::info!(
-                previous_frames = was,
-                negotiated_frames = frames,
-                negotiated_ms,
-                "the audio graph re-planned our quantum mid-stream"
-            );
-        } else if frames > want {
-            // Asked vs granted. Stock `pipewire.conf` (1.4, 1.6) raises
-            // `default.clock.min-quantum` to 1024 in a VM (`cpu.vm.name` set), so a 5 ms ask
-            // becomes 21.3 ms.
-            tracing::warn!(
-                requested_frames = want,
-                negotiated_frames = frames,
-                negotiated_ms,
-                "the audio graph refused our low-latency quantum — capture \
-                 arrives in bursts this size, and the client must buffer at \
-                 least that much to play them smoothly. On a VM this is \
-                 PipeWire's `default.clock.min-quantum = 1024` rule; check \
-                 `pw-metadata -n settings`"
-            );
-        } else {
-            tracing::info!(
-                requested_frames = want,
-                negotiated_frames = frames,
-                "audio capture quantum negotiated"
-            );
-        }
+        self.note(CapNote::Quantum {
+            was,
+            frames,
+            want,
+            rate_hz,
+        });
     }
 }
 
@@ -909,7 +1026,7 @@ fn capture_props(
 /// Setup errors reach the opener through `ready`.
 #[allow(clippy::too_many_arguments)]
 fn pw_thread(
-    tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+    ends: CapEnds,
     quit_rx: pipewire::channel::Receiver<Terminate>,
     host_rx: pipewire::channel::Receiver<Option<String>>,
     channels: u32,
@@ -1145,7 +1262,7 @@ fn pw_thread(
             .register();
 
         let ud = CapUd::new(
-            tx,
+            ends,
             channels,
             rate_hz,
             active,
@@ -1445,15 +1562,55 @@ mod tests {
         assert_eq!(hi_get("node.force-quantum"), Some("480"));
     }
 
+    /// A chunk the capturer hands back carries the next quantum, and a chunk a full channel
+    /// bounces stays on the callback for the next one: once warm, nothing is allocated there.
+    #[test]
+    fn the_capture_callback_refills_returned_chunks() {
+        let (tx, chunks) = std::sync::mpsc::sync_channel(1);
+        let (spares_tx, spares) = std::sync::mpsc::sync_channel(1);
+        let (notes, notes_rx) = std::sync::mpsc::sync_channel(8);
+        let mut ud = CapUd::new(
+            CapEnds { tx, spares, notes },
+            2,
+            48_000,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicU32::new(48_000)),
+            Arc::default(),
+        );
+        let region = [0u8; 4 * 2 * 240];
+        ud.on_region(&region);
+        let first = chunks.try_recv().expect("a chunk");
+        let at = first.as_ptr();
+        spares_tx.send(first).unwrap();
+        ud.on_region(&region);
+        let second = chunks.try_recv().expect("a chunk");
+        assert_eq!(second.as_ptr(), at, "the returned chunk, refilled");
+        ud.on_region(&region);
+        ud.on_region(&region);
+        let kept = ud.spare.as_ref().map(|c| c.as_ptr());
+        assert!(kept.is_some(), "the bounced chunk stays");
+        ud.on_region(&region);
+        assert_eq!(ud.spare.as_ref().map(|c| c.as_ptr()), kept);
+        assert!(
+            matches!(
+                notes_rx.try_recv(),
+                Ok(CapNote::Quantum { frames: 240, .. })
+            ),
+            "the quantum is logged by the reader"
+        );
+    }
+
     /// The main loop only writes `CapEvents`; the data thread acts on it at its next callback:
     /// the stamp across a pause is dropped (no hole), the span is charged, the grant is read.
     #[test]
     fn a_pause_seen_on_the_main_loop_reaches_the_data_thread_without_a_hole() {
         let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+        let (_spares, spares) = std::sync::mpsc::sync_channel(1);
+        let (notes, _notes) = std::sync::mpsc::sync_channel(1);
         let events = Arc::new(CapEvents::default());
         let rate = Arc::new(AtomicU32::new(48_000));
         let mut ud = CapUd::new(
-            tx,
+            CapEnds { tx, spares, notes },
             2,
             48_000,
             Arc::new(AtomicBool::new(true)),
