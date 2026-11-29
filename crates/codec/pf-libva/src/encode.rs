@@ -184,6 +184,8 @@ pub struct Encoder {
     direct: Option<VaSurfaceId>,
     /// The first direct picture has been logged; a field log, not a per-frame one.
     direct_seen: bool,
+    /// `PF_ENC_DEBUG` is set: print each coded segment. Read once at open.
+    debug_segments: bool,
     params: SessionParams,
     /// Frames encoded since the last IDR; `frame_num` in the slice header.
     frame_num: u16,
@@ -444,6 +446,7 @@ impl Encoder {
             staging: None,
             direct: None,
             direct_seen: false,
+            debug_segments: std::env::var_os("PF_ENC_DEBUG").is_some(),
             params,
             frame_num: 0,
             idr_pic_id: 0,
@@ -1316,7 +1319,7 @@ impl Encoder {
                 if s.buf.is_null() {
                     bail!("coded segment has no data pointer");
                 }
-                if std::env::var_os("PF_ENC_DEBUG").is_some() {
+                if self.debug_segments {
                     eprintln!(
                         "  segment: size={} bit_offset={} status={:#x}",
                         s.size, s.bit_offset, s.status
