@@ -19,14 +19,22 @@ use crate::backend::{BackendError, PresentPad};
 use crate::model::{pad_name, valid_pad_key, Ledger, LentPad, RuntimeState, Seat};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const DIR: &str = "/run/punktfunk/pads/lent";
 const SYS: &str = "/sys";
-/// udev's database: `+input:inputN` holds an input device's properties.
+/// udev's database: `+input:inputN` holds an input device's properties, `cMAJOR:MINOR` a
+/// character device's.
 const UDEV_DATA: &str = "/run/udev/data";
+const DEVFS: &str = "/dev";
+/// The seat udev's rule puts a refused node on, with root 0600 and no `uaccess` tag.
+const REFUSED_SEAT: &str = "E:ID_SEAT=seat-punktfunk-refused";
+/// How long a lend waits for udev to refuse the device's own node. udev takes milliseconds;
+/// two seconds cover a busy queue.
+const REFUSED_WAIT: Duration = Duration::from_secs(2);
 /// A lent pad's record while its seat doesn't run.
 pub(super) const PARKED: &str = "-";
 /// Receivers whose pads appear only once one wakes: the Steam Controller Puck, and the 2015
@@ -292,21 +300,21 @@ fn walk(dir: &Path, visit: &mut dyn FnMut(&Path)) {
     }
 }
 
-/// Ends every handle on the device at `dev` and makes its nodes again: unbinds it from its
-/// driver, then binds it back. The unbind ends usbfs handles too, which `authorized` keeps.
-/// A `change` in between has the rules run on its own node: a new node takes the seat udev
-/// last gave its device, and with it that seat's session's access. Once unbound, the bind runs
-/// whatever the `change` did, or the pad stays gone until it is plugged in again.
-fn cycle(dev: &Path) -> io::Result<()> {
-    let driver = dev.join("driver").canonicalize()?;
-    let name = dev
-        .file_name()
-        .ok_or(ErrorKind::InvalidInput)?
-        .as_encoded_bytes();
-    std::fs::write(driver.join("unbind"), name)?;
-    let changed = std::fs::write(dev.join("uevent"), "change");
-    std::fs::write(driver.join("bind"), name)?;
-    changed
+/// The device's own node and udev's record of it, from the `uevent` in `dev`: `DEVNAME`, then
+/// the database's `cMAJOR:MINOR`. `None` for a device with no node.
+fn own_node(dev: &Path) -> io::Result<Option<(String, String)>> {
+    let uevent = match std::fs::read_to_string(dev.join("uevent")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        read => read?,
+    };
+    let field = |key: &str| {
+        uevent
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+    };
+    let db = field("MAJOR").zip(field("MINOR"));
+    let db = db.map(|(major, minor)| format!("c{major}:{minor}"));
+    Ok(field("DEVNAME").map(str::to_owned).zip(db))
 }
 
 /// Has udev apply its rules again to the device at `dev` and everything under it.
@@ -370,6 +378,7 @@ fn handover(step: &str, error: &io::Error) -> BackendError {
 pub(super) struct Lent {
     sys: PathBuf,
     udev: PathBuf,
+    devfs: PathBuf,
     dir: PathBuf,
     /// Held across each record change and the cycle after it, so two never cross.
     lock: Mutex<()>,
@@ -381,6 +390,7 @@ impl Lent {
         Lent {
             sys: at(SYS),
             udev: at(UDEV_DATA),
+            devfs: at(DEVFS),
             dir: at(DIR),
             lock: Mutex::new(()),
         }
@@ -388,6 +398,59 @@ impl Lent {
 
     fn hold(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes the own node of the device at `dev` root's alone, has udev's rules run on it, and
+    /// waits up to [`REFUSED_WAIT`] for udev to put it on the refused seat. Mode 0600 empties the
+    /// ACL mask, so no `uaccess` entry grants anything. Once udev drops the tag, a session switch
+    /// no longer restores the entries. The owner goes first, so no other owner can chmod it back.
+    fn make_private(&self, dev: &Path) -> io::Result<()> {
+        let Some((name, db)) = own_node(dev)? else {
+            return Ok(());
+        };
+        let node = self.devfs.join(name.trim_start_matches('/'));
+        let private = std::os::unix::fs::chown(&node, Some(0), Some(0))
+            .and_then(|()| std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o600)))
+            .or_else(|error| match error.kind() {
+                ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            });
+        let changed = std::fs::write(dev.join("uevent"), "change");
+        let db = self.udev.join(db);
+        let refused =
+            || std::fs::read_to_string(&db).is_ok_and(|db| db.lines().any(|l| l == REFUSED_SEAT));
+        let deadline = Instant::now() + REFUSED_WAIT;
+        while changed.is_ok() && !refused() {
+            if Instant::now() >= deadline {
+                tracing::warn!(dev = %dev.display(), "lent pad node not refused before its unbind");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        private.and(changed)
+    }
+
+    /// Ends every handle on `usb` and makes its nodes again: unbinds it from its driver, then
+    /// binds it back. The unbind ends usbfs handles too, which `authorized` keeps. While a record
+    /// lends it, its own node is private first ([`Self::make_private`]): an open after the unbind
+    /// outlives the bind. A `change` in between has the rules run on its own node: a new node
+    /// takes the seat udev last gave its device. Once unbound, the bind runs whatever the
+    /// `change` did, or the pad stays gone until it is plugged in again.
+    fn cycle(&self, usb: &Usb) -> io::Result<()> {
+        let dev = &usb.dir;
+        let private = match holder_of(&self.sys, &self.dir, usb) {
+            Some(_) => self.make_private(dev),
+            None => Ok(()),
+        };
+        let driver = dev.join("driver").canonicalize()?;
+        let name = dev
+            .file_name()
+            .ok_or(ErrorKind::InvalidInput)?
+            .as_encoded_bytes();
+        std::fs::write(driver.join("unbind"), name)?;
+        let changed = std::fs::write(dev.join("uevent"), "change");
+        std::fs::write(driver.join("bind"), name)?;
+        private.and(changed)
     }
 
     /// Whether `usb` may be lent: no hub, at least one interface and each a pad's
@@ -455,7 +518,8 @@ impl Lent {
 
     /// Every record as `ledger` has it, live by each row's state, then a cycle of each plugged-in
     /// device one of `keys` names whose record changed. A record already as the ledger has it
-    /// was set live or parked, and its device cycled, by a list that ran in between.
+    /// was set live or parked, and its device cycled, by a list that ran in between. Every
+    /// device is cycled even when one fails, and the first failure is returned.
     pub(super) fn settle(&self, ledger: &Ledger, keys: &[String]) -> Result<(), BackendError> {
         let _held = self.hold();
         let want: BTreeMap<&str, Record> = ledger
@@ -486,10 +550,14 @@ impl Lent {
                 changed.contains(key) && ports.iter().any(named)
             })
         };
+        let mut first = Ok(());
         for usb in all.iter().filter(|usb| moved(usb)) {
-            cycle(&usb.dir).map_err(|e| handover("cycle the device", &e))?;
+            let cycled = self
+                .cycle(usb)
+                .map_err(|e| handover("cycle the device", &e));
+            first = first.and(cycled);
         }
-        Ok(())
+        first
     }
 
     /// Brings each of `seat`'s lent pads live or parked; a record that already says so changes
@@ -518,7 +586,7 @@ impl Lent {
             for usb in all.iter().filter(|usb| usb.lent_as(&pad.key, port, all)) {
                 if gentle {
                     refresh(&usb.dir);
-                } else if let Err(error) = cycle(&usb.dir) {
+                } else if let Err(error) = self.cycle(usb) {
                     tracing::warn!(key = %pad.key, %error, "lent pad not cycled");
                 }
             }
@@ -544,7 +612,7 @@ impl Lent {
             let all: &Vec<Usb> = all.get_or_insert_with(|| present(&self.sys));
             let port = pad.port.as_deref();
             for usb in all.iter().filter(|usb| usb.lent_as(&pad.key, port, all)) {
-                if let Err(error) = cycle(&usb.dir) {
+                if let Err(error) = self.cycle(usb) {
                     tracing::warn!(key = %pad.key, %error, "lent pad not cycled");
                 }
             }
@@ -704,7 +772,6 @@ mod tests {
     use super::*;
     use crate::backend::PlatformBackend as _;
     use crate::model::{LentPad, RuntimeStatus, SeatId};
-    use std::os::unix::fs::PermissionsExt as _;
 
     const PAD: [u8; 3] = [0x03, 0x00, 0x00];
     const AUDIO: [u8; 3] = [0x01, 0x01, 0x00];
@@ -999,6 +1066,38 @@ mod tests {
         desk.lent.settle(&Ledger::default(), &[k1]).unwrap();
         assert!(!dir.exists(), "no lend left");
         assert!(desk.cycled(&one.dev));
+    }
+
+    /// A lend makes the pad's own node root's alone, mode 0600, and its cycle follows once udev
+    /// refuses the node. The fake's unbind is a file write, so the order shows only on a box.
+    /// Root only: the node goes to root.
+    #[test]
+    fn a_lent_pad_s_own_node_is_root_s_from_its_cycle() {
+        if !rustix::process::geteuid().is_root() {
+            return;
+        }
+        let desk = Desk::new();
+        let pad = desk.plug(
+            &format!("{XHCI}/3-1"),
+            DUALSENSE,
+            Some("ONE"),
+            &[(PAD, true)],
+        );
+        let uevent = "MAJOR=189\nMINOR=257\nDEVNAME=bus/usb/003/002\nDEVTYPE=usb_device\n";
+        desk.set(&pad.dev, "uevent", uevent);
+        let node = desk.temp.path().join("dev/bus/usb/003/002");
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, "").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o664)).unwrap();
+        std::os::unix::fs::chown(&node, Some(1000), Some(1000)).unwrap();
+        let db = desk.lent.udev.join("c189:257");
+        std::fs::write(&db, format!("{REFUSED_SEAT}\n")).unwrap();
+        let key = "usb-054c-0ce6-s-ONE";
+        let lends = ledger(vec![seat(1, RuntimeStatus::running(), &[key])]);
+        desk.lent.settle(&lends, &[key.to_owned()]).unwrap();
+        assert!(desk.cycled(&pad.dev));
+        let meta = std::fs::metadata(&node).unwrap();
+        assert_eq!((meta.mode() & 0o777, meta.uid(), meta.gid()), (0o600, 0, 0));
     }
 
     /// A seat's pads follow it: parked while it is down, live while it runs, the desk's once it
