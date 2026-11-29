@@ -41,6 +41,7 @@ struct HomeView: View {
     /// Explicit Wake-on-LAN of an offline host — fires the packet and waits for it to come online
     /// (the "Waking…" overlay), without connecting. Routed through ContentView's HostWaker.
     let wake: (StoredHost) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #else
@@ -73,6 +74,8 @@ struct HomeView: View {
     /// A destructive host action awaiting its confirmation.
     @State private var confirmHostAction: PendingHostAction?
     @State private var hostActionResult: (ok: Bool, message: String)?
+    /// "Link copied", a moment over the screen's foot (`DoneLine`).
+    @State private var linkCopied: String?
     // How this device shows its own list. The sort defaults to `.added`, so an update never
     // rearranges anyone's hosts.
     @AppStorage(DefaultsKey.hostSort) private var sortRaw = SettingDefault.hostSort
@@ -110,6 +113,9 @@ struct HomeView: View {
                                 }
                             }
                             .padding()
+                            // Cards slide to their new place when a sort, a group or a host's
+                            // reachability reorders them.
+                            .animation(reduceMotion ? nil : .snappy, value: gridOrder)
                             // Mirror of the action row's focusSection below: an UPWARD move from
                             // the centered buttons must land back in the grid even when no card
                             // sits in the buttons' columns (a lone top-left card, say). The grid
@@ -268,6 +274,8 @@ struct HomeView: View {
         } message: {
             Text(hostActionResult?.message ?? "")
         }
+        .modifier(DoneLine(line: $linkCopied))
+        .sensoryFeedback(.success, trigger: linkCopied) { _, new in new != nil }
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif
@@ -311,6 +319,12 @@ struct HomeView: View {
             grouping: HostGrouping(rawValue: groupingRaw) ?? .none)
     }
 
+    /// Every card id in the order the grid draws them, bands included: what the grid's motion
+    /// follows.
+    private var gridOrder: [String] {
+        hostGroups.flatMap { [$0.id] + $0.cards.map(\.id) }
+    }
+
     /// Online = answered the last reachability probe. A live advert is deliberately NOT enough:
     /// it is a cache entry a sleeping host keeps alive for up to 75 minutes (`HostStore.isReachable`).
     /// One definition, used by the cards and by the Status grouping alike.
@@ -329,6 +343,8 @@ struct HomeView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func hostCard(_ host: StoredHost, pinned: StreamPreset?) -> some View {
@@ -344,7 +360,8 @@ struct HomeView: View {
             nowPlaying: nowPlaying.title(for: host))
     }
 
-    /// Everything a card and the host page can do for `host`, run on this grid's sheets.
+    /// Everything a card and the host page can do for `host`, run on this grid's sheets; a copied
+    /// link says so over the grid.
     private func hostActions(for host: StoredHost, pinned: StreamPreset?) -> HostActions {
         HostActions(
             host: host, pinned: pinned, online: isOnline(host), store: store,
@@ -360,7 +377,8 @@ struct HomeView: View {
                 showDetails: { showDetails(host) },
                 runPower: { hostAction($0, on: host) },
                 switchProfile: { profileSwitch.start(host, store: store) },
-                screenRefused: { hostActionResult = (false, $0) }))
+                screenRefused: { hostActionResult = (false, $0) },
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }))
     }
 
     /// The host page: its own window on the Mac, a sheet of sections on the iPad, pushed on the
@@ -404,12 +422,12 @@ struct HomeView: View {
         Task { hostActionResult = await hostPower.invoke(action, on: host) }
     }
 
+    /// The "On this network" header and the discovered hosts under it, on the saved grid's margins.
     private var discoveredSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(L10n.hostsSectionDiscovered, systemImage: "antenna.radiowaves.left.and.right")
-                .font(.geist(15, .semibold, relativeTo: .headline))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
+                .font(.geist(Self.discoveredHeaderSize, .semibold, relativeTo: .headline))
+                .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: gridColumns, spacing: gridSpacing) {
                 ForEach(discoveredUnsaved) { discovered in
                     DiscoveredCardView(
@@ -419,12 +437,18 @@ struct HomeView: View {
             }
         }
         .padding([.horizontal, .bottom])
-        .padding(.top, store.hosts.isEmpty ? 0 : 8)
+        .padding(.top, store.hosts.isEmpty ? 16 : 8)
         // Same reachability contract as the saved grid above — see its focusSection comment.
         #if os(tvOS)
         .focusSection()
         #endif
     }
+
+    #if os(tvOS)
+    private static let discoveredHeaderSize: CGFloat = 24
+    #else
+    private static let discoveredHeaderSize: CGFloat = 17
+    #endif
 
     /// Discovered hosts not already saved (see `HostDiscovery.unsaved` — shared with the gamepad
     /// launcher so both screens classify hosts identically).

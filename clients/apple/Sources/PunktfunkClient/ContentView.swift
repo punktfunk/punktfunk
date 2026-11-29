@@ -908,6 +908,10 @@ struct ContentView: View {
                         connectingHostName: connectingOverlayName,
                         waker: waker,
                         onCancelConnect: { flow.cancelConnect() })
+                        // The overlay's own fade needs a driver to run on.
+                        .animation(
+                            .easeOut(duration: 0.2),
+                            value: connectingOverlayName != nil || waker.waking != nil)
                 }
             }
             .onChange(of: gamepadUIActive) { _, up in if up { handStartToConsole() } }
@@ -1092,22 +1096,26 @@ struct ContentView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.22), value: model.resizing)
-            if let fp = pendingFingerprint {
-                TrustCardView(
-                    fingerprint: fp,
-                    onCancel: { model.rejectTrust() },
-                    onTrust: {
-                        if let fp = model.confirmTrust(), let host = model.activeHost {
-                            store.pin(host.id, fingerprint: fp)
-                        }
-                    },
-                    onPairInstead: {
-                        let host = model.activeHost
-                        model.rejectTrust()
-                        pairingTarget = host
-                    })
-                    .overFlatPicture()
+            // Its own animation scope: the blur above must keep snapping.
+            Group {
+                if let fp = pendingFingerprint {
+                    TrustCardView(
+                        fingerprint: fp,
+                        onCancel: { model.rejectTrust() },
+                        onTrust: {
+                            if let fp = model.confirmTrust(), let host = model.activeHost {
+                                store.pin(host.id, fingerprint: fp)
+                            }
+                        },
+                        onPairInstead: {
+                            let host = model.activeHost
+                            model.rejectTrust()
+                            pairingTarget = host
+                        })
+                        .overFlatPicture()
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: pendingFingerprint != nil)
         }
         #if os(macOS)
         .frame(minWidth: 640, minHeight: 360)

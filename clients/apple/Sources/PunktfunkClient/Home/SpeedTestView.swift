@@ -13,6 +13,7 @@ import SwiftUI
 private let pollInterval: Duration = .milliseconds(20)
 
 struct SpeedTestView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let host: StoredHost
     /// Start on appear, when a tap opened the page to test. A sidebar row waits for Start.
     var startsOnAppear = true
@@ -36,9 +37,11 @@ struct SpeedTestView: View {
 
     #if os(tvOS)
     private let chartHeight: CGFloat = 360
+    private let headlineSize: CGFloat = 76
     #else
     private let pagePadding: CGFloat = 20
     private let chartHeight: CGFloat = 240
+    private let headlineSize: CGFloat = 34
     #endif
 
     var body: some View {
@@ -56,6 +59,8 @@ struct SpeedTestView: View {
                     .font(.geist(12, relativeTo: .caption))
                     .foregroundStyle(.secondary)
             }
+            // The tiles and findings ease in when the answer lands.
+            .animation(reduceMotion ? nil : .snappy, value: isDone)
             #if os(tvOS)
             // The host page's pane, or a pushed page, already keeps it off the screen's edges.
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -65,6 +70,8 @@ struct SpeedTestView: View {
             .frame(maxWidth: .infinity)
             #endif
         }
+        // A rate written to the settings is felt; clearing the line for a new run is not.
+        .sensoryFeedback(.success, trigger: applied) { _, new in new != nil }
         .onAppear {
             #if DEBUG
             if let shotRun {
@@ -83,6 +90,10 @@ struct SpeedTestView: View {
 
     private var phase: SpeedTestPhase { state.phase }
     private var report: PunktfunkConnection.HealthReport? { state.report }
+    private var isDone: Bool {
+        if case .done = phase { return true }
+        return false
+    }
 
     // MARK: - Pieces
 
@@ -90,7 +101,7 @@ struct SpeedTestView: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(headline)
-                .font(.system(.largeTitle, design: .rounded).weight(.semibold))
+                .font(.geist(headlineSize, .semibold, relativeTo: .largeTitle))
                 .monospacedDigit()
                 .contentTransition(.numericText(value: headlineValue))
                 .animation(.snappy(duration: 0.3), value: headline)
@@ -310,31 +321,38 @@ struct SpeedTestView: View {
         .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
     }
 
+    /// The buttons in a row, or stacked when the row does not fit (a large text size, a narrow
+    /// pane), then what the last Apply changed.
     @ViewBuilder private var controls: some View {
-        HStack(spacing: 12) {
-            switch phase {
-            case .idle:
-                Button(L10n.appleSpeedtestStart, systemImage: "gauge.with.needle") { run() }
-                    .glassProminentButtonStyle()
-                    .disabled(!state.canStart)
-            case .connecting, .probing:
-                Button(L10n.appleSpeedtestStop, role: .cancel) { stop() }
-            case .done(let result):
-                if let recommended = Self.recommendedKbps(result) {
-                    applyButtons(recommended)
-                }
-                Button(L10n.appleSpeedtestRunAgain) { run() }
-                    .disabled(!state.canStart)
-            case .failed:
-                Button(L10n.appleSpeedtestTryAgain) { run() }
-                    .glassProminentButtonStyle()
-                    .disabled(!state.canStart)
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { buttons }
+            VStack(alignment: .leading, spacing: 12) { buttons }
         }
         if let applied {
             Label(applied, systemImage: "checkmark.circle.fill")
                 .font(.geist(13, relativeTo: .footnote))
                 .foregroundStyle(.green)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        switch phase {
+        case .idle:
+            Button(L10n.appleSpeedtestStart, systemImage: "gauge.with.needle") { run() }
+                .glassProminentButtonStyle()
+                .disabled(!state.canStart)
+        case .connecting, .probing:
+            Button(L10n.appleSpeedtestStop, role: .cancel) { stop() }
+        case .done(let result):
+            if let recommended = Self.recommendedKbps(result) {
+                applyButtons(recommended)
+            }
+            Button(L10n.appleSpeedtestRunAgain) { run() }
+                .disabled(!state.canStart)
+        case .failed:
+            Button(L10n.appleSpeedtestTryAgain) { run() }
+                .glassProminentButtonStyle()
+                .disabled(!state.canStart)
         }
     }
 

@@ -931,7 +931,9 @@ final class SessionModel: ObservableObject {
         return fingerprint
     }
 
+    /// Drops the session the trust card asked about; a no-op once the choice is made.
     func rejectTrust() {
+        guard case .awaitingTrust = phase else { return }
         disconnect()
     }
 
