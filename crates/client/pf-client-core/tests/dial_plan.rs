@@ -77,7 +77,7 @@ fn plan_in(_home: &Path) {
     };
     let fp = "a".repeat(64);
     let plan_for = |req: &ConnectRequest, who| {
-        let mut connect = Connect::start(req.clone(), false, false).0;
+        let mut connect = Connect::start(req.clone(), false, false);
         ConnectPlan::for_dial(&connect.dial(&fp, false, who)).unwrap()
     };
 

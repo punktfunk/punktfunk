@@ -10,7 +10,7 @@ use super::{AppCtx, AsyncSetState, ConnectRequest, Screen, Svc};
 use crate::trust::{self, KnownHosts};
 use pf_client_core::orchestrate::{
     self, wake_and_wait, wake_parked_line, CancelHandle, Connect, ExitRoute, Gate, HostTarget,
-    Start, WhoPlays, Woken,
+    WhoPlays, Woken,
 };
 use pf_client_core::unlock::{self, Pending};
 use pf_fluent::Palette;
@@ -31,8 +31,8 @@ pub(crate) fn initiate(
     set_status: &AsyncSetState<String>,
 ) {
     let auto_wake = ctx.settings.lock().unwrap().auto_wake;
-    let (connect, start) = Connect::start(target, asleep, auto_wake);
-    if start == Start::PacketThenGate {
+    let connect = Connect::start(target, asleep, auto_wake);
+    if connect.wakes_first() {
         let host = &connect.request().host;
         crate::wol::wake(&host.mac, host.addr.parse().ok());
     }

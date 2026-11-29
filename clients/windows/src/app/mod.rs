@@ -1284,7 +1284,7 @@ fn route_link(
             };
             set_status.call(desktop::desktop_link_unpaired_host(&name));
             let request = pair::route_offers(&req);
-            let connect = Connect::start(req.clone(), false, false).0;
+            let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);
         }
         Ok(PlanOutcome::Unsupported(route)) => {

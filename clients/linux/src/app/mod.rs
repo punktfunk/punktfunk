@@ -20,7 +20,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::connect::CardKey;
 use pf_client_core::orchestrate::{
-    self, Connect, ConnectOutcome, ExitRoute, Gate, HostTarget, Start, WhoPlays,
+    self, Connect, ConnectOutcome, ExitRoute, Gate, HostTarget, WhoPlays,
 };
 use pf_client_core::profiles::{ListedProfile as ProfileRow, ProfilePick};
 use pf_client_core::settings::GamepadUi;

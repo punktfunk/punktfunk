@@ -27,8 +27,7 @@ use std::time::Duration;
 pub use crate::connect::{
     exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
     Connect, ConnectOutcome, ConnectRequest, DialSpec, ExitRoute, Gate, HostTarget, SessionError,
-    Start, TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS,
-    WAKE_TIMEOUT_SECS,
+    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
 };
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
@@ -1130,7 +1129,7 @@ mod tests {
             ..ConnectRequest::default()
         };
         for tofu in [false, true] {
-            let mut connect = Connect::start(req.clone(), false, false).0;
+            let mut connect = Connect::start(req.clone(), false, false);
             let dial = connect.dial(&here, tofu, WhoPlays::default());
             assert!(ConnectPlan::for_dial_unless(&dial, |fp| fp == here).is_none());
         }

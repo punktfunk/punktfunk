@@ -479,14 +479,6 @@ impl ConnectAttempt {
     }
 }
 
-/// What a click asks of the network before its gate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Start {
-    Gate,
-    /// Send the magic packet, then run the gate. A failed dial falls into the wake wait.
-    PacketThenGate,
-}
-
 /// Where a connect goes before it dials. Each front-end opens its own surface per arm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gate {
@@ -529,24 +521,23 @@ impl Connect {
     /// A click. `asleep`: the caller reads the host as asleep. `auto_wake` is the setting, read
     /// now. Asleep with a MAC and auto-wake on, the packet goes first and a failed dial wakes
     /// the host. A host with no MAC has no packet to send, so its failed dial ends as one.
-    pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> (Connect, Start) {
+    pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> Connect {
         let mut attempt = ConnectAttempt::default();
-        let start = match asleep && auto_wake && !req.host.mac.is_empty() {
-            true => {
-                attempt.arm_wake(&req.host);
-                Start::PacketThenGate
-            }
-            false => Start::Gate,
-        };
+        if asleep && auto_wake && !req.host.mac.is_empty() {
+            attempt.arm_wake(&req.host);
+        }
         let dialed = req.host.clone();
-        (
-            Connect {
-                req,
-                attempt,
-                dialed,
-            },
-            start,
-        )
+        Connect {
+            req,
+            attempt,
+            dialed,
+        }
+    }
+
+    /// The click's wake is armed: the caller sends the magic packet, then runs the gate. It
+    /// stays armed until a session is ready or exits.
+    pub fn wakes_first(&self) -> bool {
+        self.attempt.wake.is_some()
     }
 
     pub fn request(&self) -> &ConnectRequest {
@@ -1277,25 +1268,18 @@ pub(crate) mod tests {
 
         // A click wakes first only a host its caller reads as asleep, with a MAC and auto-wake
         // on. The start screen and a shelf read every host as asleep, so the MAC decides here.
-        for (case, asleep, auto_wake, mac, start, exit) in [
-            ("asleep", true, true, true, Start::PacketThenGate, Wake),
-            (
-                "auto-wake off",
-                true,
-                false,
-                true,
-                Start::Gate,
-                banner.clone(),
-            ),
-            ("awake", false, true, true, Start::Gate, banner.clone()),
-            ("no MAC", true, true, false, Start::Gate, banner.clone()),
+        for (case, asleep, auto_wake, mac, wakes, exit) in [
+            ("asleep", true, true, true, true, Wake),
+            ("auto-wake off", true, false, true, false, banner.clone()),
+            ("awake", false, true, true, false, banner.clone()),
+            ("no MAC", true, true, false, false, banner.clone()),
         ] {
             let mut req = card();
             if !mac {
                 req.host.mac.clear();
             }
-            let (mut c, got) = Connect::start(req, asleep, auto_wake);
-            assert_eq!((got, fail(&mut c)), (start, exit), "{case}");
+            let mut c = Connect::start(req, asleep, auto_wake);
+            assert_eq!((c.wakes_first(), fail(&mut c)), (wakes, exit), "{case}");
         }
 
         // The gate: a stored pin dials, a new fingerprint where another is pinned pairs by PIN
@@ -1333,7 +1317,7 @@ pub(crate) mod tests {
                 ..ConnectRequest::default()
             };
             assert_eq!(
-                Connect::start(req, false, true).0.gate(&known),
+                Connect::start(req, false, true).gate(&known),
                 want,
                 "{case}"
             );
@@ -1371,7 +1355,7 @@ pub(crate) mod tests {
                 [Then::Hosts, Then::Hosts],
             ),
         ] {
-            let mut c = Connect::start(req.clone(), false, true).0;
+            let mut c = Connect::start(req.clone(), false, true);
             let got = c.paired(&other);
             assert_eq!(shells.map(|s| s(&got, c.request())), then, "{case}");
             assert_eq!(got, want, "{case}");
@@ -1403,14 +1387,14 @@ pub(crate) mod tests {
             ),
             ("answered", false, true, failed.clone(), banner.clone()),
         ] {
-            let mut c = Connect::start(card(), true, true).0;
+            let mut c = Connect::start(card(), true, true);
             c.dial(&pin, tofu, WhoPlays::default());
             if ready {
                 assert_eq!(c.on_ready(), None, "{case}: a stored pin is saved already");
             }
             assert_eq!(c.on_exit(&outcome, None), want, "{case}");
         }
-        let mut c = Connect::start(link.clone(), false, true).0;
+        let mut c = Connect::start(link.clone(), false, true);
         c.dial(&other, true, WhoPlays::default());
         assert_eq!(
             c.on_ready(),
@@ -1420,7 +1404,7 @@ pub(crate) mod tests {
 
         // A woken host dials at the address it answered at, with the title, preset and profile
         // intact (74e310100f), and the wake is spent.
-        let mut c = Connect::start(titled.clone(), true, true).0;
+        let mut c = Connect::start(titled.clone(), true, true);
         assert_eq!(fail(&mut c), Wake);
         let at = HostTarget {
             addr: "10.0.0.9".into(),
@@ -1437,7 +1421,7 @@ pub(crate) mod tests {
 
         // A profile refused as unknown redials once; our own kill of that redial ends it
         // (1b06f57).
-        let mut c = Connect::start(card(), false, true).0;
+        let mut c = Connect::start(card(), false, true);
         let kid = || Some(Some("kid".to_string()));
         c.dial(
             &pin,
@@ -1463,11 +1447,11 @@ pub(crate) mod tests {
         // A click armed a wake and its dialog was cancelled. In both shells the card's next
         // click starts a connect of its own, so its failed dial wakes nothing.
         let next_click: [fn(Connect, ConnectRequest) -> Connect; 2] = [
-            |_, req| Connect::start(req, false, true).0,
-            |_, req| Connect::start(req, false, true).0,
+            |_, req| Connect::start(req, false, true),
+            |_, req| Connect::start(req, false, true),
         ];
         let got = next_click.map(|click| {
-            let earlier = Connect::start(card(), true, true).0;
+            let earlier = Connect::start(card(), true, true);
             fail(&mut click(earlier, card()))
         });
         assert_eq!(got, [banner.clone(), banner.clone()], "GTK, WinUI");
@@ -1512,7 +1496,7 @@ pub(crate) mod tests {
             |r| r.clone(),
         ];
         let after = repaired.map(|hand| {
-            let c = Connect::start(hand(&link), false, true).0;
+            let c = Connect::start(hand(&link), false, true);
             c.paired(&other)
         });
         assert_eq!(

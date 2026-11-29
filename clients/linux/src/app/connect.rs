@@ -190,10 +190,10 @@ impl AppModel {
     fn begin(&mut self, req: ConnectRequest, asleep: bool) {
         let auto_wake = self.store.settings().auto_wake;
         let flight = self.flights.of(&req.card_key());
-        let (connect, start) = Connect::start(req, asleep, auto_wake);
+        let connect = Connect::start(req, asleep, auto_wake);
         // Fire and forget: a routed host never advertises, so the dial goes at once, and only
         // its failure falls into the wake wait. The card menu's Wake stays ungated.
-        if start == Start::PacketThenGate {
+        if connect.wakes_first() {
             let host = &connect.request().host;
             crate::wol::wake(&host.mac, host.addr.parse().ok());
         }
