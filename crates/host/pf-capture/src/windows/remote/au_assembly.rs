@@ -196,7 +196,8 @@ impl<'a> AuAssembly<'a> {
         }
     }
 
-    /// The next whole access unit: chunks concatenate in order until LAST closes it. A FIRST
+    /// The next whole access unit: chunks concatenate in order until LAST closes it, each later
+    /// chunk's buffer going back to [`pf_encode_core::au_pool`] once copied. A FIRST
     /// mid-assembly means the driver dropped this AU's tail and moved on: the prefix is
     /// discarded and the next AU starts over, as the loop's `poll_chunked` does for the
     /// streamed wire. A unit still open [`Self::AU_WAIT`] after its first chunk, or past
@@ -227,6 +228,7 @@ impl<'a> AuAssembly<'a> {
             } else {
                 frame.data.extend_from_slice(&c.data);
                 frame.keyframe |= c.keyframe;
+                pf_encode_core::au_pool::give(c.data);
             }
             let late = (self.clocks.now)() >= deadline;
             if !last && (late || frame.data.len() > Self::MAX_AU_BYTES) {

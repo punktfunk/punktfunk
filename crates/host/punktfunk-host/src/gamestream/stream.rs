@@ -1165,9 +1165,10 @@ struct RawFrame {
     ts: u32,
 }
 
-/// Packetize AUs into data + Reed–Solomon shards, then hand the batch to the paced sender.
-/// The send hand-off blocks so backpressure fills the encode queue and the encode loop drops
-/// the newest frame rather than stalling. Exits when either neighbor's channel closes.
+/// Packetize AUs into data + Reed–Solomon shards, then hand the batch to the paced sender and
+/// each AU's buffer back to `au_pool`. The send hand-off blocks so backpressure fills the encode
+/// queue and the encode loop drops the newest frame rather than stalling. Exits when either
+/// neighbor's channel closes.
 fn spawn_packetizer(
     rx: std::sync::mpsc::Receiver<RawFrame>,
     tx: std::sync::mpsc::SyncSender<PacketBatch>,
@@ -1200,6 +1201,7 @@ fn spawn_packetizer(
                     let processing_100us =
                         u16::try_from(from.elapsed().as_micros() / 100).unwrap_or(u16::MAX);
                     pk.packetize_into(&mut batch, &au, ft, frame.ts, Some(idx), processing_100us);
+                    pf_encode::au_pool::give(au);
                 }
                 if batch.is_empty() {
                     continue;

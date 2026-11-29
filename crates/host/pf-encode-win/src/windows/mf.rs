@@ -521,7 +521,7 @@ fn process_output(shared: &Shared) -> Result<EncodedFrame> {
         let data = if p.is_null() {
             Vec::new()
         } else {
-            std::slice::from_raw_parts(p, len as usize).to_vec()
+            crate::au_pool::copied(std::slice::from_raw_parts(p, len as usize))
         };
         let _ = buffer.Unlock();
         let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;

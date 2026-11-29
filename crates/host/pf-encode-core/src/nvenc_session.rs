@@ -134,7 +134,7 @@ pub unsafe fn lock_copy(
 ) -> std::result::Result<(Vec<u8>, bool), String> {
     // SAFETY: per the contract; the guard copies the bytes, then unlocks on drop.
     match unsafe { BitstreamLock::new(api, enc as *mut c_void, bs as *mut c_void, false, None) } {
-        Ok(lock) => Ok((lock.bytes().to_vec(), lock.keyframe())),
+        Ok(lock) => Ok((crate::au_pool::copied(lock.bytes()), lock.keyframe())),
         Err(e) => Err(format!(
             "lock_bitstream (retrieve thread): {e:?} — {}",
             nvenc_status::explain(e)
@@ -1594,7 +1594,7 @@ impl NvSession {
                 return Err(nvenc_status::call_err("lock_bitstream", e));
             }
         };
-        let data = lock.bytes().to_vec();
+        let data = crate::au_pool::copied(lock.bytes());
         let keyframe = lock.keyframe();
         let unlocked = lock.unlock();
         // SAFETY: the mapping for this retired encode, unmapped once.
@@ -1676,7 +1676,7 @@ impl NvSession {
                 }
                 if bytes > emitted && slice_ready(n, slices_out, &lock.bytes()[emitted..]) {
                     // New slice(s): cut `[emitted..bytes)`, contiguous Annex-B on a NAL boundary.
-                    let data = lock.bytes()[emitted..].to_vec();
+                    let data = crate::au_pool::copied(&lock.bytes()[emitted..]);
                     lock.unlock()
                         .map_err(|e| nvenc_status::call_err("unlock_bitstream (chunk)", e))?;
                     let cs = self.chunk.get_or_insert_with(ChunkState::new);
@@ -1721,7 +1721,13 @@ impl NvSession {
         // An empty finish after a sample saw the AU complete: that sample took it.
         let (total, tail) = match (lock.bytes(), complete) {
             ([], Some(sampled)) => sampled,
-            (full, _) => unsent_tail(&cs.shadow, cs.emitted, seen, full),
+            (full, sampled) => {
+                // The finish has the bytes: the sample's tail goes back unused.
+                if let Some((_, Some(spare))) = sampled {
+                    crate::au_pool::give(spare);
+                }
+                unsent_tail(&cs.shadow, cs.emitted, seen, full)
+            }
         };
         // The finished AU must start with the emitted bytes and must not be empty after a sample
         // saw bytes, or the wire carries undetectable corruption. Latch sub-frame off and bail

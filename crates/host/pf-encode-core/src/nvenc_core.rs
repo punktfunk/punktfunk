@@ -360,7 +360,10 @@ pub fn unsent_tail(
     full: &[u8],
 ) -> (usize, Option<Vec<u8>>) {
     let owned = !prefix_diverged(shadow, emitted, seen, full);
-    (full.len(), owned.then(|| full[emitted..].to_vec()))
+    (
+        full.len(),
+        owned.then(|| crate::au_pool::copied(&full[emitted..])),
+    )
 }
 
 /// Whether a doNotWait sample holds a new slice in `tail`, its bytes past the emitted ones.

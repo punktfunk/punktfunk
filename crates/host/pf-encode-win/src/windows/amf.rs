@@ -1665,8 +1665,11 @@ fn drain_one_output(
     }
     // SAFETY: an encoder output is host memory AMF has filled: `native` addresses `size`
     // initialized bytes until `buf` is released, and they are copied out before that.
-    let data = unsafe { std::slice::from_raw_parts(native.cast::<u8>(), size) }.to_vec();
-    Ok(DrainOutcome::Frame { data, key_prop })
+    let bytes = unsafe { std::slice::from_raw_parts(native.cast::<u8>(), size) };
+    Ok(DrainOutcome::Frame {
+        data: crate::au_pool::copied(bytes),
+        key_prop,
+    })
 }
 
 /// How long `submit` waits for a free input slot before declaring a wedge. Above one frame's

@@ -855,7 +855,7 @@ fn au_from(done: Pending) -> Result<(EncodedFrame, Box<BsBuf>)> {
             done.bs.buf.len()
         );
     }
-    let data = done.bs.buf[off..off + len].to_vec();
+    let data = crate::au_pool::copied(&done.bs.buf[off..off + len]);
     let key_flag =
         bs.FrameType & (vpl::MFX_FRAMETYPE_IDR as u16 | vpl::MFX_FRAMETYPE_I as u16) != 0;
     let au = EncodedFrame {

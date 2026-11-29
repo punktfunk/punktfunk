@@ -662,8 +662,9 @@ impl Drive<'_> {
             .store_u64(offset_of!(AuHeader, dropped_total), n);
     }
 
-    /// One chunk of the oldest in-flight AU: published, or dropped with the rest of its AU. A
-    /// detached thread returning from its wedge touches neither the pool nor the section.
+    /// One chunk of the oldest in-flight AU: published, or dropped with the rest of its AU. Its
+    /// buffer then goes back to `au_pool` for the encoder's next AU. A detached thread returning
+    /// from its wedge touches neither the slot pool nor the section.
     fn on_chunk(&mut self, chunk: AuChunk) {
         let Some(&owed) = self.inflight.front() else {
             return;
@@ -705,6 +706,7 @@ impl Drive<'_> {
             self.pool.release(owed.slot);
             self.dropping_au = false;
         }
+        pf_encode_win::au_pool::give(chunk.data);
     }
 
     /// Heap bytes, slot record, `latest`, event — in that order. `false` when no placement

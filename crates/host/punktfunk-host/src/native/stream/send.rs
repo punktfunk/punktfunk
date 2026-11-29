@@ -121,7 +121,8 @@ impl ChunkMsg {
 }
 
 /// Open at `first`, seal+pace completed FEC blocks, close at `last`. `None` mid-AU. One
-/// frame on the pacer from the first chunk to the last.
+/// frame on the pacer from the first chunk to the last. A sealed chunk's buffer goes back to
+/// `au_pool`.
 fn handle_chunk(
     session: &mut Session,
     open: &mut Option<punktfunk_core::packet::StreamedAu>,
@@ -162,6 +163,8 @@ fn handle_chunk(
     let wires = session
         .seal_streamed_chunk(au, &c.data, true)
         .map_err(|e| anyhow!("seal_streamed_chunk: {e:?}"))?;
+    // Sealed: the bytes are in the wires, so the buffer goes back for the encoder's next AU.
+    pf_encode::au_pool::give(c.data);
     session.drain_plaintext(|p| ring.note(p));
     if !wires.is_empty() {
         pace_sealed(session, wires, pacer)?;
@@ -658,8 +661,8 @@ impl SendLoop {
         );
     }
 
-    /// One message off the encode loop, after the NACKs waiting: pace it out and account for
-    /// it. `false` when a send failed and the stream ends.
+    /// One message off the encode loop, after the NACKs waiting: pace it out, account for it and
+    /// hand its AU buffer back to `au_pool`. `false` when a send failed and the stream ends.
     fn step(&mut self, send_msg: SendMsg) -> bool {
         while let Some((frame, shards)) = self.asks.take() {
             self.resend(frame, &shards);
@@ -693,23 +696,27 @@ impl SendLoop {
             }
         }
         let outcome = match send_msg {
-            SendMsg::Frame(FrameMsg { data, meta: m }) => paced_submit(
-                &mut self.session,
-                &data,
-                m.capture_ns,
-                // HOST_CAP2_REPEAT_MARK makes the bit's absence mean "new content".
-                m.flags
-                    | if m.repeat {
-                        punktfunk_core::packet::USER_FLAG_REPEAT
-                    } else {
-                        0
-                    },
-                m.frame_index,
-                &mut self.pacer,
-                // A further screen's frames are not NACKed: its lane asks for a keyframe.
-                (m.stream == 0).then_some(&mut self.ring),
-            )
-            .map(|stat| Some((m, stat))),
+            SendMsg::Frame(FrameMsg { data, meta: m }) => {
+                let sent = paced_submit(
+                    &mut self.session,
+                    &data,
+                    m.capture_ns,
+                    // HOST_CAP2_REPEAT_MARK makes the bit's absence mean "new content".
+                    m.flags
+                        | if m.repeat {
+                            punktfunk_core::packet::USER_FLAG_REPEAT
+                        } else {
+                            0
+                        },
+                    m.frame_index,
+                    &mut self.pacer,
+                    // A further screen's frames are not NACKed: its lane asks for a keyframe.
+                    (m.stream == 0).then_some(&mut self.ring),
+                );
+                // Sent: the buffer goes back for the encoder's next AU.
+                pf_encode::au_pool::give(data);
+                sent.map(|stat| Some((m, stat)))
+            }
             SendMsg::Chunk(c) => handle_chunk(
                 &mut self.session,
                 &mut self.streamed,

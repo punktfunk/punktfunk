@@ -112,8 +112,10 @@ impl<'a> AuView<'a> {
         }
     }
 
-    /// Copy `len` bytes at section offset `off` into `into`. `false` when the range is not
-    /// inside the heap the header declares — a writer's index is never trusted.
+    /// Copy `len` bytes at section offset `off` into `into`, which ends `len` long. Stale bytes
+    /// in `into` are overwritten, so only growth past its length is zero-filled first. `false`
+    /// when the range is not inside the heap the header declares — a writer's index is never
+    /// trusted.
     fn copy_heap(&self, off: u32, len: u32, into: &mut Vec<u8>) -> bool {
         let h = self.header();
         let (heap_off, heap_len) = (h.heap_offset as usize, h.heap_bytes as usize);
@@ -125,7 +127,6 @@ impl<'a> AuView<'a> {
         if !inside {
             return false;
         }
-        into.clear();
         into.resize(len, 0);
         // The slot naming this range is READING, so the driver does not write it meanwhile.
         self.mem.copy_to_slice(off, into);
@@ -318,7 +319,8 @@ impl<'a> AuReader<'a> {
     }
 
     /// The next chunk in order, or `None` while nothing of ours is published. The slot goes
-    /// PUBLISHED → READING for the copy and back to FREE (Release) before this returns.
+    /// PUBLISHED → READING for the copy and back to FREE (Release) before this returns. The
+    /// bytes land in a buffer from [`pf_encode_core::au_pool`].
     ///
     /// A pass is not a snapshot: a slot the driver published before the one a pass found is
     /// only guaranteed visible after that later slot's Acquire load. So a chunk of the open
@@ -364,7 +366,7 @@ impl<'a> AuReader<'a> {
         if !self.transition(i, au::PUBLISHED, au::READING) {
             return Ok(None);
         }
-        let mut data = Vec::new();
+        let mut data = pf_encode_core::au_pool::take();
         let inside = self.view.copy_heap(s.offset, s.len, &mut data);
         self.view
             .slot32(i, STATE)
