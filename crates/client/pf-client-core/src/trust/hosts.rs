@@ -446,26 +446,40 @@ impl Drop for StoreLock {
     }
 }
 
-/// Size and modification time of a store's files: whether a re-read could find anything new.
-/// A save renames a new file over the old one, so equal stamps mean no save landed between
-/// them. A missing file is a stamp of its own.
+/// Size, modification time and unix inode of a store's files, and how many known-hosts and
+/// preset saves this process has made: whether a re-read could find anything new. Equal stamps
+/// mean no save landed between them, except two same-size saves by another process inside one
+/// clock tick to a file that keeps its inode: on Windows, or a save written in place. A save
+/// renames a new file over the old one, which on unix always brings a new inode. A missing file
+/// is a stamp of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FileStamp(Vec<Option<(u64, Option<std::time::SystemTime>)>>);
+pub struct FileStamp(Vec<Option<(u64, Option<std::time::SystemTime>, u64)>>, u64);
+
+/// Known-hosts and preset-catalog saves by this process.
+static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl FileStamp {
     /// Take `paths`' stamp into `self`; `true` when it differs from the one held. A fresh
-    /// `FileStamp::default()` matches no file, so its first call is always `true`.
+    /// `FileStamp::default()` matches no file, so its first call is always `true`. The save
+    /// count is read first, so a save during the stamp shows at the next call.
     pub(crate) fn moved(&mut self, paths: &[&Path]) -> bool {
-        let now = FileStamp(
-            paths
-                .iter()
-                .map(|p| {
-                    let meta = std::fs::metadata(p).ok()?;
-                    Some((meta.len(), meta.modified().ok()))
-                })
-                .collect(),
-        );
-        std::mem::replace(self, now) != *self
+        let saves = SAVES.load(std::sync::atomic::Ordering::SeqCst);
+        let files = (paths.iter())
+            .map(|p| {
+                let meta = std::fs::metadata(p).ok()?;
+                #[cfg(unix)]
+                let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+                #[cfg(not(unix))]
+                let inode = 0;
+                Some((meta.len(), meta.modified().ok(), inode))
+            })
+            .collect();
+        std::mem::replace(self, FileStamp(files, saves)) != *self
+    }
+
+    /// This process wrote a store. Call after the write lands.
+    pub(crate) fn saved() {
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -526,6 +540,7 @@ impl KnownHosts {
         std::fs::create_dir_all(p.parent().unwrap())?;
         // Temp+rename: losing this file to a torn write costs the user every pairing.
         write_atomic(p, serde_json::to_string_pretty(self)?.as_bytes())?;
+        FileStamp::saved();
         // Omarchy menu mirrors this store; this is the one door every mutation walks.
         // No-op unless `--omarchy-menu on` — a scoped test HOME never has that.
         // `desktop` too: `trust` is portable, and a TV build has no omarchy_menu to call.
@@ -1213,6 +1228,19 @@ mod tests {
         assert!(!seen.moved(&[&path]));
         KnownHosts::locked_at(&path, |k| (true, k.hosts.push(named("two")))).unwrap();
         assert!(seen.moved(&[&path]), "a save that grew the file");
+        // A save in the same clock tick at the same size: the file looks untouched.
+        let at = std::fs::metadata(&path).unwrap().modified().unwrap();
+        KnownHosts::locked_at(&path, |k| (true, k.hosts[1].name = "TWO".into())).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+        assert!(seen.moved(&[&path]), "this process's own save");
+        assert!(!seen.moved(&[&path]));
+        // Another process's save, same tick and size: on unix the rename brings a new inode.
+        let bytes = std::fs::read(&path).unwrap();
+        crate::trust::write_atomic(&path, &bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(seen.moved(&[&path]), cfg!(unix), "another process's save");
         std::fs::remove_file(&path).unwrap();
         assert!(seen.moved(&[&path]), "the file went");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

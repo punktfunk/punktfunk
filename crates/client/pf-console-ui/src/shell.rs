@@ -459,7 +459,7 @@ impl Shell {
             None => {
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    Arc::new(crate::store::FileSettingsStore)
+                    Arc::new(crate::store::FileSettingsStore::new())
                 }
                 #[cfg(not(any(target_os = "linux", windows)))]
                 {

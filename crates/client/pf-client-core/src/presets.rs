@@ -544,6 +544,7 @@ impl PresetsFile {
         };
         write_atomic(&dir.join(LEGACY_FILE), &serde_json::to_vec_pretty(&mirror)?)?;
         write_atomic(&dir.join(FILE), &serde_json::to_vec_pretty(self)?)?;
+        FileStamp::saved();
         Ok(())
     }
 
