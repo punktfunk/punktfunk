@@ -150,6 +150,8 @@ pub enum LibraryMsg {
 pub enum Loaded {
     Cached(Vec<GameEntry>),
     Fetched(Result<Vec<GameEntry>, library::LibraryError>),
+    /// The host's catalog again after its library changed: the titles alone change.
+    Changed(Vec<GameEntry>),
     Running(Vec<RunningGame>),
     /// The shelf's profile by name, where the box lets this device hide its titles.
     Hides(Option<String>),
@@ -193,6 +195,8 @@ pub struct LibraryPage {
     hidden_titles: HashMap<String, GameEntry>,
     /// The page the shelf showed before its hidden titles took its place.
     shelf_page: Option<glib::GString>,
+    /// The open details dialog and its title's id; it closes when the title leaves the shelf.
+    details: Option<(String, adw::Dialog)>,
     widgets: Widgets,
 }
 
@@ -424,6 +428,7 @@ impl SimpleComponent for LibraryPage {
             drawn: Vec::new(),
             hidden_titles: HashMap::new(),
             shelf_page: None,
+            details: None,
             widgets: Widgets {
                 root,
                 chips,
@@ -524,7 +529,9 @@ impl SimpleComponent for LibraryPage {
             }
             LibraryMsg::Details(id) => {
                 if let Some(shelf) = self.shelf() {
-                    details::show(&self.widgets.root, &self.view, &self.store, &shelf, &id);
+                    let root = &self.widgets.root;
+                    let shown = details::show(root, &self.view, &self.store, &shelf, &id);
+                    self.details = shown.map(|dialog| (id, dialog));
                 }
             }
             LibraryMsg::CopyLink(id) => match self.link(&id) {
@@ -966,7 +973,8 @@ impl LibraryPage {
 
     /// Open the shelf in core off the main thread, the disk catalog first. With Auto-wake a
     /// sleeping host is woken and asked until it answers. A host that never answers keeps the
-    /// remembered shelf and says so; only a first visit lands on the error page. A newer load
+    /// remembered shelf and says so; only a first visit lands on the error page. The worker then
+    /// watches the host's library and sends its catalog again after each change. A newer load
     /// ends the worker of this one.
     fn load(&mut self, forced: bool) {
         let Some(shelf) = self.shelf() else {
@@ -998,7 +1006,7 @@ impl LibraryPage {
                 let running =
                     || library::fetch_running(&host.addr, mgmt, host.port, &identity, pin);
                 let mut open = true;
-                library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
+                let seq = library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
                     open = match step {
                         ShelfStep::Cached(games) => send(Loaded::Cached(games.to_vec())),
                         ShelfStep::Waking => mine(),
@@ -1015,6 +1023,13 @@ impl LibraryPage {
                 if let Some(pick) = profile.as_deref().filter(|_| open) {
                     send(Loaded::Hides(hide_offer(&host, mgmt, &identity, pick)));
                 }
+                let Some(since) = seq.filter(|_| open) else {
+                    return;
+                };
+                let profile = profile.as_deref();
+                library::watch_shelf(&host, profile, &identity, since, mine, |games| {
+                    send(Loaded::Changed(games.to_vec()))
+                });
             })
             .expect("spawn library thread");
     }
@@ -1081,6 +1096,17 @@ impl LibraryPage {
                 self.view.art.host_answered();
                 self.drawn.clear();
                 page("rows", &mut self.shelf_page);
+            }
+            // Rows hold indexes into the list, so they are drawn again; the canvas keeps the
+            // scroll and the focused title. The details of a title that left close.
+            Loaded::Changed(games) => {
+                if let Some((id, dialog)) = &self.details {
+                    if !games.iter().any(|g| &g.id == id) {
+                        dialog.close();
+                    }
+                }
+                *self.view.games.borrow_mut() = games;
+                self.drawn.clear();
             }
             Loaded::Hides(name) => {
                 w.hidden.set_visible(name.is_some());

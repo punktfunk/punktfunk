@@ -10,17 +10,16 @@ use pf_client_core::library_layout::stats_line;
 use pf_l10n::{client, common, desktop};
 use std::rc::Rc;
 
+/// Presents title `id`'s details over `parent`; `None` for a title the shelf does not list.
 pub fn show(
     parent: &impl IsA<gtk::Widget>,
     view: &Rc<View>,
     store: &Rc<Store>,
     shelf: &Shelf,
     id: &str,
-) {
+) -> Option<adw::Dialog> {
     let games = view.games.borrow();
-    let Some(g) = games.iter().find(|g| g.id == id) else {
-        return;
-    };
+    let g = games.iter().find(|g| g.id == id)?;
     let running = view.running.borrow().get(id).cloned();
     let dialog = adw::Dialog::builder()
         .title(&g.title)
@@ -162,6 +161,7 @@ pub fn show(
     toolbar.set_content(Some(&scroll));
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(parent));
+    Some(dialog)
 }
 
 /// The preset this title always streams with, beating the host's own binding; "Same as the

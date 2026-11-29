@@ -213,6 +213,14 @@ impl Poster {
         self.face.imp().shows.borrow().clone()
     }
 
+    /// The id of the title this tile shows; `None` for a desktop or an empty slot.
+    pub fn title_id(&self) -> Option<String> {
+        match self.shows() {
+            Shows::Game(id) => Some(id),
+            Shows::Nothing | Shows::Desktop => None,
+        }
+    }
+
     /// Click plays; right-click, a long press or the Menu key opens the title's menu. A
     /// hidden title plays nowhere: a click opens its menu, which brings it back.
     fn wire(&self, view: &Rc<View>) {
