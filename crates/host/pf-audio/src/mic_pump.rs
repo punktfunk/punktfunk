@@ -141,7 +141,7 @@ fn drain_sleep(rx: &std::sync::mpsc::Receiver<MicFrame>, dur: std::time::Duratio
         if left.is_zero() {
             return true;
         }
-        match rx.recv_timeout(left.min(std::time::Duration::from_millis(250))) {
+        match rx.recv_timeout(left) {
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
