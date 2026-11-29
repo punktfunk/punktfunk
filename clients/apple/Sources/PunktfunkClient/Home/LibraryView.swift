@@ -175,6 +175,8 @@ struct LibraryView: View {
     @State private var spinnerDue = false
     /// A pull's spinner is up (`pull()`).
     @State private var pulling = false
+    /// The running load began over remembered titles, so its waking note shows at once.
+    @State private var remembered = false
     /// The tab's sections are up: set on appear, animated only under `animateIn`. A later
     /// `animateIn` with no remount (the current chip picked again) finds it set.
     @State private var entered = false
@@ -306,11 +308,10 @@ struct LibraryView: View {
             #else
             .sheet(item: $detailGame, onDismiss: runAfterDetails) { detailSheet($0) }
             #endif
-            // Before the first frame: a shelf seen this run opens as it was drawn, loading, so the
-            // load re-derives its error, wake offer and note. Only a seen shelf builds the loader
-            // here: a cold launch's Keychain read can block. A shelf kept behind details stays.
-            // Search takes the seen shelf as it stands, every time, since it runs no watch; with
-            // none (a new profile) it loads a fresh one.
+            // Before the first frame: a seen shelf opens as drawn, loading, so the load re-derives
+            // its error, wake offer and note; only it builds the loader here (a cold Keychain read
+            // can block). A shelf kept behind details stays. Search takes the seen shelf as it
+            // stands, since it runs no watch, and with none (a new profile) loads a fresh one.
             .onAppear {
                 withAnimation(animateIn && !entered ? .smooth(duration: 0.3) : nil) { entered = true }
                 let seen = Self.shown[shownKey]
@@ -325,6 +326,7 @@ struct LibraryView: View {
                 prefill.errorText = nil
                 prefill.wakeOffered = false
                 prefill.loading = true
+                remembered = prefill.servedFromCacheAt != nil
                 shelf = prefill
             }
             .onChange(of: shelf) { _, drawn in Self.shown[shownKey] = drawn }
@@ -365,12 +367,12 @@ struct LibraryView: View {
             #endif
     }
 
-    /// The provenance the stale note states: a waking host only once the spinner hold has
-    /// passed and no pull spins, so a fetch that lands quickly shows no note at all. The search
-    /// tab, and a non-empty filter, show no note.
+    /// The provenance the stale note states. A load over live titles shows its waking note only
+    /// once the spinner hold has passed and no pull spins, so a quick fetch shows none; a load
+    /// over remembered titles keeps its note. The search tab, and a non-empty filter, show none.
     private var shownStaleness: LibraryStaleness {
         if isSearch || !query.isEmpty { return .none }
-        if shelf.staleness == .waking, !spinnerDue || pulling { return .none }
+        if shelf.staleness == .waking, !remembered, !spinnerDue || pulling { return .none }
         return shelf.staleness
     }
 
@@ -382,6 +384,7 @@ struct LibraryView: View {
         if let text = shownStaleness.text {
             let note = HStack(spacing: 6) {
                 Image(systemName: shownStaleness.symbol)
+                    .accessibilityHidden(true)
                 Text(text)
                 wakeButton
             }
@@ -394,7 +397,9 @@ struct LibraryView: View {
                 .padding(.top, 8)
             #else
             note
+                #if os(macOS)
                 .controlSize(.small)
+                #endif
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .glassBackground(Capsule())
@@ -1238,20 +1243,26 @@ struct LibraryView: View {
 
     /// Loads the shelf again, marked loading first: search loads only a shelf that is loading.
     private func reload() {
-        shelf.loading = true
+        markLoading()
         reloadToken += 1
+    }
+
+    /// Marks the shelf loading, noting whether its titles were already remembered.
+    private func markLoading() {
+        remembered = shelf.servedFromCacheAt != nil
+        shelf.loading = true
     }
 
     #if os(iOS) || os(visionOS)
     /// Pull-to-refresh: the view's task reloads, and the pull's spinner lasts until the fetch
-    /// lands, 90 s at most. A pull while a load runs adds nothing. While it spins it is the
-    /// waking note, so the note shows only if the host does not answer.
+    /// lands, 3 s at most; a slower host hands over to the waking note, which explains the
+    /// wait. A pull while a load runs adds nothing.
     private func pull() async {
         guard !shelf.loading else { return }
         pulling = true
         defer { pulling = false }
         reload()
-        let deadline = ContinuousClock.now + .seconds(90)
+        let deadline = ContinuousClock.now + .seconds(3)
         while shelf.loading, !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -1302,7 +1313,7 @@ struct LibraryView: View {
             shelf.loading = false
             return
         }
-        shelf.loading = true
+        markLoading()
         shelf.errorText = nil
         shelf.wakeOffered = false
         // Dev hook, the twin of the desktop console's `PUNKTFUNK_FAKE_LIBRARY`: a file holding
