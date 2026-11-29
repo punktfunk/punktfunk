@@ -1044,20 +1044,10 @@ mod tests {
             "a refusal after a late list"
         );
 
-        // A saved pick the host no longer lists opens the picker, and the decision drops it. GTK
-        // saves that before the picker; WinUI saves only a decision that dials, so the pick stays
-        // until the player picks.
+        // A saved pick the host no longer lists opens the picker, and the decision drops it:
+        // both shells save that before the picker shows.
         let (got, remember) = ask(Some(&saved), None, || listed(&[&own, &guest]));
-        let dials = matches!(got, Ask::Dial { .. });
-        let drops = [
-            remember != saved.profile,
-            dials && remember != saved.profile,
-        ];
-        assert_eq!(
-            drops,
-            [true, false],
-            "a gone pick at the picker: GTK, WinUI"
-        );
+        assert!(matches!(got, Ask::Pick { .. }) && remember.is_none());
 
         // A host this device isn't paired with refuses the list, and a host with no record has
         // none to give: neither is asked, and the link's `as=` alone dials.

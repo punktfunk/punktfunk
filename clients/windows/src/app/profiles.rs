@@ -304,8 +304,8 @@ pub(crate) fn seat_then(
 }
 
 /// Before a connect to `record`'s host: ask who plays ([`profiles::ask`]), then `go(profile id,
-/// unlock)` once that profile's seat and unlock allow it. Runs off the UI thread. A decision
-/// that dials saves the pick it settles on; the picker saves the player's pick.
+/// unlock)` once that profile's seat and unlock allow it. Runs off the UI thread. The decision's
+/// saved pick is written first; the picker then saves the player's pick.
 pub(crate) fn then_connect(
     ctx: &Arc<AppCtx>,
     target: ConnectRequest,
@@ -324,11 +324,13 @@ pub(crate) fn then_connect(
             let link = target.profile.as_deref();
             let (ask, remember) =
                 profiles::ask(record.as_ref(), link, || fetch(&ctx, &target, pin));
+            // The decision's saved pick, whichever way it goes: a pick the host no longer
+            // lists is dropped as the picker opens.
+            if remember != saved {
+                save_pick(&target.host, remember);
+            }
             let (listed, gone) = match ask {
                 Ask::Dial { send, row } => {
-                    if remember != saved {
-                        save_pick(&target.host, remember);
-                    }
                     let go = move |unlock| go(send, unlock);
                     return seat_then(&ctx, target, pin, &set_screen, &set_status, row, go);
                 }
