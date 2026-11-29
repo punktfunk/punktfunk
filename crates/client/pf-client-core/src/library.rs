@@ -1219,7 +1219,7 @@ pub enum ShelfStep<'a> {
     Failed(&'a LibraryError),
 }
 
-/// What an open of a shelf reaches outside itself: the host, the radio and the clock.
+/// What an open of a shelf reaches outside itself: the host, the magic packet and the clock.
 /// [`open_shelf`] hands in the real ones; the shelf table hands in a script.
 #[cfg(any(desktop, test))]
 struct ShelfIo<'o> {
@@ -1227,7 +1227,7 @@ struct ShelfIo<'o> {
     catalog: &'o mut dyn FnMut() -> Result<Vec<GameEntry>, LibraryError>,
     running: &'o mut dyn FnMut() -> Vec<RunningGame>,
     /// A magic packet to these MACs.
-    knock: &'o mut dyn FnMut(&[String]),
+    packet: &'o mut dyn FnMut(&[String]),
     /// How long the open has run.
     elapsed: &'o mut dyn FnMut() -> Duration,
     sleep: &'o mut dyn FnMut(Duration),
@@ -1251,13 +1251,13 @@ fn open_on(
     }
     let waking = wake && !host.mac.is_empty();
     if waking {
-        (io.knock)(&host.mac);
+        (io.packet)(&host.mac);
         if !each(ShelfStep::Waking) {
             return;
         }
     }
     let resend = Duration::from_secs(WAKE_RESEND_SECS);
-    let mut knocked = Duration::ZERO;
+    let mut sent = Duration::ZERO;
     let answer = loop {
         let e = match (io.catalog)() {
             Ok(games) => break Ok(games),
@@ -1271,9 +1271,9 @@ fn open_on(
         if !each(ShelfStep::Waking) {
             return;
         }
-        if (io.elapsed)().saturating_sub(knocked) >= resend {
-            (io.knock)(&host.mac);
-            knocked = (io.elapsed)();
+        if (io.elapsed)().saturating_sub(sent) >= resend {
+            (io.packet)(&host.mac);
+            sent = (io.elapsed)();
         }
         (io.sleep)(resend);
     };
@@ -1323,7 +1323,7 @@ pub fn open_shelf(
             Ok(games)
         },
         running: &mut || fetch_running(&host.addr, mgmt, host.port, identity, pin),
-        knock: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
+        packet: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
         elapsed: &mut || started.elapsed(),
         sleep: &mut std::thread::sleep,
     };
@@ -1830,7 +1830,7 @@ mod tests {
         }
         let clock = std::cell::Cell::new(Duration::ZERO);
         let mut answers = std::collections::VecDeque::from(answers);
-        let (mut asks, mut knocks, mut steps, mut calls) = (0, Vec::new(), Vec::new(), 0);
+        let (mut asks, mut packets, mut steps, mut calls) = (0, Vec::new(), Vec::new(), 0);
         let io = ShelfIo {
             catalog: &mut || {
                 asks += 1;
@@ -1842,9 +1842,9 @@ mod tests {
             },
             running: &mut || vec![row(r#"{"app_id":"t0","state":"running"}"#)],
             // The packet goes to the MACs of the target the shelf opens (d6601f7ebc).
-            knock: &mut |macs| {
+            packet: &mut |macs| {
                 assert_eq!(macs, host.mac);
-                knocks.push(clock.get().as_secs());
+                packets.push(clock.get().as_secs());
             },
             elapsed: &mut || clock.get(),
             sleep: &mut |d| clock.set(clock.get() + d),
@@ -1864,7 +1864,7 @@ mod tests {
             calls += 1;
             stop != Some(calls - 1)
         });
-        (steps, asks, knocks)
+        (steps, asks, packets)
     }
 
     /// Every open of a shelf, against a host that answers, stays silent or refuses. A row: why,
@@ -1944,10 +1944,10 @@ mod tests {
                 (vec!["live 2"], 1, vec![]),
             ),
         ];
-        for (why, (cached, wake, answers, stop), (steps, asks, knocks)) in rows {
+        for (why, (cached, wake, answers, stop), (steps, asks, packets)) in rows {
             let steps = steps.into_iter().map(String::from).collect();
             let seen = open_script(cached, wake, answers, stop);
-            assert_eq!(seen, (steps, asks, knocks), "{why}");
+            assert_eq!(seen, (steps, asks, packets), "{why}");
         }
     }
 
