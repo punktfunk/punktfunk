@@ -188,15 +188,34 @@ impl FrameBudget {
 }
 
 /// Frame `packets` (offset, size into `bitstream`) into the wire AU: [`AuLayout`] laid into a
-/// `Vec`. `None` copies the single dense packet.
+/// buffer from [`crate::au_pool`]. `None` copies the single dense packet.
 pub fn build_au(
     packets: &[(usize, usize)],
     bitstream: &[u8],
     wire_chunk: Option<usize>,
     head: usize,
 ) -> Vec<u8> {
-    let layout = AuLayout::new(packets, wire_chunk, head);
-    let mut au = vec![0u8; layout.len()];
+    build_au_with(
+        &mut AuLayout::default(),
+        packets,
+        bitstream,
+        wire_chunk,
+        head,
+    )
+}
+
+/// [`build_au`] through `layout`, whose allocations carry over to the next frame. `write`
+/// stores every byte up to the length, so a reused buffer zero-fills only what it grows by.
+pub fn build_au_with(
+    layout: &mut AuLayout,
+    packets: &[(usize, usize)],
+    bitstream: &[u8],
+    wire_chunk: Option<usize>,
+    head: usize,
+) -> Vec<u8> {
+    layout.plan(packets, wire_chunk, head);
+    let mut au = crate::au_pool::take();
+    au.resize(layout.len(), 0);
     layout.write(packets, bitstream, &mut au);
     au
 }
@@ -209,6 +228,7 @@ pub fn build_au(
 /// largest block first: window tails stay ~2 % of the AU instead of the ~20 % that
 /// in-order filling leaves. Packet 0 opens window 0, where clients read the frame's size.
 /// A block larger than a window is a FRAG chain of its own.
+#[derive(Default)]
 pub struct AuLayout {
     /// `0` in dense mode.
     chunk: usize,
@@ -217,39 +237,46 @@ pub struct AuLayout {
     /// Per window: `used` and `kind`.
     windows: Vec<(u16, u16)>,
     dense_len: usize,
+    /// Placement scratch, kept so that [`Self::plan`] on a reused layout allocates nothing.
+    fit: BestFit,
+    order: Vec<usize>,
+    counts: Vec<usize>,
 }
 
 impl AuLayout {
     pub fn new(packets: &[(usize, usize)], wire_chunk: Option<usize>, head: usize) -> AuLayout {
+        let mut layout = AuLayout::default();
+        layout.plan(packets, wire_chunk, head);
+        layout
+    }
+
+    /// [`Self::new`] in place: lay out the next AU in this layout's allocations.
+    pub fn plan(&mut self, packets: &[(usize, usize)], wire_chunk: Option<usize>, head: usize) {
+        self.slots.clear();
+        self.windows.clear();
         let Some(chunk) = wire_chunk else {
-            return AuLayout {
-                chunk: 0,
-                slots: Vec::new(),
-                windows: Vec::new(),
-                dense_len: packets.first().map_or(0, |&(_, s)| s),
-            };
+            self.chunk = 0;
+            self.dense_len = packets.first().map_or(0, |&(_, s)| s);
+            return;
         };
         let payload = chunk - WINDOW_PREFIX;
-        let mut layout = AuLayout {
-            chunk,
-            slots: vec![(0, 0); packets.len()],
-            windows: Vec::new(),
-            dense_len: 0,
-        };
+        self.chunk = chunk;
+        self.dense_len = 0;
+        self.slots.resize(packets.len(), (0, 0));
+        if self.fit.by_free.len() != payload + 1 {
+            self.fit = BestFit::new(payload);
+        }
         let head = head.clamp(packets.len().min(1), packets.len());
-        let mut fit = BestFit::new(payload);
-        let mut order = Vec::with_capacity(packets.len());
-        let mut counts = Vec::new();
         for region in [0..head, head..packets.len()] {
-            fit.clear();
-            placement_order(packets, region, payload, &mut counts, &mut order);
-            for &i in &order {
+            self.fit.clear();
+            placement_order(packets, region, payload, &mut self.counts, &mut self.order);
+            for &i in &self.order {
                 let size = packets[i].1;
                 if size == 0 {
                     continue;
                 }
                 if size > payload {
-                    layout.slots[i] = (layout.windows.len() as u32, 0);
+                    self.slots[i] = (self.windows.len() as u32, 0);
                     let pieces = size.div_ceil(payload);
                     for p in 0..pieces {
                         let take = (size - p * payload).min(payload);
@@ -258,21 +285,20 @@ impl AuLayout {
                             p if p + 1 == pieces => WIN_FRAG_LAST,
                             _ => WIN_FRAG_CONT,
                         };
-                        layout.windows.push((take as u16, kind));
+                        self.windows.push((take as u16, kind));
                     }
                     continue;
                 }
-                let w = fit.take(size).unwrap_or_else(|| {
-                    layout.windows.push((0, WIN_PACKED));
-                    layout.windows.len() - 1
+                let w = self.fit.take(size).unwrap_or_else(|| {
+                    self.windows.push((0, WIN_PACKED));
+                    self.windows.len() - 1
                 });
-                let used = &mut layout.windows[w].0;
-                layout.slots[i] = (w as u32, u32::from(*used));
+                let used = &mut self.windows[w].0;
+                self.slots[i] = (w as u32, u32::from(*used));
                 *used += size as u16;
-                fit.put(w, payload - usize::from(*used));
+                self.fit.put(w, payload - usize::from(*used));
             }
         }
-        layout
     }
 
     /// The AU's length in bytes.
@@ -370,7 +396,9 @@ fn placement_order(
 }
 
 /// Open windows by free bytes: [`Self::take`] answers the fullest window that still holds a
-/// block, from a bitmap over the free counts.
+/// block, from a bitmap over the free counts. The default holds no window size: [`AuLayout::plan`]
+/// sizes it before use.
+#[derive(Default)]
 struct BestFit {
     by_free: Vec<Vec<usize>>,
     nonempty: Vec<u64>,
@@ -842,6 +870,27 @@ mod tests {
             assert_eq!(&out[..want.len()], &want[..]);
             let mut short = vec![0u8; want.len().saturating_sub(1)];
             assert_eq!(layout.write(&packets, &bs, &mut short), None);
+        }
+    }
+
+    /// One layout reused across AUs of other sizes, windows and modes lays out what a fresh
+    /// one does. The repeated first case reuses the placement lists at the same window size,
+    /// as every frame of a session does.
+    #[test]
+    fn a_reused_layout_matches_a_fresh_one() {
+        let mut reused = AuLayout::default();
+        let big = [1200, 2000, 40, 8, 700, 1396, 12];
+        for (sizes, chunk, head) in [
+            (&big[..], Some(1408), 3),
+            (&big[..], Some(1408), 3),
+            (&[32, 500, 8][..], Some(64), 1),
+            (&[900][..], None, 0),
+            (&big[..], Some(1408), 0),
+        ] {
+            let (bs, packets) = blocks(sizes);
+            let fresh = build_au_with(&mut AuLayout::default(), &packets, &bs, chunk, head);
+            let again = build_au_with(&mut reused, &packets, &bs, chunk, head);
+            assert_eq!(again, fresh);
         }
     }
 

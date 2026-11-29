@@ -20,8 +20,8 @@
 // Every `unsafe` block in this module carries a `// SAFETY:` proof (the workspace denies
 // `clippy::undocumented_unsafe_blocks`).
 
-use crate::pyrowave_ffi::{packetize, pw_check};
-use crate::pyrowave_wire::{self, AuStream, FrameBudget};
+use crate::pyrowave_ffi::{packetize_to, pw_check, Packets};
+use crate::pyrowave_wire::{self, AuLayout, AuStream, FrameBudget};
 use crate::{EncodedFrame, Encoder, EncoderCaps};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
@@ -122,6 +122,9 @@ pub struct PyroWaveEncoder {
     /// its first chunk leaves.
     stream: AuStream,
     bitstream: Vec<u8>,
+    /// The last frame's packets and wire layout, kept so the next frame reuses their memory.
+    packets: Packets,
+    layout: AuLayout,
     pending: VecDeque<EncodedFrame>,
 }
 
@@ -241,6 +244,8 @@ impl PyroWaveEncoder {
                 budget,
                 stream: AuStream::default(),
                 bitstream: Vec::new(),
+                packets: Packets::default(),
+                layout: AuLayout::default(),
                 pending: VecDeque::new(),
             })
         }
@@ -369,7 +374,8 @@ impl PyroWaveEncoder {
         Ok(())
     }
 
-    /// One synchronous frame: cache-import planes + fence, encode, packetize.
+    /// One synchronous frame: cache-import planes + fence, encode, packetize. The packets, the
+    /// layout and the AU buffer reuse the last frame's memory.
     ///
     /// # Safety
     /// Encode thread only; every pyrowave call takes handles this struct owns.
@@ -514,16 +520,21 @@ impl PyroWaveEncoder {
         )?;
 
         let wire_chunk = self.stream.wire_chunk;
-        let (pkts, head) = packetize(
+        let cap = self.budget.bytes + BS_SLACK;
+        self.bitstream.resize(cap, 0);
+        packetize_to(
             self.pw_enc,
             &mut self.bitstream,
-            self.budget.bytes + BS_SLACK,
+            cap,
             wire_chunk,
             self.pq,
+            &mut self.packets,
         )?;
-        let au = pyrowave_wire::build_au(&pkts, &self.bitstream, wire_chunk, head);
+        let (pkts, head) = (&self.packets.spans, self.packets.head);
+        let au =
+            pyrowave_wire::build_au_with(&mut self.layout, pkts, &self.bitstream, wire_chunk, head);
         if wire_chunk.is_some() {
-            self.budget.observe(&pkts, au.len());
+            self.budget.observe(pkts, au.len());
         }
         self.pending.push_back(EncodedFrame {
             data: au,
