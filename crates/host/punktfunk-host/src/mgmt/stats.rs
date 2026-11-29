@@ -117,10 +117,12 @@ pub(crate) async fn stats_capture_live(
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn stats_recordings_list(
-    State(st): State<Arc<MgmtState>>,
-) -> Json<Vec<CaptureMeta>> {
-    Json(st.stats.list())
+pub(crate) async fn stats_recordings_list(State(st): State<Arc<MgmtState>>) -> Response {
+    let stats = st.stats.clone();
+    match tokio::task::spawn_blocking(move || stats.list()).await {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => host_error("recording list did not finish", &e),
+    }
 }
 
 #[utoipa::path(

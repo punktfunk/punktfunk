@@ -281,7 +281,12 @@ pub struct StatsRecorder {
     next_sid: AtomicU32,
     /// Bumped per fresh capture, so a loop that outlives a capture registers again.
     generation: AtomicU64,
+    /// Each saved recording's meta by file, with the `(mtime, len)` it was read at ([`Self::list`]).
+    metas: Mutex<RecordingMetas>,
 }
+
+type RecordingMetas =
+    std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), CaptureMeta)>;
 
 /// `captures/` under [`pf_paths::config_dir`], the same dir as `cert.pem`.
 pub fn default_dir() -> PathBuf {
@@ -319,6 +324,7 @@ impl StatsRecorder {
             live: Mutex::new(None),
             next_sid: AtomicU32::new(0),
             generation: AtomicU64::new(0),
+            metas: Mutex::default(),
         })
     }
 
@@ -473,28 +479,41 @@ impl StatsRecorder {
         })
     }
 
-    /// Saved recordings, newest first. Parses each file's `meta` head only.
+    /// Saved recordings, newest first. A file is read again only when its `(mtime, len)` moves:
+    /// the console lists them on every Home visit, and one capture is megabytes. Blocking.
     pub fn list(&self) -> Vec<CaptureMeta> {
         /// `meta` only — serde skips the large `samples` array.
         #[derive(Deserialize)]
         struct MetaOnly {
             meta: CaptureMeta,
         }
-        let mut out: Vec<CaptureMeta> = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return out;
+            return Vec::new();
         };
+        let mut kept = self.metas.lock().unwrap_or_else(|e| e.into_inner());
+        let mut listed = RecordingMetas::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(parsed) = serde_json::from_slice::<MetaOnly>(&bytes) {
-                    out.push(parsed.meta);
-                }
+            let Ok(md) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let stamp = (md.modified().ok(), md.len());
+            let meta = match kept.remove(&path) {
+                Some((at, meta)) if at == stamp => Some(meta),
+                _ => std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<MetaOnly>(&bytes).ok())
+                    .map(|parsed| parsed.meta),
+            };
+            if let Some(meta) = meta {
+                listed.insert(path, (stamp, meta));
             }
         }
+        *kept = listed;
+        let mut out: Vec<CaptureMeta> = kept.values().map(|(_, meta)| meta.clone()).collect();
         out.sort_by_key(|m| std::cmp::Reverse(m.started_unix_ms));
         out
     }
@@ -751,6 +770,7 @@ mod tests {
         let list = rec.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, meta.id);
+        assert_eq!(rec.list()[0].sample_count, 2, "a kept meta lists the same");
         let loaded = rec.load(&meta.id).unwrap();
         assert_eq!(loaded.samples.len(), 2);
         assert_eq!(loaded.meta.codec, "hevc");
