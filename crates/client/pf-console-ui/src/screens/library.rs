@@ -226,6 +226,9 @@ pub(crate) struct LibraryScreen {
     quiet: bool,
     /// [`LibraryShared`]'s in-place edits as last synced: a title hidden or shown is no new list.
     edits: u64,
+    /// The host whose list the screen holds. Another host's list is a new one; the same
+    /// host's, refreshed, keeps the place.
+    list_host: Option<String>,
     /// What a profile hides, in place of the host's list ([`Self::hidden`]).
     hidden: Option<Box<Hidden>>,
 }
@@ -291,6 +294,7 @@ impl LibraryScreen {
             embedded: false,
             quiet: false,
             edits: 0,
+            list_host: None,
             hidden: None,
         }
     }
@@ -643,15 +647,11 @@ impl LibraryScreen {
             // A title hidden or shown in place keeps the shelf: the cursor stays on its index.
             let edited = !self.games.is_empty() && snap.edits != self.edits;
             self.edits = snap.edits;
-            // Multiset of ids. An order-only change (running-first from `/status`) is not freshness.
+            // A list arrives afresh on an empty screen or from another host. The same host's,
+            // cached then live or refreshed with titles added and gone, keeps the place.
             let fresh = !edited
-                && (self.games.len() != games.len() || {
-                    let mut before: Vec<&str> = self.games.iter().map(|g| g.id.as_str()).collect();
-                    let mut after: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
-                    before.sort_unstable();
-                    after.sort_unstable();
-                    before != after
-                });
+                && (self.games.is_empty() || self.list_host.as_deref() != Some(&*snap.host));
+            self.list_host = Some(snap.host);
             // Title under the cursor. Stack survives a stream; only a moving list can lose it.
             let anchor = (!fresh)
                 .then(|| self.focused().map(|g| g.id.clone()))
