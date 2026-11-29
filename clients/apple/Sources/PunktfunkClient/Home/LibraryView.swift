@@ -84,6 +84,9 @@ struct LibraryView: View {
     var inTab = false
     /// The title search over the tab's sections, owned by the tab.
     var query = ""
+    /// The search tab's presentation (`searchBody`): it follows the Library tab's shelf and
+    /// loads only what that shelf lacks. No watch, poll, stale note or scroll restore.
+    var isSearch = false
     /// The tab's push of the hidden titles; nil keeps it here.
     var showHidden: Binding<Bool>?
     /// The tab's Reload presses: each change reloads the shelf.
@@ -252,7 +255,7 @@ struct LibraryView: View {
             #endif
             // Percentages move while a download runs and the shelf is up.
             .task(id: shelf.polls) {
-                while shelf.polls, !Task.isCancelled {
+                while shelf.polls, !isSearch, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
                     await refreshStatus()
                 }
@@ -298,10 +301,15 @@ struct LibraryView: View {
             // Before the first frame: a shelf seen this run opens as it was drawn, loading, so the
             // load re-derives its error, wake offer and note. Only a seen shelf builds the loader
             // here: a cold launch's Keychain read can block. A shelf kept behind details stays.
+            // Search takes the seen shelf as it stands, every time, since it runs no watch.
             .onAppear {
                 withAnimation(animateIn && !entered ? .smooth(duration: 0.3) : nil) { entered = true }
                 let seen = Self.shown[host.id.uuidString]
                 if artLoader == nil, seen != nil { artLoader = makeArtLoader() }
+                if isSearch, let seen {
+                    shelf = seen
+                    return
+                }
                 guard shelf.games.isEmpty, !keptForDetail else { return }
                 var prefill = seen ?? LibraryShelf.State()
                 prefill.errorText = nil
@@ -310,11 +318,12 @@ struct LibraryView: View {
                 shelf = prefill
             }
             .onChange(of: shelf) { _, drawn in Self.shown[host.id.uuidString] = drawn }
+            // Search loads only a shelf nobody has loaded, or one still loading.
             .task(id: reloadToken) {
                 if keptForDetail {
                     keptForDetail = false
-                    await watchLibrary()
-                } else {
+                    if !isSearch { await watchLibrary() }
+                } else if !isSearch || shelf.loading {
                     await load()
                 }
             }
@@ -347,9 +356,10 @@ struct LibraryView: View {
     }
 
     /// The provenance the stale note states: a waking host only once the spinner hold has
-    /// passed, so a fetch that lands quickly shows no note at all.
+    /// passed, so a fetch that lands quickly shows no note at all. Search states none.
     private var shownStaleness: LibraryStaleness {
-        shelf.staleness == .waking && !spinnerDue ? .none : shelf.staleness
+        if isSearch || (shelf.staleness == .waking && !spinnerDue) { return .none }
+        return shelf.staleness
     }
 
     /// Says the titles are remembered rather than observed, and never as an error: a cached
@@ -384,7 +394,9 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if inTab {
+        if isSearch {
+            searchBody
+        } else if inTab {
             tabBody
         } else if shelf.loading && shelf.games.isEmpty {
             ProgressView(String(localized: L10n.libLoading))
@@ -428,7 +440,7 @@ struct LibraryView: View {
 
     /// Headed poster sections: put back where the player was, and measured for the keyboard
     /// cursor. Leaving a stream re-presents this view, so the last title opened from this shelf
-    /// is scrolled back to once, without animation.
+    /// is scrolled back to once, without animation. Search results stay at their top.
     private func gridBlock(
         _ sections: [LibraryShelf.Section], showsHeaders: Bool, proxy: ScrollViewProxy
     ) -> some View {
@@ -440,7 +452,8 @@ struct LibraryView: View {
         }
         .padding(.horizontal)
         .onAppear {
-            guard !restoredScroll, let last = LibraryScrollMemory.last(forHost: host.id.uuidString),
+            guard !restoredScroll, !isSearch,
+                  let last = LibraryScrollMemory.last(forHost: host.id.uuidString),
                   sections.contains(where: { $0.games.contains { $0.id == last } })
             else { return }
             restoredScroll = true
@@ -527,22 +540,75 @@ struct LibraryView: View {
         }
     }
 
+    /// What the search shows for `query`: the Recently played row while it is empty, else the
+    /// paired hosts whose name matches and the matching titles, launchers first, in the shelf's
+    /// sort and in no groups.
+    private var searchFound: (recent: [GameEntry], hosts: [StoredHost], titles: [GameEntry]) {
+        let rows = LibraryShelf.rows(
+            shelf.games, sort: sort, groupBy: nil, running: Set(shelf.running.keys),
+            favorites: [], search: query)
+        guard !query.isEmpty else { return (rows.recent, [], []) }
+        let hosts = store.hosts.filter {
+            $0.pinnedSHA256 != nil && $0.displayName.localizedStandardContains(query)
+        }
+        return ([], hosts, rows.launchers + rows.games.flatMap(\.games))
+    }
+
+    /// The search tab: the host filter over `searchFound`. Before a word is typed, a shelf with
+    /// nothing played says what the search does; a word that finds nothing says so.
+    private var searchBody: some View {
+        let found = searchFound
+        let results: [LibraryShelf.Section] = [(String(localized: L10n.libSectionGames), found.titles)]
+        return ScrollViewReader { proxy in
+            keyNavigation(sections: results, proxy: proxy) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 26) {
+                        tabHeader
+                        if query.isEmpty {
+                            if !found.recent.isEmpty {
+                                row(.recent) {
+                                    ForEach(found.recent) { game in
+                                        rowTile(tile(
+                                            game, caption: PlayStatsText.lastPlayed(game.stats),
+                                            scope: "recent"))
+                                    }
+                                }
+                            } else if !shelf.games.isEmpty {
+                                ContentUnavailableView {
+                                    Image(systemName: "magnifyingglass")
+                                } description: {
+                                    Text(L10n.libSearchBlurb)
+                                }
+                            }
+                        } else {
+                            desktops(found.hosts)
+                            if !found.titles.isEmpty {
+                                gridBlock(results, showsHeaders: false, proxy: proxy)
+                            } else if found.hosts.isEmpty, !shelf.games.isEmpty {
+                                ContentUnavailableView {
+                                    Label(L10n.libNoMatches, systemImage: "magnifyingglass")
+                                } description: {
+                                    Text(L10n.libNoMatchBody(query: query))
+                                }
+                            }
+                        }
+                        shelfState
+                    }
+                    .padding(.vertical)
+                }
+                #if os(iOS) || os(visionOS)
+                .refreshable { await pull() }
+                #endif
+            }
+        }
+    }
+
     @ViewBuilder private func tabSection(
         _ section: LibrarySection, rows: LibraryShelf.Rows, proxy: ScrollViewProxy
     ) -> some View {
         switch section {
         case .desktops:
-            let paired = store.hosts.filter { $0.pinnedSHA256 != nil }
-            if let onConnectHost, !paired.isEmpty {
-                row(section) {
-                    ForEach(paired) { host in
-                        LibraryDesktopTile(
-                            host: host, isOnline: store.probedOnline.contains(host.id),
-                            nowPlaying: nowPlayingStore.title(for: host),
-                            action: { onConnectHost(host) })
-                    }
-                }
-            }
+            desktops(store.hosts.filter { $0.pinnedSHA256 != nil })
         case .recent:
             if !rows.recent.isEmpty {
                 row(section) {
@@ -571,6 +637,20 @@ struct LibraryView: View {
         case .games:
             if !rows.games.isEmpty {
                 gridBlock(rows.games, showsHeaders: true, proxy: proxy)
+            }
+        }
+    }
+
+    /// The Desktops row over `hosts`: a tile streams that host's desktop. Nothing with no hosts.
+    @ViewBuilder private func desktops(_ hosts: [StoredHost]) -> some View {
+        if let onConnectHost, !hosts.isEmpty {
+            row(.desktops) {
+                ForEach(hosts) { host in
+                    LibraryDesktopTile(
+                        host: host, isOnline: store.probedOnline.contains(host.id),
+                        nowPlaying: nowPlayingStore.title(for: host),
+                        action: { onConnectHost(host) })
+                }
             }
         }
     }
@@ -898,6 +978,12 @@ struct LibraryView: View {
     /// Every tile key on screen, by row and section in order, as `tile` names them.
     private func tileKeys() -> [[String]] {
         let running = Set(shelf.running.keys)
+        if isSearch {
+            let found = searchFound
+            return query.isEmpty
+                ? [found.recent.map { Self.tileKey($0.id, scope: "recent") }]
+                : [found.titles.map(\.id)]
+        }
         guard inTab else {
             return LibraryShelf.grid(shelf.games, sort: sort, groupBy: groupBy, running: running)
                 .map { $0.games.map(\.id) }
@@ -1109,9 +1195,9 @@ struct LibraryView: View {
         return LibraryArtLoader(target)
     }
 
-    /// Fills the shelf: the cached catalog, then the host's, then what it runs, then the watch.
-    /// A pulled load skips the cached step. Every path ends with `loading` false unless it is
-    /// cancelled, which `pull()` waits for.
+    /// Fills the shelf: the cached catalog, then the host's, then what it runs, then the watch,
+    /// which search leaves to the Library tab. A pulled load skips the cached step. Every path
+    /// ends with `loading` false unless it is cancelled, which `pull()` waits for.
     private func load() async {
         let pulled = pullPending
         pullPending = false
@@ -1184,7 +1270,7 @@ struct LibraryView: View {
         if pick != nil { listed = (try? await LibraryClient.profiles(target)) ?? nil }
         if Task.isCancelled { return }
         hidesFor = HideForMe.offer(listed: listed, pick: pick)
-        await watchLibrary()
+        if !isSearch { await watchLibrary() }
     }
 
     #if DEBUG

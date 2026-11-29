@@ -8,11 +8,15 @@ import PunktfunkKit
 import SwiftUI
 
 #if os(iOS) || os(visionOS) || os(tvOS)
-/// The touch UI's destinations: the remote-desktop face, the gaming face and Settings.
+/// The touch UI's destinations: the remote-desktop face, the gaming face and Settings. iOS 18+
+/// and visionOS add the title search as its own tab.
 enum TouchTab: Hashable {
     case hosts
     case library
     case settings
+    #if os(iOS) || os(visionOS)
+    case search
+    #endif
 }
 
 #if os(tvOS)
@@ -39,6 +43,9 @@ struct LibraryTabView: View {
     let showHosts: () -> Void
     /// The shelf's wake offer (`LibraryView.wake`).
     var wake: ((StoredHost, @escaping () -> Void) -> Void)? = nil
+    /// The search tab's query: this view is then the search tab over the remembered shelf, with
+    /// no toolbar. nil for the Library tab.
+    var search: Binding<String>?
     #if DEBUG
     /// Shot harness: a canned catalog in place of the fetch.
     var shotPhase: ShotLibraryPhase?
@@ -56,7 +63,7 @@ struct LibraryTabView: View {
     @State private var pickedID: String?
     /// The filter row's leading chip, so the row rebuilt with each shelf opens where it was.
     @State private var chipAnchor: String?
-    /// The title search, kept across shelves.
+    /// The Library tab's own title search (`InlineSearch`), kept across shelves.
     @State private var query = ""
     @State private var showCustomize = false
     /// Reload presses for the shelf (`LibraryView.reloadRequest`).
@@ -86,25 +93,35 @@ struct LibraryTabView: View {
     }
 
     /// The title, toolbar and search sit outside the shelf's identity, so a new shelf redraws
-    /// only its titles. With no shelf the screen keeps only the title.
+    /// only its titles. With no shelf the Library tab keeps only its title.
     var body: some View {
         NavigationStack {
-            Group {
+            if let search {
                 if let shelf {
-                    Group { library(shelf).id(shelf.id) }
-                        #if !os(tvOS)
-                        .toolbar { toolbar }
-                        // A TV's `.searchable` is a keyboard band over the shelf.
-                        .searchable(text: $query, prompt: String(localized: L10n.libSearchTitles))
+                    Group { library(shelf, query: search.wrappedValue).id(shelf.id) }
+                        #if os(iOS) || os(visionOS)
+                        .modifier(SearchScreen(text: search, host: shelf.title(in: presets)))
                         #endif
-                        .onPreferenceChange(LibraryHidesFor.self) { hidesFor = $0 }
                 } else {
                     LibraryNoHostView(showHosts: showHosts)
                 }
+            } else {
+                Group {
+                    if let shelf {
+                        Group { library(shelf, query: query).id(shelf.id) }
+                            #if !os(tvOS)
+                            .toolbar { toolbar }
+                            .modifier(InlineSearch(text: $query))
+                            #endif
+                            .onPreferenceChange(LibraryHidesFor.self) { hidesFor = $0 }
+                    } else {
+                        LibraryNoHostView(showHosts: showHosts)
+                    }
+                }
+                #if !os(tvOS)
+                .modifier(TabTitle(L10n.libTitle, compact: sizeClass == .compact))
+                #endif
             }
-            #if !os(tvOS)
-            .modifier(TabTitle(L10n.libTitle, compact: sizeClass == .compact))
-            #endif
         }
         .onChange(of: shelfID) { _, id in if id != pickedID { pickedID = nil } }
         .onChange(of: shelf?.id) { showHidden = false }
@@ -114,14 +131,16 @@ struct LibraryTabView: View {
         #endif
     }
 
-    /// The shelf's view. A shelf picked from the filter comes in animated, any other at once.
-    private func library(_ shelf: LibraryTarget) -> LibraryView {
+    /// The shelf's view, filtered by `query`. A shelf picked from the filter comes in animated,
+    /// any other at once.
+    private func library(_ shelf: LibraryTarget, query: String) -> LibraryView {
         let picked = pickedID == shelf.id
         var view = LibraryView(
             store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
             onConnect: { onConnectShelf(shelf) }, inTab: true, query: query,
-            showHidden: $showHidden, reloadRequest: reloadRequest, onConnectHost: onConnectHost,
-            tabHeader: filter(current: shelf, picked: picked), animateIn: picked, wake: wake)
+            isSearch: search != nil, showHidden: $showHidden, reloadRequest: reloadRequest,
+            onConnectHost: onConnectHost, tabHeader: filter(current: shelf, picked: picked),
+            animateIn: picked, wake: wake)
         #if DEBUG
         view.shotPhase = shotPhase
         view.shotLayout = shotLayout
@@ -198,6 +217,72 @@ struct LibraryTabView: View {
         })
     }
 }
+
+/// The Library tab's own title search where there is no search tab: iOS 17 and the Mac. A TV's
+/// `.searchable` is a keyboard band over the shelf, so a TV has none.
+private struct InlineSearch: ViewModifier {
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.searchable(text: $text, prompt: String(localized: L10n.libSearchTitles))
+        #elseif os(iOS)
+        if #available(iOS 18, *) {
+            content
+        } else {
+            content.searchable(text: $text, prompt: String(localized: L10n.libSearchTitles))
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if os(iOS) || os(visionOS)
+/// On iOS 26, picking the search tab opens its field. Applied to the TabView; the field itself
+/// belongs to the search tab's screen (`SearchScreen`), since a TabView's own `.searchable`
+/// puts a field on every tab.
+struct TabBarSearch: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content.tabViewSearchActivation(.searchTabSelection)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// The search tab's field, on its own screen so no other tab gets one. iOS 26 draws it in the
+/// tab bar and the screen has no title. Before iOS 26 and on visionOS the shelf's host names
+/// what is searched, and an iPhone keeps the field open under the title.
+private struct SearchScreen: ViewModifier {
+    @Binding var text: String
+    let host: String
+
+    func body(content: Content) -> some View {
+        let prompt = String(localized: L10n.libSearchTitles)
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content.searchable(text: $text, prompt: prompt)
+        } else {
+            content
+                .navigationTitle(L10n.libSearchHost(host: host))
+                .searchable(
+                    text: $text, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: prompt)
+        }
+        #else
+        content
+            .navigationTitle(L10n.libSearchHost(host: host))
+            .searchable(text: $text, prompt: prompt)
+        #endif
+    }
+}
+#endif
 
 /// The Library's host filter: one chip per shelf, the current one filled.
 private struct ShelfFilter: View {

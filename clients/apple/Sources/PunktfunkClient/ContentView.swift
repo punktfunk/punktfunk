@@ -111,6 +111,10 @@ struct ContentView: View {
     /// The touch and TV UIs' tab. A written `libraryTarget` lands on the Library tab.
     @State private var touchTab: TouchTab = .hosts
     #endif
+    #if os(iOS) || os(visionOS)
+    /// What the search tab is looking for.
+    @State private var librarySearch = ""
+    #endif
     @AppStorage(DefaultsKey.libraryShelf) private var libraryShelfID = ""
     #if os(macOS)
     /// The Mac's source-list selection. A written `libraryTarget` opens the Library row on it.
@@ -615,11 +619,15 @@ struct ContentView: View {
     /// In the touch and TV UIs a shelf is a tab, not a presentation: a written `libraryTarget`
     /// becomes the Library tab's shelf and clears, so the gamepad shell never inherits it as an
     /// open layer. A stream shelf connects over it, so cancelling leaves the shelf underneath.
+    /// The search tab, now off screen, starts empty next time.
     private func showShelfInTab() {
         guard !gamepadUIActive, let shelf = libraryTarget else { return }
         libraryShelfID = shelf.id
         touchTab = .library
         libraryTarget = nil
+        #if os(iOS) || os(visionOS)
+        librarySearch = ""
+        #endif
         if shelf.stream { connectStart(shelf) }
     }
     #endif
@@ -1004,8 +1012,9 @@ struct ContentView: View {
 
     #if os(iOS) || os(visionOS) || os(tvOS)
     #if os(iOS) || os(visionOS)
-    /// Hosts, Library and Settings. On iPadOS 18 the tab bar turns into a sidebar at a tap, as
-    /// iPad apps do; iOS 17 keeps the plain tab bar. Settings brings its own split view.
+    /// Hosts, Library and Settings. iOS 18+ and visionOS add the search tab, whose field iOS 26
+    /// keeps in the tab bar; on iPadOS 18 the tab bar turns into a sidebar at a tap, as iPad apps
+    /// do. iOS 17 keeps the plain tab bar. Settings brings its own split view.
     @ViewBuilder private var touchTabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $touchTab) {
@@ -1016,19 +1025,21 @@ struct ContentView: View {
                 Tab(
                     String(localized: L10n.hostsTabLibrary), systemImage: "square.grid.2x2",
                     value: TouchTab.library
-                ) { libraryTab }
+                ) { libraryTab() }
                 Tab(
                     String(localized: L10n.hostsTabSettings), systemImage: "gearshape",
                     value: TouchTab.settings
                 ) { SettingsView() }
+                Tab(value: TouchTab.search, role: .search) { libraryTab(search: $librarySearch) }
             }
             .tabViewStyle(.sidebarAdaptable)
+            .modifier(TabBarSearch())
         } else {
             TabView(selection: $touchTab) {
                 touchHome
                     .tabItem { Label(L10n.hostsTab, systemImage: "desktopcomputer") }
                     .tag(TouchTab.hosts)
-                libraryTab
+                libraryTab()
                     .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                     .tag(TouchTab.library)
                 SettingsView()
@@ -1045,7 +1056,7 @@ struct ContentView: View {
             touchHome
                 .tabItem { TouchTab.hostsLabel }
                 .tag(TouchTab.hosts)
-            libraryTab
+            libraryTab()
                 .tabItem { Label(L10n.hostsTabLibrary, systemImage: "square.grid.2x2") }
                 .tag(TouchTab.library)
             NavigationStack { SettingsView() }
@@ -1056,11 +1067,13 @@ struct ContentView: View {
     }
     #endif
 
-    private var libraryTab: some View {
+    /// The Library tab, or with `search` the search tab over the same shelf.
+    private func libraryTab(search: Binding<String>? = nil) -> some View {
         LibraryTabView(
             store: store, onLaunch: launchTitle, onConnectShelf: connectFromShelf,
             onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-            showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) })
+            showHosts: { touchTab = .hosts }, wake: { flow.wakeOnly($0, onOnline: $1) },
+            search: search)
     }
     #endif
 
