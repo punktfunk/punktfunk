@@ -530,7 +530,8 @@ impl Attached {
         }
     }
 
-    /// Re-read the monitor's slots when its encode generation moved since the last pass.
+    /// Re-read the monitor's slots when its encode generation moved since the last pass. The
+    /// seat placeholder keeps no seed: no `SET_ENCODE` names its owner, so nothing would take it.
     pub fn refresh(&mut self, monitor: &Monitor) {
         let generation = monitor.encode_gen.load(Ordering::Acquire);
         if generation == self.seen_gen {
@@ -539,7 +540,8 @@ impl Attached {
         self.seen_gen = generation;
         self.pool = monitor.pool();
         self.session = monitor.encode();
-        self.seed = Some(monitor.seed());
+        self.seed =
+            (monitor.owner != crate::monitor::SEAT_PLACEHOLDER_OWNER).then(|| monitor.seed());
         // Which pool this worker now fills, so it can be matched against the one the encode
         // thread drains: a worker filling a pool nobody drains starves the encoder silently.
         let (pool, session) = (self.pool.as_ref().map(Arc::as_ptr), self.session.is_some());
@@ -547,18 +549,18 @@ impl Attached {
     }
 
     /// The hook, per acquired surface (see [`Pool::offer`]). With no pool, or one that cannot
-    /// take the surface, it becomes the seed the next pool opens on; a refusal also marks the
-    /// session stale, logged once. `true` means the encoder reads the surface itself, so the
-    /// caller owes [`Self::wait_release`] before its next acquire.
+    /// take the surface, it becomes the seed the next pool opens on. A seat placeholder keeps no
+    /// seed. A refusal also marks the session stale, logged once. `true` means the encoder reads
+    /// the surface itself, so the caller owes [`Self::wait_release`] before its next acquire.
     pub fn offer(&self, device: &Direct3DDevice, tex: &ID3D11Texture2D, display_qpc: u64) -> bool {
         let Some(pool) = &self.pool else {
             if let Some(seed) = &self.seed {
                 seed.keep(device, tex);
-            }
-            if !self.warned_no_pool.swap(true, Ordering::AcqRel) {
-                dbglog!(
-                    "[pf-vd] pool attach: no pool yet - keeping the newest surface as the seed"
-                );
+                if !self.warned_no_pool.swap(true, Ordering::AcqRel) {
+                    dbglog!(
+                        "[pf-vd] pool attach: no pool yet - keeping the newest surface as the seed"
+                    );
+                }
             }
             return false;
         };
