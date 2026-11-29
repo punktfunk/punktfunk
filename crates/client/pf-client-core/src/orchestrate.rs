@@ -470,6 +470,8 @@ pub fn link_step(
             launch: plan.launch,
             preset: plan.preset_override,
             profile: link.as_profile.clone(),
+            // A pairing on its way, as after a refused fingerprint, continues into the connect.
+            from_link: true,
             ..ConnectRequest::default()
         },
     };
@@ -1517,6 +1519,7 @@ mod tests {
         let to = |h: &KnownHost, launch: Option<&str>| ConnectRequest {
             host: HostTarget::from(h),
             launch: launch.map(str::to_string),
+            from_link: true,
             ..ConnectRequest::default()
         };
         let connect = |req, wake, confirm: Option<&str>| -> Result<LinkStep, PlanError> {
