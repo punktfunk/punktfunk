@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOU
 use windows::Win32::System::Memory::{
     FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile,
 };
-use windows::Win32::System::Threading::WaitForMultipleObjects;
+use windows::Win32::System::Threading::{INFINITE, SetEvent, WaitForMultipleObjects};
 
 use crate::cursor_cell::{CursorCell, CursorImage};
 use crate::monitor::Monitor;
@@ -165,6 +165,8 @@ pub fn set_cursor_channel(
         lock(m.cursor()).set_blend(excluded);
         return Err(ch);
     };
+    // A new channel is a capturer opening: its host reads the publish from now on.
+    cell.set_idle(false);
     // `declare = false`: the composite render mode on an adapter that never declared — adopt
     // the channel and spawn the worker WITHOUT declaring, so DWM keeps compositing; a later
     // enable-flip declares against this event. Once anything declared, the pointer is gone
@@ -193,6 +195,25 @@ pub fn set_cursor_channel(
     drop(displaced_worker); // join outside every lock, then close the event it waited on
     drop(displaced_event);
     Ok(())
+}
+
+/// An encode session is opening on `m`: its worker polls again, starting with a query now, so
+/// the session's first frame blends the pointer where it is. The worker's data event is ours,
+/// so signalling it only runs one query.
+pub fn session_opening(m: &Monitor) {
+    let c = lock(m.cursor());
+    c.cell.set_idle(false);
+    if let Some(event) = &c.data_event {
+        // SAFETY: the monitor's own event, closed only with the monitor; `SetEvent` never
+        // blocks, so the guard may span it.
+        let _ = unsafe { SetEvent(event.as_raw()) };
+    }
+}
+
+/// The host closed `m`'s encode session: nothing reads the worker's publish until the next
+/// session or channel, so it stops polling.
+pub fn session_closed(m: &Monitor) {
+    lock(m.cursor()).cell.set_idle(true);
 }
 
 /// Install a fresh worker and the event it waits on, handing back what they displaced for the
@@ -425,7 +446,8 @@ pub fn setup_and_spawn(
     Ok(worker)
 }
 
-/// The wait→query→publish loop, exiting when `stop` signals.
+/// The wait→query→publish loop, exiting when `stop` signals. It polls at ~30 Hz, except while
+/// the cell is idle (no session reads it), when only the OS's signal or a new session wakes it.
 ///
 /// This thread owns NOTHING it has to release. `stop` belongs to the [`Worker`] that spawned it
 /// and `data_v` to the monitor entry, both of which close after the join; the mapping behind
@@ -454,8 +476,9 @@ fn run_worker(monitor_v: usize, view_v: usize, data_v: isize, stop: HANDLE, cell
         // a ~30 Hz timeout keeps position and visibility fresh across the ones it never
         // signals for. The query with the current `LastShapeId` is a no-op when nothing moved.
         const POLL_MS: u32 = 33;
+        let timeout = if cell.idle() { INFINITE } else { POLL_MS };
         // SAFETY: both handles are live for the worker's lifetime (owner drops after join).
-        let w = unsafe { WaitForMultipleObjects(&handles, false, POLL_MS) };
+        let w = unsafe { WaitForMultipleObjects(&handles, false, timeout) };
         if w == WAIT_OBJECT_0 {
             return; // stop
         }

@@ -94,6 +94,7 @@ pub fn set_encode(owner: u32, req: &SetEncodeRequest) -> Result<SetEncodeReply, 
     else {
         return Err(STATUS_NOT_FOUND);
     };
+    crate::cursor::session_opening(&monitor);
     let section = match section::map(req.section, req.event, req.section_bytes) {
         Ok(s) => s,
         Err(_) => return Err(STATUS_INVALID_PARAMETER),
@@ -176,6 +177,7 @@ pub fn encode_ctl(owner: u32, req: &EncodeCtlRequest) -> NTSTATUS {
             if session.generation == req.arg0
                 && let Some(live) = monitor.take_encode_if(session.generation)
             {
+                crate::cursor::session_closed(&monitor);
                 live.stop();
                 if let Some(pool) = monitor.pool() {
                     pool.reclaim();

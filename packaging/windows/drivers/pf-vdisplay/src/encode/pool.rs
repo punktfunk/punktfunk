@@ -548,6 +548,11 @@ impl Attached {
         dbglog!("[pf-vd] pool attach: gen {generation} -> pool {pool:?} session {session}");
     }
 
+    /// An encode session is attached: its heartbeat has a reader.
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
+    }
+
     /// The hook, per acquired surface (see [`Pool::offer`]). With no pool, or one that cannot
     /// take the surface, it becomes the seed the next pool opens on. A seat placeholder keeps no
     /// seed. A refusal also marks the session stale, logged once. `true` means the encoder reads
