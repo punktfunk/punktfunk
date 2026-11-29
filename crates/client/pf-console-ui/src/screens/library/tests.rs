@@ -526,6 +526,43 @@ fn a_loading_list_keeps_focus_on_the_desktops_row() {
     assert_eq!(s.zone, Zone::Chip(0));
 }
 
+/// Favorites takes the grid's order, then the titles a band keeps out of the grid in catalog
+/// order.
+#[test]
+fn favorites_follow_the_grid_then_the_banded_titles() {
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    let mut list = games(&[
+        ("Steam", None),
+        ("Zed", None),
+        ("Alpha", None),
+        ("Mid", None),
+    ]);
+    list[0].launcher = true;
+    library.set_games(&library.req(), list);
+    let mut s = LibraryScreen::new(&host());
+    s.sync(&library);
+    let mut settings = pf_client_core::trust::Settings {
+        library_sort: "title".into(),
+        ..Default::default()
+    };
+    for id in ["g0", "g1", "g2"] {
+        crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, id);
+    }
+    s.adopt_settings(&Ctx::test(&mut settings, &library));
+    let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
+    let favorites = (bands.iter())
+        .find(|b| b.section == crate::library::Section::Favorites)
+        .expect("a favorites band");
+    let titles: Vec<&str> = (favorites.items.iter())
+        .map(|it| match it {
+            games::Item::Game(i) => s.games[*i].title.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(titles, ["Alpha", "Zed", "Steam"]);
+}
+
 /// A band holds its titles out of the grid only while it shows; Recently played is
 /// newest first and skips what was never played.
 #[test]
