@@ -238,8 +238,8 @@ fn poll_loop(
             format!("https://{mgmt_addr}:{port}/api/v1/local/summary")
         }
     };
-    // `/login`, not `/`: `/` 302s, and `max_redirects(0)` does not follow it.
-    let console_url = format!("https://127.0.0.1:{web_port}/login");
+    // A static public file: any answer proves the console is up, and it costs no server render.
+    let console_url = format!("https://127.0.0.1:{web_port}/manifest.webmanifest");
     // Not `agent`: that name shadows the fn and the next call would bind this value.
     let mut pin = load_pin();
     let mut mgmt_agent = agent(pin);
