@@ -1,8 +1,9 @@
 //! The connect decisions every front-end shares, with no process, session pump or cache
 //! behind them (`design/client-architecture-split.md`): the key a host's card goes by
 //! ([`CardKey`]), the dial target ([`HostTarget`]), what the player asked for and what one dial
-//! adds to it ([`ConnectRequest`], [`WhoPlays`]), the trust gate before a dial ([`trust_route`]),
-//! the route after an exit ([`exit_route`], [`ConnectAttempt`]), how a session exit reads
+//! adds to it ([`ConnectRequest`], [`WhoPlays`]), one connect from its click to its exit
+//! ([`Connect`]), the trust gate before a dial ([`trust_route`]), the route after an exit
+//! ([`exit_route`]), how a session exit reads
 //! ([`ConnectOutcome`]), the wake cadence ([`WakeWait`]) and where a waking host is asked and
 //! dialed ([`wake_asks`], [`woken_at`], pinned by `clients/shared/wake-vectors.json`).
 //!
@@ -476,6 +477,153 @@ impl ConnectAttempt {
             wake_armed,
             log,
         )
+    }
+}
+
+/// What a click asks of the network before its gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Gate,
+    /// Send the magic packet, then run the gate. A failed dial falls into the wake wait.
+    PacketThenGate,
+}
+
+/// Where a connect goes before it dials. Each front-end opens its own surface per arm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// Dial this pin.
+    Dial { fp_hex: String },
+    /// Offer to trust this advertised pin on first use.
+    Tofu { fp_hex: String },
+    /// Pair first. `changed`: another pin is saved at this address. `request`: the surface may
+    /// offer a request for access beside the PIN ([`TrustRoute::offers_request`]).
+    Pair { changed: bool, request: bool },
+    /// Paired from a card: back to the hosts, with nothing to dial.
+    Home,
+}
+
+/// One dial of a [`Connect`], which the session's plan is built from. Only [`Connect::dial`]
+/// makes one, so a front-end has no plan without a connect.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct DialSpec {
+    pub req: ConnectRequest,
+    /// The pin the dial names.
+    pub fp_hex: String,
+    /// `fp_hex` is an advertised pin, saved once a ready session proves it.
+    pub tofu: bool,
+    pub who: WhoPlays,
+}
+
+/// One connect, from its click to its session's exit: the request, and the facts its exit is
+/// read against. Both are private, so a detour gets the request back from here alone, and a
+/// front-end dials only through [`Connect::dial`].
+#[derive(Debug)]
+pub struct Connect {
+    req: ConnectRequest,
+    attempt: ConnectAttempt,
+    /// The request's host with the pin the last dial named.
+    dialed: HostTarget,
+}
+
+impl Connect {
+    /// A click. `asleep`: the caller reads the host as asleep. `auto_wake` is the setting, read
+    /// now. Asleep with auto-wake on, the packet goes first and a failed dial wakes the host.
+    pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> (Connect, Start) {
+        let mut attempt = ConnectAttempt::default();
+        let start = match asleep && auto_wake {
+            true => {
+                attempt.arm_wake(&req.host);
+                Start::PacketThenGate
+            }
+            false => Start::Gate,
+        };
+        let dialed = req.host.clone();
+        (
+            Connect {
+                req,
+                attempt,
+                dialed,
+            },
+            start,
+        )
+    }
+
+    /// Another click on this connect's card before it dialed: [`Connect::start`], and a wake
+    /// this connect armed stays armed when the click arms none.
+    pub fn start_over(
+        self,
+        req: ConnectRequest,
+        asleep: bool,
+        auto_wake: bool,
+    ) -> (Connect, Start) {
+        let (mut next, start) = Connect::start(req, asleep, auto_wake);
+        if next.attempt.wake.is_none() {
+            next.attempt.wake = self.attempt.wake;
+        }
+        (next, start)
+    }
+
+    pub fn request(&self) -> &ConnectRequest {
+        &self.req
+    }
+
+    /// The trust gate: [`trust_route`], and what its pairing surface may offer.
+    pub fn gate(&self, known: &KnownHosts) -> Gate {
+        let (host, optional) = (&self.req.host, self.req.pair_optional);
+        match trust_route(known, host.asked(), &host.addr, host.port, optional) {
+            TrustRoute::Pinned(fp_hex) => Gate::Dial { fp_hex },
+            TrustRoute::OfferTofu(fp_hex) => Gate::Tofu { fp_hex },
+            route => Gate::Pair {
+                changed: route == TrustRoute::FingerprintChanged,
+                request: route.offers_request(host),
+            },
+        }
+    }
+
+    /// A pairing held as `fp_hex`: a link's connect dials it, a card's goes back to the hosts.
+    pub fn paired(&self, fp_hex: &str) -> Gate {
+        match self.req.from_link {
+            true => Gate::Dial {
+                fp_hex: fp_hex.to_string(),
+            },
+            false => Gate::Home,
+        }
+    }
+
+    /// A dial of `fp_hex`, the pin the gate settled on. `tofu`: it is an advertised pin.
+    pub fn dial(&mut self, fp_hex: &str, tofu: bool, who: WhoPlays) -> DialSpec {
+        let profile = who.profile.as_ref().and_then(|p| p.as_deref());
+        self.attempt
+            .dial(tofu, profile, who.redial, who.unlock.is_some());
+        self.dialed = self.req.host.dialing(fp_hex);
+        DialSpec {
+            req: self.req.clone(),
+            fp_hex: fp_hex.to_string(),
+            tofu,
+            who,
+        }
+    }
+
+    /// What the host holding this dial with `Pending` means.
+    pub fn on_pending(&self) -> crate::unlock::Pending {
+        self.attempt.on_pending()
+    }
+
+    /// The session is streaming. `Some`: the dial trusted its pin on first use, and the caller
+    /// saves this host, pinned, unpaired.
+    pub fn on_ready(&mut self) -> Option<HostTarget> {
+        self.attempt.on_ready().then(|| self.dialed.clone())
+    }
+
+    /// The session is gone: where its exit leads. The dial's facts and the wake go with it.
+    pub fn on_exit(&mut self, outcome: &ConnectOutcome, log: Option<&str>) -> ExitRoute {
+        self.attempt.on_exit(&self.dialed, outcome, log)
+    }
+
+    /// The wake wait found the host at `at`: the next dial goes there, the request intact.
+    pub fn woken(&mut self, at: HostTarget) {
+        self.req.host = at;
     }
 }
 
@@ -1099,6 +1247,265 @@ pub(crate) mod tests {
                 sent,
             };
             assert_eq!(attempt.on_exit(&host, &locked, Some("log")), want);
+        }
+    }
+
+    /// One connect from its click to its exit: a row per start, gate, pairing, exit and
+    /// re-entry. Where the shells compose a step differently, a row holds each shell's answer:
+    /// GTK, then WinUI.
+    #[test]
+    fn connect_steps_table() {
+        use punktfunk_core::reject::RejectReason as R;
+        use ExitRoute::*;
+        let (pin, other) = ("ab".repeat(32), "cd".repeat(32));
+        let desk = host("Desk", "10.0.0.2", "1", &pin);
+        let known = KnownHosts {
+            hosts: vec![desk.clone(), host("Bare", "10.0.0.3", "2", "")],
+        };
+        let advert = |fp: &str, addr: &str| {
+            HostTarget::advert(&DiscoveredHost {
+                fp_hex: fp.into(),
+                ..crate::host_list::tests::host("den", "den.local.", addr)
+            })
+        };
+        let card = || ConnectRequest {
+            host: HostTarget::from(&desk),
+            ..ConnectRequest::default()
+        };
+        let titled = ConnectRequest {
+            launch: Some("steam:570".into()),
+            preset: Some("night".into()),
+            profile: Some("kid".into()),
+            ..card()
+        };
+        let link = ConnectRequest {
+            host: advert(&other, "10.0.0.9"),
+            from_link: true,
+            ..titled.clone()
+        };
+        let failed = ConnectOutcome::ConnectFailed("gone".into());
+        let banner = Banner("Couldn't connect — gone".into());
+        let fail = |c: &mut Connect| {
+            c.dial(&pin, false, WhoPlays::default());
+            c.on_exit(&failed, None)
+        };
+
+        // A click wakes first only a host its caller reads as asleep, with auto-wake on. The
+        // start screen and a shelf read a host as asleep whether or not it has a MAC.
+        for (case, asleep, auto_wake, mac, start, exit) in [
+            ("asleep", true, true, true, Start::PacketThenGate, Wake),
+            (
+                "auto-wake off",
+                true,
+                false,
+                true,
+                Start::Gate,
+                banner.clone(),
+            ),
+            ("awake", false, true, true, Start::Gate, banner.clone()),
+            ("no MAC", true, true, false, Start::PacketThenGate, Wake),
+        ] {
+            let mut req = card();
+            if !mac {
+                req.host.mac.clear();
+            }
+            let (mut c, got) = Connect::start(req, asleep, auto_wake);
+            assert_eq!((got, fail(&mut c)), (start, exit), "{case}");
+        }
+
+        // The gate: a stored pin dials, a new fingerprint where another is pinned pairs by PIN
+        // alone (ddb45b6380), and a host without a pin that parses is offered no request
+        // (120f6dd188).
+        let typed = |addr: &str| HostTarget::typed("".into(), addr.into(), 9777);
+        let bare = HostTarget::from(&known.hosts[1]);
+        let pair = |changed, request| Gate::Pair { changed, request };
+        let dial = |fp: &str| Gate::Dial { fp_hex: fp.into() };
+        let tofu = Gate::Tofu {
+            fp_hex: other.clone(),
+        };
+        for (case, host, optional, want) in [
+            ("saved", HostTarget::from(&desk), false, dial(&pin)),
+            (
+                "changed",
+                advert(&other, "10.0.0.2"),
+                true,
+                pair(true, false),
+            ),
+            ("first-use trust", advert(&other, "10.0.0.9"), true, tofu),
+            (
+                "needs pairing",
+                advert(&other, "10.0.0.9"),
+                false,
+                pair(false, true),
+            ),
+            ("saved without a pin", bare, true, pair(false, false)),
+            ("typed, pinned there", typed("10.0.0.2"), false, dial(&pin)),
+            ("typed", typed("10.0.0.9"), false, pair(false, false)),
+        ] {
+            let req = ConnectRequest {
+                host,
+                pair_optional: optional,
+                ..ConnectRequest::default()
+            };
+            assert_eq!(
+                Connect::start(req, false, true).0.gate(&known),
+                want,
+                "{case}"
+            );
+        }
+
+        // A pairing that held: a link's connect dials with its title, preset and profile
+        // (91e161e6af, 82dbfe9b66), a card's goes back to the hosts. Then GTK dials as the
+        // link's `as=` without asking who plays, and WinUI asks.
+        #[derive(Debug, PartialEq)]
+        enum Then {
+            Ask,
+            DialAs(Option<String>),
+            Hosts,
+        }
+        let shells: [fn(&Gate, &ConnectRequest) -> Then; 2] = [
+            |g, r| match g {
+                Gate::Dial { .. } => Then::DialAs(r.profile.clone()),
+                _ => Then::Hosts,
+            },
+            |g, _| match g {
+                Gate::Dial { .. } => Then::Ask,
+                _ => Then::Hosts,
+            },
+        ];
+        let as_kid = Then::DialAs(Some("kid".into()));
+        for (case, req, want, then) in [
+            ("a link's", link.clone(), dial(&other), [as_kid, Then::Ask]),
+            (
+                "a card's",
+                titled.clone(),
+                Gate::Home,
+                [Then::Hosts, Then::Hosts],
+            ),
+        ] {
+            let mut c = Connect::start(req.clone(), false, true).0;
+            let got = c.paired(&other);
+            assert_eq!(shells.map(|s| s(&got, c.request())), then, "{case}");
+            assert_eq!(got, want, "{case}");
+            let spec = c.dial(&other, false, WhoPlays::default());
+            assert_eq!(spec.req, req, "{case}: the request rides the pairing");
+        }
+
+        // A refusal never wakes (76994d2b9c). A rejected pin repairs, a first-use one with the
+        // session's own line (2ddc1f3c74). A ready session answered, so it never wakes after.
+        let refused = |reason| ConnectOutcome::Refused {
+            msg: "no".into(),
+            reason,
+        };
+        let rejected = ConnectOutcome::TrustRejected("pin".into());
+        for (case, tofu, ready, outcome, want) in [
+            (
+                "refused",
+                false,
+                false,
+                refused(R::Busy),
+                Banner("no".into()),
+            ),
+            (
+                "first-use pin rejected",
+                true,
+                false,
+                rejected,
+                Repair("pin".into()),
+            ),
+            ("answered", false, true, failed.clone(), banner.clone()),
+        ] {
+            let mut c = Connect::start(card(), true, true).0;
+            c.dial(&pin, tofu, WhoPlays::default());
+            if ready {
+                assert_eq!(c.on_ready(), None, "{case}: a stored pin is saved already");
+            }
+            assert_eq!(c.on_exit(&outcome, None), want, "{case}");
+        }
+        let mut c = Connect::start(link.clone(), false, true).0;
+        c.dial(&other, true, WhoPlays::default());
+        assert_eq!(
+            c.on_ready(),
+            Some(link.host.dialing(&other)),
+            "saved once ready"
+        );
+
+        // A woken host dials at the address it answered at, with the title, preset and profile
+        // intact (74e310100f), and the wake is spent.
+        let mut c = Connect::start(titled.clone(), true, true).0;
+        assert_eq!(fail(&mut c), Wake);
+        let at = HostTarget {
+            addr: "10.0.0.9".into(),
+            ..titled.host.clone()
+        };
+        c.woken(at.clone());
+        let woken = ConnectRequest {
+            host: at,
+            ..titled.clone()
+        };
+        assert_eq!(c.request(), &woken);
+        assert_eq!(c.gate(&known), dial(&pin));
+        assert_eq!(fail(&mut c), banner, "one wake per click");
+
+        // A profile refused as unknown redials once; our own kill of that redial ends it
+        // (1b06f57).
+        let mut c = Connect::start(card(), false, true).0;
+        let kid = || Some(Some("kid".to_string()));
+        c.dial(
+            &pin,
+            false,
+            WhoPlays {
+                profile: kid(),
+                ..WhoPlays::default()
+            },
+        );
+        let again = RedialProfile {
+            id: "kid".into(),
+            msg: "no".into(),
+        };
+        assert_eq!(c.on_exit(&refused(R::ProfileUnknown), None), again);
+        let redial = WhoPlays {
+            profile: kid(),
+            redial: true,
+            ..WhoPlays::default()
+        };
+        c.dial(&pin, false, redial);
+        assert_eq!(c.on_exit(&ConnectOutcome::Cancelled, None), Silent);
+
+        // A click armed a wake and its dialog was cancelled. GTK keeps one connect per card
+        // across clicks, so the card's next failed dial wakes the host; WinUI drops the wake
+        // with the cancelled connect.
+        let next_click: [fn(Connect, ConnectRequest) -> Connect; 2] = [
+            |earlier, req| earlier.start_over(req, false, true).0,
+            |_, req| Connect::start(req, false, true).0,
+        ];
+        let got = next_click.map(|click| {
+            let earlier = Connect::start(card(), true, true).0;
+            fail(&mut click(earlier, card()))
+        });
+        assert_eq!(got, [Wake, banner.clone()], "GTK, WinUI");
+
+        // What a pairing surface offers beside the PIN where it opens outside the gate. GTK
+        // offers a PIN alone. The WinUI pair page offers what its opener hands it: the route's
+        // offer on the stored hosts, or none.
+        let route = |r: &ConnectRequest| {
+            let (h, optional) = (&r.host, r.pair_optional);
+            trust_route(&known, h.asked(), &h.addr, h.port, optional).offers_request(h)
+        };
+        let found = ConnectRequest {
+            host: advert(&other, "10.0.0.9"),
+            pair_optional: true,
+            ..ConnectRequest::default()
+        };
+        for (case, req, hands_route, want) in [
+            ("a refused fingerprint", card(), true, [false, true]),
+            ("a host's Pair with PIN", card(), true, [false, true]),
+            ("a shelf's Pair again", card(), true, [false, true]),
+            ("the Trust page's Use PIN", found, true, [false, true]),
+            ("a link", link.clone(), true, [false, true]),
+        ] {
+            let winui = hands_route && route(&req);
+            assert_eq!([false, winui], want, "{case}: GTK, WinUI");
         }
     }
 
