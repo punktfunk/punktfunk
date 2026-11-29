@@ -98,15 +98,19 @@ impl AppModel {
         let key = req.card_key();
         self.flights.release(&key);
         self.hosts.emit(HostsMsg::SetSession(key, None));
-        // A failed or late ask dials with the link's `as=`, else the saved pick.
+        // A failed or late ask dials with the link's `as=`, else the saved pick. The dial names
+        // the pick, so a refusal of it as unknown reads the list again before the pick goes.
         let Some(listed) = listed else {
-            let profile = req.profile.clone().map(Some);
+            let profile = req
+                .profile
+                .clone()
+                .or_else(|| saved.as_ref().map(|p| p.id.clone()));
             return sender.input(AppMsg::StartSession {
                 key: req.card_key(),
                 fp_hex,
                 tofu: false,
                 dial: WhoPlays {
-                    profile,
+                    profile: Some(profile),
                     ..WhoPlays::default()
                 },
             });

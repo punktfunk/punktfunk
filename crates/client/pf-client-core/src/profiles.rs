@@ -994,9 +994,8 @@ mod tests {
             assert_eq!(failed, None, "a failed list");
         }
 
-        // A late list with a saved pick dials it. GTK leaves the pick to the session's plan, so
-        // the dial names no profile and a refusal as unknown drops the pick at once. WinUI names
-        // it, so the refusal reads the list again first.
+        // A late list with a saved pick dials it by its id, so a refusal as unknown reads the
+        // list again before the pick goes. Both shells name it.
         let saved = host(Some(&kid));
         let Ask::Dial { send, .. } = ask(Some(&saved), None, late).0 else {
             panic!("a late list dials");
@@ -1009,7 +1008,7 @@ mod tests {
             host: HostTarget::from(&saved),
             ..ConnectRequest::default()
         };
-        let exits = [None, Some(send)].map(|profile| {
+        let exits = [Some(send.clone()), Some(send)].map(|profile| {
             let mut c = Connect::start(req.clone(), false, true);
             let who = WhoPlays {
                 profile,
@@ -1022,10 +1021,9 @@ mod tests {
             id: "kid".into(),
             msg: "no".into(),
         };
-        let forget = ExitRoute::ForgetProfileThen("no".into());
         assert_eq!(
             exits,
-            [forget, again],
+            [again.clone(), again],
             "a refusal after a late list: GTK, WinUI"
         );
 
