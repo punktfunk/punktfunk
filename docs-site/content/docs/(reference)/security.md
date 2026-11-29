@@ -130,6 +130,15 @@ account can change Steam's own files there. It can also add a non-Steam game to 
 which the other seats then find in theirs. Give a Windows seat only to someone you would let
 install software on the PC.
 
+### The Mac host runs as your user
+
+The Mac host runs in your login session as your own account, and so do its web console and plugin
+runner. Any program that runs as your account can read the host's management token, pair a device
+of its own, and stream and control your Mac through the host. macOS also counts the commands the
+host starts as the host's own: hooks, prep steps and games started from a command. They share the
+permissions you gave Punktfunk Host: **Screen recording**, **System audio** and **Keyboard and
+mouse**. Run the Mac host in an account whose programs you trust.
+
 ### The Linux host runs as your user
 
 The Linux host runs in your desktop session as your own account, not root, and its web console
