@@ -4,7 +4,7 @@
 //! the group as its filter rather than a filtered copy, so the art pump, fetch, and shared
 //! model never learn a collection exists. A tile is as wide as the home's host tile.
 
-use crate::collate::{collate, worth_browsing, GroupBy, GroupKey, SortKey};
+use crate::collate::{regroup, GroupBy, GroupKey};
 use crate::library::{initials, LibraryGame};
 use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, Point, RRect, Rect, TileMode};
@@ -44,14 +44,18 @@ pub(crate) struct Collection {
     pub fan: Vec<usize>,
 }
 
-/// The row's tiles; none unless [`worth_browsing`]. Launchers keep their own row.
-pub(crate) fn collections(games: &[LibraryGame], sort: SortKey) -> Vec<Collection> {
-    if !worth_browsing(games) {
+/// The row's tiles, each group in the order of `sorted`, the whole shelf as sorted
+/// ([`regroup`]); none with fewer than two, as [`crate::collate::worth_browsing`] says.
+/// Launchers keep their own row.
+pub(crate) fn collections(games: &[LibraryGame], sorted: &[usize]) -> Vec<Collection> {
+    let groups: Vec<_> = (regroup(games, sorted, GroupBy::Platform).into_iter())
+        .filter(|g| g.key != GroupKey::Launchers)
+        .collect();
+    if groups.len() < 2 {
         return Vec::new();
     }
-    collate(games, sort, Some(GroupBy::Platform))
+    groups
         .into_iter()
-        .filter(|g| g.key != GroupKey::Launchers)
         .map(|g| Collection {
             count: g.games.len(),
             fan: g.games.iter().copied().take(FAN).collect(),
@@ -290,6 +294,7 @@ fn draw_monogram(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collate::{filtered, SortKey};
     use crate::theme::{contrast, over};
 
     fn game(id: &str, launcher: bool, platform: Option<&str>) -> LibraryGame {
@@ -319,13 +324,14 @@ mod tests {
             game("a", false, None),
             game("b", false, None),
         ];
+        let sorted = |games: &[LibraryGame]| filtered(games, SortKey::HostOrder, None);
         assert!(
-            collections(&one, SortKey::HostOrder).is_empty(),
+            collections(&one, &sorted(&one)).is_empty(),
             "a launcher and one store made a row"
         );
         let mut two = one.to_vec();
         two.push(game("p", false, Some("PS2")));
-        let row = collections(&two, SortKey::HostOrder);
+        let row = collections(&two, &sorted(&two));
         let labels: Vec<&str> = row.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["PS2", "Steam"]);
         assert_eq!(row[1].fan, [1, 2], "the deck fans the group's own titles");

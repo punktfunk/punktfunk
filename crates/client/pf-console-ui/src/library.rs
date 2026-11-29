@@ -190,7 +190,9 @@ impl Stale {
 
 struct Shared {
     phase: LibraryPhase,
-    games: Vec<LibraryGame>,
+    /// Shared with each screen's copy: a writer clones the list only when a screen still
+    /// holds the one it changes.
+    games: Arc<Vec<LibraryGame>>,
     /// Disk cache vs live host. Live [`LibraryShared::set_games`] resets this to [`Stale::No`].
     stale: Stale,
     /// Every poster of the fetch on hand, encoded, by title id. Kept for the fetch, not
@@ -205,6 +207,9 @@ struct Shared {
     art_scale: Option<f64>,
     /// Bumped on phase/games changes so the renderer re-syncs its snapshot.
     generation: u64,
+    /// Bumped when a title joins or leaves the list or the list's order moves. A generation
+    /// bump without it changed only what titles show, so a screen keeps its sort.
+    order: u64,
     /// Bumped when a title leaves or joins the list in place ([`LibraryShared::drop_title`]):
     /// the shelf keeps its place rather than arriving afresh.
     edits: u64,
@@ -227,9 +232,10 @@ struct Shared {
 
 pub(crate) struct LibrarySnapshot {
     pub phase: LibraryPhase,
-    pub games: Vec<LibraryGame>,
+    pub games: Arc<Vec<LibraryGame>>,
     pub stale: Stale,
     pub generation: u64,
+    pub order: u64,
     pub edits: u64,
     /// The host whose list this is.
     pub host: String,
@@ -273,12 +279,13 @@ impl Default for LibraryShared {
     fn default() -> Self {
         LibraryShared(Arc::new(Mutex::new(Shared {
             phase: LibraryPhase::Loading,
-            games: Vec::new(),
+            games: Arc::default(),
             stale: Stale::No,
             art: HashMap::new(),
             decoded_in: VecDeque::new(),
             art_scale: None,
             generation: 0,
+            order: 0,
             edits: 0,
             req: RequestKey::default(),
             states: std::collections::HashMap::new(),
@@ -298,7 +305,8 @@ impl LibraryShared {
         let new_host = s.req.host != req.host;
         s.req = req.clone();
         if new_host {
-            s.games.clear();
+            s.games = Arc::default();
+            s.order += 1;
             Self::restart(&mut s);
         }
     }
@@ -338,7 +346,7 @@ impl LibraryShared {
     #[doc(hidden)]
     pub fn shelf_for_test(&self) -> (LibraryPhase, Vec<LibraryGame>) {
         let s = self.snapshot();
-        (s.phase, s.games)
+        (s.phase, Arc::unwrap_or_clone(s.games))
     }
 
     /// `req`'s phase; dropped for any other fetch.
@@ -405,17 +413,19 @@ impl LibraryShared {
         } else {
             LibraryPhase::Ready
         };
-        s.games = games;
+        s.games = Arc::new(games);
         apply_downloads(&mut s);
         s.stale = stale;
         s.generation += 1;
+        s.order += 1;
     }
 
     /// The host's `/status` `games[]`, read after the catalog: which titles are up (the
     /// Resume badge, re-ordered) and each one's state (the launch hold). An empty list
     /// clears every badge (older or unreachable host).
     ///
-    /// The badge side is a no-op — no generation bump — when nothing changed. This is polled.
+    /// The badge side is a no-op — no generation bump, no copy — when nothing changed. This is
+    /// polled. The order moves only when a title's new state moves it.
     pub fn set_running(&self, games: &[pf_client_core::library::RunningGame]) {
         let mut s = self.0.lock().unwrap();
         s.status_gen += 1;
@@ -423,26 +433,26 @@ impl LibraryShared {
             .iter()
             .filter_map(|g| Some(((g.app_id.clone()?, g.plane == "local"), g.clone())))
             .collect();
-        let mut changed = false;
-        for g in &mut s.games {
+        let state = |g: &LibraryGame| {
             let mine = |r: &&pf_client_core::library::RunningGame| {
                 r.is_up() && r.app_id.as_deref() == Some(g.id.as_str())
             };
-            let now = games.iter().any(|r| mine(&r));
-            let endable = games.iter().filter(mine).any(|r| r.endable);
-            if g.running != now || g.endable != endable {
-                g.running = now;
-                g.endable = endable;
-                changed = true;
-            }
-        }
-        if !changed {
+            (
+                games.iter().any(|r| mine(&r)),
+                games.iter().filter(mine).any(|r| r.endable),
+            )
+        };
+        if s.games.iter().all(|g| state(g) == (g.running, g.endable)) {
             return;
         }
-        let mut games = std::mem::take(&mut s.games);
-        order(&mut games);
-        s.games = games;
+        let list = Arc::make_mut(&mut s.games);
+        for g in list.iter_mut() {
+            (g.running, g.endable) = state(g);
+        }
+        let moved = !list.is_sorted_by_key(order_key);
+        order(list);
         s.generation += 1;
+        s.order += u64::from(moved);
     }
 
     /// The host's state string for one launched title, and whether it will report `window`
@@ -487,12 +497,10 @@ impl LibraryShared {
     /// The host confirmed a title's files went or arrived, ahead of the next catalog read.
     pub fn set_installed(&self, id: &str, installed: bool) {
         let mut s = self.0.lock().unwrap();
-        let Some(files) = s
-            .games
-            .iter_mut()
-            .find(|g| g.id == id)
-            .and_then(|g| g.install.as_mut())
-        else {
+        let Some(at) = (s.games.iter()).position(|g| g.id == id && g.install.is_some()) else {
+            return;
+        };
+        let Some(files) = Arc::make_mut(&mut s.games)[at].install.as_mut() else {
             return;
         };
         files.install.state = if installed { "installed" } else { "missing" }.into();
@@ -507,12 +515,13 @@ impl LibraryShared {
         let at = (s.games.iter())
             .position(|g| g.id == id)
             .filter(|_| s.req.host == host)?;
-        let gone = s.games.remove(at);
+        let gone = Arc::make_mut(&mut s.games).remove(at);
         if !s.games.iter().any(|g| g.id != DESKTOP_ID) {
             s.phase = LibraryPhase::Empty;
         }
         s.edits += 1;
         s.generation += 1;
+        s.order += 1;
         Some(gone)
     }
 
@@ -522,16 +531,16 @@ impl LibraryShared {
         if s.req.host != host || s.games.iter().any(|g| g.id == game.id) {
             return;
         }
-        s.games.push(game);
-        let mut games = std::mem::take(&mut s.games);
-        order(&mut games);
-        s.games = games;
+        let list = Arc::make_mut(&mut s.games);
+        list.push(game);
+        order(list);
         apply_downloads(&mut s);
         if s.phase == LibraryPhase::Empty {
             s.phase = LibraryPhase::Ready;
         }
         s.edits += 1;
         s.generation += 1;
+        s.order += 1;
     }
 
     /// A launched title's download from the last `/status` read, if the host is fetching it.
@@ -603,6 +612,7 @@ impl LibraryShared {
             games: s.games.clone(),
             stale: s.stale,
             generation: s.generation,
+            order: s.order,
             edits: s.edits,
             host: s.req.host.clone(),
         }
@@ -628,7 +638,11 @@ impl LibraryShared {
 /// Launchers first (the [`GridShape`] prefix). Running titles lead within their group.
 /// `sort_by_key` is stable, so host title order survives inside each band.
 fn order(games: &mut [LibraryGame]) {
-    games.sort_by_key(|g| (g.id != DESKTOP_ID, !g.launcher, !g.running));
+    games.sort_by_key(order_key);
+}
+
+fn order_key(g: &LibraryGame) -> (bool, bool, bool) {
+    (g.id != DESKTOP_ID, !g.launcher, !g.running)
 }
 
 /// The desktop tile's id and mark, and the store→label table. All live in `pf-client-core`,
@@ -637,26 +651,33 @@ fn order(games: &mut [LibraryGame]) {
 pub use pf_client_core::library::{badge_label, initials, store_label, DESKTOP_ICON, DESKTOP_ID};
 
 /// Each installable title's download and menu row from the last `/status` read. True when
-/// one changed.
+/// one changed. The list is copied only then, and only while a screen still holds it.
 fn apply_downloads(s: &mut Shared) -> bool {
-    let mut changed = false;
-    for g in &mut s.games {
-        let Some(files) = g.install.as_mut() else {
-            continue;
-        };
-        let download = s.downloads.get(&g.id).cloned();
+    let wanted = |g: &LibraryGame| {
+        let files = g.install.as_ref()?;
+        let download = s.downloads.get(&g.id);
         let action = pf_client_core::library::InstallAction::for_title(
             Some(&files.install),
-            download.as_ref(),
+            download,
             s.grants,
         );
-        if files.download != download || files.action != action {
+        let same = files.download.as_ref() == download && files.action == action;
+        (!same).then(|| (download.cloned(), action))
+    };
+    let changes: Vec<_> = (s.games.iter().enumerate())
+        .filter_map(|(i, g)| Some((i, wanted(g)?)))
+        .collect();
+    if changes.is_empty() {
+        return false;
+    }
+    let list = Arc::make_mut(&mut s.games);
+    for (i, (download, action)) in changes {
+        if let Some(files) = list[i].install.as_mut() {
             files.download = download;
             files.action = action;
-            changed = true;
         }
     }
-    changed
+    true
 }
 
 /// Every shelf leads with the host's own desktop, so Library is never a dead end for the
@@ -806,9 +827,11 @@ mod tests {
                 g("Tunic", false),
             ],
         );
+        let order = shared.snapshot().order;
         let up = running(&["steam:Portal 2", "steam:Heroic"], "running");
         shared.set_running(&up);
         let snap = shared.snapshot();
+        assert!(snap.order > order, "a title that now leads moved");
         let titles: Vec<&str> = snap.games.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -838,6 +861,7 @@ mod tests {
         let after = shared.snapshot();
         assert!(after.games.iter().all(|g| !g.running));
         assert!(after.generation > gen_before, "a real change does re-sync");
+        assert_eq!(after.order, snap.order, "no title moved, so no re-sort");
     }
 
     /// A refreshed list carries no running state. Until the next `/status` read the titles the
@@ -1068,11 +1092,9 @@ mod tests {
             shared.set_downloads(&p.downloads, p.grants);
         };
         let quail = || {
-            shared
-                .snapshot()
-                .games
-                .into_iter()
+            (shared.snapshot().games.iter())
                 .find(|g| g.id == "custom:a")
+                .cloned()
         };
         push(&format!(
             r#"{{"downloads":[{{"app_id":"custom:a","state":"downloading","done_bytes":1}}],
@@ -1082,9 +1104,14 @@ mod tests {
         let files = quail().unwrap().install.unwrap();
         assert_eq!(files.download.unwrap().state, "downloading");
         assert_eq!(files.action, Some(InstallAction::Pause));
-        let before = shared.snapshot().generation;
+        let before = shared.snapshot();
         push(&format!(r#"{{"downloads":[],"grants":{GRANT_LAUNCH}}}"#));
-        assert!(shared.snapshot().generation > before);
+        assert!(shared.snapshot().generation > before.generation);
+        assert_eq!(
+            shared.snapshot().order,
+            before.order,
+            "a download moves no title"
+        );
         assert_eq!(
             quail().unwrap().install.unwrap().action,
             Some(InstallAction::Install)

@@ -34,6 +34,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) mod art;
 pub(crate) mod bar;
@@ -144,8 +145,10 @@ pub(crate) struct LibraryScreen {
     shared: Option<LibraryShared>,
     // Snapshot of the shared model; re-pulled when `generation` bumps.
     generation: u64,
+    /// The model's `order` the view was sorted at: a bump without it keeps the view.
+    order: u64,
     phase: LibraryPhase,
-    games: Vec<LibraryGame>,
+    games: Arc<Vec<LibraryGame>>,
     /// Disk-cache titles, not an error: a sleeping host still has a working library.
     stale: Stale,
     /// Display order into `games`. Cursor indexes this; art keys on model ids, not positions.
@@ -251,8 +254,9 @@ impl LibraryScreen {
             host: host.clone(),
             shared: None, // first render adopts from Ctx; the shell owns the handle
             generation: u64::MAX,
+            order: u64::MAX,
             phase: LibraryPhase::Loading,
-            games: Vec::new(),
+            games: Arc::default(),
             stale: Stale::No,
             view: Vec::new(),
             sort: crate::collate::SortKey::default(),
@@ -334,7 +338,7 @@ impl LibraryScreen {
     pub(crate) fn set_hidden_list(&mut self, answer: crate::model::HiddenAnswer) {
         self.phase = match answer {
             crate::model::HiddenAnswer::Listed(games) => {
-                self.games = games;
+                self.games = Arc::new(games);
                 match self.games.is_empty() {
                     true => LibraryPhase::Empty,
                     false => LibraryPhase::Ready,
@@ -359,7 +363,7 @@ impl LibraryScreen {
         let h = self.hidden.as_mut()?;
         h.asked.retain(|a| a != id);
         let at = self.games.iter().position(|g| g.id == id)?;
-        let gone = self.games.remove(at);
+        let gone = Arc::make_mut(&mut self.games).remove(at);
         if self.games.is_empty() {
             self.phase = LibraryPhase::Empty;
         }
@@ -505,20 +509,22 @@ impl LibraryScreen {
         }
     }
 
-    /// Rebuild display order. Clamp the cursor; identity follow is [`Self::sync`]'s job.
+    /// Rebuild display order. Clamp the cursor; identity follow is [`Self::sync`]'s job. One
+    /// sort: the Collections row groups the order the view was cut from.
     fn recollate(&mut self) {
-        let view = crate::collate::filtered(&self.games, self.sort, self.filter.as_ref());
+        let sorted = crate::collate::filtered(&self.games[..], self.sort, self.filter.as_ref());
         let fold = punktfunk_core::search::fold;
         let query = self.query.as_deref().map(fold);
-        self.view = (view.into_iter())
+        self.view = (sorted.iter().copied())
             .filter(|&i| !self.banded(&self.games[i]))
             .filter(|&i| (query.as_deref()).is_none_or(|q| fold(&self.games[i].title).contains(q)))
             .collect();
         self.cursor = self.cursor.clamp(0, (self.view.len() as i32 - 1).max(0));
         self.seat_grid_col();
+        // Only an unfiltered shelf has the row, so `sorted` holds every title.
         let row = self.sectioned() && self.shows(crate::library::Section::Collections);
         self.collections = match row {
-            true => super::collections::collections(&self.games, self.sort),
+            true => super::collections::collections(&self.games, &sorted),
             false => Vec::new(),
         };
     }
@@ -642,7 +648,7 @@ impl LibraryScreen {
             let (phase, mut games, generation) = (snap.phase, snap.games, snap.generation);
             // This device's own host has no desktop to stream.
             if self.host.local {
-                games.retain(|g| g.id != crate::library::DESKTOP_ID);
+                Arc::make_mut(&mut games).retain(|g| g.id != crate::library::DESKTOP_ID);
             }
             // A title hidden or shown in place keeps the shelf: the cursor stays on its index.
             let edited = !self.games.is_empty() && snap.edits != self.edits;
@@ -662,6 +668,9 @@ impl LibraryScreen {
             self.phase = phase;
             self.games = games;
             self.generation = generation;
+            // A running badge or a download's progress keeps every title where it is.
+            let resort = fresh || edited || snap.order != self.order;
+            self.order = snap.order;
             if fresh {
                 self.cursor = 0;
                 self.anim = Spring::rest(0.0);
@@ -676,12 +685,14 @@ impl LibraryScreen {
                 self.entrance_armed = false;
                 self.ready_at = None;
             }
-            self.recollate();
-            // After recollate: the filtered view may no longer contain the anchor.
-            if let Some(id) = anchor {
-                if let Some(i) = self.view.iter().position(|&i| self.games[i].id == id) {
-                    self.cursor = i as i32;
-                    self.seat_grid_col();
+            if resort {
+                self.recollate();
+                // After recollate: the filtered view may no longer contain the anchor.
+                if let Some(id) = anchor {
+                    if let Some(i) = self.view.iter().position(|&i| self.games[i].id == id) {
+                        self.cursor = i as i32;
+                        self.seat_grid_col();
+                    }
                 }
             }
         }

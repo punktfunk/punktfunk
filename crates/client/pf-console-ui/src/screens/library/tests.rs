@@ -665,24 +665,26 @@ fn a_plain_shelf_offers_no_pills_until_its_field_shows() {
 fn waiting_shelf() -> LibraryScreen {
     let mut s = LibraryScreen::new(&host());
     s.phase = LibraryPhase::Ready;
-    s.games = (0..6)
-        .map(|i| LibraryGame {
-            id: format!("g{i}"),
-            title: format!("Game {i}"),
-            store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
-        })
-        .collect();
+    s.games = std::sync::Arc::new(
+        (0..6)
+            .map(|i| LibraryGame {
+                id: format!("g{i}"),
+                title: format!("Game {i}"),
+                store: "steam".into(),
+                launcher: false,
+                icon: String::new(),
+                platform: None,
+                developer: None,
+                year: None,
+                genres: Vec::new(),
+                stats: None,
+                running: false,
+                endable: false,
+                install: None,
+                overrides: None,
+            })
+            .collect(),
+    );
     s.recollate();
     s
 }
