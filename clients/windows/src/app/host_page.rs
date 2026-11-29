@@ -10,18 +10,17 @@ use super::hosts::{self, CardPreset, Draft, HostRef};
 use super::library::open_library;
 use super::speed::SpeedState;
 use super::style::*;
-use super::{lucide, saved, Screen, Svc, Target};
+use super::{lucide, saved, ConnectRequest, Screen, Svc};
 use crate::trust::{HostEdit, KnownHosts, Settings};
-use pf_client_core::discovery::DiscoveredHost;
+use pf_client_core::discovery::Adverts;
 use pf_client_core::display_targets::{self, ScreenRow};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::host_status::Status;
 use pf_client_core::orchestrate::{self, HostTarget};
-use pf_client_core::start::{self, StartIn};
+use pf_client_core::start::StartIn;
 use pf_client_core::trust::KnownHost;
 use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop, host};
-use std::collections::HashMap;
 use std::rc::Rc;
 use windows_reactor::*;
 
@@ -33,9 +32,9 @@ const FIELD_WIDTH_NARROW: f64 = 180.0;
 pub(crate) struct HostPageProps {
     pub(crate) svc: Svc,
     pub(crate) who: HostRef,
-    pub(crate) hosts: Vec<DiscoveredHost>,
-    /// Saved hosts the probe sweep reached, keyed by `KnownHost::card_key`.
-    pub(crate) probed: HashMap<String, bool>,
+    pub(crate) hosts: Adverts,
+    /// Who answered the last probe sweep as themselves.
+    pub(crate) probed: crate::trust::Presence,
     /// Bumped when a store write changes what the page shows.
     pub(crate) hosts_rev: u64,
     /// The width the page has beside the pane.
@@ -358,12 +357,11 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         return notice_page(pal, None, client::lib_host_not_saved(), "", Vec::new());
     };
     let settings = Settings::load();
-    let online = props.probed.get(&k.card_key()).copied().unwrap_or(false);
-    hosts::keep_warm(k, &props.hosts, online);
+    let online = props.probed.online(&k.card_key());
     let status = hosts::status_of(k, online, settings.auto_wake);
-    let target = Target {
+    let target = ConnectRequest {
         host: HostTarget::from(k),
-        ..Target::default()
+        ..ConnectRequest::default()
     };
     let presets = CardPreset::catalog();
     // This device's own host: no presets, no screen, nothing that streams it.
@@ -375,7 +373,7 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         body.extend(screen_groups(svc, k, &target, &presets, online));
     }
     body.extend(connection_group(page, props, k, &target, &msgs));
-    body.extend(pairing_group(svc, k, &known, &settings, &target, &msgs));
+    body.extend(pairing_group(svc, k, &settings, &target, &msgs));
     body.extend(power_group(svc, k, &target, online, &msgs));
     // The upload authenticates with the paired identity, to a host that answers.
     let logs = action_row(
@@ -421,7 +419,13 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
 
 /// The page's head: the host's tile, lit as its card's is, its name and state, then what a
 /// card's click does. This device's own host has no Connect: its library is the way in.
-fn header(svc: &Svc, k: &KnownHost, status: &Status, target: &Target, online: bool) -> View {
+fn header(
+    svc: &Svc,
+    k: &KnownHost,
+    status: &Status,
+    target: &ConnectRequest,
+    online: bool,
+) -> View {
     let pal = &svc.pal;
     let connect = icon_button(
         "play",
@@ -552,7 +556,7 @@ fn presets_group(svc: &Svc, k: &KnownHost, who: &HostRef, presets: &[CardPreset]
 fn screen_groups(
     svc: &Svc,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     presets: &[CardPreset],
     online: bool,
 ) -> Vec<View> {
@@ -611,7 +615,7 @@ fn connection_group(
     page: &HostPage,
     props: &HostPageProps,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
     let (svc, pal) = (&props.svc, &props.svc.pal);
@@ -762,14 +766,13 @@ fn connection_group(
     group(pal, client::hostcard_section_connection(), rows, None)
 }
 
-/// Whether this device is paired with the host, and what follows from it: the default host,
-/// who plays, and unpairing.
+/// Whether this device is paired with the host, and what follows from it: the default host as
+/// the player chose it, who plays, and unpairing.
 fn pairing_group(
     svc: &Svc,
     k: &KnownHost,
-    known: &KnownHosts,
     settings: &Settings,
-    target: &Target,
+    target: &ConnectRequest,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
     let pal = &svc.pal;
@@ -800,18 +803,16 @@ fn pairing_group(
             (true, false),
             {
                 let (svc, target) = (svc.clone(), target.clone());
+                // Pair with PIN offers the PIN alone.
                 move || {
-                    *svc.ctx.shared.target.lock().unwrap() = target.clone();
                     svc.set_status.call(String::new());
-                    svc.set_screen.call(Screen::Pair);
+                    super::pair::open(&svc.ctx, target.clone(), None, false, &svc.set_screen);
                 }
             },
         ),
     ];
     if k.paired {
-        // The host Start in opens on: the explicit pointer, or the only paired host unasked.
-        let default = start::default_host(settings, known)
-            .is_some_and(|i| known.hosts[i].id == k.id && k.id.is_some());
+        let default = hosts::chose_default(settings, k);
         let record = k.id.clone();
         rows.push(row(
             pal,
@@ -883,7 +884,7 @@ fn pairing_group(
 fn power_group(
     svc: &Svc,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     online: bool,
     msgs: &Callback<PageMsg>,
 ) -> Vec<View> {
@@ -936,7 +937,7 @@ fn confirm_dialog(
     svc: &Svc,
     who: &HostRef,
     k: &KnownHost,
-    target: &Target,
+    target: &ConnectRequest,
     page: &HostPage,
     msgs: Callback<PageMsg>,
 ) -> ContentDialog {
@@ -996,7 +997,7 @@ fn confirm_dialog(
 }
 
 /// Runs one of the host's own actions on a worker thread, the outcome on the status line.
-fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
+fn run_host_action(svc: &Svc, target: &ConnectRequest, a: &ActionInfo) {
     let (action_id, label) = (a.id.clone(), a.label().to_string());
     if !a.available {
         // The host already said it cannot do this right now.
@@ -1022,7 +1023,7 @@ fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
                     .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT),
                 target.host.port,
                 &identity,
-                target.host.fp_hex.as_deref().unwrap_or_default(),
+                target.host.pin_or_empty(),
                 &action_id,
                 &label,
             ));
@@ -1031,7 +1032,7 @@ fn run_host_action(svc: &Svc, target: &Target, a: &ActionInfo) {
 
 /// Uploads this device's log ring to the host. Blocking network (bounded by the timeouts of
 /// `pf_client_core::library::agent`), so on a worker thread, the outcome on the status line.
-fn send_logs(svc: &Svc, target: &Target) {
+fn send_logs(svc: &Svc, target: &ConnectRequest) {
     let identity = svc.ctx.identity.clone();
     let (svc, target) = (svc.clone(), target.clone());
     svc.note(client::hostcard_sending_logs(&target.host.name));
@@ -1050,7 +1051,7 @@ fn send_logs(svc: &Svc, target: &Target) {
                     target.host.port,
                 ),
                 &identity,
-                target.host.fp_hex.as_deref().unwrap_or_default(),
+                target.host.pin_or_empty(),
             ));
         });
 }

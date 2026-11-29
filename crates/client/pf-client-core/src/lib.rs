@@ -25,6 +25,7 @@ pub mod audio_vitals;
 #[cfg(desktop)]
 pub mod audio_rt;
 // mDNS browse of `_punktfunk._udp`. Android folds the same events behind its JNI poll.
+// Re-exports `host_list`.
 #[cfg(all(
     feature = "discovery",
     any(
@@ -38,6 +39,9 @@ pub mod audio_rt;
 pub mod discovery;
 #[cfg(desktop)]
 pub mod gamepad;
+// The advert fold and the saved-host match, without mDNS, so every target folds the same way.
+#[cfg(portable)]
+pub mod host_list;
 // The pad decisions without SDL (routing, feedback, DualSense packets), so their tests run on the Mac too.
 #[cfg(all(test, target_vendor = "apple"))]
 #[path = "gamepad"]
@@ -94,7 +98,10 @@ pub mod deeplink;
 // Where a bare launch opens (`design/default-host.md`). One resolver, held to the Swift/Kotlin ports by a shared vector file.
 #[cfg(portable)]
 pub mod start;
-// Connect, the wake state machine, and the session spawn + stdout contract (`design/client-architecture-split.md`).
+// The connect decisions without a process: dial target, trust and exit routes, outcome, wake cadence.
+#[cfg(portable)]
+pub mod connect;
+// Connect plans, the session spawn + stdout contract, the blocking wake (`design/client-architecture-split.md`). Re-exports `connect`.
 #[cfg(desktop)]
 pub mod orchestrate;
 // Session grant snapshot, overlay chip, and AccessUpdate toast (`design/per-client-access.md`).

@@ -18,8 +18,9 @@ use crate::store::{Changed, Store};
 use crate::trust;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use pf_client_core::connect::CardKey;
 use pf_client_core::orchestrate::{
-    self, trust_route, ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget, TrustRoute,
+    self, Connect, ConnectOutcome, ExitRoute, Gate, HostTarget, WhoPlays,
 };
 use pf_client_core::profiles::{ListedProfile as ProfileRow, ProfilePick};
 use pf_client_core::settings::GamepadUi;
@@ -27,7 +28,7 @@ use pf_client_core::start;
 use pf_client_core::unlock::{starting_line, Pending};
 use pf_l10n::{client, desktop};
 use relm4::prelude::*;
-use spawn::{CancelHandle, SpawnOpts};
+use spawn::CancelHandle;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -72,12 +73,22 @@ pub enum AppMsg {
     /// A `punktfunk://` URL arrived (scheme handler, a shortcut, or a second invocation
     /// forwarded to this instance by GApplication) — design/client-deep-links.md §4.1.
     DeepLink(String),
-    /// The trust gate in front of every connect (see `AppModel::connect`).
+    /// A click: the connect and the trust gate in front of it (see `AppModel::connect`).
     Connect(ConnectRequest),
-    /// Connect to a saved host that isn't advertising but has a known MAC: fire a wake
-    /// packet and DIAL IMMEDIATELY (mDNS absence ≠ unreachable — routed/Tailscale hosts
-    /// never advertise here); only a failed dial falls into the visible wake-and-wait.
+    /// A click on a saved host read as asleep: with auto-wake on, the magic packet goes out
+    /// and the dial starts at once, since mDNS absence is not unreachable. Only a failed dial
+    /// falls into the visible wake-and-wait.
     WakeConnect(ConnectRequest),
+    /// A link's PIN pairing held as `fp_hex`: the card's connect goes on.
+    Paired {
+        key: CardKey,
+        fp_hex: String,
+    },
+    /// The wake wait found the card's host at `at`.
+    Woken {
+        key: CardKey,
+        at: HostTarget,
+    },
     /// The SPAKE2 PIN ceremony dialog.
     Pair(ConnectRequest),
     SpeedTest(ConnectRequest),
@@ -139,22 +150,19 @@ pub enum AppMsg {
     Find,
     /// Rescan the network, or reload the shelf.
     Reload,
-    /// Spawn the session child now (trust already decided; `tofu` = persist the
+    /// Spawn the card's session child now (trust already decided; `tofu` = persist the
     /// fingerprint once the child proves it).
     StartSession {
-        req: ConnectRequest,
+        key: CardKey,
         fp_hex: String,
         tofu: bool,
-        opts: SpawnOpts,
+        dial: WhoPlays,
     },
-    /// The child presented its first frame.
-    SessionReady {
-        req: ConnectRequest,
-        fp_hex: String,
-    },
-    /// The child exited (the session is over, or the connect failed).
+    /// The card's child presented its first frame.
+    SessionReady(CardKey),
+    /// The card's child exited (the session is over, or the connect failed).
     SessionExited {
-        req: ConnectRequest,
+        key: CardKey,
         code: i32,
         error: Option<pf_client_core::orchestrate::SessionError>,
         ended: Option<String>,
@@ -191,12 +199,12 @@ pub enum AppMsg {
     ShowAbout,
     ShowAddHost,
     /// End this card key's stream the way its window does, or every stream with `None`.
-    Disconnect(Option<String>),
+    Disconnect(Option<pf_client_core::connect::CardKey>),
     Toast(String),
     /// A title left the Library's shelf: the line, with Undo for the title's id.
     Hidden(String, String),
-    /// A plain connect the host parked for its operator: show the waiting dialog.
-    AwaitingApproval(ConnectRequest),
+    /// A plain connect the host parked for its operator: show the card's waiting dialog.
+    AwaitingApproval(CardKey),
 }
 
 pub struct AppInit {
@@ -458,14 +466,7 @@ impl SimpleComponent for AppModel {
         } else if bare {
             let settings = model.store.settings();
             let known = model.store.hosts();
-            let (default, source) = start::default_host_with_source(&settings, &known);
-            tracing::info!(
-                start_in = start::StartIn::parse(&settings.start_in).as_str(),
-                default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-                source = source.as_str(),
-                "client start"
-            );
-            let screen = start::start_screen(&settings, &known);
+            let screen = start::start_screen_logged(&settings, &known, "client");
             drop(settings);
             if let Some(i) = screen.host_index() {
                 let req = ConnectRequest {
@@ -478,12 +479,10 @@ impl SimpleComponent for AppModel {
                 // This device's own host stays on its shelf; asking that blocks, so off here.
                 if matches!(screen, start::Start::Stream(_)) {
                     let sender = sender.input_sender().clone();
-                    let (port, fp) = (req.host.port, req.host.fp_hex.clone().unwrap_or_default());
                     std::thread::Builder::new()
                         .name("punktfunk-start".into())
                         .spawn(move || {
-                            pf_client_core::trust::local::look_once(port, &fp);
-                            if !pf_client_core::trust::local::is_this_device(&fp) {
+                            if let orchestrate::Opens::Connect(req) = orchestrate::opens(req) {
                                 sender.emit(AppMsg::WakeConnect(req));
                             }
                         })
@@ -504,31 +503,13 @@ impl SimpleComponent for AppModel {
     fn update(&mut self, msg: AppMsg, sender: ComponentSender<Self>) {
         match msg {
             AppMsg::DeepLink(url) => self.open_deep_link(&url, &sender),
-            AppMsg::Connect(req) => self.connect(req, &sender),
-            AppMsg::WakeConnect(req) => {
-                let key = req.card_key();
-                if !self.flights.busy(&key) {
-                    // Never gate the dial on mDNS presence: a routed host (Tailscale/VPN) never
-                    // advertises. The magic packet goes first, fire-and-forget, so an asleep box
-                    // boots while the dial times out, and the fallback is armed for THIS request.
-                    // Auto-wake off means no packet and no wake-and-wait, just the normal dial
-                    // error; the host-card menu's explicit "Wake host" stays ungated.
-                    if self.store.settings().auto_wake {
-                        crate::wol::wake(&req.host.mac, req.host.addr.parse().ok());
-                        self.flights.of(&key).attempt.arm_wake(&req.host);
-                    }
-                    sender.input(AppMsg::Connect(req));
-                }
-            }
+            AppMsg::Connect(req) => self.connect(req, false, &sender),
+            AppMsg::WakeConnect(req) => self.connect(req, true, &sender),
+            AppMsg::Paired { key, fp_hex } => self.paired(key, fp_hex, &sender),
+            AppMsg::Woken { key, at } => self.woken(key, at, &sender),
             AppMsg::Pair(req) => {
                 if !self.flights.busy(&req.card_key()) {
-                    crate::app::gate::pin_dialog(
-                        &self.window,
-                        &sender,
-                        self.identity.clone(),
-                        req,
-                        false,
-                    );
+                    gate::pin_dialog(&self.window, &sender, self.identity.clone(), req);
                 }
             }
             AppMsg::SpeedTest(req) => self.speed_test(req, &sender),
@@ -596,18 +577,21 @@ impl SimpleComponent for AppModel {
                 _ => self.hosts.emit(HostsMsg::Rescan),
             },
             AppMsg::StartSession {
-                req,
+                key,
                 fp_hex,
                 tofu,
-                opts,
-            } => self.start_session(req, fp_hex, tofu, opts, &sender),
-            AppMsg::SessionReady { req, fp_hex } => self.session_ready(req, fp_hex),
+                dial,
+            } => self.start_session(key, fp_hex, tofu, dial, &sender),
+            AppMsg::SessionReady(key) => self.session_ready(key),
             AppMsg::SessionExited {
-                req,
+                key,
                 code,
                 error,
                 ended,
-            } => self.session_exited(req, code, error, ended, &sender),
+            } => {
+                self.library.emit(LibraryMsg::StreamEnded);
+                self.session_exited(key, code, error, ended, &sender)
+            }
             AppMsg::OpenConsole => self.open_console(&sender, false),
             AppMsg::Pads(n) => {
                 let prev = std::mem::replace(&mut self.pads, n);
@@ -643,7 +627,7 @@ impl SimpleComponent for AppModel {
             AppMsg::ShowAbout => crate::settings::show_about(&self.window),
             AppMsg::ShowAddHost => self.hosts.emit(HostsMsg::ShowAddHost),
             AppMsg::Disconnect(key) => {
-                self.flights.terminate(key.as_deref(), DISCONNECT_GRACE);
+                self.flights.terminate(key.as_ref(), DISCONNECT_GRACE);
                 self.show_streams();
             }
             AppMsg::Toast(msg) => self.toast(&msg),
@@ -656,16 +640,18 @@ impl SimpleComponent for AppModel {
                 });
                 self.toasts.add_toast(toast);
             }
-            AppMsg::AwaitingApproval(req) => {
-                let flight = self.flights.of(&req.card_key());
+            AppMsg::AwaitingApproval(key) => {
+                let flight = self.flights.of(&key);
                 // A request for access already shows it. A dial with an unlock waits for its
                 // desktop to start, which is a progress line, not an approval.
                 if flight.waiting.borrow().is_none() {
-                    if let connect::Slot::Session(child, _) = &flight.slot {
+                    if let (connect::Slot::Session(child, _), Some(c)) =
+                        (&flight.slot, &flight.connect)
+                    {
                         let child = child.clone();
                         let cancel = move || child.terminate(DISCONNECT_GRACE);
-                        let name = &req.host.name;
-                        match flight.attempt.on_pending() {
+                        let name = &c.request().host.name;
+                        match c.on_pending() {
                             Pending::Starting => {
                                 let line = starting_line(name);
                                 gate::present_wait(

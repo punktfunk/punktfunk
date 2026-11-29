@@ -7,7 +7,7 @@ use super::model::{CardKind, CardModel, Preset, Status};
 use super::{Act, HostRef, HostsMsg};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use pf_client_core::host_status::Tile;
+use pf_client_core::host_status::{Found, Tile};
 use pf_client_core::library::initials;
 use pf_l10n::{client, desktop};
 use std::cell::RefCell;
@@ -23,7 +23,10 @@ pub fn build(
     sender: &relm4::Sender<HostsMsg>,
 ) -> gtk::FlowBoxChild {
     let paired = matches!(m.kind, CardKind::Saved { paired: true, .. });
-    let state = m.status.tile(paired);
+    let state = match m.kind {
+        CardKind::Discovered(found) if m.status != Status::Connecting => found.tile,
+        _ => m.status.tile(paired),
+    };
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     // `activatable`: the card's fill lifts under the pointer (data/style.css lifts its edge).
     row.add_css_class("card");
@@ -184,19 +187,18 @@ fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
 }
 
 /// Line two's words, also the card's accessible description: a saved card's status, a found
-/// card's address after "Pairing required" when a click pairs first, then the host screen.
+/// card's address after "Pairing required" when a click pairs first ([`Found`]), then the host
+/// screen.
 fn line_text(m: &CardModel) -> String {
     let words = match &m.kind {
         CardKind::Saved { .. } => m.status.sentence(),
-        CardKind::Discovered { .. } if m.status == Status::Connecting => m.status.sentence(),
-        CardKind::Discovered {
-            pair_optional: true,
-        } => m.address.clone(),
-        CardKind::Discovered { .. } => format!(
+        CardKind::Discovered(_) if m.status == Status::Connecting => m.status.sentence(),
+        CardKind::Discovered(found) if found.pairs => format!(
             "{} \u{b7} {}",
             client::hostcard_status_pairing_required(),
             m.address
         ),
+        CardKind::Discovered(_) => m.address.clone(),
     };
     match &m.screen {
         Some(screen) => format!("{words} \u{b7} {screen}"),
@@ -209,12 +211,8 @@ fn line_text(m: &CardModel) -> String {
 /// game up reads in colour: the tile says whether the host answers.
 fn status_line(m: &CardModel) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    if matches!(
-        m.kind,
-        CardKind::Discovered {
-            pair_optional: false
-        }
-    ) && m.status != Status::Connecting
+    if matches!(m.kind, CardKind::Discovered(Found { pairs: true, .. }))
+        && m.status != Status::Connecting
     {
         let lock = crate::widgets::lucide::icon("lock", 12);
         lock.add_css_class("dim-label");
@@ -493,7 +491,7 @@ mod tests {
 
     fn card(status: Status, kind: CardKind, screen: Option<&str>) -> CardModel {
         CardModel {
-            key: "k".into(),
+            key: super::super::ConnectRequest::default().card_key(),
             name: "Desk".into(),
             address: "10.0.0.2:9777".into(),
             os: String::new(),
@@ -520,7 +518,7 @@ mod tests {
         };
         let line = line_text(&card(Status::Online, saved, Some("LG TV")));
         assert_eq!(line, format!("{} \u{b7} LG TV", Status::Online.sentence()));
-        let found = |pair_optional| CardKind::Discovered { pair_optional };
+        let found = |pair_optional| CardKind::Discovered(Found::of(pair_optional, true));
         assert_eq!(
             line_text(&card(Status::Online, found(true), None)),
             "10.0.0.2:9777"

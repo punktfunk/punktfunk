@@ -14,8 +14,9 @@ use adw::prelude::*;
 use gtk::gdk;
 use gtk::glib;
 use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, key_legend, slot_icon, CatalogueGroup, Chord, OverlayConfig,
-    RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
+    catalogue, chord_chip, describe, key_legend, short_label, slot_icon, CatalogueGroup,
+    OverlayConfig, RingPlatform, Shortcut, ShortcutDraft, SlotId, CHORD_MODIFIERS, KEY_GRID,
+    RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
 use pf_l10n::{client, common, desktop};
@@ -86,49 +87,6 @@ fn summary(cfg: &OverlayConfig) -> String {
         })
         .collect::<Vec<_>>()
         .join("  ")
-}
-
-/// The word a disc carries — the console ring's short labels, so the two desktop rings read
-/// alike. A shortcut carries its chord.
-fn short_label(cfg: &OverlayConfig, slot: &SlotId) -> String {
-    match slot {
-        SlotId::EndStream => client::ring_end_stream_short().into(),
-        SlotId::EndGame => client::ring_end_game_short().into(),
-        SlotId::DisconnectLinger => client::ring_disconnect_linger_short().into(),
-        SlotId::TouchMode => client::ring_touch_mode_short().into(),
-        SlotId::Keyboard => client::ring_keyboard_short().into(),
-        SlotId::Stats => client::ring_stats_short().into(),
-        SlotId::Mic => client::ring_mic_short().into(),
-        SlotId::Pad => client::ring_pad_short().into(),
-        SlotId::SendText => client::ring_send_text_short().into(),
-        SlotId::Guide => client::ring_guide_short().into(),
-        SlotId::Qam => client::ring_qam_short().into(),
-        SlotId::PadMouse => client::ring_pad_mouse_short().into(),
-        SlotId::PadType => client::ring_pad_type_short().into(),
-        SlotId::StreamMute => client::ring_stream_mute_short().into(),
-        SlotId::SwapScreens => client::ring_swap_screens_short().into(),
-        SlotId::ReleaseInput => client::ring_release_input_short().into(),
-        SlotId::MouseMode => client::ring_mouse_mode_short().into(),
-        SlotId::Fullscreen => client::ring_fullscreen_short().into(),
-        SlotId::Minimize => client::ring_minimize_short().into(),
-        SlotId::Clipboard => client::ring_clipboard_short().into(),
-        SlotId::Host(_) => client::ring_host_short().into(),
-        SlotId::Shortcut(id) => cfg
-            .shortcut(id)
-            .map(|s| chord_chip(&s.keys))
-            .unwrap_or_default(),
-    }
-}
-
-/// A slot's full name and its availability note on this shell, from the shared catalogue.
-pub(super) fn describe(cfg: &OverlayConfig, slot: &SlotId) -> (String, String) {
-    let id = slot.id();
-    catalogue(cfg, RingPlatform::Desktop)
-        .into_iter()
-        .flat_map(|g| g.entries)
-        .find(|e| e.id == id)
-        .map(|e| (e.label, e.note))
-        .unwrap_or((id, String::new()))
 }
 
 /// Our name for a GDK key, or `None` for one the wire does not carry.
@@ -487,7 +445,7 @@ fn build_ring(
         let slot = cfg.ring[k].clone();
         let (label, note) = slot
             .as_ref()
-            .map(|s| describe(cfg, s))
+            .map(|s| describe(cfg, RingPlatform::Desktop, s))
             .unwrap_or((client::ring_slot_empty().into(), String::new()));
         let button = gtk::Button::builder()
             .css_classes(["circular", "pf-ring-disc"])
@@ -727,24 +685,6 @@ fn build_shortcuts(
     }
 }
 
-/// One shortcut being edited.
-#[derive(Clone, Default)]
-struct Draft {
-    id: Option<String>,
-    label: String,
-    chord: Chord,
-}
-
-impl Draft {
-    fn of(sc: &Shortcut) -> Draft {
-        Draft {
-            id: Some(sc.id.clone()),
-            label: sc.label.clone(),
-            chord: Chord::parse(&sc.keys),
-        }
-    }
-}
-
 /// The shortcut editor: the disc as the ring will draw it, the name, the modifiers as toggles,
 /// the key on a keyboard-shaped grid or captured from the real keyboard, Save and Remove.
 fn shortcut_page(
@@ -753,7 +693,7 @@ fn shortcut_page(
     rebuild: Option<Rc<dyn Fn()>>,
 ) -> adw::NavigationPage {
     let draft = Rc::new(RefCell::new(
-        existing.as_ref().map(Draft::of).unwrap_or_default(),
+        existing.as_ref().map(ShortcutDraft::of).unwrap_or_default(),
     ));
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1072,20 +1012,11 @@ mod tests {
     }
 
     /// The row's summary is the ring in order, a dot for an empty slot, the chord for a
-    /// shortcut — and the draft reads a shortcut back the way the editor wrote it.
+    /// shortcut.
     #[test]
-    fn the_summary_and_the_draft_read_the_blob_back() {
+    fn the_summary_reads_the_ring_in_order() {
         let blob = r#"{"v":2,"ring":["end_stream",null,"shortcut:s1",null,null,null],"shortcuts":[{"id":"s1","label":"Tasks","keys":["ctrl","shift","escape"]}]}"#;
         let cfg = OverlayConfig::parse(blob, RingPlatform::Desktop);
         assert_eq!(summary(&cfg), "End  ·  Ctrl+Shift+Esc  ·  ·  ·");
-        let d = Draft::of(&cfg.shortcuts[0]);
-        assert_eq!(d.chord.mods, [true, false, true, false]);
-        assert_eq!(d.chord.key.as_deref(), Some("escape"));
-        assert_eq!(d.chord.keys(), vec!["ctrl", "shift", "escape"]);
-        let (label, note) = describe(&cfg, &SlotId::Pad);
-        assert_eq!(
-            (label.as_str(), note.as_str()),
-            ("Virtual controller", "Phones and tablets only")
-        );
     }
 }

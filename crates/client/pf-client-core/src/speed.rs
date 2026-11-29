@@ -8,9 +8,8 @@
 //! [`punktfunk_core::client::health::speed_test`]'s: the ceiling the bring-up ramp proved,
 //! then one clean round under it.
 //!
-//! Where the answer goes is the caller's decision, not this module's — a measured bitrate
-//! belongs in the layer the tested host resolves bitrate from
-//! (`design/client-settings-profiles.md` §5.3).
+//! Where the answer goes is [`crate::settings::bitrate_layer`]'s: the layer the tested host
+//! reads bitrate from (`design/client-settings-profiles.md` §5.3).
 
 use punktfunk_core::client::health::{self, SpeedError};
 use punktfunk_core::client::{ConnectParams, NativeClient};

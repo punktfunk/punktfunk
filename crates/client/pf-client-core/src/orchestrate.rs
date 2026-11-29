@@ -5,7 +5,10 @@
 //! render; they do not decide when to prompt, how long to wait for a sleeping host,
 //! or what counts as a refusal. A session exit reaches them as a [`ConnectOutcome`].
 //!
-//! Wake cadence lives on [`WAKE_TIMEOUT_SECS`] / [`WAKE_RESEND_SECS`].
+//! This module holds what needs the desktop half: the plans, the session spawn and its
+//! stdout contract, and the blocking wake wait. The decisions they run on are
+//! [`crate::connect`], portable and re-exported here, the wake cadence
+//! ([`WAKE_TIMEOUT_SECS`] / [`WAKE_RESEND_SECS`]) among them.
 
 use crate::deeplink::{DeepLink, HostResolution, Route};
 use crate::library::GameOverrides;
@@ -21,282 +24,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
-/// Dial target as values. A plan-holder has no [`KnownHost`] in hand.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HostTarget {
-    pub name: String,
-    pub addr: String,
-    pub port: u16,
-    /// The [`trust_route`] input. `None` = a typed address, with no record of its own.
-    /// `Some("")` = a card saved without a pin. Else a stored or advertised pin. The session
-    /// refuses to dial without one ([`HostTarget::pin`]).
-    pub fp_hex: Option<String>,
-    pub mac: Vec<String>,
-    pub id: Option<String>,
-    /// Management-API port (library), distinct from `port` (QUIC). Carried like `mac`:
-    /// a plan-holder has no [`KnownHost`]. `None` = unknown, fall back to
-    /// [`crate::library::DEFAULT_MGMT_PORT`].
-    pub mgmt_port: Option<u16>,
-}
-
-impl HostTarget {
-    /// The pin to dial with: `fp_hex`, unless it is a saved card's empty one.
-    pub fn pin(&self) -> Option<&str> {
-        self.fp_hex.as_deref().filter(|f| !f.is_empty())
-    }
-
-    /// This host's management API as `identity`.
-    pub fn api(&self, identity: &(String, String)) -> crate::library::HostApi {
-        crate::library::HostApi::new(
-            &self.addr,
-            self.mgmt_port.unwrap_or(crate::library::DEFAULT_MGMT_PORT),
-            self.port,
-            identity,
-            self.pin().and_then(crate::trust::parse_hex32),
-        )
-    }
-
-    /// Whether the saved record this names keeps its address ([`KnownHost::keep_addr`]): a
-    /// woken host is then dialed there, not where it advertised from. Reads the store.
-    pub fn keeps_addr(&self) -> bool {
-        KnownHosts::read()
-            .resolve(self.fp_hex.as_deref(), &self.addr, self.port)
-            .is_some_and(|h| h.keep_addr)
-    }
-}
-
-/// A saved card is never a typed address: an unpinned record maps to `Some("")`, so
-/// [`trust_route`] asks for pairing rather than borrowing the pin saved at its address.
-impl From<&KnownHost> for HostTarget {
-    fn from(h: &KnownHost) -> HostTarget {
-        HostTarget {
-            name: h.name.clone(),
-            addr: h.addr.clone(),
-            port: h.port,
-            fp_hex: Some(h.fp_hex.clone()),
-            mac: h.mac.clone(),
-            id: h.id.clone(),
-            mgmt_port: h.mgmt_port,
-        }
-    }
-}
-
-/// Where a connect goes before it dials. Each front-end opens its own surface per arm.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TrustRoute {
-    /// A stored pin: dial silently.
-    Pinned(String),
-    /// A new fingerprint where another is pinned: PIN only, even under `pair=optional`.
-    /// It may be an impostor; the other OS of a dual-boot box pairs once with a PIN.
-    FingerprintChanged,
-    /// A new host advertising `pair=optional`: this fingerprint may be trusted on first use.
-    OfferTofu(String),
-    /// PIN or delegated approval.
-    NeedsPairing,
-}
-
-/// The connect trust gate. `advertised_fp` is [`HostTarget::fp_hex`] and follows
-/// [`KnownHosts::resolve_index`]: `None` is a typed address and takes the record pinned
-/// there; `Some("")` is a saved card without a pin ([`HostTarget::from`] a placeholder) and
-/// has none. A placeholder is no pin, so a fingerprint arriving at one is a new host, not a
-/// changed one.
-pub fn trust_route(
-    known: &KnownHosts,
-    advertised_fp: Option<&str>,
-    addr: &str,
-    port: u16,
-    pair_optional: bool,
-) -> TrustRoute {
-    // `find_by_addr` prefers a pinned record, so this misses only when none is pinned here.
-    let pinned_here = || {
-        known
-            .find_by_addr(addr, port)
-            .filter(|h| !h.fp_hex.is_empty())
-    };
-    match advertised_fp {
-        None => pinned_here().map_or(TrustRoute::NeedsPairing, |h| {
-            TrustRoute::Pinned(h.fp_hex.clone())
-        }),
-        Some("") => TrustRoute::NeedsPairing,
-        Some(fp) if known.find_by_fp(fp).is_some() => TrustRoute::Pinned(fp.to_string()),
-        Some(_) if pinned_here().is_some() => TrustRoute::FingerprintChanged,
-        Some(fp) if pair_optional => TrustRoute::OfferTofu(fp.to_string()),
-        Some(_) => TrustRoute::NeedsPairing,
-    }
-}
-
-/// Where a finished connect goes. Each front-end draws its own surface per arm.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExitRoute {
-    /// A clean end, or our own kill: back to the hosts with nothing to say.
-    Silent,
-    /// Back to the hosts with this sentence.
-    Banner(String),
-    /// Pairing is the only way past a rejected pin: the pair screen or dialog, with this sentence.
-    Repair(String),
-    /// The host refused profile `id` as unknown. A seat host says so for a stale seat too, so
-    /// its list is read again: one more dial while it lists `id`, else
-    /// [`ExitRoute::ForgetProfileThen`] with `msg`.
-    RedialProfile { id: String, msg: String },
-    /// Drop the host's saved profile pick, then this banner.
-    ForgetProfileThen(String),
-    /// The host wants profile `id`'s password or a fresh key proof. `sent`: the refused dial
-    /// carried an unlock. [`crate::unlock::after_refusal`] picks the prompt, `error` under its
-    /// field, or the device key. Never a redial on its own.
-    Unlock {
-        id: String,
-        error: Option<String>,
-        sent: bool,
-    },
-    /// The dial-first attempt to a quiet host failed: wake-and-wait.
-    Wake,
-}
-
-/// The post-dial half of [`trust_route`]: where a session exit leads. `tofu` = the dial
-/// pinned an advertised fingerprint. `profile` = the profile the dial named; `retried` = the
-/// dial was already the retry after an unknown-profile refusal; `unlock_sent` = the refused
-/// dial carried an unlock. `wake_armed` = a dial-first wake armed for this dial, with
-/// auto-wake read once when it armed, and no ready since. `log` is the path of this shell's log
-/// for a session that died silently; `None` for a shell that writes none.
-pub fn exit_route(
-    outcome: &ConnectOutcome,
-    tofu: bool,
-    profile: Option<&str>,
-    retried: bool,
-    unlock_sent: bool,
-    wake_armed: bool,
-    log: Option<&str>,
-) -> ExitRoute {
-    use punktfunk_core::reject::RejectReason;
-    match outcome {
-        ConnectOutcome::Ended(None) | ConnectOutcome::Cancelled => ExitRoute::Silent,
-        ConnectOutcome::Ended(Some(reason)) => ExitRoute::Banner(reason.clone()),
-        // The host answered and refused: never a wake.
-        ConnectOutcome::Refused { msg, reason } if *reason == RejectReason::ProfileUnknown => {
-            match profile.filter(|_| !retried) {
-                Some(id) => ExitRoute::RedialProfile {
-                    id: id.to_string(),
-                    msg: msg.clone(),
-                },
-                None => ExitRoute::ForgetProfileThen(msg.clone()),
-            }
-        }
-        ConnectOutcome::Refused { msg, reason } if *reason == RejectReason::ProfileLocked => {
-            match profile {
-                Some(id) => ExitRoute::Unlock {
-                    id: id.to_string(),
-                    error: crate::unlock::refusal_line(msg),
-                    sent: unlock_sent,
-                },
-                None => ExitRoute::Banner(msg.clone()),
-            }
-        }
-        ConnectOutcome::Refused { msg, .. } => ExitRoute::Banner(msg.clone()),
-        o if wake_armed && o.warrants_wake() => ExitRoute::Wake,
-        ConnectOutcome::TrustRejected(msg) if tofu => ExitRoute::Repair(msg.clone()),
-        ConnectOutcome::TrustRejected(_) => {
-            ExitRoute::Repair(pf_l10n::client::dial_fingerprint_changed().into())
-        }
-        ConnectOutcome::ConnectFailed(msg) => {
-            ExitRoute::Banner(pf_l10n::client::dial_connect_failed(msg))
-        }
-        ConnectOutcome::RendererFailed { code: -1 } => {
-            ExitRoute::Banner(pf_l10n::client::dial_session_killed().into())
-        }
-        ConnectOutcome::RendererFailed { code } => {
-            ExitRoute::Banner(ConnectOutcome::died_banner(*code, log))
-        }
-    }
-}
-
-/// One connect, from a dial-first wake to its session's exit: the facts [`exit_route`]
-/// reads, kept in one place so a shell holds this and tracks none of them itself. Our own
-/// kill is on the session's [`CancelHandle`] and reaches [`ConnectAttempt::on_exit`] inside
-/// the outcome.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConnectAttempt {
-    /// The host a dial-first wake went out to, until a session is ready or exits.
-    wake: Option<HostTarget>,
-    /// The dial pins an advertised fingerprint, which a ready session proves.
-    tofu: bool,
-    /// The profile the dial names.
-    profile: Option<String>,
-    /// The dial is the one retry after an unknown-profile refusal.
-    retried: bool,
-    /// The dial carries a profile unlock, which only the session's first dial sends.
-    unlock: bool,
-    /// The session presented, so a later refusal met a redial that carried no unlock.
-    ready: bool,
-}
-
-impl ConnectAttempt {
-    /// A dial-first wake went out to `host`: only its failed dial falls into wake-and-wait.
-    pub fn arm_wake(&mut self, host: &HostTarget) {
-        self.wake = Some(host.clone());
-    }
-
-    /// A session is about to dial. `tofu`: it pins an advertised fingerprint. `profile` is
-    /// the one it names. `redial` marks the one retry after a `PROFILE_UNKNOWN` refusal.
-    /// `unlock`: the dial carries a profile unlock.
-    pub fn dial(&mut self, tofu: bool, profile: Option<&str>, redial: bool, unlock: bool) {
-        self.tofu = tofu;
-        self.profile = profile.map(str::to_string);
-        self.retried = redial;
-        self.unlock = unlock;
-    }
-
-    /// The session is streaming, so the host answered and no later exit is the asleep case.
-    /// `true`: the dial trusted its pin on first use, and the caller saves it now.
-    pub fn on_ready(&mut self) -> bool {
-        self.wake = None;
-        self.ready = true;
-        self.tofu
-    }
-
-    /// What the host holding this dial with `Pending` means ([`crate::unlock::pending`]).
-    pub fn on_pending(&self) -> crate::unlock::Pending {
-        crate::unlock::pending(self.unlock && !self.ready)
-    }
-
-    /// The session that dialed `host` is gone: where its exit leads. Every exit ends the
-    /// attempt. An armed wake counts only for the host it went out to, matched by pin, or by
-    /// address when either side has none.
-    pub fn on_exit(
-        &mut self,
-        host: &HostTarget,
-        outcome: &ConnectOutcome,
-        log: Option<&str>,
-    ) -> ExitRoute {
-        let was = std::mem::take(self);
-        let wake_armed = was.wake.is_some_and(|w| match (w.pin(), host.pin()) {
-            (Some(a), Some(b)) => a == b,
-            _ => w.addr == host.addr && w.port == host.port,
-        });
-        let (profile, sent) = (was.profile.as_deref(), was.unlock && !was.ready);
-        exit_route(
-            outcome,
-            was.tofu,
-            profile,
-            was.retried,
-            sent,
-            wake_armed,
-            log,
-        )
-    }
-}
-
-/// Save the pin a ready session proved: request access saves it `paired`, a TOFU dial
-/// unpaired. The target's MACs ride along, so a host first reached by TOFU keeps Wake-on-LAN.
-pub fn persist_on_ready(target: &HostTarget, fp: &str, paired: bool) -> anyhow::Result<()> {
-    crate::trust::persist_host(
-        &target.name,
-        &target.addr,
-        target.port,
-        fp,
-        paired,
-        &target.mac,
-    )
-}
+pub use crate::connect::{
+    exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
+    Connect, ConnectOutcome, ConnectRequest, DialSpec, ExitRoute, Gate, HostTarget, SessionError,
+    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
+};
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +92,7 @@ impl ConnectPlan {
     /// this plan plays as.
     fn cached_overrides(&self) -> Option<GameOverrides> {
         crate::library_cache::overrides(
-            self.host.fp_hex.as_deref()?,
+            self.host.pin()?,
             self.profile.as_deref(),
             self.launch.as_deref()?,
         )
@@ -387,7 +119,7 @@ impl ConnectPlan {
         // pin names only its own record, never the other OS saved at this address.
         let fallback = KnownHost::default();
         let stored = known
-            .resolve(host.fp_hex.as_deref(), &host.addr, host.port)
+            .resolve(host.asked(), &host.addr, host.port)
             .unwrap_or(&fallback);
         let mut plan = ConnectPlan::resolve(
             stored,
@@ -402,6 +134,33 @@ impl ConnectPlan {
         plan.host = host;
         plan.overrides = plan.cached_overrides();
         plan
+    }
+
+    /// The plan one dial of a [`Connect`] runs, pinned to its pin:
+    /// [`ConnectPlan::for_target`] with the request's title and one-off preset, and the dial's
+    /// answer for who plays in place of the saved pick. A shell runs the wake around its dial
+    /// and prompts for a locked profile's password itself, so the plan's own wake is off.
+    ///
+    /// `None` for this device's own host ([`crate::trust::local::is_this_device`], by the pin
+    /// dialed): it is played on, never streamed.
+    pub fn for_dial(dial: &DialSpec) -> Option<ConnectPlan> {
+        Self::for_dial_unless(dial, crate::trust::local::is_this_device)
+    }
+
+    /// [`ConnectPlan::for_dial`], with `here` saying whether a pin is this device's own host.
+    fn for_dial_unless(dial: &DialSpec, here: impl Fn(&str) -> bool) -> Option<ConnectPlan> {
+        let (req, host) = (&dial.req, dial.req.host.dialing(&dial.fp_hex));
+        if host.pin().is_some_and(here) {
+            return None;
+        }
+        let mut plan = Self::for_target(host, req.launch.clone(), req.preset.clone());
+        plan.wake = false;
+        plan.tofu = dial.tofu;
+        plan.prompts_unlock = true;
+        if let Some(profile) = &dial.who.profile {
+            plan.play_as(profile.clone());
+        }
+        Some(plan)
     }
 
     /// Same plan from stores the caller already holds — no disk, no clock, no
@@ -552,9 +311,13 @@ pub struct UnknownHost {
 pub enum PlanError {
     AmbiguousHost(String),
     UnresolvableHost(String),
-    PinConflict { host: String },
+    PinConflict {
+        host: String,
+    },
     UnknownPreset(String),
     AmbiguousPreset(String),
+    /// A browse link names no saved host: a shelf is only a saved host's.
+    HostNotSaved,
 }
 
 impl PlanError {
@@ -567,6 +330,7 @@ impl PlanError {
             PlanError::PinConflict { host } => pf_l10n::client::link_pin_conflict(host),
             PlanError::UnknownPreset(p) => pf_l10n::client::link_unknown_preset(p),
             PlanError::AmbiguousPreset(p) => pf_l10n::client::link_ambiguous_preset(p),
+            PlanError::HostNotSaved => pf_l10n::client::link_host_not_saved().into(),
         }
     }
 }
@@ -663,237 +427,167 @@ pub fn plan_from_link(
     }
 }
 
-/// Bound on the wake wait. A cold boot plus service start is routinely a minute-plus.
-pub const WAKE_TIMEOUT_SECS: u64 = 90;
-/// Magic-packet re-send while waiting. A single packet is missed, and some NICs
-/// only wake on a fresh packet after dropping into a deeper sleep.
-pub const WAKE_RESEND_SECS: u64 = 6;
-
-/// Wake-and-wait as a one-second step so every front-end drives its own loop
-/// and still agrees on the timings — and so the behavior is testable without
-/// waiting out [`WAKE_TIMEOUT_SECS`].
-#[derive(Clone, Debug)]
-pub struct WakeWait {
-    elapsed_secs: u64,
-    timeout_secs: u64,
-    resend_secs: u64,
+/// What a link opens in a shell. A link never pairs and never trusts on its own, and only a
+/// pinned host named by its record id dials without a person's yes. Whether a session already
+/// holds the host stays the shell's to say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkStep {
+    /// Start `req`'s connect with its host read as asleep on `wake`. `confirm` holds the body
+    /// of the prompt a person answers first: the link named the host by something guessable.
+    Connect {
+        req: ConnectRequest,
+        wake: bool,
+        confirm: Option<String>,
+    },
+    /// An unknown or unpinned host: the PIN ceremony under the player's eyes, then `req`.
+    Pair(ConnectRequest),
+    /// This saved host's shelf. A shelf dials nothing, so a guessable name needs no prompt.
+    Browse(HostTarget),
+    Unsupported(Route),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WakeTick {
-    pub send_packet: bool,
-    pub seconds: u64,
-    /// `None` = keep waiting (sleep one second, tick again).
-    pub outcome: Option<WakeOutcome>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WakeOutcome {
-    Online,
-    /// Budget ran out. The UI PARKS (Try again / Cancel); it does not error out —
-    /// "didn't wake in time" is often "give it 10 more".
-    TimedOut,
-}
-
-/// The parked headline on [`WakeOutcome::TimedOut`]: `Desk didn't wake`, above
-/// `dial_wake_parked_hint` and Try Again / Cancel. The console's wake card (`pf-console-ui`,
-/// no `desktop` cfg) reads the same two messages itself.
-pub fn wake_parked_line(name: &str) -> String {
-    pf_l10n::client::dial_wake_parked(name)
-}
-
-impl Default for WakeWait {
-    fn default() -> WakeWait {
-        WakeWait {
-            elapsed_secs: 0,
-            timeout_secs: WAKE_TIMEOUT_SECS,
-            resend_secs: WAKE_RESEND_SECS,
-        }
-    }
-}
-
-impl WakeWait {
-    pub fn new() -> WakeWait {
-        WakeWait::default()
-    }
-
-    /// One second of the wait. `online` is this tick's presence reading (mDNS or
-    /// a reachability probe). Packet before presence so an already-awake host
-    /// costs one wasted packet, not a lost second; timeout after, so a host that
-    /// appears on the last tick still wins.
-    pub fn tick(&mut self, online: bool) -> WakeTick {
-        let send_packet = self.elapsed_secs % self.resend_secs == 0;
-        let seconds = self.elapsed_secs;
-        let outcome = if online {
-            Some(WakeOutcome::Online)
-        } else if self.elapsed_secs >= self.timeout_secs {
-            Some(WakeOutcome::TimedOut)
-        } else {
-            self.elapsed_secs += 1;
-            None
+/// The step a shell takes for `link`: [`plan_from_link`] as a request, and the browse route.
+/// A link's `preset=` is a one-off: it shapes this connect and rebinds nothing.
+pub fn link_step(
+    link: &DeepLink,
+    known: &KnownHosts,
+    catalog: &PresetsFile,
+    base: &Settings,
+) -> Result<LinkStep, PlanError> {
+    if link.route == Route::Browse {
+        return match crate::deeplink::resolve_host(link, known) {
+            HostResolution::Known(i) | HostResolution::Confirm(i) => {
+                Ok(LinkStep::Browse(HostTarget::from(&known.hosts[i])))
+            }
+            _ => Err(PlanError::HostNotSaved),
         };
-        WakeTick {
-            send_packet,
-            seconds,
-            outcome,
-        }
     }
+    let connect = |plan: ConnectPlan, confirm: bool| LinkStep::Connect {
+        confirm: confirm.then(|| link_prompt(&plan)),
+        wake: plan.wake,
+        req: ConnectRequest {
+            host: plan.host,
+            launch: plan.launch,
+            preset: plan.preset_override,
+            profile: link.as_profile.clone(),
+            // A pairing on its way, as after a refused fingerprint, continues into the connect.
+            from_link: true,
+            ..ConnectRequest::default()
+        },
+    };
+    Ok(match plan_from_link(link, known, catalog, base)? {
+        PlanOutcome::Connect(plan) => connect(*plan, false),
+        PlanOutcome::ConfirmConnect(plan) => connect(*plan, true),
+        PlanOutcome::ConfirmUnknown(u) => LinkStep::Pair(ConnectRequest {
+            host: HostTarget::claimed(&u),
+            launch: u.launch,
+            preset: u.preset,
+            profile: u.profile,
+            from_link: true,
+            ..ConnectRequest::default()
+        }),
+        PlanOutcome::Unsupported(route) => LinkStep::Unsupported(route),
+    })
+}
 
-    /// Replay the same wait. "Try again" after a timeout.
-    pub fn restart(&mut self) {
-        self.elapsed_secs = 0;
+/// The body of the prompt for a link that names a pinned host by its label or address. It
+/// names the host and the title, which tells a player's own shortcut from a link a web page
+/// handed them, and what the host set for that title.
+fn link_prompt(plan: &ConnectPlan) -> String {
+    let mut s = pf_l10n::client::link_confirm_asks(&plan.host.name, &plan.host.addr);
+    if let Some(id) = &plan.launch {
+        s.push_str("\n\n");
+        s.push_str(&pf_l10n::client::link_confirm_launch(id));
     }
+    if let Some(line) = plan.overrides.as_ref().and_then(crate::library::host_line) {
+        s.push_str("\n\n");
+        s.push_str(&line);
+    }
+    s.push_str("\n\n");
+    s.push_str(pf_l10n::client::link_confirm_guessable());
+    s
+}
 
-    pub fn seconds(&self) -> u64 {
-        self.elapsed_secs
+/// Where a link's or a bare launch's connect goes once its host is settled.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Opens {
+    /// This device's own host is played on, never streamed: its shelf, which plays the
+    /// request's title. A shelf of this device pins no preset.
+    Shelf(ConnectRequest),
+    Connect(ConnectRequest),
+}
+
+/// Whether `req` opens this device's own shelf or dials. Blocks for the loopback look, so a
+/// shell calls it off its UI thread.
+pub fn opens(req: ConnectRequest) -> Opens {
+    opens_where(req, |port, fp| {
+        crate::trust::local::look_once(port, fp);
+        crate::trust::local::is_this_device(fp)
+    })
+}
+
+/// [`opens`], with `here` saying whether a pin at a port is this device's own host. A host
+/// with no pin is never asked.
+fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Opens {
+    match req.host.pin().is_some_and(|fp| here(req.host.port, fp)) {
+        true => Opens::Shelf(ConnectRequest {
+            preset: None,
+            ..req
+        }),
+        false => Opens::Connect(req),
     }
 }
 
-/// Wake-and-wait on this thread, with a reachability probe as the presence reading. Ticks
-/// are paced to wall-clock seconds, so the probe's own wait does not stretch the budget.
-/// `each` sees every tick before its packet goes out and returns `false` to stop; the
-/// result is the last tick, `None` when `each` stopped it.
-pub fn wake_by_probe(
-    addr: &str,
-    port: u16,
-    fp_hex: &str,
-    mac: &[String],
-    mut each: impl FnMut(&WakeTick) -> bool,
-) -> Option<WakeTick> {
-    let last_ip = addr.parse().ok();
+/// How a wake wait ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Woken {
+    /// The host is up: dial this target.
+    At(HostTarget),
+    /// The budget ran out. The caller parks with Try again and Cancel.
+    TimedOut,
+    /// `each` stopped the wait.
+    Stopped,
+}
+
+/// Wake `host` and wait for it on this thread: packets on [`WakeWait`]'s cadence, and each
+/// second a 900 ms probe of every address [`wake_asks`] names, all at once. The wait ends where
+/// the host answered as itself ([`woken_at`]); its advert only names another address to ask.
+/// Ticks are paced to wall-clock seconds, so the probes do not stretch the budget. `each` sees
+/// every tick before its packet goes out and returns `false` to stop.
+pub fn wake_and_wait(host: &HostTarget, mut each: impl FnMut(&WakeTick) -> bool) -> Woken {
+    let last_ip = host.addr.parse().ok();
+    let fp = host.pin_or_empty().to_string();
+    let keeps = host.keeps_addr();
+    let mut adverts = crate::discovery::AdvertWatch::start();
+    let mut advert = None;
     let started = std::time::Instant::now();
     let mut wait = WakeWait::new();
     loop {
-        let online = crate::trust::probe_one(addr, port, fp_hex, Duration::from_millis(900));
-        let tick = wait.tick(online);
+        advert = adverts.poll(host.pin(), &host.addr, host.port).or(advert);
+        let asks = wake_asks(host, keeps, advert.clone());
+        let probes = asks
+            .iter()
+            .map(|(a, p)| (a.clone(), *p, fp.clone()))
+            .collect();
+        let answered = crate::trust::probe_reachable_many(probes, Duration::from_millis(900));
+        let at = woken_at(&asks, &answered);
+        let tick = wait.tick(at.is_some());
         if !each(&tick) {
-            return None;
+            return Woken::Stopped;
         }
         if tick.send_packet {
-            crate::wol::wake(mac, last_ip);
+            crate::wol::wake(&host.mac, last_ip);
         }
-        if tick.outcome.is_some() {
-            return Some(tick);
+        if let Some((addr, port)) = at {
+            let mut at = host.clone();
+            (at.addr, at.port) = (addr, port);
+            return Woken::At(at);
+        }
+        if tick.outcome == Some(WakeOutcome::TimedOut) {
+            return Woken::TimedOut;
         }
         let next = Duration::from_secs(wait.seconds());
         std::thread::sleep(next.saturating_sub(started.elapsed()));
-    }
-}
-
-/// How a connect finished. Front-ends map this onto their own surface.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConnectOutcome {
-    /// Stream ended cleanly. `Some` is the host's stated reason.
-    Ended(Option<String>),
-    ConnectFailed(String),
-    /// The host answered and refused, saying why. Never a wake.
-    Refused {
-        msg: String,
-        reason: punktfunk_core::reject::RejectReason,
-    },
-    /// No pin, or the pin no longer matches. Never retried silently.
-    TrustRejected(String),
-    /// The session died without a contract line. `-1` = no exit code (a Unix signal).
-    RendererFailed {
-        code: i32,
-    },
-    /// Our own kill: Disconnect or a cancelled request.
-    Cancelled,
-}
-
-impl ConnectOutcome {
-    /// Classify a session exit: its code, the `error`/`ended` lines it spoke, and whether
-    /// we killed it. A contract line says more than a code. `cancelled` covers whatever
-    /// code our kill leaves: `-1` from a Unix signal, `1` from Windows' TerminateProcess.
-    pub fn from_exit(
-        code: i32,
-        error: Option<SessionError>,
-        ended: Option<String>,
-        cancelled: bool,
-    ) -> ConnectOutcome {
-        match (code, error) {
-            (_, Some(e)) if e.trust_rejected => ConnectOutcome::TrustRejected(e.msg),
-            (
-                _,
-                Some(SessionError {
-                    msg,
-                    refused: Some(reason),
-                    ..
-                }),
-            ) => ConnectOutcome::Refused { msg, reason },
-            (_, Some(e)) => ConnectOutcome::ConnectFailed(e.msg),
-            (0, None) => ConnectOutcome::Ended(ended),
-            _ if cancelled => ConnectOutcome::Cancelled,
-            (code, None) => ConnectOutcome::RendererFailed { code },
-        }
-    }
-
-    /// Whether the dial-first wake fallback runs: the dial failed, or the session died
-    /// without a word. A trust rejection means the host answered; `-1` is a system kill.
-    pub fn warrants_wake(&self) -> bool {
-        match self {
-            ConnectOutcome::ConnectFailed(_) => true,
-            ConnectOutcome::RendererFailed { code } => *code != -1,
-            _ => false,
-        }
-    }
-
-    /// What a controller-interface exit shows on the host list. `None` after a quit or our own
-    /// kill, else the line it ended on. One that said nothing shows a plain line that points at
-    /// `log`, the client log's path; its exit code goes to the log, not to the screen.
-    pub fn console_banner(&self, log: Option<&str>) -> Option<String> {
-        use pf_l10n::client as m;
-        match self {
-            ConnectOutcome::Ended(None) | ConnectOutcome::Cancelled => None,
-            ConnectOutcome::TrustRejected(msg)
-            | ConnectOutcome::ConnectFailed(msg)
-            | ConnectOutcome::Refused { msg, .. }
-            | ConnectOutcome::Ended(Some(msg)) => Some(msg.clone()),
-            ConnectOutcome::RendererFailed { code: -1 } => {
-                Some(pf_l10n::client::dial_console_killed().into())
-            }
-            ConnectOutcome::RendererFailed { code } => {
-                tracing::warn!(code, how = ?ExitHow::of(*code), "controller interface did not start");
-                Some(match log {
-                    Some(log) => m::dial_console_not_started_log(log),
-                    None => m::dial_console_not_started().into(),
-                })
-            }
-        }
-    }
-
-    /// The banner for a session that died without a contract line: a missing runtime, a
-    /// crash, or the wrong binary. `log` is the path of the log that holds the cause, `None`
-    /// for a shell that writes none.
-    pub fn died_banner(code: i32, log: Option<&str>) -> String {
-        use pf_l10n::client as m;
-        match (ExitHow::of(code), log) {
-            (ExitHow::AccessViolation, Some(log)) => m::dial_session_access_violation(log),
-            (ExitHow::AccessViolation, None) => m::dial_session_access_violation_no_path().into(),
-            (ExitHow::Exception(hex), Some(log)) => m::dial_session_exception(hex, log),
-            (ExitHow::Exception(hex), None) => m::dial_session_exception_no_path(hex),
-            (ExitHow::Code, Some(log)) => m::dial_session_exit_code(code, log),
-            (ExitHow::Code, None) => m::dial_session_exit_code_no_path(code),
-        }
-    }
-}
-
-/// How a session that died silently went, for a banner. An NTSTATUS crash reads in hex, the
-/// form the Event Log and the crash filter use.
-#[derive(Debug, PartialEq, Eq)]
-enum ExitHow {
-    AccessViolation,
-    Exception(String),
-    Code,
-}
-
-impl ExitHow {
-    fn of(code: i32) -> ExitHow {
-        match code as u32 {
-            0xC000_0005 => ExitHow::AccessViolation,
-            c if code < 0 => ExitHow::Exception(format!("0x{c:08X}")),
-            _ => ExitHow::Code,
-        }
     }
 }
 
@@ -1019,17 +713,6 @@ pub enum SessionEvent {
     },
     /// EOF: the child is gone. `-1` = killed by a signal.
     Exited(i32),
-}
-
-/// The session's terminal `{"error": …}` line.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionError {
-    pub msg: String,
-    /// No pin, or the pin no longer matches.
-    pub trust_rejected: bool,
-    /// The host's typed refusal (`"refused": "<token>"`). A token this build doesn't know
-    /// reads as `None`, an untyped failure.
-    pub refused: Option<punktfunk_core::reject::RejectReason>,
 }
 
 /// Parse one stdout line of the session contract. `None` for the text `stats:` line, which
@@ -1511,305 +1194,11 @@ pub fn exec_session(plan: &ConnectPlan) -> std::io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connect::tests::host;
     use crate::deeplink;
     use crate::trust::StatsVerbosity;
     use punktfunk_core::config::{GamepadPref, Mode};
     use punktfunk_core::quic::HdrMeta;
-
-    fn host(name: &str, addr: &str, id: &str, fp: &str) -> KnownHost {
-        KnownHost {
-            name: name.into(),
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: fp.into(),
-            paired: true,
-            mac: vec!["aa:bb:cc:dd:ee:ff".into()],
-            id: Some(id.into()),
-            ..Default::default()
-        }
-    }
-
-    /// A stored pin dials; a new fingerprint where another is pinned asks for a PIN even
-    /// under `pair=optional`; a placeholder holds no pin to change.
-    #[test]
-    fn trust_route_sends_a_changed_fingerprint_to_the_pin() {
-        use TrustRoute::*;
-        let (desk, other, fresh) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
-        let (desk, other, fresh) = (desk.as_str(), other.as_str(), fresh.as_str());
-        let known = KnownHosts {
-            hosts: vec![
-                host("Desk", "10.0.0.2", "1", desk),
-                host("Typed", "10.0.0.3", "2", ""),
-            ],
-        };
-        for (fp, addr, optional, want) in [
-            (Some(desk), "10.0.0.2", false, Pinned(desk.into())),
-            (Some(desk), "10.0.0.9", false, Pinned(desk.into())), // a moved lease
-            (Some(other), "10.0.0.2", true, FingerprintChanged),
-            (Some(other), "10.0.0.2", false, FingerprintChanged),
-            (Some(fresh), "10.0.0.9", true, OfferTofu(fresh.into())),
-            (Some(fresh), "10.0.0.9", false, NeedsPairing),
-            (Some(fresh), "10.0.0.3", true, OfferTofu(fresh.into())),
-            (Some(fresh), "10.0.0.3", false, NeedsPairing),
-            // A card saved without a pin never borrows the one pinned at its address.
-            (Some(""), "10.0.0.2", false, NeedsPairing),
-            (Some(""), "10.0.0.3", true, NeedsPairing),
-            // A typed address takes whatever is pinned there.
-            (None, "10.0.0.2", false, Pinned(desk.into())),
-            (None, "10.0.0.3", false, NeedsPairing),
-            (None, "10.0.0.9", true, NeedsPairing),
-        ] {
-            let got = trust_route(&known, fp, addr, 9777, optional);
-            assert_eq!(got, want, "{fp:?} at {addr}, optional {optional}");
-        }
-    }
-
-    /// Every exit routes one way on every shell: a rejected pin always repairs, a profile
-    /// refusal redials once, a locked profile prompts, and only an armed dial that failed wakes.
-    #[test]
-    fn exit_route_decides_once_for_every_shell() {
-        use punktfunk_core::reject::RejectReason as R;
-        use ConnectOutcome as O;
-        use ExitRoute::*;
-        let refused = |reason| O::Refused {
-            msg: "no".into(),
-            reason,
-        };
-        let banner = |s: &str| Banner(s.into());
-        let died = Banner(O::died_banner(1, Some("the client log")));
-        let changed = Repair(pf_l10n::client::dial_fingerprint_changed().into());
-        let redial = RedialProfile {
-            id: "kid".into(),
-            msg: "no".into(),
-        };
-        let unlock = Unlock {
-            id: "kid".into(),
-            error: Some("no".into()),
-            sent: false,
-        };
-        for (outcome, tofu, retry, armed, want) in [
-            (O::Ended(None), false, None, true, Silent),
-            (O::Cancelled, false, None, true, Silent),
-            (
-                O::Ended(Some("bye".into())),
-                false,
-                None,
-                false,
-                banner("bye"),
-            ),
-            (
-                O::TrustRejected("pin".into()),
-                true,
-                None,
-                false,
-                Repair("pin".into()),
-            ),
-            (O::TrustRejected("pin".into()), false, None, true, changed),
-            (refused(R::ProfileUnknown), false, Some("kid"), true, redial),
-            (
-                refused(R::ProfileUnknown),
-                false,
-                None,
-                false,
-                ForgetProfileThen("no".into()),
-            ),
-            (refused(R::Busy), false, Some("kid"), true, banner("no")),
-            (
-                refused(R::ProfileLocked),
-                false,
-                Some("kid"),
-                true,
-                unlock.clone(),
-            ),
-            (refused(R::ProfileLocked), false, None, false, banner("no")),
-            (O::ConnectFailed("gone".into()), false, None, true, Wake),
-            (
-                O::ConnectFailed("gone".into()),
-                false,
-                None,
-                false,
-                banner("Couldn't connect — gone"),
-            ),
-            (O::RendererFailed { code: 1 }, false, None, true, Wake),
-            (O::RendererFailed { code: 1 }, false, None, false, died),
-            (
-                O::RendererFailed { code: -1 },
-                false,
-                None,
-                true,
-                banner("Stream session was killed — out of memory, or stopped by the system"),
-            ),
-        ] {
-            let got = exit_route(
-                &outcome,
-                tofu,
-                retry,
-                false,
-                false,
-                armed,
-                Some("the client log"),
-            );
-            assert_eq!(
-                got, want,
-                "{outcome:?}, tofu {tofu}, retry {retry:?}, armed {armed}"
-            );
-        }
-        assert_eq!(
-            O::died_banner(1, Some("C:\\logs\\client.log")),
-            "The session didn't start (punktfunk-session exited with code 1). Check C:\\logs\\client.log."
-        );
-    }
-
-    /// An armed wake counts for the host it went out to, until a session answers or any
-    /// session exits. What a dial named is read at its own exit and at no later one.
-    #[test]
-    fn a_connect_attempt_reads_its_own_exit() {
-        use punktfunk_core::reject::RejectReason as R;
-        use ExitRoute::*;
-        let at = |fp: &str, addr: &str| HostTarget {
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: Some(fp.into()),
-            ..Default::default()
-        };
-        let (a, b) = ("a".repeat(64), "b".repeat(64));
-        let (desk, typed) = (at(&a, "10.0.0.2"), at("", "10.0.0.2"));
-        let failed = ConnectOutcome::ConnectFailed("gone".into());
-        let banner = Banner("Couldn't connect — gone".into());
-        for (armed, ready, exiting, want) in [
-            (Some(&desk), false, at(&a, "10.0.0.2"), Wake),
-            (Some(&desk), false, at(&a, "10.0.0.9"), Wake), // its pin, on a new lease
-            (Some(&desk), false, at(&b, "10.0.0.2"), banner.clone()), // another host there
-            (Some(&desk), false, at("", "10.0.0.2"), Wake), // one side has no pin: the address
-            (Some(&typed), false, at(&a, "10.0.0.2"), Wake),
-            (Some(&desk), false, at("", "10.0.0.9"), banner.clone()),
-            (Some(&desk), true, at(&a, "10.0.0.2"), banner.clone()), // it answered
-            (None, false, at(&a, "10.0.0.2"), banner.clone()),
-        ] {
-            let mut attempt = ConnectAttempt::default();
-            if let Some(host) = armed {
-                attempt.arm_wake(host);
-            }
-            attempt.dial(false, None, false, false);
-            if ready {
-                assert!(!attempt.on_ready());
-            }
-            let got = attempt.on_exit(&exiting, &failed, Some("the client log"));
-            assert_eq!(got, want, "armed {armed:?}, ready {ready}, {exiting:?}");
-            // The wake is spent on any exit, another host's included.
-            assert_eq!(attempt, ConnectAttempt::default());
-        }
-
-        let refused = ConnectOutcome::Refused {
-            msg: "no".into(),
-            reason: R::ProfileUnknown,
-        };
-        let rejected = ConnectOutcome::TrustRejected("pin".into());
-        let again = RedialProfile {
-            id: "kid".into(),
-            msg: "no".into(),
-        };
-        let (changed, forget) = (
-            Repair(pf_l10n::client::dial_fingerprint_changed().into()),
-            ForgetProfileThen("no".into()),
-        );
-        // A locked profile prompts again on the retry too, and the stand-in line says nothing.
-        let locked = ConnectOutcome::Refused {
-            msg: crate::trust::connect_reject_message(R::ProfileLocked),
-            reason: R::ProfileLocked,
-        };
-        let prompt = Unlock {
-            id: "kid".into(),
-            error: None,
-            sent: false,
-        };
-        for (tofu, profile, redial, outcome, want) in [
-            (true, None, false, &rejected, Repair("pin".into())),
-            (false, None, false, &rejected, changed),
-            (false, Some("kid"), false, &refused, again),
-            (false, Some("kid"), true, &refused, forget),
-            (false, Some("kid"), true, &locked, prompt),
-        ] {
-            let mut attempt = ConnectAttempt::default();
-            attempt.dial(tofu, profile, redial, false);
-            assert_eq!(attempt.on_ready(), tofu);
-            let got = attempt.on_exit(&desk, outcome, Some("the client log"));
-            assert_eq!(got, want, "tofu {tofu}, {profile:?}, redial {redial}");
-            assert_eq!(attempt, ConnectAttempt::default());
-        }
-    }
-
-    /// An unlock dial's `Pending` is its desktop starting. A refusal before the stream came
-    /// up refused that unlock; after it, it met a redial that carried none.
-    #[test]
-    fn an_unlock_dial_waits_for_its_desktop_and_knows_what_was_refused() {
-        use crate::unlock::Pending;
-        use punktfunk_core::reject::RejectReason as R;
-        let locked = ConnectOutcome::Refused {
-            msg: "Wrong password.".into(),
-            reason: R::ProfileLocked,
-        };
-        let host = HostTarget::default();
-        for (unlock, ready, pending, sent) in [
-            (true, false, Pending::Starting, true),
-            (true, true, Pending::Approval, false),
-            (false, false, Pending::Approval, false),
-        ] {
-            let mut attempt = ConnectAttempt::default();
-            attempt.dial(false, Some("kid"), false, unlock);
-            if ready {
-                attempt.on_ready();
-            }
-            assert_eq!(
-                attempt.on_pending(),
-                pending,
-                "unlock {unlock}, ready {ready}"
-            );
-            let want = ExitRoute::Unlock {
-                id: "kid".into(),
-                error: Some("Wrong password.".into()),
-                sent,
-            };
-            assert_eq!(attempt.on_exit(&host, &locked, Some("log")), want);
-        }
-    }
-
-    /// Packet at 0 and every 6 s, presence each second, 90 s of budget, park (not
-    /// an error) at the end.
-    #[test]
-    fn wake_wait_matches_the_reference_cadence() {
-        let mut w = WakeWait::new();
-        let t = w.tick(false);
-        assert!(t.send_packet);
-        assert_eq!(t.seconds, 0);
-        assert_eq!(t.outcome, None);
-        for s in 1..6 {
-            let t = w.tick(false);
-            assert!(!t.send_packet, "no packet at {s}s");
-            assert_eq!(t.seconds, s);
-        }
-        assert!(w.tick(false).send_packet);
-        assert_eq!(w.seconds(), 7);
-
-        let mut w = WakeWait::new();
-        w.tick(false);
-        let t = w.tick(true);
-        assert_eq!(t.outcome, Some(WakeOutcome::Online));
-
-        let mut w = WakeWait::new();
-        for _ in 0..WAKE_TIMEOUT_SECS {
-            assert_eq!(w.tick(false).outcome, None);
-        }
-        assert_eq!(w.seconds(), WAKE_TIMEOUT_SECS);
-        let t = w.tick(false);
-        assert_eq!(t.outcome, Some(WakeOutcome::TimedOut));
-        // Parked, not advanced. A host that appears while parked still wins.
-        assert_eq!(w.tick(false).outcome, Some(WakeOutcome::TimedOut));
-        assert_eq!(w.tick(true).outcome, Some(WakeOutcome::Online));
-        w.restart();
-        assert_eq!(w.seconds(), 0);
-        assert!(w.tick(false).send_packet);
-    }
 
     /// One unlock crosses the session's stdin whole. Past its bound, torn, followed by more
     /// bytes, empty or of another type, the frame is refused.
@@ -1841,6 +1230,24 @@ mod tests {
             &[][..],
         ] {
             assert!(read_unlock(bad).is_err());
+        }
+    }
+
+    /// This device's own host never builds a plan, whatever the request carried: it is played
+    /// on, never streamed. `tests/dial_plan.rs` builds the plan of another host.
+    #[test]
+    fn a_local_host_never_builds_a_connect_plan() {
+        let here = "c".repeat(64);
+        let req = ConnectRequest {
+            host: HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777).dialing(&here),
+            launch: Some("steam:570".into()),
+            preset: Some(String::new()),
+            ..ConnectRequest::default()
+        };
+        for tofu in [false, true] {
+            let mut connect = Connect::start(req.clone(), false, false);
+            let dial = connect.dial(&here, tofu, WhoPlays::default());
+            assert!(ConnectPlan::for_dial_unless(&dial, |fp| fp == here).is_none());
         }
     }
 
@@ -1911,9 +1318,9 @@ mod tests {
         plan.host.port = 9800;
         assert_eq!(plan.session_args()[1], "[fd00::5]:9800");
 
-        // A card saved without a pin is `Some("")`, never a typed address, and dials no pin.
+        // A card saved without a pin asks as `Some("")`, never a typed address, and dials no pin.
         plan.host = HostTarget::from(&host("Typed", "10.0.0.3", "2", ""));
-        assert_eq!(plan.host.fp_hex.as_deref(), Some(""));
+        assert_eq!(plan.host.asked(), Some(""));
         assert_eq!(plan.host.pin(), None);
         assert!(!plan.session_args().contains(&"--fp".to_string()));
     }
@@ -2057,6 +1464,243 @@ mod tests {
         }
     }
 
+    /// Where a link leads: a row per outcome of `plan_from_link` and per route, then the own-host
+    /// look a link's or a bare launch's dial begins with. Where the shells take a step apart, a
+    /// row holds each shell's answer: GTK, then WinUI.
+    #[test]
+    fn link_step_table() {
+        use crate::presets::StreamPreset;
+        let (pin, other) = ("a".repeat(64), "b".repeat(64));
+        let desk_id = "11111111-2222-4333-8444-555555555555";
+        let desk = host("Desk", "192.168.1.50", desk_id, &pin);
+        let couch = host(
+            "Couch",
+            "192.168.1.60",
+            "22222222-3333-4444-8555-666666666666",
+            "",
+        );
+        let den = KnownHost {
+            mac: vec![],
+            ..host(
+                "Den",
+                "192.168.1.70",
+                "44444444-5555-4666-8777-888888888888",
+                &other,
+            )
+        };
+        let twin = |addr: &str, id: &str| host("Twin", addr, id, "");
+        let known = KnownHosts {
+            hosts: vec![
+                desk.clone(),
+                couch.clone(),
+                den.clone(),
+                twin("192.168.1.61", "33333333-4444-4555-8666-777777777777"),
+                twin("192.168.1.62", "55555555-6666-4777-8888-999999999999"),
+            ],
+        };
+        let preset = |id: &str, name: &str| StreamPreset {
+            id: id.into(),
+            name: name.into(),
+            ..StreamPreset::new("")
+        };
+        let catalog = PresetsFile {
+            version: 1,
+            presets: vec![
+                preset("aaaaaaaaaaaa", "Night"),
+                preset("bbbbbbbbbbbb", "Dup"),
+                preset("cccccccccccc", "Dup"),
+            ],
+        };
+        let base = Settings {
+            auto_wake: true,
+            ..Settings::default()
+        };
+        let step = |url: &str| link_step(&deeplink::parse(url).unwrap(), &known, &catalog, &base);
+        let to = |h: &KnownHost, launch: Option<&str>| ConnectRequest {
+            host: HostTarget::from(h),
+            launch: launch.map(str::to_string),
+            from_link: true,
+            ..ConnectRequest::default()
+        };
+        let connect = |req, wake, confirm: Option<&str>| -> Result<LinkStep, PlanError> {
+            let confirm = confirm.map(str::to_string);
+            Ok(LinkStep::Connect { req, wake, confirm })
+        };
+        let guess = "It names the host by its label or address, which anything that can open a \
+                     link could guess. Shortcuts made in Punktfunk name the host's id and connect \
+                     without asking.";
+        let asks = format!("A link asks to connect to Desk (192.168.1.50).\n\n{guess}");
+        let asks_title = format!(
+            "A link asks to connect to Desk (192.168.1.50).\n\nIt also asks the host to launch \
+             \u{201c}steam:570\u{201d}.\n\n{guess}"
+        );
+        let paired = |host, profile: Option<&str>| -> Result<LinkStep, PlanError> {
+            Ok(LinkStep::Pair(ConnectRequest {
+                host,
+                profile: profile.map(str::to_string),
+                from_link: true,
+                ..ConnectRequest::default()
+            }))
+        };
+        let titled = ConnectRequest {
+            preset: Some("Night".into()),
+            profile: Some("Kid".into()),
+            ..to(&desk, Some("steam:570"))
+        };
+        let studio = HostTarget::typed("Studio".into(), "10.0.0.9".into(), 7000).dialing(&other);
+        let couch_claimed = HostTarget::typed("Couch".into(), "192.168.1.60".into(), 9777);
+        for (case, url, want) in [
+            (
+                "a record id dials",
+                format!("punktfunk://connect/{desk_id}?launch=steam:570&preset=Night&as=Kid"),
+                connect(titled, true, None),
+            ),
+            (
+                "a host with no MAC dials without a wake",
+                "punktfunk://connect/44444444-5555-4666-8777-888888888888".into(),
+                connect(to(&den, None), false, None),
+            ),
+            (
+                "a label asks first",
+                "punktfunk://connect/Desk?launch=steam:570".into(),
+                connect(to(&desk, Some("steam:570")), true, Some(&asks_title)),
+            ),
+            (
+                "an address asks first",
+                "punktfunk://connect/192.168.1.50".into(),
+                connect(to(&desk, None), true, Some(&asks)),
+            ),
+            (
+                "a saved host with no pin pairs",
+                "punktfunk://connect/192.168.1.60?as=Kid".into(),
+                paired(couch_claimed, Some("Kid")),
+            ),
+            (
+                "an unknown host pairs, expecting the link's pin",
+                format!("punktfunk://connect/10.0.0.9:7000?name=Studio&fp={other}"),
+                paired(studio, None),
+            ),
+            (
+                "a wake link opens nothing",
+                "punktfunk://wake/Desk".into(),
+                Ok(LinkStep::Unsupported(Route::Wake)),
+            ),
+            (
+                "browse by record id",
+                format!("punktfunk://browse/{desk_id}"),
+                Ok(LinkStep::Browse(HostTarget::from(&desk))),
+            ),
+            (
+                "browse by label, with no prompt",
+                "punktfunk://browse/Desk".into(),
+                Ok(LinkStep::Browse(HostTarget::from(&desk))),
+            ),
+            (
+                "browse a saved host with no pin",
+                "punktfunk://browse/Couch".into(),
+                Ok(LinkStep::Browse(HostTarget::from(&couch))),
+            ),
+            (
+                "browse an unsaved host",
+                "punktfunk://browse/10.0.0.9".into(),
+                Err(PlanError::HostNotSaved),
+            ),
+            (
+                "browse an ambiguous label",
+                "punktfunk://browse/Twin".into(),
+                Err(PlanError::HostNotSaved),
+            ),
+            (
+                "a contradicted pin",
+                format!("punktfunk://connect/Desk?fp={other}"),
+                Err(PlanError::PinConflict {
+                    host: "Desk".into(),
+                }),
+            ),
+            (
+                "an ambiguous label",
+                "punktfunk://connect/Twin".into(),
+                Err(PlanError::AmbiguousHost("Twin".into())),
+            ),
+            (
+                "an id no record holds",
+                "punktfunk://connect/00000000-0000-4000-8000-000000000000".into(),
+                Err(PlanError::UnresolvableHost(
+                    "00000000-0000-4000-8000-000000000000".into(),
+                )),
+            ),
+            (
+                "an unknown preset",
+                format!("punktfunk://connect/{desk_id}?preset=Nope"),
+                Err(PlanError::UnknownPreset("Nope".into())),
+            ),
+            (
+                "an ambiguous preset",
+                format!("punktfunk://connect/{desk_id}?preset=Dup"),
+                Err(PlanError::AmbiguousPreset("Dup".into())),
+            ),
+        ] {
+            assert_eq!(step(&url), want, "{case}");
+        }
+
+        // The browse route: both shells open the saved host's shelf, where an unpaired host
+        // says to pair it first.
+        #[derive(Debug, PartialEq)]
+        enum Then {
+            Shelf,
+            Notice(String),
+        }
+        let shell = |s: Result<LinkStep, PlanError>| match s {
+            Ok(LinkStep::Browse(_)) => Then::Shelf,
+            Ok(other) => panic!("not a browse step: {other:?}"),
+            Err(e) => Then::Notice(e.message()),
+        };
+        let shells: [fn(Result<LinkStep, PlanError>) -> Then; 2] = [shell, shell];
+        let not_saved = || Then::Notice(pf_l10n::client::link_host_not_saved().into());
+        for (url, want) in [
+            ("punktfunk://browse/Desk", [Then::Shelf, Then::Shelf]),
+            ("punktfunk://browse/10.0.0.9", [not_saved(), not_saved()]),
+        ] {
+            assert_eq!(shells.map(|s| s(step(url))), want, "{url}: GTK, WinUI");
+        }
+
+        // The prompt names what the host set for the title as the plan resolved it, cached for
+        // who the plan plays as: the saved pick when the link names no `as=`.
+        let mut plan = ConnectPlan::resolve(&desk, Some("steam:570"), None, &catalog, &base);
+        plan.overrides = Some(GameOverrides {
+            lines: Some(1080),
+            ..GameOverrides::default()
+        });
+        assert!(link_prompt(&plan).contains("\u{201d}.\n\nHost: 1080p\n\nIt names"));
+
+        // A dial first asks whether the host is this device's own: then its shelf opens on the
+        // title, with no preset. A host with no pin is not asked.
+        let here = |_: u16, fp: &str| fp == pin;
+        let ask = ConnectRequest {
+            preset: Some("aaaaaaaaaaaa".into()),
+            ..to(&desk, Some("steam:570"))
+        };
+        let shelf = ConnectRequest {
+            preset: None,
+            ..ask.clone()
+        };
+        assert_eq!(opens_where(ask, here), Opens::Shelf(shelf));
+        assert_eq!(
+            opens_where(to(&den, None), here),
+            Opens::Connect(to(&den, None))
+        );
+        let typed = ConnectRequest {
+            host: HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777),
+            ..ConnectRequest::default()
+        };
+        assert_eq!(
+            opens_where(typed.clone(), |_, _| panic!(
+                "a host with no pin is asked nothing"
+            )),
+            Opens::Connect(typed)
+        );
+    }
+
     /// Spec round-trips. A field lost here is a setting the stream silently doesn't get.
     #[test]
     fn resolved_spec_round_trips() {
@@ -2127,49 +1771,6 @@ mod tests {
         assert!(spec.clipboard, "the host's decision, resolved once");
     }
 
-    #[test]
-    fn session_exits_classify_once() {
-        use ConnectOutcome as O;
-        // A contract line says more than a code.
-        use punktfunk_core::reject::RejectReason as R;
-        let err = |msg: &str, trust_rejected, refused| SessionError {
-            msg: msg.into(),
-            trust_rejected,
-            refused,
-        };
-        let trust = O::from_exit(3, Some(err("pin", true, None)), None, false);
-        assert_eq!(trust, O::TrustRejected("pin".into()));
-        assert!(!trust.warrants_wake(), "the host answered");
-        let failed = O::from_exit(2, Some(err("no route", false, None)), None, false);
-        assert_eq!(failed, O::ConnectFailed("no route".into()));
-        assert!(failed.warrants_wake());
-        let busy = O::from_exit(2, Some(err("busy", false, Some(R::Busy))), None, false);
-        assert_eq!(
-            busy,
-            O::Refused {
-                msg: "busy".into(),
-                reason: R::Busy
-            }
-        );
-        assert!(!busy.warrants_wake(), "the host answered");
-        assert_eq!(O::from_exit(0, None, None, false), O::Ended(None));
-        assert_eq!(
-            O::from_exit(0, None, Some("Host ended".into()), false),
-            O::Ended(Some("Host ended".into()))
-        );
-        // Our own kill is silent whatever code it leaves: a Unix signal, or TerminateProcess's 1.
-        assert_eq!(O::from_exit(-1, None, None, true), O::Cancelled);
-        assert_eq!(O::from_exit(1, None, None, true), O::Cancelled);
-        // Anything else that died silently is a failure, never a blank return.
-        let crashed = O::from_exit(1, None, None, false);
-        assert_eq!(crashed, O::RendererFailed { code: 1 });
-        assert!(crashed.warrants_wake());
-        assert!(
-            !O::RendererFailed { code: -1 }.warrants_wake(),
-            "a system kill"
-        );
-    }
-
     /// A console that quits says nothing. One that ends badly shows its own line, or where
     /// the cause is when it had none.
     #[test]
@@ -2218,29 +1819,6 @@ mod tests {
         assert!(!console_opens(GamepadUi::WithController, 1, 0));
         assert!(!console_opens(GamepadUi::Off, 0, 1));
         assert!(!console_opens(GamepadUi::Always, 0, 1));
-    }
-
-    #[test]
-    fn a_silent_death_names_an_ntstatus_in_hex() {
-        assert_eq!(ExitHow::of(2), ExitHow::Code);
-        assert_eq!(ExitHow::of(-1073741819), ExitHow::AccessViolation);
-        let av = ConnectOutcome::died_banner(-1073741819, Some("the log"));
-        assert!(av.contains("access violation (0xC0000005)"), "{av}");
-        let other = ConnectOutcome::died_banner(0xC000_0409u32 as i32, Some("the log"));
-        assert!(other.contains("exception 0xC0000409"), "{other}");
-    }
-
-    /// A shell that writes no log has no path to name: the banner says "the client log".
-    #[test]
-    fn a_shell_without_a_log_file_names_none() {
-        let with = ConnectOutcome::died_banner(2, Some("/tmp/client.log"));
-        assert!(with.ends_with("Check /tmp/client.log."), "{with}");
-        for code in [2, -1073741819, 0xC000_0409u32 as i32] {
-            let bare = ConnectOutcome::died_banner(code, None);
-            assert!(bare.ends_with("Check the client log."), "{bare}");
-            let console = ConnectOutcome::RendererFailed { code }.console_banner(None);
-            assert!(console.unwrap().ends_with("Check the client log."));
-        }
     }
 
     #[test]

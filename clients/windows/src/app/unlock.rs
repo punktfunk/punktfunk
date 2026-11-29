@@ -5,10 +5,10 @@
 //! prompt as a root sheet, like the picker.
 
 use super::style::*;
-use super::{AppCtx, AsyncSetState, Screen, Target};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen};
 use crate::hello::{self, Hello};
 use pf_client_core::library::HostApi;
-use pf_client_core::profiles::{ListedProfile, UnlockNeed};
+use pf_client_core::profiles::{ListedProfile, Relisted, UnlockNeed};
 use pf_client_core::unlock::{self, DeviceKey, Gate};
 use pf_fluent::Palette;
 use pf_l10n::{client, common};
@@ -65,7 +65,7 @@ impl UnlockAsk {
 /// own, since Hello blocks.
 pub(crate) fn before_dial(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     row: ListedProfile,
     set_screen: &AsyncSetState<Screen>,
@@ -97,7 +97,7 @@ pub(crate) fn before_dial(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn after_refusal(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     id: String,
     error: Option<String>,
@@ -111,7 +111,7 @@ pub(crate) fn after_refusal(
         .name("pf-unlock".into())
         .spawn(move || {
             let row = super::profiles::relisted(&ctx, &target, pin, &id);
-            let (Some(row), Some(box_fp)) = (row, pin) else {
+            let (Relisted::Listed(row), Some(box_fp)) = (row, pin) else {
                 st.call(error.unwrap_or_else(|| {
                     pf_client_core::trust::connect_reject_message(
                         punktfunk_core::reject::RejectReason::ProfileLocked,
@@ -125,14 +125,14 @@ pub(crate) fn after_refusal(
                 .as_ref()
                 .and_then(|h| DeviceKey::new(h, &box_fp, &row.id));
             let gate = unlock::after_refusal(row.unlock, key.as_ref(), sent, error);
-            Step::new(&ctx, target, box_fp, row, hello, &ss).run(gate, key.as_ref(), Box::new(go));
+            Step::new(&ctx, target, box_fp, *row, hello, &ss).run(gate, key.as_ref(), Box::new(go));
         });
 }
 
 /// One profile's unlock on a worker thread, from its gate to the dial.
 struct Step {
     ctx: Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,
@@ -142,7 +142,7 @@ struct Step {
 impl Step {
     fn new(
         ctx: &Arc<AppCtx>,
-        target: Target,
+        target: ConnectRequest,
         box_fp: [u8; 32],
         row: ListedProfile,
         hello: bool,
@@ -191,7 +191,7 @@ impl Step {
 }
 
 /// `target`'s management API, pinned to the box the proof names.
-fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
+fn api(ctx: &AppCtx, target: &ConnectRequest, box_fp: [u8; 32]) -> HostApi {
     let mgmt = target
         .host
         .mgmt_port
@@ -206,7 +206,7 @@ fn api(ctx: &AppCtx, target: &Target, box_fp: [u8; 32]) -> HostApi {
 #[allow(clippy::too_many_arguments)]
 fn prompt(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     box_fp: [u8; 32],
     row: ListedProfile,
     hello: bool,

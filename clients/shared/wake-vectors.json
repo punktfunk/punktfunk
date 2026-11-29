@@ -1,0 +1,58 @@
+{
+  "$comment": "Where a woken host is dialed (design/client-contract-overhaul.md §4.4). Each second of a wake wait asks the host at the addresses wake_asks names: its saved address, then the address its advert names, unless that is the saved one or the card keeps its address. The wait ends at the first asked address where the host answered as itself (woken_at); an advert alone never ends it. woken_at_table in crates/client/pf-client-core/src/connect.rs replays every case. A case gives the saved address, whether the card keeps it, the address the host's own advert names (absent when none matched), and the addresses where a probe got the host's pin back. expect is the addresses asked, in order, and the address dialed; an absent dial keeps waiting until the wake budget parks the wait.",
+  "version": 1,
+  "cases": [
+    {
+      "name": "an-answer-at-the-saved-address-dials-it-whatever-the-advert-says",
+      "$comment": "Pins 9e7f5bb: the first answer dials, and the session redials a host that answers before it can stream. The console asks the record its card names (7d71916).",
+      "saved": "10.0.0.2:9777",
+      "keeps_addr": false,
+      "advert": "10.0.0.9:9777",
+      "answered": ["10.0.0.2:9777", "10.0.0.9:9777"],
+      "expect": { "asks": ["10.0.0.2:9777", "10.0.0.9:9777"], "dial": "10.0.0.2:9777" }
+    },
+    {
+      "name": "a-silent-saved-address-and-an-answer-where-the-advert-points-dial-there",
+      "$comment": "Pins 8f622d84b0: only an advert that carries the host's pin names an address to ask.",
+      "saved": "10.0.0.2:9777",
+      "keeps_addr": false,
+      "advert": "10.0.0.9:9777",
+      "answered": ["10.0.0.9:9777"],
+      "expect": { "asks": ["10.0.0.2:9777", "10.0.0.9:9777"], "dial": "10.0.0.9:9777" }
+    },
+    {
+      "name": "an-advert-with-no-answer-keeps-waiting",
+      "$comment": "An advert says where to ask and never ends the wait.",
+      "saved": "10.0.0.2:9777",
+      "keeps_addr": false,
+      "advert": "10.0.0.9:9777",
+      "answered": [],
+      "expect": { "asks": ["10.0.0.2:9777", "10.0.0.9:9777"] }
+    },
+    {
+      "name": "a-card-that-keeps-its-address-is-asked-there-alone",
+      "$comment": "An answer at the advert's address does not count for a card that keeps its address.",
+      "saved": "100.64.0.2:9777",
+      "keeps_addr": true,
+      "advert": "10.0.0.9:9777",
+      "answered": ["10.0.0.9:9777"],
+      "expect": { "asks": ["100.64.0.2:9777"] }
+    },
+    {
+      "name": "an-advert-at-the-saved-address-asks-there-once",
+      "saved": "10.0.0.2:9777",
+      "keeps_addr": false,
+      "advert": "10.0.0.2:9777",
+      "answered": ["10.0.0.2:9777"],
+      "expect": { "asks": ["10.0.0.2:9777"], "dial": "10.0.0.2:9777" }
+    },
+    {
+      "name": "no-advert-and-no-answer-keeps-waiting",
+      "$comment": "Pins 1731a4fc3e: the wait goes on until the budget, then parks.",
+      "saved": "10.0.0.2:9777",
+      "keeps_addr": false,
+      "answered": [],
+      "expect": { "asks": ["10.0.0.2:9777"] }
+    }
+  ]
+}

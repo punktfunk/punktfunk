@@ -82,6 +82,7 @@
 	"desktop_speedtest_legend_measured": "Gemessen",
 	"desktop_speedtest_findings_title": "Was die Prüfung gefunden hat",
 	"desktop_speedtest_save_failed": "Die Bitrate konnte nicht gespeichert werden – {reason}",
+	"desktop_speedtest_stream_running": "Solange ein Stream läuft, kann der Geschwindigkeitstest nicht starten. Beende den Stream und versuch es dann noch einmal.",
 	"desktop_lib_pair_to_browse": "Kopple {host}, um seine Bibliothek zu sehen.",
 	"desktop_lib_failed_pin": "Das Zertifikat von {host} hat sich seit dem Koppeln geändert. Kopple erneut, um seine Spiele zu sehen.",
 	"desktop_lib_failed_not_paired": "{host} erkennt dieses Gerät nicht mehr. Kopple erneut, um seine Spiele zu sehen.",

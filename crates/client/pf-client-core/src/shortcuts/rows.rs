@@ -1,7 +1,7 @@
 //! What the Shortcuts screen draws: the bindings as rows, plus the fixed touch, remote and
 //! system rows. Key and button names are English data; the words around them are messages.
 
-use super::model::{Action, Binding, Device, Shortcuts, Trigger};
+use super::model::{Action, Device, Shortcuts, Trigger};
 use super::Client;
 use crate::host_actions::ActionInfo;
 use crate::overlay_actions::{catalogue, key_legend, OverlayConfig, RingPlatform, SlotId};
@@ -285,6 +285,16 @@ impl Shortcuts {
             .map(|b| b.trigger.label(client))
     }
 
+    /// The binding an [`Press::Either`] row names second after binding `i`: the next press of
+    /// the same action on the same device.
+    pub fn partner(&self, i: usize) -> Option<usize> {
+        let b = &self.bindings[i];
+        (i + 1..self.bindings.len()).find(|&j| {
+            let o = &self.bindings[j];
+            o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
+        })
+    }
+
     /// One row per binding on `device`; two presses of one action share an `Either` row.
     fn items(&self, device: Device, client: Client, labels: &[(String, String)]) -> Vec<Item> {
         let mut shown = vec![false; self.bindings.len()];
@@ -294,14 +304,9 @@ impl Shortcuts {
                 continue;
             }
             let first = intern(b.trigger.chord(client));
-            let also_pressed = |o: &Binding| {
-                o.action == b.action && o.trigger.device() == device && !o.trigger.hold()
-            };
             let keys = if b.trigger.hold() {
                 Hold(first)
-            } else if let Some(j) =
-                (i + 1..self.bindings.len()).find(|&j| also_pressed(&self.bindings[j]))
-            {
+            } else if let Some(j) = self.partner(i) {
                 shown[j] = true;
                 Either(first, intern(self.bindings[j].trigger.chord(client)))
             } else {

@@ -597,6 +597,21 @@ impl Settings {
     }
 }
 
+/// The rates the Refresh rate row offers, in Hz, as [`Settings::refresh_hz`] stores them. `0` is
+/// Native: the display's own refresh, resolved at connect.
+pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
+
+/// The Video codec row's options: `(stored value, label)`; a format's name is a literal. PyroWave
+/// is a preference only: the ladder never picks it by itself, and asking for it where either
+/// side can't do it falls back to HEVC.
+pub const CODECS: &[(&str, Label)] = &[
+    ("auto", pf_l10n::client::player_codec_auto),
+    ("hevc", || "HEVC"),
+    ("h264", || "H.264"),
+    ("av1", || "AV1"),
+    ("pyrowave", pf_l10n::client::player_codec_pyrowave),
+];
+
 /// The Native option of Refresh rate, named with the rate it asks for on `native`'s display:
 /// `Native (59.94 Hz)`. The bare name where the display states no rate.
 pub fn native_refresh_label(native: punktfunk_core::Mode) -> String {
@@ -980,6 +995,44 @@ pub fn effective_settings(
     match resolve_preset(&catalog, bound.as_deref(), per_game.as_deref(), one_off) {
         Some(p) => (p.overrides.apply(&base), Some(p)),
         None => (base, None),
+    }
+}
+
+/// Where a speed test's measured bitrate goes: the layer the tested host reads bitrate from,
+/// so the result never re-tunes every other host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BitrateLayer {
+    /// No preset applies: the default bitrate.
+    Global,
+    /// The preset overrides bitrate, so that override is what the host reads.
+    Preset(StreamPreset),
+    /// The preset inherits bitrate: either layer is defensible, so both are offered.
+    Ask(StreamPreset),
+}
+
+/// The [`BitrateLayer`] of `req`'s host. Its preset is `req`'s one-off, else the host's
+/// binding, each found by id or name; `Some("")` and a reference no preset answers are the
+/// default.
+pub fn bitrate_layer(
+    req: &crate::connect::ConnectRequest,
+    known: &KnownHosts,
+    catalog: &PresetsFile,
+) -> BitrateLayer {
+    let bound = known
+        .resolve(req.host.asked(), &req.host.addr, req.host.port)
+        .and_then(|h| h.preset_id.clone());
+    let reference = match req.preset.as_deref() {
+        Some("") => return BitrateLayer::Global,
+        Some(id) => Some(id.to_string()),
+        None => bound,
+    };
+    let Some(reference) = reference else {
+        return BitrateLayer::Global;
+    };
+    match catalog.resolve(&reference).0 {
+        Some(p) if p.overrides.bitrate_kbps.is_some() => BitrateLayer::Preset(p.clone()),
+        Some(p) => BitrateLayer::Ask(p.clone()),
+        None => BitrateLayer::Global,
     }
 }
 
@@ -1572,6 +1625,53 @@ mod tests {
         );
         // Binding is by id only — a preset named like the bound id must not hijack it.
         assert_eq!(resolve_preset(&catalog, Some("Game"), None, None), None);
+    }
+
+    /// A measured bitrate goes where the tested host reads bitrate: the default with no preset,
+    /// the preset that overrides it, a choice of both for one that inherits it. A one-off
+    /// beats the binding, `""` forces the default, and a dangling reference is no preset.
+    #[test]
+    fn a_speed_test_writes_the_layer_its_host_reads() {
+        use crate::connect::{ConnectRequest, HostTarget};
+        use crate::presets::{PresetsFile, StreamPreset};
+        use crate::trust::KnownHost;
+        let mut fast = StreamPreset {
+            id: "aaaaaaaaaaaa".into(),
+            name: "Fast".into(),
+            ..StreamPreset::new("")
+        };
+        fast.overrides.bitrate_kbps = Some(80_000);
+        let plain = StreamPreset {
+            id: "bbbbbbbbbbbb".into(),
+            name: "Plain".into(),
+            ..StreamPreset::new("")
+        };
+        let catalog = PresetsFile {
+            version: 1,
+            presets: vec![fast.clone(), plain.clone()],
+        };
+        let layer = |bound: Option<&str>, one_off: Option<&str>| {
+            let host = KnownHost {
+                name: "Den".into(),
+                addr: "10.0.0.2".into(),
+                fp_hex: "f00d".into(),
+                preset_id: bound.map(str::to_string),
+                ..Default::default()
+            };
+            let req = ConnectRequest {
+                host: HostTarget::from(&host),
+                preset: one_off.map(str::to_string),
+                ..Default::default()
+            };
+            bitrate_layer(&req, &KnownHosts { hosts: vec![host] }, &catalog)
+        };
+        assert_eq!(layer(None, None), BitrateLayer::Global);
+        let (fast_id, plain_id) = (Some("aaaaaaaaaaaa"), Some("bbbbbbbbbbbb"));
+        assert_eq!(layer(fast_id, None), BitrateLayer::Preset(fast));
+        assert_eq!(layer(plain_id, None), BitrateLayer::Ask(plain.clone()));
+        assert_eq!(layer(fast_id, Some("plain")), BitrateLayer::Ask(plain));
+        assert_eq!(layer(fast_id, Some("")), BitrateLayer::Global);
+        assert_eq!(layer(Some("deleted00000"), None), BitrateLayer::Global);
     }
 
     /// A title's binding sits between the one-off and the host's default: more specific

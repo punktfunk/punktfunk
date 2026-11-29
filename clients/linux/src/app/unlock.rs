@@ -4,7 +4,7 @@
 //! prompt's one switch is "Stay signed in on this device".
 
 use super::*;
-use pf_client_core::profiles;
+use pf_client_core::profiles::{self, Relisted};
 use pf_client_core::unlock::{self, Gate};
 use pf_l10n::{client, common};
 use punktfunk_core::quic::v2::msg::Zeroizing;
@@ -28,13 +28,13 @@ impl AppModel {
             return self.unlock_prompt(req, fp_hex, row.clone(), redial, error, sender);
         }
         sender.input(AppMsg::StartSession {
-            req,
+            key: req.card_key(),
             fp_hex,
             tofu: false,
-            opts: SpawnOpts {
+            dial: WhoPlays {
                 profile: Some(id),
                 redial,
-                ..SpawnOpts::default()
+                ..WhoPlays::default()
             },
         });
     }
@@ -83,22 +83,22 @@ impl AppModel {
         let key = req.card_key();
         self.flights.release(&key);
         self.hosts.emit(HostsMsg::SetSession(key, None));
-        let rows = listed.flatten().unwrap_or_default();
-        match profiles::find(&rows, &id) {
-            Some(row) => {
+        match profiles::relist(&id, || listed) {
+            Relisted::Listed(row) => {
                 let error = match unlock::after_refusal(row.unlock, None, sent, error) {
                     Gate::Prompt { error } => error,
                     Gate::Dial | Gate::Key => None,
                 };
-                self.unlock_prompt(req, fp_hex, row.clone(), false, error, sender)
+                self.unlock_prompt(req, fp_hex, *row, false, error, sender)
             }
-            None => self
-                .hosts
-                .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
-                    trust::connect_reject_message(
-                        punktfunk_core::reject::RejectReason::ProfileLocked,
-                    )
-                }))),
+            Relisted::Gone | Relisted::Unknown => {
+                self.hosts
+                    .emit(HostsMsg::ShowError(error.unwrap_or_else(|| {
+                        trust::connect_reject_message(
+                            punktfunk_core::reject::RejectReason::ProfileLocked,
+                        )
+                    })))
+            }
         }
     }
 
@@ -129,10 +129,10 @@ impl AppModel {
             };
             let msg = match made {
                 Ok(u) => AppMsg::StartSession {
-                    req: req.clone(),
+                    key: req.card_key(),
                     fp_hex: fp_hex.clone(),
                     tofu: false,
-                    opts: SpawnOpts {
+                    dial: WhoPlays {
                         profile: Some(Some(row.id.clone())),
                         redial,
                         unlock: Some(u),

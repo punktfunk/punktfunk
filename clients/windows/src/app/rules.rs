@@ -1,11 +1,9 @@
 //! The shell's decisions as plain functions over plain data: what holds the console back, how a
-//! link meets the shell, how an advert changes the host list, where Back leads, how the pane
-//! sits, what a key does. `mod.rs` owns the reactor wiring and calls these, so a table test pins
-//! each rule without a window.
+//! link meets the shell, where Back leads, how the pane sits, what a key does. `mod.rs` owns the
+//! reactor wiring and calls these, so a table test pins each rule without a window.
 
 use super::{Dest, Screen};
 use pf_client_core::deeplink::{self, DeepLink};
-use pf_client_core::discovery::{DiscoveredHost, DiscoveryEvent};
 use pf_l10n::client;
 
 /// Whether something holds the shell, so a controller connecting waits for the next first pad
@@ -52,43 +50,6 @@ pub(super) fn gate_link(url: &str, screen: &Screen, session_running: bool) -> Li
         Ok(_) if busy => LinkGate::Hold(client::link_session_running().into()),
         Ok(link) => LinkGate::Plan(link),
     }
-}
-
-/// Fold one discovery event into the live advert list: a refresh replaces its host in place
-/// (one entry per `key`), a goodbye or TTL expiry drops the advert by its mDNS `fullname`.
-pub(super) fn fold_advert(acc: &mut Vec<DiscoveredHost>, event: DiscoveryEvent) {
-    match event {
-        DiscoveryEvent::Resolved(h) => {
-            if let Some(e) = acc.iter_mut().find(|e| e.key == h.key) {
-                *e = h;
-            } else {
-                acc.push(h);
-            }
-        }
-        DiscoveryEvent::Removed { fullname } => acc.retain(|e| e.fullname != fullname),
-    }
-}
-
-/// The "Open this link?" body. It names the host and the game, because that is how someone
-/// tells their own shortcut from a link a web page handed them, and what the host set for it.
-pub(super) fn link_prompt(
-    name: &str,
-    addr: &str,
-    launch: Option<&str>,
-    overrides: Option<&pf_client_core::library::GameOverrides>,
-) -> String {
-    let mut s = client::link_confirm_asks(name, addr);
-    if let Some(id) = launch {
-        s.push_str("\n\n");
-        s.push_str(&client::link_confirm_launch(id));
-    }
-    if let Some(line) = overrides.and_then(pf_client_core::library::host_line) {
-        s.push_str("\n\n");
-        s.push_str(&line);
-    }
-    s.push_str("\n\n");
-    s.push_str(client::link_confirm_guessable());
-    s
 }
 
 /// Below this client width the pane leaves the page and opens over it.
@@ -218,78 +179,6 @@ mod tests {
         }
     }
 
-    fn host(key: &str, fullname: &str, addr: &str) -> DiscoveredHost {
-        DiscoveredHost {
-            key: key.into(),
-            fullname: fullname.into(),
-            name: key.into(),
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: String::new(),
-            pair: "required".into(),
-            mgmt_port: None,
-            mac: Vec::new(),
-            os: String::new(),
-            wire: Vec::new(),
-        }
-    }
-
-    fn addrs(acc: &[DiscoveredHost]) -> Vec<(&str, &str)> {
-        acc.iter()
-            .map(|h| (h.key.as_str(), h.addr.as_str()))
-            .collect()
-    }
-
-    #[test]
-    fn adverts_fold_by_key_and_drop_by_fullname() {
-        let mut acc = Vec::new();
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.1", "10.0.0.1")),
-        );
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("b", "b.1", "10.0.0.2")),
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.1"), ("b", "10.0.0.2")]);
-
-        // A refresh keeps the host's place and takes the new address.
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.1", "10.0.0.9")),
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.9"), ("b", "10.0.0.2")]);
-
-        // The same host under a new instance name replaces the old advert; the old name's
-        // goodbye then finds nothing to drop.
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Resolved(host("a", "a.2", "10.0.0.9")),
-        );
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "a.1".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("a", "10.0.0.9"), ("b", "10.0.0.2")]);
-
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "a.2".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("b", "10.0.0.2")]);
-        fold_advert(
-            &mut acc,
-            DiscoveryEvent::Removed {
-                fullname: "gone".into(),
-            },
-        );
-        assert_eq!(addrs(&acc), [("b", "10.0.0.2")]);
-    }
-
     const VALID: &str = "punktfunk://connect/Desk";
 
     #[test]
@@ -370,31 +259,6 @@ mod tests {
         assert_eq!(
             gate_link("punktfunk://pair", &Screen::Home, true),
             LinkGate::Hold(msg)
-        );
-    }
-
-    #[test]
-    fn the_link_prompt_names_the_host_and_the_game() {
-        assert_eq!(
-            link_prompt("Desk", "192.168.1.5", None, None),
-            "A link asks to connect to Desk (192.168.1.5).\n\nIt names the host by its label \
-             or address, which anything that can open a link could guess. Shortcuts made in \
-             Punktfunk name the host's id and connect without asking."
-        );
-        assert_eq!(
-            link_prompt("Desk", "192.168.1.5", Some("steam:570"), None),
-            "A link asks to connect to Desk (192.168.1.5).\n\nIt also asks the host to launch \
-             \u{201c}steam:570\u{201d}.\n\nIt names the host by its label or address, which \
-             anything that can open a link could guess. Shortcuts made in Punktfunk name the \
-             host's id and connect without asking."
-        );
-        let set = pf_client_core::library::GameOverrides {
-            lines: Some(1080),
-            ..Default::default()
-        };
-        assert!(
-            link_prompt("Desk", "192.168.1.5", Some("steam:570"), Some(&set))
-                .contains("\u{201d}.\n\nHost: 1080p\n\nIt names")
         );
     }
 

@@ -1,17 +1,17 @@
 //! The profile picker (`design/profiles-and-seats.md` §10): who plays on a paired host, asked
-//! before a connect and from a host card's "Switch profile…". The rule is
-//! `pf_client_core::profiles::picker_decision`; this file runs the fetch and draws the sheet.
+//! before a connect and from a host card's "Switch profile…". The step is
+//! `pf_client_core::profiles::ask`; this file runs the fetch and draws the sheet.
 //!
 //! The sheet is a [`sheet`] overlay like the Add host sheet, at root, so a worker thread can
 //! raise it over any screen. A profile whose seat is starting gets a second sheet of the same
 //! frame, [`SeatWait`].
 
 use super::style::*;
-use super::{unlock, AppCtx, AsyncSetState, Screen, Target};
-use crate::trust::KnownHosts;
+use super::{unlock, AppCtx, AsyncSetState, ConnectRequest, Screen};
 use pf_client_core::library::HostApi;
 use pf_client_core::orchestrate::HostTarget;
-use pf_client_core::profiles::{self, Decision, ListedProfile, ProfilePick, SeatGate};
+use pf_client_core::profiles::{self, Ask, ListedProfile, ProfilePick, Relisted, SeatGate};
+use pf_client_core::trust::KnownHost;
 use pf_fluent::Palette;
 use pf_l10n::{client, common};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
@@ -21,8 +21,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_reactor::*;
 
-/// How long a connect waits for the host's list before it dials as it would have.
-const FETCH_CUTOFF: Duration = Duration::from_secs(3);
 /// How long a picker waits for its pictures. One that lands later is there next time.
 const PICTURES_CUTOFF: Duration = Duration::from_secs(1);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -73,7 +71,7 @@ pub(crate) fn card_picture(
 /// The pictures `listed` names, as far as [`PICTURES_CUTOFF`] allows. Blocks.
 fn picker_pictures(
     ctx: &Arc<AppCtx>,
-    target: &Target,
+    target: &ConnectRequest,
     listed: Option<&[ListedProfile]>,
 ) -> HashMap<String, EncodedImage> {
     let rows = listed.into_iter().flatten();
@@ -122,7 +120,7 @@ impl PickerAsk {
     /// Reads the rows' pictures first, so a worker thread calls this. Blocks.
     fn new(
         ctx: &Arc<AppCtx>,
-        target: &Target,
+        target: &ConnectRequest,
         listed: Option<Vec<ListedProfile>>,
         saved: Option<ProfilePick>,
         gone: Option<String>,
@@ -176,32 +174,27 @@ impl SeatWait {
     }
 }
 
-/// Writes `pick` as `host`'s saved profile (`None` drops it), on the record its `fp_hex` and
-/// address resolve to. Every other field stays. A failure is only logged: it lands mid-connect,
-/// where the status line belongs to the connect, and a lost pick only means the picker asks again.
+/// Writes `pick` as `host`'s saved profile ([`profiles::save_pick`]). A failure is only logged:
+/// it lands mid-connect, where the status line belongs to the connect, and a lost pick only
+/// means the picker asks again.
 pub(crate) fn save_pick(host: &HostTarget, pick: Option<ProfilePick>) {
-    let r = KnownHosts::update(|known| {
-        if let Some(i) = known.resolve_index(host.fp_hex.as_deref(), &host.addr, host.port) {
-            known.hosts[i].profile = pick;
-        }
-    });
-    if let Err(e) = r {
+    if let Err(e) = profiles::save_pick(host, pick) {
         tracing::warn!(error = %format!("{e:#}"), "saving the profile pick");
     }
 }
 
-/// The host's list within [`FETCH_CUTOFF`]. `None`: it failed or came late.
+/// The host's list within [`profiles::ASK_BUDGET`]. `None`: it failed or came late.
 fn fetch(
     ctx: &AppCtx,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
 ) -> Option<Option<Vec<ListedProfile>>> {
     let mgmt = target
         .host
         .mgmt_port
         .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
-    let (addr, port) = (&target.host.addr, target.host.port);
-    profiles::fetch_within(addr, mgmt, port, &ctx.identity, pin, FETCH_CUTOFF)
+    let (addr, port, budget) = (&target.host.addr, target.host.port, profiles::ASK_BUDGET);
+    profiles::fetch_within(addr, mgmt, port, &ctx.identity, pin, budget)
 }
 
 fn open(ctx: &AppCtx, ask: PickerAsk) {
@@ -210,21 +203,15 @@ fn open(ctx: &AppCtx, ask: PickerAsk) {
     }
 }
 
-/// `id`'s row in `listed`, the list the id came from.
-fn row_of(listed: Option<&[ListedProfile]>, id: Option<&str>) -> Option<ListedProfile> {
-    listed?.iter().find(|p| Some(p.id.as_str()) == id).cloned()
-}
-
-/// The host's list again, for the profile it just refused as unknown: that profile's row, or
-/// `None` when the host no longer lists it. Blocks; run it off the UI thread.
+/// The host's list again, for profile `id` it just refused ([`profiles::relist`]). Blocks; run
+/// it off the UI thread.
 pub(crate) fn relisted(
     ctx: &AppCtx,
-    target: &Target,
+    target: &ConnectRequest,
     pin: Option<[u8; 32]>,
     id: &str,
-) -> Option<ListedProfile> {
-    let listed = fetch(ctx, target, pin)??;
-    profiles::find(&listed, id).cloned()
+) -> Relisted {
+    profiles::relist(id, || fetch(ctx, target, pin))
 }
 
 /// A settled profile's seat decides what the connect does (§9.2): a seat that plays goes
@@ -234,7 +221,7 @@ pub(crate) fn relisted(
 /// picker's click may call this.
 pub(crate) fn seat_then(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
@@ -316,13 +303,13 @@ pub(crate) fn seat_then(
         });
 }
 
-/// Before a connect to a paired host: ask who plays, then `go(profile id, unlock)` once that
-/// profile's seat and unlock allow it. Runs off the UI thread. A failed or late answer goes on
-/// with the link's `as=`, else the saved pick.
+/// Before a connect to `record`'s host: ask who plays ([`profiles::ask`]), then `go(profile id,
+/// unlock)` once that profile's seat and unlock allow it. Runs off the UI thread. The decision's
+/// saved pick is written first; the picker then saves the player's pick.
 pub(crate) fn then_connect(
     ctx: &Arc<AppCtx>,
-    target: Target,
-    saved: Option<ProfilePick>,
+    target: ConnectRequest,
+    record: Option<KnownHost>,
     pin: Option<[u8; 32]>,
     set_screen: &AsyncSetState<Screen>,
     set_status: &AsyncSetState<String>,
@@ -333,34 +320,22 @@ pub(crate) fn then_connect(
     let _ = std::thread::Builder::new()
         .name("pf-profiles".into())
         .spawn(move || {
-            let link = target.link_profile.clone();
-            let fetched = fetch(&ctx, &target, pin);
-            let d = match &fetched {
-                Some(listed) => {
-                    profiles::picker_decision(listed.as_deref(), saved.as_ref(), link.as_deref())
-                }
-                None => Decision {
-                    send: link.or_else(|| saved.as_ref().map(|p| p.id.clone())),
-                    remember: saved.clone(),
-                    ..Decision::default()
-                },
-            };
-            let listed = fetched.flatten();
-            if !d.picker {
-                if d.remember != saved {
-                    save_pick(&target.host, d.remember);
-                }
-                let row = row_of(listed.as_deref(), d.send.as_deref());
-                return seat_then(
-                    &ctx,
-                    target,
-                    pin,
-                    &set_screen,
-                    &set_status,
-                    row,
-                    move |unlock| go(d.send, unlock),
-                );
+            let saved = record.as_ref().and_then(|h| h.profile.clone());
+            let link = target.profile.as_deref();
+            let (ask, remember) =
+                profiles::ask(record.as_ref(), link, || fetch(&ctx, &target, pin));
+            // The decision's saved pick, whichever way it goes: a pick the host no longer
+            // lists is dropped as the picker opens.
+            if remember != saved {
+                save_pick(&target.host, remember);
             }
+            let (listed, gone) = match ask {
+                Ask::Dial { send, row } => {
+                    let go = move |unlock| go(send, unlock);
+                    return seat_then(&ctx, target, pin, &set_screen, &set_status, row, go);
+                }
+                Ask::Pick { listed, gone } => (listed, gone),
+            };
             let rows = listed.clone();
             let (ctx2, t, ss, st) = (
                 ctx.clone(),
@@ -370,13 +345,13 @@ pub(crate) fn then_connect(
             );
             let on_pick = move |p: ProfilePick| {
                 save_pick(&t.host, Some(p.clone()));
-                let row = row_of(rows.as_deref(), Some(&p.id));
+                let row = rows.into_iter().find(|r| r.id == p.id);
                 seat_then(&ctx2, t, pin, &ss, &st, row, move |unlock| {
                     go(Some(p.id), unlock)
                 });
             };
-            let cancel_to = Some(set_screen);
-            let ask = PickerAsk::new(&ctx, &target, listed, saved, d.gone, on_pick, cancel_to);
+            let (listed, cancel_to) = (Some(listed), Some(set_screen));
+            let ask = PickerAsk::new(&ctx, &target, listed, saved, gone, on_pick, cancel_to);
             open(&ctx, ask);
         });
 }
@@ -385,7 +360,7 @@ pub(crate) fn then_connect(
 /// `done` runs after it so the card can redraw.
 pub(crate) fn switch(
     ctx: &Arc<AppCtx>,
-    target: Target,
+    target: ConnectRequest,
     saved: Option<ProfilePick>,
     pin: Option<[u8; 32]>,
     done: impl FnOnce() + Send + 'static,

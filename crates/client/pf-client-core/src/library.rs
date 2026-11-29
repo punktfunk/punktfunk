@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 #[cfg(desktop)]
 use std::sync::{Arc, Mutex};
+#[cfg(any(desktop, test))]
+use std::time::Duration;
 #[cfg(desktop)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Matches host `mgmt::DEFAULT_PORT`. Discovered hosts override via mDNS `mgmt`
 /// TXT (`DiscoveredHost::mgmt_port`); a saved host that is not advertising falls
@@ -266,7 +268,7 @@ impl GameEntry {
 }
 
 /// Classified so the UI can tell "not paired" from "wrong pin" from "down".
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum LibraryError {
     /// Host rejected the client cert — this device is not on the paired list.
     NotPaired,
@@ -1200,6 +1202,134 @@ pub fn fetch_status(
     get_json::<HostStatus>(addr, mgmt_port, stream_port, identity, pin, path)
 }
 
+/// One step of a shelf's open, in the order [`open_shelf`] hands them out.
+#[derive(Debug)]
+pub enum ShelfStep<'a> {
+    /// The catalog this device last stored for the shelf, before the host is asked.
+    Cached(&'a [GameEntry]),
+    /// The host is being woken: after the first magic packet, then after each silent ask.
+    Waking,
+    /// The host's catalog, already stored on disk.
+    Live(&'a [GameEntry]),
+    /// What the host has up, read after its catalog.
+    Running(&'a [RunningGame]),
+    /// The host did not answer with a catalog; the cached shelf stays.
+    Offline(&'a LibraryError),
+    /// The host did not answer with a catalog, and none is cached.
+    Failed(&'a LibraryError),
+}
+
+/// What an open of a shelf reaches outside itself: the host, the magic packet and the clock.
+/// [`open_shelf`] hands in the real ones; the shelf table hands in a script.
+#[cfg(any(desktop, test))]
+struct ShelfIo<'o> {
+    /// The host's catalog, stored on disk when it answers.
+    catalog: &'o mut dyn FnMut() -> Result<Vec<GameEntry>, LibraryError>,
+    running: &'o mut dyn FnMut() -> Vec<RunningGame>,
+    /// A magic packet to these MACs.
+    packet: &'o mut dyn FnMut(&[String]),
+    /// How long the open has run.
+    elapsed: &'o mut dyn FnMut() -> Duration,
+    sleep: &'o mut dyn FnMut(Duration),
+}
+
+/// [`open_shelf`] over `io`. `cached` is the stored catalog; an empty one is none.
+#[cfg(any(desktop, test))]
+fn open_on(
+    host: &crate::connect::HostTarget,
+    cached: Option<Vec<GameEntry>>,
+    wake: bool,
+    io: ShelfIo<'_>,
+    each: &mut dyn FnMut(ShelfStep) -> bool,
+) {
+    use crate::connect::{WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS};
+    let cached = cached.filter(|games| !games.is_empty());
+    if let Some(games) = &cached {
+        if !each(ShelfStep::Cached(games)) {
+            return;
+        }
+    }
+    let waking = wake && !host.mac.is_empty();
+    if waking {
+        (io.packet)(&host.mac);
+        if !each(ShelfStep::Waking) {
+            return;
+        }
+    }
+    let resend = Duration::from_secs(WAKE_RESEND_SECS);
+    let mut sent = Duration::ZERO;
+    let answer = loop {
+        let e = match (io.catalog)() {
+            Ok(games) => break Ok(games),
+            Err(e) => e,
+        };
+        // A refusal stays a refusal however long it is asked: only silence is waited out.
+        let silent = matches!(e, LibraryError::Unreachable(_));
+        if !waking || !silent || (io.elapsed)() >= Duration::from_secs(WAKE_TIMEOUT_SECS) {
+            break Err(e);
+        }
+        if !each(ShelfStep::Waking) {
+            return;
+        }
+        if (io.elapsed)().saturating_sub(sent) >= resend {
+            (io.packet)(&host.mac);
+            sent = (io.elapsed)();
+        }
+        (io.sleep)(resend);
+    };
+    match &answer {
+        Ok(games) => {
+            if each(ShelfStep::Live(games)) {
+                each(ShelfStep::Running(&(io.running)()));
+            }
+        }
+        Err(e) if cached.is_some() => {
+            each(ShelfStep::Offline(e));
+        }
+        Err(e) => {
+            each(ShelfStep::Failed(e));
+        }
+    }
+}
+
+/// Open `host`'s shelf as `profile`, on this thread: the cached catalog first, then the host's,
+/// stored on disk, then what the host has up. With `wake` (Auto-wake) and a MAC on the target,
+/// a magic packet goes out first, and a silent host is asked again every [`WAKE_RESEND_SECS`]
+/// for [`WAKE_TIMEOUT_SECS`]; a refusal is asked once. `each` takes every step and returns
+/// `false` once a newer open owns the shelf, which ends this one.
+///
+/// [`WAKE_RESEND_SECS`]: crate::connect::WAKE_RESEND_SECS
+/// [`WAKE_TIMEOUT_SECS`]: crate::connect::WAKE_TIMEOUT_SECS
+#[cfg(desktop)]
+pub fn open_shelf(
+    host: &crate::connect::HostTarget,
+    profile: Option<&str>,
+    identity: &(String, String),
+    wake: bool,
+    mut each: impl FnMut(ShelfStep) -> bool,
+) {
+    let fp = host.pin();
+    let pin = fp.and_then(crate::trust::parse_hex32);
+    let mgmt = host.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT);
+    let cached = fp.and_then(|fp| crate::library_cache::load(fp, profile));
+    let started = Instant::now();
+    let io = ShelfIo {
+        catalog: &mut || {
+            let (games, served) = fetch_games(&host.addr, mgmt, host.port, identity, pin, profile)?;
+            // Stored before the shelf shows it: a title's launch reads its overrides from here.
+            if let Some(fp) = fp {
+                crate::library_cache::store(fp, served, &games);
+            }
+            Ok(games)
+        },
+        running: &mut || fetch_running(&host.addr, mgmt, host.port, identity, pin),
+        packet: &mut |macs| crate::wol::wake(macs, host.addr.parse().ok()),
+        elapsed: &mut || started.elapsed(),
+        sleep: &mut std::thread::sleep,
+    };
+    open_on(host, cached.map(|c| c.games), wake, io, &mut each);
+}
+
 /// A process-wide list per host fingerprint, so every tile, shelf and menu reading it
 /// agrees. [`FpCache::refresh`] fetches on a worker at most once a `ttl`, stamping the
 /// entry before the request so a hung host cannot spawn a worker per tick.
@@ -1324,6 +1454,23 @@ pub fn now_playing(fp_hex: &str) -> String {
 pub fn refresh_running(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &str) {
     let ports = (mgmt_port, stream_port);
     RUNNING.refresh(addr, ports, fp_hex, fetch_running, RunningGame::is_up);
+}
+
+/// Keep each paired host that `online` says answers warm: its own actions, its screens and
+/// what it has up, asked at the port `mgmt_port` names, so a menu, a page or a status is built
+/// from a settled answer. Every cache is TTL-gated and fetches on a worker.
+#[cfg(desktop)]
+pub fn refresh_host_state(
+    hosts: &[crate::trust::KnownHost],
+    online: impl Fn(&crate::trust::KnownHost) -> bool,
+    mgmt_port: impl Fn(&crate::trust::KnownHost) -> u16,
+) {
+    for k in hosts.iter().filter(|k| k.paired && online(k)) {
+        let mgmt = mgmt_port(k);
+        crate::host_actions::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        crate::display_targets::refresh(&k.addr, mgmt, k.port, &k.fp_hex);
+        refresh_running(&k.addr, mgmt, k.port, &k.fp_hex);
+    }
 }
 
 /// What this host last said it has up, from the [`refresh_running`] cache.
@@ -1658,6 +1805,150 @@ mod tests {
 
     fn row(json: &str) -> RunningGame {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// One open over a scripted host: each ask takes 8 s and pops the next answer (`Ok(n)` is a
+    /// catalog of `n` titles), a sleep moves the clock, and `each` refuses its call number
+    /// `stop`, counted from 0. The steps seen, a repeat shown once, the asks made, and the second
+    /// each packet went out at.
+    fn open_script(
+        cached: Option<usize>,
+        (wake, mac): (bool, bool),
+        answers: Vec<Result<usize, LibraryError>>,
+        stop: Option<usize>,
+    ) -> (Vec<String>, usize, Vec<u64>) {
+        let titles = |n: usize| -> Vec<GameEntry> {
+            let title =
+                |i| serde_json::json!({"id": format!("t{i}"), "store": "steam", "title": "T"});
+            (0..n)
+                .map(|i| serde_json::from_value(title(i)).unwrap())
+                .collect()
+        };
+        let mut host = crate::connect::HostTarget::typed("Desk".into(), "10.0.0.5".into(), 47984);
+        if mac {
+            host.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+        }
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut answers = std::collections::VecDeque::from(answers);
+        let (mut asks, mut packets, mut steps, mut calls) = (0, Vec::new(), Vec::new(), 0);
+        let io = ShelfIo {
+            catalog: &mut || {
+                asks += 1;
+                clock.set(clock.get() + Duration::from_secs(8));
+                answers
+                    .pop_front()
+                    .expect("an answer for each ask")
+                    .map(titles)
+            },
+            running: &mut || vec![row(r#"{"app_id":"t0","state":"running"}"#)],
+            // The packet goes to the MACs of the target the shelf opens (d6601f7ebc).
+            packet: &mut |macs| {
+                assert_eq!(macs, host.mac);
+                packets.push(clock.get().as_secs());
+            },
+            elapsed: &mut || clock.get(),
+            sleep: &mut |d| clock.set(clock.get() + d),
+        };
+        open_on(&host, cached.map(titles), wake, io, &mut |step| {
+            let label = match step {
+                ShelfStep::Cached(g) => format!("cached {}", g.len()),
+                ShelfStep::Waking => "waking".into(),
+                ShelfStep::Live(g) => format!("live {}", g.len()),
+                ShelfStep::Running(r) => format!("running {}", r.len()),
+                ShelfStep::Offline(_) => "offline".into(),
+                ShelfStep::Failed(_) => "failed".into(),
+            };
+            if steps.last() != Some(&label) {
+                steps.push(label);
+            }
+            calls += 1;
+            stop != Some(calls - 1)
+        });
+        (steps, asks, packets)
+    }
+
+    /// Every open of a shelf, against a host that answers, stays silent or refuses. A row: why,
+    /// the cached titles, (Auto-wake, a MAC), the host's answers, the step a newer open refuses,
+    /// then the steps seen, the asks and the second each packet went out at.
+    #[test]
+    fn open_shelf_table() {
+        let silent = || Err(LibraryError::Unreachable("no route to host".into()));
+        let (off, on, no_mac) = ((false, true), (true, true), (true, false));
+        let rows = vec![
+            (
+                "the cached shelf, then the host's, then what it has up",
+                (Some(2), off, vec![Ok(3)], None),
+                (vec!["cached 2", "live 3", "running 1"], 1, vec![]),
+            ),
+            (
+                "Auto-wake off: no packet, one ask, the cached shelf stays (7d3e2605d8)",
+                (Some(2), off, vec![silent()], None),
+                (vec!["cached 2", "offline"], 1, vec![]),
+            ),
+            (
+                "no MAC: no packet, one ask",
+                (None, no_mac, vec![silent()], None),
+                (vec!["failed"], 1, vec![]),
+            ),
+            (
+                "an empty cache is no cache",
+                (Some(0), off, vec![silent()], None),
+                (vec!["failed"], 1, vec![]),
+            ),
+            (
+                "a silent waking host is asked across the wake window",
+                (Some(1), on, (0..7).map(|_| silent()).collect(), None),
+                (
+                    vec!["cached 1", "waking", "offline"],
+                    7,
+                    vec![0, 8, 22, 36, 50, 64, 78],
+                ),
+            ),
+            (
+                "a waking host that answers fills the shelf",
+                (Some(1), on, vec![silent(), silent(), Ok(4)], None),
+                (
+                    vec!["cached 1", "waking", "live 4", "running 1"],
+                    3,
+                    vec![0, 8, 22],
+                ),
+            ),
+            (
+                "a refusal is not waited out",
+                (None, on, vec![Err(LibraryError::NotPaired)], None),
+                (vec!["waking", "failed"], 1, vec![0]),
+            ),
+            (
+                "an error status is not waited out either",
+                (Some(1), on, vec![Err(LibraryError::Http(500))], None),
+                (vec!["cached 1", "waking", "offline"], 1, vec![0]),
+            ),
+            (
+                "a newer open ends this one before it asks",
+                (Some(2), on, vec![], Some(0)),
+                (vec!["cached 2"], 0, vec![]),
+            ),
+            (
+                "a newer open ends a wait before its first ask",
+                (None, on, vec![], Some(0)),
+                (vec!["waking"], 0, vec![0]),
+            ),
+            (
+                "a newer open ends a wait between its asks",
+                (None, on, vec![silent()], Some(1)),
+                (vec!["waking"], 1, vec![0]),
+            ),
+            (
+                "a newer open drops what the host has up (3aa204daa2)",
+                (None, off, vec![Ok(2)], Some(0)),
+                (vec!["live 2"], 1, vec![]),
+            ),
+        ];
+        for (why, (cached, wake, answers, stop), (steps, asks, packets)) in rows {
+            let steps = steps.into_iter().map(String::from).collect();
+            let seen = open_script(cached, wake, answers, stop);
+            assert_eq!(seen, (steps, asks, packets), "{why}");
+        }
     }
 
     /// Only a game this device launched and still streams is the in-stream End game's.

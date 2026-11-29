@@ -35,6 +35,7 @@
 	"desktop_speedtest_live_goodput": "Chart legend: the throughput while it is measured.",
 	"desktop_speedtest_legend_measured": "Chart legend: the final measured throughput.",
 	"desktop_speedtest_save_failed": "Notice. {reason} is an English error from the file system.",
+	"desktop_speedtest_stream_running": "Toast when the player asks for a speed test while a stream runs on this device; the test needs the network to itself.",
 	"desktop_lib_pair_to_browse": "Toast. {host}: the host's name.",
 	"desktop_lib_failed_pin": "Library error page. {host}: the host's name.",
 	"desktop_lib_failed_not_paired": "Library error page. {host}: the host's name.",

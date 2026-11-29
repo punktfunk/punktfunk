@@ -3,6 +3,7 @@
 
 use crate::trust::Settings;
 use pf_client_core::audio_format::surround_over_limit;
+pub use pf_client_core::audio_format::AUDIO_CHANNELS;
 pub use pf_client_core::session::AUDIO_FORMATS;
 use pf_client_core::settings::{MouseMode, TouchMode};
 use pf_client_core::trust::{HudCorner, StatsVerbosity};
@@ -17,13 +18,12 @@ pub fn texts(table: &[Text]) -> Vec<&'static str> {
     table.iter().map(|t| t()).collect()
 }
 
+pub use pf_client_core::settings::{CODECS, REFRESH};
+/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
+pub use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 /// Sizes by family; the Resolution row lists one family at a time behind the Aspect row.
 /// `(0, 0)` = the native size of the monitor the window is on, resolved at connect.
 pub use punktfunk_core::resolutions::{aspect_of, nearest, ASPECTS};
-/// `0` = the monitor's native refresh, resolved at connect.
-pub const REFRESH: &[u32] = &[0, 30, 60, 90, 120, 144, 165, 240];
-/// Render-scale multipliers. `1.0` = Native; applied at connect and each match-window resize.
-pub use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
 
 /// Where each picker sits for a given settings snapshot. Factored out because two places need
 /// exactly this: seeding the dialog, and putting ONE row back to the inherited value when its
@@ -73,7 +73,7 @@ pub mod index {
     }
 
     pub fn codec(s: &Settings) -> u32 {
-        CODECS.iter().position(|&c| c == s.codec).unwrap_or(0) as u32
+        CODECS.iter().position(|&(c, _)| c == s.codec).unwrap_or(0) as u32
     }
 
     pub fn compositor(s: &Settings) -> u32 {
@@ -104,12 +104,12 @@ pub mod index {
             .unwrap_or(0) as u32
     }
 
+    /// A count the table lacks reads as stereo, its first row.
     pub fn surround(s: &Settings) -> u32 {
-        match s.audio_channels {
-            6 => 1,
-            8 => 2,
-            _ => 0,
-        }
+        AUDIO_CHANNELS
+            .iter()
+            .position(|&(n, _)| n == s.audio_channels)
+            .unwrap_or(0) as u32
     }
 
     /// An unknown stored value (a newer client's row, via a shared preset) reads as row 0 —
@@ -218,17 +218,6 @@ pub const COMPOSITORS: &[&str] = &[
     "umbriel",
     "wlroots",
     "gamescope",
-];
-/// Codec setting values (persisted) paired with their display labels below. PyroWave is
-/// preference-only by design (`Settings::preferred_codec`) — the ladder falls back to
-/// HEVC when either side can't do it.
-pub const CODECS: &[&str] = &["auto", "hevc", "h264", "av1", "pyrowave"];
-pub const CODEC_LABELS: &[Text] = &[
-    client::player_codec_auto,
-    || "HEVC",
-    || "H.264",
-    || "AV1",
-    client::player_codec_pyrowave,
 ];
 // Stored decoder-preference values. `pf_client_core::video::migrate_decoder_pref` maps an
 // older bare "vulkan"/"vaapi" onto its `native-*` entry; `pages::display` applies it before
@@ -346,7 +335,7 @@ pub fn resolution_names(family: usize) -> Vec<String> {
 /// The SELECTED codec explained: the PyroWave entry is the one that needs its trade-off
 /// spelled out.
 pub fn codec_caption(i: u32) -> &'static str {
-    if CODECS.get(i as usize) == Some(&"pyrowave") {
+    if CODECS.get(i as usize).map(|c| c.0) == Some("pyrowave") {
         client::player_codec_pyrowave_hint()
     } else {
         client::player_codec_hint()

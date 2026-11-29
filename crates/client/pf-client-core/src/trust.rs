@@ -30,20 +30,24 @@ pub use crate::settings::{
 };
 pub(crate) use hosts::StoreLock;
 pub use hosts::{
-    add_host, learn_from_advert, learn_mgmt_port_by_fp, persist_host, rekey_addr, same_pin,
-    save_paired, touch_last_used, AddOutcome, FieldError, FileStamp, HostEdit, HostField,
-    KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
+    add_host, learn_from_advert, learn_from_adverts, learn_mgmt_port_by_fp, persist_host,
+    rekey_addr, same_pin, save_paired, touch_last_used, AddOutcome, FieldError, FileStamp,
+    HostEdit, HostField, KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{
-    device_code, device_name, load_or_create_identity, pair_and_save, pair_with_host,
-    request_access_to_host, REQUEST_ACCESS_TIMEOUT,
+    answered_as, device_code, device_name, listed_at, load_or_create_identity, pair_and_save,
+    request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,
 };
+#[cfg(desktop)]
+pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]
-pub use probe::{probe_known, probe_one, probe_reachable_many, PROBE_INTERVAL, PROBE_TIMEOUT};
+pub use probe::{
+    probe_known, probe_one, probe_reachable_many, Presence, PROBE_INTERVAL, PROBE_TIMEOUT,
+};
 pub use punktfunk_core::fp::{grouped, hex, parse_hex32};
 
 /// Load a client JSON file, or `T::default()`.

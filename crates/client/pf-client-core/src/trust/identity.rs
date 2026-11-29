@@ -1,10 +1,14 @@
 //! This client's mTLS identity: the key pair it presents, the owner-only key file, the
-//! label hosts file it under, and the SPAKE2 PIN ceremony that pins a host.
+//! label hosts file it under, and the two ways a host is paired, the SPAKE2 PIN ceremony
+//! ([`pair_and_save`]) and a request for access ([`request_access_and_save`]), each ending in
+//! its save.
 
-use super::{config_dir, save_paired, Paired, StoreLock};
+use super::{config_dir, same_pin, save_paired, KnownHost, KnownHosts, Paired, StoreLock};
+use crate::connect::{CardKey, HostTarget};
 use anyhow::{anyhow, Context as _, Result};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::quic::endpoint;
+use punktfunk_core::PunktfunkError;
 
 /// Persistent mTLS identity, generated once and presented on every connect.
 ///
@@ -139,7 +143,7 @@ pub fn device_name() -> String {
 
 /// SPAKE2 PIN ceremony. `device_name` is the label the host stores; 90 s covers a
 /// human-typed PIN. Returns the verified host certificate fingerprint.
-pub fn pair_with_host(
+fn pair_with_host(
     addr: &str,
     port: u16,
     identity: &(String, String),
@@ -156,19 +160,46 @@ pub fn pair_with_host(
     )
 }
 
-/// [`pair_with_host`], then [`save_paired`] under `name` with `mac`. `Err` is the ceremony's;
-/// a failed save is [`Paired::saved`].
+/// The PIN ceremony at the address the hosts in `at` share, then [`save_paired`] under the
+/// name and MACs of the one that answered ([`answered_as`]). A front-end passes the host the
+/// player picked; the console passes every host its list shows at that address. `Err` is the
+/// ceremony's; a failed save is [`Paired::saved`].
 pub fn pair_and_save(
-    addr: &str,
-    port: u16,
+    at: &[HostTarget],
     identity: &(String, String),
     pin: &str,
     device_name: &str,
-    name: &str,
-    mac: &[String],
-) -> std::result::Result<Paired, punktfunk_core::PunktfunkError> {
-    pair_with_host(addr, port, identity, pin, device_name)
-        .map(|fp| save_paired(name, addr, port, fp, mac))
+) -> std::result::Result<Paired, PunktfunkError> {
+    let first = at.first().ok_or(PunktfunkError::InvalidArg("host"))?;
+    let fp = pair_with_host(&first.addr, first.port, identity, pin, device_name)?;
+    let host = answered_as(at, &punktfunk_core::fp::hex(&fp)).unwrap_or(first);
+    Ok(save_target(host, fp))
+}
+
+/// Which of the hosts listed at one address a pairing reached, by the fingerprint that
+/// answered: the one pinned to it, else the first with no pin, else the first. Both OS
+/// installs of a dual-boot box answer at one address, so the answer picks, not the order.
+pub fn answered_as<'a>(at: &'a [HostTarget], fp_hex: &str) -> Option<&'a HostTarget> {
+    let pinned = |h: &&HostTarget| same_pin(h.pin_or_empty(), fp_hex) == Some(true);
+    (at.iter().find(pinned))
+        .or_else(|| at.iter().find(|h| h.pin().is_none()))
+        .or_else(|| at.first())
+}
+
+/// `picked`, then every other saved host at its address: the hosts a PIN pairing started from
+/// `picked` may reach. Listed, the other OS of a dual-boot box is saved as itself and keeps its
+/// name. A fingerprint no listed host holds is saved under `picked`'s name.
+pub fn listed_at(known: &KnownHosts, picked: &HostTarget) -> Vec<HostTarget> {
+    let key = CardKey::of_target(picked);
+    let other =
+        |h: &&KnownHost| h.addr == picked.addr && h.port == picked.port && CardKey::of(h) != key;
+    let others = known.hosts.iter().filter(other).map(HostTarget::from);
+    std::iter::once(picked.clone()).chain(others).collect()
+}
+
+/// [`save_paired`] of `host` under its name, address and MACs.
+fn save_target(host: &HostTarget, fp: [u8; 32]) -> Paired {
+    save_paired(&host.name, &host.addr, host.port, fp, &host.mac)
 }
 
 /// The host waits `PENDING_APPROVAL_WAIT` for its operator to decide; this outlasts it so the
@@ -186,7 +217,7 @@ pub fn device_code(identity: &(String, String)) -> Option<String> {
 /// refuses it. `pin` is the fingerprint the host must show: a host that advertised none pairs
 /// by PIN. Setting `cancel` withdraws the request. Returns the host certificate fingerprint.
 /// Never streams.
-pub fn request_access_to_host(
+fn request_access_to_host(
     addr: &str,
     port: u16,
     identity: &(String, String),
@@ -205,9 +236,79 @@ pub fn request_access_to_host(
     )
 }
 
+/// [`request_access_to_host`] for `host`'s pin, then [`save_paired`] under its name and MACs.
+/// A host without a pin that parses is refused, as `fingerprint`. An approval that arrives
+/// after `cancel` is set ends as the withdrawn request does, unsaved.
+pub fn request_access_and_save(
+    host: &HostTarget,
+    identity: &(String, String),
+    device_name: &str,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> std::result::Result<Paired, PunktfunkError> {
+    let pin = (host.pin().and_then(punktfunk_core::fp::parse_hex32))
+        .ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
+    let asked = cancel.clone();
+    let fp = request_access_to_host(&host.addr, host.port, identity, pin, device_name, asked)?;
+    if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+        return Err(PunktfunkError::Timeout);
+    }
+    Ok(save_target(host, fp))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pairing at a dual-boot box's address saves the install that answered: the host pinned
+    /// to its fingerprint, else the one with no pin, else the host the player picked.
+    #[test]
+    fn a_pairing_saves_the_host_that_answered() {
+        let (linux, windows) = ("ab".repeat(32), "cd".repeat(32));
+        let at = |name: &str, pin: &str| {
+            HostTarget::typed(name.into(), "10.0.0.2".into(), 9777).dialing(pin)
+        };
+        let named = |list: &[HostTarget], fp: &str| answered_as(list, fp).map(|h| h.name.clone());
+        let listed = [
+            at("Linux", &linux),
+            at("Typed", ""),
+            at("Windows", &windows),
+        ];
+        assert_eq!(named(&listed, &windows).as_deref(), Some("Windows"));
+        assert_eq!(named(&listed, &"ef".repeat(32)).as_deref(), Some("Typed"));
+        let picked = [at("Linux", &linux)];
+        assert_eq!(named(&picked, &windows).as_deref(), Some("Linux"));
+        assert_eq!(named(&[], &windows), None);
+    }
+
+    /// A PIN pairing started from one OS's card of a dual-boot box, while the other OS
+    /// answers, saves that other OS under its own name. A fingerprint nobody saved takes the
+    /// picked card's name, and a host at another address is never a candidate.
+    #[test]
+    fn a_pairing_is_handed_every_saved_host_at_its_address() {
+        let (linux, windows, den) = ("ab".repeat(32), "cd".repeat(32), "ef".repeat(32));
+        let saved = |name: &str, addr: &str, fp: &str| KnownHost {
+            name: name.into(),
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: fp.into(),
+            ..Default::default()
+        };
+        let known = KnownHosts {
+            hosts: vec![
+                saved("Linux", "10.0.0.2", &linux),
+                saved("Windows", "10.0.0.2", &windows),
+                saved("Den", "10.0.0.5", &den),
+            ],
+        };
+        let picked = HostTarget::from(&known.hosts[0]);
+        let at = listed_at(&known, &picked);
+        let names: Vec<&str> = at.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Linux", "Windows"]);
+        let named = |fp: &str| answered_as(&at, fp).map(|h| h.name.as_str());
+        assert_eq!(named(&windows), Some("Windows"));
+        assert_eq!(named(&linux), Some("Linux"));
+        assert_eq!(named(&"12".repeat(32)), Some("Linux"));
+    }
 
     /// An identity is generated once and kept. A key cut short by a crash is replaced by
     /// a whole pair instead of being returned for every connect to fail on.

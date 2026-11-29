@@ -2,7 +2,8 @@
 //! action.
 //!
 //! - `model.rs`: [`Trigger`], [`Action`], [`Binding`] and the `shortcuts` settings blob
-//!   ([`Shortcuts::parse`] never fails), plus the editor's [`Shortcuts::validate`].
+//!   ([`Shortcuts::parse`] never fails), plus the editors' [`Shortcuts::validate`] and
+//!   [`with_button`].
 //! - `defaults.rs`: each [`Client`]'s rows when the blob is empty ([`resolve`]).
 //! - `engine.rs`: the pure state machine that holds back, forwards and fires ([`Engine`]).
 //! - `rows.rs`: what the Shortcuts screen and the in-stream hints draw ([`Shortcuts::rows`]).
@@ -20,8 +21,8 @@ mod tests;
 pub use defaults::{defaults, resolve};
 pub use engine::{Engine, Event, Out, Phase, HOLD, KEY_TAP, TAP_PRESS};
 pub use model::{
-    button_bit, button_name, Action, ActionKind, Binding, Conflict, Device, Shortcuts, Trigger,
-    BUTTONS, MODIFIERS,
+    button_bit, button_name, with_button, Action, ActionKind, Binding, Conflict, Device, Shortcuts,
+    Trigger, BUTTONS, MODIFIERS,
 };
 pub use rows::{groups, Gesture, Group, Item, Kind, Press};
 

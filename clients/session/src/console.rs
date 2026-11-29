@@ -19,11 +19,11 @@
 use crate::session_main::{
     arg_flag, arg_value, fullscreen_mode, parse_host_port, session_params, stats_tier, window_pos,
 };
+use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, PadReading};
-use pf_client_core::orchestrate::{
-    self, emit, exit, SessionLine, WakeOutcome, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
-};
-use pf_client_core::{discovery, hide, library, profiles, start, trust, wol};
+use pf_client_core::library::ShelfStep;
+use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
@@ -32,8 +32,7 @@ use pf_console_ui::{
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
 use punktfunk_core::input::gamepad as wire;
-use std::collections::{HashMap, VecDeque};
-use std::net::Ipv4Addr;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -90,18 +89,11 @@ fn console_entry(
         },
         None => {
             let settings = settings();
-            let (default, source) = start::default_host_with_source(&settings, known);
-            tracing::info!(
-                start_in = start::StartIn::parse(&settings.start_in).as_str(),
-                default = default.map_or("none", |i| known.hosts[i].name.as_str()),
-                source = source.as_str(),
-                "console start"
-            );
             let row = |i: usize| {
                 let k = &known.hosts[i];
                 Box::new(seed_row(Some(k), &k.addr, k.port))
             };
-            let entry = match start::start_screen(&settings, known) {
+            let entry = match start::start_screen_logged(&settings, known, "console") {
                 start::Start::Hosts => ConsoleEntry::Home,
                 start::Start::Library(i) => ConsoleEntry::Library(row(i)),
                 start::Start::Stream(i) => ConsoleEntry::Stream(row(i)),
@@ -415,22 +407,6 @@ pub fn run(target: Option<&str>) -> u8 {
     }
 }
 
-/// A console row key → its index in the known-hosts store. The key is the pinned
-/// fingerprint when there is one, else `addr:port` (see the row builder) — which names
-/// the placeholder there, never a record pinned at that address. A pinned CARD's key
-/// carries the preset id past a NUL, dropped here: a card sends the key it shows.
-fn index_for_key(known: &trust::KnownHosts, key: &str) -> Option<usize> {
-    let key = key.split('\0').next().unwrap_or(key);
-    known
-        .hosts
-        .iter()
-        .position(|h| !h.fp_hex.is_empty() && h.fp_hex == key)
-        .or_else(|| {
-            let (addr, port) = key.rsplit_once(':')?;
-            known.placeholder_at(addr, port.parse().ok()?)
-        })
-}
-
 fn host_display_name(name: &str, addr: &str) -> String {
     if name.trim().is_empty() {
         addr.to_string()
@@ -444,10 +420,18 @@ fn host_display_name(name: &str, addr: &str) -> String {
 /// the refresh tick fills both in once the host answers. This device's own host is so from
 /// the first verdict this process has.
 fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
+    let typed = || {
+        CardKey::of_target(&orchestrate::HostTarget::typed(
+            addr.into(),
+            addr.into(),
+            port,
+        ))
+    };
     HostRow {
         key: k
-            .filter(|h| !h.fp_hex.is_empty())
-            .map_or_else(|| format!("{addr}:{port}"), |h| h.fp_hex.clone()),
+            .map_or_else(typed, trust::KnownHost::card_key)
+            .as_str()
+            .into(),
         id: k.and_then(|h| h.id.clone()),
         name: k
             .map(|h| host_display_name(&h.name, &h.addr))
@@ -521,11 +505,12 @@ impl Service {
                     bus,
                     identity,
                     seed,
-                    discovered: HashMap::new(),
-                    probed: Arc::new(Mutex::new(HashMap::new())),
+                    discovered: discovery::Adverts::default(),
+                    swept: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
                     wake_cancel: None,
+                    woken: WokenSlot::default(),
                     pair_gen: Arc::new(AtomicU64::new(0)),
                     rescan: None,
                     stores: Stores::default(),
@@ -557,15 +542,17 @@ struct ServiceState {
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
     seed: Option<HostRow>,
-    discovered: HashMap<String, discovery::DiscoveredHost>,
-    /// Probe results by row key, written by sweep threads.
-    probed: Arc<Mutex<HashMap<String, bool>>>,
+    discovered: discovery::Adverts,
+    /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
+    /// Written by the sweep's thread.
+    swept: Arc<Mutex<(trust::Presence, Option<CardKey>)>>,
     probe_inflight: Arc<AtomicBool>,
     /// When the last sweep ran; `None` runs one on the next tick. Never an instant in the
     /// past: Windows' clock starts at boot, and subtracting past it panics.
     last_probe: Option<Instant>,
     /// Cancels the active wake thread (it owns the model's wake status).
     wake_cancel: Option<Arc<AtomicBool>>,
+    woken: WokenSlot,
     /// Bumped per pairing. A ceremony the player left still persists, but only the
     /// newest one writes the shared phase.
     pair_gen: Arc<AtomicU64>,
@@ -577,6 +564,52 @@ struct ServiceState {
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
+}
+
+/// At most one sweep in flight. The flag is set while one runs and cleared when its thread
+/// ends, panics or never starts.
+struct InFlight(Arc<AtomicBool>);
+
+impl InFlight {
+    /// Run `sweep` on a thread of its own, unless another holds `flag`.
+    fn run(flag: &Arc<AtomicBool>, sweep: impl FnOnce() + Send + 'static) {
+        if flag.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let flight = InFlight(flag.clone());
+        let thread = std::thread::Builder::new().name("punktfunk-probe".into());
+        let _ = thread.spawn(move || {
+            let _flight = flight;
+            sweep();
+        });
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A woken host's online status on its way from its wake thread to the shell. The shell dials
+/// the row the status names and reads the rows before the status each frame, so the status
+/// goes out one service pass after the rows that carry the address the host answered at.
+#[derive(Default)]
+struct WokenSlot {
+    /// Written by the wake thread once the store holds the address the host answered at.
+    from_wake: Arc<Mutex<Option<WakeStatus>>>,
+    /// Taken in the last pass, whose rows carry its address.
+    held: Option<WakeStatus>,
+}
+
+impl WokenSlot {
+    /// One service pass: the status the published rows already carry, and whether a new one
+    /// came, which needs this pass to publish rows.
+    fn pass(&mut self) -> (Option<WakeStatus>, bool) {
+        let ready = self.held.take();
+        self.held = self.from_wake.lock().unwrap().take();
+        (ready, self.held.is_some())
+    }
 }
 
 /// The saved hosts and the preset catalog as last read. Each is read again only when its file
@@ -635,9 +668,20 @@ impl ServiceState {
                 self.stores.forget();
             }
 
+            // A wake that ended online: its rows go out first, its status a pass later. A
+            // cancelled wake's status goes nowhere.
+            let (online, fresh) = self.woken.pass();
+            if let Some(w) = online.filter(|_| self.wake_cancel.is_some()) {
+                self.console.set_wake(Some(w));
+            }
+            if fresh {
+                self.stores.forget();
+                dirty = true;
+            }
+
             let probe_due = self
                 .last_probe
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
+                .is_none_or(|t| t.elapsed() >= trust::PROBE_INTERVAL);
             if dirty || probe_due || last_rows.elapsed() >= Duration::from_millis(500) {
                 self.publish_rows(probe_due);
                 last_rows = Instant::now();
@@ -653,23 +697,15 @@ impl ServiceState {
     /// An advert came or went: the list moves, and each saved host may learn from it.
     fn on_discovery(&mut self, ev: discovery::DiscoveryEvent) {
         self.learn_due = true;
-        match ev {
-            discovery::DiscoveryEvent::Resolved(host) => {
-                self.discovered.insert(host.fullname.clone(), host);
-            }
-            discovery::DiscoveryEvent::Removed { fullname } => {
-                self.discovered.remove(&fullname);
-            }
-        }
+        discovery::fold(&mut self.discovered, ev);
     }
 
-    /// Rebuild the list for the shell, and on a due tick run the 10 s reachability sweep —
-    /// saved hosts that don't advertise (routed / multicast-filtered networks) still get honest
-    /// presence pips. The sweep reuses this tick's list rather than building two more.
+    /// Rebuild the list for the shell. On a due tick, one every `trust::PROBE_INTERVAL`, run the
+    /// reachability sweep and keep each paired host that answered warm.
     fn publish_rows(&mut self, probe_due: bool) {
         let rows = self.rows();
         if std::mem::take(&mut self.learn_due) {
-            self.learn_from_adverts();
+            trust::learn_from_adverts(&self.stores.known, &self.discovered);
         }
         if probe_due {
             self.last_probe = Some(Instant::now());
@@ -706,7 +742,9 @@ impl ServiceState {
                 fp_hex,
                 id,
             } => self.wake_profile(addr, mgmt, fp_hex, id),
-            ConsoleCmd::SetProfile { key, profile } => self.set_profile(key, profile),
+            ConsoleCmd::SetProfile { key, profile } => {
+                self.set_profile(CardKey::parse(&key), profile)
+            }
             ConsoleCmd::SendLogs {
                 addr,
                 mgmt,
@@ -779,13 +817,12 @@ impl ServiceState {
                 pin,
                 device_name,
                 req,
-            } => self.run_pairing(
-                addr,
-                port,
-                req,
-                trust::pair_error_message,
-                move |a, p, id| trust::pair_with_host(a, p, id, &pin, &device_name),
-            ),
+            } => {
+                let at = self.listed_at(&addr, port);
+                self.run_pairing(req, trust::pair_error_message, move |id| {
+                    trust::pair_and_save(&at, id, &pin, &device_name)
+                })
+            }
             ConsoleCmd::RequestAccess {
                 addr,
                 port,
@@ -793,20 +830,15 @@ impl ServiceState {
                 device_name,
                 req,
             } => {
-                let pin = trust::parse_hex32(&fp_hex);
-                self.run_pairing(
-                    addr,
-                    port,
-                    req,
-                    trust::access_error_message,
-                    // The console offers a request only for a host that advertised a fingerprint.
-                    move |a, p, id| match pin {
-                        Some(pin) => {
-                            trust::request_access_to_host(a, p, id, pin, &device_name, None)
-                        }
-                        None => Err(punktfunk_core::PunktfunkError::InvalidArg("fingerprint")),
-                    },
-                )
+                // A request pins `fp_hex`, so the host that answers is named before it goes out.
+                let at = self.listed_at(&addr, port);
+                let Some(host) = trust::answered_as(&at, &fp_hex).map(|h| h.dialing(&fp_hex))
+                else {
+                    return;
+                };
+                self.run_pairing(req, trust::access_error_message, move |id| {
+                    trust::request_access_and_save(&host, id, &device_name, None)
+                })
             }
             ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
             ConsoleCmd::UpdateHost {
@@ -814,14 +846,14 @@ impl ServiceState {
                 name,
                 addr,
                 port,
-            } => self.update_host(key, name, addr, port),
-            ConsoleCmd::ForgetHost { key } => self.forget_host(key),
-            ConsoleCmd::UnpairHost { key } => self.unpair_host(key),
+            } => self.update_host(CardKey::parse(&key), name, addr, port),
+            ConsoleCmd::ForgetHost { key } => self.forget_host(CardKey::parse(&key)),
+            ConsoleCmd::UnpairHost { key } => self.unpair_host(CardKey::parse(&key)),
             ConsoleCmd::Wake {
                 key,
                 then_connect,
                 req,
-            } => self.wake(key, then_connect, req),
+            } => self.wake(CardKey::parse(&key), then_connect, req),
             // The shell closed the card as it sent this; a `Wake` behind it in the same drain
             // has already raised the next one.
             ConsoleCmd::CancelWake => {
@@ -880,14 +912,16 @@ impl ServiceState {
                 key,
                 preset_id,
                 pin,
-            } => self.set_pin(key, preset_id, pin),
+            } => self.set_pin(CardKey::parse(&key), preset_id, pin),
             ConsoleCmd::BindPreset {
                 key,
                 game,
                 preset_id,
-            } => self.bind_preset(key, game, preset_id),
-            ConsoleCmd::SetClipboard { key, on } => self.set_clipboard(key, on),
-            ConsoleCmd::SetKeepAddress { key, on } => self.set_keep_address(key, on),
+            } => self.bind_preset(CardKey::parse(&key), game, preset_id),
+            ConsoleCmd::SetClipboard { key, on } => self.set_clipboard(CardKey::parse(&key), on),
+            ConsoleCmd::SetKeepAddress { key, on } => {
+                self.set_keep_address(CardKey::parse(&key), on)
+            }
         }
     }
 
@@ -1316,28 +1350,42 @@ impl ServiceState {
             .ok();
     }
 
-    /// Run one pairing (`ask`: the PIN ceremony or a request access) on its own thread and
-    /// report it under `req` as Busy, then Paired or Failed. A later pairing makes this
-    /// answer stale.
+    /// Each host the list shows at `addr:port`, as its row names it, then the bare address,
+    /// which names an identity no row holds. A pairing there saves the one that answered
+    /// ([`trust::answered_as`]): both OS installs of a dual-boot box sit at one address, and
+    /// the first row is not necessarily the one that answers. A host not yet saved carries its
+    /// advert's MACs; a saved one carries none, so the store keeps its own.
+    fn listed_at(&mut self, addr: &str, port: u16) -> Vec<HostTarget> {
+        let rows = self.rows();
+        let mac = |r: &HostRow| match r.saved {
+            true => Vec::new(),
+            false => (self.discovered.values())
+                .find(|d| trust::same_pin(&d.fp_hex, &r.fp_hex) == Some(true))
+                .map_or_else(Vec::new, |d| d.mac.clone()),
+        };
+        (rows.into_iter())
+            .filter(|r| r.addr == addr && r.port == port)
+            .map(|r| {
+                let mac = mac(&r);
+                let mut host = HostTarget::typed(r.name, r.addr, r.port).dialing(&r.fp_hex);
+                host.mac = mac;
+                host
+            })
+            .chain([HostTarget::typed(addr.into(), addr.into(), port)])
+            .collect()
+    }
+
+    /// Run one pairing (`ask`: the PIN ceremony or a request access, each with its save) on
+    /// its own thread and report it under `req` as Busy, then Paired or Failed. A later
+    /// pairing makes this answer stale.
     fn run_pairing(
         &mut self,
-        addr: String,
-        port: u16,
         req: RequestKey,
         wording: fn(&punktfunk_core::PunktfunkError) -> String,
-        ask: impl FnOnce(&str, u16, &(String, String)) -> Result<[u8; 32], punktfunk_core::PunktfunkError>
+        ask: impl FnOnce(&(String, String)) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
             + Send
             + 'static,
     ) {
-        // What the list calls each identity at this address (advert or store), picked
-        // once the ceremony says which one answered: both OS installs of a dual-boot
-        // box sit here, and the first row is not necessarily this one.
-        let named: Vec<(String, String)> = self
-            .rows()
-            .into_iter()
-            .filter(|r| r.addr == addr && r.port == port)
-            .map(|r| (r.fp_hex, r.name))
-            .collect();
         let console = self.console.clone();
         let say = move |phase| {
             console.set_pair(PairStatus {
@@ -1353,15 +1401,8 @@ impl ServiceState {
             .name("punktfunk-pair".into())
             .spawn(move || {
                 let current = || pair_gen.load(Ordering::SeqCst) == generation;
-                match ask(&addr, port, &identity) {
-                    Ok(fp) => {
-                        let fp_hex = trust::hex(&fp);
-                        let name = named
-                            .iter()
-                            .find(|(f, _)| *f == fp_hex)
-                            .or_else(|| named.iter().find(|(f, _)| f.is_empty()))
-                            .map_or_else(|| addr.clone(), |(_, n)| n.clone());
-                        let paired = trust::save_paired(&name, &addr, port, fp, &[]);
+                match ask(&identity) {
+                    Ok(paired) => {
                         if !current() {
                             return;
                         }
@@ -1385,20 +1426,10 @@ impl ServiceState {
             .ok();
     }
 
-    /// A manual entry has no pin: it edits the placeholder at its address or files one. A
-    /// record pinned there is another identity and keeps its name.
+    /// A manual entry has no pin: it edits the placeholder at its address or files one
+    /// ([`trust::add_host`]). A record pinned there is another identity and keeps its name.
     fn save_host(&mut self, name: String, addr: String, port: u16) {
-        let edit = trust::HostEdit::typed(name, addr, port);
-        let mut added = Ok(trust::AddOutcome::Unchanged);
-        let saved = trust::KnownHosts::update_if(|known| {
-            added = known.add(&edit);
-            added.is_ok().then_some(())
-        });
-        if let Err(e) = added {
-            tracing::warn!(error = %format!("{e:#}"), "typed host not saved");
-            return;
-        }
-        if let Err(e) = saved {
+        if let Err(e) = trust::add_host(&trust::HostEdit::typed(name, addr, port)) {
             self.save_failed(&e);
         }
         self.last_probe = None; // probe it now
@@ -1406,7 +1437,7 @@ impl ServiceState {
 
     /// Edited in place, never removed and re-added: the pin, the learned MACs, the pinned
     /// cards and the preset binding hang off this record. A blank name is no edit.
-    fn update_host(&mut self, key: String, name: String, addr: String, port: u16) {
+    fn update_host(&mut self, key: CardKey, name: String, addr: String, port: u16) {
         let edit = trust::HostEdit::typed(name, addr, port);
         let found = self.edit_host(&key, "edit", |h| {
             h.apply_edit(&edit);
@@ -1417,13 +1448,13 @@ impl ServiceState {
         }
     }
 
-    fn forget_host(&mut self, key: String) {
-        match orchestrate::forget_host(|known| index_for_key(known, &key)) {
+    fn forget_host(&mut self, key: CardKey) {
+        match orchestrate::forget_host(|known| known.index_of_key(&key)) {
             Ok(Some(gone)) => {
                 tracing::info!(name = %gone.name, addr = %gone.addr, "host forgotten")
             }
             Ok(None) => {
-                tracing::warn!(%key, "forget for an unknown host — ignoring");
+                tracing::warn!(key = key.as_str(), "forget for an unknown host — ignoring");
                 return;
             }
             Err(e) => self.save_failed(&e),
@@ -1433,26 +1464,25 @@ impl ServiceState {
         self.last_probe = None;
     }
 
-    fn unpair_host(&self, key: String) {
-        match orchestrate::unpair_host(|known| index_for_key(known, &key)) {
+    fn unpair_host(&self, key: CardKey) {
+        match orchestrate::unpair_host(|known| known.index_of_key(&key)) {
             Ok(Some(host)) => tracing::info!(name = %host.name, "host unpaired"),
-            Ok(None) => tracing::warn!(%key, "unpair for an unknown host — ignoring"),
+            Ok(None) => tracing::warn!(key = key.as_str(), "unpair for an unknown host — ignoring"),
             Err(e) => self.save_failed(&e),
         }
     }
 
-    fn wake(&mut self, key: String, then_connect: bool, req: RequestKey) {
+    fn wake(&mut self, key: CardKey, then_connect: bool, req: RequestKey) {
         if let Some(c) = self.wake_cancel.take() {
             c.store(true, Ordering::SeqCst);
         }
-        let Some(row) = self.rows().into_iter().find(|r| r.key == key) else {
+        let Some(row) = self.rows().into_iter().find(|r| r.key == key.as_str()) else {
             return;
         };
         let known = trust::KnownHosts::load();
-        let macs = index_for_key(&known, &row.key)
-            .map(|i| known.hosts[i].mac.clone())
-            .unwrap_or_default();
-        if macs.is_empty() {
+        let host =
+            (known.index_of_key(&key)).map(|i| orchestrate::HostTarget::from(&known.hosts[i]));
+        let Some(host) = host.filter(|h| !h.mac.is_empty()) else {
             // Nothing to send: end the takeover the shell opened for this wake.
             self.console.set_wake(Some(WakeStatus {
                 req,
@@ -1464,13 +1494,22 @@ impl ServiceState {
                 then_connect,
             }));
             return;
-        }
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.wake_cancel = Some(cancel.clone());
-        spawn_wake(self.console.clone(), row, macs, then_connect, req, cancel);
+        let woken = self.woken.from_wake.clone();
+        spawn_wake(
+            self.console.clone(),
+            woken,
+            row,
+            host,
+            then_connect,
+            req,
+            cancel,
+        );
     }
 
-    fn set_pin(&self, key: String, preset_id: String, pin: bool) {
+    fn set_pin(&self, key: CardKey, preset_id: String, pin: bool) {
         // Presentation only (client-settings-profiles.md §5.2a): order = card order,
         // appended at the end; never touches `preset_id` (the default binding).
         // Idempotent, so a repeated press inside one refresh window can't double-pin.
@@ -1486,7 +1525,7 @@ impl ServiceState {
         // the pin screen reflect the new card within the same service pass.
     }
 
-    fn bind_preset(&self, key: String, game: Option<String>, preset_id: Option<String>) {
+    fn bind_preset(&self, key: CardKey, game: Option<String>, preset_id: Option<String>) {
         // The BINDING half of the preset pair — `KnownHost::preset_id` for the
         // host, `game_presets` for one title. `SetPin` above is the presentation
         // half and never touches either; this never touches the pins. Same store
@@ -1507,7 +1546,7 @@ impl ServiceState {
 
     /// The profile this device plays as on a saved host (`KnownHost::profile`). Same store
     /// discipline as `set_pin`; the next rows carry it to the card.
-    fn set_profile(&self, key: String, profile: Option<profiles::ProfilePick>) {
+    fn set_profile(&self, key: CardKey, profile: Option<profiles::ProfilePick>) {
         self.edit_host(&key, "profile pick", |h| {
             let changed = h.profile != profile;
             h.profile = profile;
@@ -1515,7 +1554,7 @@ impl ServiceState {
         });
     }
 
-    fn set_clipboard(&self, key: String, on: bool) {
+    fn set_clipboard(&self, key: CardKey, on: bool) {
         // Per-host clipboard trust (`KnownHost::clipboard_sync`) — the host
         // menu's toggle. Same store discipline as `set_pin`.
         self.edit_host(&key, "clipboard toggle", |h| {
@@ -1526,7 +1565,7 @@ impl ServiceState {
     }
 
     /// The host menu's Keep this address (`KnownHost::keep_addr`).
-    fn set_keep_address(&self, key: String, on: bool) {
+    fn set_keep_address(&self, key: CardKey, on: bool) {
         self.edit_host(&key, "keep-address toggle", |h| {
             let changed = h.keep_addr != on;
             h.keep_addr = on;
@@ -1534,61 +1573,18 @@ impl ServiceState {
         });
     }
 
-    /// One parallel reachability pass over every row. Advertising ones are NOT online by
-    /// definition — an advert is a cache entry with a 75-minute TTL that a suspending host sends
-    /// no goodbye for, so skipping them would leave a sleeping machine reading Online (and, since
-    /// the wake item is gated on `!online`, unwakeable). A saved host found at an address it left
-    /// moves back there. First each row and advert is asked at loopback whether it is this
-    /// device's own host. Runs on its own thread; at most one in flight.
+    /// One reachability sweep, at most one in flight: [`trust::sweep`], then the `--browse` seed
+    /// while it is listed, which is neither saved nor advertised, asked at its address. Each
+    /// answer replaces the last sweep's.
     fn sweep(&self, rows: &[HostRow]) {
-        if self.probe_inflight.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let here: Vec<(u16, String)> = (rows.iter().map(|r| (r.port, r.fp_hex.clone())))
-            .chain(self.discovered.values().map(|d| (d.port, d.fp_hex.clone())))
-            .collect();
-        let known = trust::KnownHosts::load();
-        let (keys, hosts): (Vec<String>, Vec<trust::KnownHost>) = rows
-            .iter()
-            .map(|r| {
-                // A discovered-only row has no addresses to fall back on.
-                let prev_addrs = known
-                    .hosts
-                    .iter()
-                    .find(|h| r.saved && !r.fp_hex.is_empty() && h.fp_hex == r.fp_hex)
-                    .map(|h| h.prev_addrs.clone())
-                    .unwrap_or_default();
-                let host = trust::KnownHost {
-                    addr: r.addr.clone(),
-                    port: r.port,
-                    fp_hex: r.fp_hex.clone(),
-                    prev_addrs,
-                    ..Default::default()
-                };
-                (r.key.clone(), host)
-            })
-            .unzip();
-        let probed = self.probed.clone();
-        // Dropped with the closure: the thread ending, panicking or never starting all free the pass.
-        struct Idle(Arc<AtomicBool>);
-        impl Drop for Idle {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::SeqCst);
-            }
-        }
-        let idle = Idle(self.probe_inflight.clone());
-        std::thread::Builder::new()
-            .name("punktfunk-probe".into())
-            .spawn(move || {
-                let _idle = idle;
-                trust::local::look(&here, trust::local::LOOK_TIMEOUT);
-                let results = trust::probe_known(&hosts, Duration::from_millis(900));
-                let mut map = probed.lock().unwrap();
-                for (key, ok) in keys.into_iter().zip(results) {
-                    map.insert(key, ok);
-                }
-            })
-            .ok();
+        let seed = (self.seed.clone()).filter(|s| rows.iter().any(|r| r.key == s.key));
+        let (known, adverts) = (trust::KnownHosts::load(), self.discovered.clone());
+        let swept = self.swept.clone();
+        InFlight::run(&self.probe_inflight, move || {
+            swept.lock().unwrap().0 = trust::sweep(&known, &adverts);
+            let up = seed.filter(|s| trust::probe_one(&s.addr, s.port, "", trust::PROBE_TIMEOUT));
+            swept.lock().unwrap().1 = up.map(|s| CardKey::parse(&s.key));
+        });
     }
 
     /// Apply `f` to the record `key` names, in the store as it is under its lock, and save
@@ -1596,14 +1592,14 @@ impl ServiceState {
     /// record. `true` when it matched one.
     fn edit_host(
         &self,
-        key: &str,
+        key: &CardKey,
         what: &str,
         f: impl FnOnce(&mut trust::KnownHost) -> bool,
     ) -> bool {
         let mut found = false;
         let saved = trust::KnownHosts::update_if(|known| {
-            let Some(h) = index_for_key(known, key).and_then(|i| known.hosts.get_mut(i)) else {
-                tracing::warn!(%key, "{what} for an unknown host — ignoring");
+            let Some(h) = known.index_of_key(key).and_then(|i| known.hosts.get_mut(i)) else {
+                tracing::warn!(key = key.as_str(), "{what} for an unknown host — ignoring");
                 return None;
             };
             found = true;
@@ -1624,61 +1620,47 @@ impl ServiceState {
             .set_notice(pf_l10n::client::error_save_failed(format!("{e:#}")));
     }
 
-    /// Keep every paired, reachable host's advertised actions, screens and running title fresh
-    /// (the shared TTL'd caches in `pf_client_core`). Idempotent and cheap — each only reaches
-    /// the network when its own entry has lapsed, and the running and screen ones lapse far
-    /// sooner: what a host has UP is what changes between two visits to the carousel.
+    /// Keep every paired, reachable saved host's actions, screens and running title warm,
+    /// asked at the management port its row shows.
     fn refresh_host_state(&self, rows: &[HostRow]) {
-        for r in rows {
-            if r.paired && r.online && r.pin.is_none() {
-                pf_client_core::host_actions::refresh(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-                pf_client_core::display_targets::refresh(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-                library::refresh_running(&r.addr, r.mgmt_port, r.port, &r.fp_hex);
-            }
-        }
+        let row = |h: &trust::KnownHost| {
+            let key = h.card_key();
+            (rows.iter()).find(|r| r.saved && r.pin.is_none() && r.key == key.as_str())
+        };
+        library::refresh_host_state(
+            &self.stores.known.hosts,
+            |h| row(h).is_some_and(|r| r.online),
+            |h| row(h).map_or(library::DEFAULT_MGMT_PORT, |r| r.mgmt_port),
+        );
     }
 
     /// The console home's rows, from the stores as the last `refresh` left them.
     fn rows(&mut self) -> Vec<HostRow> {
         self.learn_due |= self.stores.refresh();
-        let probed = self.probed.lock().unwrap();
+        let swept = self.swept.lock().unwrap();
+        let (presence, seed_up) = &*swept;
         build_rows(
             &self.stores.known,
             &self.stores.catalog,
             &self.discovered,
-            &probed,
+            |key| presence.online(key) || seed_up.as_ref() == Some(key),
             self.seed.as_ref(),
             trust::local::is_this_device,
         )
     }
-
-    /// What each saved host's advert teaches it, while the advert is visible: name, mgmt port,
-    /// OS chain, wake MAC (a Deck in Gaming Mode runs only this console and the Decky panel),
-    /// and an address the sweep asks; the card moves only once its pin answers there.
-    fn learn_from_adverts(&self) {
-        for h in &self.stores.known.hosts {
-            let advert = self
-                .discovered
-                .values()
-                .find(|d| discovery::same_host(h, d));
-            if let Some(a) = advert {
-                trust::learn_from_advert(&h.fp_hex, &h.addr, h.port, a);
-            }
-        }
-    }
 }
 
-/// The console home's rows: saved hosts in store order, each followed by its pinned
-/// preset cards (client-settings-profiles.md §5.2a), then discovered-but-unsaved ones by
-/// name, then a still-uncovered `--browse` seed. `home::arrange` applies the player's sort;
-/// the Apple and Android producers send the same order
-/// (`clients/shared/host-row-vectors.json`). `here` says whether a fingerprint is this
-/// device's own host ([`trust::local::is_this_device`]), which never wakes from here.
+/// The console home's rows: the host list's ([`host_list::entries`]), each saved host followed
+/// by its pinned preset cards (client-settings-profiles.md §5.2a), then a still-uncovered
+/// `--browse` seed. `home::arrange` applies the player's sort; the Apple and Android producers
+/// send the same order (`clients/shared/host-row-vectors.json`). `answered` says whether a row
+/// key's host answered the last sweep; `here` whether a fingerprint is this device's own host
+/// ([`trust::local::is_this_device`]), which never wakes from here.
 fn build_rows(
     known: &trust::KnownHosts,
     catalog: &pf_client_core::presets::PresetsFile,
-    discovered: &HashMap<String, discovery::DiscoveredHost>,
-    probed: &HashMap<String, bool>,
+    discovered: &discovery::Adverts,
+    answered: impl Fn(&CardKey) -> bool,
     seed: Option<&HostRow>,
     here: impl Fn(&str) -> bool,
 ) -> Vec<HostRow> {
@@ -1691,44 +1673,34 @@ fn build_rows(
         bitrate_kbps: p.overrides.bitrate_kbps,
         host_screen: p.overrides.host_screen.clone(),
     };
-    let mut rows: Vec<HostRow> = known
-        .hosts
-        .iter()
-        .flat_map(|h| {
-            let key = if h.fp_hex.is_empty() {
-                format!("{}:{}", h.addr, h.port)
-            } else {
-                h.fp_hex.clone()
-            };
-            let advert = discovered.values().find(|d| discovery::same_host(h, d));
-            let online = probed.get(&key).copied().unwrap_or(false);
-            let local = here(&h.fp_hex);
+    let entries = host_list::entries(known, discovered, &answered, here);
+    let mut rows: Vec<HostRow> = (entries.into_iter())
+        .flat_map(|e| {
             let row = HostRow {
-                key: key.clone(),
-                id: h.id.clone(),
-                name: host_display_name(&h.name, &h.addr),
-                addr: h.addr.clone(),
-                port: h.port,
-                fp_hex: h.fp_hex.clone(),
+                key: e.key.as_str().into(),
+                id: e.host.id.clone(),
+                name: host_display_name(&e.host.name, &e.host.addr),
+                addr: e.host.addr.clone(),
+                port: e.host.port,
+                fp_hex: e.host.pin_or_empty().into(),
+                saved: e.record.is_some(),
+                online: e.online,
+                mgmt_port: e.host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT),
+                os: e.os.clone(),
+                local: e.local,
+                ..HostRow::default()
+            };
+            // A host only advertised is not paired: there is nothing it lets this device do,
+            // and no identity to ask what it is running.
+            let Some(h) = &e.record else {
+                return vec![row];
+            };
+            let row = HostRow {
                 paired: h.paired,
-                saved: true,
-                online,
-                // Live advert first, then what we saved from an earlier one, then
-                // `DEFAULT_MGMT_PORT`; `os` just below takes the first two in the same order.
-                // Reading the advert ALONE would cost a host on a moved mgmt port its library
-                // the moment mDNS goes quiet.
-                mgmt_port: advert
-                    .and_then(|d| d.mgmt_port)
-                    .or(h.mgmt_port)
-                    .unwrap_or(library::DEFAULT_MGMT_PORT),
-                can_wake: !online && !h.mac.is_empty() && !local,
+                can_wake: !e.online && !h.mac.is_empty() && !e.local,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,
                 last_used: h.last_used,
-                os: advert
-                    .filter(|d| !d.os.is_empty())
-                    .map(|d| d.os.clone())
-                    .unwrap_or_else(|| h.os.clone()),
                 // Whatever this host last told us it lets this device do to it. Empty
                 // until the first refresh answers, and empty forever for a host that has
                 // no such route or a device without the grant — the menu simply has no
@@ -1743,10 +1715,7 @@ fn build_rows(
                         unavailable_reason: a.unavailable_reason.unwrap_or_default(),
                     })
                     .collect(),
-                pin: None,
-                bound_preset: h
-                    .preset_id
-                    .as_deref()
+                bound_preset: (h.preset_id.as_deref())
                     .and_then(|id| catalog.find_by_id(id))
                     .map(chip),
                 // What this host last said it has up, from the same kind of TTL'd cache the
@@ -1759,67 +1728,21 @@ fn build_rows(
                 profile: h.profile.clone(),
                 // What this host last said this device may stream, from the same kind of cache.
                 screens: pf_client_core::display_targets::cached(&h.fp_hex),
-                local,
+                ..row
             };
             // A pinned card shares the primary tile's live state; its own key lets
             // cursor-follow and the wake path address the card itself.
-            let pins = h
-                .resolved_pins(catalog)
-                .into_iter()
+            let pins = (h.resolved_pins(catalog).into_iter())
                 .map(|p| HostRow {
-                    key: pf_console_ui::model::pinned_key(&key, &p.id),
+                    key: e.key.pinned(&p.id).as_str().into(),
                     pin: Some(chip(p)),
                     bound_preset: None,
                     ..row.clone()
                 })
                 .collect::<Vec<_>>();
-            std::iter::once(row).chain(pins)
+            std::iter::once(row).chain(pins).collect()
         })
         .collect();
-
-    let mut extra: Vec<HostRow> = discovered
-        .values()
-        .filter(|d| !known.hosts.iter().any(|h| discovery::same_host(h, d)))
-        .map(|d| {
-            let key = if d.fp_hex.is_empty() {
-                format!("{}:{}", d.addr, d.port)
-            } else {
-                d.fp_hex.clone()
-            };
-            let online = probed.get(&key).copied().unwrap_or(false);
-            HostRow {
-                key,
-                // Discovered, not saved: no store record, so no id to point at.
-                id: None,
-                name: host_display_name(&d.name, &d.addr),
-                addr: d.addr.clone(),
-                port: d.port,
-                fp_hex: d.fp_hex.clone(),
-                paired: false,
-                saved: false,
-                // The probe, as for saved rows: an advert outlives a host that went to sleep.
-                online,
-                mgmt_port: d.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT),
-                can_wake: false,
-                clipboard_sync: false,
-                keep_addr: false,
-                last_used: None,
-                os: d.os.clone(),
-                // Discovered but unsaved: not paired, so there is nothing it would let us
-                // do, and no identity to ask what it is running.
-                actions: Vec::new(),
-                pin: None,
-                bound_preset: None,
-                running: String::new(),
-                game_presets: Default::default(),
-                profile: None,
-                screens: None,
-                local: here(&d.fp_hex),
-            }
-        })
-        .collect();
-    extra.sort_by_key(|h| h.name.to_lowercase());
-    rows.extend(extra);
 
     if let Some(seed) = seed {
         if !rows
@@ -1827,20 +1750,22 @@ fn build_rows(
             .any(|r| r.addr == seed.addr && r.port == seed.port)
         {
             let mut seed = seed.clone();
-            seed.online = probed.get(&seed.key).copied().unwrap_or(false);
+            seed.online = answered(&CardKey::parse(&seed.key));
             rows.push(seed);
         }
     }
     rows
 }
 
-/// The wake-and-wait loop (one per wake): [`orchestrate::wake_by_probe`], the cadence every
-/// shell shares. The thread reports each tick under `req`; the shell reads
-/// `online`/`timed_out` and acts.
+/// The wake-and-wait thread (one per wake): [`orchestrate::wake_and_wait`] for the saved host
+/// of `row`. The thread reports each tick under `req`; the shell reads `online`/`timed_out` and
+/// acts. A woken host's address is saved, and its online status goes to `woken` for `run` to
+/// send after the rows that carry it.
 fn spawn_wake(
     console: ConsoleShared,
+    woken: Arc<Mutex<Option<WakeStatus>>>,
     row: HostRow,
-    macs: Vec<String>,
+    host: orchestrate::HostTarget,
     then_connect: bool,
     req: RequestKey,
     cancel: Arc<AtomicBool>,
@@ -1848,32 +1773,37 @@ fn spawn_wake(
     std::thread::Builder::new()
         .name("punktfunk-wake".into())
         .spawn(move || {
-            orchestrate::wake_by_probe(&row.addr, row.port, &row.fp_hex, &macs, |tick| {
+            let status = |seconds: u64, timed_out, online| WakeStatus {
+                req: req.clone(),
+                key: row.key.clone(),
+                name: row.name.clone(),
+                seconds: seconds as u32,
+                timed_out,
+                online,
+                then_connect,
+            };
+            let mut seconds = 0;
+            let ended = orchestrate::wake_and_wait(&host, |tick| {
                 // A cancelled thread stops; a tick already in flight lands on no card, as the
                 // shell closed this wake's before it sent `CancelWake`.
                 if cancel.load(Ordering::SeqCst) {
                     return false;
                 }
-                // Awake → the shell connects and cancels; timed out → the card waits for Try
-                // Again / Cancel. Either ends this thread; a retry spawns a fresh one.
-                console.set_wake(Some(WakeStatus {
-                    req: req.clone(),
-                    key: row.key.clone(),
-                    name: row.name.clone(),
-                    seconds: tick.seconds as u32,
-                    timed_out: tick.outcome == Some(WakeOutcome::TimedOut),
-                    online: tick.outcome == Some(WakeOutcome::Online),
-                    then_connect,
-                }));
+                // Timed out → the card waits for Try Again / Cancel; a retry spawns a fresh
+                // thread.
+                seconds = tick.seconds;
+                let timed_out = tick.outcome == Some(WakeOutcome::TimedOut);
+                console.set_wake(Some(status(seconds, timed_out, false)));
                 true
             });
+            if let orchestrate::Woken::At(at) = ended {
+                // The pin answered there, so the card moves, unless it keeps its address.
+                trust::rekey_addr(&row.fp_hex, &at.addr, at.port);
+                *woken.lock().unwrap() = Some(status(seconds, false, true));
+            }
         })
         .ok();
 }
-
-/// How often to ask a host we have just sent a magic packet to, across the whole
-/// [`WAKE_TIMEOUT_SECS`] a cold box may take to POST and start serving.
-const WAKE_RETRY_EVERY: Duration = Duration::from_secs(5);
 
 fn save_preset(id: String, name: String, overrides: serde_json::Value) {
     let mut file = pf_client_core::presets::PresetsFile::load();
@@ -1903,21 +1833,12 @@ fn stream_port(fp_hex: &str) -> u16 {
         .map_or(0, |h| h.port)
 }
 
-/// Fetch the library off the service thread, then stream poster art into the shared
-/// model as results land (the renderer drains `push_art` per frame). `(port, mgmt)`: the
-/// stream port the management tunnel tries first, then the HTTPS port. `profile`: the
-/// library as that profile plays it.
-///
-/// Three things happen before the host is ever asked, and the order is the point:
-/// 1. the CACHED catalog goes up immediately, marked stale — a library is the screen a player
-///    uses to decide what to play, and an empty one while a sleeping box boots is the opposite
-///    of useful;
-/// 2. given `macs` (auto-wake on), a magic packet goes out so the box warms while they choose;
-/// 3. only then does the live fetch start, retrying across the boot window.
-///
-/// A cached catalog also outranks a failure: if the host never answers, the titles on screen are
-/// still the right ones to choose from, and replacing them with a red error because a box is
-/// asleep is precisely what the cache exists to prevent.
+/// Open a shelf off the service thread through [`library::open_shelf`], then stream its poster
+/// art into the shared model as results land (the renderer drains `push_art` per frame).
+/// `(port, mgmt)`: the stream port the management tunnel tries first, then the HTTPS port.
+/// `profile`: the library as that profile plays it. `macs`, given with Auto-wake on, wake the
+/// host and keep it asked across its boot. A cached shelf outranks a failure: the titles stay,
+/// marked offline, and a launch wakes and dials the host on its own.
 fn spawn_fetch(
     shared: LibraryShared,
     addr: String,
@@ -1929,129 +1850,65 @@ fn spawn_fetch(
 ) -> Worker {
     // Drops what an older fetch left; the list and phase land only under `req`.
     shared.begin_fetch();
-    let pin = trust::parse_hex32(&fp_hex);
     std::thread::Builder::new()
         .name("punktfunk-library".into())
         .spawn(move || {
-            // This worker retries for up to `WAKE_TIMEOUT_SECS` and cannot be cancelled, so
-            // the player can be two hosts further on by the time it answers. Every write below
-            // asks first whether this fetch still owns the model.
+            // A waking host is asked for minutes: each write first asks if this fetch is current.
             let mine = || shared.fetch_epoch() == req.epoch;
             if let Ok(path) = std::env::var("PUNKTFUNK_FAKE_LIBRARY") {
                 load_fake(&shared, &req, &path);
                 return;
             }
-            // Whatever we already know about this host, on screen before a single packet goes
-            // out. Keyed on the pinned fingerprint, so a box that came back on a new DHCP lease
-            // is still recognised as the same host, and on the profile the shelf is for.
-            let mut cached_games = None;
-            if let Some(cached) = pf_client_core::library_cache::load(&fp_hex, profile.as_deref()) {
-                if !cached.games.is_empty() && mine() {
-                    shared.set_games_cached(&req, to_model(&cached.games));
-                    cached_games = Some(cached.games);
+            let mut host = HostTarget::typed(String::new(), addr.clone(), port).dialing(&fp_hex);
+            (host.mgmt_port, host.mac) = (Some(mgmt), macs);
+            let wake = !host.mac.is_empty();
+            // The titles the covers are for: the host's, else the cached ones a silent host left.
+            let mut shelf = Vec::new();
+            library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
+                if !mine() {
+                    return false;
                 }
-            }
-            // Fire-and-forget whenever `macs` is given (auto-wake on), online or not: a magic
-            // packet is one datagram an awake machine ignores, cheaper than checking first.
-            let waking = !macs.is_empty();
-            let last_ip = addr.parse::<Ipv4Addr>().ok();
-            if waking {
-                wol::wake(&macs, last_ip);
-                if mine() {
-                    shared.set_stale(pf_console_ui::Stale::Waking);
-                }
-            }
-
-            let started = Instant::now();
-            let mut last_packet = started;
-            let mut last_err = None;
-            let (mut fetched, mut served) = (None, None);
-            loop {
-                match library::fetch_games(&addr, mgmt, port, &identity, pin, profile.as_deref()) {
-                    Ok((games, fetched_as)) => {
-                        (fetched, served) = (Some(games), fetched_as);
-                        break;
+                match step {
+                    ShelfStep::Cached(games) => {
+                        shared.set_games_cached(&req, to_model(games));
+                        shelf = games.to_vec();
                     }
-                    Err(e) => {
-                        // Anything other than "can't reach it" is settled — a rejected
-                        // certificate does not become acceptable by waiting, and retrying an
-                        // unpaired host across the whole wake budget only delays telling the
-                        // user what is actually wrong.
-                        let retryable = matches!(e, library::LibraryError::Unreachable(_));
-                        last_err = Some(e);
-                        let budget = Duration::from_secs(WAKE_TIMEOUT_SECS);
-                        if !waking || !retryable || started.elapsed() >= budget {
-                            break;
-                        }
-                        if last_packet.elapsed() >= Duration::from_secs(WAKE_RESEND_SECS) {
-                            wol::wake(&macs, last_ip);
-                            last_packet = Instant::now();
-                        }
-                        std::thread::sleep(WAKE_RETRY_EVERY);
+                    ShelfStep::Waking => shared.set_stale(pf_console_ui::Stale::Waking),
+                    ShelfStep::Live(games) => {
+                        shared.set_games(&req, to_model(games));
+                        shelf = games.to_vec();
+                    }
+                    ShelfStep::Running(games) => shared.set_running(games),
+                    ShelfStep::Offline(e) => {
+                        tracing::info!(%addr, error = %e,
+                            "library fetch failed; keeping the cached shelf");
+                        shared.set_stale(pf_console_ui::Stale::Offline);
+                    }
+                    ShelfStep::Failed(e) => {
+                        let error = LibraryPhase::Error {
+                            title: pf_l10n::client::lib_load_failed().into(),
+                            body: e.to_string(),
+                            can_retry: true,
+                        };
+                        shared.set_phase(&req, error);
                     }
                 }
-            }
-
-            // The list the covers are for: the host's, or the cached one it left behind.
-            // A cached shelf without its covers is a wall of monograms until the host is back.
-            let (games, live) = match fetched {
-                Some(games) => (games, true),
-                None => {
-                    let e =
-                        last_err.expect("the loop runs at least once and every miss records why");
-                    if !mine() {
-                        return;
-                    }
-                    match cached_games.take() {
-                        Some(cached) => {
-                            // The shelf stays; only the words change. The player can still pick
-                            // a title — the launch will wake and dial the host on its own.
-                            tracing::info!(%addr, error = %e, "library fetch failed; keeping the cached shelf");
-                            shared.set_stale(pf_console_ui::Stale::Offline);
-                            (cached, false)
-                        }
-                        None => {
-                            shared.set_phase(&req, LibraryPhase::Error {
-                                title: pf_l10n::client::lib_load_failed().into(),
-                                body: e.to_string(),
-                                can_retry: true,
-                            });
-                            return;
-                        }
-                    }
-                }
-            };
-
-            if !mine() {
-                return;
-            }
+                true
+            });
             let base = library::base_url(&addr, mgmt);
-            let jobs: VecDeque<(String, Vec<String>)> = games
-                .iter()
+            let jobs: VecDeque<(String, Vec<String>)> = (shelf.iter())
                 .map(|g| (g.id.clone(), g.art.poster_candidates(&base)))
                 .filter(|(_, candidates)| !candidates.is_empty())
                 .collect();
-            if live {
-                shared.set_games(&req, to_model(&games));
-                // Remembered AFTER it is on screen: the disk write is not on the path to a shelf.
-                pf_client_core::library_cache::store(&fp_hex, served, &games);
-                // What the host has up right now, so a title the player can return to says so.
-                // Deliberately after the catalog — a slow `/status` must not hold the titles
-                // back — and never fatal: an older host answers nothing and every badge stays off.
-                let running = library::fetch_running(&addr, mgmt, port, &identity, pin);
-                if mine() {
-                    shared.set_running(&running);
-                }
+            if jobs.is_empty() || !mine() {
+                return;
             }
-            if !jobs.is_empty() {
-                let api = library::HostApi::new(&addr, mgmt, port, &identity, pin);
-                let rx = library::spawn_art_fetch(api, jobs);
-                while let Ok((id, bytes)) = rx.recv_blocking() {
-                    if !mine() {
-                        return;
-                    }
-                    shared.push_art(id, bytes);
+            let rx = library::spawn_art_fetch(host.api(&identity), jobs);
+            while let Ok((id, bytes)) = rx.recv_blocking() {
+                if !mine() {
+                    return;
                 }
+                shared.push_art(id, bytes);
             }
         })
         .ok()

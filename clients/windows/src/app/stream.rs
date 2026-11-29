@@ -29,7 +29,7 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
     let host = target.host.name.clone();
     // The settings this launch resolved, so a preset's own shortcuts are the ones named.
     let (launched, _) = pf_client_core::settings::effective_settings(
-        target.host.fp_hex.as_deref(),
+        target.host.asked(),
         &target.host.addr,
         target.host.port,
         target.preset.as_deref(),
@@ -48,7 +48,7 @@ pub(crate) fn session_page(pal: &Palette, ctx: &Arc<super::AppCtx>, hud: &HudSam
     // Header: monogram + title + the one thing worth knowing (where the video went).
     let header: View = Grid::new()
         .children((
-            // No OS mark: `Target` carries no OS chain, so the tile shows the host's initial.
+            // No OS mark: the request carries no OS chain, so the tile shows the host's initial.
             host_tile(pal, &host, "", Tile::Lit, 44.0)
                 .grid_column(0)
                 .vertical_alignment(VerticalAlignment::Center),

@@ -1,10 +1,12 @@
 //! mDNS browse of `_punktfunk._udp` (TXT `fp`/`pair`/`id`; host crate
 //! `discovery.rs`). A worker streams [`DiscoveryEvent`]; it exits when the
 //! receiver is dropped, polled so an empty LAN still stops.
+//!
+//! The fold those events feed and the saved-host match are [`crate::host_list`], portable
+//! and re-exported here.
 
 use crate::trust::same_pin;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,23 +14,8 @@ use std::time::{Duration, Instant};
 /// DNS-SD type hosts advertise. See host crate `punktfunk_host::hostsys::discovery`.
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 
+pub use crate::host_list::{fold, same_host, Adverts, DiscoveryEvent};
 pub use punktfunk_core::discovery::DiscoveredHost;
-
-/// Is this advert that saved host? Two known fingerprints settle it ([`same_pin`]) — the
-/// address there would treat whoever inherits a sleeping host's DHCP lease AS that host, and
-/// read the other OS of a dual-boot box as the OS already saved, so it never reaches the
-/// discovered shelf. The address decides only when a side has no pin.
-pub fn same_host(k: &crate::trust::KnownHost, d: &DiscoveredHost) -> bool {
-    same_pin(&k.fp_hex, &d.fp_hex).unwrap_or(k.addr == d.addr && k.port == d.port)
-}
-
-pub enum DiscoveryEvent {
-    /// Appeared or refreshed (new address, pairing, …).
-    Resolved(DiscoveredHost),
-    Removed {
-        fullname: String,
-    },
-}
 
 /// Cheap-to-clone flag: force an immediate re-query. A request after the
 /// browse ends is never read.
@@ -183,28 +170,12 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
     Some((rx, Rescan(flag)))
 }
 
-/// Folded advert map, keyed by [`DiscoveredHost::key`]: one entry per host, however many
-/// instance names it advertises under.
-pub type Adverts = BTreeMap<String, DiscoveredHost>;
-
-/// Refresh wins (newer address). Removal drops by mDNS fullname, not `key`.
-pub fn fold(adverts: &mut Adverts, event: DiscoveryEvent) {
-    match event {
-        DiscoveryEvent::Resolved(host) => {
-            adverts.insert(host.key.clone(), host);
-        }
-        DiscoveryEvent::Removed { fullname } => {
-            adverts.retain(|_, h| h.fullname != fullname);
-        }
-    }
-}
-
 /// Blocking one-shot: browse `timeout`, return deduped-by-`key`, address-sorted.
 /// Live UIs want [`browse`]; this is for CLI `discover` and plugin backends.
 pub fn discover_for(timeout: Duration) -> Vec<DiscoveredHost> {
     let (rx, _rescan) = browse();
     let deadline = Instant::now() + timeout;
-    let mut adverts = Adverts::new();
+    let mut adverts = Adverts::default();
     while Instant::now() < deadline {
         while let Ok(event) = rx.try_recv() {
             fold(&mut adverts, event);
@@ -237,90 +208,7 @@ fn sorted(adverts: Adverts) -> Vec<DiscoveredHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn host(key: &str, fullname: &str, addr: &str) -> DiscoveredHost {
-        DiscoveredHost {
-            key: key.into(),
-            fullname: fullname.into(),
-            name: fullname.split('.').next().unwrap_or("?").into(),
-            addr: addr.into(),
-            port: 9777,
-            fp_hex: "aa".into(),
-            pair: "required".into(),
-            mgmt_port: Some(47990),
-            mac: vec![],
-            os: String::new(),
-            wire: Vec::new(),
-        }
-    }
-
-    /// A dual-boot box: one lease, one MAC, a certificate per OS. The advert of the OS
-    /// that is up is not the saved record of the other one, so it still reaches the
-    /// discovered shelf and can be added.
-    #[test]
-    fn a_second_os_at_one_address_is_not_the_saved_host() {
-        let saved = crate::trust::KnownHost {
-            name: "Desk (Windows)".into(),
-            addr: "192.168.1.9".into(),
-            port: 9777,
-            fp_hex: "bb".into(),
-            ..Default::default()
-        };
-        let other_os = host("id-2", "desk-linux._punktfunk._udp.local.", "192.168.1.9");
-        assert!(
-            !same_host(&saved, &other_os),
-            "a different pin is a different host"
-        );
-
-        // The same host, on a lease it has moved to, still matches on its pin alone.
-        let mut moved = other_os.clone();
-        moved.fp_hex = "BB".into();
-        moved.addr = "192.168.1.20".into();
-        assert!(same_host(&saved, &moved));
-
-        // Neither side pinned: the address is all there is to go on.
-        let placeholder = crate::trust::KnownHost {
-            addr: "192.168.1.9".into(),
-            port: 9777,
-            ..Default::default()
-        };
-        let mut unpinned = other_os.clone();
-        unpinned.fp_hex = String::new();
-        assert!(same_host(&placeholder, &unpinned));
-    }
-
-    /// The match rule every client runs, from the shared vector file.
-    #[test]
-    fn shared_advert_vectors_agree_on_who_is_who() {
-        let raw = include_str!("../../../../clients/shared/advert-vectors.json");
-        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
-        let cases = file["match"].as_array().expect("match cases");
-        assert!(
-            cases.len() >= 10,
-            "the vector file is the contract; keep it rich"
-        );
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
-            let (saved, advert) = (&case["saved"], &case["advert"]);
-            let saved = crate::trust::KnownHost {
-                addr: saved["addr"].as_str().unwrap().into(),
-                port: saved["port"].as_u64().unwrap() as u16,
-                fp_hex: saved["fp"].as_str().unwrap().into(),
-                ..Default::default()
-            };
-            let advert = DiscoveredHost {
-                addr: advert["addr"].as_str().unwrap().into(),
-                port: advert["port"].as_u64().unwrap() as u16,
-                fp_hex: advert["fp"].as_str().unwrap().into(),
-                ..host("id", "desk._punktfunk._udp.local.", "")
-            };
-            assert_eq!(
-                same_host(&saved, &advert),
-                case["same"].as_bool().unwrap(),
-                "{name}"
-            );
-        }
-    }
+    use crate::host_list::tests::host;
 
     /// A woken host's advert counts only if it is that host: a pinned target is matched by
     /// its pin wherever it came back, never by an fp-less advert at its old address.
@@ -361,69 +249,8 @@ mod tests {
     }
 
     #[test]
-    fn refreshed_advert_supersedes_the_earlier_one() {
-        let mut adverts = Adverts::new();
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Resolved(host("id-1", "desk._punktfunk._udp.local.", "192.168.1.9")),
-        );
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Resolved(host("id-1", "desk._punktfunk._udp.local.", "192.168.1.20")),
-        );
-        // The same host under a second instance name (an mDNS conflict suffix) that sorts first.
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Resolved(host(
-                "id-1",
-                "desk (2)._punktfunk._udp.local.",
-                "192.168.1.30",
-            )),
-        );
-        let out = sorted(adverts);
-        assert_eq!(out.len(), 1, "same key must not render twice");
-        assert_eq!(out[0].addr, "192.168.1.30", "the newest advert wins");
-    }
-
-    #[test]
-    fn removal_drops_the_advert_it_names() {
-        let mut adverts = Adverts::new();
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Resolved(host("id-1", "desk._punktfunk._udp.local.", "192.168.1.9")),
-        );
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Resolved(host("id-2", "tv._punktfunk._udp.local.", "192.168.1.10")),
-        );
-        fold(
-            &mut adverts,
-            DiscoveryEvent::Removed {
-                fullname: "desk._punktfunk._udp.local.".into(),
-            },
-        );
-        let out = sorted(adverts);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].key, "id-2");
-    }
-
-    /// No `id` TXT → keyed by fullname; `advertised_id` must still be `""`,
-    /// or a launch would target a nonexistent reference.
-    #[test]
-    fn advertised_id_is_empty_without_the_txt() {
-        let named = host("id-1", "desk._punktfunk._udp.local.", "10.0.0.1");
-        assert_eq!(named.advertised_id(), "id-1");
-        let anonymous = host(
-            "desk._punktfunk._udp.local.",
-            "desk._punktfunk._udp.local.",
-            "10.0.0.1",
-        );
-        assert_eq!(anonymous.advertised_id(), "");
-    }
-
-    #[test]
     fn addresses_sort_numerically() {
-        let mut adverts = Adverts::new();
+        let mut adverts = Adverts::default();
         for (i, addr) in ["192.168.1.20", "192.168.1.9", "192.168.1.100"]
             .into_iter()
             .enumerate()
