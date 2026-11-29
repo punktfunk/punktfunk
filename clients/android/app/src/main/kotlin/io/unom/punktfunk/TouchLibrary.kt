@@ -521,7 +521,7 @@ private sealed interface Cell {
     val key: String
 
     data class Band(override val key: String, val content: @Composable () -> Unit) : Cell
-    data class Tile(val game: GameEntry, val stat: String?) : Cell {
+    data class Tile(val game: GameEntry) : Cell {
         override val key get() = "game-${game.id}"
     }
 }
@@ -603,7 +603,10 @@ internal fun TouchGrid(
         }
     }
     // A title that leaves hands focus to the next one in the grid, else the one before.
-    val flat = rows.games.flatMap { it.games }
+    val flat = remember(rows) { rows.games.flatMap { it.games } }
+    // One tile list per group, built once per list. A tile's sort figure is worded as it draws,
+    // so a recomposition words the tiles on screen, not the whole catalog.
+    val groupTiles = remember(rows) { rows.games.map { group -> group.games.map { Cell.Tile(it) } } }
     fun next(game: GameEntry) = flat.indexOf(game).let { i -> (flat.getOrNull(i + 1) ?: flat.getOrNull(i - 1))?.id }
     // The focused title. A tile that loses focus while its title is still listed clears it; one
     // that loses it because a new list took its title away keeps it, so focus moves on below.
@@ -687,13 +690,13 @@ internal fun TouchGrid(
                 LibrarySection.LAUNCHERS -> strip(section, R.string.lib_section_launchers, rows.launchers) { null }
                 // The console's band of platform and store tiles; here Group does that.
                 LibrarySection.COLLECTIONS -> {}
-                LibrarySection.GAMES -> rows.games.forEach { group ->
+                LibrarySection.GAMES -> rows.games.forEachIndexed { i, group ->
                     // A hidden shelf of one group is a plain grid.
                     if (!hidden || rows.games.size > 1) {
                         val heading = group.key.label(res)
                         add(Cell.Band("heading-${group.key}") { SectionHeading(heading) })
                     }
-                    group.games.forEach { add(Cell.Tile(it, sortStat(layout.sort, it, res))) }
+                    addAll(groupTiles[i])
                 }
             }
         }
@@ -734,7 +737,7 @@ internal fun TouchGrid(
                 is Cell.Band -> cell.content()
                 is Cell.Tile -> if (tiles != null) {
                     TouchPoster(
-                        cell.game, tiles, cell.stat,
+                        cell.game, tiles, sortStat(layout.sort, cell.game, res),
                         takeFocus = refocus == cell.game.id || handed == cell.game.id,
                         onFocused = {
                             onRefocused()
