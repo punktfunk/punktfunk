@@ -174,7 +174,8 @@ pub(crate) struct NetChange {
 ///
 /// `path` and what lies below it, depth first, as the person signed in on the host sees it.
 /// Files and folders only: a link or reparse point is neither listed nor followed, and a folder
-/// that can't be read lists nothing. At most 200 000 entries, then `truncated`.
+/// that can't be read lists nothing. At most 200 000 entries and 32 MiB of paths, then
+/// `truncated`.
 #[utoipa::path(
     get,
     path = "/plugin-access/net/tree",
