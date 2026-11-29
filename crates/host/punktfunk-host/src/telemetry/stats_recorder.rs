@@ -459,13 +459,16 @@ impl StatsRecorder {
         status_of(self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
     }
 
-    /// Clone of the in-progress capture (`None` when idle).
-    pub fn live_snapshot(&self) -> Option<Capture> {
+    /// Clone of the in-progress capture (`None` when idle), its samples cut to the last `tail`.
+    /// `meta.sample_count` stays the whole count. The lock is the one the send thread pushes
+    /// under, so a bounded `tail` bounds how long a push can wait.
+    pub fn live_snapshot(&self, tail: Option<usize>) -> Option<Capture> {
         let guard = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let live = guard.as_ref()?;
+        let from = tail.map_or(0, |n| live.samples.len().saturating_sub(n));
         Some(Capture {
             meta: meta_of(live),
-            samples: live.samples.clone(),
+            samples: live.samples[from..].to_vec(),
             link: live.link.clone(),
         })
     }
@@ -730,7 +733,11 @@ mod tests {
         rec.push_sample(sid, sample());
         assert_eq!(rec.status().sample_count, 2);
         assert_eq!(rec.status().kind, "native");
-        assert!(rec.live_snapshot().is_some());
+        let whole = rec.live_snapshot(None).expect("a capture is recording");
+        assert_eq!(whole.samples.len(), 2);
+        let tail = rec.live_snapshot(Some(1)).expect("a capture is recording");
+        assert_eq!((tail.samples.len(), tail.meta.sample_count), (1, 2));
+        assert_eq!(rec.live_snapshot(Some(5)).map(|c| c.samples.len()), Some(2));
 
         let meta = rec.stop().unwrap().expect("a capture was recording");
         assert_eq!(meta.sample_count, 2);
@@ -738,7 +745,7 @@ mod tests {
         assert_eq!(meta.width, 5120);
         assert!(meta.id.ends_with("_5120x1440"), "id was {}", meta.id);
         assert!(!rec.is_armed());
-        assert!(rec.live_snapshot().is_none());
+        assert!(rec.live_snapshot(None).is_none());
         assert!(rec.stop().unwrap().is_none());
 
         let list = rec.list();

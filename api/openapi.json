@@ -10846,6 +10846,19 @@
           "stats"
         ],
         "operationId": "statsCaptureLive",
+        "parameters": [
+          {
+            "name": "tail",
+            "in": "query",
+            "description": "Only the newest this many samples. `meta.sample_count` stays the whole count. Every sample when absent",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The in-progress capture (meta + samples so far)",

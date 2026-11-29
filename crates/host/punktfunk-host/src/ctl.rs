@@ -605,11 +605,12 @@ fn stats(args: &[&str], json: bool) -> Result<()> {
             let capture = c
                 .get("/api/v1/stats/capture/status")
                 .unwrap_or_else(|_| json!({ "armed": false }));
-            // Live capture holds the whole series (up to 5400 samples). Take the tail; callers render one row.
+            // Live capture holds the whole series (up to 5400 samples); the host sends only the
+            // newest one, which callers render as one row.
             let mut sample = Value::Null;
             let mut meta = Value::Null;
             if capture["armed"].as_bool().unwrap_or(false) {
-                if let Ok(live) = c.get("/api/v1/stats/capture/live") {
+                if let Ok(live) = c.get("/api/v1/stats/capture/live?tail=1") {
                     meta = live["meta"].clone();
                     sample = live["samples"]
                         .as_array()
