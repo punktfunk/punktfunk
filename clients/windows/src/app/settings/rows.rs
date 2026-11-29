@@ -182,6 +182,8 @@ mod tests {
 
     const CORE_SETTINGS: &str =
         include_str!("../../../../../crates/client/pf-client-core/src/settings.rs");
+    const CORE_AUDIO_FORMAT: &str =
+        include_str!("../../../../../crates/client/pf-client-core/src/audio_format.rs");
 
     /// The tables the pages draw, by the catalog key they hold: the source that holds the
     /// const, a page's or core's, and its name.
@@ -208,7 +210,7 @@ mod tests {
             include_str!("controllers.rs"),
             "SYSTEM_BUTTONS",
         ),
-        ("audio_channels", include_str!("audio.rs"), "AUDIO_CHANNELS"),
+        ("audio_channels", CORE_AUDIO_FORMAT, "AUDIO_CHANNELS"),
     ];
 
     /// Lists the pages draw from the shared core (`StartIn`, `StatsVerbosity`, `HudCorner`,

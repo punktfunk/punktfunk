@@ -3,6 +3,7 @@
 
 use crate::trust::Settings;
 use pf_client_core::audio_format::surround_over_limit;
+pub use pf_client_core::audio_format::AUDIO_CHANNELS;
 pub use pf_client_core::session::AUDIO_FORMATS;
 use pf_client_core::settings::{MouseMode, TouchMode};
 use pf_client_core::trust::{HudCorner, StatsVerbosity};
@@ -103,12 +104,12 @@ pub mod index {
             .unwrap_or(0) as u32
     }
 
+    /// A count the table lacks reads as stereo, its first row.
     pub fn surround(s: &Settings) -> u32 {
-        match s.audio_channels {
-            6 => 1,
-            8 => 2,
-            _ => 0,
-        }
+        AUDIO_CHANNELS
+            .iter()
+            .position(|&(n, _)| n == s.audio_channels)
+            .unwrap_or(0) as u32
     }
 
     /// An unknown stored value (a newer client's row, via a shared preset) reads as row 0 —
