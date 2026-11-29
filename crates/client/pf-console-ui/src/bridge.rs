@@ -141,6 +141,9 @@ pub struct EntryJson {
     /// wins if a caller sends both — a shelf is the safe half of the pair.
     #[serde(default)]
     stream: Option<HostRow>,
+    /// With `stream`: the id of the title that connect launches, in place of the desktop.
+    #[serde(default)]
+    launch: Option<String>,
     /// The row's Pair screen over Home. Either shelf key above wins over it.
     #[serde(default)]
     pair: Option<HostRow>,
@@ -150,7 +153,10 @@ impl EntryJson {
     pub fn into_entry(self) -> ConsoleEntry {
         match (self.library, self.stream, self.pair) {
             (Some(h), _, _) => ConsoleEntry::Library(Box::new(h)),
-            (None, Some(h), _) => ConsoleEntry::Stream(Box::new(h)),
+            (None, Some(h), _) => match self.launch {
+                Some(id) => ConsoleEntry::Launch(Box::new(h), id),
+                None => ConsoleEntry::Stream(Box::new(h)),
+            },
             (None, None, Some(h)) => ConsoleEntry::Pair(Box::new(h)),
             (None, None, None) => ConsoleEntry::Home,
         }
@@ -528,6 +534,21 @@ mod tests {
         let both: EntryJson =
             serde_json::from_str(&format!(r#"{{"library": {row}, "pair": {row}}}"#)).unwrap();
         assert!(matches!(both.into_entry(), ConsoleEntry::Library(_)));
+    }
+
+    /// A `launch` beside `stream` names the title to connect into; null is the desktop.
+    #[test]
+    fn a_launch_key_turns_a_stream_entry_into_a_title() {
+        let row = r#"{"key": "aa", "name": "Desk", "addr": "10.0.0.5", "port": 47989,
+            "fp_hex": "aa", "paired": true, "saved": true, "online": true, "mgmt_port": 47990,
+            "can_wake": false, "last_used": null, "os": "", "pin": null, "bound_preset": null}"#;
+        let desk: EntryJson =
+            serde_json::from_str(&format!(r#"{{"stream": {row}, "launch": null}}"#)).unwrap();
+        assert!(matches!(desk.into_entry(), ConsoleEntry::Stream(_)));
+        let game: EntryJson =
+            serde_json::from_str(&format!(r#"{{"stream": {row}, "launch": "steam:570"}}"#))
+                .unwrap();
+        assert!(matches!(game.into_entry(), ConsoleEntry::Launch(_, id) if id == "steam:570"));
     }
 
     /// The field a host's own keyboard types into, as the host reads it.

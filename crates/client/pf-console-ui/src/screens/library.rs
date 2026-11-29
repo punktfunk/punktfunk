@@ -572,6 +572,15 @@ impl LibraryScreen {
         self.art.get(id)
     }
 
+    /// The launch hold over this shelf draws `id`'s cover: decoded and kept like a tile in
+    /// view, wherever its tile sits.
+    pub(crate) fn keep_cover(&mut self, id: &str) {
+        match self.art_seen.get_mut(id) {
+            Some(frame) => *frame = self.frame,
+            None => drop(self.art_seen.insert(id.to_string(), self.frame)),
+        }
+    }
+
     /// Where this title's tile was last drawn — what the launch hold flies its cover
     /// out of. Empty when the shelf has not drawn it (culled, or never laid out), which
     /// the hold reads as "no tile" and arrives in place instead.

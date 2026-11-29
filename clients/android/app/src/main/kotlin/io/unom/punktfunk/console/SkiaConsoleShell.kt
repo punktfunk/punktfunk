@@ -75,9 +75,9 @@ fun SkiaConsoleShell(
 ) {
     val context = LocalContext.current
     val activity = context as? MainActivity
-    // A cold start with a link waiting must not open a shelf first: the link is routed after
-    // composition, and would then be the SECOND screen the user sees.
-    val handle = remember { SkiaConsole.ensure(context, settings, pendingLink = deepLink != null) }
+    // A link waiting as the shell comes up is routed here, before the surface exists: its
+    // connect is the first frame drawn.
+    val handle = remember { SkiaConsole.ensure(context, settings, link = deepLink) }
     val haptics = rememberConsoleHaptics()
 
     // The console's surface, once `factory` has built it. A Skia surface has no accessibility
@@ -125,8 +125,8 @@ fun SkiaConsoleShell(
         SkiaConsole.openLibrary(id, pinId)
         onReopenLibraryHandled()
     }
-    // A `punktfunk://` link on the way in: consumed once; the bridge dials a known-and-pinned
-    // host and refuses (with a notice) anything that would need a trust decision.
+    // A `punktfunk://` link, consumed once: one that arrives while the shell is up, or the
+    // notice for one [SkiaConsole.ensure] refused at a cold start.
     LaunchedEffect(deepLink) {
         val url = deepLink ?: return@LaunchedEffect
         onDeepLinkHandled()

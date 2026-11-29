@@ -608,3 +608,17 @@ fn a_games_root_follows_the_remembered_pick_after_the_stream() {
     s.sync();
     assert_eq!(library_fetches(&s.bus), 0, "asked once");
 }
+
+/// Under a field already up, the ask's card is up at once, and the dial's card keeps it.
+#[test]
+fn a_covered_connect_keeps_its_card_through_the_ask() {
+    let (mut s, console, _bus, row) = asking(pick("kid", "Kid"));
+    s.start_connect_covered(ConnectIntent::to_host(&row, None));
+    assert_eq!(s.connect.card().map(|c| c.appear), Some(1.0));
+    assert!(s.connect.asking().is_some(), "the ask still comes first");
+    draw(&mut s);
+    console.set_profiles("aa11", listed(&[("kid", "Kid")]));
+    s.sync();
+    assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
+    assert_eq!(s.connect.card().map(|c| c.appear), Some(1.0));
+}
