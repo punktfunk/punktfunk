@@ -639,9 +639,9 @@ extension View {
 
 #if !os(tvOS)
 /// A tab root's title: Hosts, Library and the Settings list. On an iOS 26 phone (`compact`, read
-/// by the caller outside any split-view column) it holds the leading edge in the large title's
-/// face, scrolled or not, since iOS centers a collapsed title against the toolbar. Elsewhere it
-/// is the system's title.
+/// by the caller outside any split-view column) it is a leading inline title in the large title's
+/// typeface, so it stays at the left edge when the content scrolls; iOS would center a collapsed
+/// title. Elsewhere it is the system's title.
 struct TabTitle: ViewModifier {
     let text: LocalizedStringResource
     let compact: Bool
@@ -664,7 +664,8 @@ struct TabTitle: ViewModifier {
                         Text(text)
                             .font(.geist(34, .bold, relativeTo: .largeTitle))
                             .fixedSize()
-                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            // Past this size a long title runs into the toolbar's buttons.
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .accessibilityAddTraits(.isHeader)
                     }
                     .sharedBackgroundVisibility(.hidden)

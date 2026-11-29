@@ -56,8 +56,8 @@ struct LibrarySectionsPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            restoreButton
             hiddenButton
+            restoreButton
         }
         .padding(16)
         #else
@@ -72,12 +72,12 @@ struct LibrarySectionsPanel: View {
                 } footer: {
                     Text(note)
                 }
-                Section { restoreButton }
                 #if !os(tvOS)
                 if hidden != nil {
                     Section { hiddenButton }
                 }
                 #endif
+                Section { restoreButton }
             }
             #if os(iOS) || os(visionOS)
             .environment(\.editMode, .constant(.active))
@@ -152,7 +152,19 @@ struct LibrarySectionsPanel: View {
 
     @ViewBuilder private var hiddenButton: some View {
         if let hidden {
-            Button(action: openHidden) { Label(hidden, systemImage: "eye.slash") }
+            Button(action: openHidden) {
+                HStack {
+                    Label(hidden, systemImage: "eye.slash")
+                        .foregroundStyle(.primary)
+                    #if !os(macOS)
+                    Spacer()
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    #endif
+                }
+            }
         }
     }
 
