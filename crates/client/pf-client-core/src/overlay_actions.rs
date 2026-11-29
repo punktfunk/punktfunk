@@ -288,6 +288,26 @@ impl Chord {
     }
 }
 
+/// A key combination as the desktop editors hold it while it is edited. `id` is `None` for a
+/// new one; [`OverlayConfig::upsert_shortcut`] saves it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutDraft {
+    pub id: Option<String>,
+    pub label: String,
+    pub chord: Chord,
+}
+
+impl ShortcutDraft {
+    /// `sc` read back the way the editor wrote it.
+    pub fn of(sc: &Shortcut) -> ShortcutDraft {
+        ShortcutDraft {
+            id: Some(sc.id.clone()),
+            label: sc.label.clone(),
+            chord: Chord::parse(&sc.keys),
+        }
+    }
+}
+
 /// Scale a blob may claim for one pad control; ports clamp to this range.
 pub const PAD_TWEAK_SCALE_MIN: f32 = 0.5;
 pub const PAD_TWEAK_SCALE_MAX: f32 = 2.0;
@@ -837,6 +857,21 @@ mod tests {
         let odd = SlotId::Host("lights.off".into());
         let unlisted = describe(&cfg, RingPlatform::Desktop, &odd);
         assert_eq!(unlisted, ("host:lights.off".to_string(), String::new()));
+    }
+
+    /// A draft reads a shortcut back the way the editor wrote it.
+    #[test]
+    fn a_draft_reads_a_shortcut_back() {
+        let sc = Shortcut {
+            id: "s1".into(),
+            label: "Tasks".into(),
+            keys: vec!["ctrl".into(), "shift".into(), "escape".into()],
+        };
+        let d = ShortcutDraft::of(&sc);
+        assert_eq!((d.id.as_deref(), d.label.as_str()), (Some("s1"), "Tasks"));
+        assert_eq!(d.chord.mods, [true, false, true, false]);
+        assert_eq!(d.chord.key.as_deref(), Some("escape"));
+        assert_eq!(d.chord.keys(), sc.keys);
     }
 
     /// A disc carries the slot's short word, a shortcut its chord, and a shortcut the blob

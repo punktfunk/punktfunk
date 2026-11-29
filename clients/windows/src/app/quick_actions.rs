@@ -17,7 +17,8 @@ use super::{AppCtx, AsyncSetState};
 use crate::trust::Settings;
 use pf_client_core::overlay_actions::{
     catalogue, chord_chip, describe, key_legend, short_label, slot_icon, CatalogueGroup, Chord,
-    GroupId, OverlayConfig, RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
+    GroupId, OverlayConfig, RingPlatform, ShortcutDraft, SlotId, CHORD_MODIFIERS, KEY_GRID,
+    RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
 use pf_fluent::Palette;
@@ -79,24 +80,6 @@ impl Drag {
     }
 }
 
-/// One shortcut being edited: `id` is `None` for a new one.
-#[derive(Clone, PartialEq, Default)]
-struct Draft {
-    id: Option<String>,
-    label: String,
-    chord: Chord,
-}
-
-impl Draft {
-    fn of(sc: &Shortcut) -> Draft {
-        Draft {
-            id: Some(sc.id.clone()),
-            label: sc.label.clone(),
-            chord: Chord::parse(&sc.keys),
-        }
-    }
-}
-
 /// The editor's own state: which disc is open in the picker, which the pointer is over, a
 /// carry in progress, a shortcut being edited, whether the next chord on the keyboard is being
 /// captured, and whether the reset has been armed by a first press.
@@ -105,7 +88,7 @@ pub(super) struct Ui {
     selected: Option<usize>,
     hover: Option<usize>,
     drag: Option<Drag>,
-    draft: Option<Draft>,
+    draft: Option<ShortcutDraft>,
     capture: bool,
     reset_armed: bool,
 }
@@ -622,7 +605,7 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
                         let (ui, set_ui, sc) = (ui.clone(), set_ui.clone(), sc.clone());
                         move || {
                             let mut u = ui.clone();
-                            u.draft = Some(Draft::of(&sc));
+                            u.draft = Some(ShortcutDraft::of(&sc));
                             u.capture = false;
                             set_ui.call(u);
                         }
@@ -672,7 +655,7 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
             let (ui, set_ui) = (ui.clone(), set_ui.clone());
             move || {
                 let mut u = ui.clone();
-                u.draft = Some(Draft::default());
+                u.draft = Some(ShortcutDraft::default());
                 u.capture = false;
                 u.reset_armed = false;
                 set_ui.call(u);
@@ -702,7 +685,7 @@ fn shortcuts(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> Vie
 fn shortcut_editor(
     props: &Props,
     cfg: &OverlayConfig,
-    draft: &Draft,
+    draft: &ShortcutDraft,
     ui: &Ui,
     set_ui: &SetUi,
 ) -> View {
@@ -732,7 +715,7 @@ fn shortcut_editor(
     ))
     .spacing(16.0);
 
-    let set_draft = |ui: &Ui, set_ui: &SetUi, f: &dyn Fn(&mut Draft)| {
+    let set_draft = |ui: &Ui, set_ui: &SetUi, f: &dyn Fn(&mut ShortcutDraft)| {
         let mut u = ui.clone();
         if let Some(d) = u.draft.as_mut() {
             f(d);
@@ -977,10 +960,9 @@ mod tests {
         assert!(d.moved());
     }
 
-    /// A pressed key finds its grid name, and a draft reads a shortcut back the way the editor
-    /// wrote it.
+    /// A pressed key finds its grid name, and a modifier alone is a combination to save.
     #[test]
-    fn a_press_finds_its_grid_key_and_the_draft_round_trips() {
+    fn a_press_finds_its_grid_key() {
         for row in KEY_GRID {
             for name in row {
                 let vk = key_vk(name).map(u32::from);
@@ -999,14 +981,6 @@ mod tests {
         };
         assert!(savable(&win), "a modifier alone is a combination");
         assert!(!savable(&Chord::default()));
-        let sc = Shortcut {
-            id: "s1".into(),
-            label: "Tasks".into(),
-            keys: vec!["ctrl".into(), "shift".into(), "escape".into()],
-        };
-        let d = Draft::of(&sc);
-        assert_eq!(d.chord.mods, [true, false, true, false]);
-        assert_eq!(d.chord.keys(), sc.keys);
         let mut m = InputModifiers::CONTROL;
         m |= InputModifiers::SHIFT;
         assert_eq!(mods_of(m), [true, false, true, false]);
