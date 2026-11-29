@@ -734,14 +734,19 @@ async fn stop_overdue(stop: &AtomicBool) {
 const REJECT_BUSY_CODE: u32 = punktfunk_core::reject::REJECT_BUSY_CLOSE_CODE;
 
 /// A seat host's pairing store and profiles are the box's files, edited in another process.
-/// Once a second its live sessions hear what changed in them: a grant narrowed, expired or
-/// revoked, and a profile removed.
+/// Once a second while anyone listens, its live sessions hear what changed in them: a grant
+/// narrowed, expired or revoked, and a profile removed. Idle, it looks every 10 s, and a new
+/// subscriber wakes it at once.
 fn spawn_box_watch(np: Arc<NativePairing>, profiles: Arc<crate::profiles::Profiles>) {
     tokio::spawn(async move {
         let mut known = std::collections::HashSet::new();
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            tick.tick().await;
+            let busy = np.watched() || crate::session_status::count() > 0;
+            let every = std::time::Duration::from_secs(if busy { 1 } else { 10 });
+            tokio::select! {
+                _ = tokio::time::sleep(every) => {}
+                _ = np.subscribed() => {}
+            }
             np.republish_watched();
             profiles.announce_removals(&mut known);
         }
