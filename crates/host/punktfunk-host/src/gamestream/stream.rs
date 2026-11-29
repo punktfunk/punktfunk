@@ -1081,43 +1081,51 @@ type PacketBatch = Vec<Vec<u8>>;
 /// host-processing clock starts ([`GsLoop::poll_aus`]).
 type AuBatch = Vec<(Vec<u8>, FrameType, u32, Instant)>;
 
-/// Send `pkts` with as few syscalls as possible (`sendmmsg`, up to 64 per call). The socket is
-/// connected, so no per-message address. Returns an error on the first send failure.
+/// What a [`sendmmsg_all`] call fills on the send thread, kept so a pacer group allocates
+/// nothing: the message headers on Linux, the USO coalescing buffer on Windows.
 #[cfg(target_os = "linux")]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>]) -> std::io::Result<()> {
+type SendScratch = (Vec<libc::iovec>, Vec<libc::mmsghdr>);
+#[cfg(not(target_os = "linux"))]
+type SendScratch = Vec<u8>;
+
+/// Send `pkts` with as few syscalls as possible (`sendmmsg`, up to 64 per call). The socket is
+/// connected, so no per-message address. The headers are built in `scratch`; stale pointers in
+/// it are cleared before each chunk. Returns an error on the first send failure.
+#[cfg(target_os = "linux")]
+fn sendmmsg_all(
+    sock: &UdpSocket,
+    pkts: &[Vec<u8>],
+    (iovs, hdrs): &mut SendScratch,
+) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     const CHUNK: usize = 64;
     let fd = sock.as_raw_fd();
     for chunk in pkts.chunks(CHUNK) {
-        let mut iovs: Vec<libc::iovec> = chunk
-            .iter()
-            .map(|p| libc::iovec {
-                iov_base: p.as_ptr() as *mut libc::c_void,
-                iov_len: p.len(),
-            })
-            .collect();
-        let mut hdrs: Vec<libc::mmsghdr> = iovs
-            .iter_mut()
-            .map(|iov| {
-                // SAFETY: `libc::mmsghdr` is a plain `#[repr(C)]` struct of integers and raw
-                // pointers, for which an all-zero bit pattern is valid (null pointers / zero
-                // lengths); the fields we rely on (`msg_iov`, `msg_iovlen`) are overwritten on the
-                // next two lines before the struct is handed to the kernel.
-                let mut h: libc::mmsghdr = unsafe { std::mem::zeroed() };
-                h.msg_hdr.msg_iov = iov;
-                h.msg_hdr.msg_iovlen = 1;
-                h
-            })
-            .collect();
+        iovs.clear();
+        iovs.extend(chunk.iter().map(|p| libc::iovec {
+            iov_base: p.as_ptr() as *mut libc::c_void,
+            iov_len: p.len(),
+        }));
+        hdrs.clear();
+        hdrs.extend(iovs.iter_mut().map(|iov| {
+            // SAFETY: `libc::mmsghdr` is a plain `#[repr(C)]` struct of integers and raw
+            // pointers, for which an all-zero bit pattern is valid (null pointers / zero
+            // lengths); the fields we rely on (`msg_iov`, `msg_iovlen`) are overwritten on the
+            // next two lines before the struct is handed to the kernel.
+            let mut h: libc::mmsghdr = unsafe { std::mem::zeroed() };
+            h.msg_hdr.msg_iov = iov;
+            h.msg_hdr.msg_iovlen = 1;
+            h
+        }));
         let mut off = 0usize;
         while off < hdrs.len() {
             // SAFETY: `fd` is `sock`'s live raw fd (`sock` outlives the call). `hdrs[off..]
             // .as_mut_ptr()` is a live slice of `(hdrs.len() - off)` `mmsghdr`s — exactly the count
             // passed — into which the kernel writes each `msg_len`. Each header's `msg_iov` points
-            // into `iovs` (a local that outlives this call, with `msg_iovlen == 1` matching its one
-            // entry) and each `iovec.iov_base` points into the `chunk` packet buffers (the caller's
-            // `pkts`, alive for the call); the kernel only reads those payloads. Flags 0; the return
-            // is error-/progress-checked before advancing `off`.
+            // into `iovs`, filled for this chunk and untouched until the call returns
+            // (`msg_iovlen == 1`, its one entry); each `iovec.iov_base` points into a packet of
+            // `pkts`, alive for the call and only read. Flags 0; the return is error-/progress-
+            // checked before advancing `off`.
             let n = unsafe {
                 libc::sendmmsg(fd, hdrs[off..].as_mut_ptr(), (hdrs.len() - off) as u32, 0)
             };
@@ -1130,13 +1138,16 @@ fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Windows USO: equal-size packets of a paced burst go in one `WSASendMsg`. Remainder
-/// (USO off, mixed sizes, or what a full buffer cut off) is a per-packet `send`. A packet the
-/// full buffer refuses is lost, and the session goes on.
+/// Windows USO: equal-size packets of a paced burst go in one `WSASendMsg`, coalesced in
+/// `scratch`. Remainder (USO off, mixed sizes, or what a full buffer cut off) is a per-packet
+/// `send`. A packet the full buffer refuses is lost, and the session goes on.
 #[cfg(target_os = "windows")]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>]) -> std::io::Result<()> {
-    let refs: Vec<&[u8]> = pkts.iter().map(|p| p.as_slice()).collect();
-    let n = super::uso::send_uso_all(sock, &refs)?;
+fn sendmmsg_all(
+    sock: &UdpSocket,
+    pkts: &[Vec<u8>],
+    scratch: &mut SendScratch,
+) -> std::io::Result<()> {
+    let n = super::uso::send_uso_all(sock, pkts, scratch)?;
     for p in &pkts[n..] {
         if let Err(e) = sock.send(p)
             && !super::uso::is_buffer_full(&e)
@@ -1149,7 +1160,7 @@ fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>]) -> std::io::Result<()> {
 
 /// One syscall per packet (non-Linux, non-Windows; GameStream hosting does not ship there).
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>]) -> std::io::Result<()> {
+fn sendmmsg_all(sock: &UdpSocket, pkts: &[Vec<u8>], _: &mut SendScratch) -> std::io::Result<()> {
     for p in pkts {
         sock.send(p)?;
     }
@@ -1220,8 +1231,9 @@ fn spawn_packetizer(
 /// Paced send thread: every frame on one [`Pacer`](crate::send_pacing::Pacer) at the link
 /// rate, bounded to ~2 frame intervals. Moonlight says nothing about its link, so `L` is
 /// this host's port, else [`FLOOR_KBPS`](crate::send_pacing::FLOOR_KBPS), and
-/// `PUNKTFUNK_DELIVERY` the only other way to shape it. Send failure ends the whole session
-/// via `on_lost` — audio would otherwise keep streaming at the dead endpoint.
+/// `PUNKTFUNK_DELIVERY` the only other way to shape it. One [`SendScratch`] serves every
+/// group. Send failure ends the whole session via `on_lost` — audio would otherwise keep
+/// streaming at the dead endpoint.
 #[allow(clippy::too_many_arguments)]
 fn spawn_sender(
     sock: UdpSocket,
@@ -1249,6 +1261,7 @@ fn spawn_sender(
             let mut pacer = sp::Pacer::new(ports, sp::forced());
             let link = pacer.link();
             tracing::info!(link_kbps = link.kbps, source = ?link.source, "video: pacing at the link rate");
+            let mut scratch = SendScratch::default();
             while let Ok(mut batch) = rx.recv() {
                 dropped += sp::inject_video_drop(&mut batch);
                 if batch.is_empty() {
@@ -1259,7 +1272,7 @@ fn spawn_sender(
                 pacer.update(stream_kbps, 0, None, sp::Shape::Auto, frame_interval * 2);
                 pacer.begin(wire_bytes);
                 let r = pacer.send(&batch, |chunk| {
-                    sendmmsg_all(&sock, chunk)?;
+                    sendmmsg_all(&sock, chunk, &mut scratch)?;
                     sent += chunk.len() as u64;
                     Ok::<(), std::io::Error>(())
                 });

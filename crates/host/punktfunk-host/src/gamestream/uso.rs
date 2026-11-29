@@ -117,13 +117,14 @@ fn send_one_uso(socket: &std::net::UdpSocket, buf: &[u8], seg_size: u16) -> std:
 }
 
 /// USO batch for a caller-owned connected socket. Uniform batches only
-/// ([`uniform_segment`]), ≤512 segments per `WSASendMsg`. Returns packets sent that way
-/// (`Ok(0)` if USO is off or sizes mix). An unsupported error latches USO off
-/// process-wide; a full buffer returns the count so far.
+/// ([`uniform_segment`]), ≤512 segments per `WSASendMsg`, coalesced in the caller's `scratch`.
+/// Returns packets sent that way (`Ok(0)` if USO is off or sizes mix). An unsupported error
+/// latches USO off process-wide; a full buffer returns the count so far.
 #[cfg(target_os = "windows")]
-pub(super) fn send_uso_all(
+pub(super) fn send_uso_all<P: AsRef<[u8]>>(
     socket: &std::net::UdpSocket,
-    packets: &[&[u8]],
+    packets: &[P],
+    scratch: &mut Vec<u8>,
 ) -> std::io::Result<usize> {
     if packets.is_empty() || !state::active() {
         return Ok(0);
@@ -132,7 +133,14 @@ pub(super) fn send_uso_all(
         return Ok(0);
     };
     let send_one = |buf: &[u8], seg| send_one_uso(socket, buf, seg);
-    match send_segmented(packets, seg, USO_MAX_SEGMENTS, send_one, uso_unsupported)? {
+    match send_segmented(
+        packets,
+        seg,
+        USO_MAX_SEGMENTS,
+        scratch,
+        send_one,
+        uso_unsupported,
+    )? {
         Segmented::Sent(n) => Ok(n),
         Segmented::Unsupported(n) => {
             state::disable();
@@ -178,10 +186,11 @@ fn is_transient_io(e: &std::io::Error) -> bool {
 
 /// The segment size of an offload batch: every packet `seg` bytes but the last, which may
 /// be shorter. `None` for an empty or mixed batch, which goes out as plain datagrams.
-fn uniform_segment(packets: &[&[u8]]) -> Option<usize> {
+fn uniform_segment<P: AsRef<[u8]>>(packets: &[P]) -> Option<usize> {
     let (last, rest) = packets.split_last()?;
-    let seg = packets[0].len();
-    (seg != 0 && rest.iter().all(|p| p.len() == seg) && last.len() <= seg).then_some(seg)
+    let seg = packets[0].as_ref().len();
+    let uniform = rest.iter().all(|p| p.as_ref().len() == seg);
+    (seg != 0 && uniform && last.as_ref().len() <= seg).then_some(seg)
 }
 
 /// How a [`send_segmented`] run ended.
@@ -193,24 +202,25 @@ enum Segmented {
     Unsupported(usize),
 }
 
-/// Coalesce a [`uniform_segment`] batch into `max_seg`-segment buffers and hand each to
-/// `send_one` with the segment size. `unsupported` names the errors that mean this path
-/// cannot offload; the caller latches that and picks the fallback.
-fn send_segmented(
-    packets: &[&[u8]],
+/// Coalesce a [`uniform_segment`] batch into `max_seg`-segment runs in `scratch` and hand each
+/// to `send_one` with the segment size. `scratch` is the send thread's, so its capacity carries
+/// over. `unsupported` names the errors that mean this path cannot offload; the caller latches
+/// that and picks the fallback.
+fn send_segmented<P: AsRef<[u8]>>(
+    packets: &[P],
     seg: usize,
     max_seg: usize,
+    scratch: &mut Vec<u8>,
     mut send_one: impl FnMut(&[u8], u16) -> std::io::Result<()>,
     unsupported: fn(&std::io::Error) -> bool,
 ) -> std::io::Result<Segmented> {
-    let mut scratch: Vec<u8> = Vec::with_capacity(seg * packets.len().min(max_seg));
     let mut sent = 0usize;
     for chunk in packets.chunks(max_seg) {
         scratch.clear();
         for p in chunk {
-            scratch.extend_from_slice(p);
+            scratch.extend_from_slice(p.as_ref());
         }
-        match send_one(&scratch, seg as u16) {
+        match send_one(scratch, seg as u16) {
             Ok(()) => sent += chunk.len(),
             Err(e) if is_transient_io(&e) => break,
             Err(e) if unsupported(&e) => return Ok(Segmented::Unsupported(sent)),
@@ -259,12 +269,13 @@ mod tests {
     #[test]
     fn uniform_segment_takes_a_short_last_packet_only() {
         let (a, b, c) = ([0u8; 3], [0u8; 2], [0u8; 4]);
-        assert_eq!(uniform_segment(&[&a, &a, &b]), Some(3));
-        assert_eq!(uniform_segment(&[&a]), Some(3));
-        assert_eq!(uniform_segment(&[]), None);
-        assert_eq!(uniform_segment(&[&a, &c]), None);
-        assert_eq!(uniform_segment(&[&a, &b, &a]), None);
-        assert_eq!(uniform_segment(&[&[]]), None);
+        let seg = uniform_segment::<&[u8]>;
+        assert_eq!(seg(&[&a, &a, &b]), Some(3));
+        assert_eq!(seg(&[&a]), Some(3));
+        assert_eq!(seg(&[]), None);
+        assert_eq!(seg(&[&a, &c]), None);
+        assert_eq!(seg(&[&a, &b, &a]), None);
+        assert_eq!(seg(&[&[]]), None);
     }
 
     /// Five 3-byte packets at two segments per send: 6 + 6 + 3 bytes, and the error
@@ -281,6 +292,7 @@ mod tests {
                 &packets,
                 3,
                 2,
+                &mut Vec::new(),
                 |buf, seg| {
                     calls.push((buf.len(), seg));
                     if calls.len() == fail_at {
