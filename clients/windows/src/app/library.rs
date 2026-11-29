@@ -365,6 +365,7 @@ fn seed_art(
 
 /// Open `shelf` in core off the UI thread, publishing into root state: the remembered catalog
 /// first, then the host's answer, what it has up, and posters as the workers stream them in.
+/// With Auto-wake a sleeping host is woken and asked until it answers.
 /// Returns what to show at once: `keep` while the host answers again (a reload of the shelf on
 /// screen), else the loading state. A newer call bumps `Shared::library_gen`, which ends a
 /// superseded open and stops its publishing.
@@ -400,13 +401,9 @@ pub(crate) fn start_fetch(
                 }
             };
             let (host, base) = (&target.host, api.base());
-            // A sleeping host gets a knock while its remembered shelf is on screen.
-            if auto_wake && !host.mac.is_empty() {
-                crate::wol::wake(&host.mac, host.addr.parse().ok());
-            }
             // The posters the host's catalog still lacks; `None` until that catalog lands.
             let mut jobs = None;
-            library::open_shelf(host, profile.as_deref(), &api.identity, false, |step| {
+            library::open_shelf(host, profile.as_deref(), &api.identity, auto_wake, |step| {
                 match step {
                     // The remembered shelf shows while the host answers; a reload keeps its own.
                     ShelfStep::Cached(games) if state.games.is_empty() => {

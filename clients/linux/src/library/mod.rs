@@ -961,9 +961,10 @@ impl LibraryPage {
         self.refresh();
     }
 
-    /// Open the shelf in core off the main thread, the disk catalog first. A host that never
-    /// answers keeps the remembered shelf and says so; only a first visit lands on the error
-    /// page. A newer load ends the worker of this one.
+    /// Open the shelf in core off the main thread, the disk catalog first. With Auto-wake a
+    /// sleeping host is woken and asked until it answers. A host that never answers keeps the
+    /// remembered shelf and says so; only a first visit lands on the error page. A newer load
+    /// ends the worker of this one.
     fn load(&mut self, forced: bool) {
         let Some(shelf) = self.shelf() else {
             return;
@@ -981,10 +982,7 @@ impl LibraryPage {
         if crate::shots::shot_scene().is_some() {
             return;
         }
-        // A sleeping host gets a knock while its remembered shelf is on screen.
-        if self.store.settings().auto_wake && !shelf.req.host.mac.is_empty() {
-            crate::wol::wake(&shelf.req.host.mac, shelf.req.host.addr.parse().ok());
-        }
+        let wake = self.store.settings().auto_wake;
         let (sender, opening) = (self.view.sender.clone(), self.opening.clone());
         let (identity, host, mgmt) = (self.identity.clone(), shelf.req.host, shelf.mgmt_port);
         let pin = host.pin().and_then(crate::trust::parse_hex32);
@@ -997,7 +995,7 @@ impl LibraryPage {
                 let running =
                     || library::fetch_running(&host.addr, mgmt, host.port, &identity, pin);
                 let mut open = true;
-                library::open_shelf(&host, profile.as_deref(), &identity, false, |step| {
+                library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
                     open = match step {
                         ShelfStep::Cached(games) => send(Loaded::Cached(games.to_vec())),
                         ShelfStep::Waking => mine(),
