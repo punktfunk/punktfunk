@@ -1478,25 +1478,6 @@ pub(crate) mod tests {
             let winui = hands_route && route(&req);
             assert_eq!([false, winui], want, "{case}: GTK, WinUI");
         }
-
-        // A step the shells still compose apart. A link's connect repaired after a refused
-        // fingerprint goes back to the hosts on GTK and dials on WinUI.
-        let repaired: [fn(&ConnectRequest) -> ConnectRequest; 2] = [
-            |r| ConnectRequest {
-                from_link: false,
-                ..r.clone()
-            },
-            |r| r.clone(),
-        ];
-        let after = repaired.map(|hand| {
-            let c = Connect::start(hand(&link), false, true);
-            c.paired(&other)
-        });
-        assert_eq!(
-            after,
-            [Gate::Home, dial(&other)],
-            "a link's repair: GTK, WinUI"
-        );
     }
 
     /// Packet at 0 and every 6 s, presence each second, 90 s of budget, park (not

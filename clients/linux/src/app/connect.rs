@@ -356,11 +356,8 @@ impl AppModel {
             }
             ExitRoute::Repair(msg) => {
                 self.toast(&msg);
-                // A repair pairing goes back to the hosts, a link's too.
-                let req = ConnectRequest {
-                    from_link: false,
-                    ..req
-                };
+                // Once the pairing holds, the connect goes where `Connect::paired` says: a link's
+                // dials, as after its first pairing, and a card's goes back to the hosts.
                 gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }
             ExitRoute::RedialProfile { id, msg } => match req.host.pin().map(str::to_string) {
