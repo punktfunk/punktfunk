@@ -464,7 +464,7 @@ pub enum EventKind {
     },
     #[serde(rename = "library.changed")]
     LibraryChanged {
-        /// `"manual"`, or a provider id.
+        /// `"manual"`, a provider id, or `"box"` when a door's copy of the owner's library moves.
         source: String,
     },
     /// Once per discovered version; a steady "newer exists" does not re-fire on every refresh.

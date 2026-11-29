@@ -468,27 +468,15 @@ pub(crate) fn sort_key(g: &GameEntry) -> (String, String) {
 /// leave the same stamp on different bytes; the count still moves.
 static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// What a built list was read from: the config dir, this process's write count, and the
-/// mtime and length of every library file, which is what moves when someone else edits one.
-type Inputs = (
-    PathBuf,
-    u64,
-    Vec<(std::ffi::OsString, Option<SystemTime>, u64)>,
-);
+/// The path, mtime and length of each file in a set, sorted: what moves when anyone edits one.
+pub(crate) type Stamps = Vec<(std::ffi::OsString, Option<SystemTime>, u64)>;
 
-/// Every file the list is built from is named `library*` in the library dir, or sits in its
-/// `library-metadata` folder or the view's own layer; a seat that reads the box's library adds
-/// its own play stats and own titles. A file outside that rule would leave a stale list.
-fn inputs(view: &View) -> Inputs {
-    let dir = pf_paths::seat::library_dir();
-    let own = pf_paths::config_dir();
-    let mut folders = vec![(dir.clone(), "library"), (dir.join("library-metadata"), "")];
-    if own != dir {
-        folders.push((own, "library"));
-    }
-    if let Some(layer) = view.own_dir() {
-        folders.push((layer, ""));
-    }
+/// What a built list was read from: the config dir, this process's write count, and the
+/// [`Stamps`] of every library file.
+type Inputs = (PathBuf, u64, Stamps);
+
+/// The [`Stamps`] of the files in each folder whose names start with its prefix.
+fn stamps(folders: Vec<(PathBuf, &str)>) -> Stamps {
     let mut stamps = Vec::new();
     for (folder, prefix) in folders {
         for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -501,8 +489,38 @@ fn inputs(view: &View) -> Inputs {
         }
     }
     stamps.sort();
+    stamps
+}
+
+/// The box's library files in `dir`: named `library*`, or in its `library-metadata` folder.
+fn box_folders(dir: &Path) -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (dir.to_path_buf(), "library"),
+        (dir.join("library-metadata"), ""),
+    ]
+}
+
+/// The [`Stamps`] of the library files in `dir` that every view reads. On a door that is the
+/// box's copy of the owner's library, which the supervisor rewrites with no event.
+pub(crate) fn copy_stamp(dir: &Path) -> Stamps {
+    stamps(box_folders(dir))
+}
+
+/// Every file the list is built from is named `library*` in the library dir, or sits in its
+/// `library-metadata` folder or the view's own layer; a seat that reads the box's library adds
+/// its own play stats and own titles. A file outside that rule would leave a stale list.
+fn inputs(view: &View) -> Inputs {
+    let dir = pf_paths::seat::library_dir();
+    let own = pf_paths::config_dir();
+    let mut folders = box_folders(&dir);
+    if own != dir {
+        folders.push((own, "library"));
+    }
+    if let Some(layer) = view.own_dir() {
+        folders.push((layer, ""));
+    }
     let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
-    (dir, writes, stamps)
+    (dir, writes, stamps(folders))
 }
 
 /// [`sorted_games_for`] this host's own view.

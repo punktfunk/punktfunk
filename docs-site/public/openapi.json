@@ -15347,7 +15347,7 @@
               },
               "source": {
                 "type": "string",
-                "description": "`\"manual\"`, or a provider id."
+                "description": "`\"manual\"`, a provider id, or `\"box\"` when a door's copy of the owner's library moves."
               }
             }
           },
