@@ -2,7 +2,7 @@
 //! actions (sleep, restart, shut down).
 
 use super::*;
-use pf_l10n::{client, common};
+use pf_l10n::{client, common, desktop};
 
 impl AppModel {
     pub(super) fn send_logs(
@@ -96,9 +96,10 @@ impl AppModel {
     }
 
     /// The speed-test page. The test needs the link to itself, so it holds the whole shell
-    /// until it ends.
+    /// until it ends, and says why it can't start while anything else runs.
     pub(super) fn speed_test(&mut self, req: ConnectRequest, sender: &ComponentSender<AppModel>) {
-        if !self.flights.hold_alone() {
+        if let Some(why) = speed_test_refused(&mut self.flights) {
+            self.toast(why);
             return;
         }
         let sender = sender.clone();
@@ -110,5 +111,32 @@ impl AppModel {
             &self.toasts,
             move || sender.input(AppMsg::SpeedTestDone),
         );
+    }
+}
+
+/// Takes the shell for a speed test, or says why it can't start.
+fn speed_test_refused(flights: &mut connect::Flights) -> Option<&'static str> {
+    (!flights.hold_alone()).then(desktop::desktop_speedtest_stream_running)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_client_core::connect::CardKey;
+
+    /// A speed test that can't start while a stream runs says why; one that starts takes the
+    /// shell.
+    #[test]
+    fn a_speed_test_says_why_it_waits_for_a_stream() {
+        let mut flights = connect::Flights::default();
+        let key = CardKey::parse("10.0.0.2:9777");
+        flights.of(&key).slot = connect::Slot::Session(CancelHandle::default(), None);
+        assert_eq!(
+            speed_test_refused(&mut flights),
+            Some(desktop::desktop_speedtest_stream_running())
+        );
+        flights.hosts.clear();
+        assert_eq!(speed_test_refused(&mut flights), None);
+        assert!(flights.any(), "the test holds the shell");
     }
 }
