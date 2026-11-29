@@ -163,10 +163,11 @@ fi
 # Type=simple), so the console's first enable on a fresh install can fail at the systemd level.
 # Run the real script against a faked config dir.
 wi="$tmp/web-init"
-# $1 = wait seconds, $2 = config dir. Echoes the script's output; sets wi_rc / wi_secs.
+# $1 = wait seconds, $2 = config dir, also HOME so a run never reaches a real NSS store. Sets
+# wi_out / wi_rc / wi_secs.
 run_web_init() {
     _t0=$(date +%s)
-    wi_out=$(XDG_CONFIG_HOME="$2" sh scripts/web-init.sh "$1" 2>&1) && wi_rc=0 || wi_rc=$?
+    wi_out=$(HOME="$2" XDG_CONFIG_HOME="$2" sh scripts/web-init.sh "$1" 2>&1) && wi_rc=0 || wi_rc=$?
     wi_secs=$(( $(date +%s) - _t0 ))
 }
 # Report a case: $1 = name, $2 = 'wait'|'ready', the rest is context already in wi_out.
@@ -278,6 +279,39 @@ run_web_init 1 "$wi/bind-set"
 bind_case "an existing line wins" "$wi/bind-set" 100.64.0.3
 _n=$(grep -c '^PUNKTFUNK_UI_BIND=' "$wi/bind-set/punktfunk/host.env")
 [ "$_n" = 1 ] || { echo "::error::web-init.sh wrote PUNKTFUNK_UI_BIND $_n times"; fail=1; }
+
+# ------------------------------------------- the console's certificate in the user's NSS store
+#
+# Every punktfunk-console entry flagged C (a CA) comes back a trusted peer (P,,). The store holds
+# two certs under that nickname, since certutil -M reaches only one. Skipped without certutil or
+# openssl.
+if command -v certutil >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+    nss="$wi/nss/.pki/nssdb"
+    mkdir -p "$wi/nss/punktfunk" "$nss"
+    seed_token "$wi/nss"
+    seed_pair "$wi/nss" native-
+    _seeded=1
+    certutil -N -d "sql:$nss" --empty-password >/dev/null 2>&1 || _seeded=0
+    for _i in 1 2; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=punktfunk \
+            -keyout "$wi/nss/k$_i.pem" -out "$wi/nss/c$_i.pem" >/dev/null 2>&1 || _seeded=0
+        certutil -A -d "sql:$nss" -n punktfunk-console -t C,, -i "$wi/nss/c$_i.pem" \
+            >/dev/null 2>&1 || _seeded=0
+    done
+    if [ "$_seeded" = 1 ]; then
+        run_web_init 1 "$wi/nss"
+        web_init_case "console cert trusted as a CA" ready
+        _flags=$(certutil -L -d "sql:$nss" | sed -n 's/^punktfunk-console  *\([^ ]*\).*/\1/p' | tr '\n' ' ')
+        [ "$_flags" = "P,, P,, " ] || {
+            echo "::error::web-init.sh left punktfunk-console trusted as '$_flags', expected 'P,, P,, '"
+            fail=1
+        }
+    else
+        echo "note: web-init.sh NSS case skipped, certutil couldn't seed a store here"
+    fi
+else
+    echo "note: web-init.sh NSS case skipped, no certutil or openssl here"
+fi
 
 rm -rf "$wi"
 
