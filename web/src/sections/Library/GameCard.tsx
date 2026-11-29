@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Eye, EyeOff, Trash2, UserRound } from "lucide-react";
-import { type FC, useId, useState } from "react";
+import { type FC, memo, useId, useState } from "react";
 import type { Download } from "@/api/gen/model/download";
 import type { OperatorGameEntry } from "@/api/gen/model/operatorGameEntry";
 import { useWhose, type Whose } from "@/api/seat";
@@ -17,11 +17,14 @@ import { streamSummary } from "./overrides";
 
 export interface GameCardProps {
 	game: OperatorGameEntry;
-	/** Absent in a profile's view, but on a game only that profile has. */
-	onDelete?: () => void;
+	/**
+	 * Absent in a profile's view, but on a game only that profile has. Every handler takes the
+	 * game, so the grid hands all its cards one function each and a memoised card holds still.
+	 */
+	onDelete?: (game: OperatorGameEntry) => void;
 	deleting: boolean;
 	/** Hide this title from every play surface, or bring it back; in a profile's view, for it. */
-	onToggleHidden: () => void;
+	onToggleHidden: (game: OperatorGameEntry) => void;
 	/** This card's hide/un-hide is in flight — only this one disables. */
 	hiding: boolean;
 	/** A source's display name by id (`useSourceNames`). */
@@ -31,7 +34,7 @@ export interface GameCardProps {
 	/** Selection mode: a click checks or unchecks the title instead of opening its page. */
 	selecting?: boolean;
 	selected?: boolean;
-	onSelect?: () => void;
+	onSelect?: (game: OperatorGameEntry) => void;
 	/** The profile whose view this is, by name: its hide and its own stream settings are marked. */
 	who?: string;
 }
@@ -104,9 +107,10 @@ export const SelectCover: FC<{
  * the source is the entry page's. Hide and delete appear on hover, on a pointer that can hover;
  * a phone manages a title on its page. In selection mode the card is one checkbox. In a
  * profile's view its hide and its own stream settings carry its mark, and a game only it has is
- * marked so and deletes rather than hides.
+ * marked so and deletes rather than hides. Memoised: a download's poll redraws only the card
+ * whose download moved.
  */
-export const GameCard: FC<GameCardProps> = ({
+export const GameCard = memo(function GameCard({
 	game,
 	onDelete,
 	deleting,
@@ -117,7 +121,7 @@ export const GameCard: FC<GameCardProps> = ({
 	selected = false,
 	onSelect,
 	who,
-}) => {
+}: GameCardProps) {
 	const whose = useWhose(who);
 	// Every store can be hidden: the titles most worth hiding are the ones the operator cannot
 	// edit. The host keys the setting by entry id and never needs to own the entry.
@@ -256,7 +260,7 @@ export const GameCard: FC<GameCardProps> = ({
 						title={hideLabel(hidden, whose)}
 						aria-pressed={hidden}
 						disabled={hiding}
-						onClick={onToggleHidden}
+						onClick={() => onToggleHidden(game)}
 					>
 						{hidden ? (
 							<Eye className="size-3.5" />
@@ -273,7 +277,7 @@ export const GameCard: FC<GameCardProps> = ({
 						aria-label={m.library_delete()}
 						title={m.library_delete()}
 						disabled={deleting}
-						onClick={onDelete}
+						onClick={() => onDelete(game)}
 					>
 						<Trash2 className="size-3.5 text-destructive" />
 					</Button>
@@ -283,10 +287,10 @@ export const GameCard: FC<GameCardProps> = ({
 				<SelectCover
 					title={game.title}
 					selected={selected}
-					onSelect={onSelect}
+					onSelect={() => onSelect(game)}
 					className="items-start justify-end p-2"
 				/>
 			)}
 		</Card>
 	);
-};
+});
