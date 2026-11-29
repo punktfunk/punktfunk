@@ -254,29 +254,21 @@ fn connect_spawn(
     let shared = ctx.shared.clone();
     let (ss, st) = (set_screen.clone(), set_status.clone());
     let target = target.clone();
-    // The closure owns `target`/`fp_hex`; the call takes copies, the pin it dials included.
+    // The closure owns `target`, `fp_hex` and the `host` it dials; the call takes copies.
     let host = target.host.dialing(&fp_hex);
-    let (launch_arg, preset_arg) = (target.launch.clone(), target.preset.clone());
-    let profile_arg = dial.profile.clone().flatten();
     let mut attempt = ConnectAttempt::default();
     if wake_on_fail {
         attempt.arm_wake(&host);
     }
-    attempt.dial(
-        tofu,
-        profile_arg.as_deref(),
-        dial.redial,
-        dial.unlock.is_some(),
-    );
+    let profile = dial.profile.as_ref().and_then(|p| p.as_deref());
+    attempt.dial(tofu, profile, dial.redial, dial.unlock.is_some());
     // A dial with an unlock waits for its desktop on this screen, with a progress line.
     let mut starting = false;
     let spawned = crate::spawn::spawn_session(
-        host.clone(),
-        orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS,
-        launch_arg.as_deref(),
-        preset_arg.as_deref(),
-        profile_arg.as_deref(),
-        dial.unlock,
+        target.clone(),
+        fp_hex.clone(),
+        tofu,
+        dial,
         child,
         move |event| {
             use crate::spawn::SpawnEvent;

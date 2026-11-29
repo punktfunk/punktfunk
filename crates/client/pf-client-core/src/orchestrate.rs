@@ -136,6 +136,45 @@ impl ConnectPlan {
         plan
     }
 
+    /// The plan one dial of `req` runs, pinned to `fp_hex`: [`ConnectPlan::for_target`] with
+    /// the request's title and one-off preset, and `dial`'s answer for who plays in place of
+    /// the saved pick. `tofu`: `fp_hex` is an advertised pin. A shell runs the wake around its
+    /// dial and prompts for a locked profile's password itself, so the plan's own wake is off.
+    ///
+    /// `None` for this device's own host ([`crate::trust::local::is_this_device`], by the pin
+    /// dialed): it is played on, never streamed.
+    pub fn for_dial(
+        req: &ConnectRequest,
+        fp_hex: &str,
+        tofu: bool,
+        dial: &Dial,
+    ) -> Option<ConnectPlan> {
+        let here = crate::trust::local::is_this_device;
+        Self::for_dial_unless(req, fp_hex, tofu, dial, here)
+    }
+
+    /// [`ConnectPlan::for_dial`], with `here` saying whether a pin is this device's own host.
+    fn for_dial_unless(
+        req: &ConnectRequest,
+        fp_hex: &str,
+        tofu: bool,
+        dial: &Dial,
+        here: impl Fn(&str) -> bool,
+    ) -> Option<ConnectPlan> {
+        let host = req.host.dialing(fp_hex);
+        if host.pin().is_some_and(here) {
+            return None;
+        }
+        let mut plan = Self::for_target(host, req.launch.clone(), req.preset.clone());
+        plan.wake = false;
+        plan.tofu = tofu;
+        plan.prompts_unlock = true;
+        if let Some(profile) = &dial.profile {
+            plan.play_as(profile.clone());
+        }
+        Some(plan)
+    }
+
     /// Same plan from stores the caller already holds — no disk, no clock, no
     /// environment, so no game overrides: the callers that read disk add those. Precedence
     /// is `trust::resolve_preset`'s, called rather than restated: this path and
@@ -1087,6 +1126,24 @@ mod tests {
             &[][..],
         ] {
             assert!(read_unlock(bad).is_err());
+        }
+    }
+
+    /// This device's own host never builds a plan, whatever the request carried: it is played
+    /// on, never streamed. `tests/dial_plan.rs` builds the plan of another host.
+    #[test]
+    fn a_local_host_never_builds_a_connect_plan() {
+        let here = "c".repeat(64);
+        let req = ConnectRequest {
+            host: HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777).dialing(&here),
+            launch: Some("steam:570".into()),
+            preset: Some(String::new()),
+            ..ConnectRequest::default()
+        };
+        for tofu in [false, true] {
+            let plan =
+                ConnectPlan::for_dial_unless(&req, &here, tofu, &Dial::default(), |fp| fp == here);
+            assert!(plan.is_none());
         }
     }
 

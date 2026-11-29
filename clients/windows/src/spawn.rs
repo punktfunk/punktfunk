@@ -6,7 +6,7 @@
 //! navigation closure.
 
 use pf_client_core::orchestrate::{
-    self, CancelHandle, ConnectOutcome, ConnectPlan, HostTarget, SessionEvent,
+    self, CancelHandle, ConnectOutcome, ConnectPlan, ConnectRequest, Dial, SessionEvent,
 };
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::os::windows::process::CommandExt as _;
@@ -32,58 +32,30 @@ pub(crate) fn log_hint() -> String {
         .unwrap_or_else(|| "client.log".into())
 }
 
-/// Spawn the session binary for a connect to `host`, its `fp_hex` the pin it dials, and feed
-/// its lifecycle to `on_event` from a reader thread. `slot` is the handle Disconnect/Cancel kill. `launch`
-/// carries a library title id for the host to launch during the handshake; `preset` is a
-/// ONE-OFF settings-preset pick. `profile` is the shell's answer for who plays: it replaces
-/// the saved pick the plan read, and `None` names none. `unlock` goes to the child's stdin and
-/// is wiped before this returns. `Err` = the spawn itself failed (binary missing?), or the
-/// host is this device's own, which is never streamed — surfaced as a connect error by the
-/// caller.
+/// Spawn the session binary for one dial of `req`, `fp_hex` the pin it dials, and feed its
+/// lifecycle to `on_event` from a reader thread. `slot` is the handle Disconnect/Cancel kill.
+/// The plan is [`ConnectPlan::for_dial`]'s; `dial.unlock` goes to the child's stdin and is
+/// wiped before this returns. `Err` = the spawn itself failed (binary missing?), or the host
+/// is this device's own, which is never streamed — surfaced as a connect error by the caller.
 ///
 /// The argv and the `--resolved-spec` come from [`orchestrate::session_command`], so this
 /// shell's sessions run from the same effective (preset-aware) settings as every other one.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_session(
-    host: HostTarget,
-    connect_timeout_secs: u64,
-    launch: Option<&str>,
-    preset: Option<&str>,
-    profile: Option<&str>,
-    unlock: Option<ProfileUnlock>,
+    req: ConnectRequest,
+    fp_hex: String,
+    tofu: bool,
+    dial: Dial,
     slot: CancelHandle,
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
-    let label = format!("{}:{}", host.addr, host.port);
-    let here = pf_client_core::trust::local::is_this_device;
-    let Some(plan) = plan_for(host, connect_timeout_secs, launch, preset, profile, here) else {
+    let label = format!("{}:{}", req.host.addr, req.host.port);
+    let Some(mut plan) = ConnectPlan::for_dial(&req, &fp_hex, tofu, &dial) else {
         tracing::info!(host = %label, "stream to this device's own host refused");
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
+    plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
     let (cmd, spec_path) = orchestrate::session_command(&plan);
-    spawn(cmd, spec_path, &label, slot, unlock, on_event)
-}
-
-/// The plan a connect to `host` runs. `None` for this device's own host (`here`, by the pin
-/// it dials): it is played on, never streamed.
-fn plan_for(
-    host: HostTarget,
-    connect_timeout_secs: u64,
-    launch: Option<&str>,
-    preset: Option<&str>,
-    profile: Option<&str>,
-    here: impl Fn(&str) -> bool,
-) -> Option<ConnectPlan> {
-    if host.pin().is_some_and(here) {
-        return None;
-    }
-    let mut plan =
-        ConnectPlan::for_target(host, launch.map(str::to_string), preset.map(str::to_string));
-    plan.play_as(profile.map(str::to_string));
-    plan.connect_timeout_secs = Some(connect_timeout_secs);
-    // This shell prompts for a locked profile's password and spawns again with it.
-    plan.prompts_unlock = true;
-    Some(plan)
+    spawn(cmd, spec_path, &label, slot, dial.unlock, on_event)
 }
 
 /// Spawn the session binary in `--browse` mode: the console home, in the session window —
@@ -149,23 +121,4 @@ fn spawn(
     })?;
     tracing::info!(host = %label, "session binary spawned");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// This device's own host never builds a `ConnectPlan`, whatever the click carried: it is
-    /// played on, never streamed.
-    #[test]
-    fn a_local_host_never_builds_a_connect_plan() {
-        let here = "c".repeat(64);
-        let host = HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777).dialing(&here);
-        let plan = |host: HostTarget| {
-            plan_for(host, 20, Some("steam:570"), Some(""), None, |fp| fp == here)
-        };
-        assert!(plan(host.clone()).is_none());
-        let other = host.dialing(&"d".repeat(64));
-        assert!(plan(other).is_some(), "another host still streams");
-    }
 }
