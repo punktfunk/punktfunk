@@ -6,6 +6,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerType
 import io.unom.punktfunk.kit.NativeBridge
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 
 // Wire PEN_* state bits (punktfunk_core::quic::pen; mirrored, asserted by the Rust shim's docs).
@@ -47,6 +48,9 @@ internal class StylusStream(private val handle: Long) {
     private val last = FloatArray(STRIDE)
     private val batch = FloatArray(MAX_SAMPLES * STRIDE)
 
+    /** Wakes [heartbeatLoop] when the pen comes into range. */
+    private val cameInRange = Channel<Unit>(Channel.CONFLATED)
+
     /** Root-view → gesture-layer offset of the event being consumed. */
     private var origin = 0f to 0f
 
@@ -77,6 +81,7 @@ internal class StylusStream(private val handle: Long) {
         val at = stylusChanges.first().position
         origin = (at.x - me.getX(idx)) to (at.y - me.getY(idx))
 
+        val wasOut = !inRange && !touching
         when (me.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN,
             MotionEvent.ACTION_MOVE,
@@ -104,6 +109,7 @@ internal class StylusStream(private val handle: Long) {
             MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_CANCEL -> release()
             else -> {}
         }
+        if (wasOut && (inRange || touching)) cameInRange.trySend(Unit)
         return true
     }
 
@@ -114,11 +120,13 @@ internal class StylusStream(private val handle: Long) {
     }
 
     /** The ≤100 ms keepalive (80 ms leaves headroom for one lost datagram). Runs until
-     *  cancelled; resends the last state-full sample while the pen is in range, and leaves
-     *  range once a lift goes [LIFT_GRACE_MS] without a hover event. */
+     *  cancelled; resends the last state-full sample while the pen is in range, leaves range
+     *  once a lift goes [LIFT_GRACE_MS] without a hover event, and waits with no timer while
+     *  the pen is out of range. */
     suspend fun heartbeatLoop() {
         try {
             while (true) {
+                if (!inRange && !touching) cameInRange.receive()
                 delay(80)
                 val lifted = liftedAt
                 if (lifted != null && SystemClock.uptimeMillis() - lifted >= LIFT_GRACE_MS) {
