@@ -192,7 +192,8 @@ pub fn pin_dialog(
         std::thread::spawn(move || {
             // Cause-specific wording (wrong PIN vs not-armed vs unreachable vs a typed host
             // rejection) — never blame the PIN for a dead network path.
-            let result = trust::pair_and_save(std::slice::from_ref(&host), &identity, &pin, &name)
+            let at = trust::listed_at(&trust::KnownHosts::load(), &host);
+            let result = trust::pair_and_save(&at, &identity, &pin, &name)
                 .map_err(|e| trust::pair_error_message(&e));
             let _ = tx.send_blocking(result);
         });

@@ -3,8 +3,8 @@
 //! ([`pair_and_save`]) and a request for access ([`request_access_and_save`]), each ending in
 //! its save.
 
-use super::{config_dir, same_pin, save_paired, Paired, StoreLock};
-use crate::connect::HostTarget;
+use super::{config_dir, same_pin, save_paired, KnownHost, KnownHosts, Paired, StoreLock};
+use crate::connect::{CardKey, HostTarget};
 use anyhow::{anyhow, Context as _, Result};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::quic::endpoint;
@@ -186,6 +186,17 @@ pub fn answered_as<'a>(at: &'a [HostTarget], fp_hex: &str) -> Option<&'a HostTar
         .or_else(|| at.first())
 }
 
+/// `picked`, then every other saved host at its address: the hosts a PIN pairing started from
+/// `picked` may reach. Listed, the other OS of a dual-boot box is saved as itself and keeps its
+/// name. A fingerprint no listed host holds is saved under `picked`'s name.
+pub fn listed_at(known: &KnownHosts, picked: &HostTarget) -> Vec<HostTarget> {
+    let key = CardKey::of_target(picked);
+    let other =
+        |h: &&KnownHost| h.addr == picked.addr && h.port == picked.port && CardKey::of(h) != key;
+    let others = known.hosts.iter().filter(other).map(HostTarget::from);
+    std::iter::once(picked.clone()).chain(others).collect()
+}
+
 /// [`save_paired`] of `host` under its name, address and MACs.
 fn save_target(host: &HostTarget, fp: [u8; 32]) -> Paired {
     save_paired(&host.name, &host.addr, host.port, fp, &host.mac)
@@ -267,6 +278,36 @@ mod tests {
         let picked = [at("Linux", &linux)];
         assert_eq!(named(&picked, &windows).as_deref(), Some("Linux"));
         assert_eq!(named(&[], &windows), None);
+    }
+
+    /// A PIN pairing started from one OS's card of a dual-boot box, while the other OS
+    /// answers, saves that other OS under its own name. A fingerprint nobody saved takes the
+    /// picked card's name, and a host at another address is never a candidate.
+    #[test]
+    fn a_pairing_is_handed_every_saved_host_at_its_address() {
+        let (linux, windows, den) = ("ab".repeat(32), "cd".repeat(32), "ef".repeat(32));
+        let saved = |name: &str, addr: &str, fp: &str| KnownHost {
+            name: name.into(),
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: fp.into(),
+            ..Default::default()
+        };
+        let known = KnownHosts {
+            hosts: vec![
+                saved("Linux", "10.0.0.2", &linux),
+                saved("Windows", "10.0.0.2", &windows),
+                saved("Den", "10.0.0.5", &den),
+            ],
+        };
+        let picked = HostTarget::from(&known.hosts[0]);
+        let at = listed_at(&known, &picked);
+        let names: Vec<&str> = at.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Linux", "Windows"]);
+        let named = |fp: &str| answered_as(&at, fp).map(|h| h.name.as_str());
+        assert_eq!(named(&windows), Some("Windows"));
+        assert_eq!(named(&linux), Some("Linux"));
+        assert_eq!(named(&"12".repeat(32)), Some("Linux"));
     }
 
     /// An identity is generated once and kept. A key cut short by a crash is replaced by
