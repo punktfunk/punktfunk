@@ -38,7 +38,7 @@ const SHELF_KEY: &str = pf_client_core::settings::LIBRARY_SHELF_KEY;
 /// One shelf: a paired host's library, streamed with its binding or a pinned preset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shelf {
-    /// The host's record id, then `/preset id` for a pinned shelf.
+    /// What the shelf is kept under ([`layout::shelf_key`]).
     pub key: String,
     pub host: HostRef,
     /// "Desk", or "Desk · Work" for a pinned shelf.
@@ -907,7 +907,6 @@ impl LibraryPage {
         let (mut shelves, mut desktops) = (Vec::new(), Vec::new());
         for k in self.store.hosts().hosts.iter().filter(|k| k.paired) {
             let local = pf_client_core::trust::local::is_this_device(&k.fp_hex);
-            let key = k.id.clone().unwrap_or_else(|| k.card_key().as_str().into());
             let req = ConnectRequest {
                 host: HostTarget::from(k),
                 ..ConnectRequest::default()
@@ -921,7 +920,8 @@ impl LibraryPage {
                 mgmt_port: k.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT),
                 profile: k.profile.as_ref().map(|p| p.id.clone()),
             };
-            shelves.push(shelf(key.clone(), k.name.clone(), req.clone()));
+            let key = layout::shelf_key(&req.host, None);
+            shelves.push(shelf(key, k.name.clone(), req.clone()));
             if local {
                 continue;
             }
@@ -933,7 +933,7 @@ impl LibraryPage {
                 let mut pinned = req.clone();
                 pinned.preset = Some(p.id.clone());
                 shelves.push(shelf(
-                    format!("{key}/{}", p.id),
+                    layout::shelf_key(&req.host, Some(&p.id)),
                     format!("{} \u{b7} {}", k.name, p.name),
                     pinned,
                 ));

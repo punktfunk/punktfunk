@@ -22,6 +22,7 @@ use pf_client_core::library::{
     self, initials, store_label, GameEntry, LibraryError, ShelfStep, DESKTOP_ID,
 };
 use pf_client_core::library_layout as layout;
+pub(crate) use pf_client_core::library_layout::shelf_key;
 use pf_client_core::library_rows::{self as rows, Caption, Row, Tile};
 use pf_client_core::orchestrate::HostTarget;
 use pf_client_core::trust::{KnownHosts, Settings};
@@ -50,7 +51,7 @@ const HIDDEN_OPACITY: f64 = 0.55;
 /// One shelf: a paired host's library, streamed with its binding or one of its pinned presets.
 #[derive(Clone)]
 pub(crate) struct Shelf {
-    /// The host's record, then `/preset id` for a pinned shelf: what `library_shelf` keeps.
+    /// What the shelf is kept under ([`shelf_key`]).
     pub(crate) key: String,
     /// "Desk", or "Desk · Work" for a pinned shelf.
     label: String,
@@ -58,21 +59,6 @@ pub(crate) struct Shelf {
     pub(crate) target: ConnectRequest,
     /// The saved pick's id: the library is the one that profile plays.
     profile: Option<String>,
-}
-
-/// A shelf's key from its host and preset, the same wherever a shelf is named: the record's id,
-/// else its card key.
-pub(crate) fn shelf_key(host: &HostTarget, preset: Option<&str>) -> String {
-    let card = || {
-        pf_client_core::connect::CardKey::of_target(host)
-            .as_str()
-            .into()
-    };
-    let record = host.id.clone().unwrap_or_else(card);
-    match preset.filter(|p| !p.is_empty()) {
-        Some(preset) => format!("{record}/{preset}"),
-        None => record,
-    }
 }
 
 /// Every shelf there is: each paired host, then each preset pinned to it that still exists.
