@@ -323,6 +323,26 @@ fn rows_point_at_their_bindings() {
     );
 }
 
+/// Choosing buttons: one is a hold, a second makes a press, a third keeps the player's pick,
+/// and letting the last one go leaves no trigger.
+#[test]
+fn chosen_buttons_make_a_pad_trigger() {
+    let bit = |name| button_bit(name).unwrap();
+    let label = |t: &Option<Trigger>| t.as_ref().map(|t| t.label(Client::Desktop));
+    let one = with_button(None, bit("select"), true);
+    assert_eq!(label(&one).as_deref(), Some("Hold Select"));
+    let two = with_button(one.as_ref(), bit("a"), true);
+    assert_eq!(label(&two).as_deref(), Some("Select + A"));
+    let held = Trigger::Pad {
+        buttons: vec![bit("select"), bit("a")],
+        hold: true,
+    };
+    let three = with_button(Some(&held), bit("b"), true);
+    assert_eq!(label(&three).as_deref(), Some("Hold Select + A + B"));
+    let alone = with_button(None, bit("a"), true);
+    assert_eq!(with_button(alone.as_ref(), bit("a"), false), None);
+}
+
 /// The second chord of an `Either` row is the next press of the same action on the same
 /// device; a binding with no such twin has none.
 #[test]

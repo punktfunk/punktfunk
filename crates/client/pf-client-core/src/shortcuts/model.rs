@@ -115,6 +115,27 @@ impl Trigger {
     }
 }
 
+/// `trigger` with pad button `bit` pressed or let go in an editor, buttons in the order chosen.
+/// One button is a hold; a second one makes the chord a press, and a chord of more keeps the
+/// player's pick. No button left is no trigger; a key trigger starts over as a pad one.
+pub fn with_button(trigger: Option<&Trigger>, bit: u32, on: bool) -> Option<Trigger> {
+    let (mut buttons, hold) = match trigger {
+        Some(Trigger::Pad { buttons, hold }) => (buttons.clone(), *hold),
+        _ => (Vec::new(), false),
+    };
+    let was = buttons.len();
+    buttons.retain(|&b| b != bit);
+    if on {
+        buttons.push(bit);
+    }
+    let hold = match buttons.len() {
+        0 => return None,
+        1 => true,
+        _ => hold && was > 1,
+    };
+    Some(Trigger::Pad { buttons, hold })
+}
+
 /// How an action meets a hold: once, or down and up on the host like a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
