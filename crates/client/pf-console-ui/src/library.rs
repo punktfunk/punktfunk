@@ -228,7 +228,12 @@ struct Shared {
     /// Bumped on every `/status` read, changed or not: the launch hold paces its next poll
     /// on an answer landing, not on the answer being different.
     status_gen: u64,
+    /// [`LibraryShared::first_override`]'s answers by field, for the list at this `order`.
+    overrides: (u64, HashMap<&'static str, FirstOverride>),
 }
+
+/// The first title whose host override sets a field, and the value it sets.
+type FirstOverride = Option<(String, String)>;
 
 pub(crate) struct LibrarySnapshot {
     pub phase: LibraryPhase,
@@ -292,6 +297,7 @@ impl Default for LibraryShared {
             downloads: std::collections::HashMap::new(),
             grants: None,
             status_gen: 0,
+            overrides: (0, HashMap::new()),
         })))
     }
 }
@@ -595,14 +601,26 @@ impl LibraryShared {
         self.0.lock().unwrap().generation
     }
 
-    /// The fetch's host and the first title `f` answers for, without copying the shelf.
-    pub(crate) fn find_game<T>(
-        &self,
-        f: impl FnMut(&LibraryGame) -> Option<T>,
-    ) -> Option<(String, T)> {
-        let s = self.0.lock().unwrap();
-        let found = s.games.iter().find_map(f)?;
-        Some((s.req.host.clone(), found))
+    /// The fetch's host, and the first title whose host override sets `field` with the value
+    /// it sets. Every preset row asks each frame, so the answer is kept until the list changes.
+    pub(crate) fn first_override(&self, field: &'static str) -> Option<(String, (String, String))> {
+        let mut s = self.0.lock().unwrap();
+        if s.overrides.0 != s.order {
+            s.overrides = (s.order, HashMap::new());
+        }
+        let found = match s.overrides.1.get(field) {
+            Some(found) => found.clone(),
+            None => {
+                let found = s.games.iter().find_map(|g| {
+                    let o = g.overrides.as_ref()?;
+                    let value = pf_client_core::library::override_value(o, field)?;
+                    Some((g.title.clone(), value))
+                });
+                s.overrides.1.insert(field, found.clone());
+                found
+            }
+        };
+        Some((s.req.host.clone(), found?))
     }
 
     pub(crate) fn snapshot(&self) -> LibrarySnapshot {
