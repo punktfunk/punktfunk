@@ -21,10 +21,9 @@ use crate::session_main::{
 };
 use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, PadReading};
-use pf_client_core::orchestrate::{
-    self, emit, exit, SessionLine, WakeOutcome, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
-};
-use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust, wol};
+use pf_client_core::library::ShelfStep;
+use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
@@ -34,7 +33,6 @@ use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
 use punktfunk_core::input::gamepad as wire;
 use std::collections::VecDeque;
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1807,10 +1805,6 @@ fn spawn_wake(
         .ok();
 }
 
-/// How often to ask a host we have just sent a magic packet to, across the whole
-/// [`WAKE_TIMEOUT_SECS`] a cold box may take to POST and start serving.
-const WAKE_RETRY_EVERY: Duration = Duration::from_secs(5);
-
 fn save_preset(id: String, name: String, overrides: serde_json::Value) {
     let mut file = pf_client_core::presets::PresetsFile::load();
     let overrides = serde_json::from_value(overrides).unwrap_or_default();
@@ -1839,21 +1833,12 @@ fn stream_port(fp_hex: &str) -> u16 {
         .map_or(0, |h| h.port)
 }
 
-/// Fetch the library off the service thread, then stream poster art into the shared
-/// model as results land (the renderer drains `push_art` per frame). `(port, mgmt)`: the
-/// stream port the management tunnel tries first, then the HTTPS port. `profile`: the
-/// library as that profile plays it.
-///
-/// Three things happen before the host is ever asked, and the order is the point:
-/// 1. the CACHED catalog goes up immediately, marked stale — a library is the screen a player
-///    uses to decide what to play, and an empty one while a sleeping box boots is the opposite
-///    of useful;
-/// 2. given `macs` (auto-wake on), a magic packet goes out so the box warms while they choose;
-/// 3. only then does the live fetch start, retrying across the boot window.
-///
-/// A cached catalog also outranks a failure: if the host never answers, the titles on screen are
-/// still the right ones to choose from, and replacing them with a red error because a box is
-/// asleep is precisely what the cache exists to prevent.
+/// Open a shelf off the service thread through [`library::open_shelf`], then stream its poster
+/// art into the shared model as results land (the renderer drains `push_art` per frame).
+/// `(port, mgmt)`: the stream port the management tunnel tries first, then the HTTPS port.
+/// `profile`: the library as that profile plays it. `macs`, given with Auto-wake on, wake the
+/// host and keep it asked across its boot. A cached shelf outranks a failure: the titles stay,
+/// marked offline, and a launch wakes and dials the host on its own.
 fn spawn_fetch(
     shared: LibraryShared,
     addr: String,
@@ -1865,129 +1850,65 @@ fn spawn_fetch(
 ) -> Worker {
     // Drops what an older fetch left; the list and phase land only under `req`.
     shared.begin_fetch();
-    let pin = trust::parse_hex32(&fp_hex);
     std::thread::Builder::new()
         .name("punktfunk-library".into())
         .spawn(move || {
-            // This worker retries for up to `WAKE_TIMEOUT_SECS` and cannot be cancelled, so
-            // the player can be two hosts further on by the time it answers. Every write below
-            // asks first whether this fetch still owns the model.
+            // A waking host is asked for minutes: each write first asks if this fetch is current.
             let mine = || shared.fetch_epoch() == req.epoch;
             if let Ok(path) = std::env::var("PUNKTFUNK_FAKE_LIBRARY") {
                 load_fake(&shared, &req, &path);
                 return;
             }
-            // Whatever we already know about this host, on screen before a single packet goes
-            // out. Keyed on the pinned fingerprint, so a box that came back on a new DHCP lease
-            // is still recognised as the same host, and on the profile the shelf is for.
-            let mut cached_games = None;
-            if let Some(cached) = pf_client_core::library_cache::load(&fp_hex, profile.as_deref()) {
-                if !cached.games.is_empty() && mine() {
-                    shared.set_games_cached(&req, to_model(&cached.games));
-                    cached_games = Some(cached.games);
+            let mut host = HostTarget::typed(String::new(), addr.clone(), port).dialing(&fp_hex);
+            (host.mgmt_port, host.mac) = (Some(mgmt), macs);
+            let wake = !host.mac.is_empty();
+            // The titles the covers are for: the host's, else the cached ones a silent host left.
+            let mut shelf = Vec::new();
+            library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
+                if !mine() {
+                    return false;
                 }
-            }
-            // Fire-and-forget whenever `macs` is given (auto-wake on), online or not: a magic
-            // packet is one datagram an awake machine ignores, cheaper than checking first.
-            let waking = !macs.is_empty();
-            let last_ip = addr.parse::<Ipv4Addr>().ok();
-            if waking {
-                wol::wake(&macs, last_ip);
-                if mine() {
-                    shared.set_stale(pf_console_ui::Stale::Waking);
-                }
-            }
-
-            let started = Instant::now();
-            let mut last_packet = started;
-            let mut last_err = None;
-            let (mut fetched, mut served) = (None, None);
-            loop {
-                match library::fetch_games(&addr, mgmt, port, &identity, pin, profile.as_deref()) {
-                    Ok((games, fetched_as)) => {
-                        (fetched, served) = (Some(games), fetched_as);
-                        break;
+                match step {
+                    ShelfStep::Cached(games) => {
+                        shared.set_games_cached(&req, to_model(games));
+                        shelf = games.to_vec();
                     }
-                    Err(e) => {
-                        // Anything other than "can't reach it" is settled — a rejected
-                        // certificate does not become acceptable by waiting, and retrying an
-                        // unpaired host across the whole wake budget only delays telling the
-                        // user what is actually wrong.
-                        let retryable = matches!(e, library::LibraryError::Unreachable(_));
-                        last_err = Some(e);
-                        let budget = Duration::from_secs(WAKE_TIMEOUT_SECS);
-                        if !waking || !retryable || started.elapsed() >= budget {
-                            break;
-                        }
-                        if last_packet.elapsed() >= Duration::from_secs(WAKE_RESEND_SECS) {
-                            wol::wake(&macs, last_ip);
-                            last_packet = Instant::now();
-                        }
-                        std::thread::sleep(WAKE_RETRY_EVERY);
+                    ShelfStep::Waking => shared.set_stale(pf_console_ui::Stale::Waking),
+                    ShelfStep::Live(games) => {
+                        shared.set_games(&req, to_model(games));
+                        shelf = games.to_vec();
+                    }
+                    ShelfStep::Running(games) => shared.set_running(games),
+                    ShelfStep::Offline(e) => {
+                        tracing::info!(%addr, error = %e,
+                            "library fetch failed; keeping the cached shelf");
+                        shared.set_stale(pf_console_ui::Stale::Offline);
+                    }
+                    ShelfStep::Failed(e) => {
+                        let error = LibraryPhase::Error {
+                            title: pf_l10n::client::lib_load_failed().into(),
+                            body: e.to_string(),
+                            can_retry: true,
+                        };
+                        shared.set_phase(&req, error);
                     }
                 }
-            }
-
-            // The list the covers are for: the host's, or the cached one it left behind.
-            // A cached shelf without its covers is a wall of monograms until the host is back.
-            let (games, live) = match fetched {
-                Some(games) => (games, true),
-                None => {
-                    let e =
-                        last_err.expect("the loop runs at least once and every miss records why");
-                    if !mine() {
-                        return;
-                    }
-                    match cached_games.take() {
-                        Some(cached) => {
-                            // The shelf stays; only the words change. The player can still pick
-                            // a title — the launch will wake and dial the host on its own.
-                            tracing::info!(%addr, error = %e, "library fetch failed; keeping the cached shelf");
-                            shared.set_stale(pf_console_ui::Stale::Offline);
-                            (cached, false)
-                        }
-                        None => {
-                            shared.set_phase(&req, LibraryPhase::Error {
-                                title: pf_l10n::client::lib_load_failed().into(),
-                                body: e.to_string(),
-                                can_retry: true,
-                            });
-                            return;
-                        }
-                    }
-                }
-            };
-
-            if !mine() {
-                return;
-            }
+                true
+            });
             let base = library::base_url(&addr, mgmt);
-            let jobs: VecDeque<(String, Vec<String>)> = games
-                .iter()
+            let jobs: VecDeque<(String, Vec<String>)> = (shelf.iter())
                 .map(|g| (g.id.clone(), g.art.poster_candidates(&base)))
                 .filter(|(_, candidates)| !candidates.is_empty())
                 .collect();
-            if live {
-                shared.set_games(&req, to_model(&games));
-                // Remembered AFTER it is on screen: the disk write is not on the path to a shelf.
-                pf_client_core::library_cache::store(&fp_hex, served, &games);
-                // What the host has up right now, so a title the player can return to says so.
-                // Deliberately after the catalog — a slow `/status` must not hold the titles
-                // back — and never fatal: an older host answers nothing and every badge stays off.
-                let running = library::fetch_running(&addr, mgmt, port, &identity, pin);
-                if mine() {
-                    shared.set_running(&running);
-                }
+            if jobs.is_empty() || !mine() {
+                return;
             }
-            if !jobs.is_empty() {
-                let api = library::HostApi::new(&addr, mgmt, port, &identity, pin);
-                let rx = library::spawn_art_fetch(api, jobs);
-                while let Ok((id, bytes)) = rx.recv_blocking() {
-                    if !mine() {
-                        return;
-                    }
-                    shared.push_art(id, bytes);
+            let rx = library::spawn_art_fetch(host.api(&identity), jobs);
+            while let Ok((id, bytes)) = rx.recv_blocking() {
+                if !mine() {
+                    return;
                 }
+                shared.push_art(id, bytes);
             }
         })
         .ok()

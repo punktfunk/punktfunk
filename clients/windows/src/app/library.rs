@@ -18,7 +18,9 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Shell, Svc};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
-use pf_client_core::library::{self, initials, store_label, GameEntry, LibraryError, DESKTOP_ID};
+use pf_client_core::library::{
+    self, initials, store_label, GameEntry, LibraryError, ShelfStep, DESKTOP_ID,
+};
 use pf_client_core::library_layout as layout;
 use pf_client_core::library_rows::{self as rows, Caption, Row, Tile};
 use pf_client_core::orchestrate::HostTarget;
@@ -375,11 +377,11 @@ fn seed_art(
     jobs
 }
 
-/// Load `shelf` off the UI thread, publishing into root state: the remembered catalog first,
-/// then the host's answer, what it has up, and posters as the workers stream them in. Returns
-/// what to show at once: `keep` while the host answers again (a reload of the shelf on screen),
-/// else the loading state. A newer call bumps `Shared::library_gen`, and a superseded worker
-/// stops publishing.
+/// Open `shelf` in core off the UI thread, publishing into root state: the remembered catalog
+/// first, then the host's answer, what it has up, and posters as the workers stream them in.
+/// Returns what to show at once: `keep` while the host answers again (a reload of the shelf on
+/// screen), else the loading state. A newer call bumps `Shared::library_gen`, which ends a
+/// superseded open and stops its publishing.
 pub(crate) fn start_fetch(
     ctx: &Arc<AppCtx>,
     shelf: &Shelf,
@@ -398,98 +400,53 @@ pub(crate) fn start_fetch(
         },
     };
     let first = state.clone();
-    let (shared, identity, set) = (
-        ctx.shared.clone(),
-        ctx.identity.clone(),
-        set_library.clone(),
-    );
+    let (shared, set) = (ctx.shared.clone(), set_library.clone());
     let auto_wake = ctx.settings.lock().unwrap().auto_wake;
     let (target, profile) = (shelf.target.clone(), shelf.profile.clone());
     let api = host_api(ctx, &target);
     std::thread::Builder::new()
         .name("pf-library".into())
         .spawn(move || {
+            let mine = || shared.library_gen.load(Ordering::SeqCst) == generation;
             let publish = |state: &LibraryState| {
-                if shared.library_gen.load(Ordering::SeqCst) == generation {
+                if mine() {
                     set.call(state.clone());
                 }
             };
-            let host = &target.host;
-            let pin = host.pin().and_then(crate::trust::parse_hex32);
-            let fp = host.pin();
-            let mgmt = host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
-            let base = library::base_url(&host.addr, mgmt);
-            let pick = profile.as_deref();
-
-            // The remembered shelf shows while the host answers.
-            if state.games.is_empty() {
-                let cached = fp
-                    .and_then(|fp| pf_client_core::library_cache::load(fp, pick))
-                    .filter(|c| !c.games.is_empty());
-                if let Some(cached) = cached {
-                    seed_art(&cached.games, &base, Arc::make_mut(&mut state.art));
-                    state.games = Arc::new(cached.games);
-                    state.stale = Some(Stale::Checking);
-                    state.phase = LibraryPhase::Ready;
-                    publish(&state);
-                }
-            }
+            let (host, base) = (&target.host, api.base());
             // A sleeping host gets a knock while its remembered shelf is on screen.
             if auto_wake && !host.mac.is_empty() {
                 crate::wol::wake(&host.mac, host.addr.parse().ok());
             }
-
-            let fetched = library::fetch_games(&host.addr, mgmt, host.port, &identity, pin, pick);
-            let (games, served) = match fetched {
-                Ok(fetched) => fetched,
-                Err(e) => {
-                    let repair = matches!(e, LibraryError::PinMismatch | LibraryError::NotPaired);
-                    if state.games.is_empty() {
-                        state.phase = LibraryPhase::Failed {
-                            why: failure(&e, &host.name),
-                            repair,
-                        };
-                    } else {
-                        state.stale = Some(match repair {
-                            true => Stale::Unpaired,
-                            false => Stale::Offline,
-                        });
+            // The posters the host's catalog still lacks; `None` until that catalog lands.
+            let mut jobs = None;
+            library::open_shelf(host, profile.as_deref(), &api.identity, false, |step| {
+                match step {
+                    // The remembered shelf shows while the host answers; a reload keeps its own.
+                    ShelfStep::Cached(games) if state.games.is_empty() => {
+                        seed_art(games, &base, Arc::make_mut(&mut state.art));
+                        state.games = Arc::new(games.to_vec());
+                        (state.stale, state.phase) = (Some(Stale::Checking), LibraryPhase::Ready);
+                        publish(&state);
                     }
-                    return publish(&state);
+                    ShelfStep::Live(games) => {
+                        jobs = Some(seed_art(games, &base, Arc::make_mut(&mut state.art)));
+                        state.games = Arc::new(games.to_vec());
+                        (state.stale, state.phase) = (None, LibraryPhase::Ready);
+                        publish(&state);
+                    }
+                    ShelfStep::Running(games) => state.running = running(games),
+                    ShelfStep::Offline(e) | ShelfStep::Failed(e) => {
+                        failed(&mut state, e, &host.name);
+                        publish(&state);
+                    }
+                    ShelfStep::Cached(_) | ShelfStep::Waking => {}
                 }
-            };
-            // The connect that launches a title reads its game overrides from here, under the
-            // profile the catalog was fetched as.
-            if let Some(fp) = fp {
-                pf_client_core::library_cache::store(fp, served, &games);
-            }
-            let jobs = seed_art(&games, &base, Arc::make_mut(&mut state.art));
-            state.games = Arc::new(games);
-            state.stale = None;
-            state.phase = LibraryPhase::Ready;
-            publish(&state);
-
-            // After the titles: a slow `/status` must not hold the shelf back.
-            state.running.clear();
-            for g in library::fetch_running(&host.addr, mgmt, host.port, &identity, pin) {
-                if let Some(id) = g.app_id.clone().filter(|_| g.is_up()) {
-                    *state.running.entry(id).or_default() |= g.endable;
-                }
-            }
-            // The pick's own enumerate row says whether this device may hide its titles.
-            state.hides = pick.and_then(|pick| {
-                let listed = pf_client_core::profiles::fetch_enumerate(
-                    &host.addr, mgmt, host.port, &identity, pin,
-                );
-                let listed = listed.ok().flatten();
-                let row = hide::offer(listed.as_deref(), Some(pick))?;
-                Some(Hides {
-                    profile: row.id.clone(),
-                    name: row.display_name.clone(),
-                })
+                mine()
             });
+            let Some(jobs) = jobs else { return };
+            state.hides = profile.as_deref().and_then(|pick| hide_offer(&api, pick));
             publish(&state);
-
             if jobs.is_empty() {
                 return;
             }
@@ -500,8 +457,8 @@ pub(crate) fn start_fetch(
             // land in one ART_BATCH go out together.
             while let Ok(first) = rx.recv_blocking() {
                 std::thread::sleep(ART_BATCH);
-                if shared.library_gen.load(Ordering::SeqCst) != generation {
-                    return; // superseded: stop touching state
+                if !mine() {
+                    return;
                 }
                 for (id, bytes) in
                     std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()))
@@ -515,6 +472,47 @@ pub(crate) fn start_fetch(
         })
         .ok();
     first
+}
+
+/// What the shelf shows when the host gave no catalog: the failure alone, or the titles on
+/// screen marked stale. Unpaired where this device's pairing is what the host refused.
+fn failed(state: &mut LibraryState, e: &LibraryError, host: &str) {
+    let repair = matches!(e, LibraryError::PinMismatch | LibraryError::NotPaired);
+    if state.games.is_empty() {
+        state.phase = LibraryPhase::Failed {
+            why: failure(e, host),
+            repair,
+        };
+    } else {
+        state.stale = Some(match repair {
+            true => Stale::Unpaired,
+            false => Stale::Offline,
+        });
+    }
+}
+
+/// The titles up on the host by id, `true` where this device may end one.
+fn running(games: &[library::RunningGame]) -> HashMap<String, bool> {
+    let mut up = HashMap::new();
+    for g in games {
+        if let Some(id) = g.app_id.clone().filter(|_| g.is_up()) {
+            *up.entry(id).or_default() |= g.endable;
+        }
+    }
+    up
+}
+
+/// The profile `pick`, where its own enumerate row lets this device hide its titles.
+fn hide_offer(api: &library::HostApi, pick: &str) -> Option<Hides> {
+    let (addr, mgmt, port) = (&api.addr, api.mgmt_port, api.stream_port);
+    let listed =
+        pf_client_core::profiles::fetch_enumerate(addr, mgmt, port, &api.identity, api.pin);
+    let listed = listed.ok().flatten();
+    let row = hide::offer(listed.as_deref(), Some(pick))?;
+    Some(Hides {
+        profile: row.id.clone(),
+        name: row.display_name.clone(),
+    })
 }
 
 /// Hide (`hidden`) or show `game` for the shelf's profile on a worker. The status line says

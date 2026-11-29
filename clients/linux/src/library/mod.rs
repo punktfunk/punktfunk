@@ -17,7 +17,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
-use pf_client_core::library::{self, GameEntry, LibraryError, RunningGame};
+use pf_client_core::library::{self, GameEntry, LibraryError, RunningGame, ShelfStep};
 use pf_client_core::library_layout as layout;
 use pf_client_core::library_rows::{self as rows, Row};
 use pf_client_core::orchestrate::HostTarget;
@@ -26,6 +26,8 @@ use relm4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// The widest the page's content grows; a wider window centres it.
 const MAX_WIDTH: i32 = 2400;
@@ -168,6 +170,8 @@ pub struct LibraryPage {
     view: Rc<View>,
     /// Bumped by every load. A result whose generation is stale when it lands is dropped.
     generation: u64,
+    /// The newest load's generation, which a load's worker reads to stop once a newer one began.
+    opening: Arc<AtomicU64>,
     /// The shelf the catalog on screen belongs to, as it was loaded. A re-pair or a new address
     /// changes it, and the shelf loads again.
     loaded: Option<Shelf>,
@@ -407,6 +411,7 @@ impl SimpleComponent for LibraryPage {
             identity,
             view,
             generation: 0,
+            opening: Arc::default(),
             loaded: None,
             sort: sort_key,
             group: None,
@@ -614,6 +619,14 @@ fn connect(req: ConnectRequest) -> LibraryOutput {
     } else {
         LibraryOutput::WakeConnect(req)
     }
+}
+
+/// The name of the profile `pick`, when its own enumerate row lets this device hide its titles.
+fn hide_offer(host: &HostTarget, mgmt: u16, id: &(String, String), pick: &str) -> Option<String> {
+    let pin = host.pin().and_then(crate::trust::parse_hex32);
+    let listed = pf_client_core::profiles::fetch_enumerate(&host.addr, mgmt, host.port, id, pin);
+    let listed = listed.ok().flatten();
+    hide::offer(listed.as_deref(), Some(pick)).map(|r| r.display_name.clone())
 }
 
 /// The grid on a list `width` wide: its column count, a column's width and the gap. A row's
@@ -948,39 +961,23 @@ impl LibraryPage {
         self.refresh();
     }
 
-    /// Fetch the shelf off the main thread, the disk catalog first. A host that never answers
-    /// keeps the remembered shelf and says so; only a first visit lands on the error page.
+    /// Open the shelf in core off the main thread, the disk catalog first. A host that never
+    /// answers keeps the remembered shelf and says so; only a first visit lands on the error
+    /// page. A newer load ends the worker of this one.
     fn load(&mut self, forced: bool) {
         let Some(shelf) = self.shelf() else {
             return;
         };
         self.generation += 1;
         let generation = self.generation;
-        let new_shelf = self.loaded.as_ref() != Some(&shelf);
-        self.loaded = Some(shelf.clone());
-        let pin = shelf.req.host.pin().and_then(crate::trust::parse_hex32);
-        if new_shelf {
-            // Another shelf plays as its own profile, asked anew.
-            *self.view.hidden.borrow_mut() = None;
-            *self.view.hides.borrow_mut() = None;
-            self.hidden_titles.clear();
-            self.shelf_page = None;
-            self.widgets.hidden.set_active(false);
-            self.widgets.hidden.set_visible(false);
-            self.view.games.borrow_mut().clear();
-            self.view.running.borrow_mut().clear();
-            self.view.art.reset(Some(library::HostApi::new(
-                &shelf.req.host.addr,
-                shelf.mgmt_port,
-                shelf.req.host.port,
-                &self.identity,
-                pin,
-            )));
-        }
-        if new_shelf || forced {
+        self.opening.store(generation, Ordering::Relaxed);
+        if self.loaded.as_ref() != Some(&shelf) {
+            self.clear_for(&shelf);
+        } else if forced {
             self.widgets.stack.set_visible_child_name("loading");
             self.widgets.banner.set_revealed(false);
         }
+        self.loaded = Some(shelf.clone());
         if crate::shots::shot_scene().is_some() {
             return;
         }
@@ -988,59 +985,55 @@ impl LibraryPage {
         if self.store.settings().auto_wake && !shelf.req.host.mac.is_empty() {
             crate::wol::wake(&shelf.req.host.mac, shelf.req.host.addr.parse().ok());
         }
-        let (sender, identity) = (self.view.sender.clone(), self.identity.clone());
-        let fp = shelf.req.host.pin().map(str::to_string);
-        let (addr, port) = (shelf.req.host.addr, shelf.mgmt_port);
-        let (stream_port, profile) = (shelf.req.host.port, shelf.profile);
+        let (sender, opening) = (self.view.sender.clone(), self.opening.clone());
+        let (identity, host, mgmt) = (self.identity.clone(), shelf.req.host, shelf.mgmt_port);
+        let pin = host.pin().and_then(crate::trust::parse_hex32);
+        let profile = shelf.profile;
         std::thread::Builder::new()
             .name("punktfunk-library".into())
             .spawn(move || {
-                let send = |l| sender.send(LibraryMsg::Loaded(generation, l)).is_ok();
-                // Keyed on the pin, so a box on a new DHCP lease is the same library, and on
-                // the profile, so a shelf never shows another profile's titles.
-                if let Some(cached) = fp
-                    .as_deref()
-                    .and_then(|fp| pf_client_core::library_cache::load(fp, profile.as_deref()))
-                    .filter(|c| !c.games.is_empty())
-                {
-                    if !send(Loaded::Cached(cached.games)) {
-                        return;
-                    }
-                }
-                let fetched = library::fetch_games(
-                    &addr,
-                    port,
-                    stream_port,
-                    &identity,
-                    pin,
-                    profile.as_deref(),
-                );
-                if let (Some(fp), Ok((games, served))) = (&fp, &fetched) {
-                    // `store` keeps the last real catalog over an empty answer.
-                    pf_client_core::library_cache::store(fp, *served, games);
-                }
-                if !send(Loaded::Fetched(fetched.map(|(games, _)| games))) {
-                    return;
-                }
-                let running = library::fetch_running(&addr, port, stream_port, &identity, pin);
-                if !send(Loaded::Running(running)) {
-                    return;
-                }
-                // The profile's own enumerate row says whether this device may hide its titles.
-                if let Some(pick) = profile.as_deref() {
-                    let listed = pf_client_core::profiles::fetch_enumerate(
-                        &addr,
-                        port,
-                        stream_port,
-                        &identity,
-                        pin,
-                    );
-                    let listed = listed.ok().flatten();
-                    let offer = hide::offer(listed.as_deref(), Some(pick));
-                    send(Loaded::Hides(offer.map(|r| r.display_name.clone())));
+                let mine = || opening.load(Ordering::Relaxed) == generation;
+                let send = |l| mine() && sender.send(LibraryMsg::Loaded(generation, l)).is_ok();
+                let running =
+                    || library::fetch_running(&host.addr, mgmt, host.port, &identity, pin);
+                let mut open = true;
+                library::open_shelf(&host, profile.as_deref(), &identity, false, |step| {
+                    open = match step {
+                        ShelfStep::Cached(games) => send(Loaded::Cached(games.to_vec())),
+                        ShelfStep::Waking => mine(),
+                        ShelfStep::Live(games) => send(Loaded::Fetched(Ok(games.to_vec()))),
+                        ShelfStep::Running(games) => send(Loaded::Running(games.to_vec())),
+                        // A shelf that did not load reads what the host has up all the same.
+                        ShelfStep::Offline(e) | ShelfStep::Failed(e) => {
+                            send(Loaded::Fetched(Err(e.clone())))
+                                && send(Loaded::Running(running()))
+                        }
+                    };
+                    open
+                });
+                if let Some(pick) = profile.as_deref().filter(|_| open) {
+                    send(Loaded::Hides(hide_offer(&host, mgmt, &identity, pick)));
                 }
             })
             .expect("spawn library thread");
+    }
+
+    /// Another shelf takes the page: it plays as its own profile, asked anew, and the titles,
+    /// the running set and the posters of the one before go.
+    fn clear_for(&mut self, shelf: &Shelf) {
+        *self.view.hidden.borrow_mut() = None;
+        *self.view.hides.borrow_mut() = None;
+        self.hidden_titles.clear();
+        self.shelf_page = None;
+        self.widgets.hidden.set_active(false);
+        self.widgets.hidden.set_visible(false);
+        self.view.games.borrow_mut().clear();
+        self.view.running.borrow_mut().clear();
+        self.view
+            .art
+            .reset(Some(shelf.req.host.api(&self.identity)));
+        self.widgets.stack.set_visible_child_name("loading");
+        self.widgets.banner.set_revealed(false);
     }
 
     fn loaded_step(&mut self, loaded: Loaded) {
