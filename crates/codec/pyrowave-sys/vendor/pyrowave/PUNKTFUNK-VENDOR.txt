@@ -71,6 +71,9 @@ number is never reused.
   0015-decoder-payload-read-bound.patch — the dequant reads at most 4 KiB past
     a packet's start; upload_payload pads by that, and push_packet_in_place
     refuses a packet closer than that to the end of the caller's memory.
+  0016-init-fails-on-null-allocation.patch — init fails, and a payload upload
+    fails its decode, when Granite returns a null image, view, buffer or
+    sampler.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

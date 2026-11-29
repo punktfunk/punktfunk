@@ -57,7 +57,7 @@ struct Decoder::Impl final : public WaveletBuffers
 	bool dequant(CommandBuffer &cmd);
 	bool idwt(CommandBuffer &cmd, const ViewBuffers &views);
 	bool idwt_fragment(CommandBuffer &cmd, const ViewBuffers &views);
-	void init_block_meta() override;
+	bool init_block_meta() override;
 	void clear();
 
 	bool upload_payload(CommandBuffer &cmd);
@@ -101,6 +101,16 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
 	}
 	else if (!payload_data || required_size_padded > payload_data->get_create_info().size)
 	{
+		// This shouldn't happen to demote to texel buffers if we need to deal with massive gigantic payloads.
+		payload_r8_image.reset();
+		payload_r16_image.reset();
+		payload_r32_image.reset();
+		// PUNKTFUNK (patch 0016): no handle outlives the old buffer. A null buffer or view fails
+		// this decode with no payload buffer, so the next decode builds both again.
+		payload_u8_view.reset();
+		payload_u16_view.reset();
+		payload_u32_view.reset();
+
 		BufferCreateInfo bufinfo;
 		bufinfo.size = std::max<VkDeviceSize>(64 * 1024, required_size_padded * 2);
 		bufinfo.usage =
@@ -109,6 +119,8 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
 			VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 		bufinfo.domain = BufferDomain::Device;
 		payload_data = device->create_buffer(bufinfo);
+		if (!payload_data)
+			return false;
 		device->set_name(*payload_data, "payload-data");
 
 		if (use_readonly_texel_buffer)
@@ -123,12 +135,12 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
 			payload_u16_view = device->create_buffer_view(view_info);
 			view_info.format = VK_FORMAT_R32_UINT;
 			payload_u32_view = device->create_buffer_view(view_info);
+			if (!payload_u8_view || !payload_u16_view || !payload_u32_view)
+			{
+				payload_data.reset();
+				return false;
+			}
 		}
-
-		// This shouldn't happen to demote to texel buffers if we need to deal with massive gigantic payloads.
-		payload_r8_image.reset();
-		payload_r16_image.reset();
-		payload_r32_image.reset();
 	}
 
 	if (need_image_transition)
@@ -144,11 +156,18 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
 			}
 		}
 		cmd.end_barrier_batch();
-		need_image_transition = false;
+		// PUNKTFUNK (patch 0016): decode() clears need_image_transition on success. A failed
+		// decode discards this command buffer, barrier included.
 	}
 
+	// PUNKTFUNK (patch 0016): a null staging allocation fails the decode.
 	if (!payload_data_cpu.empty())
-		memcpy(cmd.update_buffer(*payload_data, 0, required_size), payload_data_cpu.data(), required_size);
+	{
+		void *staging = cmd.update_buffer(*payload_data, 0, required_size);
+		if (!staging)
+			return false;
+		memcpy(staging, payload_data_cpu.data(), required_size);
+	}
 	return true;
 }
 
@@ -307,7 +326,8 @@ bool Decoder::Impl::push_packet(const void *data_, size_t size)
 	return true;
 }
 
-void Decoder::Impl::init_block_meta()
+// PUNKTFUNK (patch 0016): false on a null buffer.
+bool Decoder::Impl::init_block_meta()
 {
 	WaveletBuffers::init_block_meta();
 
@@ -317,10 +337,13 @@ void Decoder::Impl::init_block_meta()
 
 	info.size = block_count_32x32 * sizeof(uint32_t);
 	dequant_offset_buffer = device->create_buffer(info);
+	if (!dequant_offset_buffer)
+		return false;
 	device->set_name(*dequant_offset_buffer, "meta-buffer");
 	dequant_offset_buffer_cpu.resize(block_count_32x32);
 
 	payload_data_cpu.reserve(1024 * 1024);
+	return true;
 }
 
 bool Decoder::Impl::dequant(CommandBuffer &cmd)
@@ -927,9 +950,15 @@ bool Decoder::Impl::decode(CommandBuffer &cmd, const ViewBuffers &views)
 			return false;
 		}
 
-		memcpy(cmd.update_buffer(*dequant_offset_buffer, 0,
-		                         dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front())),
-		       dequant_offset_buffer_cpu.data(), dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front()));
+		// PUNKTFUNK (patch 0016): a null staging allocation fails the decode.
+		VkDeviceSize offsets_size = dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front());
+		void *offsets = cmd.update_buffer(*dequant_offset_buffer, 0, offsets_size);
+		if (!offsets)
+		{
+			cmd.end_region();
+			return false;
+		}
+		memcpy(offsets, dequant_offset_buffer_cpu.data(), offsets_size);
 
 		cmd.barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -954,6 +983,7 @@ bool Decoder::Impl::decode(CommandBuffer &cmd, const ViewBuffers &views)
 	}
 
 	decoded_frame_for_current_sequence = true;
+	need_image_transition = false;
 	return true;
 }
 
@@ -1018,6 +1048,9 @@ void Decoder::Impl::check_linear_texture_support()
 	bufinfo.allocation_requirements.size = 4 * 1024 * 1024;
 	bufinfo.allocation_requirements.memoryTypeBits = UINT32_MAX;
 	payload_data = device->create_buffer(bufinfo);
+	// PUNKTFUNK (patch 0016): with no buffer, upload_payload builds one and its texel views.
+	if (!payload_data)
+		return;
 	device->set_name(*payload_data, "payload-data");
 
 	const auto *alias = &payload_data->get_allocation();
@@ -1045,7 +1078,18 @@ void Decoder::Impl::check_linear_texture_support()
 	}
 
 	if (payload_r8_image && payload_r16_image && payload_r32_image)
+	{
 		LOGI("Using linear textures instead of texel buffers.\n");
+	}
+	else
+	{
+		// PUNKTFUNK (patch 0016): this buffer has no texel views, so an incomplete set drops it
+		// and upload_payload builds the texel buffer path.
+		payload_r8_image.reset();
+		payload_r16_image.reset();
+		payload_r32_image.reset();
+		payload_data.reset();
+	}
 }
 
 // PUNKTFUNK (patch 0011): see Decoder::set_payload_memory. On failure the decoder keeps no
@@ -1135,6 +1179,15 @@ bool Decoder::Impl::set_payload_memory(uint64_t buffer, uint64_t size, uint64_t 
 		payload_u16_view = device->create_buffer_view(view_info);
 		view_info.format = VK_FORMAT_R32_UINT;
 		payload_u32_view = device->create_buffer_view(view_info);
+		// PUNKTFUNK (patch 0016): a null view fails the call like any other.
+		if (!payload_u8_view || !payload_u16_view || !payload_u32_view)
+		{
+			payload_u8_view.reset();
+			payload_u16_view.reset();
+			payload_u32_view.reset();
+			payload_data.reset();
+			return false;
+		}
 	}
 
 	in_place_base = static_cast<uint8_t *>(host);

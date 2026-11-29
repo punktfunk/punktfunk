@@ -209,9 +209,10 @@ struct WaveletBuffers
 
 protected:
 	void init_samplers();
-	void allocate_images();
-	void allocate_images_fragment();
-	virtual void init_block_meta();
+	// PUNKTFUNK (patch 0016): false when Granite returns a null image, view or buffer.
+	bool allocate_images();
+	bool allocate_images_fragment();
+	virtual bool init_block_meta();
 	ChromaSubsampling chroma = {};
 
 	Shaders<> shaders;
