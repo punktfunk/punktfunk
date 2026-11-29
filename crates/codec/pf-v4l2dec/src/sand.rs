@@ -49,6 +49,11 @@ pub struct Planar {
 /// Unpack the visible `width` x `height` of a column-format buffer.
 /// `coded_height` and `column_height` are the format's `height` and
 /// `bytesperline`.
+///
+/// Each column is read front to back: the CAPTURE mapping may be uncached,
+/// where only a sequential read is cheap. A chroma line is copied whole to the
+/// stack and split there. `y` has room for all three planes, so a caller that
+/// appends `cb` and `cr` to it does not reallocate.
 pub fn unpack(
     src: &[u8],
     width: usize,
@@ -74,9 +79,11 @@ pub fn unpack(
     }
 
     let chroma_width = width.div_ceil(2);
-    let mut y = vec![0u8; width * height];
-    let mut cb = vec![0u8; chroma_width * chroma_rows];
-    let mut cr = vec![0u8; chroma_width * chroma_rows];
+    let chroma_len = chroma_width * chroma_rows;
+    let mut y = Vec::with_capacity(width * height + 2 * chroma_len);
+    y.resize(width * height, 0);
+    let mut cb = vec![0u8; chroma_len];
+    let mut cr = vec![0u8; chroma_len];
     for column in 0..columns {
         let base = column * column_bytes;
         let x0 = column * COLUMN;
@@ -85,15 +92,17 @@ pub fn unpack(
             let from = base + row * COLUMN;
             y[row * width + x0..][..luma].copy_from_slice(&src[from..from + luma]);
         }
-        // 64 Cb/Cr pairs per 128-byte row.
+        // 64 Cb/Cr pairs per 128-byte line.
         let pairs = (COLUMN / 2).min(chroma_width - x0 / 2);
-        let chroma = base + coded_height * COLUMN;
         for row in 0..chroma_rows {
-            let line = &src[chroma + row * COLUMN..][..pairs * 2];
+            // `needed` covers a whole line in every column, the last one included.
+            let from = base + (coded_height + row) * COLUMN;
+            let line: [u8; COLUMN] = src[from..from + COLUMN].try_into().expect("one line");
             let at = row * chroma_width + x0 / 2;
-            for (i, pair) in line.chunks_exact(2).enumerate() {
-                cb[at + i] = pair[0];
-                cr[at + i] = pair[1];
+            let (cb, cr) = (&mut cb[at..at + pairs], &mut cr[at..at + pairs]);
+            for ((b, r), pair) in cb.iter_mut().zip(cr).zip(line.chunks_exact(2)) {
+                *b = pair[0];
+                *r = pair[1];
             }
         }
     }
@@ -166,6 +175,23 @@ mod tests {
         assert_eq!(out.y[63 * w + 199], luma(199, 63));
         assert_eq!(out.cb[31 * 100 + 99], cb(99, 31));
         assert_eq!(out.y.len(), w * h);
+    }
+
+    /// Odd sizes end inside a column and on half a chroma row. Every sample lands, and
+    /// `y` has room for the chroma a caller appends.
+    #[test]
+    fn every_plane_is_tight_and_luma_has_room_for_chroma() {
+        let (w, h, coded_h, column_height) = (201, 75, 80, 120);
+        let src = pack(256, coded_h, column_height);
+        let out = unpack(&src, w, h, coded_h, column_height).unwrap();
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let plane = |w: usize, h: usize, f: fn(usize, usize) -> u8| -> Vec<u8> {
+            (0..h).flat_map(|y| (0..w).map(move |x| f(x, y))).collect()
+        };
+        assert_eq!(out.y, plane(w, h, luma));
+        assert_eq!(out.cb, plane(cw, ch, cb));
+        assert_eq!(out.cr, plane(cw, ch, cr));
+        assert!(out.y.capacity() >= w * h + 2 * cw * ch);
     }
 
     #[test]
