@@ -355,7 +355,7 @@ struct SettingsView: View {
                     .tag(category)
                 }
             }
-            .navigationTitle(L10n.prefsTitle)
+            .modifier(TabTitle(L10n.prefsTitle, compact: horizontalSizeClass == .compact))
         } detail: {
             // NavigationSplitView hosts the detail in its own navigation context (its title bar),
             // so no inner NavigationStack — that would double the bar on iPad. On iPhone the split

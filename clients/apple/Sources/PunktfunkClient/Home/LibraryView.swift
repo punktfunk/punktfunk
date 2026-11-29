@@ -79,8 +79,15 @@ struct LibraryView: View {
     /// Stream this shelf's host without launching anything — "Resume <title>" while it has a
     /// game up. nil ⇒ browse-only, the same gate `onLaunch` uses.
     var onConnect: (() -> Void)? = nil
-    /// The Library tab's presentation (design §2.5): sections, search and Customize, no Close.
+    /// The Library tab's presentation (design §2.5): sections, no Close. `LibraryTabView` holds
+    /// the tab's title, toolbar and search, which outlive a shelf.
     var inTab = false
+    /// The title search over the tab's sections, owned by the tab.
+    var query = ""
+    /// The tab's push of the hidden titles; nil keeps it here.
+    var showHidden: Binding<Bool>?
+    /// The tab's Reload presses: each change reloads the shelf.
+    var reloadRequest = 0
     /// Stream a saved host's desktop, launching nothing: the tab's Desktops section.
     var onConnectHost: ((StoredHost) -> Void)?
     /// Drawn above the tab's sections, inside the scroll, so it moves with the title: the host
@@ -118,8 +125,9 @@ struct LibraryView: View {
     @ObservedObject private var favorites = LibraryFavorites.shared
     @AppStorage(DefaultsKey.librarySections) private var sectionsRaw =
         SettingDefault.librarySections
-    @State private var search = ""
+    #if os(tvOS)
     @State private var showCustomize = false
+    #endif
     /// The title whose details sheet is up (the title menu's Details…).
     @State private var detailGame: GameEntry?
     /// An act pressed on that sheet that runs once the sheet is down
@@ -136,8 +144,8 @@ struct LibraryView: View {
     /// The profile this shelf plays as, while the host lets this device hide its titles
     /// (`HideForMe.offer`). nil offers nothing.
     @State private var hidesFor: ListedProfile?
-    /// The hidden titles are pushed over the shelf.
-    @State private var showHidden = false
+    /// The hidden titles are pushed over the shelf, when no tab holds that push (`showHidden`).
+    @State private var ownShowHidden = false
     /// What a hide, or its undo, came to: a moment over the shelf.
     @State private var doneLine: String?
     @Environment(\.undoManager) private var undoManager
@@ -189,13 +197,9 @@ struct LibraryView: View {
     @State private var gridWidth: CGFloat = 0
     #endif
 
-    /// The TV's Library tab: its tab bar names the place and holds the shelf's actions.
-    private var tvTab: Bool {
-        #if os(tvOS)
-        inTab
-        #else
-        false
-        #endif
+    /// Whether the hidden titles are pushed: the tab's flag, else this view's own.
+    private var hiddenPushed: Binding<Bool> {
+        showHidden ?? $ownShowHidden
     }
 
     /// The shelf with its toast, stale note, confirmations and download poll, apart from `body`
@@ -235,7 +239,7 @@ struct LibraryView: View {
             ) {
                 Button(L10n.commonOk, role: .cancel) {}
             }
-            .navigationDestination(isPresented: $showHidden) {
+            .navigationDestination(isPresented: hiddenPushed) {
                 if let hidesFor {
                     HiddenTitlesView(
                         host: host, profile: hidesFor, artLoader: artLoader,
@@ -244,7 +248,7 @@ struct LibraryView: View {
             }
             #if os(tvOS)
             // Back from the hidden titles, focus returns to the button that opened them.
-            .onChange(of: showHidden) { _, shown in if !shown { hiddenFocused = true } }
+            .onChange(of: hiddenPushed.wrappedValue) { _, shown in if !shown { hiddenFocused = true } }
             #endif
             // Percentages move while a download runs and the shelf is up.
             .task(id: shelf.polls) {
@@ -257,51 +261,34 @@ struct LibraryView: View {
 
     var body: some View {
         prompted
-            // In the tab the host filter names the shelf, so the title names the place; a TV's
-            // tab bar already does.
-            .modifier(LibraryTitle(
-                title: tvTab ? nil
-                    : inTab ? String(localized: L10n.libTitle) : L10n.libTitleHost(host: shelfTitle)))
-            #if os(iOS) || os(visionOS)
-            .modifier(LibraryTitleMode(inTab: inTab))
-            #endif
+            // In the tab, `LibraryTabView` draws the title, toolbar and search over every shelf.
+            .modifier(LibraryTitle(title: inTab ? nil : L10n.libTitleHost(host: shelfTitle)))
             .toolbar {
-                #if os(macOS)
-                ToolbarItemGroup {
-                    sortMenu
-                    hiddenButton
-                    if inTab { customizeButton }
-                    reloadButton
-                }
-                #else
-                if !tvTab {
+                if !inTab {
+                    #if os(macOS)
+                    ToolbarItemGroup {
+                        LibrarySortMenu()
+                        hiddenButton
+                        reloadButton
+                    }
+                    #else
                     ToolbarItem(placement: .primaryAction) { reloadButton }
-                    ToolbarItem(placement: .primaryAction) { sortMenu }
+                    ToolbarItem(placement: .primaryAction) { LibrarySortMenu() }
                     if HideForMe.hiddenEntry(hidesFor) != nil {
                         ToolbarItem(placement: .primaryAction) { hiddenButton }
                     }
-                }
-                #if os(iOS) || os(visionOS)
-                if inTab {
-                    ToolbarItem(placement: .primaryAction) { customizeButton }
-                }
-                #endif
-                #endif
-                // A gamepad-only user can't swipe-to-dismiss the sheet this view is presented in
-                // (ContentView's `.sheet(item: $libraryTarget)`) — give it a focusable, dpad-reachable
-                // Close action. tvOS already has its own pushed-navigation back (Menu button).
-                #if !os(tvOS)
-                if !inTab {
+                    #endif
+                    // A gamepad-only user can't swipe a sheet away: Close is focusable. A TV's
+                    // Menu button already goes back.
+                    #if !os(tvOS)
                     ToolbarItem(placement: .cancellationAction) {
                         Button(L10n.commonClose) { dismiss() }
                     }
+                    #endif
                 }
-                #endif
             }
-            // A TV's `.searchable` is a keyboard band over the shelf; search there wants a tab.
-            #if os(iOS) || os(visionOS) || os(macOS)
-            .modifier(TitleSearch(active: inTab, text: $search))
-            #endif
+            .preference(key: LibraryHidesFor.self, value: hidesFor)
+            .onChange(of: reloadRequest) { reloadToken += 1 }
             #if os(tvOS)
             // A TV's sheet is a narrow card; the details want the screen.
             .fullScreenCover(item: $detailGame, onDismiss: runAfterDetails) { detailSheet($0) }
@@ -341,7 +328,7 @@ struct LibraryView: View {
                 // tvOS's full-screen details and the hidden titles hide the shelf without leaving
                 // it: keep the loader they draw with, and skip the reload on return unless a load
                 // was cut short. A reload would bring back a title the host has not yet dropped.
-                if detailGame != nil || showHidden {
+                if detailGame != nil || hiddenPushed.wrappedValue {
                     keptForDetail = !shelf.loading
                     return
                 }
@@ -506,7 +493,7 @@ struct LibraryView: View {
     private var tabBody: some View {
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
-            favorites: Set(favoriteIDs), search: search)
+            favorites: Set(favoriteIDs), search: query)
         let rise: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))
         return ScrollViewReader { proxy in
             keyNavigation(sections: rows.games, proxy: proxy) {
@@ -677,36 +664,11 @@ struct LibraryView: View {
         return favorites.ids(for: host.id.uuidString)
     }
 
-    #if os(visionOS)
-    private static let customizeWidth: CGFloat = 440
-    #else
-    private static let customizeWidth: CGFloat = 320
-    #endif
-
-    private var customizeButton: some View {
-        Button { showCustomize = true } label: {
-            Label(L10n.libCustomize, systemImage: "slider.horizontal.3")
-        }
-        #if os(iOS) || os(visionOS)
-        // A popover on the iPad, as on the Mac; an iPhone shows it as a sheet. visionOS rows carry
-        // larger type and insets, so its popover is wider.
-        .popover(isPresented: $showCustomize) {
-            LibrarySectionsPanel().frame(minWidth: Self.customizeWidth, minHeight: 440)
-        }
-        #endif
-        #if os(macOS)
-        // A popover on the Mac (design §4): the panel is a short list, not a task.
-        .popover(isPresented: $showCustomize) {
-            LibrarySectionsPanel().frame(width: 320, height: 250)
-        }
-        #endif
-    }
-
     /// Opens what this shelf's profile hides. Only where the host lets this device hide its
-    /// titles (`HideForMe.hiddenEntry`); anywhere else the toolbar carries no such button.
+    /// titles (`HideForMe.hiddenEntry`); anywhere else there is no such button.
     @ViewBuilder private var hiddenButton: some View {
         if let label = HideForMe.hiddenEntry(hidesFor) {
-            Button { showHidden = true } label: { Label(label, systemImage: "eye.slash") }
+            Button { hiddenPushed.wrappedValue = true } label: { Label(label, systemImage: "eye.slash") }
                 .help(label)
                 #if os(tvOS)
                 .focused($hiddenFocused)
@@ -720,9 +682,11 @@ struct LibraryView: View {
     /// target, so a move down from the tab bar lands here.
     private var tvActions: some View {
         HStack(spacing: 24) {
-            sortMenu
+            LibrarySortMenu()
             hiddenButton
-            customizeButton
+            Button { showCustomize = true } label: {
+                Label(L10n.libCustomize, systemImage: "slider.horizontal.3")
+            }
             reloadButton
         }
         .padding(.horizontal)
@@ -940,7 +904,7 @@ struct LibraryView: View {
         }
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: running,
-            favorites: Set(favoriteIDs), search: search)
+            favorites: Set(favoriteIDs), search: query)
         func keys(_ games: [GameEntry], _ scope: String) -> [[String]] {
             [games.map { Self.tileKey($0.id, scope: scope) }]
         }
@@ -1128,31 +1092,6 @@ struct LibraryView: View {
         }
     }
     #endif
-
-    /// Sort and group for the plain grid — the console's bar, as a menu. The sort is the shared
-    /// key (`LibrarySortKey`); the grouping is this grid's own (sections stand in for the
-    /// console's Collections place). Each list is a submenu row (`MenuChoices`).
-    private var sortMenu: some View {
-        Menu {
-            MenuChoices(
-                title: String(localized: L10n.libSort),
-                symbol: "arrow.up.arrow.down",
-                choices: LibrarySortKey.all.map { MenuChoice(label: $0.label, tag: $0.stored) },
-                selection: $sortRaw)
-            MenuChoices(
-                title: String(localized: L10n.libGroup),
-                symbol: "rectangle.3.group",
-                choices: [
-                    MenuChoice(label: String(localized: L10n.libGroupNone), tag: ""),
-                    MenuChoice(label: String(localized: L10n.libGroupPlatform), tag: "platform"),
-                    MenuChoice(label: String(localized: L10n.libGroupStore), tag: "store"),
-                ],
-                selection: $groupByRaw)
-        } label: {
-            Label(L10n.libSortGroup, systemImage: "line.3.horizontal.decrease")
-        }
-        .viewOptionsMenuStyle()
-    }
 
     /// The loader this shelf's posters draw with: canned art for the screenshot shelf and the
     /// demo host, a source that fails every URL for the fake library (its posters settle on
@@ -1449,16 +1388,60 @@ struct GameCard: View {
     }
 }
 
-/// The navigation title, or none.
+/// The navigation title, inline on a touch screen, or none.
 private struct LibraryTitle: ViewModifier {
     let title: String?
 
     func body(content: Content) -> some View {
         if let title {
-            content.navigationTitle(title)
+            content
+                .navigationTitle(title)
+                #if os(iOS) || os(visionOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
         } else {
             content
         }
+    }
+}
+
+/// Sort and group for the shelf: the console's bar, as a menu. The sort is the shared key
+/// (`LibrarySortKey`); the grouping is the touch and Mac grid's own (sections stand in for the
+/// console's Collections place). Each list is a submenu row (`MenuChoices`).
+struct LibrarySortMenu: View {
+    @AppStorage(DefaultsKey.librarySort) private var sortRaw = SettingDefault.librarySort
+    @AppStorage(DefaultsKey.libraryGroupBy) private var groupByRaw = ""
+
+    var body: some View {
+        Menu {
+            MenuChoices(
+                title: String(localized: L10n.libSort),
+                symbol: "arrow.up.arrow.down",
+                choices: LibrarySortKey.all.map { MenuChoice(label: $0.label, tag: $0.stored) },
+                selection: $sortRaw)
+            MenuChoices(
+                title: String(localized: L10n.libGroup),
+                symbol: "rectangle.3.group",
+                choices: [
+                    MenuChoice(label: String(localized: L10n.libGroupNone), tag: ""),
+                    MenuChoice(label: String(localized: L10n.libGroupPlatform), tag: "platform"),
+                    MenuChoice(label: String(localized: L10n.libGroupStore), tag: "store"),
+                ],
+                selection: $groupByRaw)
+        } label: {
+            Label(L10n.libSortGroup, systemImage: "line.3.horizontal.decrease")
+        }
+        .viewOptionsMenuStyle()
+    }
+}
+
+/// The profile a shelf may hide titles for (`HideForMe.offer`), up to the tab that offers the
+/// hidden titles in its Customize panel.
+struct LibraryHidesFor: PreferenceKey {
+    static let defaultValue: ListedProfile? = nil
+
+    static func reduce(value: inout ListedProfile?, nextValue: () -> ListedProfile?) {
+        value = value ?? nextValue()
     }
 }
 
@@ -1486,57 +1469,3 @@ struct TVCardButtonStyle: ButtonStyle {
 }
 #endif
 
-#if os(iOS) || os(visionOS) || os(macOS)
-/// The Library tab's and the Mac shelf's title search. The other presentations have none.
-private struct TitleSearch: ViewModifier {
-    let active: Bool
-    @Binding var text: String
-
-    func body(content: Content) -> some View {
-        if active {
-            content.searchable(text: $text, prompt: String(localized: L10n.libSearchTitles))
-        } else {
-            content
-        }
-    }
-}
-#endif
-
-#if os(iOS) || os(visionOS)
-/// The title's mode. On a phone the tab holds its title at the leading edge, scrolled or not,
-/// where the Hosts tab's collapsed title sits: iOS centers a collapsed title, which pressed
-/// "Library" against the toolbar. The iPad and iOS before 26 keep the system title.
-private struct LibraryTitleMode: ViewModifier {
-    let inTab: Bool
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    func body(content: Content) -> some View {
-        let system = content.navigationBarTitleDisplayMode(inTab ? .automatic : .inline)
-        #if os(visionOS)
-        system
-        #else
-        if #available(iOS 26, *) {
-            if inTab && sizeClass == .compact {
-                content
-                    .toolbarTitleDisplayMode(.inline)
-                    .toolbar(removing: .title)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            // The large title's face, at its own width: the bar clips it otherwise.
-                            Text(L10n.libTitle)
-                                .font(.geist(34, .bold, relativeTo: .largeTitle))
-                                .fixedSize()
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        .sharedBackgroundVisibility(.hidden)
-                    }
-            } else {
-                system
-            }
-        } else {
-            system
-        }
-        #endif
-    }
-}
-#endif

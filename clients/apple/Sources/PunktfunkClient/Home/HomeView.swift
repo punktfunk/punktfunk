@@ -150,8 +150,10 @@ struct HomeView: View {
                 }
             }
             // A TV's tab bar names the place, so its root carries no title.
-            #if !os(tvOS)
-            .navigationTitle("Punktfunk")
+            #if os(iOS) || os(visionOS)
+            .modifier(TabTitle(L10n.hostsTab, compact: sizeClass == .compact))
+            #elseif os(macOS)
+            .navigationTitle(L10n.hostsTab)
             #endif
             // The host page, from a card's ⓘ or its menu (design/apple-touch-ui-overhaul.md
             // §2.4), and the speed test pushed from it. The Mac opens both in the host's own
@@ -191,11 +193,14 @@ struct HomeView: View {
             #if !os(tvOS)
             .toolbar {
                 #if os(iOS) || os(visionOS)
-                // Adjacent trailing items share one glass pill (the system default).
+                // Arrange and Add in two glass pills: one changes the view, one adds a host. A
+                // touch screen rescans with a pull.
                 if showsArrangeMenu {
                     ToolbarItem(placement: .topBarTrailing) { arrangeMenu }
+                    #if os(iOS)
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                    #endif
                 }
-                ToolbarItem(placement: .topBarTrailing) { refreshButton }
                 ToolbarItem(placement: .topBarTrailing) { addHostButton }
                 #if os(visionOS)
                 ToolbarItem(placement: .topBarTrailing) { NewWindowButton() }
@@ -631,3 +636,45 @@ extension View {
         #endif
     }
 }
+
+#if !os(tvOS)
+/// A tab root's title: Hosts, Library and the Settings list. On an iOS 26 phone (`compact`, read
+/// by the caller outside any split-view column) it holds the leading edge in the large title's
+/// face, scrolled or not, since iOS centers a collapsed title against the toolbar. Elsewhere it
+/// is the system's title.
+struct TabTitle: ViewModifier {
+    let text: LocalizedStringResource
+    let compact: Bool
+
+    init(_ text: LocalizedStringResource, compact: Bool) {
+        self.text = text
+        self.compact = compact
+    }
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *), compact {
+            content
+                .navigationTitle(text)
+                .toolbarTitleDisplayMode(.inline)
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        // At its own width: the bar clips it otherwise.
+                        Text(text)
+                            .font(.geist(34, .bold, relativeTo: .largeTitle))
+                            .fixedSize()
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            content.navigationTitle(text)
+        }
+        #else
+        content.navigationTitle(text)
+        #endif
+    }
+}
+#endif

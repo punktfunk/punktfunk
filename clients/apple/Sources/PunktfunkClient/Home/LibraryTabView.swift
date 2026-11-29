@@ -1,8 +1,8 @@
 // The Library tab (design/apple-touch-ui-overhaul.md §2.5) on iPhone, iPad and Apple TV, and the
 // Mac's Library row: one shelf, picked from the host filter over it and remembered. `LibraryView`
-// owns the fetch, cache, wake and art; this view picks the shelf, and what to say with no paired
-// host. A written `libraryTarget` lands here through ContentView's `showShelfInTab` or
-// `showShelfInSidebar`.
+// owns the fetch, cache, wake and art; this view picks the shelf, holds the title, toolbar and
+// search over it, and says what to do with no paired host. A written `libraryTarget` lands here
+// through ContentView's `showShelfInTab` or `showShelfInSidebar`.
 
 import PunktfunkKit
 import SwiftUI
@@ -42,6 +42,11 @@ struct LibraryTabView: View {
     #if DEBUG
     /// Shot harness: a canned catalog in place of the fetch.
     var shotPhase: ShotLibraryPhase?
+    /// Shot harness: a section layout, favorites and a hiding profile (by name) that never touch
+    /// the device's own.
+    var shotLayout: String?
+    var shotFavorites: [String]?
+    var shotHides: String?
     #endif
     @ObservedObject private var presets = PresetStore.shared
     @AppStorage(DefaultsKey.libraryShelf) private var shelfID = ""
@@ -51,6 +56,18 @@ struct LibraryTabView: View {
     @State private var pickedID: String?
     /// The filter row's leading chip, so the row rebuilt with each shelf opens where it was.
     @State private var chipAnchor: String?
+    /// The title search, kept across shelves.
+    @State private var query = ""
+    @State private var showCustomize = false
+    /// Reload presses for the shelf (`LibraryView.reloadRequest`).
+    @State private var reloadRequest = 0
+    /// The hidden titles are pushed over the shelf. Another shelf closes them.
+    @State private var showHidden = false
+    /// Customize's hidden-titles row was picked: the push waits for the panel to close.
+    @State private var hiddenAfterPanel = false
+    /// The profile the shelf may hide titles for, reported by the shelf (`LibraryHidesFor`).
+    @State private var hidesFor: ListedProfile?
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// Every shelf there is: each paired host, then each preset pinned to it.
     private var shelves: [LibraryTarget] {
@@ -68,16 +85,29 @@ struct LibraryTabView: View {
         return all.first
     }
 
+    /// The title, toolbar and search sit outside the shelf's identity, so a new shelf redraws
+    /// only its titles. With no shelf the screen keeps only the title.
     var body: some View {
         NavigationStack {
-            if let shelf {
-                library(shelf)
-                    .id(shelf.id)
-            } else {
-                LibraryNoHostView(showHosts: showHosts)
+            Group {
+                if let shelf {
+                    Group { library(shelf).id(shelf.id) }
+                        #if !os(tvOS)
+                        .toolbar { toolbar }
+                        // A TV's `.searchable` is a keyboard band over the shelf.
+                        .searchable(text: $query, prompt: String(localized: L10n.libSearchTitles))
+                        #endif
+                        .onPreferenceChange(LibraryHidesFor.self) { hidesFor = $0 }
+                } else {
+                    LibraryNoHostView(showHosts: showHosts)
+                }
             }
+            #if !os(tvOS)
+            .modifier(TabTitle(L10n.libTitle, compact: sizeClass == .compact))
+            #endif
         }
         .onChange(of: shelfID) { _, id in if id != pickedID { pickedID = nil } }
+        .onChange(of: shelf?.id) { showHidden = false }
         #if os(macOS)
         // The host grid's floor, so the window can't squeeze the Library past it.
         .frame(minWidth: 480, minHeight: 360)
@@ -87,19 +117,69 @@ struct LibraryTabView: View {
     /// The shelf's view. A shelf picked from the filter comes in animated, any other at once.
     private func library(_ shelf: LibraryTarget) -> LibraryView {
         let picked = pickedID == shelf.id
-        #if DEBUG
-        return LibraryView(
+        var view = LibraryView(
             store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
-            onConnect: { onConnectShelf(shelf) }, inTab: true, onConnectHost: onConnectHost,
-            tabHeader: filter(current: shelf, picked: picked), animateIn: picked, wake: wake,
-            shotPhase: shotPhase)
-        #else
-        return LibraryView(
-            store: store, target: shelf, onLaunch: { onLaunch(shelf, $0) },
-            onConnect: { onConnectShelf(shelf) }, inTab: true, onConnectHost: onConnectHost,
+            onConnect: { onConnectShelf(shelf) }, inTab: true, query: query,
+            showHidden: $showHidden, reloadRequest: reloadRequest, onConnectHost: onConnectHost,
             tabHeader: filter(current: shelf, picked: picked), animateIn: picked, wake: wake)
+        #if DEBUG
+        view.shotPhase = shotPhase
+        view.shotLayout = shotLayout
+        view.shotFavorites = shotFavorites
+        view.shotHides = shotHides
+        #endif
+        return view
+    }
+
+    #if !os(tvOS)
+    /// Sort/Group and Customize; a Mac adds Reload, where a touch screen pulls. A press while
+    /// the shelf loads starts the load again.
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        #if os(macOS)
+        ToolbarItemGroup {
+            LibrarySortMenu()
+            customizeButton
+            Button { reloadRequest += 1 } label: {
+                Label(L10n.libReload, systemImage: "arrow.clockwise")
+            }
+        }
+        #else
+        ToolbarItem(placement: .primaryAction) { LibrarySortMenu() }
+        ToolbarItem(placement: .primaryAction) { customizeButton }
         #endif
     }
+
+    /// Customize as a popover: a sheet on a compact iPhone width, from half height. Its
+    /// hidden-titles row closes the panel, then pushes the titles.
+    private var customizeButton: some View {
+        Button { showCustomize = true } label: {
+            Label(L10n.libCustomize, systemImage: "slider.horizontal.3")
+        }
+        .popover(isPresented: $showCustomize) {
+            let hidden = HideForMe.hiddenEntry(hidesFor)
+            LibrarySectionsPanel(hidden: hidden) {
+                hiddenAfterPanel = true
+                showCustomize = false
+            }
+            .onDisappear {
+                guard hiddenAfterPanel else { return }
+                hiddenAfterPanel = false
+                showHidden = true
+            }
+            #if os(iOS)
+            .frame(
+                minWidth: sizeClass == .compact ? nil : 320,
+                minHeight: sizeClass == .compact ? nil : 440)
+            .presentationDetents([.medium, .large])
+            #elseif os(visionOS)
+            // Larger type and insets than an iPad's rows.
+            .frame(minWidth: 440, minHeight: 440)
+            #else
+            .frame(width: 320, height: hidden == nil ? 250 : 290)
+            #endif
+        }
+    }
+    #endif
 
     /// The host filter, when there is more than one shelf to pick. A pick opens the shelf at its
     /// top: its remembered title is for coming back from a stream, not for switching hosts.

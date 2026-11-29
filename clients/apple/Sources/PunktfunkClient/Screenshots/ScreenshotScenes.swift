@@ -247,8 +247,8 @@ enum ShotScenes {
         })
         #endif
         #if os(iOS) || os(tvOS)
-        // Hide for me: a title's menu with its entry, the button to the hidden titles, those
-        // titles, and a shelf without the action, whose toolbar is as it was.
+        // Hide for me: a title's menu with its entry, a shelf that offers the hidden titles,
+        // those titles, and a shelf without the action.
         scenes.append(ShotScene(name: "15g-library-hide-menu", orientation: .natural, colorScheme: .dark) {
             AnyView(ShotHideForMe(opensMenu: true))
         })

@@ -24,14 +24,12 @@ struct ShotHideForMe: View {
     }
 
     private var library: some View {
-        NavigationStack {
-            LibraryView(
-                store: ShotMock.pageStore, target: LibraryTarget(host: ShotMock.pageStore.hosts[0]),
-                onLaunch: { _ in }, inTab: true,
-                shotPhase: .catalog(ShotMock.games, running: []),
-                shotLayout: "games,desktops,favorites,recent,launchers",
-                shotHides: hides ? Self.kid.displayName : nil)
-        }
+        LibraryTabView(
+            store: ShotMock.pageStore, onLaunch: { _, _ in }, onConnectShelf: { _ in },
+            onConnectHost: { _ in }, showHosts: {},
+            shotPhase: .catalog(ShotMock.games, running: []),
+            shotLayout: "games,desktops,favorites,recent,launchers",
+            shotHides: hides ? Self.kid.displayName : nil)
         .task {
             guard opensMenu else { return }
             try? await Task.sleep(for: .seconds(2))
