@@ -922,6 +922,7 @@ dependencies = [
  "quinn-udp",
  "rcgen",
  "reed-solomon-simd",
+ "rustc-hash",
  "rustls",
  "rustls-webpki",
  "sha2 0.11.0",

@@ -4563,6 +4563,7 @@ dependencies = [
  "quinn-udp",
  "rcgen",
  "reed-solomon-simd",
+ "rustc-hash",
  "rustls",
  "rustls-webpki",
  "serde",
