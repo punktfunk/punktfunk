@@ -166,6 +166,8 @@ else later changes nothing.
   folders keeps listing what it found there last.
 - A whole share (`\\server\share`), an administrative share (`C$`) and a share on the host
   itself are refused. Name a folder inside the share.
+- If the share leads the folder somewhere else, such as another server, allowing it grants
+  nothing yet: the request comes back naming where it leads, for another yes.
 - A game starts as the person signed in, so it opens the folder the way you do.
 
 ## Let a plugin reach a server on this computer

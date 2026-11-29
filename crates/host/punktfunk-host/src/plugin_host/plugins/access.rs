@@ -163,9 +163,9 @@ pub struct PendingRequest {
     /// The folder and the files directly in it, nothing below. See [`Grant::files`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files: bool,
-    /// How the plugin spelled `path` when that goes through a link, or through a mapped drive
-    /// for a network folder. An allow records it in [`PluginAccess::links`]: on Windows a local
-    /// link itself needs the runner's ACE.
+    /// How the plugin spelled `path` when that goes through a link, through a mapped drive for a
+    /// network folder, or through a share name that leads to `path`. An allow records it in
+    /// [`PluginAccess::links`]: on Windows a local link itself needs the runner's ACE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spelled: Option<String>,
     /// The plugin asks to connect to this TCP port on this computer's loopback, not for a
@@ -483,6 +483,12 @@ fn rel_after(path: &Path, base: &Path) -> Option<String> {
     }
 }
 
+/// Whether the host may resolve `p` itself: a path on a local disk. A share or a device
+/// spelling would send the host's own account to a server.
+fn local_spelling(p: &Path) -> bool {
+    !netpath::device_path(&p.to_string_lossy()) && super::manifest::on_local_disk(p)
+}
+
 /// A grant or manifest path: `~/x` expands against the policy home, a `%ProgramData%`-style
 /// prefix against the machine's root it names, anything else is as stored.
 fn home_path(p: &str, policy: &PathPolicy) -> PathBuf {
@@ -647,6 +653,7 @@ enum Cover {
 }
 
 /// Declared roots are canonicalized when they resolve so both sides speak the same spelling.
+/// One off a local disk ([`local_spelling`]) covers nothing and is never resolved.
 fn covers(
     declared: &[Declared],
     grants: &[Grant],
@@ -655,7 +662,8 @@ fn covers(
     files: bool,
     policy: &PathPolicy,
 ) -> Cover {
-    let declared = declared.iter().map(|(r, writable, own_files)| {
+    let declared = declared.iter().filter(|(r, _, _)| local_spelling(r));
+    let declared = declared.map(|(r, writable, own_files)| {
         (
             r.canonicalize().unwrap_or_else(|_| r.clone()),
             *writable,
@@ -1409,12 +1417,13 @@ impl AccessStore {
         Ok(changed)
     }
 
-    /// The manifest's `writes` that bind with no grant: those under `/tmp`. Any other binds once
-    /// the operator allows the request it files.
+    /// The manifest's `writes` that bind with no grant: those under `/tmp`, on a local disk. Any
+    /// other binds once the operator allows the request it files.
     fn bound_writes<'a>(&'a self, m: &'a PluginManifest) -> impl Iterator<Item = PathBuf> + 'a {
         m.writes
             .iter()
             .map(|p| home_path(p, &self.policy))
+            .filter(|r| local_spelling(r))
             .filter(|r| {
                 within(
                     &r.canonicalize().unwrap_or_else(|_| r.clone()),
@@ -1583,12 +1592,18 @@ impl AccessStore {
 
     /// `raw` as the records of `id` key a network folder, with no I/O: [`Self::net_spelled`],
     /// or `raw` itself where a record holds exactly that spelling and it is not the plain one
-    /// (a local grant stored `\\?\UNC\…`). `None` for any other path.
+    /// (a local grant stored `\\?\UNC\…`). `None` for any other path. A row asked again under
+    /// the share a name leads to keeps that UNC name as `spelled`, which never keys the row: the
+    /// operator's yes names the share itself.
     fn net_key(&self, id: &str, raw: &str) -> Option<String> {
         self.net.as_ref()?;
         let entry = self.granted().remove(id).unwrap_or_default();
         let pending = self.load_pending().remove(id).unwrap_or_default();
-        let unc = self.net_spelled(raw, &entry, &pending)?;
+        let drive_rows: Vec<_> = (pending.iter())
+            .filter(|p| !p.spelled.as_deref().is_some_and(|s| s.starts_with(r"\\")))
+            .cloned()
+            .collect();
+        let unc = self.net_spelled(raw, &entry, &drive_rows)?;
         let mut records = (entry.grants.iter().map(|g| g.path.as_str()))
             .chain(entry.denied.iter().map(String::as_str))
             .chain(pending.iter().map(|p| p.path.as_str()));
@@ -1618,8 +1633,11 @@ impl AccessStore {
     }
 
     /// Whether `raw`, posted to `id`'s decision, may name a network folder: one is never stat'ed
-    /// as this host.
+    /// as this host. Off Windows no path does, and no record is read.
     pub fn names_network(&self, id: &str, raw: &str) -> bool {
+        if self.net.is_none() {
+            return false;
+        }
         let entry = self.granted().remove(id).unwrap_or_default();
         let pending = self.load_pending().remove(id).unwrap_or_default();
         self.net_class(raw, &entry, &pending) != Class::Local
@@ -1915,12 +1933,16 @@ impl AccessStore {
 
     /// Whether plugin `id` may write `path`: under a write grant, or a declared write that binds
     /// with none ([`Self::bound_writes`]). A path that doesn't resolve is checked as given. A
-    /// network path is checked by its spelling and never resolved.
+    /// network path is checked by its spelling and never resolved; a device spelling is never
+    /// writable.
     pub fn may_write(&self, id: &str, path: &Path) -> bool {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let entry = self.granted().remove(id).unwrap_or_default();
         if let Some(unc) = self.net_spelled(&path.to_string_lossy(), &entry, &[]) {
             return net_covers(&entry.grants, &unc, true);
+        }
+        if !local_spelling(path) {
+            return false;
         }
         let declared: Vec<Declared> = crate::plugins::manifest::for_provider(id)
             .map(|m| self.bound_writes(&m).map(|r| (r, true, false)).collect())
@@ -2285,7 +2307,8 @@ impl AccessStore {
     }
 
     /// `(spelled, write, files, operator)` entries into the real roots a runner may see, plus
-    /// the links a plugin asked through, which Windows binds as roots of their own.
+    /// the links a plugin asked through, which Windows binds as roots of their own. A manifest
+    /// entry off a local disk ([`local_spelling`]) is none, and is never resolved.
     fn resolve_roots<'a>(
         &self,
         entries: impl Iterator<Item = (&'a str, bool, bool, bool)>,
@@ -2294,6 +2317,9 @@ impl AccessStore {
         let mut roots = Vec::new();
         for (p, write, files, operator) in entries {
             let spelled = home_path(p, &self.policy);
+            if !operator && !local_spelling(&spelled) {
+                continue;
+            }
             // A pattern binds its base and each folder it names today, all by their own files;
             // the next converge sees new ones.
             match pattern_of(&spelled).filter(|_| !write) {
@@ -2406,7 +2432,8 @@ impl AccessStore {
         })
     }
 
-    /// A network folder goes to [`Self::store_net`] before anything here stats it.
+    /// A network folder goes to [`Self::store_net`] before anything here stats it. A form's
+    /// folder is judged as named: where a pending row says it leads is no yes for that place.
     fn record(
         &self,
         id: &str,
@@ -2417,12 +2444,15 @@ impl AccessStore {
     ) -> io::Result<Vec<Grant>> {
         let raw = dir.to_string_lossy();
         let entry = self.granted().remove(id).unwrap_or_default();
-        let pending = self.load_pending().remove(id).unwrap_or_default();
+        let pending = match form {
+            Some(_) => Vec::new(),
+            None => self.load_pending().remove(id).unwrap_or_default(),
+        };
         match self.net_class(&raw, &entry, &pending) {
             Class::Local => {}
             Class::Unknown => return Err(io::Error::other(NetRefusal::SignedOut)),
             Class::Network(unc) => {
-                let spelled = netpath::spelled(&raw).filter(|s| !s.starts_with(r"\\"));
+                let spelled = netpath::spelled(&raw).filter(|s| !netpath::same(s, &unc));
                 let access = self.store_net(id, &unc, spelled.as_deref(), write, by, form, None)?;
                 return Ok(access.get(id).map(|e| e.grants.clone()).unwrap_or_default());
             }
@@ -2515,6 +2545,10 @@ impl AccessStore {
     /// it. With `asked`, a pending row must still match once the probe is back, so a no given
     /// meanwhile stands; without, the grant answers the rows on its folder. Records as
     /// [`Self::record`] does for a form, and as `allow` does without.
+    ///
+    /// A row or a form's folder that resolves to another path grants nothing: its row comes back
+    /// naming where it leads, asked for as `spelled` or `unc`, for another yes. The operator's
+    /// own grant goes where the name they typed leads.
     #[allow(clippy::too_many_arguments)]
     fn store_net(
         &self,
@@ -2546,6 +2580,37 @@ impl AccessStore {
             Some(asked) => asked(p),
             None => p.network && (netpath::same(&p.path, unc) || netpath::same(&p.path, &path)),
         };
+        if (asked.is_some() || form.is_some()) && !netpath::same(unc, &path) {
+            let rows = pending_all.entry(id.to_string()).or_default();
+            let at = rows.iter().position(&this);
+            if at.is_none() && (asked.is_some() || rows.len() >= MAX_PENDING) {
+                let why = match asked {
+                    Some(_) => (io::ErrorKind::NotFound, "no pending request for that path"),
+                    None => (io::ErrorKind::InvalidInput, "the pending limit is reached"),
+                };
+                return Err(io::Error::new(why.0, why.1));
+            }
+            let gone = |p: &PendingRequest| this(p) || (p.network && netpath::same(&p.path, &path));
+            let row = PendingRequest {
+                path: path.clone(),
+                write: write || rows.iter().any(|p| gone(p) && p.write),
+                reason: at.and_then(|i| rows[i].reason.clone()),
+                at: now_rfc3339(),
+                emulator: None,
+                core: None,
+                saves: false,
+                files: false,
+                spelled: Some(spelled.unwrap_or(unc).to_string()),
+                port: None,
+                listening: None,
+                listener: None,
+                network: true,
+            };
+            rows.retain(|p| !gone(p));
+            rows.insert(at.unwrap_or(rows.len()).min(rows.len()), row);
+            self.write_pending(&pending_all)?;
+            return Ok(access);
+        }
         let answered = pending_all.get_mut(id).is_some_and(|rows| {
             let before = rows.len();
             rows.retain(|p| !this(p));
@@ -2674,8 +2739,12 @@ fn resolve_stored(path: &str) -> Option<String> {
 }
 
 /// The grants a handed path may stand on: its own, and its folder's for a file. A path that no
-/// longer resolves keeps both, so a deleted file never costs the folder it comes back to.
+/// longer resolves keeps both, so a deleted file never costs the folder it comes back to. A
+/// path off a local disk is kept as written and never resolved.
 fn grant_keys(p: &Path) -> Vec<String> {
+    if !local_spelling(p) {
+        return vec![p.to_string_lossy().into_owned()];
+    }
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let own = real(p);
     let folder = (own.is_file() || !own.exists())
@@ -4736,28 +4805,87 @@ mod tests {
         );
     }
 
-    /// A share may resolve a path to another one (a DFS name). The grant stores where it
-    /// resolved, and the spelling asked for keeps standing for it: no second request.
+    /// A share may lead a path to another one (a DFS name). A yes on the name grants nothing:
+    /// the row comes back naming where it leads, and a second yes grants that, with the name as
+    /// its link. A form's folder asks again too; the operator's own grant goes where it leads.
     #[test]
-    fn a_path_the_share_resolves_elsewhere_stays_granted_as_asked() {
+    fn a_share_that_leads_elsewhere_asks_again() {
         let f = fixture();
         let (s, net) = net_store(&f);
-        net.answer(r"\\dfs\ns\roms", Ok(r"\\real\share\roms"));
+        for name in ["roms", "saves", "bios"] {
+            let real = format!(r"\\real\share\{name}");
+            net.answer(&format!(r"\\dfs\ns\{name}"), Ok(&real));
+            net.answer(&real, Ok(&real));
+        }
         assert_eq!(ask_net(&s, r"\\dfs\ns\roms", false).outcome, "pending");
-        s.decide("demo", r"\\dfs\ns\roms", Decision::Allow, "console")
-            .unwrap();
-        let grants = s.snapshot_for("demo").unwrap().grants;
-        assert_eq!(grants[0].path, r"\\real\share\roms");
-        let again = ask_net(&s, r"\\dfs\ns\roms\snes", false);
-        assert_eq!(
-            (again.path.as_str(), again.outcome.as_str()),
-            (r"\\real\share\roms\snes", "granted")
+        let snap = (s.decide("demo", r"\\dfs\ns\roms", Decision::Allow, "console"))
+            .unwrap()
+            .value;
+        assert!(snap.grants.is_empty());
+        let rows: Vec<_> = (snap.pending.iter())
+            .map(|r| (r.path.as_str(), r.spelled.as_deref()))
+            .collect();
+        assert_eq!(rows, [(r"\\real\share\roms", Some(r"\\dfs\ns\roms"))]);
+        let twice = s.decide("demo", r"\\dfs\ns\roms", Decision::Allow, "console");
+        assert!(
+            twice.map_or(true, |m| m.value.grants.is_empty()),
+            "a second yes on the name grants nothing"
         );
+        assert_eq!(ask_net(&s, r"\\dfs\ns\roms", false).outcome, "pending");
+        assert_eq!(
+            s.snapshot_for("demo").unwrap().pending.len(),
+            1,
+            "no second row"
+        );
+        assert!(s
+            .net_grant_for("demo", r"\\dfs\ns\roms\a.sfc", false)
+            .is_none());
+        s.decide("demo", r"\\real\share\roms", Decision::Allow, "console")
+            .unwrap();
         let target = s
             .net_grant_for("demo", r"\\dfs\ns\roms\a.sfc", false)
             .unwrap();
         assert_eq!(target.path, PathBuf::from(r"\\real\share\roms\a.sfc"));
         assert!(s.snapshot_for("demo").unwrap().pending.is_empty());
+
+        s.hand("demo", Path::new(r"\\dfs\ns\saves"), true, "config")
+            .unwrap();
+        let snap = s.snapshot_for("demo").unwrap();
+        assert_eq!(
+            snap.grants.len(),
+            1,
+            "a form's yes on the name grants nothing"
+        );
+        assert_eq!(snap.pending[0].path, r"\\real\share\saves");
+        s.hand("demo", Path::new(r"\\dfs\ns\saves"), true, "config")
+            .unwrap();
+        assert_eq!(
+            s.snapshot_for("demo").unwrap().grants.len(),
+            1,
+            "nor a second"
+        );
+        s.grant("demo", Path::new(r"\\dfs\ns\bios"), false, "cli")
+            .unwrap();
+        assert!(s.net_grant_for("demo", r"\\dfs\ns\bios\x", false).is_some());
+    }
+
+    /// A device spelling names a redirector, so a write there is never the plugin's: nothing
+    /// resolves it to find out.
+    #[test]
+    fn a_device_spelled_target_is_never_writable() {
+        let f = fixture();
+        let (s, _) = net_store(&f);
+        s.grant("demo", Path::new(r"\\nas\games\roms"), true, "cli")
+            .unwrap();
+        assert!(s.may_write("demo", Path::new(r"\\nas\games\roms\x")));
+        for raw in [
+            r"\\?\GLOBALROOT\Device\Mup\nas\games\roms\x",
+            r"\??\UNC\nas\games\roms\x",
+        ] {
+            assert!(!local_spelling(Path::new(raw)), "{raw}");
+            assert!(!s.may_write("demo", Path::new(raw)), "{raw}");
+        }
+        assert!(local_spelling(&f.store_dir));
     }
 
     #[test]

@@ -47,8 +47,9 @@ A plugin never starts a game. It publishes titles, and the host builds each comm
 
 An `exec` template names a program and its arguments with `{param}` placeholders. A title supplies
 the values, and the host builds the argv itself. `exe` is a program name looked up on `PATH`, or
-an absolute path inside the plugin's roots; it may be a `{param}` of kind `path`. `cwd` is
-optional and must also lie inside the roots. Each parameter declares its kind:
+an absolute path on this computer's own disks inside the plugin's roots, outside every `writes`
+entry; it may be a `{param}` of kind `path`. `cwd` is optional and follows the same rule. Each
+parameter declares its kind:
 
 | Kind | Accepts |
 |---|---|

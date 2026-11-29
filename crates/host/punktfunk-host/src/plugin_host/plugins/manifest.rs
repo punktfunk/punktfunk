@@ -111,14 +111,26 @@ impl PluginManifest {
     /// A package cannot know where someone keeps their ROMs or installs their games, so the
     /// grants are how those paths become usable without the package asking for the whole disk.
     pub fn roots(&self) -> Vec<(PathBuf, bool)> {
-        self.roots_in(home_of(&self.id), true)
+        self.roots_in(&AccessStore::open(home_of(&self.id)), true)
     }
 
-    /// [`Self::roots`] with the grants stored under `config_dir`. Without `homes`, a declared
-    /// root spelled under `~` counts for nothing: on Windows it names every profile, and the
-    /// runner binds none of them.
-    fn roots_in(&self, config_dir: PathBuf, homes: bool) -> Vec<(PathBuf, bool)> {
-        let store = AccessStore::open(config_dir);
+    /// [`Self::roots`] with the grants in `store`. Without `homes`, a declared root spelled
+    /// under `~` counts for nothing: on Windows it names every profile, and the runner binds
+    /// none of them.
+    fn roots_in(&self, store: &AccessStore, homes: bool) -> Vec<(PathBuf, bool)> {
+        (self.entries_in(store, homes).into_iter())
+            .filter(|(root, _, _)| on_local_disk(root))
+            .filter(|(root, write, operator)| {
+                let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+                store.may_bind(root, &real, *write, *operator)
+            })
+            .map(|(root, write, _)| (root, write))
+            .collect()
+    }
+
+    /// Every declared root and every grant in `store`, expanded and unfiltered, as `(root,
+    /// write, operator)`. `operator` marks a grant: only the operator's yes makes one.
+    fn entries_in(&self, store: &AccessStore, homes: bool) -> Vec<(PathBuf, bool, bool)> {
         let grants = store.grants_for(&self.id);
         let declared = (self.reads.iter().map(|p| (p.as_str(), false, false)))
             .chain(self.writes.iter().map(|p| (p.as_str(), true, false)))
@@ -132,13 +144,57 @@ impl PluginManifest {
                     .into_iter()
                     .map(move |r| (r, write, operator))
             })
-            .filter(|(root, _, _)| on_local_disk(root))
-            .filter(|(root, write, operator)| {
-                let real = root.canonicalize().unwrap_or_else(|_| root.clone());
-                store.may_bind(root, &real, *write, *operator)
-            })
-            .map(|(root, write, _)| (root, write))
             .collect()
+    }
+
+    /// Whether a launch may run `candidate` as its program or start in it: a path on a local
+    /// disk that no network spelling names, the desk user's drive table included; inside a root
+    /// ([`Self::roots`]); and outside every declared `writes` root, as spelled and where it
+    /// resolves. The package declared that write, so it may have filled it. A write grant is the
+    /// operator's yes, and a title installed into one runs from it. A path not there yet is
+    /// judged through its nearest existing folder. At `launch` no link may dangle on the way: the
+    /// plugin can still aim one into a write before the spawn.
+    pub fn launches_from(&self, candidate: &Path, launch: bool) -> bool {
+        self.launches_from_in(candidate, launch, &AccessStore::open(home_of(&self.id)))
+    }
+
+    /// [`Self::launches_from`] with the grants and the desk's network in `store`.
+    fn launches_from_in(&self, candidate: &Path, launch: bool, store: &AccessStore) -> bool {
+        let raw = candidate.to_string_lossy();
+        // `\\?\Z:\` reaches a mapped drive as `Z:\` does.
+        let plain = raw.strip_prefix(r"\\?\");
+        if !on_local_disk(candidate)
+            || store.names_network(&self.id, &raw)
+            || plain.is_some_and(|p| store.names_network(&self.id, p))
+        {
+            return false;
+        }
+        // A part that doesn't resolve yet exists is a link to nothing.
+        let dangles = || {
+            (candidate.ancestors())
+                .take_while(|a| a.canonicalize().is_err())
+                .any(|a| a.symlink_metadata().is_ok())
+        };
+        let real =
+            canonical_prefix(candidate).or_else(|| (!launch).then(|| candidate.to_path_buf()));
+        let Some(real) = real.filter(|_| !(launch && dangles())) else {
+            return false;
+        };
+        // A share is never opened to learn where it leads.
+        let unbidden: Vec<PathBuf> = (self.entries_in(store, true).into_iter())
+            .filter(|(_, write, operator)| *write && !*operator)
+            .flat_map(|(w, _, _)| {
+                let resolved = on_local_disk(&w).then(|| w.canonicalize().ok()).flatten();
+                [Some(w), resolved]
+            })
+            .flatten()
+            .collect();
+        let within = super::access::within;
+        let roots: Vec<PathBuf> = (self.roots_in(store, true).into_iter())
+            .map(|(r, _)| r)
+            .collect();
+        root_in(candidate, &roots).is_some()
+            && !(unbidden.iter()).any(|w| within(candidate, w) || within(&real, w))
     }
 
     /// Is `candidate` inside one of the roots? See [`Self::root_of`].
@@ -177,7 +233,7 @@ impl PluginManifest {
         if !on_local_disk(candidate) {
             return None;
         }
-        let bound = self.roots_in(home_of(&self.id), !cfg!(windows));
+        let bound = self.roots_in(&AccessStore::open(home_of(&self.id)), !cfg!(windows));
         let roots: Vec<PathBuf> = (bound.into_iter())
             .filter(|(_, writable)| *writable || !write)
             .map(|(r, _)| r)
@@ -198,7 +254,7 @@ fn home_spelled(p: &str) -> bool {
 
 /// A path on a local disk: on Windows a drive prefix (`C:`, `\\?\C:`), never a share or a
 /// device, which the host would reach over the network as itself; elsewhere any absolute path.
-fn on_local_disk(p: &Path) -> bool {
+pub(crate) fn on_local_disk(p: &Path) -> bool {
     use std::path::{Component, Prefix};
     match p.components().next() {
         Some(Component::Prefix(prefix)) => {
@@ -783,8 +839,66 @@ mod manifest_tests {
             .grant(&m.id, &saves, true, "cli")
             .unwrap();
         assert!(m
-            .roots_in(store.path().to_path_buf(), true)
+            .roots_in(&AccessStore::open(store.path().to_path_buf()), true)
             .contains(&(saves, true)));
+    }
+
+    /// A program runs from a root the plugin reads or the operator let it write, never from a
+    /// write it declared: by spelling, through a link, or once the write is a link itself.
+    #[test]
+    fn a_program_never_runs_from_a_declared_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (reads, granted) = (base.join("reads"), base.join("granted"));
+        let declared = reads.join("downloads");
+        for dir in [&declared, &granted] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for file in [
+            reads.join("game"),
+            declared.join("payload"),
+            granted.join("run"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let m = PluginManifest {
+            writes: vec![declared.to_str().unwrap().into()],
+            ..manifest(&[reads.to_str().unwrap()])
+        };
+        let store = AccessStore::open(base.join("store"));
+        store.grant(&m.id, &granted, true, "cli").unwrap();
+        let runs = |p: &Path, launch| m.launches_from_in(p, launch, &store);
+        assert!(runs(&reads.join("game"), true));
+        assert!(
+            runs(&granted.join("run"), true),
+            "an operator's write grant"
+        );
+        assert!(!runs(&declared.join("payload"), true));
+        assert!(!runs(&declared, false), "a cwd follows the same rule");
+        assert!(runs(&reads, false));
+        assert!(
+            runs(&reads.join("later"), true),
+            "a title not installed yet"
+        );
+        assert!(runs(&reads.join("later"), false));
+        assert!(!runs(Path::new(r"\\nas\games\x.exe"), false));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&declared, reads.join("link")).unwrap();
+            assert!(!runs(&reads.join("link/payload"), true), "through a link");
+            std::os::unix::fs::symlink(declared.join("later"), reads.join("dangling")).unwrap();
+            assert!(
+                !runs(&reads.join("dangling"), true),
+                "a link to nothing yet"
+            );
+            assert!(!runs(&reads.join("dangling/x"), true));
+            std::fs::remove_dir_all(&declared).unwrap();
+            std::os::unix::fs::symlink(&granted, &declared).unwrap();
+            assert!(
+                !runs(&declared.join("run"), true),
+                "a write swapped for a link"
+            );
+        }
     }
 
     /// The host only ever opens a file it may reach as the plugin: a link in a root the plugin
@@ -830,7 +944,13 @@ mod manifest_tests {
         }
         #[cfg(windows)]
         {
-            for p in [unc, r"\\?\UNC\attacker\share\g.sfc", r"\\.\pipe\g"] {
+            for p in [
+                unc,
+                r"\\?\UNC\attacker\share\g.sfc",
+                r"\\.\pipe\g",
+                r"\\?\GLOBALROOT\Device\Mup\attacker\share\g.sfc",
+                r"\??\UNC\attacker\share\g.sfc",
+            ] {
                 assert!(!on_local_disk(Path::new(p)), "{p}");
             }
             assert!(on_local_disk(Path::new(r"C:\Games\g.sfc")));
@@ -860,6 +980,25 @@ mod manifest_tests {
         }
         for outside in [r"\\nas\games\other\x.sfc", r"Z:\roms\..\other\x.sfc"] {
             assert_eq!(m.root_of_in(Path::new(outside), &store), None, "{outside}");
+        }
+    }
+
+    /// A program on a drive the desk user mapped is on a share: the drive table decides before
+    /// anything opens it, and a letter nobody can tell yet runs nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_on_a_mapped_drive_never_runs() {
+        use super::super::netpath::{Drive, FakeNet};
+        let tmp = tempfile::tempdir().unwrap();
+        let net = FakeNet::default();
+        net.map('Z', Drive::Share(r"\\nas\games".into()));
+        net.map('Y', Drive::SignedOut { host_has: false });
+        let store = AccessStore::open(tmp.path().to_path_buf()).with_net(std::sync::Arc::new(net));
+        let m = manifest(&[r"X:\games", r"Y:\games", r"Z:\games"]);
+        let runs = |exe: &str| m.launches_from_in(Path::new(exe), false, &store);
+        assert!(runs(r"X:\games\x.exe"), "a local drive");
+        for exe in [r"Z:\games\x.exe", r"\\?\Z:\games\x.exe", r"Y:\games\x.exe"] {
+            assert!(!runs(exe), "{exe}");
         }
     }
 

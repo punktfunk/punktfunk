@@ -18985,7 +18985,7 @@
               "string",
               "null"
             ],
-            "description": "How the plugin spelled `path` when that goes through a link, or through a mapped drive\nfor a network folder. An allow records it in [`PluginAccess::links`]: on Windows a local\nlink itself needs the runner's ACE."
+            "description": "How the plugin spelled `path` when that goes through a link, through a mapped drive for a\nnetwork folder, or through a share name that leads to `path`. An allow records it in\n[`PluginAccess::links`]: on Windows a local link itself needs the runner's ACE."
           },
           "write": {
             "type": "boolean"
