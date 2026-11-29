@@ -8,6 +8,7 @@ use crate::connect::CardKey;
 #[cfg(any(desktop, test))]
 use crate::host_list::{same_host, Adverts};
 use punktfunk_core::client::NativeClient;
+#[cfg(any(desktop, test))]
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -36,11 +37,6 @@ impl Presence {
     /// Whether the host of this card key answered as itself.
     pub fn online(&self, key: &CardKey) -> bool {
         self.online.contains(key)
-    }
-
-    /// Whether the host of this advert answered as itself where it advertises.
-    pub fn advert_online(&self, a: &DiscoveredHost) -> bool {
-        self.online(&CardKey::of_advert(a))
     }
 }
 
@@ -303,12 +299,12 @@ mod tests {
     fn an_advert_is_present_only_when_its_key_answered() {
         let mut a = crate::host_list::tests::host("den", "den.local.", "10.0.0.5");
         let up = Presence::as_if_swept([CardKey::parse(&a.fp_hex)]);
-        assert!(up.advert_online(&a));
-        assert!(!Presence::default().advert_online(&a));
+        assert!(up.online(&CardKey::of_advert(&a)));
+        assert!(!Presence::default().online(&CardKey::of_advert(&a)));
         a.fp_hex.clear();
         let typed = Presence::as_if_swept([CardKey::parse("10.0.0.5:9777")]);
         assert!(
-            typed.advert_online(&a),
+            typed.online(&CardKey::of_advert(&a)),
             "an advert with no pin goes by its address"
         );
     }
