@@ -635,9 +635,9 @@ impl Pads {
         }
     }
 
-    /// Re-emit HID reports so kernel/SDL do not drop a held-steady UHID/UMDF pad.
-    /// Xbox evdev holds last-known state — no heartbeat. Cadence is each manager's
-    /// gap timer, not this per-tick call.
+    /// Every pass: a paced pad's reports go out from here, on its slots, and a held-steady
+    /// UHID/UMDF pad's reports are re-emitted so kernel/SDL do not drop it. Xbox evdev holds
+    /// last-known state — no heartbeat. Cadence is each manager's gap timer.
     fn heartbeat(&mut self) {
         self.backends.heartbeat();
     }
@@ -830,6 +830,11 @@ impl PadWakeup {
     /// The loop took the queued wake; the next readable pad queues another.
     fn taken(&self) {
         self.queued.store(false, Ordering::Release);
+    }
+
+    /// Whether this thread's pads wake it when they have a request or an output.
+    fn active(&self) -> bool {
+        self.watch.is_some()
     }
 }
 
@@ -1749,17 +1754,21 @@ impl InputLoop {
         let _ = self.held.route.send(ev);
     }
 
-    /// Every wake, after its input: the pen's and touchpad's timeouts, both sides of buddy
-    /// pads, the feedback pump, the heartbeat, the slot report and the rumble leases.
-    fn on_tick(&mut self) {
+    /// Every wake, after its input: the pen's and touchpad's timeouts and the lead side of
+    /// buddy pads.
+    fn on_item(&mut self) {
         self.pen.check_timeout();
         self.touchpad.check_timeout();
         self.follow_buddies();
+    }
+
+    /// Once per [`Self::poll_interval`], at once when a pad wakes the thread, and after every
+    /// item where pads cannot wake it ([`Self::pads_wake`]): the buddy side's rumble and output,
+    /// the feedback pump, the slot report and the rumble leases.
+    fn on_tick(&mut self) {
         self.play_shared_rumble();
         self.play_shared_output();
         self.pump_feedback();
-        // Held-steady UHID pads send no wire events; heartbeat re-emits. Xbox is a no-op.
-        self.pads.heartbeat();
         self.report_slots();
         let conn = &self.conn;
         self.rumble.tick(std::time::Instant::now(), |d| {
@@ -1767,9 +1776,9 @@ impl InputLoop {
         });
     }
 
-    /// Every wake (≤1 ms Steam Controller, ≤4 ms else): games block on EVIOCSFF and HID
-    /// GET_REPORT. Rumble is 0xCA; rich HID-out is 0xCD, and a feature report goes to the
-    /// control task for a client that reads them there.
+    /// Every tick (≤1 ms Steam Controller, ≤4 ms else, at once on a pad's wake, after every item
+    /// off Linux): games block on EVIOCSFF and HID GET_REPORT. Rumble is 0xCA; rich HID-out is 0xCD, and a feature
+    /// report goes to the control task for a client that reads them there.
     fn pump_feedback(&mut self) {
         let (conn, rumble) = (&self.conn, &mut self.rumble);
         let (pad_tx, pad_writes) = (&self.pad_tx, self.pad_writes);
@@ -1791,6 +1800,19 @@ impl InputLoop {
                 }
             },
         );
+    }
+
+    /// Whether every pad of this thread wakes it when it has a request or an output, so the
+    /// tick may wait for its interval. Off Linux, and on Linux without a waker, it may not.
+    fn pads_wake(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.pad_wake.active()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     /// After the pump reaped the unplug grace, so a re-plug inside it is not reported as a pad
@@ -1852,8 +1874,9 @@ impl InputLoop {
 /// Per-session input thread. Pointer/keyboard go through [`InputRoute`]; gamepad through
 /// [`Pads`] (Hello kind is the per-pad default), and every pad state that reaches `Pads` also
 /// reaches `pad_feed`, which the console's Controllers page draws. Rich input applies on
-/// arrival; rumble and HID-output pump between events and whenever a pad wakes the thread
-/// ([`PadWakeup`]). Gamepads die with the session; the pointer/keyboard injector (and its portal
+/// arrival; rumble and HID-output pump once per poll interval and whenever a pad wakes the
+/// thread ([`PadWakeup`]), or after every item where pads cannot wake it. The heartbeat runs on
+/// every pass. Gamepads die with the session; the pointer/keyboard injector (and its portal
 /// grant) outlives it.
 ///
 /// Ends on `stop` ([`InputLoop::finish`]), or when `rx` disconnects, which a [`queue`] does not
@@ -1928,22 +1951,41 @@ pub(super) fn input_thread(
     };
     // A reconnect or steal sets `stop` while this connection is still open and
     // claims this session's OS slots 1.5 s later; the channel outlives that.
+    // Where pads wake the thread, a burst of input runs one tick per interval, not one per item.
+    let mut ticked = std::time::Instant::now();
     while !stop.load(Ordering::SeqCst) {
         lp.on_grants();
         lp.on_shared();
         lp.resync_feed();
-        let arrived = rx.recv_timeout(lp.poll_interval());
+        let due = ticked + lp.poll_interval();
+        let arrived = rx.recv_timeout(due.saturating_duration_since(std::time::Instant::now()));
         lp.log_uplink_window();
-        match arrived {
+        let woken = match arrived {
             #[cfg(target_os = "linux")]
-            Ok(ClientInput::Wake) => lp.pad_wake.taken(),
+            Ok(ClientInput::Wake) => {
+                lp.pad_wake.taken();
+                true
+            }
             #[cfg(target_os = "linux")]
-            Ok(ClientInput::WakeVia(tx)) => lp.pad_wake.start(tx),
-            Ok(input) => lp.on_input(input),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(ClientInput::WakeVia(tx)) => {
+                lp.pad_wake.start(tx);
+                false
+            }
+            Ok(input) => {
+                lp.on_input(input);
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        lp.on_item();
+        // The interval again: the item may have built a pad that wants a shorter one.
+        let now = std::time::Instant::now();
+        if woken || !lp.pads_wake() || now >= ticked + lp.poll_interval() {
+            lp.on_tick();
+            ticked = now;
         }
-        lp.on_tick();
+        lp.pads.heartbeat();
     }
     lp.finish();
 }
