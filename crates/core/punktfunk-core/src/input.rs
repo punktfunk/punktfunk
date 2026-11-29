@@ -683,7 +683,8 @@ impl InputEvent {
     /// [`Self::encode`], then the screen as one more byte when it is not the first. A host that
     /// reads only the fixed length lands the event on screen 0.
     pub fn wire(&self) -> Vec<u8> {
-        let mut b = self.encode().to_vec();
+        let mut b = Vec::with_capacity(INPUT_WIRE_LEN + 1);
+        b.extend_from_slice(&self.encode());
         if self.screen() != 0 {
             b.push(self.screen());
         }

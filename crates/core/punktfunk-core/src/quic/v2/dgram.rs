@@ -62,9 +62,9 @@ pub fn kind_of(v1_datagram: &[u8]) -> Option<u64> {
     .find(|&k| inner_tags(k).contains(&tag))
 }
 
-/// `kind ‖ payload`.
+/// `kind ‖ payload`, reserved exactly: `Bytes::from` takes a full `Vec` without a new allocation.
 pub fn encode(kind: u64, payload: &[u8]) -> Vec<u8> {
-    let mut b = Vec::with_capacity(payload.len() + 2);
+    let mut b = Vec::with_capacity(varint_len(kind) + payload.len());
     put_varint(&mut b, kind);
     b.extend_from_slice(payload);
     b
@@ -371,6 +371,7 @@ mod tests {
             (&rumble[..], DGRAM_RUMBLE),
         ] {
             let w = wrap(v1).unwrap();
+            assert_eq!(w.len(), w.capacity());
             assert_eq!(get_varint(&w).unwrap().0, kind);
             let back = decode(&w).unwrap();
             let inner = match back {
