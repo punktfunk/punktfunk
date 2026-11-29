@@ -25,7 +25,7 @@ use windows_reactor::*;
 const PICTURES_CUTOFF: Duration = Duration::from_secs(1);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Profile pictures read this run, by URL.
+/// Profile pictures read this run, by URL, as [`super::picture::held`] squares.
 #[derive(Default)]
 pub(crate) struct Pictures {
     held: HashMap<String, EncodedImage>,
@@ -33,13 +33,12 @@ pub(crate) struct Pictures {
     asked: HashSet<String>,
 }
 
-/// Reads the picture at `url` into [`Pictures`] and says how many are held then. Blocks.
+/// Reads the picture at `url` into [`Pictures`] as a [`super::picture::held`] square, and says
+/// how many are held then. Blocks.
 fn read_picture(ctx: &AppCtx, api: &HostApi, url: &str) -> Option<u64> {
-    let bytes = profiles::fetch_avatar(api, url)?;
+    let held = super::picture::held(&profiles::fetch_avatar(api, url)?)?;
     let mut pictures = ctx.shared.pictures.lock().unwrap();
-    pictures
-        .held
-        .insert(url.to_string(), EncodedImage::new(bytes));
+    pictures.held.insert(url.to_string(), held);
     Some(pictures.held.len() as u64)
 }
 

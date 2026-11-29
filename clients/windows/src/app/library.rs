@@ -867,7 +867,7 @@ fn poster_face(cx: &RowCx, g: Option<&GameEntry>, width: f64) -> View {
         // `Uniform`, not `UniformToFill`: filling a 2:3 frame would crop a mark to a strip.
         Some(mark) => placeholder(
             Image::new()
-                .source_data(mark)
+                .source_svg(mark)
                 .stretch(Stretch::Uniform)
                 .margin(uniform(width * 0.28))
                 .into(),

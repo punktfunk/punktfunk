@@ -1,7 +1,7 @@
 # OS icon masters
 
 The canonical OS/distro brand marks every client derives its host-card OS icon from
-(web console inline SVGs, GTK symbolic icons, Windows PNGs, Apple template imagesets,
+(web console inline SVGs, GTK symbolic icons, Windows SVGs, Apple template imagesets,
 Android `ImageVector`s). One file per **icon token** of the host's OS-identity chain
 (see `crates/host/punktfunk-host/src/hostsys/osinfo.rs` and `crates/client/pf-client-core/src/os.rs`):
 
@@ -41,7 +41,7 @@ note in `clients/android/.../components/OsIcons.kt`.
 ## Regenerating the per-client derivatives
 
 `bash scripts/gen-os-icons.sh [token ...]` turns a master into the three baked forms (GTK
-symbolic SVG, Windows PNG, Apple template PDF) and regenerates the path registries of the four
+symbolic SVG, Windows SVG, Apple template PDF) and regenerates the path registries of the four
 clients that inline it (Skia console, web console, Decky plugin, Android). Adding a **new** token
 also means adding it to each baked client's shipped-token list — the script prints that checklist
 too.

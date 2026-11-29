@@ -488,7 +488,7 @@ pub(crate) fn host_tile(pal: &Palette, name: &str, os: &str, state: Tile, size: 
     // The marks bake white for these fills; see `os_icons`.
     let face: View = match super::os_icons::image(os) {
         Some(mark) => Image::new()
-            .source_data(mark)
+            .source_svg(mark)
             .stretch(Stretch::Uniform)
             .width(size * 0.5)
             .height(size * 0.5)
@@ -556,7 +556,8 @@ pub(crate) fn monogram(pal: &Palette, label: &str, size: f64, fill: Option<Color
     disc.corner_radius(size / 2.0).width(size).height(size)
 }
 
-/// A profile's face: its picture, else its initials on `fill`.
+/// A profile's face: its picture as a [`super::picture::disc`] cut at the display's pixels,
+/// else its initials on `fill`. The disc's corners are clear, so nothing clips it.
 pub(crate) fn profile_face(
     pal: &Palette,
     name: &str,
@@ -564,19 +565,11 @@ pub(crate) fn profile_face(
     size: f64,
     fill: Option<Color>,
 ) -> Border {
-    let Some(picture) = picture else {
+    let Some(disc) = picture.and_then(|p| super::picture::disc(&p, size)) else {
         return monogram(pal, &pf_client_core::profiles::initials(name), size, fill);
     };
-    let image = Image::new()
-        .source_data(picture)
-        .stretch(Stretch::UniformToFill)
-        .width(size)
-        .height(size);
-    Border::new()
-        .content(image)
-        .corner_radius(size / 2.0)
-        .width(size)
-        .height(size)
+    let image = Image::new().source_data(disc).width(size).height(size);
+    Border::new().content(image).width(size).height(size)
 }
 
 /// Pill chip colour intent.

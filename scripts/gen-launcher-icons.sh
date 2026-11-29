@@ -10,7 +10,7 @@
 # Four clients need a baked derivative because they cannot consume the master directly:
 #
 #   GTK shell      symbolic SVG, black fill  -> clients/linux/data/icons/scalable/actions/
-#   Windows shell  PNG, h=128, mid-grey      -> clients/windows/assets/launchers/
+#   Windows shell  SVG, mid-grey fill        -> clients/windows/assets/launchers/
 #   Apple clients  vector PDF, black fill    -> clients/apple/.../LauncherIcons.xcassets/
 #   Host           600x800 PNG tile          -> crates/host/punktfunk-host/assets/gamestream/
 #
@@ -32,9 +32,8 @@ APPLE=clients/apple/Sources/PunktfunkKit/Resources/LauncherIcons.xcassets
 
 # Mid-grey: the Windows shell shows these in an `Image`, which takes no theme tint, so one colour
 # has to stay legible on both the light and dark WinUI theme. The OS marks bake white instead
-# (see gen-os-icons.sh). Taller than they are: this one fills a poster tile, not an avatar.
+# (see gen-os-icons.sh).
 WIN_GREY='#8A8F98'
-WIN_HEIGHT=128
 
 HOST=crates/host/punktfunk-host/assets/gamestream
 # pf-console-ui `card_face` on the default dark palette: accent #8678F5 at 0.38 (launcher) and
@@ -84,10 +83,8 @@ for t in "${tokens[@]}"; do
   # from the fill it finds, so the value only has to be a real colour, not the final one.
   sed 's/currentColor/#000000/' "$src" > "$GTK/pf-launcher-$t-symbolic.svg"
 
-  # Windows: black-to-grey substitution, rasterized at a fixed height so every mark shares an
-  # optical size and keeps its own aspect ratio.
-  sed "s/currentColor/$WIN_GREY/" "$src" > "$tmp/$t.grey.svg"
-  rsvg-convert -h "$WIN_HEIGHT" -f png -o "$WIN/$t.png" "$tmp/$t.grey.svg"
+  # Windows: black-to-grey substitution, kept vector. A PNG blurs once WinUI scales it.
+  sed "s/currentColor/$WIN_GREY/" "$src" > "$WIN/$t.svg"
 
   # Apple: a vector PDF at the master's natural size, in a template imageset — SwiftUI tints
   # it from foregroundStyle, so the baked colour is irrelevant.

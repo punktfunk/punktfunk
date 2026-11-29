@@ -49,7 +49,7 @@ letterbox rather than stretch** — a mark drawn to a square box is a squashed m
 ## Regenerating the per-client derivatives
 
 `bash scripts/gen-launcher-icons.sh [token ...]` turns a master into the three baked forms (GTK
-symbolic SVG, Windows PNG, Apple template PDF) and prints the path data for the three clients
+symbolic SVG, Windows SVG, Apple template PDF) and prints the path data for the three clients
 that inline it (web console, Android, the in-session console UI). Adding a **new** token also
 means adding it to each client's shipped-token list — the script prints that checklist too.
 

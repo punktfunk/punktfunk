@@ -33,6 +33,7 @@ mod licenses;
 mod lucide;
 mod os_icons;
 mod pair;
+mod picture;
 mod profiles;
 /// The quick-action ring's editor — the ring itself, a section of the settings page.
 mod quick_actions;
