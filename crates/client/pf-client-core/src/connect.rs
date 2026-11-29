@@ -527,10 +527,11 @@ pub struct Connect {
 
 impl Connect {
     /// A click. `asleep`: the caller reads the host as asleep. `auto_wake` is the setting, read
-    /// now. Asleep with auto-wake on, the packet goes first and a failed dial wakes the host.
+    /// now. Asleep with a MAC and auto-wake on, the packet goes first and a failed dial wakes
+    /// the host. A host with no MAC has no packet to send, so its failed dial ends as one.
     pub fn start(req: ConnectRequest, asleep: bool, auto_wake: bool) -> (Connect, Start) {
         let mut attempt = ConnectAttempt::default();
-        let start = match asleep && auto_wake {
+        let start = match asleep && auto_wake && !req.host.mac.is_empty() {
             true => {
                 attempt.arm_wake(&req.host);
                 Start::PacketThenGate
@@ -1274,8 +1275,8 @@ pub(crate) mod tests {
             c.on_exit(&failed, None)
         };
 
-        // A click wakes first only a host its caller reads as asleep, with auto-wake on. The
-        // start screen and a shelf read a host as asleep whether or not it has a MAC.
+        // A click wakes first only a host its caller reads as asleep, with a MAC and auto-wake
+        // on. The start screen and a shelf read every host as asleep, so the MAC decides here.
         for (case, asleep, auto_wake, mac, start, exit) in [
             ("asleep", true, true, true, Start::PacketThenGate, Wake),
             (
@@ -1287,7 +1288,7 @@ pub(crate) mod tests {
                 banner.clone(),
             ),
             ("awake", false, true, true, Start::Gate, banner.clone()),
-            ("no MAC", true, true, false, Start::PacketThenGate, Wake),
+            ("no MAC", true, true, false, Start::Gate, banner.clone()),
         ] {
             let mut req = card();
             if !mac {

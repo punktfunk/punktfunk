@@ -642,8 +642,7 @@ impl RowCx {
     /// shelf is often a memory of a host that has since gone to sleep, so a MAC wakes it first.
     fn connect(&self) {
         let (svc, target) = (&self.svc, self.shelf.target.clone());
-        let asleep = !target.host.mac.is_empty();
-        initiate(&svc.ctx, target, asleep, &svc.set_screen, &svc.set_status);
+        initiate(&svc.ctx, target, true, &svc.set_screen, &svc.set_status);
     }
 
     /// Play title `id`: on this device's own host it starts there ([`Self::play_here`]); else
@@ -661,8 +660,7 @@ impl RowCx {
             ..self.shelf.target.clone()
         };
         let (svc, ss, st) = (&self.svc, &self.svc.set_screen, &self.svc.set_status);
-        let asleep = !target.host.mac.is_empty();
-        initiate(&svc.ctx, target, asleep, ss, st);
+        initiate(&svc.ctx, target, true, ss, st);
     }
 
     /// Ask this device's own host to start title `id` on its own screen, on a worker

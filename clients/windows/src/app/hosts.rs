@@ -199,8 +199,7 @@ pub(super) fn connect_saved(svc: &Svc, target: ConnectRequest, online: bool) {
     if is_here(&target.host) {
         open_library(svc, target);
     } else {
-        let asleep = !online && !target.host.mac.is_empty();
-        initiate(&svc.ctx, target, asleep, &svc.set_screen, &svc.set_status);
+        initiate(&svc.ctx, target, !online, &svc.set_screen, &svc.set_status);
     }
 }
 
