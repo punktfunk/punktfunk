@@ -864,11 +864,12 @@ const spellings = (p: string): string[] => {
  * it leads, the one {@link refusedRoot} judged. The state dir is named by its own entry, never
  * through a link there, and its plugin can't remove or rename it.
  *
- * Its only socket is the host's, until it declared network: then the internet, DNS through
- * mDNSResponder, and of this computer's loopback only `ports`, what pasta forwards on Linux.
- * Seatbelt's `localhost` covers 127.0.0.1, 0.0.0.0, ::1, ::, ::ffff:127.0.0.1, ::127.0.0.1 and
- * fe80::1%lo0, and SBPL names no other address. So ::ffff:0.0.0.0 still reaches a listener on
- * 127.0.0.1, and 127.0.0.2 and this computer's LAN address stay reachable too.
+ * The plugin's only socket is the host's socket unless it declares `network`. Then it reaches the
+ * internet and the LAN over IPv4, DNS through mDNSResponder, and of this computer only the granted
+ * `ports`, as pasta forwards them on Linux. Seatbelt's `localhost` covers 127.0.0.1, 0.0.0.0, ::1,
+ * ::, ::ffff:127.0.0.1, ::127.0.0.1, fe80::1%lo0 and this computer's own addresses, but not
+ * ::ffff:0.0.0.0, which XNU sends to 127.0.0.1 after the check, or the mapped form of its own
+ * addresses. SBPL can't name either, so IPv6 reaches only the granted ports (macOS 27.2).
  */
 export const seatbeltProfile = (
 	manifest: PluginManifest,
@@ -947,10 +948,11 @@ export const seatbeltProfile = (
 	}
 	if (manifest.network) {
 		rules.push(
+			// An IPv6 socket still opens; it connects only to a granted port.
 			"(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
 			// Seatbelt drops the localhost deny unless a path rule comes before the address rules.
 			'(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
-			'(allow network-outbound (remote ip "*:*"))',
+			'(allow network-outbound (remote ip4 "*:*"))',
 			'(deny network-outbound (remote ip "localhost:*"))',
 			'(allow mach-lookup (global-name "com.apple.SystemConfiguration.DNSConfiguration"))',
 		);

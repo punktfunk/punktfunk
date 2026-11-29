@@ -144,11 +144,14 @@ describe("seatbeltProfile", () => {
 		]);
 		const net = seatbeltProfile(manifest({ network: true }), paths, [], [8080, 0, 1.5]).split("\n");
 		const at = (rule: string) => net.indexOf(rule);
-		// The last matching rule wins: loopback is refused after the internet, and only granted
-		// ports come after that.
-		expect(at('(allow network-outbound (remote ip "*:*"))')).toBeGreaterThan(0);
+		// The last matching rule wins: loopback is refused after the IPv4 internet, and only
+		// granted ports come after that. Only the port grants allow an IPv6 destination.
+		expect(at('(allow network-outbound (remote ip4 "*:*"))')).toBeGreaterThan(0);
+		expect(net.filter((l) => l.includes('"*:*"'))).toEqual([
+			'(allow network-outbound (remote ip4 "*:*"))',
+		]);
 		expect(at('(deny network-outbound (remote ip "localhost:*"))')).toBeGreaterThan(
-			at('(allow network-outbound (remote ip "*:*"))'),
+			at('(allow network-outbound (remote ip4 "*:*"))'),
 		);
 		expect(at('(allow network-outbound (remote tcp "localhost:8080"))')).toBeGreaterThan(
 			at('(deny network-outbound (remote ip "localhost:*"))'),
@@ -160,8 +163,8 @@ describe("seatbeltProfile", () => {
 		const mdns = '(allow network-outbound (literal "/private/var/run/mDNSResponder"))';
 		expect(noSocket.join("\n")).not.toContain("host.sock");
 		expect(noSocket.indexOf(mdns)).toBeGreaterThan(0);
-		expect(noSocket.indexOf(mdns)).toBeLessThan(noSocket.indexOf('(allow network-outbound (remote ip "*:*"))'));
-		expect(at(mdns)).toBeLessThan(at('(allow network-outbound (remote ip "*:*"))'));
+		expect(noSocket.indexOf(mdns)).toBeLessThan(noSocket.indexOf('(allow network-outbound (remote ip4 "*:*"))'));
+		expect(at(mdns)).toBeLessThan(at('(allow network-outbound (remote ip4 "*:*"))'));
 	});
 
 	test("binds its page's socket only when the runner forwards one", () => {
@@ -346,6 +349,8 @@ for (const h of P.network ? P.spellings : []) {
 	o["tcp_granted@" + h] = nc(h, P.granted_port, false);
 	o["udp@" + h] = nc(h, P.other_port, true);
 }
+// Addresses reserved for documentation: Seatbelt decides on both before a packet leaves.
+for (const h of P.network ? ["2001:db8::1", "192.0.2.1"] : []) o["tcp@" + h] = nc(h, 443, false);
 // One child in the plugin's process group, one in a session of its own (detached: setsid).
 for (const [k, detached] of [["stayed", false], ["left", true]]) {
 	const c = spawn("/bin/sleep", ["300"], { detached, stdio: "ignore" });
@@ -574,11 +579,15 @@ describe.skipIf(process.platform !== "darwin")("a plugin under sandbox-exec", ()
 		}
 		for (const h of ["127.0.0.1", "localhost", "::ffff:127.0.0.1"])
 			expect([h, got[`tcp_granted@${h}`]]).toEqual([h, "open"]);
-		// SBPL can't name the mapped unspecified address, and XNU sends it to 127.0.0.1: it reaches
-		// the listener. Neither is 127.0.0.2 named. This pins what stays open, so a change shows.
-		expect(got["tcp_other@::ffff:0.0.0.0"]).toBe("open");
-		expect(got["udp@::ffff:0.0.0.0"]).toBe("open");
+		// The grant covers ::1 too: the listener binds 127.0.0.1 only, so ::1 reads closed, not EPERM.
+		expect(got["tcp_granted@::1"]).not.toBe("EPERM");
+		// Over IPv6 only a granted port is allowed, so ::ffff:0.0.0.0, which SBPL can't name, is
+		// refused. 127.0.0.2 is not in Seatbelt's localhost, so Seatbelt lets it through.
+		expect(got["tcp_other@::ffff:0.0.0.0"]).toBe("EPERM");
+		expect(got["udp@::ffff:0.0.0.0"]).toBe("EPERM");
 		expect(got["tcp_other@127.0.0.2"]).not.toBe("EPERM");
+		expect(got["tcp@2001:db8::1"]).toBe("EPERM");
+		expect(got["tcp@192.0.2.1"]).not.toBe("EPERM");
 	}, 60_000);
 
 	test("ends every process it left, in its process group or in a session of its own", async () => {

@@ -73,9 +73,10 @@ that moves saves asks once with `saves: true` on `POST /api/v1/plugin-access/req
 
 ## Network
 
-A Linux plugin with `network` reaches the internet and the LAN, but not the `localhost` of the
-computer the host runs on, and that computer's own LAN address leads nowhere from inside the
-plugin.
+A Linux or macOS plugin with `network` reaches the internet and the LAN, but not the `localhost`
+of the computer the host runs on, and that computer's own LAN address leads nowhere from inside
+the plugin. On macOS it connects over IPv4 only: `fetch` reaches a name that also has an IPv4
+address over that address, and a server with only an IPv6 address can't be reached.
 
 To use a server there, ask for its TCP port with `ports: [8080]` on
 `POST /api/v1/plugin-access/requests`. The answer for each is `granted`, `pending`, `denied` or
