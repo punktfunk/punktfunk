@@ -240,7 +240,7 @@ struct SettingsView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 10)
                 .opacity(macTab == .about ? 0 : 1)
-                .allowsHitTesting(macTab != .about)
+                .disabled(macTab == .about)
                 .accessibilityHidden(macTab == .about)
             macTabs
         }

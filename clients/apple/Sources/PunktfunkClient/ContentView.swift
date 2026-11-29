@@ -1112,7 +1112,7 @@ struct ContentView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.22), value: model.resizing)
-            // Its own animation scope: the blur above must keep snapping.
+            // Its own animation scope: the blur above must not animate.
             Group {
                 if let fp = pendingFingerprint {
                     TrustCardView(

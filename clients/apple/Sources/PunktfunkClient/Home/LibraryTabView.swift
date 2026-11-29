@@ -209,8 +209,8 @@ struct LibraryTabView: View {
         return AnyView(ShelfFilter(
             shelves: all, current: current.id, anchor: $chipAnchor, restores: picked
         ) { id in
-            if let picked = all.first(where: { $0.id == id }) {
-                LibraryScrollMemory.forget(hostID: picked.host.id.uuidString)
+            if let chosen = all.first(where: { $0.id == id }) {
+                LibraryScrollMemory.forget(hostID: chosen.host.id.uuidString)
             }
             pickedID = id
             shelfID = id
