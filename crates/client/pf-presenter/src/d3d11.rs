@@ -289,8 +289,14 @@ impl ImportCache {
 
     /// Destroy every import of a generation other than `generation`; `true` if any slot went.
     /// Call only after the in-flight fence: a ring rebuild retires its slots and fences while
-    /// the last frame of the old generation may still be on the GPU.
+    /// the last frame of the old generation may still be on the GPU. With every import
+    /// current, which is every frame but a rebuild's, it returns at once.
     pub fn retire_stale(&mut self, device: &ash::Device, generation: u32) -> bool {
+        if self.entries.iter().all(|e| e.generation == generation)
+            && self.fences.iter().all(|e| e.generation == generation)
+        {
+            return false;
+        }
         let (keep, stale): (Vec<_>, Vec<_>) = self
             .entries
             .drain(..)

@@ -564,6 +564,8 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
     // reaches the teardown, which stops a dial already running.
     let outcome = (|| -> Result<Outcome> {
         sh.finish_open()?;
+        // One pass's SDL events, the buffer kept across passes.
+        let mut queued: Vec<Event> = Vec::new();
         Ok('main: loop {
             // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
             // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
@@ -572,10 +574,7 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
                 .as_ref()
                 .map_or(Duration::from_millis(15), |st| st.wake_timeout());
             let first = wait_event(&mut sh.event_pump, timeout);
-            let mut queued: Vec<Event> = Vec::new();
-            if let Some(e) = first {
-                queued.push(e);
-            }
+            queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {
                 queued.push(e);
             }
@@ -583,7 +582,7 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
                 stream.as_ref().and_then(|s| s.capture.as_ref()),
                 sh.overlay.as_deref(),
             );
-            for event in queued {
+            for event in queued.drain(..) {
                 if let ControlFlow::Break(outcome) = sh.on_event(&mut stream, event)? {
                     break 'main outcome;
                 }
