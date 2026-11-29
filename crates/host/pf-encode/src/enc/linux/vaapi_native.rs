@@ -180,6 +180,7 @@ impl NativeVaapiEncoder {
             Session::new(display, self.params, self.codec).map_err(|e| anyhow!("{e:#}"))?;
         session.set_hdr(self.hdr);
         session.set_source_crop(self.crop);
+        session.set_au_buffers(crate::au_pool::take);
         self.session = Some(session);
         self.force_kf = true;
         Ok(())

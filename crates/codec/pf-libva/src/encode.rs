@@ -186,6 +186,8 @@ pub struct Encoder {
     direct_seen: bool,
     /// `PF_ENC_DEBUG` is set: print each coded segment. Read once at open.
     debug_segments: bool,
+    /// Where a picture's bytes land: a spare buffer, its contents stale ([`Self::set_au_buffers`]).
+    au_buffer: fn() -> Vec<u8>,
     params: SessionParams,
     /// Frames encoded since the last IDR; `frame_num` in the slice header.
     frame_num: u16,
@@ -447,6 +449,7 @@ impl Encoder {
             direct: None,
             direct_seen: false,
             debug_segments: std::env::var_os("PF_ENC_DEBUG").is_some(),
+            au_buffer: Vec::new,
             params,
             frame_num: 0,
             idr_pic_id: 0,
@@ -528,6 +531,12 @@ impl Encoder {
     /// What the next picture is rate-controlled to.
     pub fn bitrate_bps(&self) -> u32 {
         self.params.bitrate_bps
+    }
+
+    /// Take each picture's buffer from `take`, which may hand back a spent one; its old bytes
+    /// are cleared first. A fresh `Vec` by default.
+    pub fn set_au_buffers(&mut self, take: fn() -> Vec<u8>) {
+        self.au_buffer = take;
     }
 
     /// HDR10 static metadata to carry as an SEI on every HEVC IDR; `None` stops.
@@ -1299,7 +1308,7 @@ impl Encoder {
         self.display.va.check("vaRenderPicture", status)
     }
 
-    /// Copy the picture out of `coded`.
+    /// Copy the picture out of `coded`, into a buffer from [`Self::set_au_buffers`].
     fn read_coded(&self, coded: VaBufferId) -> Result<Vec<u8>> {
         let mut ptr: *mut c_void = std::ptr::null_mut();
         // SAFETY: `coded` is live on this display and `ptr` is written through.
@@ -1310,7 +1319,8 @@ impl Encoder {
         }
 
         let collected = (|| -> Result<Vec<u8>> {
-            let mut out = Vec::new();
+            let mut out = (self.au_buffer)();
+            out.clear();
             let mut seg = ptr.cast::<vah::VaCodedBufferSegment>();
             while !seg.is_null() {
                 // SAFETY: libva guarantees the mapped coded buffer begins with a

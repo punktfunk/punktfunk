@@ -2412,9 +2412,10 @@ impl VulkanVideoEncoder {
         }
     }
 
-    /// Read a completed slot's bitstream. HEVC keyframes carry VPS/SPS/PPS; AV1 opens every
-    /// temporal unit with a TD OBU and prepends the sequence-header OBU on keyframes.
-    /// Caller must have confirmed the slot's fence is signaled.
+    /// Read a completed slot's bitstream into a buffer from [`crate::au_pool`]. HEVC keyframes
+    /// carry VPS/SPS/PPS; AV1 opens every temporal unit with a TD OBU and prepends the
+    /// sequence-header OBU on keyframes. Caller must have confirmed the slot's fence is
+    /// signaled.
     unsafe fn read_slot(&mut self, slot: usize) -> Result<EncodedFrame> {
         let dev = self.device.clone();
         let f = &self.frames[slot];
@@ -2500,7 +2501,9 @@ impl VulkanVideoEncoder {
         } else {
             &self.frame_prefix
         };
-        let mut data = Vec::with_capacity(prefix.len() + len);
+        let mut data = crate::au_pool::take();
+        data.clear();
+        data.reserve(prefix.len() + len);
         data.extend_from_slice(prefix);
         // Parameter sets / sequence header first, then the HDR volume, then the picture.
         if let Some(m) = self.hdr_meta.filter(|_| f.keyframe && self.spec.is_hdr) {
