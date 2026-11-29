@@ -11,7 +11,7 @@ import {
 	type MetaField,
 } from "../wire.js";
 
-/** A library entry as `GET /library` lists it to a plugin: the fields a source matches on. */
+/** A library entry as the library routes list it to a plugin: the fields a source matches on. */
 export type LibraryEntry = GameMeta & {
 	readonly id: string;
 	readonly store: string;

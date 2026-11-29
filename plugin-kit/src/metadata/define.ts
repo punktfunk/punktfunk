@@ -143,6 +143,18 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 		return (Array.isArray(body) ? body : []) as ReadonlyArray<LibraryEntry>;
 	});
 
+	/** One entry by id, through the page route, which has taken `id` since host 0.41. */
+	const findEntry = (id: string) =>
+		Effect.gen(function* () {
+			const body = yield* (yield* HostClient).request(
+				"GET",
+				`/library/page?id=${encodeURIComponent(id)}&limit=1`,
+			);
+			const items = (body as { items?: ReadonlyArray<LibraryEntry> } | null)
+				?.items;
+			return Array.isArray(items) ? items.find((e) => e.id === id) : undefined;
+		});
+
 	/** The operator's "Use for every game" switch for this source. */
 	const readReplace = Effect.gen(function* () {
 		const body = yield* (yield* HostClient).request("GET", "/library/metadata");
@@ -345,7 +357,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 		/** The entry, the config, and the verdict or a live match for it. */
 		const context = (entryId: string) =>
 			Effect.gen(function* () {
-				const entry = (yield* listLibrary).find((e) => e.id === entryId);
+				const entry = yield* findEntry(entryId);
 				if (!entry) return undefined;
 				const cfg = yield* cfgService.load;
 				const pin = (yield* pins.get)[entryId];
@@ -539,7 +551,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 			run: (argv) =>
 				Effect.gen(function* () {
 					const id = argv[0];
-					const entry = (yield* listLibrary).find((e) => e.id === id);
+					const entry = id === undefined ? undefined : yield* findEntry(id);
 					if (!entry) {
 						console.error(`no library entry ${id ?? "(none given)"}`);
 						process.exitCode = 2;
