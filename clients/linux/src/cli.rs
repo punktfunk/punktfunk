@@ -64,6 +64,19 @@ fn parse_host_port(target: &str) -> (String, Option<u16>) {
 /// The Decky wrapper launches the SHELL with `--browse` (`clients/decky/bin/punktfunkrun.sh`).
 pub fn exec_session() -> glib::ExitCode {
     use std::os::unix::process::CommandExt as _;
+    let mut cmd = crate::app::spawn::session_process();
+    cmd.args(session_flags(std::env::args().skip(1)));
+    if !arg_flag("--browse") && arg_value("--connect").is_none() {
+        cmd.arg("--browse");
+    }
+    let err = cmd.exec(); // only returns on failure
+    eprintln!("exec punktfunk-session: {err}");
+    glib::ExitCode::FAILURE
+}
+
+/// The flags in `args` that `punktfunk-session` reads, in order, each with the value after it
+/// when one follows. Everything else stays with the shell.
+fn session_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
     let forward = [
         "--connect",
         "--browse",
@@ -77,26 +90,16 @@ pub fn exec_session() -> glib::ExitCode {
         "--preset",
         "--profile",
     ];
-    let mut cmd = crate::app::spawn::session_process();
-    let mut args = std::env::args().skip(1).peekable();
+    let (mut out, mut args) = (Vec::new(), args.into_iter().peekable());
     while let Some(a) = args.next() {
         if a == "--fullscreen" || a == "--stats" || a == "--all-screens" {
-            cmd.arg(a);
+            out.push(a);
         } else if forward.contains(&a.as_str()) {
-            cmd.arg(&a);
-            if let Some(v) = args.peek() {
-                if !v.starts_with("--") {
-                    cmd.arg(args.next().unwrap());
-                }
-            }
+            out.push(a);
+            out.extend(args.next_if(|v| !v.starts_with("--")));
         }
     }
-    if !arg_flag("--browse") && arg_value("--connect").is_none() {
-        cmd.arg("--browse");
-    }
-    let err = cmd.exec(); // only returns on failure
-    eprintln!("exec punktfunk-session: {err}");
-    glib::ExitCode::FAILURE
+    out
 }
 
 /// The saved record `--library` takes its pin and management port from: the one pinned to
@@ -568,5 +571,17 @@ mod tests {
         assert_eq!(refusal(&known, &linux), None);
         known.hosts[1].fp_hex.clear();
         assert_eq!(refusal(&known, "192.168.1.9:9777"), None);
+    }
+
+    /// A command-line connect hands the session the flags it reads, with their values, and
+    /// keeps the rest: `--preset` with no value forces the defaults.
+    #[test]
+    fn a_connect_hands_the_session_its_flags() {
+        let args = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let line = "--connect 10.0.0.2 --fp ab --launch steam:570 --as kid --preset --fullscreen";
+        assert_eq!(
+            session_flags(args(&format!("{line} --verbose"))),
+            args("--connect 10.0.0.2 --fp ab --launch steam:570 --preset --fullscreen")
+        );
     }
 }
