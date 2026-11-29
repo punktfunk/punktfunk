@@ -484,6 +484,16 @@ fn system_root() -> String {
 /// Windows PowerShell under System32, for [`system32`].
 pub const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
 
+/// A path on a local drive letter: `X:\` or `X:/`. UNC, device, verbatim and relative paths
+/// are not, so SYSTEM never opens one: opening a remote path authenticates this machine's
+/// account to whoever serves it. The rule reads only the text: a link on a local disk that leads
+/// to a share is still followed. Ungated: string work only.
+pub fn on_local_disk(path: &std::path::Path) -> bool {
+    let lossy = path.to_string_lossy();
+    let b = lossy.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
 /// Run `command` to its end, or kill it after `limit` and fail with `TimedOut`. Stdout and
 /// stderr come back when the caller piped them. A system tool can hang, and
 /// `Command::output` waits on it forever.
@@ -818,6 +828,30 @@ fn restrict_to_system_admins(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_drive_letter_path_is_on_local_disk() {
+        use super::on_local_disk;
+        use std::path::Path;
+        for local in [r"C:\Program Files\Playnite", "d:/Games", r"C:\"] {
+            assert!(on_local_disk(Path::new(local)), "{local}");
+        }
+        for elsewhere in [
+            r"\\server\share\Playnite",
+            "//server/share",
+            r"\/server\share",
+            r"\\server@80\x",
+            r"\\?\UNC\server\share",
+            r"\\?\C:\Games",
+            r"\\.\pipe\x",
+            r"\??\UNC\server\share",
+            "C:Games",
+            r"Games\Playnite",
+            "",
+        ] {
+            assert!(!on_local_disk(Path::new(elsewhere)), "{elsewhere}");
+        }
+    }
+
     /// A package manager renames a new file over the path; the kernel suffixes a
     /// deleted exe's link with ` (deleted)`. Both must read as replaced.
     #[cfg(unix)]
