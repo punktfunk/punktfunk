@@ -157,6 +157,8 @@ internal fun TouchLibrary(
     onDesktop: (KnownHost) -> Unit = {},
     /** Drawn over the sections, inside the scroll: the shelf chips. */
     header: (@Composable () -> Unit)? = null,
+    /** Save a launcher file for each of these titles; the caller asks for the folder. */
+    onLauncherFiles: (List<GameEntry>) -> Unit = {},
 ) {
     val showsHidden = hidesFor != null && hidden != null
     var search by rememberSaveable { mutableStateOf("") }
@@ -196,6 +198,8 @@ internal fun TouchLibrary(
                         hidesFor = hidesFor,
                         onHidden = { onHidden(true) },
                         onCustomize = { customize = true },
+                        onLauncherFiles = ready?.games?.takeIf { it.isNotEmpty() }
+                            ?.let { games -> { onLauncherFiles(games) } },
                         onReload = onReload.takeIf { state !is LibState.Loading },
                     )
                 }
@@ -383,9 +387,15 @@ private fun ChoiceItem(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** The shelf's own acts: its sections, what its profile hides, and a reload. */
+/** The shelf's own acts: its sections, what its profile hides, its titles' launcher files, and a reload. */
 @Composable
-private fun ShelfMenu(hidesFor: String?, onHidden: () -> Unit, onCustomize: () -> Unit, onReload: (() -> Unit)?) {
+private fun ShelfMenu(
+    hidesFor: String?,
+    onHidden: () -> Unit,
+    onCustomize: () -> Unit,
+    onLauncherFiles: (() -> Unit)?,
+    onReload: (() -> Unit)?,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
@@ -406,6 +416,16 @@ private fun ShelfMenu(hidesFor: String?, onHidden: () -> Unit, onCustomize: () -
                     onClick = {
                         open = false
                         onHidden()
+                    },
+                )
+            }
+            // There once the shelf has titles.
+            if (onLauncherFiles != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.link_launcher_files)) },
+                    onClick = {
+                        open = false
+                        onLauncherFiles()
                     },
                 )
             }

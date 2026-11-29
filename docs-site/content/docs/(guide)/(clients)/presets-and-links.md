@@ -144,8 +144,12 @@ record id, `host=` and, once pinned, `fp=`, so it survives an address change or 
 On Android, a game frontend that lists a folder of files can start a game through a `.punktfunk`
 launcher file.
 
-1. On a game, open **Details…** (long-press it in the library, or its card in the controller
-   interface) and choose **Save launcher file…**. Save it into the folder the frontend scans.
+1. Save the files into the folder the frontend scans:
+   - **Every game of a host:** choose **Save launcher files…** from the library's **⋮** menu, or
+     from the host's **Details → Connection** in the controller interface, then pick the folder.
+     Run it again after the host gains games: it replaces the files it saved before.
+   - **One game:** open its **Details…** (long-press it in the library, or its card in the
+     controller interface) and choose **Save launcher file…**.
 2. Have the frontend open `.punktfunk` files with this activity and the file's URI:
 
    ```text

@@ -109,6 +109,9 @@ fun SkiaConsoleShell(
             onSaveLauncherFile = { title, url ->
                 activity?.saveLauncherFile(title, url) { SkiaConsole.notice(it) }
             },
+            onSaveLauncherFiles = { files ->
+                activity?.saveLauncherFiles(files) { SkiaConsole.notice(it) }
+            },
         )
         onDispose { SkiaConsole.detach() }
     }

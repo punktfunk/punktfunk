@@ -239,9 +239,9 @@ impl Launcher {
             // the shell's own business and the picture is already behind it.
             OverlayAction::ShowStream => ActionOutcome::Handled,
             // The console offers these on Android only.
-            OverlayAction::PinShortcut { .. } | OverlayAction::SaveLauncherFile { .. } => {
-                ActionOutcome::Handled
-            }
+            OverlayAction::PinShortcut { .. }
+            | OverlayAction::SaveLauncherFile { .. }
+            | OverlayAction::SaveLauncherFiles { .. } => ActionOutcome::Handled,
             OverlayAction::Quit => ActionOutcome::Quit,
         }
     }

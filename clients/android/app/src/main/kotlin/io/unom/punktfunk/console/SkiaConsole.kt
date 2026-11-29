@@ -39,6 +39,7 @@ import io.unom.punktfunk.UNLOCK_PASSWORD
 import io.unom.punktfunk.Unlock
 import io.unom.punktfunk.deviceName
 import io.unom.punktfunk.effectiveFor
+import io.unom.punktfunk.launcherFiles
 import io.unom.punktfunk.matches
 import io.unom.punktfunk.pinTitleShortcut
 import io.unom.punktfunk.runSpeedTest
@@ -415,6 +416,7 @@ object SkiaConsole {
         onPulse: (String) -> Unit,
         onAnnounce: (String) -> Unit,
         onSaveLauncherFile: (String, String) -> Unit,
+        onSaveLauncherFiles: (List<Pair<String, String>>) -> Unit,
     ) {
         state.now {
             this.onConnected = onConnected
@@ -424,6 +426,7 @@ object SkiaConsole {
             this.onPulse = onPulse
             this.onAnnounce = onAnnounce
             this.onSaveLauncherFile = onSaveLauncherFile
+            this.onSaveLauncherFiles = onSaveLauncherFiles
         }
         resumeDiscovery()
         // The touch UI may have paired/forgotten/edited hosts or presets while we were away.
@@ -444,6 +447,7 @@ object SkiaConsole {
             onPulse = null
             onAnnounce = null
             onSaveLauncherFile = null
+            onSaveLauncherFiles = null
         }
     }
 
@@ -814,6 +818,7 @@ object SkiaConsole {
                 action.optJSONObject("SaveLauncherFile")?.let { a ->
                     onSaveLauncherFile?.invoke(a.optString("title"), a.optString("url"))
                 }
+                action.optJSONObject("SaveLauncherFiles")?.let { saveLauncherFiles(it.optString("url")) }
             }
         }
     }
@@ -838,6 +843,25 @@ object SkiaConsole {
             }.orEmpty()
             val key = shortcutId(host.id, link.launch, link.preset)
             pinTitleShortcut(app, me, host, posters, url, title, key)?.let { state.launch { notice(it) } }
+        }
+    }
+
+    /**
+     * `OverlayAction::SaveLauncherFiles`: a launcher file for each title of the host the link
+     * names, from the shelf the console last cached for it, carrying the link's preset.
+     */
+    private fun saveLauncherFiles(url: String) {
+        val app = appContext ?: return
+        val link = (DeepLinks.parse(url) as? DeepLinkResult.Parsed)?.link ?: return
+        val host = (DeepLinks.resolveHost(link, services.store.all()) as? HostResolution.Record)?.host ?: return
+        ioPool.execute {
+            val games = LibraryCache.standard(app.cacheDir)
+                .load(LibraryCache.keyFor(host, host.fpHex), link.asProfile ?: consoleProfile(host))?.games.orEmpty()
+            val files = launcherFiles(host, games, link.preset)
+            state.launch {
+                if (files.isEmpty()) notice(app.getString(R.string.android_launcher_files_none))
+                else onSaveLauncherFiles?.invoke(files)
+            }
         }
     }
 

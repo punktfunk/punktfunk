@@ -494,6 +494,10 @@ internal fun LibraryScreen(
         snackbar = snackbar,
         onLaunch = { identity, game -> launch(identity, game) },
         onLink = { game, action -> linkAction(game, action) },
+        onLauncherFiles = { games ->
+            val toast = { text: String -> Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+            (context as? MainActivity)?.saveLauncherFiles(launcherFiles(host, games, pinnedPresetId), toast)
+        },
         onEndGame = { game -> endAsk = game },
         onFiles = { game, action ->
             if (action == InstallAction.Remove) removeAsk = game else changeInstall(game, action)

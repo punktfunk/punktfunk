@@ -578,6 +578,7 @@
 	"ended_lost_reconnecting": "Lost the connection — reconnecting.",
 	"link_home_screen": "Add to home screen",
 	"link_launcher_file": "Save launcher file…",
+	"link_launcher_files": "Save launcher files…",
 	"lib_host_not_saved": "This host isn't saved anymore",
 	"ended_unexpected": "The stream stopped unexpectedly",
 	"ended_no_codec": "{codec} can't be decoded on this device, and no other codec is available",

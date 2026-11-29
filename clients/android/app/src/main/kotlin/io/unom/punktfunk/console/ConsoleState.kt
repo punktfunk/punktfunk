@@ -48,6 +48,9 @@ internal class ConsoleState {
     /** "Save launcher file" (title, url): the activity owns the save dialog. */
     var onSaveLauncherFile: ((String, String) -> Unit)? = null
 
+    /** "Save launcher files" (file name, link) for a whole shelf: the activity owns the folder picker. */
+    var onSaveLauncherFiles: ((List<Pair<String, String>>) -> Unit)? = null
+
     /** The connect in flight, if any — cancelable through `OverlayAction::CancelConnect`. */
     var dial: HostServices.Ticket? = null
 

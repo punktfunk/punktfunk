@@ -55,6 +55,7 @@ import io.unom.punktfunk.kit.link.DeepLinkResult
 import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.link.HostResolution
 import io.unom.punktfunk.kit.security.KnownHostStore
+import kotlin.concurrent.thread
 
 /** Broadcast action for the menu-time SC2 USB-permission grant (see [MainActivity.startSc2MenuNav]). */
 private const val SC2_MENU_PERMISSION = "io.unom.punktfunk.SC2_MENU_USB_PERMISSION"
@@ -468,6 +469,36 @@ class MainActivity : FragmentActivity() {
         launcherFileSave = url to report
         runCatching { launcherFilePicker.launch(launcherFileName(title)) }.onFailure {
             launcherFileSave = null
+            report(getString(R.string.android_save_dialog_failed))
+        }
+    }
+
+    /** The files ([launcherFiles]) and the report-back of a "Save launcher files" waiting on the folder picker. */
+    private var launcherFilesSave: Pair<List<Pair<String, String>>, (String) -> Unit>? = null
+    private val launcherFolderPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+            val (files, report) = launcherFilesSave ?: return@registerForActivityResult
+            launcherFilesSave = null
+            if (tree == null) return@registerForActivityResult // the user backed out
+            thread(name = "pf-launcher-files") {
+                val saved = writeLauncherFiles(this, tree, files)
+                val line = if (saved == files.size) {
+                    resources.getQuantityString(R.plurals.android_launcher_files_saved, saved, saved)
+                } else {
+                    getString(R.string.android_launcher_files_failed)
+                }
+                runOnUiThread { report(line) }
+            }
+        }
+
+    /**
+     * "Save launcher files", for both shells: the system's folder picker, then each of [files]
+     * written into the folder, replacing the file a title wrote there before. [report] gets the line to show.
+     */
+    fun saveLauncherFiles(files: List<Pair<String, String>>, report: (String) -> Unit) {
+        launcherFilesSave = files to report
+        runCatching { launcherFolderPicker.launch(null) }.onFailure {
+            launcherFilesSave = null
             report(getString(R.string.android_save_dialog_failed))
         }
     }

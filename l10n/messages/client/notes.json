@@ -410,6 +410,7 @@
 	"ended_lost_reconnecting": "Toast when the link died and the app dials again.",
 	"link_home_screen": "Menu row: pin a shortcut to this host or title on the home screen.",
 	"link_launcher_file": "Menu row: save a file that launches this host or title.",
+	"link_launcher_files": "Menu row: save a launcher file for every game of this host into a folder the user picks.",
 	"lib_host_not_saved": "Toast when a link can't be made because the host was removed.",
 	"ended_unexpected": "Why a stream ended: the client's own receive loop failed.",
 	"ended_no_codec": "Why a stream ended: no codec this device decodes is left. {codec}: a codec name such as HEVC or AV1.",

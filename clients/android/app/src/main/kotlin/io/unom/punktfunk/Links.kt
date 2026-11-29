@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.annotation.StringRes
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -16,6 +17,7 @@ import androidx.core.graphics.drawable.IconCompat
 import io.unom.punktfunk.R as AppR
 import io.unom.punktfunk.console.fetchArt
 import io.unom.punktfunk.kit.R
+import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.link.DeepLinkResult
 import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.link.LinkError
@@ -138,6 +140,46 @@ internal fun writeLauncherFile(context: Context, uri: Uri, url: String): Boolean
     val out = context.contentResolver.openOutputStream(uri, "wt") ?: error("no output stream")
     out.use { it.write("$url\n".toByteArray()) }
 }.isSuccess
+
+/**
+ * A launcher file for each title of [host]'s shelf: (file name, link), named and linked as the
+ * title's own Save launcher file does. A name already taken, in any case (SD cards ignore it),
+ * gets " (2)", so no title overwrites another.
+ */
+internal fun launcherFiles(host: KnownHost, games: List<GameEntry>, preset: String?): List<Pair<String, String>> {
+    val taken = HashMap<String, Int>()
+    return games.filterNot { it.isDesktop }.map { game ->
+        val name = launcherFileName(game.title)
+        val n = taken.merge(name.lowercase(), 1, Int::plus)!!
+        val unique = if (n == 1) name else "${name.removeSuffix(".punktfunk")} ($n).punktfunk"
+        unique to DeepLinks.forHost(host, launch = game.id, preset = preset).toUrl()
+    }
+}
+
+/**
+ * Write [files] (name, link) into the folder [tree] the user picked, replacing a file of the
+ * same name. Blocking. Returns how many were written.
+ */
+internal fun writeLauncherFiles(context: Context, tree: Uri, files: List<Pair<String, String>>): Int {
+    val resolver = context.contentResolver
+    val root = DocumentsContract.getTreeDocumentId(tree)
+    val dir = DocumentsContract.buildDocumentUriUsingTree(tree, root)
+    val existing = HashMap<String, Uri>()
+    val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+    runCatching {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, root)
+        resolver.query(children, columns, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                existing[c.getString(1).lowercase()] = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+            }
+        }
+    }
+    return files.count { (name, url) ->
+        val uri = existing[name.lowercase()]
+            ?: runCatching { DocumentsContract.createDocument(resolver, dir, LAUNCHER_FILE_MIME, name) }.getOrNull()
+        uri != null && writeLauncherFile(context, uri, url)
+    }
+}
 
 /**
  * The link inside a launcher file a frontend hands over as `content://`, or null when it holds
