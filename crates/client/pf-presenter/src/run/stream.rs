@@ -6,10 +6,9 @@ use super::restart::{restart_for, Dial, Restart, RestartFacts};
 use super::*;
 
 impl StreamState {
-    /// `wake` pushes a [`FrameWake`] as each decoded frame lands, via a forwarder that
-    /// owns the pump's frame channel. The run loop can block in `wait_event_timeout`
-    /// and still present the instant a frame arrives. The forwarder exits when the
-    /// pump drops its sender.
+    /// `wake` pushes a [`FrameWake`] when a frame lands in the empty queue ([`FrameQueue`]),
+    /// so the run loop can block in `wait_event_timeout` and still present the instant a
+    /// frame arrives.
     pub(super) fn new(
         params: SessionParams,
         force_software: Arc<AtomicBool>,
@@ -27,26 +26,14 @@ impl StreamState {
         );
         let retry_params = params.clone();
         let handle = session::start(params);
-        let (wake_tx, wake_rx) = async_channel::bounded(2);
-        let pump_rx = handle.frames.clone();
-        let forwarder_drops = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let displaced = forwarder_drops.clone();
-        let _ = std::thread::Builder::new()
-            .name("pf-frame-wake".into())
-            .spawn(move || {
-                pf_client_core::audio_rt::boost_and_log("frame-wake");
-                while let Ok(f) = pump_rx.recv_blocking() {
-                    // Newest wins, like the pump's queue; a displaced frame is counted.
-                    if let Ok(Some(_)) = wake_tx.force_send(f) {
-                        displaced.fetch_add(1, Ordering::Relaxed);
-                    }
-                    let _ = wake.push_custom_event(FrameWake);
-                }
-            });
+        let frames = FrameQueue::new(
+            handle.frames.clone(),
+            std::task::Waker::from(Arc::new(FrameWaker(wake))),
+        );
         let clock = LatchClock::new(native_refresh_hz);
         StreamState {
             handle,
-            frames: wake_rx,
+            frames,
             connector: None,
             capture: None,
             cursor_chan: None,
@@ -75,7 +62,6 @@ impl StreamState {
             health_seen: None,
             last_forced: 0,
             store: FrameStore::new(usize::from(priority.fifo_capacity())),
-            forwarder_drops,
             mode_period_ns: clock.period_ns(),
             clock,
             pacer: SourcePacer::new(knobs.pace_tail, knobs.vrr_pace),
@@ -114,7 +100,6 @@ impl StreamState {
         self.handle.stop.store(true, Ordering::SeqCst);
         presenter.drop_video();
         self.store.clear();
-        drop_queued(&self.frames);
         drop_queued(&self.handle.frames);
         if let Some(t) = self.handle.thread.take() {
             let _ = t.join();
@@ -140,6 +125,73 @@ impl StreamState {
 pub(super) fn drop_queued<T>(frames: &async_channel::Receiver<T>) {
     frames.close();
     while frames.try_recv().is_ok() {}
+}
+
+type ArmedRecv<T> = std::pin::Pin<Box<dyn Future<Output = Result<T, async_channel::RecvError>>>>;
+
+/// A decoder's frame channel, read so that each frame wakes the run loop. While the channel
+/// is empty a receive stays armed with a waker that pushes [`FrameWake`]. The decoder's send
+/// runs that waker on the decoder's own thread, so SDL's wait ends with no thread between.
+/// The channel is the decoder's: depth 2, newest wins.
+pub(super) struct FrameQueue<T: 'static = DecodedFrame> {
+    rx: async_channel::Receiver<T>,
+    armed: Option<ArmedRecv<T>>,
+    waker: std::task::Waker,
+}
+
+impl<T: 'static> FrameQueue<T> {
+    pub(super) fn new(rx: async_channel::Receiver<T>, waker: std::task::Waker) -> FrameQueue<T> {
+        FrameQueue {
+            rx,
+            armed: None,
+            waker,
+        }
+    }
+
+    /// The oldest queued frame. `None` on an open channel leaves a receive armed, so the next
+    /// send wakes the loop.
+    pub(super) fn try_recv(&mut self) -> Option<T> {
+        if self.armed.is_none() {
+            match self.rx.try_recv() {
+                Ok(frame) => return Some(frame),
+                Err(async_channel::TryRecvError::Closed) => return None,
+                Err(async_channel::TryRecvError::Empty) => {
+                    let rx = self.rx.clone();
+                    self.armed = Some(Box::pin(async move { rx.recv().await }));
+                }
+            }
+        }
+        let armed = self.armed.as_mut()?;
+        let polled = armed
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&self.waker));
+        match polled {
+            std::task::Poll::Ready(received) => {
+                self.armed = None;
+                received.ok()
+            }
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    /// The waker this queue arms with, for another decoder's queue.
+    pub(super) fn waker(&self) -> &std::task::Waker {
+        &self.waker
+    }
+}
+
+/// Pushes [`FrameWake`]. It runs on the thread that sends into, or closes, a frame channel
+/// with a receive armed.
+struct FrameWaker(sdl3::event::EventSender);
+
+impl std::task::Wake for FrameWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let _ = self.0.push_custom_event(FrameWake);
+    }
 }
 
 /// Replace the params' requested w/h with the window's physical pixel size × the render
@@ -1427,5 +1479,36 @@ mod tests {
             1,
             "the late frame is back"
         );
+    }
+
+    /// A send into a queue the loop found empty wakes the loop from the sender's thread. The
+    /// newest two frames wait, and a drained queue arms again for the next send.
+    #[test]
+    fn a_send_wakes_the_loop_and_the_newest_two_wait() {
+        use std::sync::atomic::AtomicU32;
+        struct Count(AtomicU32);
+        impl std::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let count = Arc::new(Count(AtomicU32::new(0)));
+        let wakes = || count.0.load(Ordering::Relaxed);
+        let (tx, rx) = async_channel::bounded(2);
+        let mut q = FrameQueue::new(rx, std::task::Waker::from(count.clone()));
+        assert_eq!(q.try_recv(), None);
+        tx.force_send(1).unwrap();
+        assert_eq!(wakes(), 1, "the send woke the loop");
+        tx.force_send(2).unwrap();
+        tx.force_send(3).unwrap();
+        assert_eq!(q.try_recv(), Some(2), "newest wins: 1 was displaced");
+        assert_eq!(q.try_recv(), Some(3));
+        assert_eq!(q.try_recv(), None);
+        let before = wakes();
+        tx.force_send(4).unwrap();
+        assert_eq!(wakes(), before + 1, "a drained queue is armed again");
+        drop(tx);
+        assert_eq!(q.try_recv(), Some(4));
+        assert_eq!(q.try_recv(), None, "closed and empty");
     }
 }

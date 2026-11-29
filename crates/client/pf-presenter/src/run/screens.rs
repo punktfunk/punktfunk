@@ -125,6 +125,9 @@ fn took(presented: Presented<'_>) -> Took {
 struct ScreenWindow {
     index: u8,
     decode: ScreenDecode,
+    /// `decode.frames`. A send into the empty queue wakes the run loop
+    /// ([`super::stream::FrameQueue`]).
+    frames: super::stream::FrameQueue,
     /// The newest picture, kept while the swapchain has no image for it.
     held: Option<DecodedFrame>,
     /// A present failed: said once, then the window keeps trying quietly.
@@ -147,6 +150,7 @@ impl ScreenWindow {
         opts: &SessionOpts,
         knobs: &crate::knobs::Knobs,
         backend: crate::backend::Backend,
+        wake: &std::task::Waker,
     ) -> Result<ScreenWindow> {
         let b = display
             .get_bounds()
@@ -201,6 +205,7 @@ impl ScreenWindow {
         );
         Ok(ScreenWindow {
             index,
+            frames: super::stream::FrameQueue::new(decode.frames.clone(), wake.clone()),
             decode,
             held: None,
             failing: false,
@@ -212,7 +217,7 @@ impl ScreenWindow {
 
     /// Show the newest picture, or the one the swapchain had no image for last time.
     fn present(&mut self) -> Result<()> {
-        while let Ok(frame) = self.decode.frames.try_recv() {
+        while let Some(frame) = self.frames.try_recv() {
             self.held = Some(frame);
         }
         let Some(frame) = self.held.take() else {
@@ -427,7 +432,8 @@ impl ScreenWindows {
     }
 
     /// Open a window for each screen the host's newest layout adds, owned by the stream window
-    /// `owner`, close the ones it dropped, and show each one's newest picture.
+    /// `owner`, close the ones it dropped, and show each one's newest picture. Each window's
+    /// frames wake the run loop through `wake`.
     #[allow(clippy::too_many_arguments)]
     fn tick(
         &mut self,
@@ -438,6 +444,7 @@ impl ScreenWindows {
         opts: &SessionOpts,
         knobs: &crate::knobs::Knobs,
         backend: crate::backend::Backend,
+        wake: &std::task::Waker,
     ) {
         let (newest, layout) = connector.screen_layout();
         if self.follow(newest) {
@@ -450,7 +457,7 @@ impl ScreenWindows {
                     continue;
                 };
                 match ScreenWindow::open(
-                    video, owner, display, s.index, connector, decoder, opts, knobs, backend,
+                    video, owner, display, s.index, connector, decoder, opts, knobs, backend, wake,
                 ) {
                     Ok(w) => self.windows.push(w),
                     Err(e) => tracing::warn!(
@@ -484,6 +491,7 @@ impl Shell {
             &self.opts,
             &self.knobs,
             self.backend,
+            st.frames.waker(),
         );
         // A further window that took focus also took the grab from the main window.
         let grab = st.capture.as_ref().is_some_and(|cap| {

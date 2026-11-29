@@ -282,8 +282,8 @@ enum ModeCtl<'a> {
     Browse(OnAction<'a>),
 }
 
-/// Custom SDL event pushed when a decoded frame lands (see [`StreamState::new`]) and when a
-/// present completes. Pure wake-up: the loop drains the frame channel regardless of why it
+/// Custom SDL event pushed when a decoded frame lands ([`stream::FrameQueue`]) and when a
+/// present completes. Pure wake-up: the loop drains the frame channels regardless of why it
 /// woke.
 struct FrameWake;
 
@@ -382,10 +382,9 @@ struct Paced {
 /// several per process.
 struct StreamState {
     handle: SessionHandle,
-    /// Decoded frames, re-queued by the wake forwarder (newest-wins, like the pump).
-    /// The loop drains this, never `handle.frames` — the forwarder is that channel's
-    /// one consumer.
-    frames: async_channel::Receiver<DecodedFrame>,
+    /// Decoded frames from `handle.frames`. A send into the empty queue wakes the loop
+    /// ([`stream::FrameQueue`]).
+    frames: stream::FrameQueue,
     connector: Option<Arc<NativeClient>>,
     capture: Option<Capture>,
     force_software: Arc<AtomicBool>,
@@ -418,12 +417,9 @@ struct StreamState {
     /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
     last_forced: u32,
     /// Newest-wins under latency, smoothing FIFO under smoothness. A smoothing store
-    /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 wake
-    /// channels — headroom for 1..=3; deeper must revisit pool sizing.
+    /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 frame
+    /// channel — headroom for 1..=3; deeper must revisit pool sizing.
     store: FrameStore<Paced>,
-    /// Frames the wake forwarder displaced (three arrivals between two intakes: the loop
-    /// stalled two frame intervals). Drained into `skipped` once a second.
-    forwarder_drops: Arc<std::sync::atomic::AtomicU32>,
     /// Panel latch grid (present-wait glass stamps; submit-anchored fallback). Smoothness
     /// slot clock.
     clock: LatchClock,
