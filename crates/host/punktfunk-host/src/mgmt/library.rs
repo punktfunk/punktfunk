@@ -491,6 +491,10 @@ pub(crate) struct LibraryPage {
     #[serde(skip_serializing_if = "is_zero")]
     #[schema(required = false)]
     not_installed: usize,
+    /// The newest event seq when this page was built: pass it as `since` to
+    /// `GET /library/changes` to hear every later change. Absent from an older host.
+    #[schema(required = false)]
+    event_seq: u64,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -526,7 +530,8 @@ fn decode_cursor(cursor: &str) -> Option<(String, String)> {
 /// caller that needs only that entry. Lanes see what `GET /library` shows them, `as`
 /// included. `hidden=true` lists only hidden titles: every one on the operator's lane, and to
 /// a device that is the person of the profile `as` names, the titles that profile hides. Any
-/// other caller gets the page it would get without it.
+/// other caller gets the page it would get without it. `event_seq` is where
+/// `GET /library/changes` picks up after this page.
 #[utoipa::path(
     get,
     path = "/library/page",
@@ -575,6 +580,8 @@ pub(crate) async fn get_library_page(
     let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
     let only_hidden = q.hidden.as_deref() == Some("true")
         && (lane.is_operator() || (view.layer().is_some() && who.person(&st).await));
+    // Read before the list: a change that lands while it builds replays to a reader of the page.
+    let event_seq = crate::events::bus().newest();
     // Rows borrow the kept list: only the titles of this page are copied out of it.
     let library = crate::library::sorted_games_for(view);
     let (by_box, by_profile) = crate::library::hidden_layers(view);
@@ -662,6 +669,7 @@ pub(crate) async fn get_library_page(
         total,
         platforms,
         not_installed,
+        event_seq,
     })
     .into_response()
 }

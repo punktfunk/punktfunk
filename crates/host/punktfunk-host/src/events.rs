@@ -706,6 +706,16 @@ pub struct Subscription {
     pub dropped: bool,
     /// Live tail. A slow consumer sees `RecvError::Lagged`.
     pub rx: broadcast::Receiver<HostEvent>,
+    /// The newest seq issued when the subscription was taken; the live tail starts after it.
+    pub newest: u64,
+}
+
+impl HostEvent {
+    /// A `library.changed` this host raised for its own library, not a seat's: all a paired
+    /// device hears of the bus (`GET /library/changes`).
+    pub(crate) fn own_library_change(&self) -> bool {
+        self.seat.is_none() && matches!(self.kind, EventKind::LibraryChanged { .. })
+    }
 }
 
 pub struct EventBus {
@@ -781,7 +791,15 @@ impl EventBus {
             catch_up,
             dropped,
             rx,
+            newest: ring.next_seq.saturating_sub(1),
         }
+    }
+
+    /// The newest seq issued so far. A list built after reading it holds every change up to
+    /// it: each writer saves before it emits.
+    pub fn newest(&self) -> u64 {
+        let ring = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        ring.next_seq.saturating_sub(1)
     }
 }
 

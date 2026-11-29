@@ -33,7 +33,8 @@ one never starts the owner's session.
 
 The door answers only its own: the open routes, pairing (`native/*`), `profiles/*`, power
 (`actions/*`), `update/*`, `client-logs/*`, its `logs`, `events` and `events/relay`, the library
-copy's reads (`library`, `library/page`, `library/art/*`), and what it merges with the owner's host:
+copy's reads (`library`, `library/page`, `library/changes`, `library/art/*`), and what it merges
+with the owner's host:
 `host` (the owner's `gamestream`), `host/settings` (its own rows are `host_name`, `mdns`,
 `webtransport`, `webtransport_origins`, the Seat defaults and `update_*`), `status` (every
 seat's sessions, games and downloads, each row with `seat`, the profile whose host runs it, for

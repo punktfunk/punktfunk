@@ -745,10 +745,15 @@ async fn a_seat_host_lists_what_the_box_lists_as_its_profile() {
         crate::library::Reach::seat(own, SEAT)
     );
     let app = test_app_on(test_state(), None, true);
+    // A page's `event_seq` is a place on its own host's bus, which each process starts afresh.
+    let listed = |mut json: serde_json::Value| {
+        json.as_object_mut().map(|o| o.remove("event_seq"));
+        json
+    };
     for path in SEAT_ROUTES {
         let (s, json) = send(&app, get_req(path)).await;
         assert_eq!(s, StatusCode::OK, "{path}: {json}");
-        assert_eq!(json, answers[path], "{path}");
+        assert_eq!(listed(json), listed(answers[path].clone()), "{path}");
     }
     let (_, state) = send(&app, get_req("/api/v1/session/settings")).await;
     for key in ["settings", "configured"] {

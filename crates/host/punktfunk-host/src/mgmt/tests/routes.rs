@@ -208,6 +208,8 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // are refused in the handler — see `plugin_lane_cannot_set_command_execution_fields`.
         ("GET", "/api/v1/library", true, true),
         ("GET", "/api/v1/library/page", true, true),
+        // A device hears that the library changed; plugins have the whole bus at `/events`.
+        ("GET", "/api/v1/library/changes", false, true),
         ("GET", "/api/v1/library/art/{id}/{kind}", true, true),
         ("GET", "/api/v1/library/scanners", true, false),
         // A device turns a source off or on for the locked profile it is the person of.
@@ -832,6 +834,7 @@ fn every_route_has_a_side_on_the_door() {
         // sources and its downloads are the owner's host's.
         ("GET", "/api/v1/library", true),
         ("GET", "/api/v1/library/page", true),
+        ("GET", "/api/v1/library/changes", true),
         ("GET", "/api/v1/library/art/{id}/{kind}", true),
         ("GET", "/api/v1/library/custom/{id}", false),
         ("POST", "/api/v1/library/custom", false),
@@ -1000,6 +1003,7 @@ fn every_device_route_has_a_side_on_the_door() {
         ("POST", "/api/v1/profiles/{id}/unlock-challenge"),
         ("GET", "/api/v1/library"),
         ("GET", "/api/v1/library/page"),
+        ("GET", "/api/v1/library/changes"),
         ("GET", "/api/v1/library/art/{id}/{kind}"),
     ];
     // What the owner's host answers as the device: installs land in the box's shared game files,

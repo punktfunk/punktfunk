@@ -103,6 +103,11 @@ also carries `code`, naming the host message `apierr_<code>`, and the `params` i
 streams, pairing, displays, library, updates. [Host events](/docs/host-events) has the event
 catalogue, the frame format, resume with `Last-Event-ID`, and the `?kinds=` filter.
 
+A paired device reads `GET /api/v1/library/changes` instead: one `library.changed` frame per
+change to the library the host serves, carrying only its seq. Pass a library page's `event_seq`
+as `since`. On `event: dropped`, fetch the library again. The stream ends when the device is
+unpaired or its access lapses.
+
 ## TypeScript SDK
 
 `@punktfunk/host` is a typed client for every endpoint plus the event stream, with reconnect and

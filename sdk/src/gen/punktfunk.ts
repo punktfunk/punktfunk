@@ -193,6 +193,8 @@ export type GameStats = { readonly "last_played_unix_ms": number, readonly "last
 export const GameStats = Schema.StructWithRest(Schema.Struct({ "last_played_unix_ms": Schema.Number.annotate({ "description": "Unix ms of the most recent launch. Stamped at launch, so a game just started sorts first.", "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), "last_run_ms": Schema.Number.annotate({ "description": "The run that started at `last_played_unix_ms`. Still growing while it runs.", "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), "launch_count": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), "play_time_ms": Schema.Number.annotate({ "description": "Every run added up.", "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "One title's numbers. On the wire as `GameEntry.stats`; absent until the first launch.", "identifier": "GameStats" })
 export type ProfileValues = { readonly "overrides"?: boolean, readonly "picks"?: ReadonlyArray<string> } & { readonly [x: string]: Schema.Json }
 export const ProfileValues = Schema.StructWithRest(Schema.Struct({ "overrides": Schema.optionalKey(Schema.Boolean.annotate({ "description": "`overrides` is the profile's: its entry for the game, or for the game's source." })), "picks": Schema.optionalKey(Schema.Array(Schema.String).annotate({ "description": "The art slots the profile picked: `portrait`, `hero`, `logo`, `header`." })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "The values on a row that the profile in view (`as`) set itself.", "identifier": "ProfileValues" })
+export type LibraryChange = { readonly "seq": number } & { readonly [x: string]: Schema.Json }
+export const LibraryChange = Schema.StructWithRest(Schema.Struct({ "seq": Schema.Number.annotate({ "description": "The event's seq. Hand back the last one seen as `since`.", "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "One frame's payload: the seq it carries in `id:` too.", "identifier": "LibraryChange" })
 export type AudioSessions = "all" | "owner" | "joined" | "launcher"
 export const AudioSessions = Schema.Literals(["all", "owner", "joined", "launcher"]).annotate({ "description": "Which sessions hear a title's audio (`audio.sessions` on a custom entry).", "identifier": "AudioSessions" })
 export type EnvMarker = { readonly "key": string, readonly "value"?: string | null } & { readonly [x: string]: Schema.Json }
@@ -587,8 +589,8 @@ export type CustomPresetInput = { readonly "fields": EffectivePolicy, readonly "
 export const CustomPresetInput = Schema.StructWithRest(Schema.Struct({ "fields": EffectivePolicy, "game_session": Schema.optionalKey(GameSession), "name": Schema.String }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Create/replace body. No `id` — the host owns it.", "identifier": "CustomPresetInput" })
 export type HooksConfig = { readonly "hooks"?: ReadonlyArray<HookEntry> } & { readonly [x: string]: Schema.Json }
 export const HooksConfig = Schema.StructWithRest(Schema.Struct({ "hooks": Schema.optionalKey(Schema.Array(HookEntry)) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Operator hook config: `hooks.json` and the `/api/v1/hooks` body.", "identifier": "HooksConfig" })
-export type LibraryPage = { readonly "items": ReadonlyArray<OperatorGameEntry>, readonly "next_cursor"?: string | null, readonly "not_installed"?: number, readonly "platforms": ReadonlyArray<PlatformCount>, readonly "total": number } & { readonly [x: string]: Schema.Json }
-export const LibraryPage = Schema.StructWithRest(Schema.Struct({ "items": Schema.Array(OperatorGameEntry), "next_cursor": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Hand back as `cursor` for the page after this one. Absent on the last page." })), "not_installed": Schema.optionalKey(Schema.Number.annotate({ "description": "Titles not installed on this host among those matching every filter but `install`.\nAbsent when there are none." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))), "platforms": Schema.Array(PlatformCount).annotate({ "description": "Platforms among the titles matching every filter but `platform`, largest first." }), "total": Schema.Number.annotate({ "description": "Titles matching the filters, across every page." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "One page of the library in title order.", "identifier": "LibraryPage" })
+export type LibraryPage = { readonly "event_seq"?: number, readonly "items": ReadonlyArray<OperatorGameEntry>, readonly "next_cursor"?: string | null, readonly "not_installed"?: number, readonly "platforms": ReadonlyArray<PlatformCount>, readonly "total": number } & { readonly [x: string]: Schema.Json }
+export const LibraryPage = Schema.StructWithRest(Schema.Struct({ "event_seq": Schema.optionalKey(Schema.Number.annotate({ "description": "The newest event seq when this page was built: pass it as `since` to\n`GET /library/changes` to hear every later change. Absent from an older host.", "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))), "items": Schema.Array(OperatorGameEntry), "next_cursor": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "description": "Hand back as `cursor` for the page after this one. Absent on the last page." })), "not_installed": Schema.optionalKey(Schema.Number.annotate({ "description": "Titles not installed on this host among those matching every filter but `install`.\nAbsent when there are none." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))), "platforms": Schema.Array(PlatformCount).annotate({ "description": "Platforms among the titles matching every filter but `platform`, largest first." }), "total": Schema.Number.annotate({ "description": "Titles matching the filters, across every page." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "One page of the library in title order.", "identifier": "LibraryPage" })
 export type SessionInfo = { readonly "capture"?: null | CaptureHealth, readonly "fps": number, readonly "height": number, readonly "width": number } & { readonly [x: string]: Schema.Json }
 export const SessionInfo = Schema.StructWithRest(Schema.Struct({ "capture": Schema.optionalKey(Schema.Union([Schema.Null, Schema.suspend((): Schema.Codec<CaptureHealth> => CaptureHealth).annotate({ "description": "Live capture health (Windows IDD-push, native plane). Absent on GameStream, on Linux,\nand until the video loop's first publish." })], { mode: "oneOf" })), "fps": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), "height": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })), "width": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "SessionInfo" })
 export type DisplaySettingsState = { readonly "auto_topology": Topology, readonly "client_enforced": ReadonlyArray<string>, readonly "clients": { readonly [x: string]: ClientOverlay }, readonly "configured": boolean, readonly "custom_presets": ReadonlyArray<CustomPreset>, readonly "effective": EffectivePolicy, readonly "enforced": ReadonlyArray<string>, readonly "presets": ReadonlyArray<PresetInfo>, readonly "settings": DisplayPolicy } & { readonly [x: string]: Schema.Json }
@@ -1084,6 +1086,16 @@ export type GetLibraryArt401 = ApiError
 export const GetLibraryArt401 = ApiError
 export type GetLibraryArt404 = ApiError
 export const GetLibraryArt404 = ApiError
+export type StreamLibraryChangesParams = { readonly "since"?: number }
+export const StreamLibraryChangesParams = Schema.Struct({ "since": Schema.optionalKey(Schema.Number.annotate({ "format": "int64" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))) })
+export type StreamLibraryChanges200Sse = LibraryChange
+export const StreamLibraryChanges200Sse = LibraryChange
+export type StreamLibraryChanges401 = ApiError
+export const StreamLibraryChanges401 = ApiError
+export type StreamLibraryChanges403 = ApiError
+export const StreamLibraryChanges403 = ApiError
+export type StreamLibraryChanges503 = ApiError
+export const StreamLibraryChanges503 = ApiError
 export type CreateCustomGameRequestJson = CustomInput
 export const CreateCustomGameRequestJson = CustomInput
 export type CreateCustomGame201 = CustomEntry
@@ -2988,6 +3000,19 @@ export const make = (
       binaryRequest
     ))
   )),
+    "streamLibraryChanges": (options: Parameters<Punktfunk["streamLibraryChanges"]>[0]) => HttpClientRequest.get("/api/v1/library/changes").pipe(
+      HttpClientRequest.setUrlParams({ "since": options?.params?.["since"] as any }),
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "401": decodeError("StreamLibraryChanges401", StreamLibraryChanges401),
+      "403": decodeError("StreamLibraryChanges403", StreamLibraryChanges403),
+      "503": decodeError("StreamLibraryChanges503", StreamLibraryChanges503),
+      orElse: unexpectedStatus
+    }))
+    ),
+    "streamLibraryChangesSse": (options) => HttpClientRequest.get("/api/v1/library/changes").pipe(
+      HttpClientRequest.setUrlParams({ "since": options?.params?.["since"] as any }),
+      sseRequest(StreamLibraryChanges200Sse)
+    ),
     "createCustomGame": (options: Parameters<Punktfunk["createCustomGame"]>[0]) => HttpClientRequest.post("/api/v1/library/custom").pipe(
       HttpClientRequest.bodyJsonUnsafe(options.payload),
       withResponse(options.config)(HttpClientResponse.matchStatus({
@@ -4982,6 +5007,23 @@ readonly "getLibraryArt": {
 */
 readonly "getLibraryArtStream": (id: string, kind: string, options: { readonly params?: typeof GetLibraryArtParams.Encoded | undefined } | undefined) => Stream.Stream<Uint8Array, HttpClientError.HttpClientError>
   /**
+* One `library.changed` frame per change to the library this host serves, each with its seq as
+* `id:`. `event: live` follows the catch-up; `event: dropped` means the cursor is no longer
+* usable and the library must be fetched again. Pass the first library page's `event_seq` as
+* `since`. A paired device's stream ends when the device is unpaired or its access lapses.
+*/
+readonly "streamLibraryChanges": {
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof StreamLibraryChangesParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<void, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StreamLibraryChanges401", typeof StreamLibraryChanges401.Type> | PunktfunkError<"StreamLibraryChanges403", typeof StreamLibraryChanges403.Type> | PunktfunkError<"StreamLibraryChanges503", typeof StreamLibraryChanges503.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof StreamLibraryChangesParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<void, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StreamLibraryChanges401", typeof StreamLibraryChanges401.Type> | PunktfunkError<"StreamLibraryChanges403", typeof StreamLibraryChanges403.Type> | PunktfunkError<"StreamLibraryChanges503", typeof StreamLibraryChanges503.Type>>;
+  }
+  /**
+* One `library.changed` frame per change to the library this host serves, each with its seq as
+* `id:`. `event: live` follows the catch-up; `event: dropped` means the cursor is no longer
+* usable and the library must be fetched again. Pass the first library page's `event_seq` as
+* `since`. A paired device's stream ends when the device is unpaired or its access lapses.
+*/
+readonly "streamLibraryChangesSse": (options: { readonly params?: typeof StreamLibraryChangesParams.Encoded | undefined } | undefined) => Stream.Stream<{ readonly event: string; readonly id: string | undefined; readonly data: typeof StreamLibraryChanges200Sse.Type }, HttpClientError.HttpClientError | SchemaError | Sse.Retry | Sse.SseError, typeof StreamLibraryChanges200Sse.DecodingServices>
+  /**
 * A user-curated entry. The host assigns a stable id, returned in the body. On a seat host it is
 * that host's own title, under an `own:` id, kept in its own config folder and run as its
 * account; the box lists its name and picture for the seat's profile. On a profile that uses an
@@ -5181,7 +5223,8 @@ readonly "storeOwnTitles": {
 * caller that needs only that entry. Lanes see what `GET /library` shows them, `as`
 * included. `hidden=true` lists only hidden titles: every one on the operator's lane, and to
 * a device that is the person of the profile `as` names, the titles that profile hides. Any
-* other caller gets the page it would get without it.
+* other caller gets the page it would get without it. `event_seq` is where
+* `GET /library/changes` picks up after this page.
 */
 readonly "getLibraryPage": {
     <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof GetLibraryPageParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof GetLibraryPage200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"GetLibraryPage400", typeof GetLibraryPage400.Type> | PunktfunkError<"GetLibraryPage401", typeof GetLibraryPage401.Type> | PunktfunkError<"GetLibraryPage404", typeof GetLibraryPage404.Type>>;

@@ -3733,6 +3733,72 @@
         "x-scope": "profile-data"
       }
     },
+    "/api/v1/library/changes": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Stream changes to this host's library (SSE)",
+        "description": "One `library.changed` frame per change to the library this host serves, each with its seq as\n`id:`. `event: live` follows the catch-up; `event: dropped` means the cursor is no longer\nusable and the library must be fetched again. Pass the first library page's `event_seq` as\n`since`. A paired device's stream ends when the device is unpaired or its access lapses.",
+        "operationId": "streamLibraryChanges",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Resume cursor: the `event_seq` of a library page, or the `id:` of the last frame received. Changes after it are sent first",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream; each frame's `data:` is one LibraryChange",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryChange"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A lane that does not read library changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The stream cap is reached — retry shortly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "host"
+      }
+    },
     "/api/v1/library/custom": {
       "post": {
         "tags": [
@@ -5356,7 +5422,7 @@
           "library"
         ],
         "summary": "One page of the library.",
-        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it.",
+        "description": "Title order, `limit` titles a page (60 when absent, 200 at most). `next_cursor` names the\nlast title sent; pass it back as `cursor` for the next page. It is a place in the order, not\nan offset: a title added or removed between two pages neither repeats nor skips one.\n`q` matches inside the title, any case. `provider`, `platform`, `role` (`game`,\n`launcher`) and `install` (`installed`, `missing`) narrow, and `id` names one title, for a\ncaller that needs only that entry. Lanes see what `GET /library` shows them, `as`\nincluded. `hidden=true` lists only hidden titles: every one on the operator's lane, and to\na device that is the person of the profile `as` names, the titles that profile hides. Any\nother caller gets the page it would get without it. `event_seq` is where\n`GET /library/changes` picks up after this page.",
         "operationId": "getLibraryPage",
         "parameters": [
           {
@@ -17333,6 +17399,21 @@
           "manual"
         ]
       },
+      "LibraryChange": {
+        "type": "object",
+        "description": "One frame's payload: the seq it carries in `id:` too.",
+        "required": [
+          "seq"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The event's seq. Hand back the last one seen as `since`.",
+            "minimum": 0
+          }
+        }
+      },
       "LibraryPage": {
         "type": "object",
         "description": "One page of the library in title order.",
@@ -17342,6 +17423,12 @@
           "platforms"
         ],
         "properties": {
+          "event_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The newest event seq when this page was built: pass it as `since` to\n`GET /library/changes` to hear every later change. Absent from an older host.",
+            "minimum": 0
+          },
           "items": {
             "type": "array",
             "items": {

@@ -62,8 +62,8 @@ const MAX_BODY: usize = 1024 * 1024;
 /// Requests in flight on one tunnel. The HTTPS lane gives a page 32 (`https::MAX_H2_STREAMS`);
 /// a library's covers queue behind it.
 const MAX_STREAMS: usize = 16;
-/// Tunnels one address may hold open. A page needs one.
-const MAX_SESSIONS_PER_IP: usize = 4;
+/// Tunnels one address, or one paired device, may hold open. A page needs one.
+const MAX_TUNNELS: usize = 4;
 /// A tunnel with nothing in flight for this long is closed; the page reopens on its next call.
 const IDLE: Duration = Duration::from_secs(60);
 /// A request must arrive whole within this, or its stream is answered 408 and released. Without
@@ -91,26 +91,37 @@ pub(crate) fn publish_router(app: Router) {
     let _ = ROUTER.set(app);
 }
 
-static SESSIONS: LazyLock<Mutex<HashMap<IpAddr, usize>>> = LazyLock::new(Default::default);
+static SESSIONS: LazyLock<Mutex<HashMap<Holder, usize>>> = LazyLock::new(Default::default);
 
-/// One source's share of [`MAX_SESSIONS_PER_IP`], released on drop. A public IPv6 peer's
-/// source is its /64.
-struct IpSlot(IpAddr);
+/// Whose share of [`MAX_TUNNELS`] a tunnel takes. A public IPv6 address counts as its /64, so a
+/// home LAN on IPv6 would share four tunnels: a paired device counts as itself instead.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Holder {
+    Address(IpAddr),
+    /// The fingerprint a connection proved, once the caller found it paired.
+    Device(String),
+}
 
-impl IpSlot {
-    fn take(ip: IpAddr) -> Option<IpSlot> {
-        let ip = punktfunk_core::provenance::limit_key(ip);
+/// One holder's share of [`MAX_TUNNELS`], released on drop.
+struct TunnelSlot(Holder);
+
+impl TunnelSlot {
+    fn take(holder: Holder) -> Option<TunnelSlot> {
+        let holder = match holder {
+            Holder::Address(ip) => Holder::Address(punktfunk_core::provenance::limit_key(ip)),
+            device => device,
+        };
         let mut m = SESSIONS.lock().expect("tunnel slots");
-        let n = m.entry(ip).or_insert(0);
-        if *n >= MAX_SESSIONS_PER_IP {
+        let n = m.entry(holder.clone()).or_insert(0);
+        if *n >= MAX_TUNNELS {
             return None;
         }
         *n += 1;
-        Some(IpSlot(ip))
+        Some(TunnelSlot(holder))
     }
 }
 
-impl Drop for IpSlot {
+impl Drop for TunnelSlot {
     fn drop(&mut self) {
         let mut m = SESSIONS.lock().expect("tunnel slots");
         if let Some(n) = m.get_mut(&self.0) {
@@ -132,7 +143,7 @@ pub(super) async fn serve(connection: Connection, serving: &Serving) -> Result<(
         );
         return Ok(());
     };
-    let Some(_slot) = IpSlot::take(peer.ip()) else {
+    let Some(_slot) = TunnelSlot::take(Holder::Address(peer.ip())) else {
         tracing::warn!(%peer, "management tunnel refused: too many from this address");
         connection.close(
             VarInt::from_u32(REFUSED),
@@ -177,10 +188,13 @@ pub(crate) async fn tunnel(
 
 /// A `punktfunk/2` connection opened for management: `first` is its first stream, its type
 /// already read. Every later stream must be typed management too; [`tunnel`]'s caps apply.
+/// `device` is the paired fingerprint the connection proved: it counts against that device's
+/// share rather than its address's.
 pub(crate) async fn serve_quic(
     conn: quinn::Connection,
     first: (quinn::SendStream, quinn::RecvStream),
     local: SocketAddr,
+    device: Option<String>,
 ) -> Result<()> {
     let peer = conn.remote_address();
     let refuse = |why: &[u8]| conn.close(quinn::VarInt::from_u32(REFUSED), why);
@@ -188,8 +202,9 @@ pub(crate) async fn serve_quic(
         refuse(b"the management API is not up yet");
         return Ok(());
     };
-    let Some(_slot) = IpSlot::take(peer.ip()) else {
-        tracing::warn!(%peer, "management connection refused: too many from this address");
+    let holder = device.map_or(Holder::Address(peer.ip()), Holder::Device);
+    let Some(_slot) = TunnelSlot::take(holder) else {
+        tracing::warn!(%peer, "management connection refused: too many from this address or device");
         refuse(b"too many management tunnels from this address");
         return Ok(());
     };
@@ -599,18 +614,33 @@ mod tests {
 
     #[test]
     fn a_fifth_tunnel_from_one_address_is_refused() {
+        let take = |ip: IpAddr| TunnelSlot::take(Holder::Address(ip));
         let ip: IpAddr = "10.9.8.7".parse().unwrap();
-        let held: Vec<IpSlot> = (0..MAX_SESSIONS_PER_IP)
-            .map(|_| IpSlot::take(ip).expect("within the cap"))
+        let held: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| take(ip).expect("within the cap"))
             .collect();
-        assert!(IpSlot::take(ip).is_none(), "one over the cap");
+        assert!(take(ip).is_none(), "one over the cap");
         let other: IpAddr = "10.9.8.8".parse().unwrap();
-        assert!(
-            IpSlot::take(other).is_some(),
-            "another address is not charged"
-        );
+        assert!(take(other).is_some(), "another address is not charged");
         drop(held);
-        assert!(IpSlot::take(ip).is_some(), "released on drop");
+        assert!(take(ip).is_some(), "released on drop");
+    }
+
+    /// A public IPv6 /64 is a whole home LAN: each paired device on it holds its own share.
+    #[test]
+    fn paired_devices_on_one_v6_prefix_hold_a_share_each() {
+        let address = |ip: &str| TunnelSlot::take(Holder::Address(ip.parse().unwrap()));
+        let device = |fp: &str| TunnelSlot::take(Holder::Device(fp.into()));
+        let lan: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| address("2a01:db8:7:2::a").expect("within the cap"))
+            .collect();
+        assert!(address("2a01:db8:7:2::b").is_none(), "one /64, one share");
+        let mine: Vec<TunnelSlot> = (0..MAX_TUNNELS)
+            .map(|_| device("aa").expect("its own share"))
+            .collect();
+        assert!(device("aa").is_none(), "a device's share is capped too");
+        assert!(device("bb").is_some(), "another device is not charged");
+        drop((lan, mine));
     }
 
     /// Only the headers a browser's `fetch` could have sent reach the router. `host`, the

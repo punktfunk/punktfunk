@@ -121,6 +121,8 @@ pub fn paired_may_access(method: &str, path: &str) -> bool {
                 // GET is; POST/PUT/DELETE stay token-only via this exact-path match.
                 | "/api/v1/library"
                 | "/api/v1/library/page"
+                // When the library changes; the handler sends a device nothing else.
+                | "/api/v1/library/changes"
         ) || path.starts_with("/api/v1/library/art/"))
 }
 
@@ -175,6 +177,21 @@ mod tests {
         for (method, path) in [
             ("GET", "/api/v1/game/launch"),
             ("POST", "/api/v1/game/launch/x"),
+        ] {
+            assert!(!paired_may_access(method, path), "{method} {path}");
+        }
+    }
+
+    /// A device hears when the library changes, and never the host's own bus, which names
+    /// every other device.
+    #[test]
+    fn a_device_reads_library_changes_and_not_the_bus() {
+        assert!(paired_may_access("GET", "/api/v1/library/changes"));
+        for (method, path) in [
+            ("POST", "/api/v1/library/changes"),
+            ("GET", "/api/v1/library/changes/x"),
+            ("GET", "/api/v1/events"),
+            ("POST", "/api/v1/events/relay"),
         ] {
             assert!(!paired_may_access(method, path), "{method} {path}");
         }

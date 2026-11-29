@@ -44,6 +44,7 @@ mod gpu;
 mod hooks;
 mod host;
 mod library;
+mod library_changes;
 mod locks;
 mod native;
 mod own_account;
@@ -556,6 +557,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(steam::list_steam_entries, steam::set_steam_entries))
         .routes(routes!(library::get_library))
         .routes(routes!(library::get_library_page))
+        .routes(routes!(library_changes::stream_library_changes))
         .routes(routes!(library::list_library_scanners))
         .routes(routes!(library::set_library_scanner))
         .routes(routes!(library::set_library_entry_hidden))
