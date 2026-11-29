@@ -861,8 +861,8 @@ struct LibraryView: View {
     /// Replaces the titles in place as the host's library changes, from `watchCursor`, while the
     /// view's task runs: no spinner, no stale note, no error. Focus and the keyboard cursor keep
     /// their title, else take the tile in its place, and stay on screen; an open details sheet
-    /// follows its title and closes when it left. tvOS's full-screen details end the task, so
-    /// there the shelf catches up once they close.
+    /// follows its title and closes when it left. tvOS's full-screen details end the shelf's
+    /// task, so there the details run the watch while they show.
     private func watchLibrary() async {
         let current = store.hosts.first { $0.id == host.id } ?? host
         guard let since = watchCursor, case .success(let target) = MgmtTarget.make(host: current)
@@ -952,6 +952,9 @@ struct LibraryView: View {
             .presentationDetents([.medium, .large])
             #elseif os(macOS)
             .frame(minWidth: 440, minHeight: 360)
+            #elseif os(tvOS)
+            // The cover hides the shelf and ends its task; the shelf resumes from the cursor.
+            .task { await watchLibrary() }
             #endif
     }
 
