@@ -64,7 +64,7 @@ pub struct Art {
     waiting: RefCell<HashMap<String, Vec<glib::WeakRef<gtk::Picture>>>>,
     /// Titles with a job in the pool.
     asked: RefCell<HashSet<String>>,
-    /// Titles with no poster that loads.
+    /// Titles whose poster did not load since the host last answered.
     missing: RefCell<HashSet<String>>,
 }
 
@@ -89,6 +89,12 @@ impl Art {
                 art.land(id, decoded);
             }
         });
+    }
+
+    /// The host answered with its catalog: a poster that failed before, as it does while the
+    /// host sleeps, is asked again when it is next drawn.
+    pub fn host_answered(&self) {
+        self.missing.borrow_mut().clear();
     }
 
     /// Screenshot scenes hand textures in directly.
@@ -212,6 +218,16 @@ mod tests {
         assert!(!d.alpha);
         assert!(d.pixels.len() >= d.stride * (d.height as usize - 1));
         assert!(decode(b"not an image".to_vec(), &(DECODE_W, DECODE_H)).is_none());
+    }
+
+    /// A poster that failed is asked again once the host answers with its catalog.
+    #[test]
+    fn a_failed_poster_is_asked_again_once_the_host_answers() {
+        let art = Art::default();
+        art.land("steam:1".into(), None);
+        assert!(art.missing.borrow().contains("steam:1"));
+        art.host_answered();
+        assert!(art.missing.borrow().is_empty());
     }
 
     /// Past the budget the least recently drawn texture goes first.

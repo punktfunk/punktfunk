@@ -1078,6 +1078,7 @@ impl LibraryPage {
             Loaded::Fetched(Ok(games)) => {
                 w.banner.set_revealed(false);
                 *self.view.games.borrow_mut() = games;
+                self.view.art.host_answered();
                 self.drawn.clear();
                 page("rows", &mut self.shelf_page);
             }
