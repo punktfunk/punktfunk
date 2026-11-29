@@ -662,6 +662,18 @@ pub fn catalogue(cfg: &OverlayConfig, platform: RingPlatform) -> Vec<CatalogueGr
     g
 }
 
+/// A slot's full name and its [`catalogue`] note on `platform`. A slot the catalogue does not
+/// list reads as its id, with no note.
+pub fn describe(cfg: &OverlayConfig, platform: RingPlatform, slot: &SlotId) -> (String, String) {
+    let id = slot.id();
+    catalogue(cfg, platform)
+        .into_iter()
+        .flat_map(|g| g.entries)
+        .find(|e| e.id == id)
+        .map(|e| (e.label, e.note))
+        .unwrap_or((id, String::new()))
+}
+
 /// The word a disc carries in the desktop editors: the slot's short label, which the console's
 /// ring draws too, or a shortcut's chord. A shortcut the blob does not hold reads empty.
 pub fn short_label(cfg: &OverlayConfig, slot: &SlotId) -> String {
@@ -809,6 +821,22 @@ mod tests {
             RingPlatform::Desktop,
         );
         assert!(none.iter().all(|g| g.id != GroupId::Shortcuts));
+    }
+
+    /// A slot reads as its catalogue name and its platform's note; a host action the
+    /// catalogue does not list reads as its id.
+    #[test]
+    fn a_slot_is_described_by_the_catalogue() {
+        let cfg = OverlayConfig::platform_default(RingPlatform::Desktop);
+        let (label, note) = describe(&cfg, RingPlatform::Desktop, &SlotId::Pad);
+        assert_eq!(
+            (label.as_str(), note.as_str()),
+            ("Virtual controller", "Phones and tablets only")
+        );
+        assert_eq!(describe(&cfg, RingPlatform::Touch, &SlotId::Pad).1, "");
+        let odd = SlotId::Host("lights.off".into());
+        let unlisted = describe(&cfg, RingPlatform::Desktop, &odd);
+        assert_eq!(unlisted, ("host:lights.off".to_string(), String::new()));
     }
 
     /// A disc carries the slot's short word, a shortcut its chord, and a shortcut the blob

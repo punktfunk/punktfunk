@@ -9,14 +9,14 @@
 
 use super::help::key_chip;
 use super::quick_actions::{
-    catalogue_picker, describe, effective, grid_key, mods_of, toggle, with_note, wrap_row, Props,
+    catalogue_picker, effective, grid_key, mods_of, toggle, with_note, wrap_row, Props,
 };
 use super::settings::commit;
 use super::style::*;
 use crate::trust::Settings;
 use pf_client_core::overlay_actions::{
-    catalogue, key_legend, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, RingPlatform,
-    SlotId, KEY_GRID,
+    catalogue, describe, key_legend, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig,
+    RingPlatform, SlotId, KEY_GRID,
 };
 use pf_client_core::shortcuts::{
     resolve, Action, Binding, Client, Conflict, Device, Press, Shortcuts, Trigger, BUTTONS,
@@ -126,7 +126,7 @@ fn action_line(cfg: &OverlayConfig, action: &Action) -> (String, String) {
         Action::Slot(SlotId::Shortcut(id)) if cfg.shortcut(id).is_none() => {
             (action.id(), client::shortcuts_not_on_device().into())
         }
-        Action::Slot(slot) => describe(cfg, slot),
+        Action::Slot(slot) => describe(cfg, RingPlatform::Desktop, slot),
         Action::Unknown(id) => (id.clone(), client::shortcuts_not_on_device().into()),
     }
 }

@@ -5,12 +5,13 @@
 //! scope in view on every change, as it does the ring's. Rows, defaults and rules are
 //! `pf_client_core::shortcuts`.
 
-use super::quick_actions::{action_picker, describe, held_modifiers, key_name, unshifted_key_name};
+use super::quick_actions::{action_picker, held_modifiers, key_name, unshifted_key_name};
 use crate::trust::Settings;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use pf_client_core::overlay_actions::{
-    catalogue, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, RingPlatform, SlotId,
+    catalogue, describe, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, RingPlatform,
+    SlotId,
 };
 use pf_client_core::shortcuts::{
     resolve, Action, Binding, Client, Conflict, Device, Group, Item, Press, Shortcuts, Trigger,
@@ -206,7 +207,7 @@ fn action_text(action: &Action, cfg: &OverlayConfig) -> (String, String) {
     match action {
         Action::Ring => (client::ring_open_ring().into(), String::new()),
         Action::Slot(SlotId::Shortcut(id)) if cfg.shortcut(id).is_none() => (action.id(), gone()),
-        Action::Slot(slot) => describe(cfg, slot),
+        Action::Slot(slot) => describe(cfg, RingPlatform::Desktop, slot),
         Action::Unknown(id) => (id.clone(), gone()),
     }
 }

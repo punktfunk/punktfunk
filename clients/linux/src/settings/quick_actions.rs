@@ -14,7 +14,7 @@ use adw::prelude::*;
 use gtk::gdk;
 use gtk::glib;
 use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, key_legend, short_label, slot_icon, CatalogueGroup, Chord,
+    catalogue, chord_chip, describe, key_legend, short_label, slot_icon, CatalogueGroup, Chord,
     OverlayConfig, RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
@@ -86,17 +86,6 @@ fn summary(cfg: &OverlayConfig) -> String {
         })
         .collect::<Vec<_>>()
         .join("  ")
-}
-
-/// A slot's full name and its availability note on this shell, from the shared catalogue.
-pub(super) fn describe(cfg: &OverlayConfig, slot: &SlotId) -> (String, String) {
-    let id = slot.id();
-    catalogue(cfg, RingPlatform::Desktop)
-        .into_iter()
-        .flat_map(|g| g.entries)
-        .find(|e| e.id == id)
-        .map(|e| (e.label, e.note))
-        .unwrap_or((id, String::new()))
 }
 
 /// Our name for a GDK key, or `None` for one the wire does not carry.
@@ -455,7 +444,7 @@ fn build_ring(
         let slot = cfg.ring[k].clone();
         let (label, note) = slot
             .as_ref()
-            .map(|s| describe(cfg, s))
+            .map(|s| describe(cfg, RingPlatform::Desktop, s))
             .unwrap_or((client::ring_slot_empty().into(), String::new()));
         let button = gtk::Button::builder()
             .css_classes(["circular", "pf-ring-disc"])
@@ -1050,10 +1039,5 @@ mod tests {
         assert_eq!(d.chord.mods, [true, false, true, false]);
         assert_eq!(d.chord.key.as_deref(), Some("escape"));
         assert_eq!(d.chord.keys(), vec!["ctrl", "shift", "escape"]);
-        let (label, note) = describe(&cfg, &SlotId::Pad);
-        assert_eq!(
-            (label.as_str(), note.as_str()),
-            ("Virtual controller", "Phones and tablets only")
-        );
     }
 }

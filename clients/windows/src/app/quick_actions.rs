@@ -16,8 +16,8 @@ use super::style::*;
 use super::{AppCtx, AsyncSetState};
 use crate::trust::Settings;
 use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, key_legend, short_label, slot_icon, CatalogueGroup, Chord, GroupId,
-    OverlayConfig, RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
+    catalogue, chord_chip, describe, key_legend, short_label, slot_icon, CatalogueGroup, Chord,
+    GroupId, OverlayConfig, RingPlatform, Shortcut, SlotId, CHORD_MODIFIERS, KEY_GRID, RING_SLOTS,
 };
 use pf_client_core::ring::{slot_offset, CENTRE_DIAMETER, RING_RADIUS, SLOT_DIAMETER};
 use pf_fluent::Palette;
@@ -146,17 +146,6 @@ pub(super) fn with_note(label: &str, note: &str) -> String {
     } else {
         format!("{label} \u{2014} {note}")
     }
-}
-
-/// A slot's full name and its availability note on this shell, from the shared catalogue.
-pub(super) fn describe(cfg: &OverlayConfig, slot: &SlotId) -> (String, String) {
-    let id = slot.id();
-    catalogue(cfg, RingPlatform::Desktop)
-        .into_iter()
-        .flat_map(|g| g.entries)
-        .find(|e| e.id == id)
-        .map(|e| (e.label, e.note))
-        .unwrap_or((id, String::new()))
 }
 
 /// Disc `k`'s centre on the stage.
@@ -373,7 +362,7 @@ fn ring(props: &Props, cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         }
         let slot = cfg.ring[k].as_ref();
         let (label, note) = slot
-            .map(|s| describe(cfg, s))
+            .map(|s| describe(cfg, RingPlatform::Desktop, s))
             .unwrap_or((client::ring_slot_empty().into(), String::new()));
         let face = disc_face(cfg, slot, !note.is_empty());
         let el = disc(face, d, carried.is_some(), ui.selected == Some(k))
@@ -488,7 +477,7 @@ fn ring_label(cfg: &OverlayConfig, ui: &Ui) -> View {
         .or(ui.selected)
         .and_then(|k| cfg.ring[k].as_ref())
         .map(|slot| {
-            let (label, note) = describe(cfg, slot);
+            let (label, note) = describe(cfg, RingPlatform::Desktop, slot);
             with_note(&label, &note)
         })
         .unwrap_or_default();
@@ -507,7 +496,7 @@ fn legend_row(cfg: &OverlayConfig, ui: &Ui, set_ui: &SetUi) -> View {
         .map(|k| {
             let slot = cfg.ring[k].as_ref();
             let (label, _) = slot
-                .map(|s| describe(cfg, s))
+                .map(|s| describe(cfg, RingPlatform::Desktop, s))
                 .unwrap_or((client::ring_slot_empty().into(), String::new()));
             let short = slot.map_or(client::ring_slot_empty().to_string(), |s| {
                 short_label(cfg, s)
