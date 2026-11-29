@@ -118,10 +118,11 @@ impl Default for PadBackends {
 }
 
 impl PadBackends {
-    /// Follows the session's pointer grant. On Linux, each [`POINTER_KINDS`] manager built under
-    /// the other answer is dropped, and its pads come back on their next frame: marked once the
-    /// grant goes, plain once it returns, so the touchpad moves the pointer again. No other OS
-    /// marks a pad, and none loses one here.
+    /// Follows whether the session may move the pointer: its pointer grant, and whose desk it
+    /// is. On Linux, each [`POINTER_KINDS`] manager built under the other answer is dropped, and
+    /// its pads come back on their next frame: marked once the pointer goes, plain once it
+    /// returns, so the touchpad moves the pointer again. No other OS marks a pad, and none
+    /// loses one here.
     pub(super) fn set_gamepad_only(&mut self, gamepad_only: bool) {
         if cfg!(target_os = "linux") && gamepad_only != self.gamepad_only {
             for (built, (kind, _)) in self.built.iter_mut().zip(os::MANAGERS) {

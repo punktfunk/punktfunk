@@ -1463,8 +1463,10 @@ impl InputLoop {
 
     /// A grant withdrawn mid-session filters that class's releases from here on: let go of
     /// what it holds now, or a key, button or stick stays down for the session. A regained
-    /// gamepad grant opens the seq gate. The held set first follows a moved route. Runs
-    /// before the first input, so a session without the pointer grant builds marked pads.
+    /// gamepad grant opens the seq gate. The held set first follows a moved route. Pads are
+    /// marked gamepad-only without the pointer grant or while another user's session holds
+    /// the desk. Runs before the first input and on every wake, so a session builds marked
+    /// pads from the start and rebuilds them when the desk changes hands.
     fn on_grants(&mut self) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
         let now_granted = self.grants.load(Ordering::Relaxed);
@@ -1494,9 +1496,11 @@ impl InputLoop {
             }
         }
         // After the rest above: a pad that rest reaches is not rebuilt only to be rested.
-        self.pads
-            .backends
-            .set_gamepad_only(now_granted & GRANT_POINTER == 0);
+        // Another user's desk would read a pad's touchpad as its own pointer. Only Linux marks a
+        // pad, so only Linux asks whose desk it is.
+        let pointer = now_granted & GRANT_POINTER != 0
+            && (!cfg!(target_os = "linux") || crate::inject::desk_is_ours());
+        self.pads.backends.set_gamepad_only(!pointer);
     }
 
     /// A console just opened the Controllers page. A held button sends no further frames, so
