@@ -54,7 +54,8 @@ fn acquire(path: &Path, wait: Duration) -> std::io::Result<Lock> {
 }
 
 /// Become the serving host, or exit 0: the login agent's instance after waiting out a running
-/// host, any other launch at once, asking the holder to show its window.
+/// host, any other launch at once, asking the holder to show its window. The new holder clears
+/// the stream marker a crashed host left.
 pub(crate) fn take(agent: bool) {
     let path = lock_path();
     let wait = if agent { AGENT_WAIT } else { Duration::ZERO };
@@ -65,6 +66,7 @@ pub(crate) fn take(agent: bool) {
             let _ = file.set_len(0);
             let _ = file.write_all(std::process::id().to_string().as_bytes());
             let _ = HELD.set(file);
+            crate::stream_marker::retract_stale();
         }
         Ok(Lock::Held(pid)) if agent => {
             tracing::info!(
