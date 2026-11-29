@@ -17,6 +17,7 @@
 //!   than the LocalService-writable bootstrap mailbox.
 //! * [`log`] — [`log::FileLog`] plus [`file_log!`] / [`dbglog!`]: the opt-in bring-up file log.
 //! * [`skeleton`] — `DriverEntry`, both queues and the timers the HID drivers share.
+//! * [`ticker`] — [`ticker::Ticker`]: a cadence finer than WUDFHost's 15.6 ms system tick.
 //!
 //! Lint gates (workspace-wide, enforced by the drivers CI clippy step): `unsafe_op_in_unsafe_fn`
 //! + `clippy::undocumented_unsafe_blocks`.
@@ -26,6 +27,7 @@ pub mod hid;
 pub mod log;
 pub mod section;
 pub mod skeleton;
+pub mod ticker;
 pub mod wdf;
 
 /// `NT_SUCCESS` — an NTSTATUS is an error iff negative.
