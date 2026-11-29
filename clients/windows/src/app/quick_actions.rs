@@ -190,7 +190,7 @@ impl Component for QuickActions {
         self.ui = ui;
     }
 
-    fn view(&self, props: &Props, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, props: &Props, cx: &mut ViewContext<Self>) -> View {
         let (ui, set_ui) = (&self.ui, &cx.forward());
         let cfg = current(props);
         // The open hint names the scope's own Quick actions shortcuts, and only while both exist.

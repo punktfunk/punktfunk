@@ -735,13 +735,13 @@ impl Component for Shell {
         }
     }
 
-    fn view(&self, _input: &ShellInput, cx: &mut ViewContext<'_, Self>) -> View {
+    fn view(&self, _input: &ShellInput, cx: &mut ViewContext<Self>) -> View {
         cx.window_title("Punktfunk");
         // A floor under every layout: below it the header and cards would clip rather than
         // reflow (the pages adapt down to it).
         cx.window_visuals(
             WindowVisuals::new()
-                .backdrop(WindowBackdrop::Mica)
+                .backdrop(SystemBackdrop::Mica)
                 .constraints(WindowConstraints {
                     min_width: Some(420.0),
                     min_height: Some(360.0),

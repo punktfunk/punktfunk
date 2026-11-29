@@ -93,8 +93,8 @@ jobs:
           if ($LASTEXITCODE -eq 0) { & "$env:RUNNER_TEMP\src-mtimes.exe" $env:CARGO_TARGET_DIR }
           cargo test -p punktfunk-setup
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # The wizard crate: the headless reactor-harness flow tests (tests/wizard_flow.rs).
-          # Its build.rs stages the WinAppSDK runtime (one nupkg download, cached per runner).
+          # The wizard crate. Its build.rs stages the WinAppSDK runtime (one nupkg download,
+          # cached per runner).
           cargo test -p punktfunk-setup-win
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cargo clippy -p punktfunk-setup -p punktfunk-setup-win --all-targets -- -D warnings
