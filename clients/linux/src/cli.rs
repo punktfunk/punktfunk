@@ -82,6 +82,8 @@ fn session_flags(args: impl IntoIterator<Item = String>) -> Vec<String> {
         "--browse",
         "--fp",
         "--launch",
+        // The profile to play as, an id or a name.
+        "--as",
         "--mgmt",
         "--connect-timeout",
         // A one-off preset pick, same grammar the session documents (`--preset ""` forces the
@@ -581,7 +583,7 @@ mod tests {
         let line = "--connect 10.0.0.2 --fp ab --launch steam:570 --as kid --preset --fullscreen";
         assert_eq!(
             session_flags(args(&format!("{line} --verbose"))),
-            args("--connect 10.0.0.2 --fp ab --launch steam:570 --preset --fullscreen")
+            args(line)
         );
     }
 }
