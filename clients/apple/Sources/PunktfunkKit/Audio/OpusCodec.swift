@@ -5,7 +5,7 @@
 // ⚠ **The 48 kHz in this file is CORRECT and must not be "fixed" for hi-res.** Opus is 48 kHz by
 // construction, which is why the lossless plane exists (design/hi-res-audio.md §2), and the uplink
 // stays 48 kHz Opus whatever the playback plane negotiated (§3). Host audio never comes through
-// here: core decodes both planes and hands back f32 through `nextAudioPcm`.
+// here: core decodes both planes and hands back f32 through `withNextAudioPcm`.
 //
 // Single-threaded by contract: the mic uplink's worker owns its encoder.
 

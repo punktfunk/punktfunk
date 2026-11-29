@@ -445,7 +445,7 @@ struct AvSync {
 /// share (`punktfunk_core::audio::DroughtConceal`; design/host-source-stutter-fixes.md, WP-C1).
 ///
 /// The decode path already conceals a SEQ GAP: core's in-ABI decoder synthesizes the packets the
-/// sequence says went missing before the one that arrived (`nextAudioPcm`). But that only fires
+/// sequence says went missing before the one that arrived (`withNextAudioPcm`). But that only fires
 /// when a LATER packet arrives to reveal the gap. When the wire simply goes quiet — a delivery
 /// stall on a bunching Wi-Fi link, or a host whose capture stalled — nothing arrives to reveal
 /// anything: `AudioRing` drains to empty, the render callback runs short, and `noteRead` de-primes
@@ -463,8 +463,9 @@ struct AvSync {
 /// Time is passed IN, so the policy stays as deterministic as the ring's own.
 struct DroughtConceal {
     /// Frames concealed since the last real packet. Counted in FRAMES rather than milliseconds
-    /// because that is what the drain thread actually does — one `audioPlc()` frame per `conceal()`
-    /// that says yes — and because the frame length is negotiated; see `init(maxMS:frameUs:)`.
+    /// because that is what the drain thread actually does — one `withAudioPlc` frame per
+    /// `conceal()` that says yes — and because the frame length is negotiated; see
+    /// `init(maxMS:frameUs:)`.
     private var concealed = 0
     private let maxMS: Int
     /// One frame, in MICROSECONDS. Everything time-denominated here derives from it.
