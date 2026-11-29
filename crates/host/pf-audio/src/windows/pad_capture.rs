@@ -8,7 +8,6 @@
 use super::pad_endpoint::{open_wasapi_device, probe_activation};
 use super::{AudioCapturer, SAMPLE_RATE};
 use anyhow::{anyhow, Context, Result};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
@@ -400,7 +399,7 @@ fn pad_capture_thread(
     tracing::info!(endpoint = %endpoint_id, "pad loopback capturing (4 ch / 48 kHz f32)");
 
     // Endpoint invalidated or engine restart ends the thread; next_chunk Err, caller reopens.
-    let mut bytes: VecDeque<u8> = VecDeque::new();
+    let mut samples: Vec<f32> = Vec::new();
     let mut scratch: Vec<u8> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         // Loopback fires events only while a game renders; the timeout keeps `stop` responsive.
@@ -409,29 +408,21 @@ fn pad_capture_thread(
             match capture_client.get_next_packet_size() {
                 Ok(Some(0)) | Ok(None) => break,
                 Ok(Some(n)) => {
-                    let before = bytes.len();
                     scratch.resize(n as usize * PAD_BLOCK_ALIGN, 0);
                     let (read, info) = capture_client
                         .read_from_device(&mut scratch)
                         .context("read pad loopback")?;
-                    bytes.extend(&scratch[..read as usize * PAD_BLOCK_ALIGN]);
                     // WASAPI: a SILENT packet's data is not defined; it is silence, or noise
                     // through the pad's speaker and coils.
-                    if info.flags.silent {
-                        bytes.range_mut(before..).for_each(|b| *b = 0);
-                    }
+                    let packet = &scratch[..read as usize * PAD_BLOCK_ALIGN];
+                    super::wasapi_cap::append_f32(&mut samples, packet, info.flags.silent);
                 }
                 Err(e) => return Err(anyhow!("get_next_packet_size: {e}")),
             }
         }
-        let whole = (bytes.len() / PAD_BLOCK_ALIGN) * PAD_BLOCK_ALIGN;
-        if whole > 0 {
-            let raw: Vec<u8> = bytes.drain(..whole).collect();
-            let mut samples = Vec::with_capacity(whole / 4);
-            for c in raw.chunks_exact(4) {
-                samples.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-            }
-            let _ = tx.try_send(samples); // non-blocking, lossy — crate capture discipline
+        if !samples.is_empty() {
+            // Non-blocking, lossy: the crate's capture discipline.
+            let _ = tx.try_send(std::mem::take(&mut samples));
         }
     }
     audio_client.stop_stream().ok();
