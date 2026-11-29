@@ -960,6 +960,43 @@ fn a_long_grid_draws_only_the_rows_in_view() {
     assert!(drawn.len() < 40, "{drawn:?}");
 }
 
+/// The covers asked for from the frames' stamps are the ones a look at every title finds.
+#[test]
+fn the_stamps_ask_for_what_every_title_would() {
+    let (mut s, library, mut settings) = long_grid();
+    grid_frames(&mut s, &library, &mut settings, 10, "stamps-top");
+    s.cursor = 120;
+    s.seat_grid_col();
+    grid_frames(&mut s, &library, &mut settings, 2, "stamps-mid");
+    s.keep_cover("g7");
+    let stamped = s.art_wanted();
+    assert!(stamped.contains(&"g7".to_string()), "{stamped:?}");
+    s.stamps_from = u64::MAX;
+    assert_eq!(stamped, s.art_wanted());
+
+    // A title that starts leads the list, so every index moves. The frames after the re-sort
+    // ask for the same covers as the full look, the ones with stamps from before it included.
+    library.set_running(&[pf_client_core::library::RunningGame {
+        app_id: Some("g150".into()),
+        title: String::new(),
+        state: "running".into(),
+        awaiting_window: false,
+        session_id: None,
+        endable: false,
+        plane: String::new(),
+        outcome: None,
+    }]);
+    s.sync(&library);
+    assert!(s.stamps_from > s.frame, "the re-sort restarted the stamps");
+    for after in 1..=4 {
+        grid_frames(&mut s, &library, &mut settings, 1, "stamps-resort");
+        let stamped = s.art_wanted();
+        let from = std::mem::replace(&mut s.stamps_from, u64::MAX);
+        assert_eq!(stamped, s.art_wanted(), "frame {after} after the re-sort");
+        s.stamps_from = from;
+    }
+}
+
 /// Under Reduce Motion a jump lands at once, and the row it lands on is drawn in that frame:
 /// the reveal reads the layout, and a landing lays the field out again.
 #[test]
