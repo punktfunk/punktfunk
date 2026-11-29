@@ -89,22 +89,27 @@ impl LaneCtl {
     }
 }
 
-/// FL FR → speaker, BL BR → haptics. A ragged tail (not a multiple of 4) is dropped, never smeared.
-fn split_quad(block: &[f32]) -> (Vec<f32>, Vec<f32>) {
-    let mut front = Vec::with_capacity(block.len() / 2);
-    let mut back = Vec::with_capacity(block.len() / 2);
+/// FL FR → speaker, BL BR → haptics, replacing what `front` and `back` held. A ragged tail
+/// (not a multiple of 4) is dropped, never smeared.
+fn split_quad(block: &[f32], front: &mut Vec<f32>, back: &mut Vec<f32>) {
+    front.clear();
+    back.clear();
     for s in block.chunks_exact(CAP_CHANNELS) {
         front.extend_from_slice(&s[..2]);
         back.extend_from_slice(&s[2..4]);
     }
-    (front, back)
 }
 
-/// Disabled kinds are not split out, so they never reach an encoder.
+/// Disabled kinds are not split out, so they never reach an encoder. Every buffer is kept
+/// from block to block, so framing allocates nothing once warm.
 struct PadFramer {
     kinds: u8,
     acc: Vec<f32>,
+    /// The speaker pair waiting for a whole 10 ms frame.
     front: Vec<f32>,
+    /// One 5 ms block's pairs.
+    block_front: Vec<f32>,
+    block_back: Vec<f32>,
 }
 
 impl PadFramer {
@@ -113,6 +118,8 @@ impl PadFramer {
             kinds,
             acc: Vec::with_capacity(HAPTICS_FRAME_SAMPLES * CAP_CHANNELS * 4),
             front: Vec::new(),
+            block_front: Vec::new(),
+            block_back: Vec::new(),
         }
     }
 
@@ -120,21 +127,30 @@ impl PadFramer {
     fn feed(&mut self, chunk: &[f32], mut emit: impl FnMut(u8, &[f32])) {
         self.acc.extend_from_slice(chunk);
         let block_len = HAPTICS_FRAME_SAMPLES * CAP_CHANNELS;
-        while self.acc.len() >= block_len {
-            let block: Vec<f32> = self.acc.drain(..block_len).collect();
-            let (front, back) = split_quad(&block);
+        let mut used = 0;
+        while self.acc.len() - used >= block_len {
+            let block = &self.acc[used..used + block_len];
+            used += block_len;
+            split_quad(block, &mut self.block_front, &mut self.block_back);
             if self.kinds & KIND_BIT_HAPTICS != 0 {
-                emit(punktfunk_core::quic::PAD_AUDIO_KIND_HAPTICS, &back);
+                emit(
+                    punktfunk_core::quic::PAD_AUDIO_KIND_HAPTICS,
+                    &self.block_back,
+                );
             }
             if self.kinds & KIND_BIT_SPEAKER != 0 {
-                self.front.extend_from_slice(&front);
+                self.front.extend_from_slice(&self.block_front);
                 let frame_len = SPEAKER_FRAME_SAMPLES * 2;
-                while self.front.len() >= frame_len {
-                    let frame: Vec<f32> = self.front.drain(..frame_len).collect();
-                    emit(punktfunk_core::quic::PAD_AUDIO_KIND_SPEAKER, &frame);
+                let mut sent = 0;
+                while self.front.len() - sent >= frame_len {
+                    let frame = &self.front[sent..sent + frame_len];
+                    emit(punktfunk_core::quic::PAD_AUDIO_KIND_SPEAKER, frame);
+                    sent += frame_len;
                 }
+                self.front.drain(..sent);
             }
         }
+        self.acc.drain(..used);
     }
 
     /// Drop partials across a capture gap. Seq/gate live on [`LaneCtl`], which survives reopens.
@@ -259,6 +275,7 @@ pub(super) fn pad_audio_thread<C: crate::audio::AudioCapturer>(
             }
         }
         // Empty chunk = quiet endpoint (idle timeout), not death. Only Err drops the capturer.
+        // The chunk goes back to the capturer once framed.
         let chunk = match capturer.as_mut().unwrap().next_chunk() {
             Ok(c) => c,
             Err(e) => {
@@ -329,6 +346,9 @@ pub(super) fn pad_audio_thread<C: crate::audio::AudioCapturer>(
                 }
             }
         });
+        if let Some(c) = capturer.as_mut() {
+            c.recycle(chunk);
+        }
         if end_plane {
             break 'session;
         }
@@ -403,11 +423,12 @@ mod tests {
     #[test]
     fn splitter_exact_pairs() {
         let quad = [0.0, 1.0, 2.0, 3.0, 10.0, 11.0, 12.0, 13.0];
-        let (front, back) = split_quad(&quad);
+        let (mut front, mut back) = (Vec::new(), Vec::new());
+        split_quad(&quad, &mut front, &mut back);
         assert_eq!(front, [0.0, 1.0, 10.0, 11.0]);
         assert_eq!(back, [2.0, 3.0, 12.0, 13.0]);
         // A ragged tail (never produced by the capturer) is dropped, not smeared.
-        let (front, back) = split_quad(&quad[..7]);
+        split_quad(&quad[..7], &mut front, &mut back);
         assert_eq!((front.len(), back.len()), (2, 2));
     }
 
