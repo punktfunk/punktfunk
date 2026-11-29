@@ -112,13 +112,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
         "streaming" => {
             let _ = hosts.send(HostsMsg::Probed(mock_online(ctx)));
             if let Some(k) = ctx.store.hosts().hosts.first() {
-                sender.input(crate::app::AppMsg::SessionReady {
-                    req: ConnectRequest {
-                        host: HostTarget::from(k),
-                        ..ConnectRequest::default()
-                    },
-                    fp_hex: k.fp_hex.clone(),
-                });
+                sender.input(crate::app::AppMsg::SessionReady(k.card_key()));
             }
         }
         "about" | "08-about" => {
@@ -171,13 +165,9 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             }
         }
         "trust" | "04-trust" => crate::app::gate::tofu_dialog(&ctx.window, sender, mock_req()),
-        "pair" | "05-pair" => crate::app::gate::pin_dialog(
-            &ctx.window,
-            sender,
-            ctx.identity.clone(),
-            mock_req(),
-            false,
-        ),
+        "pair" | "05-pair" => {
+            crate::app::gate::pin_dialog(&ctx.window, sender, ctx.identity.clone(), mock_req())
+        }
         "addhost" | "06-addhost" => {
             let _ = hosts.send(HostsMsg::ShowAddHost);
         }

@@ -19,12 +19,12 @@ pub(super) enum Slot {
     Session(CancelHandle, Option<String>),
 }
 
-/// One host's connect: its facts, what holds its slot, and the dialog a request for access
-/// leaves up.
+/// One host's connect, what holds its slot, and the dialog a request for access leaves up.
 #[derive(Default)]
 pub(super) struct Flight {
-    /// What its session's ready and exit are read against.
-    pub(super) attempt: ConnectAttempt,
+    /// The connect the card's last click started. Its detours read the request from it, and
+    /// its session's ready and exit are read against it.
+    pub(super) connect: Option<Connect>,
     pub(super) slot: Slot,
     /// The "waiting for approval" dialog with its Cancel handler. A shared slot, not a
     /// message: a dialog is a main-thread object and `AppMsg` is `Send`.
@@ -170,73 +170,116 @@ fn link_msg(req: ConnectRequest, wake: bool, here: bool) -> AppMsg {
 }
 
 impl AppModel {
-    /// Opens the surface [`trust_route`] picks: the stored pin dials, a changed fingerprint
-    /// gets the PIN dialog, a new `pair=optional` host gets the TOFU offer, and anything
-    /// else gets delegated approval, where the route offers a request, or PIN.
-    pub(super) fn connect(&mut self, req: ConnectRequest, sender: &ComponentSender<Self>) {
+    /// A click on a card, `asleep` when the card reads its host as asleep: the connect starts,
+    /// with the magic packet first where [`Connect::start`] says, then its gate.
+    pub(super) fn connect(
+        &mut self,
+        req: ConnectRequest,
+        asleep: bool,
+        sender: &ComponentSender<Self>,
+    ) {
         let key = req.card_key();
-        if self.flights.busy(&key) {
-            return;
-        }
-        let route = trust_route(
-            &self.store.hosts(),
-            req.host.asked(),
-            &req.host.addr,
-            req.host.port,
-            req.pair_optional,
-        );
-        let offers = route.offers_request(&req.host);
-        match route {
-            TrustRoute::Pinned(fp_hex) => self.ask_profile(req, fp_hex, false, sender),
-            TrustRoute::FingerprintChanged => {
-                self.toast(pf_l10n::client::dial_fingerprint_changed());
-                crate::app::gate::pin_dialog(
-                    &self.window,
-                    sender,
-                    self.identity.clone(),
-                    req,
-                    false,
-                );
-            }
-            TrustRoute::OfferTofu(_) => crate::app::gate::tofu_dialog(&self.window, sender, req),
-            TrustRoute::NeedsPairing => {
-                crate::app::gate::approval_dialog(
-                    &self.window,
-                    sender,
-                    self.flights.of(&key).waiting.clone(),
-                    self.identity.clone(),
-                    req,
-                    offers,
-                );
-            }
+        if !self.flights.busy(&key) {
+            self.begin(req, asleep);
+            self.gate(&key, sender);
         }
     }
 
-    /// Spawns the session for a connect whose trust is decided, unless its slot is taken.
+    /// Starts the connect for a click and files it in its card's flight. An earlier connect of
+    /// that card hands on a wake it armed.
+    fn begin(&mut self, req: ConnectRequest, asleep: bool) {
+        let auto_wake = self.store.settings().auto_wake;
+        let flight = self.flights.of(&req.card_key());
+        let (connect, start) = match flight.connect.take() {
+            Some(earlier) => earlier.start_over(req, asleep, auto_wake),
+            None => Connect::start(req, asleep, auto_wake),
+        };
+        // Fire and forget: a routed host never advertises, so the dial goes at once, and only
+        // its failure falls into the wake wait. The card menu's Wake stays ungated.
+        if start == Start::PacketThenGate {
+            let host = &connect.request().host;
+            crate::wol::wake(&host.mac, host.addr.parse().ok());
+        }
+        flight.connect = Some(connect);
+    }
+
+    /// Opens the surface `key`'s connect gate picks: a pin asks who plays, a changed
+    /// fingerprint gets the PIN dialog, a new `pair=optional` host the TOFU offer, and anything
+    /// else delegated approval, which offers a request where the gate says, or PIN.
+    pub(super) fn gate(&mut self, key: &CardKey, sender: &ComponentSender<Self>) {
+        let Some(connect) = &self.flights.of(key).connect else {
+            return;
+        };
+        let (req, next) = (connect.request().clone(), connect.gate(&self.store.hosts()));
+        match next {
+            Gate::Dial { fp_hex } => self.ask_profile(req, fp_hex, false, sender),
+            Gate::Pair { changed: true, .. } => {
+                self.toast(pf_l10n::client::dial_fingerprint_changed());
+                gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
+            }
+            Gate::Tofu { .. } => gate::tofu_dialog(&self.window, sender, req),
+            Gate::Pair { request, .. } => gate::approval_dialog(
+                &self.window,
+                sender,
+                self.flights.of(key).waiting.clone(),
+                self.identity.clone(),
+                req,
+                request,
+            ),
+            Gate::Home => {}
+        }
+    }
+
+    /// A link's PIN pairing held as `fp_hex`: its connect dials, as the link's `as=`.
+    pub(super) fn paired(&mut self, key: CardKey, fp_hex: String, sender: &ComponentSender<Self>) {
+        let Some(connect) = &self.flights.of(&key).connect else {
+            return;
+        };
+        if let Gate::Dial { fp_hex } = connect.paired(&fp_hex) {
+            let dial = WhoPlays {
+                profile: connect.request().profile.clone().map(Some),
+                ..WhoPlays::default()
+            };
+            self.start_session(key, fp_hex, false, dial, sender);
+        }
+    }
+
+    /// The wake wait found `key`'s host at `at`: its connect goes back into the gate there.
+    pub(super) fn woken(&mut self, key: CardKey, at: HostTarget, sender: &ComponentSender<Self>) {
+        let Some(mut connect) = self.flights.of(&key).connect.take() else {
+            return;
+        };
+        connect.woken(at);
+        let key = connect.request().card_key();
+        if !self.flights.busy(&key) {
+            self.flights.of(&key).connect = Some(connect);
+            self.gate(&key, sender);
+        }
+    }
+
+    /// Spawns the session for `key`'s connect once its trust is decided, unless its slot is
+    /// taken.
     pub(super) fn start_session(
         &mut self,
-        req: ConnectRequest,
+        key: CardKey,
         fp_hex: String,
         tofu: bool,
         dial: WhoPlays,
         sender: &ComponentSender<Self>,
     ) {
-        let key = req.card_key();
         if !self.flights.hold(&key) {
             return;
         }
-        let profile = dial.profile.as_ref().and_then(|p| p.as_deref());
-        let unlock = dial.unlock.is_some();
-        self.flights
-            .of(&key)
-            .attempt
-            .dial(tofu, profile, dial.redial, unlock);
+        let Some(connect) = self.flights.of(&key).connect.as_mut() else {
+            return self.flights.release(&key);
+        };
+        let spec = connect.dial(&fp_hex, tofu, dial);
         self.hosts.emit(HostsMsg::ClearError);
         self.hosts
             .emit(HostsMsg::SetSession(key.clone(), Some(Phase::Connecting)));
         // No settings ride along: the spawner resolves this host's effective ones
         // (globals + its preset) for both the argv and the child's spec.
-        match spawn::spawn_session(sender.input_sender().clone(), req, fp_hex, tofu, dial) {
+        match spawn::spawn_session(sender.input_sender().clone(), spec) {
             Ok(child) => {
                 self.flights.of(&key).slot = Slot::Session(child, None);
                 self.show_streams();
@@ -251,21 +294,22 @@ impl AppModel {
 
     /// The child is streaming. A pin trusted on first use is saved now, with the request's
     /// MACs.
-    pub(super) fn session_ready(&mut self, req: ConnectRequest, fp_hex: String) {
-        let key = req.card_key();
+    pub(super) fn session_ready(&mut self, key: CardKey) {
         let flight = self.flights.of(&key);
         flight.close_waiting();
-        if let Slot::Session(_, name) = &mut flight.slot {
-            *name = Some(req.host.name.clone());
+        let connect = flight.connect.as_mut();
+        if let (Slot::Session(_, name), Some(c)) = (&mut flight.slot, &connect) {
+            *name = Some(c.request().host.name.clone());
         }
-        let tofu = flight.attempt.on_ready();
+        let trusted = connect.and_then(Connect::on_ready);
         self.hosts
             .emit(HostsMsg::SetSession(key, Some(Phase::Streaming)));
         self.show_streams();
         // Ready proved the advertised fingerprint. The stream is up on a pin carried in
         // memory, so a failed save says so, or the host is gone at the next launch.
-        if tofu {
-            let saved = orchestrate::persist_on_ready(&req.host, &fp_hex, false);
+        if let Some(host) = trusted {
+            let fp_hex = host.pin_or_empty();
+            let saved = orchestrate::persist_on_ready(&host, fp_hex, false);
             self.store.reload(Changed::Hosts);
             match saved {
                 Ok(()) => self.toast(&desktop::desktop_trust_trusted_toast(
@@ -293,26 +337,29 @@ impl AppModel {
         }
     }
 
-    /// The child is gone: frees its host's slot and opens the surface
-    /// [`ConnectAttempt::on_exit`] picks.
+    /// The child is gone: frees its host's slot and opens the surface [`Connect::on_exit`]
+    /// picks, with the connect's request.
     pub(super) fn session_exited(
         &mut self,
-        req: ConnectRequest,
+        key: CardKey,
         code: i32,
         error: Option<pf_client_core::orchestrate::SessionError>,
         ended: Option<String>,
         sender: &ComponentSender<Self>,
     ) {
-        let key = req.card_key();
         let flight = self.flights.of(&key);
         flight.close_waiting();
         // Our own Disconnect is on the child's handle, whatever exit code the kill leaves.
         let held = std::mem::take(&mut flight.slot);
         let cancelled = matches!(held, Slot::Session(child, _) if child.is_cancelled());
         let outcome = ConnectOutcome::from_exit(code, error, ended, cancelled);
-        let route = flight.attempt.on_exit(&req.host, &outcome, None);
+        let connect = flight.connect.as_mut();
+        let exit = connect.map(|c| (c.on_exit(&outcome, None), c.request().clone()));
         self.show_streams();
         self.hosts.emit(HostsMsg::SetSession(key, None));
+        let Some((route, req)) = exit else {
+            return;
+        };
         match route {
             ExitRoute::Silent => {}
             ExitRoute::Banner(msg) => {
@@ -325,13 +372,12 @@ impl AppModel {
             }
             ExitRoute::Repair(msg) => {
                 self.toast(&msg);
-                crate::app::gate::pin_dialog(
-                    &self.window,
-                    sender,
-                    self.identity.clone(),
-                    req,
-                    false,
-                );
+                // A repair pairing goes back to the hosts, a link's too.
+                let req = ConnectRequest {
+                    from_link: false,
+                    ..req
+                };
+                gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }
             ExitRoute::RedialProfile { id, msg } => match req.host.pin().map(str::to_string) {
                 Some(fp_hex) => self.reask_profile(req, fp_hex, id, msg, sender),
@@ -351,7 +397,7 @@ impl AppModel {
                         )
                     }))),
             },
-            ExitRoute::Wake => crate::app::gate::wake_and_connect(&self.window, sender, req),
+            ExitRoute::Wake => gate::wake_and_connect(&self.window, sender, req),
         }
     }
 
@@ -485,19 +531,15 @@ impl AppModel {
                     launch: unknown.launch.clone(),
                     preset: unknown.preset.clone(),
                     profile: unknown.profile.clone(),
+                    from_link: true,
                     ..ConnectRequest::default()
                 };
                 if self.flights.busy(&req.card_key()) {
                     return self.toast(client::link_session_running());
                 }
                 self.toast(&desktop::desktop_link_unpaired_host(&req.host.name));
-                crate::app::gate::pin_dialog(
-                    &self.window,
-                    sender,
-                    self.identity.clone(),
-                    req,
-                    true,
-                );
+                self.begin(req.clone(), false);
+                gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }
             Ok(PlanOutcome::Unsupported(route)) => {
                 self.toast(&client::link_route_unsupported(route.as_str()))

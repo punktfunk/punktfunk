@@ -3,7 +3,7 @@
 
 mod common;
 
-use pf_client_core::orchestrate::{ConnectPlan, ConnectRequest, HostTarget, WhoPlays};
+use pf_client_core::orchestrate::{Connect, ConnectPlan, ConnectRequest, HostTarget, WhoPlays};
 use pf_client_core::presets::{PresetsFile, SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
 use pf_client_core::trust::{KnownHost, KnownHosts, Settings};
@@ -76,10 +76,13 @@ fn plan_in(_home: &Path) {
         ..ConnectRequest::default()
     };
     let fp = "a".repeat(64);
-    let dial = WhoPlays::default();
+    let plan_for = |req: &ConnectRequest, who| {
+        let mut connect = Connect::start(req.clone(), false, false).0;
+        ConnectPlan::for_dial(&connect.dial(&fp, false, who)).unwrap()
+    };
 
     // A card click: globals, with the BOUND preset's overrides on top.
-    let plan = ConnectPlan::for_dial(&req, &fp, false, &dial).unwrap();
+    let plan = plan_for(&req, WhoPlays::default());
     assert_eq!(plan.settings.bitrate_kbps, 750_000, "preset override");
     assert_eq!((plan.settings.width, plan.settings.height), (2560, 1440));
     assert_eq!(plan.settings.codec, "av1");
@@ -91,9 +94,9 @@ fn plan_in(_home: &Path) {
         profile: Some(profile),
         ..WhoPlays::default()
     };
-    let plan_pick = ConnectPlan::for_dial(&req, &fp, false, &pick(Some("other".into()))).unwrap();
+    let plan_pick = plan_for(&req, pick(Some("other".into())));
     assert_eq!(plan_pick.profile.as_deref(), Some("other"));
-    let plan_none = ConnectPlan::for_dial(&req, &fp, false, &pick(None)).unwrap();
+    let plan_none = plan_for(&req, pick(None));
     assert_eq!(plan_none.profile, None);
     // …and the spec the child actually runs from is those same settings.
     assert_eq!(plan.spec(plan.clipboard).settings, plan.settings);
@@ -106,7 +109,7 @@ fn plan_in(_home: &Path) {
         preset: Some(String::new()),
         ..req.clone()
     };
-    let plan = ConnectPlan::for_dial(&defaults_req, &fp, false, &dial).unwrap();
+    let plan = plan_for(&defaults_req, WhoPlays::default());
     assert_eq!(plan.settings.bitrate_kbps, 200_000, "back to the globals");
     assert_eq!(plan.preset, None);
     let args = plan.session_args();

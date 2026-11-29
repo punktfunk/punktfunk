@@ -102,7 +102,7 @@ impl AppModel {
         let Some(listed) = listed else {
             let profile = req.profile.clone().map(Some);
             return sender.input(AppMsg::StartSession {
-                req,
+                key: req.card_key(),
                 fp_hex,
                 tofu: false,
                 dial: WhoPlays {

@@ -3,7 +3,7 @@
 //! on a card connects; its ⓘ opens the host's page ([`super::host_page`]), where everything
 //! about the host that is not "connect to it" lives.
 
-use super::connect::{initiate, initiate_waking};
+use super::connect::initiate;
 use super::library::open_library;
 use super::style::*;
 use super::{lucide, saved, AsyncSetState, ConnectRequest, Svc};
@@ -198,10 +198,9 @@ pub(super) fn rescan(svc: &Svc) {
 pub(super) fn connect_saved(svc: &Svc, target: ConnectRequest, online: bool) {
     if is_here(&target.host) {
         open_library(svc, target);
-    } else if !online && !target.host.mac.is_empty() {
-        initiate_waking(&svc.ctx, target, &svc.set_screen, &svc.set_status);
     } else {
-        initiate(&svc.ctx, target, &svc.set_screen, &svc.set_status);
+        let asleep = !online && !target.host.mac.is_empty();
+        initiate(&svc.ctx, target, asleep, &svc.set_screen, &svc.set_status);
     }
 }
 
@@ -809,7 +808,7 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
                     preset: Some(id.clone()),
                     ..target.clone()
                 };
-                initiate(&svc.ctx, target, &svc.set_screen, &svc.set_status)
+                initiate(&svc.ctx, target, false, &svc.set_screen, &svc.set_status)
             }
             MenuAction::Screen(pick, name) => set_host_screen(&svc, &target, pick, name),
             MenuAction::Library => open_library(&svc, target.clone()),
@@ -988,7 +987,15 @@ fn discovered_card(props: &HostsProps, e: &HostEntry) -> View {
     };
     let click = {
         let svc = svc.clone();
-        move || initiate(&svc.ctx, target.clone(), &svc.set_screen, &svc.set_status)
+        move || {
+            initiate(
+                &svc.ctx,
+                target.clone(),
+                false,
+                &svc.set_screen,
+                &svc.set_status,
+            )
+        }
     };
     host_card(pal, face, click, None, None)
 }

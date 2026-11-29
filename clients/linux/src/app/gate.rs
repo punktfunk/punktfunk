@@ -1,6 +1,6 @@
 //! The trust dialogs in front of a connect: TOFU, the SPAKE2 PIN ceremony, and
-//! delegated (request-access) approval. The trust GATE itself is `orchestrate::trust_route`;
-//! `AppModel::connect` opens these surfaces for it, each resolving into typed [`AppMsg`]s.
+//! delegated (request-access) approval. The trust gate itself is `Connect::gate`;
+//! `AppModel::gate` opens these surfaces for it, each resolving into typed [`AppMsg`]s.
 
 use crate::app::{AppModel, AppMsg};
 use crate::hosts::ConnectRequest;
@@ -21,9 +21,9 @@ pub type WaitingSlot =
 
 /// Wake-and-wait: the FALLBACK after a failed dial to a non-advertising saved host with a
 /// known MAC (`AppMsg::WakeConnect` dials first — mDNS absence ≠ unreachable). The wait is
-/// [`wake_and_wait`] on a worker thread, and a woken host goes back into the trust gate. The
-/// "Waking…" dialog offers Cancel; on a timeout it parks with Retry, a fresh wake of the same
-/// request.
+/// [`wake_and_wait`] on a worker thread, and a woken host's connect goes back into the trust
+/// gate ([`AppMsg::Woken`]). The "Waking…" dialog offers Cancel; on a timeout it parks with
+/// Retry, a fresh wake of the same request.
 pub fn wake_and_connect(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
@@ -39,9 +39,12 @@ pub fn wake_and_connect(
     let (window, sender) = (window.clone(), sender.clone());
     glib::spawn_future_local(async move {
         match rx.recv().await {
-            Ok(Woken::At(host)) => {
+            Ok(Woken::At(at)) => {
                 waiting.close();
-                sender.input(AppMsg::Connect(ConnectRequest { host, ..req }));
+                sender.input(AppMsg::Woken {
+                    key: req.card_key(),
+                    at,
+                });
             }
             Ok(Woken::TimedOut) => {
                 // Park in the same dialog. Cancel stays its close response.
@@ -116,7 +119,7 @@ pub fn tofu_dialog(
     let sender = sender.clone();
     dialog.connect_response(None, move |_, response| match response {
         "trust" => sender.input(AppMsg::StartSession {
-            req: req.clone(),
+            key: req.card_key(),
             fp_hex: fp.clone(),
             tofu: true,
             dial: WhoPlays::default(),
@@ -129,14 +132,13 @@ pub fn tofu_dialog(
 
 /// The SPAKE2 ceremony: the host is armed and displays a 4-digit PIN; proving knowledge
 /// of it pins the host's certificate (and registers ours) with no offline-guessable
-/// transcript. Success saves the request's host as paired, with its MACs, and streams only
-/// when `then_connect` (a link that asked to connect), as the profile the link's `as=` named.
+/// transcript. Success saves the request's host as paired, with its MACs. A link's request
+/// goes on into its connect ([`AppMsg::Paired`]).
 pub fn pin_dialog(
     window: &adw::ApplicationWindow,
     sender: &ComponentSender<AppModel>,
     identity: (String, String),
     req: ConnectRequest,
-    then_connect: bool,
 ) {
     let entry = gtk::Entry::builder()
         .input_purpose(gtk::InputPurpose::Digits)
@@ -197,22 +199,16 @@ pub fn pin_dialog(
         glib::spawn_future_local(async move {
             match rx.recv().await {
                 Ok(Ok(paired)) => {
+                    let link = req.from_link;
                     sender.input(AppMsg::Toast(match &paired.saved {
-                        Ok(()) if then_connect => desktop::desktop_pair_paired_connecting().into(),
+                        Ok(()) if link => desktop::desktop_pair_paired_connecting().into(),
                         Ok(()) => client::pair_paired(&req.host.name),
                         Err(e) => client::pair_saved_failed(format!("{e:#}")),
                     }));
-                    if then_connect {
-                        // The link's `as=`, as a direct connect dials it.
-                        let profile = req.profile.clone().map(Some);
-                        sender.input(AppMsg::StartSession {
-                            req,
+                    if link {
+                        sender.input(AppMsg::Paired {
+                            key: req.card_key(),
                             fp_hex: paired.fp_hex,
-                            tofu: false,
-                            dial: WhoPlays {
-                                profile,
-                                ..WhoPlays::default()
-                            },
                         });
                     }
                 }

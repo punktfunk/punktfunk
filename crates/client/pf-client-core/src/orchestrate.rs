@@ -26,8 +26,9 @@ use std::time::Duration;
 
 pub use crate::connect::{
     exit_route, persist_on_ready, trust_route, wake_asks, wake_parked_line, woken_at, CardKey,
-    ConnectAttempt, ConnectOutcome, ConnectRequest, ExitRoute, HostTarget, SessionError,
-    TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS, WAKE_TIMEOUT_SECS,
+    Connect, ConnectOutcome, ConnectRequest, DialSpec, ExitRoute, Gate, HostTarget, SessionError,
+    Start, TrustRoute, WakeOutcome, WakeTick, WakeWait, WhoPlays, WAKE_RESEND_SECS,
+    WAKE_TIMEOUT_SECS,
 };
 
 /// One session, every policy question already answered. Front-ends do not re-decide.
@@ -136,40 +137,28 @@ impl ConnectPlan {
         plan
     }
 
-    /// The plan one dial of `req` runs, pinned to `fp_hex`: [`ConnectPlan::for_target`] with
-    /// the request's title and one-off preset, and `dial`'s answer for who plays in place of
-    /// the saved pick. `tofu`: `fp_hex` is an advertised pin. A shell runs the wake around its
-    /// dial and prompts for a locked profile's password itself, so the plan's own wake is off.
+    /// The plan one dial of a [`Connect`] runs, pinned to its pin:
+    /// [`ConnectPlan::for_target`] with the request's title and one-off preset, and the dial's
+    /// answer for who plays in place of the saved pick. A shell runs the wake around its dial
+    /// and prompts for a locked profile's password itself, so the plan's own wake is off.
     ///
     /// `None` for this device's own host ([`crate::trust::local::is_this_device`], by the pin
     /// dialed): it is played on, never streamed.
-    pub fn for_dial(
-        req: &ConnectRequest,
-        fp_hex: &str,
-        tofu: bool,
-        dial: &WhoPlays,
-    ) -> Option<ConnectPlan> {
-        let here = crate::trust::local::is_this_device;
-        Self::for_dial_unless(req, fp_hex, tofu, dial, here)
+    pub fn for_dial(dial: &DialSpec) -> Option<ConnectPlan> {
+        Self::for_dial_unless(dial, crate::trust::local::is_this_device)
     }
 
     /// [`ConnectPlan::for_dial`], with `here` saying whether a pin is this device's own host.
-    fn for_dial_unless(
-        req: &ConnectRequest,
-        fp_hex: &str,
-        tofu: bool,
-        dial: &WhoPlays,
-        here: impl Fn(&str) -> bool,
-    ) -> Option<ConnectPlan> {
-        let host = req.host.dialing(fp_hex);
+    fn for_dial_unless(dial: &DialSpec, here: impl Fn(&str) -> bool) -> Option<ConnectPlan> {
+        let (req, host) = (&dial.req, dial.req.host.dialing(&dial.fp_hex));
         if host.pin().is_some_and(here) {
             return None;
         }
         let mut plan = Self::for_target(host, req.launch.clone(), req.preset.clone());
         plan.wake = false;
-        plan.tofu = tofu;
+        plan.tofu = dial.tofu;
         plan.prompts_unlock = true;
-        if let Some(profile) = &dial.profile {
+        if let Some(profile) = &dial.who.profile {
             plan.play_as(profile.clone());
         }
         Some(plan)
@@ -1141,11 +1130,9 @@ mod tests {
             ..ConnectRequest::default()
         };
         for tofu in [false, true] {
-            let plan =
-                ConnectPlan::for_dial_unless(&req, &here, tofu, &WhoPlays::default(), |fp| {
-                    fp == here
-                });
-            assert!(plan.is_none());
+            let mut connect = Connect::start(req.clone(), false, false).0;
+            let dial = connect.dial(&here, tofu, WhoPlays::default());
+            assert!(ConnectPlan::for_dial_unless(&dial, |fp| fp == here).is_none());
         }
     }
 

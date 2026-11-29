@@ -1,18 +1,41 @@
 //! The SPAKE2 PIN pairing screen: the host is armed and displays a 4-digit PIN; proving
 //! knowledge of it pins the host's certificate (and registers ours) with no offline-guessable
 //! transcript. Also offers the no-PIN "request access" (delegated-approval) alternative where
-//! the target's trust route allows one.
+//! its opener allows one.
 
-use super::connect::{connect, request_access};
+use super::connect::{request_access, resume};
 use super::style::*;
-use super::{Screen, Svc};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Screen, Svc};
 use crate::trust::{self, KnownHosts};
-use pf_client_core::orchestrate::trust_route;
+use pf_client_core::orchestrate::{trust_route, Connect};
 use pf_l10n::{client, common, desktop};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use windows_reactor::*;
+
+/// Opens the pairing screen on `target`. `connect` goes on once the pairing holds
+/// ([`resume`]). `request`: the screen offers a request for access beside the PIN, as the
+/// opener's `Gate::Pair` says.
+pub(crate) fn open(
+    ctx: &AppCtx,
+    target: ConnectRequest,
+    connect: Option<Connect>,
+    request: bool,
+    set_screen: &AsyncSetState<Screen>,
+) {
+    *ctx.shared.target.lock().unwrap() = target;
+    *ctx.shared.connect.lock().unwrap() = connect;
+    ctx.shared.pair_request.store(request, Ordering::SeqCst);
+    set_screen.call(Screen::Pair);
+}
+
+/// Whether the stored hosts' trust route lets `target`'s pairing offer a request for access.
+pub(crate) fn route_offers(target: &ConnectRequest) -> bool {
+    let (host, known) = (&target.host, KnownHosts::load());
+    let optional = target.pair_optional;
+    trust_route(&known, host.asked(), &host.addr, host.port, optional).offers_request(host)
+}
 
 /// The pairing screen. Its state is the PIN as typed, which Pair reads at click time; the box
 /// is never re-declared, so redraws leave the caret alone.
@@ -72,11 +95,10 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
                             if !current() {
                                 return;
                             }
-                            // Only a link's pairing streams; elsewhere the saved host's
-                            // Connect dials it. `connect` clears the status line, so a save
+                            // Only a link's connect streams; elsewhere the saved host's
+                            // Connect dials it. Its dial clears the status line, so a save
                             // error goes after it.
-                            if target3.from_link {
-                                connect(&ctx3, &target3, Some(paired.fp), &ss, &st);
+                            if resume(&ctx3, &paired.fp_hex, &ss, &st) {
                                 if let Err(e) = paired.saved {
                                     st.call(client::pair_saved_failed(format!("{e:#}")));
                                 }
@@ -152,17 +174,8 @@ fn pair_page(props: &Svc, live_pin: &Rc<RefCell<String>>) -> View {
             .into(),
         hstack((pair_btn, cancel_btn)).spacing(8.0).into(),
     ];
-    // The target's trust route decides whether a request may go out: a typed host and a
-    // changed fingerprint pair by PIN alone.
-    let (host, known) = (&target.host, KnownHosts::load());
-    let route = trust_route(
-        &known,
-        host.asked(),
-        &host.addr,
-        host.port,
-        target.pair_optional,
-    );
-    if route.offers_request(host) {
+    // The opener decides whether a request may go out ([`open`]).
+    if ctx.shared.pair_request.load(Ordering::SeqCst) {
         rows.push(
             muted(pal, client::pair_no_pin_hint())
                 .font_size(12.0)

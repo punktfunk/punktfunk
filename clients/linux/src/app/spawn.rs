@@ -1,5 +1,5 @@
 //! The shell↔session handoff: every stream runs in the spawned `punktfunk-session`
-//! Vulkan binary. This module is the TRANSLATION: a [`ConnectRequest`] becomes a
+//! Vulkan binary. This module is the TRANSLATION: a connect's [`DialSpec`] becomes a
 //! `ConnectPlan`, and the session's typed lifecycle events become the [`AppMsg`]s the relm4
 //! app consumes — spinner until `{"ready":true}`, banner from the `{"error"|"ended": …}`
 //! line, exit code 3 + `trust_rejected` routed to the re-pair PIN ceremony.
@@ -10,32 +10,29 @@
 //! "what does ready mean" have exactly one answer.
 
 use crate::app::AppMsg;
-use crate::hosts::ConnectRequest;
-use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, SessionEvent, WhoPlays};
+use pf_client_core::orchestrate::{self, ConnectOutcome, ConnectPlan, DialSpec, SessionEvent};
 
 pub use orchestrate::{session_process, CancelHandle};
 
-/// Spawns the session with `fp_hex` pinned and translates its lifecycle into [`AppMsg`]s.
+/// Spawns the session for one dial of a connect and translates its lifecycle into
+/// [`AppMsg`]s for the connect's card.
 ///
-/// `tofu` marks the plan's pin as an advertised one. The plan is
-/// [`ConnectPlan::for_dial`]'s and supplies all effective settings, including preset
-/// fullscreen policy. `dial.unlock` goes to the child's stdin and is wiped before this returns.
+/// The plan is [`ConnectPlan::for_dial`]'s and supplies all effective settings, including
+/// preset fullscreen policy. The dial's unlock goes to the child's stdin and is wiped before
+/// this returns.
 ///
 /// The caller takes the slot; [`AppMsg::SessionExited`] frees it. `Ok` is the child's
 /// handle; `Err` reports a spawn failure before supervision starts, or this device's own host,
 /// which is never streamed.
 pub fn spawn_session(
     sender: relm4::Sender<AppMsg>,
-    req: ConnectRequest,
-    fp_hex: String,
-    tofu: bool,
-    mut dial: WhoPlays,
+    mut dial: DialSpec,
 ) -> Result<CancelHandle, String> {
-    let Some(plan) = ConnectPlan::for_dial(&req, &fp_hex, tofu, &dial) else {
-        tracing::info!(host = %req.host.addr, "stream to this device's own host refused");
+    let Some(plan) = ConnectPlan::for_dial(&dial) else {
+        tracing::info!(host = %dial.req.host.addr, "stream to this device's own host refused");
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
-    let unlock = dial.unlock.take();
+    let (unlock, key) = (dial.who.unlock.take(), dial.req.card_key());
     let (cmd, spec) = orchestrate::session_command(&plan);
     let (mut error, mut ended) = (None::<orchestrate::SessionError>, None::<String>);
     let stderr = std::io::stderr();
@@ -48,13 +45,10 @@ pub fn spawn_session(
             unlock,
             move |ev| match ev {
                 SessionEvent::AwaitingApproval => {
-                    let _ = sender.send(AppMsg::AwaitingApproval(req.clone()));
+                    let _ = sender.send(AppMsg::AwaitingApproval(key.clone()));
                 }
                 SessionEvent::Ready => {
-                    let _ = sender.send(AppMsg::SessionReady {
-                        req: req.clone(),
-                        fp_hex: fp_hex.clone(),
-                    });
+                    let _ = sender.send(AppMsg::SessionReady(key.clone()));
                 }
                 SessionEvent::Error(e) => error = Some(e),
                 SessionEvent::Ended(msg) => ended = Some(msg),
@@ -62,7 +56,7 @@ pub fn spawn_session(
                 SessionEvent::Window { .. } | SessionEvent::Stats(_) => {}
                 SessionEvent::Exited(code) => {
                     let _ = sender.send(AppMsg::SessionExited {
-                        req: req.clone(),
+                        key: key.clone(),
                         code,
                         error: error.take(),
                         ended: ended.take(),

@@ -11,11 +11,11 @@
 //!
 //! The rows are one virtualized list, so a library of thousands builds what is on screen.
 
-use super::connect::{initiate, initiate_waking};
+use super::connect::initiate;
 use super::hosts::{self, CardPreset, MenuRows};
 use super::lucide;
 use super::style::*;
-use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Screen, Shell, Svc};
+use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Shell, Svc};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
 use pf_client_core::library::{self, initials, store_label, GameEntry, LibraryError, DESKTOP_ID};
@@ -642,10 +642,8 @@ impl RowCx {
     /// shelf is often a memory of a host that has since gone to sleep, so a MAC wakes it first.
     fn connect(&self) {
         let (svc, target) = (&self.svc, self.shelf.target.clone());
-        match target.host.mac.is_empty() {
-            true => initiate(&svc.ctx, target, &svc.set_screen, &svc.set_status),
-            false => initiate_waking(&svc.ctx, target, &svc.set_screen, &svc.set_status),
-        }
+        let asleep = !target.host.mac.is_empty();
+        initiate(&svc.ctx, target, asleep, &svc.set_screen, &svc.set_status);
     }
 
     /// Play title `id`: on this device's own host it starts there ([`Self::play_here`]); else
@@ -663,10 +661,8 @@ impl RowCx {
             ..self.shelf.target.clone()
         };
         let (svc, ss, st) = (&self.svc, &self.svc.set_screen, &self.svc.set_status);
-        match target.host.mac.is_empty() {
-            true => initiate(&svc.ctx, target, ss, st),
-            false => initiate_waking(&svc.ctx, target, ss, st),
-        }
+        let asleep = !target.host.mac.is_empty();
+        initiate(&svc.ctx, target, asleep, ss, st);
     }
 
     /// Ask this device's own host to start title `id` on its own screen, on a worker
@@ -1364,9 +1360,9 @@ pub(crate) fn library_page(shell: &Shell) -> View {
         icon_button("lock", client::lib_pair_again())
             .style(ButtonStyle::Accent)
             .on_click(move || {
-                *svc.ctx.shared.target.lock().unwrap() = target.clone();
                 svc.set_status.call(String::new());
-                svc.set_screen.call(Screen::Pair);
+                let request = super::pair::route_offers(&target);
+                super::pair::open(&svc.ctx, target.clone(), None, request, &svc.set_screen);
             })
             .horizontal_alignment(HorizontalAlignment::Center)
             .into()

@@ -404,12 +404,11 @@ pub fn exit_route(
     }
 }
 
-/// One connect, from a dial-first wake to its session's exit: the facts [`exit_route`]
-/// reads, kept in one place so a shell holds this and tracks none of them itself. Our own
-/// kill is on the session's [`CancelHandle`](crate::orchestrate::CancelHandle) and reaches
-/// [`ConnectAttempt::on_exit`] inside the outcome.
+/// The facts [`exit_route`] reads for a [`Connect`]: its armed wake and what its last dial
+/// named. Our own kill is on the session's [`CancelHandle`](crate::orchestrate::CancelHandle)
+/// and reaches [`ConnectAttempt::on_exit`] inside the outcome.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConnectAttempt {
+struct ConnectAttempt {
     /// The host a dial-first wake went out to, until a session is ready or exits.
     wake: Option<HostTarget>,
     /// The dial pins an advertised fingerprint, which a ready session proves.
@@ -426,14 +425,14 @@ pub struct ConnectAttempt {
 
 impl ConnectAttempt {
     /// A dial-first wake went out to `host`: only its failed dial falls into wake-and-wait.
-    pub fn arm_wake(&mut self, host: &HostTarget) {
+    fn arm_wake(&mut self, host: &HostTarget) {
         self.wake = Some(host.clone());
     }
 
     /// A session is about to dial. `tofu`: it pins an advertised fingerprint. `profile` is
     /// the one it names. `redial` marks the one retry after a `PROFILE_UNKNOWN` refusal.
     /// `unlock`: the dial carries a profile unlock.
-    pub fn dial(&mut self, tofu: bool, profile: Option<&str>, redial: bool, unlock: bool) {
+    fn dial(&mut self, tofu: bool, profile: Option<&str>, redial: bool, unlock: bool) {
         self.tofu = tofu;
         self.profile = profile.map(str::to_string);
         self.retried = redial;
@@ -442,21 +441,21 @@ impl ConnectAttempt {
 
     /// The session is streaming, so the host answered and no later exit is the asleep case.
     /// `true`: the dial trusted its pin on first use, and the caller saves it now.
-    pub fn on_ready(&mut self) -> bool {
+    fn on_ready(&mut self) -> bool {
         self.wake = None;
         self.ready = true;
         self.tofu
     }
 
     /// What the host holding this dial with `Pending` means ([`crate::unlock::pending`]).
-    pub fn on_pending(&self) -> crate::unlock::Pending {
+    fn on_pending(&self) -> crate::unlock::Pending {
         crate::unlock::pending(self.unlock && !self.ready)
     }
 
     /// The session that dialed `host` is gone: where its exit leads. Every exit ends the
     /// attempt. An armed wake counts only for the host it went out to, matched by pin, or by
     /// address when either side has none.
-    pub fn on_exit(
+    fn on_exit(
         &mut self,
         host: &HostTarget,
         outcome: &ConnectOutcome,

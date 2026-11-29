@@ -28,7 +28,7 @@ impl AppModel {
             return self.unlock_prompt(req, fp_hex, row.clone(), redial, error, sender);
         }
         sender.input(AppMsg::StartSession {
-            req,
+            key: req.card_key(),
             fp_hex,
             tofu: false,
             dial: WhoPlays {
@@ -129,7 +129,7 @@ impl AppModel {
             };
             let msg = match made {
                 Ok(u) => AppMsg::StartSession {
-                    req: req.clone(),
+                    key: req.card_key(),
                     fp_hex: fp_hex.clone(),
                     tofu: false,
                     dial: WhoPlays {

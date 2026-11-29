@@ -52,7 +52,7 @@ use hosts::HostRef;
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::discovery::{self, Adverts};
 use pf_client_core::gamepad::GamepadService;
-use pf_client_core::orchestrate::{self, ConnectRequest, HostTarget};
+use pf_client_core::orchestrate::{self, Connect, ConnectRequest, HostTarget};
 use pf_client_core::settings::GamepadUi;
 use pf_client_core::start;
 use pf_fluent::motion::Tween;
@@ -120,6 +120,11 @@ pub(crate) fn saved<R, E: std::fmt::Display>(
 #[derive(Default)]
 pub(crate) struct Shared {
     pub(crate) target: Mutex<ConnectRequest>,
+    /// The connect a page holds while the player decides: the Trust page's, the Pair page's
+    /// when its pairing goes on into a connect, and the parked wake's.
+    pub(crate) connect: Mutex<Option<Connect>>,
+    /// The Pair page offers a request for access beside the PIN, as its opener said.
+    pub(crate) pair_request: AtomicBool,
     /// Forces the app's single LAN browse to re-query — the hosts page's Scan again. Installed by
     /// `browse_hosts`; `None` until then (and if the browse never started, in which case Scan
     /// again is simply inert rather than a second, competing browse).
@@ -1136,7 +1141,7 @@ fn open_start_screen(svc: &Svc) {
                     pf_client_core::trust::local::is_this_device(fp)
                 });
                 if !here {
-                    connect::initiate_waking(&ctx, target, &ss, &st);
+                    connect::initiate(&ctx, target, true, &ss, &st);
                 }
             })
             .ok();
@@ -1269,7 +1274,7 @@ fn route_link(
             let name = u.name.clone().unwrap_or_else(|| u.addr.clone());
             // A link carries no mgmt port (nor a MAC), so those stay unknown until an advert
             // teaches them — same fallback as the hand-added case.
-            *ctx.shared.target.lock().unwrap() = ConnectRequest {
+            let req = ConnectRequest {
                 host: HostTarget::claimed(&u),
                 preset: u.preset.clone(),
                 launch: u.launch.clone(),
@@ -1278,7 +1283,9 @@ fn route_link(
                 ..ConnectRequest::default()
             };
             set_status.call(desktop::desktop_link_unpaired_host(&name));
-            set_screen.call(Screen::Pair);
+            let request = pair::route_offers(&req);
+            let connect = Connect::start(req.clone(), false, false).0;
+            pair::open(ctx, req, Some(connect), request, set_screen);
         }
         Ok(PlanOutcome::Unsupported(route)) => {
             refuse(client::link_route_unsupported(route.as_str()))
@@ -1333,9 +1340,6 @@ fn dial_link(
             // of erroring — exactly what clicking its tile would do. The link's `launch=` id
             // rides the request to the session (`--launch`).
             let (ctx, ss, st) = (&svc.ctx, &svc.set_screen, &svc.set_status);
-            match wake {
-                true => connect::initiate_waking(ctx, target, ss, st),
-                false => connect::initiate(ctx, target, ss, st),
-            }
+            connect::initiate(ctx, target, wake, ss, st);
         });
 }

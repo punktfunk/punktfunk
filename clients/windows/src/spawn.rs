@@ -6,7 +6,7 @@
 //! navigation closure.
 
 use pf_client_core::orchestrate::{
-    self, CancelHandle, ConnectOutcome, ConnectPlan, ConnectRequest, SessionEvent, WhoPlays,
+    self, CancelHandle, ConnectOutcome, ConnectPlan, DialSpec, SessionEvent,
 };
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use std::os::windows::process::CommandExt as _;
@@ -32,30 +32,27 @@ pub(crate) fn log_hint() -> String {
         .unwrap_or_else(|| "client.log".into())
 }
 
-/// Spawn the session binary for one dial of `req`, `fp_hex` the pin it dials, and feed its
-/// lifecycle to `on_event` from a reader thread. `slot` is the handle Disconnect/Cancel kill.
-/// The plan is [`ConnectPlan::for_dial`]'s; `dial.unlock` goes to the child's stdin and is
-/// wiped before this returns. `Err` = the spawn itself failed (binary missing?), or the host
-/// is this device's own, which is never streamed — surfaced as a connect error by the caller.
+/// Spawn the session binary for one dial of a connect and feed its lifecycle to `on_event`
+/// from a reader thread. `slot` is the handle Disconnect/Cancel kill. The plan is
+/// [`ConnectPlan::for_dial`]'s; the dial's unlock goes to the child's stdin and is wiped
+/// before this returns. `Err` = the spawn itself failed (binary missing?), or the host is this
+/// device's own, which is never streamed — surfaced as a connect error by the caller.
 ///
 /// The argv and the `--resolved-spec` come from [`orchestrate::session_command`], so this
 /// shell's sessions run from the same effective (preset-aware) settings as every other one.
 pub(crate) fn spawn_session(
-    req: ConnectRequest,
-    fp_hex: String,
-    tofu: bool,
-    dial: WhoPlays,
+    dial: DialSpec,
     slot: CancelHandle,
     on_event: impl FnMut(SpawnEvent) + Send + 'static,
 ) -> Result<(), String> {
-    let label = format!("{}:{}", req.host.addr, req.host.port);
-    let Some(mut plan) = ConnectPlan::for_dial(&req, &fp_hex, tofu, &dial) else {
+    let label = format!("{}:{}", dial.req.host.addr, dial.req.host.port);
+    let Some(mut plan) = ConnectPlan::for_dial(&dial) else {
         tracing::info!(host = %label, "stream to this device's own host refused");
         return Err(pf_l10n::client::error_local_nothing_to_stream().to_string());
     };
     plan.connect_timeout_secs = Some(orchestrate::DEFAULT_CONNECT_TIMEOUT_SECS);
     let (cmd, spec_path) = orchestrate::session_command(&plan);
-    spawn(cmd, spec_path, &label, slot, dial.unlock, on_event)
+    spawn(cmd, spec_path, &label, slot, dial.who.unlock, on_event)
 }
 
 /// Spawn the session binary in `--browse` mode: the console home, in the session window —

@@ -804,9 +804,9 @@ fn pairing_group(
             {
                 let (svc, target) = (svc.clone(), target.clone());
                 move || {
-                    *svc.ctx.shared.target.lock().unwrap() = target.clone();
                     svc.set_status.call(String::new());
-                    svc.set_screen.call(Screen::Pair);
+                    let request = super::pair::route_offers(&target);
+                    super::pair::open(&svc.ctx, target.clone(), None, request, &svc.set_screen);
                 }
             },
         ),
