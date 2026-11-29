@@ -33,8 +33,6 @@ const CARD_GAP: f64 = 12.0;
 const TILE: f64 = 44.0;
 const PAD: f64 = 14.0;
 const INFO_WIDTH: f64 = 36.0;
-/// The card's corners: the tile's plus the padding between them, so the curves run parallel.
-const CARD_RADIUS: f64 = TILE * TILE_CORNER + PAD;
 
 /// Which saved record a per-host action means. NOT the fingerprint: a host added by address
 /// has none, and keying on `""` matched the first such record. `addr`/`port` are the fallback
@@ -296,26 +294,25 @@ fn tile_badge(face: impl Into<View>) -> View {
 }
 
 /// What one card shows: a saved host's or a found one's.
-struct Face<'a> {
-    name: &'a str,
-    os: &'a str,
-    tile: Tile,
+pub(super) struct Face<'a> {
+    pub(super) name: &'a str,
+    pub(super) os: &'a str,
+    pub(super) tile: Tile,
     /// Under the name: the status with the preset chip whole at its end, or the address.
-    line: View,
+    pub(super) line: View,
     /// The default host's star, after its name.
-    star: bool,
-    profile: Option<View>,
+    pub(super) star: bool,
+    pub(super) profile: Option<View>,
     /// address:port, on hover.
-    tooltip: String,
+    pub(super) tooltip: String,
     /// Found on the network and not saved: no fill until the pointer is over it.
-    found: bool,
+    pub(super) found: bool,
 }
 
-/// The card's chrome as a WinUI button's resources: corners concentric with the tile's, and a
-/// hairline that lifts with the fill under the pointer. High contrast keeps the system button.
+/// The card's chrome as a WinUI button's resources: a card's corners, and a hairline that
+/// lifts with the fill under the pointer. High contrast keeps the system button.
 fn card_chrome(pal: &Palette, found: bool) -> ResourceOverrides {
-    let corners =
-        ResourceOverrides::new().set("ControlCornerRadius", CornerRadius::uniform(CARD_RADIUS));
+    let corners = corners(RADIUS_CARD);
     let (Brush::Solid(line), Brush::Solid(lift)) =
         (pal.get(Token::DividerStroke), pal.get(Token::SurfaceStroke))
     else {
@@ -336,7 +333,7 @@ fn card_chrome(pal: &Palette, found: bool) -> ResourceOverrides {
 /// the tile, so the tile's inset is the same on three sides. `info` is the trailing ⓘ, a
 /// SIBLING of the button so a click on it never also connects; `menu` opens on a right-click,
 /// a long press or Shift+F10.
-fn host_card(
+pub(super) fn host_card(
     pal: &Palette,
     face: Face,
     click: impl Fn() + 'static,
@@ -1100,13 +1097,13 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
         }
         for (band, cards) in bands {
             // An ungrouped list is the page's own subject and needs no heading.
-            body.extend(band.map(|b| section(pal, &b.label())));
+            body.extend(band.map(|b| group_heading(&b.label())));
             body.push(tile_grid(cards, cols, CARD_GAP));
         }
     }
 
     if !found.is_empty() {
-        body.push(section(pal, client::hosts_section_discovered()));
+        body.push(group_heading(client::hosts_section_discovered()));
         let cards = found.iter().map(|e| discovered_card(props, e)).collect();
         body.push(tile_grid(cards, cols, CARD_GAP));
     }
@@ -1115,33 +1112,32 @@ fn hosts_page(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) ->
         .into()
 }
 
-/// One field of a sheet: its label over a box that keeps what is typed in `draft`. It shows
-/// the live text, so a render while someone types leaves their typing alone.
-pub(super) fn sheet_field(pal: &Palette, label: &str, draft: &Draft<String>, hint: &str) -> View {
+/// The width of the Add host sheet's port box: five digits.
+const PORT_WIDTH: f64 = 104.0;
+
+/// One field of a sheet: a box under its label, the box's name for a screen reader too, that
+/// keeps what is typed in `draft`. It shows the live text, so a render while someone types
+/// leaves their typing alone.
+fn sheet_field(label: &str, draft: &Draft<String>, hint: &str) -> TextBox {
     let live = draft.live.clone();
-    vstack((
-        muted(pal, label)
-            .font_size(12.0)
-            .horizontal_alignment(HorizontalAlignment::Left),
-        TextBox::new()
-            .text(&*draft.live.borrow())
-            .placeholder_text(hint)
-            .on_text_changed(move |t: Rc<str>| *live.borrow_mut() = t.to_string()),
-    ))
-    .spacing(4.0)
-    .into()
+    TextBox::new()
+        .header(label)
+        .text(&*draft.live.borrow())
+        .placeholder_text(hint)
+        .on_text_changed(move |t: Rc<str>| *live.borrow_mut() = t.to_string())
 }
 
-/// "Add host": name, address, port and Wake-on-LAN MAC. Add saves the host and dials nothing,
-/// so a host can be added while it is off; its card's first click runs the trust gate. What
-/// the fields refuse shows under them and the sheet stays up.
+/// "Add host": the name, the address beside its port, and the Wake-on-LAN MAC. Add, or Enter
+/// in a field, saves the host and dials nothing, so a host can be added while it is off; its
+/// card's first click runs the trust gate. What the fields refuse shows under them and the
+/// sheet stays up.
 fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) -> View {
     if !props.show_add {
         return Border::new().into();
     }
     let (svc, pal) = (&props.svc, &props.svc.pal);
     let d = &page.add;
-    let add = {
+    let add: Rc<dyn Fn()> = {
         let (svc, sa, refuse) = (svc.clone(), props.set_show_add.clone(), refuse.clone());
         let (name, addr, port, mac) = (
             d.name.live.clone(),
@@ -1149,7 +1145,7 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
             d.port.live.clone(),
             d.mac.live.clone(),
         );
-        move || {
+        Rc::new(move || {
             let edit = match HostEdit::parse(&addr.borrow(), &port.borrow(), &mac.borrow()) {
                 Ok(edit) => HostEdit {
                     name: Some(name.borrow().trim().to_string()),
@@ -1167,35 +1163,51 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
             sa.call(false);
             svc.bump_hosts.call(());
             svc.report(Ok(desktop::desktop_hosts_added_click(&shown)));
-        }
+        })
     };
-    let mut body: Vec<View> = vec![
-        text(client::hosts_add_title())
-            .font_size(20.0)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .into(),
-        muted(pal, client::hosts_add_hint())
-            .text_wrapping(TextWrapping::Wrap)
-            .into(),
+    let address = Grid::new()
+        .children((
+            sheet_field(
+                client::hosts_field_address(),
+                &d.addr,
+                client::hosts_field_address_placeholder(),
+            )
+            .grid_column(0),
+            sheet_field(client::hosts_field_port(), &d.port, "").grid_column(1),
+        ))
+        .columns([GridLength::STAR, GridLength::Pixel(PORT_WIDTH)])
+        .column_spacing(12.0);
+    let fields = vstack((
         sheet_field(
-            pal,
             client::hosts_field_name(),
             &d.name,
             client::hosts_field_name_placeholder(),
         ),
+        address,
         sheet_field(
-            pal,
-            client::hosts_field_address(),
-            &d.addr,
-            client::hosts_field_address_placeholder(),
-        ),
-        sheet_field(pal, client::hosts_field_port(), &d.port, ""),
-        sheet_field(
-            pal,
             client::hosts_field_mac(),
             &d.mac,
             client::hosts_field_mac_placeholder(),
         ),
+    ))
+    .spacing(12.0);
+    let on_enter = add.clone();
+    let mut body: Vec<View> = vec![
+        sheet_title(client::hosts_add_title()),
+        muted(pal, client::hosts_add_hint())
+            .text_wrapping(TextWrapping::Wrap)
+            .into(),
+        Border::new()
+            .content(fields)
+            .margin(edges(0.0, 4.0, 0.0, 0.0))
+            .on_preview_key_down(RoutedCallback::new(move |k: KeyEventInfo| {
+                let enter = k.key == VirtualKey::ENTER;
+                if enter {
+                    on_enter();
+                }
+                enter
+            }))
+            .into(),
     ];
     if !page.refused.is_empty() {
         body.push(
@@ -1207,21 +1219,18 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
                 .into(),
         );
     }
-    body.push(
-        hstack((
-            icon_button("plus", client::hosts_add_confirm())
-                .style(ButtonStyle::Accent)
-                .on_click(add),
-            button(common::common_cancel()).on_click({
+    body.push(sheet_actions(vec![
+        icon_button("plus", client::hosts_add_confirm())
+            .style(ButtonStyle::Accent)
+            .on_click(move || add())
+            .into(),
+        button(common::common_cancel())
+            .on_click({
                 let sa = props.set_show_add.clone();
                 move || sa.call(false)
-            }),
-        ))
-        .spacing(8.0)
-        .horizontal_alignment(HorizontalAlignment::Right)
-        .margin(edges(0.0, 6.0, 0.0, 0.0))
-        .into(),
-    );
+            })
+            .into(),
+    ]));
     let sa = props.set_show_add.clone();
     sheet(
         pal,

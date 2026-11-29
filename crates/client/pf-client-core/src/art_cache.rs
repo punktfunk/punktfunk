@@ -21,8 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::library::ART_MAX_BYTES;
 
-/// 128 MiB. A 1 000-title library of ~100 KB posters fits.
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// 1 GiB ≈ 1 500 covers: box art runs 0.5–3 MB a title. A shell that draws a cover from
+/// its file ([`path_of`]) shows none for one evicted while its page is up, so the budget
+/// has to hold a whole library.
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// New bytes that earn a directory walk. An eighth of the budget: eight walks to
 /// turn the cache over, against one per poster if every store pruned.
@@ -134,7 +136,7 @@ fn store_in(dir: &Path, url: &str, bytes: &[u8]) -> bool {
 }
 
 /// Drop entries oldest-mtime first until the directory fits `budget`. Taking the
-/// budget keeps the test off a 128 MiB write.
+/// budget keeps the test off a write that size.
 fn prune(dir: &Path, budget: u64) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;

@@ -92,19 +92,18 @@ fn rename(id: &str, name: String) -> std::result::Result<(), impl std::fmt::Disp
 /// The Edit-preset [`sheet`]. Every control in it commits in place, exactly like the settings
 /// rows, so the sheet needs no draft state and Save only closes it. The one deferred repaint
 /// is the preset NAME: renaming commits as you type, but the bar's scope menu refreshes on
-/// close (one revision bump), so it is not rebuilt under the user mid-keystroke.
+/// close (one revision bump), so it is not rebuilt under the user mid-keystroke. `progress`
+/// is the sheet's entrance (0 → 1).
 pub(super) fn edit_preset_modal(
     cx: &Cx,
     preset: Option<&StreamPreset>,
     set_scope: &AsyncSetState<String>,
     set_delete: &AsyncSetState<Option<String>>,
     set_edit: &AsyncSetState<bool>,
+    progress: f64,
 ) -> View {
     let (rev, set_rev, pal) = (cx.rev, cx.set_rev, cx.pal);
-    let mut rows: Vec<View> = vec![text(client::preset_edit_title())
-        .font_size(20.0)
-        .font_weight(FontWeight::BOLD)
-        .into()];
+    let mut rows: Vec<View> = vec![sheet_title(client::preset_edit_title())];
     if let Some(preset) = preset {
         let (id, set_status) = (preset.id.clone(), cx.set_status.clone());
         rows.push(
@@ -165,20 +164,21 @@ pub(super) fn edit_preset_modal(
         }
     };
     let save = close_sheet.clone();
-    buttons.push(
+    buttons.insert(
+        0,
         icon_button("save", common::common_save())
             .style(ButtonStyle::Accent)
             .on_click(save)
             .into(),
     );
-    rows.push(
-        hstack(buttons)
-            .spacing(8.0)
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .margin(edges(0.0, 6.0, 0.0, 0.0))
-            .into(),
-    );
-    sheet(pal, vstack(rows).spacing(12.0), 420.0, 1.0, close_sheet)
+    rows.push(sheet_actions(buttons));
+    sheet(
+        pal,
+        vstack(rows).spacing(12.0),
+        420.0,
+        progress,
+        close_sheet,
+    )
 }
 
 /// What a row of the scope menu does.

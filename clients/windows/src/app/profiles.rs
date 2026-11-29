@@ -445,10 +445,12 @@ fn quiet(pal: &Palette, line: String) -> View {
 }
 
 /// The seat wait overlay, in its own root slot: the line, the host's detail and Cancel.
+/// `progress` is the sheet's entrance (0 → 1).
 pub(crate) fn seat_slot(
     pal: &Palette,
     wait: &Option<SeatWait>,
     set_seat: &AsyncSetState<Option<SeatWait>>,
+    progress: f64,
 ) -> View {
     let Some(w) = wait else {
         return Border::new().into();
@@ -460,11 +462,7 @@ pub(crate) fn seat_slot(
             .height(32.0)
             .horizontal_alignment(HorizontalAlignment::Left)
             .into(),
-        text(&w.title)
-            .font_size(20.0)
-            .font_weight(FontWeight::BOLD)
-            .text_wrapping(TextWrapping::Wrap)
-            .into(),
+        sheet_title(&w.title),
     ];
     if let Some(detail) = &w.detail {
         body.push(quiet(pal, detail.clone()));
@@ -477,29 +475,23 @@ pub(crate) fn seat_slot(
         }
     };
     let click = cancel.clone();
-    body.push(
-        button(common::common_cancel())
-            .on_click(click)
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .into(),
-    );
-    sheet(pal, vstack(body).spacing(14.0), 640.0, 1.0, cancel)
+    body.push(sheet_actions(vec![button(common::common_cancel())
+        .on_click(click)
+        .into()]));
+    sheet(pal, vstack(body).spacing(14.0), 640.0, progress, cancel)
 }
 
-/// The picker overlay, in its own root slot.
+/// The picker overlay, in its own root slot. `progress` is the sheet's entrance (0 → 1).
 pub(crate) fn picker_slot(
     pal: &Palette,
     ask: &Option<PickerAsk>,
     set_picker: &AsyncSetState<Option<PickerAsk>>,
+    progress: f64,
 ) -> View {
     let Some(a) = ask else {
         return Border::new().into();
     };
-    let mut body: Vec<View> = vec![text(client::profile_title(&a.host))
-        .font_size(20.0)
-        .font_weight(FontWeight::BOLD)
-        .text_wrapping(TextWrapping::Wrap)
-        .into()];
+    let mut body: Vec<View> = vec![sheet_title(&client::profile_title(&a.host))];
     if let Some(gone) = &a.gone {
         body.push(quiet(pal, client::profile_gone(gone)));
     }
@@ -537,11 +529,8 @@ pub(crate) fn picker_slot(
         }
     };
     let click = cancel.clone();
-    body.push(
-        button(close_label)
-            .on_click(click)
-            .horizontal_alignment(HorizontalAlignment::Right)
-            .into(),
-    );
-    sheet(pal, vstack(body).spacing(14.0), 640.0, 1.0, cancel)
+    body.push(sheet_actions(vec![button(close_label)
+        .on_click(click)
+        .into()]));
+    sheet(pal, vstack(body).spacing(14.0), 640.0, progress, cancel)
 }

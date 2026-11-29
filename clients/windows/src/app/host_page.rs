@@ -266,7 +266,9 @@ fn field_box(
 }
 
 /// A row that is a button: what it does on the left, its mark on the right. A `danger` row
-/// reads in the critical colour.
+/// reads in the critical colour. The button fills the row with square corners, so its fill
+/// under the pointer reaches the card's edge and the card rounds it; with the button's own
+/// border and padding (1 + 11, 5 and 6) the margin gives the insets and height of [`row`].
 fn action_row(
     pal: &Palette,
     title: &str,
@@ -306,15 +308,15 @@ fn action_row(
                 ))
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(16.0)
-                .margin(edges(1.0, 5.0, 1.0, 5.0))
-                .min_height(34.0),
+                .margin(edges(4.0, 6.0, 4.0, 5.0))
+                .min_height(32.0),
         )
         .style(ButtonStyle::Subtle)
+        .resource_overrides(corners(0.0))
         .horizontal_alignment(HorizontalAlignment::Stretch)
         .horizontal_content_alignment(HorizontalAlignment::Stretch)
         .is_enabled(enabled)
         .on_click(click)
-        .margin(uniform(4.0))
         .into()
 }
 
