@@ -264,8 +264,7 @@ pub(crate) mod tests {
         assert_eq!(out[0].key, "id-2");
     }
 
-    /// The rows of a host list. Where the GTK shell, the WinUI shell and the console built them
-    /// differently, the comment names what each did and the verdict of the design's flow table.
+    /// The rows of a host list, as the GTK shell, the WinUI shell and the console all draw them.
     #[test]
     fn host_entries_table() {
         let (desk, other_os, den) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
@@ -319,8 +318,7 @@ pub(crate) mod tests {
 
         // A saved host and its advert are one row, a moved one too: the pin decides. The other
         // OS at one address is a second row (46022b717a). Saved hosts keep store order; the
-        // unsaved follow by name whatever its case, as the console and `host-row-vectors.json`
-        // sort them (the shells sort by case: accident).
+        // unsaved follow by name whatever its case, as `host-row-vectors.json` sorts them.
         assert_eq!(keys, [&desk, "10.0.0.3:9777", &den, &other_os]);
         let (desk_row, typed, alpha, zeta) = (&rows[0], &rows[1], &rows[2], &rows[3]);
         assert!(desk_row.record.is_some() && zeta.record.is_none());
@@ -330,8 +328,7 @@ pub(crate) mod tests {
         );
 
         // The management port and the OS: the advert of the same host, else the record, never
-        // the advert of another pin at that address (B3). The console and the GTK shell took
-        // the advert's port; the WinUI shell the record's alone (accident, row 8).
+        // the advert of another pin at that address.
         assert_eq!(desk_row.host.mgmt_port, Some(47993));
         assert_eq!(typed.host.mgmt_port, Some(47992));
         assert_eq!(zeta.host.mgmt_port, Some(47991));
@@ -354,7 +351,7 @@ pub(crate) mod tests {
             "the record's, not the other OS's"
         );
 
-        // `online` is the sweep's answer for the row's key, saved or not (P4; b7d5c66,
+        // `online` is the sweep's answer for the row's key, saved or not (b7d5c66,
         // 8b417c4258): an advert alone is no presence.
         let online: Vec<bool> = rows.iter().map(|r| r.online).collect();
         assert_eq!(online, [true, false, true, false]);
@@ -363,7 +360,7 @@ pub(crate) mod tests {
         assert!(alpha.pair_optional && !typed.pair_optional && !zeta.pair_optional);
 
         // This device's own host is marked, saved or advertised. The console marks both; the
-        // shells' found cards don't read it (accident, row 3).
+        // shells' found cards don't read it.
         let local: Vec<bool> = rows.iter().map(|r| r.local).collect();
         assert_eq!(local, [false, false, true, false]);
     }

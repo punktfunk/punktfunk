@@ -821,8 +821,8 @@ pub(crate) mod tests {
     /// ([`TrustRoute::offers_request`]): a host without a pin that parses pairs by PIN
     /// (120f6dd188), and a changed fingerprint pairs by PIN alone (ddb45b6380). The GTK shell
     /// reads the rule in its dialog for a host that needs pairing, the only one with a request.
-    /// The WinUI pair page reads it on every route (P2). The console's pair screen offers one
-    /// for any pin, after a changed fingerprint too: an accident its own run fixes (P2).
+    /// The WinUI pair page reads it on every route. The console's pair screen offers one for
+    /// any pin, after a changed fingerprint too.
     #[test]
     fn pairing_offer_table() {
         use TrustRoute::*;

@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(names, ["new", "Zed"]);
     }
 
-    /// An unsaved host that did not answer the sweep stays listed and reads Offline (P4); a
+    /// An unsaved host that did not answer the sweep stays listed and reads Offline; a
     /// click on it never wakes it, MAC or not.
     #[test]
     fn an_unsaved_host_that_does_not_answer_reads_offline() {

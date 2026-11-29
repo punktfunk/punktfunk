@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     /// The star and the host page's switch mark the host the player chose, never the only paired
-    /// host nobody chose (B8), nor a record without an id.
+    /// host nobody chose, nor a record without an id.
     #[test]
     fn the_default_is_the_host_a_player_chose() {
         let k = host(true, false, false);

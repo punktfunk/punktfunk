@@ -209,7 +209,7 @@ mod tests {
     }
 
     /// A found card pairs first unless its advert says `optional`, an advert with no pairing
-    /// word included (P5), and draws asleep while its host does not answer.
+    /// word included, and draws asleep while its host does not answer.
     #[test]
     fn a_found_card_pairs_unless_it_trusts_first_use() {
         let found = |optional, answered| {

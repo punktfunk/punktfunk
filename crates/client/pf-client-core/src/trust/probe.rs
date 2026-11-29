@@ -238,7 +238,7 @@ mod tests {
     }
 
     /// A host that keeps its address is asked there alone, so it reads Offline while that
-    /// address is dead even when it answers at one it left (B2). One that moves is found there.
+    /// address is dead even when it answers at one it left. One that moves is found there.
     #[test]
     fn a_kept_address_is_asked_alone() {
         let kept = KnownHost {
@@ -261,7 +261,7 @@ mod tests {
     }
 
     /// A sweep asks each saved host with an address as it is saved, keep-address and all, and
-    /// every advert no saved host matches: an unsaved host is online only when it answers (P4).
+    /// every advert no saved host matches: an unsaved host is online only when it answers.
     #[test]
     fn a_sweep_asks_records_as_saved_and_adverts_no_record_matches() {
         let kept = KnownHost {
