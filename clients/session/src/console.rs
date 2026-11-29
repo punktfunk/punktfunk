@@ -32,7 +32,7 @@ use pf_console_ui::{
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
 use punktfunk_core::input::gamepad as wire;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1849,7 +1849,9 @@ fn stream_port(fp_hex: &str) -> u16 {
 /// `(port, mgmt)`: the stream port the management tunnel tries first, then the HTTPS port.
 /// `profile`: the library as that profile plays it. `macs`, given with Auto-wake on, wake the
 /// host and keep it asked across its boot. A cached shelf outranks a failure: the titles stay,
-/// marked offline, and a launch wakes and dials the host on its own.
+/// marked offline, and a launch wakes and dials the host on its own. A live shelf is then
+/// watched ([`library::watch_shelf`]) until a newer fetch owns the model: each change replaces
+/// the titles in place and fetches posters for the new ones.
 fn spawn_fetch(
     shared: LibraryShared,
     addr: String,
@@ -1875,7 +1877,7 @@ fn spawn_fetch(
             let wake = !host.mac.is_empty();
             // The titles the covers are for: the host's, else the cached ones a silent host left.
             let mut shelf = Vec::new();
-            library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
+            let seq = library::open_shelf(&host, profile.as_deref(), &identity, wake, |step| {
                 if !mine() {
                     return false;
                 }
@@ -1907,22 +1909,53 @@ fn spawn_fetch(
                 true
             });
             let base = library::base_url(&addr, mgmt);
-            let jobs: VecDeque<(String, Vec<String>)> = (shelf.iter())
-                .map(|g| (g.id.clone(), g.art.poster_candidates(&base)))
-                .filter(|(_, candidates)| !candidates.is_empty())
-                .collect();
-            if jobs.is_empty() || !mine() {
+            if !push_posters(&shared, &host.api(&identity), &base, &shelf, &mine) {
                 return;
             }
-            let rx = library::spawn_art_fetch(host.api(&identity), jobs);
-            while let Ok((id, bytes)) = rx.recv_blocking() {
-                if !mine() {
-                    return;
-                }
-                shared.push_art(id, bytes);
-            }
+            let Some(since) = seq else {
+                return;
+            };
+            // `spawn_fetch` would begin a fetch, which ends this watch: a change only replaces
+            // the titles under the same request.
+            let mut shown: HashSet<String> = shelf.into_iter().map(|g| g.id).collect();
+            let profile = profile.as_deref();
+            library::watch_shelf(&host, profile, &identity, since, mine, |games| {
+                shared.set_games(&req, to_model(games));
+                let new: Vec<_> = (games.iter())
+                    .filter(|g| !shown.contains(&g.id))
+                    .cloned()
+                    .collect();
+                shown = games.iter().map(|g| g.id.clone()).collect();
+                push_posters(&shared, &host.api(&identity), &base, &new, &mine)
+            });
         })
         .ok()
+}
+
+/// Fetches the posters of `games` into the shared model, as they land. `false` once a newer
+/// fetch owns the model.
+fn push_posters(
+    shared: &LibraryShared,
+    api: &library::HostApi,
+    base: &str,
+    games: &[library::GameEntry],
+    mine: &dyn Fn() -> bool,
+) -> bool {
+    let jobs: VecDeque<(String, Vec<String>)> = (games.iter())
+        .map(|g| (g.id.clone(), g.art.poster_candidates(base)))
+        .filter(|(_, candidates)| !candidates.is_empty())
+        .collect();
+    if jobs.is_empty() {
+        return mine();
+    }
+    let rx = library::spawn_art_fetch(api.clone(), jobs);
+    while let Ok((id, bytes)) = rx.recv_blocking() {
+        if !mine() {
+            return false;
+        }
+        shared.push_art(id, bytes);
+    }
+    mine()
 }
 
 /// The wire catalog in the shell's own terms.
