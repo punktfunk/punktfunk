@@ -72,6 +72,8 @@ pub mod rumble;
 /// cbindgen:ignore
 pub mod search;
 pub mod session;
+/// cbindgen:ignore
+pub mod sse;
 pub mod stats;
 /// cbindgen:ignore
 pub mod time;

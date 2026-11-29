@@ -16,7 +16,6 @@
 
 use crate::events::{EventKind, HostEvent};
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, Read};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -127,11 +126,11 @@ fn tail(
     let games = (!seat.kind.is_owner())
         .then(|| games_of(seat.clone()))
         .flatten();
-    for (event, data) in frames(std::io::BufReader::new(body)) {
-        if event == "dropped" || event == "live" {
+    for frame in punktfunk_core::sse::frames(std::io::BufReader::new(body)) {
+        if frame.event == "dropped" || frame.event == "live" {
             continue;
         }
-        let Ok(ev) = serde_json::from_str::<HostEvent>(&data) else {
+        let Ok(ev) = serde_json::from_str::<HostEvent>(&frame.data) else {
             continue;
         };
         cursors
@@ -359,42 +358,6 @@ fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool
     super::forward_within(owner, call, timeout).is_some()
 }
 
-/// The most a seat's stream may send between two blank lines. A seat host runs as a guest, and
-/// the door's memory serves the whole box: past this the tail ends.
-const FRAME_LIMIT: u64 = 1 << 20;
-
-/// The `(event, data)` of each SSE frame in `reader`, in order. Ends with the stream, or at a
-/// frame longer than [`FRAME_LIMIT`].
-fn frames(mut reader: impl std::io::BufRead) -> impl Iterator<Item = (String, String)> {
-    std::iter::from_fn(move || {
-        let (mut event, mut data) = (String::new(), Vec::new());
-        let (mut raw, mut left) = (Vec::new(), FRAME_LIMIT);
-        loop {
-            raw.clear();
-            let n = (&mut reader).take(left).read_until(b'\n', &mut raw).ok()?;
-            if raw.last() != Some(&b'\n') {
-                return None;
-            }
-            left -= n as u64;
-            let line = std::str::from_utf8(&raw).ok()?;
-            let line = line.strip_suffix('\n').unwrap_or(line);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.is_empty() {
-                if event.is_empty() && data.is_empty() {
-                    left = FRAME_LIMIT;
-                    continue;
-                }
-                return Some((event, data.join("\n")));
-            }
-            if let Some(value) = line.strip_prefix("event:") {
-                event = value.trim().to_string();
-            } else if let Some(value) = line.strip_prefix("data:") {
-                data.push(value.strip_prefix(' ').unwrap_or(value).to_string());
-            }
-        }
-    })
-}
-
 /// How long a knock waits for the owner's host to come up before its hooks are skipped.
 const WAKE_WAIT: Duration = Duration::from_secs(120);
 
@@ -504,33 +467,6 @@ pub(crate) async fn relay_to_owner() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frames_split_on_the_blank_line_and_join_data_lines() {
-        let raw = "event: live\ndata: {\"live\":true}\n\nid: 7\nevent: library.changed\ndata: {\"a\":1,\ndata: \"b\":2}\n\n\n";
-        let got: Vec<_> = frames(std::io::Cursor::new(raw)).collect();
-        assert_eq!(
-            got,
-            vec![
-                ("live".to_string(), "{\"live\":true}".to_string()),
-                (
-                    "library.changed".to_string(),
-                    "{\"a\":1,\n\"b\":2}".to_string()
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_frame_past_the_limit_ends_the_stream() {
-        let long = "x".repeat(FRAME_LIMIT as usize);
-        let raw = format!("event: a\ndata: 1\n\ndata: {long}\n\nevent: b\ndata: 2\n\n");
-        let got: Vec<_> = frames(std::io::Cursor::new(raw)).collect();
-        assert_eq!(got, vec![("a".to_string(), "1".to_string())]);
-        let keep_alives = ":\n\n".repeat(FRAME_LIMIT as usize);
-        let raw = format!("{keep_alives}event: c\ndata: 3\n\n");
-        assert_eq!(frames(std::io::Cursor::new(raw)).count(), 1);
-    }
 
     /// What the door originates goes to the owner; what a seat originates comes to the door.
     /// A kind in both would come back around for good.
