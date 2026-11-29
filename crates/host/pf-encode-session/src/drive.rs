@@ -174,6 +174,8 @@ impl<'a> Drive<'a> {
             live,
             block_after,
             encoded: 0,
+            floor_cell: 0,
+            confirmed_cell: 0,
         }
     }
 
@@ -268,6 +270,10 @@ pub struct Drive<'a> {
     block_after: Option<u64>,
     /// Frames submitted, for [`block_if_armed`].
     encoded: u64,
+    /// The header's floor and confirmations cells as last applied. Zero is `None`, which is
+    /// also what a host that sends the ctl ops instead leaves there, so its ops stay in charge.
+    floor_cell: u64,
+    confirmed_cell: u64,
 }
 
 impl Drive<'_> {
@@ -319,10 +325,14 @@ impl Drive<'_> {
         }
     }
 
-    /// The `ENCODE_CTL` ops queued since the last turn, in order. An RFI the backend cannot
-    /// honour becomes a keyframe request, the host's own fallback. Either way the recovery
-    /// frame rides the next encode, and a still desktop composes none: the stash carries it.
+    /// The header's floor and confirmations cells ([`Self::apply_ack_cells`]), then the
+    /// `ENCODE_CTL` ops queued since the last turn, in order. The host stores the cells a tick
+    /// before the RFI they inform, so the RFI picks its anchor against them. An RFI the backend
+    /// cannot honour becomes a keyframe request, the host's own fallback. Either way the
+    /// recovery frame rides the next encode, and a still desktop composes none: the stash
+    /// carries it.
     fn drain_ctl(&mut self) {
+        self.apply_ack_cells();
         for op in self.session.take_ctl() {
             match op {
                 Ctl::RequestKeyframe => {
@@ -379,6 +389,28 @@ impl Drive<'_> {
                     self.drain_all();
                 }
             }
+        }
+    }
+
+    /// The floor and confirmations the host stored in the header since the last turn, each
+    /// applied only when it moved.
+    fn apply_ack_cells(&mut self) {
+        let acked = |cell| {
+            au::ack_from_cell(cell).map(|(last, mask)| pf_encode_win::Acked {
+                last: i64::from(last),
+                mask,
+            })
+        };
+        let section = &self.session.section;
+        let floor = section.load_u64(offset_of!(AuHeader, reference_floor));
+        if floor != self.floor_cell {
+            self.floor_cell = floor;
+            self.enc.set_reference_floor(acked(floor));
+        }
+        let confirmed = section.load_u64(offset_of!(AuHeader, confirmed));
+        if confirmed != self.confirmed_cell {
+            self.confirmed_cell = confirmed;
+            self.enc.note_confirmed(acked(confirmed));
         }
     }
 
