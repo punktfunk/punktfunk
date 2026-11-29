@@ -302,18 +302,19 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
     }
 }
 
-/// mTLS agent: client cert from `identity`, server checked by `pin`.
-/// `pin = None` is TOFU (accept any cert), same as the QUIC connect.
+/// mTLS agent: client cert from `identity`, server checked by `pin`. A host with no pin has
+/// no certificate to be checked against, so no call goes out to it: it fails as not paired.
 #[cfg(desktop)]
 pub fn agent(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<ureq::Agent, LibraryError> {
     use rustls::pki_types::pem::PemObject;
+    let pin = pin.ok_or(LibraryError::NotPaired)?;
     let bad =
         |what: &str, e: &dyn std::fmt::Display| LibraryError::Unreachable(format!("{what}: {e}"));
-    let builder = punktfunk_core::tls::pinned_builder(punktfunk_core::tls::PinVerify::new(pin))
-        .map_err(|e| bad("tls config", &e))?;
+    let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
+    let builder = punktfunk_core::tls::pinned_builder(verify).map_err(|e| bad("tls config", &e))?;
     let cert = rustls::pki_types::CertificateDer::from_pem_slice(identity.0.as_bytes())
         .map_err(|e| bad("client cert pem", &e))?;
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(identity.1.as_bytes())
@@ -1769,6 +1770,18 @@ mod tests {
             queue.pop().map(|j| j.id),
             Some(format!("t{}", ART_QUEUE_MAX - 1))
         );
+    }
+
+    /// A host with no pin has no certificate to be checked against: no call goes out, and the
+    /// caller reads it as not paired, whatever the identity holds.
+    #[cfg(desktop)]
+    #[test]
+    fn a_management_call_needs_the_hosts_pin() {
+        let identity = (String::new(), String::new());
+        assert!(matches!(
+            agent(&identity, None),
+            Err(LibraryError::NotPaired)
+        ));
     }
 
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that

@@ -144,8 +144,7 @@ pub fn headless_library(target: &str) -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     };
-    // `fetch_games` reads a `None` pin as "accept any certificate", so a host we cannot pin
-    // is refused rather than fetched unpinned.
+    // No pin, no fetch: core refuses the call too, as not paired. Here it says how to get one.
     let known = KnownHosts::load();
     let fp = arg_value("--fp");
     let saved = library_record(&known, fp.as_deref(), &addr);
