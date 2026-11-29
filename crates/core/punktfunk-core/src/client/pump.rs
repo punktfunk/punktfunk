@@ -80,14 +80,15 @@ impl ClientConn {
         }
     }
 
-    /// The next datagram the session logic reads; a kind it takes nothing from is skipped.
+    /// The payload of the next datagram the session logic reads, sharing quinn's buffer; a kind
+    /// it takes nothing from is skipped.
     pub(super) async fn read_datagram(
         &self,
-    ) -> std::result::Result<Vec<u8>, quinn::ConnectionError> {
+    ) -> std::result::Result<impl std::ops::Deref<Target = [u8]>, quinn::ConnectionError> {
         loop {
             let b = self.conn.read_datagram().await?;
             if let Some(p) = crate::quic::v2::dgram::client_payload(&b) {
-                return Ok(p.to_vec());
+                return Ok(b.slice_ref(p));
             }
         }
     }
