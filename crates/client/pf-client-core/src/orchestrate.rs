@@ -311,9 +311,13 @@ pub struct UnknownHost {
 pub enum PlanError {
     AmbiguousHost(String),
     UnresolvableHost(String),
-    PinConflict { host: String },
+    PinConflict {
+        host: String,
+    },
     UnknownPreset(String),
     AmbiguousPreset(String),
+    /// A browse link names no saved host: a shelf is only a saved host's.
+    HostNotSaved,
 }
 
 impl PlanError {
@@ -326,6 +330,7 @@ impl PlanError {
             PlanError::PinConflict { host } => pf_l10n::client::link_pin_conflict(host),
             PlanError::UnknownPreset(p) => pf_l10n::client::link_unknown_preset(p),
             PlanError::AmbiguousPreset(p) => pf_l10n::client::link_ambiguous_preset(p),
+            PlanError::HostNotSaved => pf_l10n::client::link_host_not_saved().into(),
         }
     }
 }
@@ -419,6 +424,115 @@ pub fn plan_from_link(
         }))),
         HostResolution::Ambiguous => Err(PlanError::AmbiguousHost(link.host_ref.clone())),
         HostResolution::Unresolvable => Err(PlanError::UnresolvableHost(link.host_ref.clone())),
+    }
+}
+
+/// What a link opens in a shell. A link never pairs and never trusts on its own, and only a
+/// pinned host named by its record id dials without a person's yes. Whether a session already
+/// holds the host stays the shell's to say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkStep {
+    /// Start `req`'s connect with its host read as asleep on `wake`. `confirm` holds the body
+    /// of the prompt a person answers first: the link named the host by something guessable.
+    Connect {
+        req: ConnectRequest,
+        wake: bool,
+        confirm: Option<String>,
+    },
+    /// An unknown or unpinned host: the PIN ceremony under the player's eyes, then `req`.
+    Pair(ConnectRequest),
+    /// This saved host's shelf. A shelf dials nothing, so a guessable name needs no prompt.
+    Browse(HostTarget),
+    Unsupported(Route),
+}
+
+/// The step a shell takes for `link`: [`plan_from_link`] as a request, and the browse route.
+/// A link's `preset=` is a one-off: it shapes this connect and rebinds nothing.
+pub fn link_step(
+    link: &DeepLink,
+    known: &KnownHosts,
+    catalog: &PresetsFile,
+    base: &Settings,
+) -> Result<LinkStep, PlanError> {
+    if link.route == Route::Browse {
+        return match crate::deeplink::resolve_host(link, known) {
+            HostResolution::Known(i) | HostResolution::Confirm(i) => {
+                Ok(LinkStep::Browse(HostTarget::from(&known.hosts[i])))
+            }
+            _ => Err(PlanError::HostNotSaved),
+        };
+    }
+    let connect = |plan: ConnectPlan, confirm: bool| LinkStep::Connect {
+        confirm: confirm.then(|| link_prompt(&plan)),
+        wake: plan.wake,
+        req: ConnectRequest {
+            host: plan.host,
+            launch: plan.launch,
+            preset: plan.preset_override,
+            profile: link.as_profile.clone(),
+            ..ConnectRequest::default()
+        },
+    };
+    Ok(match plan_from_link(link, known, catalog, base)? {
+        PlanOutcome::Connect(plan) => connect(*plan, false),
+        PlanOutcome::ConfirmConnect(plan) => connect(*plan, true),
+        PlanOutcome::ConfirmUnknown(u) => LinkStep::Pair(ConnectRequest {
+            host: HostTarget::claimed(&u),
+            launch: u.launch,
+            preset: u.preset,
+            profile: u.profile,
+            from_link: true,
+            ..ConnectRequest::default()
+        }),
+        PlanOutcome::Unsupported(route) => LinkStep::Unsupported(route),
+    })
+}
+
+/// The body of the prompt for a link that names a pinned host by its label or address. It
+/// names the host and the title, which tells a player's own shortcut from a link a web page
+/// handed them, and what the host set for that title.
+fn link_prompt(plan: &ConnectPlan) -> String {
+    let mut s = pf_l10n::client::link_confirm_asks(&plan.host.name, &plan.host.addr);
+    if let Some(id) = &plan.launch {
+        s.push_str("\n\n");
+        s.push_str(&pf_l10n::client::link_confirm_launch(id));
+    }
+    if let Some(line) = plan.overrides.as_ref().and_then(crate::library::host_line) {
+        s.push_str("\n\n");
+        s.push_str(&line);
+    }
+    s.push_str("\n\n");
+    s.push_str(pf_l10n::client::link_confirm_guessable());
+    s
+}
+
+/// Where a link's or a bare launch's connect goes once its host is settled.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Opens {
+    /// This device's own host is played on, never streamed: its shelf, which plays the
+    /// request's title. A shelf of this device pins no preset.
+    Shelf(ConnectRequest),
+    Connect(ConnectRequest),
+}
+
+/// Whether `req` opens this device's own shelf or dials. Blocks for the loopback look, so a
+/// shell calls it off its UI thread.
+pub fn opens(req: ConnectRequest) -> Opens {
+    opens_where(req, |port, fp| {
+        crate::trust::local::look_once(port, fp);
+        crate::trust::local::is_this_device(fp)
+    })
+}
+
+/// [`opens`], with `here` saying whether a pin at a port is this device's own host. A host
+/// with no pin is never asked.
+fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Opens {
+    match req.host.pin().is_some_and(|fp| here(req.host.port, fp)) {
+        true => Opens::Shelf(ConnectRequest {
+            preset: None,
+            ..req
+        }),
+        false => Opens::Connect(req),
     }
 }
 
@@ -1346,6 +1460,251 @@ mod tests {
                 other => panic!("{url}: expected a confirmation, got {other:?}"),
             }
         }
+    }
+
+    /// Where a link leads: a row per outcome of `plan_from_link` and per route, then the own-host
+    /// look a link's or a bare launch's dial begins with. Where the shells take a step apart, a
+    /// row holds each shell's answer: GTK, then WinUI.
+    #[test]
+    fn link_step_table() {
+        use crate::presets::StreamPreset;
+        let (pin, other) = ("a".repeat(64), "b".repeat(64));
+        let desk_id = "11111111-2222-4333-8444-555555555555";
+        let desk = host("Desk", "192.168.1.50", desk_id, &pin);
+        let couch = host(
+            "Couch",
+            "192.168.1.60",
+            "22222222-3333-4444-8555-666666666666",
+            "",
+        );
+        let den = KnownHost {
+            mac: vec![],
+            ..host(
+                "Den",
+                "192.168.1.70",
+                "44444444-5555-4666-8777-888888888888",
+                &other,
+            )
+        };
+        let twin = |addr: &str, id: &str| host("Twin", addr, id, "");
+        let known = KnownHosts {
+            hosts: vec![
+                desk.clone(),
+                couch.clone(),
+                den.clone(),
+                twin("192.168.1.61", "33333333-4444-4555-8666-777777777777"),
+                twin("192.168.1.62", "55555555-6666-4777-8888-999999999999"),
+            ],
+        };
+        let preset = |id: &str, name: &str| StreamPreset {
+            id: id.into(),
+            name: name.into(),
+            ..StreamPreset::new("")
+        };
+        let catalog = PresetsFile {
+            version: 1,
+            presets: vec![
+                preset("aaaaaaaaaaaa", "Night"),
+                preset("bbbbbbbbbbbb", "Dup"),
+                preset("cccccccccccc", "Dup"),
+            ],
+        };
+        let base = Settings {
+            auto_wake: true,
+            ..Settings::default()
+        };
+        let step = |url: &str| link_step(&deeplink::parse(url).unwrap(), &known, &catalog, &base);
+        let to = |h: &KnownHost, launch: Option<&str>| ConnectRequest {
+            host: HostTarget::from(h),
+            launch: launch.map(str::to_string),
+            ..ConnectRequest::default()
+        };
+        let connect = |req, wake, confirm: Option<&str>| -> Result<LinkStep, PlanError> {
+            let confirm = confirm.map(str::to_string);
+            Ok(LinkStep::Connect { req, wake, confirm })
+        };
+        let guess = "It names the host by its label or address, which anything that can open a \
+                     link could guess. Shortcuts made in Punktfunk name the host's id and connect \
+                     without asking.";
+        let asks = format!("A link asks to connect to Desk (192.168.1.50).\n\n{guess}");
+        let asks_title = format!(
+            "A link asks to connect to Desk (192.168.1.50).\n\nIt also asks the host to launch \
+             \u{201c}steam:570\u{201d}.\n\n{guess}"
+        );
+        let paired = |host, profile: Option<&str>| -> Result<LinkStep, PlanError> {
+            Ok(LinkStep::Pair(ConnectRequest {
+                host,
+                profile: profile.map(str::to_string),
+                from_link: true,
+                ..ConnectRequest::default()
+            }))
+        };
+        let titled = ConnectRequest {
+            preset: Some("Night".into()),
+            profile: Some("Kid".into()),
+            ..to(&desk, Some("steam:570"))
+        };
+        let studio = HostTarget::typed("Studio".into(), "10.0.0.9".into(), 7000).dialing(&other);
+        let couch_claimed = HostTarget::typed("Couch".into(), "192.168.1.60".into(), 9777);
+        for (case, url, want) in [
+            (
+                "a record id dials",
+                format!("punktfunk://connect/{desk_id}?launch=steam:570&preset=Night&as=Kid"),
+                connect(titled, true, None),
+            ),
+            (
+                "a host with no MAC dials without a wake",
+                "punktfunk://connect/44444444-5555-4666-8777-888888888888".into(),
+                connect(to(&den, None), false, None),
+            ),
+            (
+                "a label asks first",
+                "punktfunk://connect/Desk?launch=steam:570".into(),
+                connect(to(&desk, Some("steam:570")), true, Some(&asks_title)),
+            ),
+            (
+                "an address asks first",
+                "punktfunk://connect/192.168.1.50".into(),
+                connect(to(&desk, None), true, Some(&asks)),
+            ),
+            (
+                "a saved host with no pin pairs",
+                "punktfunk://connect/192.168.1.60?as=Kid".into(),
+                paired(couch_claimed, Some("Kid")),
+            ),
+            (
+                "an unknown host pairs, expecting the link's pin",
+                format!("punktfunk://connect/10.0.0.9:7000?name=Studio&fp={other}"),
+                paired(studio, None),
+            ),
+            (
+                "a wake link opens nothing",
+                "punktfunk://wake/Desk".into(),
+                Ok(LinkStep::Unsupported(Route::Wake)),
+            ),
+            (
+                "browse by record id",
+                format!("punktfunk://browse/{desk_id}"),
+                Ok(LinkStep::Browse(HostTarget::from(&desk))),
+            ),
+            (
+                "browse by label, with no prompt",
+                "punktfunk://browse/Desk".into(),
+                Ok(LinkStep::Browse(HostTarget::from(&desk))),
+            ),
+            (
+                "browse a saved host with no pin",
+                "punktfunk://browse/Couch".into(),
+                Ok(LinkStep::Browse(HostTarget::from(&couch))),
+            ),
+            (
+                "browse an unsaved host",
+                "punktfunk://browse/10.0.0.9".into(),
+                Err(PlanError::HostNotSaved),
+            ),
+            (
+                "browse an ambiguous label",
+                "punktfunk://browse/Twin".into(),
+                Err(PlanError::HostNotSaved),
+            ),
+            (
+                "a contradicted pin",
+                format!("punktfunk://connect/Desk?fp={other}"),
+                Err(PlanError::PinConflict {
+                    host: "Desk".into(),
+                }),
+            ),
+            (
+                "an ambiguous label",
+                "punktfunk://connect/Twin".into(),
+                Err(PlanError::AmbiguousHost("Twin".into())),
+            ),
+            (
+                "an id no record holds",
+                "punktfunk://connect/00000000-0000-4000-8000-000000000000".into(),
+                Err(PlanError::UnresolvableHost(
+                    "00000000-0000-4000-8000-000000000000".into(),
+                )),
+            ),
+            (
+                "an unknown preset",
+                format!("punktfunk://connect/{desk_id}?preset=Nope"),
+                Err(PlanError::UnknownPreset("Nope".into())),
+            ),
+            (
+                "an ambiguous preset",
+                format!("punktfunk://connect/{desk_id}?preset=Dup"),
+                Err(PlanError::AmbiguousPreset("Dup".into())),
+            ),
+        ] {
+            assert_eq!(step(&url), want, "{case}");
+        }
+
+        // The browse route: GTK opens the saved host's shelf, WinUI can't open browse links.
+        #[derive(Debug, PartialEq)]
+        enum Then {
+            Shelf,
+            Notice(String),
+        }
+        let shells: [fn(Result<LinkStep, PlanError>) -> Then; 2] = [
+            |s| match s {
+                Ok(LinkStep::Browse(_)) => Then::Shelf,
+                Ok(other) => panic!("not a browse step: {other:?}"),
+                Err(e) => Then::Notice(e.message()),
+            },
+            |_| Then::Notice(pf_l10n::client::link_route_unsupported("browse")),
+        ];
+        let unsupported = || Then::Notice(pf_l10n::client::link_route_unsupported("browse"));
+        let not_saved = Then::Notice(pf_l10n::client::link_host_not_saved().into());
+        for (url, want) in [
+            ("punktfunk://browse/Desk", [Then::Shelf, unsupported()]),
+            ("punktfunk://browse/10.0.0.9", [not_saved, unsupported()]),
+        ] {
+            assert_eq!(shells.map(|s| s(step(url))), want, "{url}: GTK, WinUI");
+        }
+
+        // The prompt names what the host set for the title as cached for who the plan plays
+        // as. GTK shows it as the plan resolved it; WinUI reads the cache again as the link's
+        // `as=` alone, and a link with none finds no cache.
+        let mut plan = ConnectPlan::resolve(&desk, Some("steam:570"), None, &catalog, &base);
+        plan.overrides = Some(GameOverrides {
+            lines: Some(1080),
+            ..GameOverrides::default()
+        });
+        let winui = |mut p: ConnectPlan| {
+            p.play_as(None);
+            p
+        };
+        let line = "\u{201d}.\n\nHost: 1080p\n\nIt names";
+        let shown = [plan.clone(), winui(plan)].map(|p| link_prompt(&p).contains(line));
+        assert_eq!(shown, [true, false], "the title's host line: GTK, WinUI");
+
+        // A dial first asks whether the host is this device's own: then its shelf opens on the
+        // title, with no preset. A host with no pin is not asked.
+        let here = |_: u16, fp: &str| fp == pin;
+        let ask = ConnectRequest {
+            preset: Some("aaaaaaaaaaaa".into()),
+            ..to(&desk, Some("steam:570"))
+        };
+        let shelf = ConnectRequest {
+            preset: None,
+            ..ask.clone()
+        };
+        assert_eq!(opens_where(ask, here), Opens::Shelf(shelf));
+        assert_eq!(
+            opens_where(to(&den, None), here),
+            Opens::Connect(to(&den, None))
+        );
+        let typed = ConnectRequest {
+            host: HostTarget::typed("Desk".into(), "192.168.1.50".into(), 9777),
+            ..ConnectRequest::default()
+        };
+        assert_eq!(
+            opens_where(typed.clone(), |_, _| panic!(
+                "a host with no pin is asked nothing"
+            )),
+            Opens::Connect(typed)
+        );
     }
 
     /// Spec round-trips. A field lost here is a setting the stream silently doesn't get.
