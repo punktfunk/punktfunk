@@ -237,22 +237,27 @@ pub fn collate<T: Collatable>(games: &[T], sort: SortKey, group_by: Option<Group
         }
     }
 
+    // One folded title per game, not two per comparison: folding allocates.
+    let titles: Vec<String> = match sort {
+        SortKey::Title | SortKey::Platform | SortKey::Store => {
+            games.iter().map(|g| sort_title(g.title())).collect()
+        }
+        SortKey::HostOrder | SortKey::Recent | SortKey::PlayTime => Vec::new(),
+    };
     let order = |a: usize, b: usize| -> std::cmp::Ordering {
         let (ga, gb) = (&games[a], &games[b]);
         match sort {
             SortKey::HostOrder => a.cmp(&b),
-            SortKey::Title => sort_title(ga.title())
-                .cmp(&sort_title(gb.title()))
-                .then(a.cmp(&b)),
+            SortKey::Title => titles[a].cmp(&titles[b]).then(a.cmp(&b)),
             SortKey::Platform => ga
                 .platform()
                 .unwrap_or("")
                 .cmp(gb.platform().unwrap_or(""))
-                .then_with(|| sort_title(ga.title()).cmp(&sort_title(gb.title())))
+                .then_with(|| titles[a].cmp(&titles[b]))
                 .then(a.cmp(&b)),
             SortKey::Store => store_key(ga.store())
                 .cmp(store_key(gb.store()))
-                .then_with(|| sort_title(ga.title()).cmp(&sort_title(gb.title())))
+                .then_with(|| titles[a].cmp(&titles[b]))
                 .then(a.cmp(&b)),
             SortKey::Recent => gb
                 .last_played_ms()
