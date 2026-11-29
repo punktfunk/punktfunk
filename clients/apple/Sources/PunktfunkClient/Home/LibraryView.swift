@@ -166,7 +166,8 @@ struct LibraryView: View {
     /// from under them.
     @State private var restoredScroll = false
     /// Cover-art loader (the same paired identity + host pinning as the list fetch, reused across
-    /// every poster in the grid). Built alongside `games` in `load()`; dropped on disappear.
+    /// every poster in the grid). Built on appear for a shelf seen this run, else in `load()`;
+    /// dropped on disappear.
     @State private var artLoader: (any LibraryArtSource)?
     /// Compact is a phone, or an iPad window as narrow as one: `gridMetrics` fits it three covers.
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -291,9 +292,13 @@ struct LibraryView: View {
             #else
             .sheet(item: $detailGame, onDismiss: runAfterDetails) { detailSheet($0) }
             #endif
-            // Before the first frame: a shelf seen this run opens on its titles, any other one on
-            // the (held back) spinner rather than a flash of the empty state.
+            // Before the first frame: a shelf seen this run opens on its titles and its posters,
+            // any other one on the (held back) spinner rather than a flash of the empty state.
+            // Only a seen shelf builds the loader here: a cold launch's Keychain read can block.
             .onAppear {
+                if artLoader == nil, Self.shown[host.id.uuidString] != nil {
+                    artLoader = makeArtLoader()
+                }
                 guard shelf.games.isEmpty else { return }
                 if let seen = Self.shown[host.id.uuidString] { shelf.games = seen } else { shelf.loading = true }
             }
@@ -1076,7 +1081,26 @@ struct LibraryView: View {
         #endif
     }
 
+    /// The loader this shelf's posters draw with: canned art for the screenshot shelf and the
+    /// demo host, a source that fails every URL for the fake library (its posters settle on
+    /// placeholders), else the paired host's. nil when the host has no identity or pin.
+    private func makeArtLoader() -> (any LibraryArtSource)? {
+        #if DEBUG
+        if shotPhase != nil { return ShotPosterArt.source }
+        #endif
+        if DemoMode.isDemo(host) { return DemoMode.art }
+        if let fake = ProcessInfo.processInfo.environment["PUNKTFUNK_FAKE_LIBRARY"], !fake.isEmpty {
+            return ShotArtSource(fixtures: [:])
+        }
+        let current = store.hosts.first { $0.id == host.id } ?? host
+        guard case .success(let target) = MgmtTarget.make(host: current) else { return nil }
+        return LibraryArtLoader(target)
+    }
+
     private func load() async {
+        // Rebuilt on every load, so a host that moved or re-paired is asked where it is now.
+        // Ahead of the first suspension: every poster on screen is waiting for it.
+        artLoader = makeArtLoader()
         #if DEBUG
         if let shotPhase {
             applyShot(shotPhase)
@@ -1085,7 +1109,6 @@ struct LibraryView: View {
         #endif
         // The demo host serves no management API; its shelf is built in.
         if DemoMode.isDemo(host) {
-            artLoader = DemoMode.art
             shelf.games = DemoMode.games
             shelf.running = [:]
             shelf.servedFromCacheAt = nil
@@ -1112,10 +1135,6 @@ struct LibraryView: View {
             shelf.loading = false
             return
         }
-        // Built ahead of the first suspension: a remounted shelf draws its restored tiles
-        // before `load()` resumes, and every poster needs this waiting. The fetch's outcome
-        // doesn't gate it — cached posters render with the host still down.
-        artLoader = LibraryArtLoader(target)
 
         // The last-known titles go up before the host is asked, marked as remembered, and the
         // box is woken while the player is still choosing: opening the library is the earliest
@@ -1149,7 +1168,6 @@ struct LibraryView: View {
 
     #if DEBUG
     private func applyShot(_ phase: ShotLibraryPhase) {
-        artLoader = ShotPosterArt.source
         hidesFor = shotHides.map { ListedProfile(id: "shot", displayName: $0, person: true) }
         switch phase {
         case .loading:
@@ -1176,9 +1194,6 @@ struct LibraryView: View {
         struct Wrapped: Decodable { let library: [GameEntry] }
         shelf.servedFromCacheAt = nil
         shelf.running = [:]
-        // A source that fails every URL, so the posters settle on their placeholders rather
-        // than wait on a loader this path never builds.
-        artLoader = ShotArtSource(fixtures: [:])
         guard let data = FileManager.default.contents(atPath: path) else {
             shelf.games = []
             shelf.errorText = "PUNKTFUNK_FAKE_LIBRARY: can't read \(path)"

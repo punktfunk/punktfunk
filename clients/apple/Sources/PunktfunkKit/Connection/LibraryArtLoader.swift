@@ -1,13 +1,20 @@
 import Foundation
 
-/// Anything that answers poster bytes for a cover-art URL. The production implementation is
-/// [`LibraryArtLoader`]; the screenshot harness substitutes a canned source so store frames carry
-/// artwork without a host on the network.
+/// Anything that answers poster bytes for a cover-art URL, and names the image a URL stands for.
+/// The production implementation is [`LibraryArtLoader`]; the screenshot harness substitutes a
+/// canned source so store frames carry artwork without a host on the network.
 public protocol LibraryArtSource: Sendable {
     func data(for url: URL) async throws -> Data
+    /// The image `url` stands for, as a key: two URLs with one key draw the same poster.
+    func memoryKey(for url: URL) -> String
     /// Release pooled connections when the owning screen goes away. Sources without connections
     /// have nothing to do.
     func close() async
+}
+
+public extension LibraryArtSource {
+    /// A URL that names its own origin is its own key.
+    func memoryKey(for url: URL) -> String { url.absoluteString }
 }
 
 /// One fetch per key, shared by everyone who asks while it flies, and cancelled once the last
@@ -65,7 +72,8 @@ final class ArtFlights: @unchecked Sendable {
 /// all — and the connections behind a first visit are pooled and kept alive rather than paying a
 /// TLS handshake per tile.
 ///
-/// Built once per library screen and reused across a whole grid's worth of posters.
+/// Built per library load and reused across a whole grid's worth of posters; the pooled
+/// connections outlive any one loader.
 public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
     private let target: MgmtTarget
     /// Third-party origins only, with the system's normal certificate validation and no URLCache
@@ -81,9 +89,12 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
     /// One fetch per cache key at a time — the same entry shown in two sections must not fetch
     /// its art twice on a cold cache. Failures are deliberately not remembered.
     private let flights = ArtFlights()
+    /// `target.pin` as hex, the prefix of every host-origin key.
+    private let pinHex: String
 
     public init(_ target: MgmtTarget) {
         self.target = target
+        pinHex = MgmtTransport.hex(target.pin)
     }
 
     /// Image bytes for one art URL, cached on disk after the first fetch. A miss propagates the
@@ -92,8 +103,7 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
         // Inline art never leaves the manifest — decode it here rather than probe a cache that
         // could never hold it.
         if url.scheme?.lowercased() == "data" { return try Self.inlineBytes(url) }
-        let key = Self.cacheKey(
-            for: url, hostAddress: target.address, hostPort: target.port, pin: target.pin)
+        let key = memoryKey(for: url)
         if let cache, let cached = await cache.data(forKey: key) { return cached }
         let fetched = try await flights.value(for: key) { try await self.fetch(url) }
         if let cache { await cache.store(fetched, forKey: key) }
@@ -104,9 +114,7 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
     /// powered-off host costs a full request timeout per poster it is asked for.
     public func cached(for url: URL) async -> Data? {
         if url.scheme?.lowercased() == "data" { return try? Self.inlineBytes(url) }
-        let key = Self.cacheKey(
-            for: url, hostAddress: target.address, hostPort: target.port, pin: target.pin)
-        return await cache?.data(forKey: key)
+        return await cache?.data(forKey: memoryKey(for: url))
     }
 
     /// The bytes of a base64 `data:` URL — art a plugin inlined rather than linked. Base64 is the
@@ -127,15 +135,28 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
             matching: "\(MgmtTransport.unbracketed(target.address)):\(target.port):")
     }
 
+    /// The poster's identity on disk and in memory: `cacheKey` against this loader's host.
+    public func memoryKey(for url: URL) -> String {
+        Self.cacheKey(for: url, hostAddress: target.address, hostPort: target.port, pinHex: pinHex)
+    }
+
     /// The cache entry's identity. A HOST-origin URL is `pin | path` — the machine, not the
     /// address it happened to have at fetch time: a re-addressed host must keep its cache, and a
     /// different machine answering the same address must not inherit it. Anything else is keyed
     /// by its URL, which already names its origin.
     static func cacheKey(for url: URL, hostAddress: String, hostPort: UInt16, pin: Data) -> String {
+        cacheKey(
+            for: url, hostAddress: hostAddress, hostPort: hostPort, pinHex: MgmtTransport.hex(pin))
+    }
+
+    /// `cacheKey` with the pin already in hex, as the loader holds it.
+    static func cacheKey(
+        for url: URL, hostAddress: String, hostPort: UInt16, pinHex: String
+    ) -> String {
         guard isHostOrigin(url, address: hostAddress, port: hostPort) else {
             return url.absoluteString
         }
-        return "\(MgmtTransport.hex(pin))|\(requestPath(url))"
+        return "\(pinHex)|\(requestPath(url))"
     }
 
     /// The request path exactly as it goes on the wire — the ENCODED components. `url.path` and

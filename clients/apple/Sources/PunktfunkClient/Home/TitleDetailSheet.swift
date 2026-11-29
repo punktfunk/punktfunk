@@ -165,12 +165,14 @@ struct TitleDetailSheet: View {
         .background { backdrop }
     }
 
-    /// The title's wide art, else its cover, blurred and dimmed behind the page.
+    /// The title's wide art, else its cover, blurred and dimmed behind the page. Decoded small:
+    /// a wash shows no detail, and a full-size hero would crowd posters out of memory.
     private var backdrop: some View {
         PosterImage(
             candidates: [game.art.hero, game.art.header].compactMap { $0.flatMap { URL(string: $0) } }
                 + game.art.posterCandidates,
-            title: game.title, loader: artLoader, icon: game.iconToken)
+            title: game.title, loader: artLoader, icon: game.iconToken,
+            drawnSize: CGSize(width: 160, height: 90))
             .aspectRatio(contentMode: .fill)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
