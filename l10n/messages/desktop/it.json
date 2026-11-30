@@ -75,6 +75,7 @@
 	"desktop_speedtest_legend_measured": "Misurato",
 	"desktop_speedtest_findings_title": "Cosa ha rilevato il controllo",
 	"desktop_speedtest_save_failed": "Impossibile salvare il bitrate — {reason}",
+	"desktop_speedtest_stream_running": "Impossibile avviare il test di velocità mentre uno streaming è in corso. Termina lo streaming, poi riprova.",
 	"desktop_lib_pair_to_browse": "Associa {host} per sfogliarne la libreria.",
 	"desktop_lib_failed_pin": "Il certificato di {host} è cambiato da quando l’hai associato. Associalo di nuovo per vederne i giochi.",
 	"desktop_lib_failed_not_paired": "{host} non riconosce più questo dispositivo. Associa di nuovo l’host per vederne i giochi.",

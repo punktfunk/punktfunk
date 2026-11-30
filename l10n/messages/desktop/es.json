@@ -75,6 +75,7 @@
 	"desktop_speedtest_legend_measured": "Medido",
 	"desktop_speedtest_findings_title": "Lo que ha encontrado la comprobación",
 	"desktop_speedtest_save_failed": "No se pudo guardar la tasa de bits — {reason}",
+	"desktop_speedtest_stream_running": "No se puede iniciar la prueba de velocidad mientras haya una transmisión en curso. Termina la transmisión e inténtalo de nuevo.",
 	"desktop_lib_pair_to_browse": "Empareja con {host} para explorar su biblioteca.",
 	"desktop_lib_failed_pin": "El certificado de {host} cambió después del emparejamiento. Vuelve a emparejar para ver sus juegos.",
 	"desktop_lib_failed_not_paired": "{host} ya no reconoce este dispositivo. Vuelve a emparejar para ver sus juegos.",

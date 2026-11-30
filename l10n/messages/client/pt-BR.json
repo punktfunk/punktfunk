@@ -535,6 +535,7 @@
 	"ended_lost_reconnecting": "Conexão perdida — reconectando.",
 	"link_home_screen": "Adicionar à tela inicial",
 	"link_launcher_file": "Salvar arquivo de inicialização…",
+	"link_launcher_files": "Salvar arquivos de inicialização…",
 	"lib_host_not_saved": "Este host não está mais salvo",
 	"ended_unexpected": "A transmissão parou inesperadamente",
 	"ended_no_codec": "Este dispositivo não consegue decodificar {codec} e nenhum outro codec está disponível",

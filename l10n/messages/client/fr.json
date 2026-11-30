@@ -535,6 +535,7 @@
 	"ended_lost_reconnecting": "Connexion perdue — reconnexion en cours.",
 	"link_home_screen": "Ajouter à l’écran d’accueil",
 	"link_launcher_file": "Enregistrer un fichier de lancement…",
+	"link_launcher_files": "Enregistrer les fichiers de lancement…",
 	"lib_host_not_saved": "Cet hôte n’est plus enregistré",
 	"ended_unexpected": "Le flux s’est arrêté de façon inattendue",
 	"ended_no_codec": "{codec} ne peut pas être décodé sur cet appareil, et aucun autre codec n’est disponible",
