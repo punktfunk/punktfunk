@@ -355,6 +355,16 @@ class PadButtonsTest {
         assertEquals(null, Gamepad.aynThorFace(thor, 0x045E, 0x0111, 0x130))
     }
 
+    /** A Thor in its Nintendo style gets Nintendo legends; the host keeps the Xbox 360 pad. */
+    @Test
+    fun `an AYN Thor's Nintendo style names its buttons as printed`() {
+        assertEquals(Gamepad.PREF_SWITCHPRO, Gamepad.legendPref("AYN Thor", 0x2020, 0x0111))
+        assertEquals(Gamepad.PREF_XBOX360, Gamepad.prefFor(0x2020, 0x0111))
+        assertEquals(Gamepad.PREF_XBOX360, Gamepad.legendPref("AYN Thor", 0x2020, 0x0112))
+        assertEquals(Gamepad.PREF_XBOX360, Gamepad.legendPref("AYN Odin2", 0x2020, 0x0111))
+        assertEquals(Gamepad.PREF_DUALSENSE, Gamepad.legendPref("AYN Thor", 0x054C, 0x0CE6))
+    }
+
     /** Nintendo pads declare the kind the SDL clients' `pref_for_ids` and `pref_for_type` give. */
     @Test
     fun `a Nintendo pad declares its own kind`() {

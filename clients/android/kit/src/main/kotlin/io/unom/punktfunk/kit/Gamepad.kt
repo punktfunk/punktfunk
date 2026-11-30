@@ -812,7 +812,7 @@ object Gamepad {
      * Only the Thor is measured: an Odin's print is Xbox-style, so by print is by position there.
      */
     fun aynThorFace(model: String?, vid: Int, pid: Int, scan: Int): Int? {
-        if (model != "AYN Thor" || vid != VID_AYN || pid != PID_AYN_NINTENDO_STYLE) return null
+        if (!isThorNintendoStyle(model, vid, pid)) return null
         return when (scan) {
             0x130 -> KeyEvent.KEYCODE_BUTTON_B // printed A, east
             0x131 -> KeyEvent.KEYCODE_BUTTON_A // printed B, south
@@ -821,6 +821,19 @@ object Gamepad {
             else -> null
         }
     }
+
+    private fun isThorNintendoStyle(model: String?, vid: Int, pid: Int): Boolean =
+        model == "AYN Thor" && vid == VID_AYN && pid == PID_AYN_NINTENDO_STYLE
+
+    /**
+     * The family a legend names [dev]'s buttons in: [prefFor], except a Thor in its Nintendo
+     * style, whose print is Nintendo's. The host still builds [prefFor]'s pad.
+     */
+    fun legendPref(dev: InputDevice): Int = legendPref(Build.MODEL, dev.vendorId, dev.productId)
+
+    /** [legendPref] over plain values — the seam it is tested at. */
+    fun legendPref(model: String?, vid: Int, pid: Int): Int =
+        if (isThorNintendoStyle(model, vid, pid)) PREF_SWITCHPRO else prefFor(vid, pid)
 
     /**
      * The positional keycode for a face scancode on a hid-nintendo pad, or null for any other
