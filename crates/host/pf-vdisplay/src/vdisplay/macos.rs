@@ -24,14 +24,19 @@ use crate::monitors::PhysicalMonitor;
 use crate::policy::Topology;
 use crate::{Compositor, Mode};
 use anyhow::{bail, Context, Result};
+use objc2_core_foundation::CFString;
 use objc2_core_graphics::{
     kCGNullDirectDisplay, CGBeginDisplayConfiguration, CGCancelDisplayConfiguration,
     CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay, CGConfigureDisplayOrigin,
     CGConfigureOption, CGDisplayBounds, CGDisplayConfigRef, CGDisplayCopyDisplayMode,
-    CGDisplayIsActive, CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber,
-    CGDisplayPixelsHigh, CGDisplayPixelsWide, CGDisplayVendorNumber, CGError,
+    CGDisplayIsActive, CGDisplayIsAsleep, CGDisplayMirrorsDisplay, CGDisplayMode,
+    CGDisplayModelNumber, CGDisplayPixelsHigh, CGDisplayPixelsWide, CGDisplayVendorNumber, CGError,
     CGGetActiveDisplayList, CGGetOnlineDisplayList, CGMainDisplayID,
 };
+use objc2_io_kit::{
+    kIOReturnSuccess, IOPMAssertionDeclareUserActivity, IOPMAssertionID, IOPMUserActiveType,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -190,7 +195,8 @@ fn head(
 /// A session's own screen: a virtual display at the asked mode. A rebuild at the same mode keeps
 /// the display it made; another mode changes it in place, or replaces it when the display
 /// refuses the mode. A `join` session shares the oldest live one. A display that can't be made
-/// falls back to a mirror of the main display, framed at the asked size.
+/// falls back to a mirror of the main display, framed at the asked size. A sleeping display is
+/// woken before a new display is made, never for a kept one.
 #[derive(Default)]
 pub(crate) struct OwnScreen {
     topology: Option<Topology>,
@@ -280,6 +286,7 @@ impl VirtualDisplay for OwnScreen {
             tracing::info!(display_id = l.id, "sharing the live virtual display");
             return Ok(output(screen, l.id, l.mode.2.saturating_mul(1000)));
         }
+        wake_displays();
         match self.make(mode) {
             Ok(out) => Ok(out),
             Err(e) => {
@@ -396,6 +403,78 @@ fn serial(slot: Option<u32>, mode: Mode, hdr: bool, taken: &[u32]) -> u32 {
         serial = serial.wrapping_add(1).max(1);
     }
     serial
+}
+
+/// Light a sleeping display before a session builds a display on it: a sleeping display lists
+/// disabled and paints nothing to capture. A display still asleep after [`SETTLE`] is logged
+/// once, and the build goes on to its own errors.
+pub(crate) fn wake_displays() {
+    // Set while a display has not lit after a full wait, so builds after it skip the wait.
+    static GAVE_UP: AtomicBool = AtomicBool::new(false);
+    let start = Instant::now();
+    let warned = GAVE_UP.load(Ordering::Relaxed);
+    match wake(SETTLE, &GAVE_UP, any_asleep, declare_user_activity) {
+        Ok(true) => tracing::info!(
+            wake_ms = start.elapsed().as_millis() as u64,
+            "sleeping display woken for the session"
+        ),
+        Ok(false) => {}
+        Err(e) if !warned => {
+            tracing::warn!(error = %format!("{e:#}"), "display still asleep after the wake");
+        }
+        Err(_) => {}
+    }
+}
+
+/// `declare` once when `asleep` reads a sleeping display, then wait up to `limit` for every
+/// display to light: `Ok(true)` when they do, `Ok(false)` when none slept, an error when one
+/// still sleeps. After an error `gave_up` is set and the next call declares without waiting,
+/// so a display that never lights costs one wait. A call that finds none asleep clears it.
+fn wake(
+    limit: Duration,
+    gave_up: &AtomicBool,
+    asleep: impl Fn() -> bool,
+    declare: impl FnOnce(),
+) -> Result<bool> {
+    if !asleep() {
+        gave_up.store(false, Ordering::Relaxed);
+        return Ok(false);
+    }
+    declare();
+    let limit = if gave_up.load(Ordering::Relaxed) {
+        Duration::ZERO
+    } else {
+        limit
+    };
+    let lit = settle(limit, "wake", || !asleep());
+    gave_up.store(lit.is_err(), Ordering::Relaxed);
+    lit.map(|()| true)
+}
+
+/// Whether any online display sleeps. Not the main display alone: a session may mirror another
+/// display, and the `primary` arrangement makes a virtual display the main one.
+fn any_asleep() -> bool {
+    online()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|id| CGDisplayIsAsleep(id))
+}
+
+/// Report a user at this Mac, which lights a sleeping display until the display-sleep timer
+/// runs out. The process keeps one assertion id and passes it back, so a call renews that
+/// assertion instead of adding one.
+fn declare_user_activity() {
+    static ID: Mutex<IOPMAssertionID> = Mutex::new(0);
+    let mut id = ID.lock().unwrap_or_else(|e| e.into_inner());
+    let name = CFString::from_static_str("Punktfunk display wake");
+    // SAFETY: `name` is a live CFString for the call, which copies what it keeps, and `id`
+    // points at the locked static, which the call reads and writes before it returns.
+    let rc = unsafe {
+        IOPMAssertionDeclareUserActivity(Some(&name), IOPMUserActiveType::Local, &mut *id)
+    };
+    if rc != kIOReturnSuccess {
+        tracing::warn!(code = rc, "user activity not declared");
+    }
 }
 
 /// Poll `done` until it holds, for at most `limit`.
@@ -826,6 +905,60 @@ mod tests {
         heads[3].managed = true;
         assert_eq!(exclusive_mirrors(&heads, 9, &[]), [3, 4]);
         assert_eq!(exclusive_mirrors(&heads, 9, &["4".into()]), [3]);
+    }
+
+    /// An awake display declares nothing. A sleeping one declares once, whether it lights or not.
+    #[test]
+    fn a_sleeping_display_is_woken_once() {
+        use std::cell::Cell;
+        let (limit, gave_up) = (Duration::from_millis(60), AtomicBool::new(false));
+        let awake = wake(
+            limit,
+            &gave_up,
+            || false,
+            || panic!("declared for an awake display"),
+        );
+        assert!(!awake.unwrap());
+
+        let (reads, declared) = (Cell::new(0), Cell::new(0));
+        let lights = || {
+            reads.set(reads.get() + 1);
+            reads.get() <= 2
+        };
+        assert!(wake(limit, &gave_up, lights, || declared.set(declared.get() + 1)).unwrap());
+        assert_eq!(declared.get(), 1);
+
+        declared.set(0);
+        assert!(wake(
+            limit,
+            &gave_up,
+            || true,
+            || declared.set(declared.get() + 1)
+        )
+        .is_err());
+        assert_eq!(declared.get(), 1);
+    }
+
+    /// After one full wait runs out, a display that stays asleep costs no further wait until a
+    /// call finds every display awake.
+    #[test]
+    fn a_display_that_never_lights_is_waited_for_once() {
+        let (limit, gave_up) = (Duration::from_millis(200), AtomicBool::new(false));
+        let start = Instant::now();
+        assert!(wake(limit, &gave_up, || true, || {}).is_err());
+        assert!(start.elapsed() >= limit);
+
+        let start = Instant::now();
+        assert!(wake(limit, &gave_up, || true, || {}).is_err());
+        assert!(start.elapsed() < limit, "the second build waits again");
+
+        assert!(!wake(limit, &gave_up, || false, || {}).unwrap());
+        let start = Instant::now();
+        assert!(wake(limit, &gave_up, || true, || {}).is_err());
+        assert!(
+            start.elapsed() >= limit,
+            "a fresh sleep is waited for again"
+        );
     }
 
     /// Reads this Mac's displays: no permission, no change to any of them.
