@@ -545,7 +545,9 @@ impl Component for Shell {
         open_start_screen(&shell.svc());
         forward_links(shell.set(Msg::Link));
         browse_hosts(&ctx, shell.set(Msg::Hosts), shell.set(|()| Msg::HostsBump));
-        poll_pads(ctx.gamepad.clone(), shell.set(Msg::Pads));
+        let set_pads = shell.set(Msg::Pads);
+        ctx.gamepad
+            .on_pads_changed(Some(Box::new(move |n| set_pads.call(n))));
         probe_saved_hosts(
             ctx.shared.clone(),
             shell.set(Msg::Probed),
@@ -1094,24 +1096,6 @@ fn forward_links(set_link: AsyncSetState<String>) {
         .spawn(move || loop {
             for url in crate::deeplink::wait() {
                 set_link.call(url);
-            }
-        })
-        .ok();
-}
-
-/// The connected-controller count, mirrored from the gamepad service on each change.
-fn poll_pads(gamepad: GamepadService, set_pads: AsyncSetState<usize>) {
-    std::thread::Builder::new()
-        .name("pf-pads".into())
-        .spawn(move || {
-            let mut last = 0;
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let n = gamepad.pads().len();
-                if n != last {
-                    last = n;
-                    set_pads.call(n);
-                }
             }
         })
         .ok();

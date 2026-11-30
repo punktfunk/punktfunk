@@ -8,7 +8,7 @@ use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget
 use super::route::{
     ring_on_select_a, route, tap_events, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
-use super::{is_steam_deck, set_valve_hidapi, Ctl, PadReading, ShortcutFired, PAD_TEST};
+use super::{is_steam_deck, set_valve_hidapi, Ctl, PadReading, PadsHook, ShortcutFired, PAD_TEST};
 use crate::menu_nav::{
     ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo,
 };
@@ -523,6 +523,8 @@ pub(super) struct Worker {
     rumble_wake: Arc<dyn Fn() + Send + Sync>,
     pads_out: Arc<Mutex<Vec<PadInfo>>>,
     active_out: Arc<Mutex<Option<PadInfo>>>,
+    /// Told the count whenever [`Self::publish`] changes it ([`Ctl::PadsHook`]).
+    pads_hook: Option<PadsHook>,
     /// Open only while a session is attached; opening grabs hardware.
     slots: Vec<Slot>,
     /// Menu pads while menu mode is on and no session; mutually exclusive with `slots`.
@@ -1244,6 +1246,7 @@ impl Worker {
         });
     }
 
+    /// The pad list and the active pad, for the app side; the pads hook hears a new count.
     fn publish(&self) {
         // `pad_info` is open-free; SDL reports power only for an OPEN device. Other pads
         // stay `None` — we cannot know without grabbing hardware that is not ours.
@@ -1266,8 +1269,19 @@ impl Worker {
             fold_deck_shadows(&mut list);
         }
         list.reverse();
-        *self.pads_out.lock().unwrap() = list;
+        let count = list.len();
+        let was = std::mem::replace(&mut *self.pads_out.lock().unwrap(), list).len();
         *self.active_out.lock().unwrap() = self.active_id().and_then(with_battery);
+        if count != was {
+            self.tell_pads(count);
+        }
+    }
+
+    /// The pads hook hears `count`, outside every lock.
+    fn tell_pads(&self, count: usize) {
+        if let Some(hook) = &self.pads_hook {
+            hook(count);
+        }
     }
 
     /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
@@ -1343,6 +1357,11 @@ impl Worker {
             Ctl::MenuMode(on) => self.on_menu_mode(on),
             Ctl::RingNav(on) => self.set_ring_nav(on),
             Ctl::MenuRumble(pulse) => self.on_menu_rumble(pulse),
+            Ctl::PadsHook(hook) => {
+                self.pads_hook = hook;
+                let count = self.pads_out.lock().unwrap().len();
+                self.tell_pads(count);
+            }
         }
     }
 
@@ -1863,6 +1882,7 @@ impl Worker {
             rumble_wake: Arc::new(|| {}),
             pads_out,
             active_out,
+            pads_hook: None,
             slots: Vec::new(),
             menu_open: Vec::new(),
             menu_last: None,
@@ -2359,6 +2379,41 @@ mod ctl_tests {
             drop(tx);
             assert!(!w.drain_ctl(&rx));
             assert!(!w.rumble);
+        });
+    }
+
+    /// The pads hook hears the count when it is installed and again only when the count moves.
+    #[test]
+    fn the_pads_hook_hears_the_count_now_and_on_each_change() {
+        with_worker(|w, tx, rx| {
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let into = heard.clone();
+            let hook: PadsHook = Box::new(move |n| into.lock().unwrap().push(n));
+            tx.send(Ctl::PadsHook(Some(hook))).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert_eq!(*heard.lock().unwrap(), [0], "the count at once");
+            w.publish();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [0],
+                "an unchanged count is not news"
+            );
+            w.pads_out.lock().unwrap().push(PadInfo {
+                name: "Pad".into(),
+                key: "045e:0b12:pad".into(),
+                pref: GamepadPref::Auto,
+                steam_virtual: false,
+                battery: None,
+                detail: String::new(),
+                forwarded: true,
+                rumble: true,
+                audio: false,
+            });
+            w.publish();
+            assert_eq!(*heard.lock().unwrap(), [0, 0], "the pad that went");
+            tx.send(Ctl::PadsHook(None)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert_eq!(Arc::strong_count(&heard), 1, "the hook was dropped");
         });
     }
 
