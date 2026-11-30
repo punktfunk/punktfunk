@@ -31,6 +31,9 @@ use std::rc::Rc;
 
 pub use pf_client_core::connect::ConnectRequest;
 
+/// How long the Rescan button rests after a press while the browse re-queries, as Apple's does.
+const RESCAN_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Which saved record an act is about: its stable id, with `addr:port` behind it for a
 /// record older than ids. Never a fingerprint, which an unpaired record leaves empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,8 +137,11 @@ struct PageWidgets {
     stack: gtk::Stack,
     banner: adw::Banner,
     saved: gtk::Box,
+    /// Shown with the discovered cards only, as the other clients do: no section stands empty
+    /// once every live host is saved.
+    disc_heading: gtk::Label,
     discovered: gtk::FlowBox,
-    searching: gtk::Box,
+    rescan_btn: gtk::Button,
     arrange: gtk::MenuButton,
     sort: gio::SimpleAction,
     group: gio::SimpleAction,
@@ -224,15 +230,6 @@ impl SimpleComponent for HostsPage {
         let saved = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let discovered = card_grid();
 
-        // Shown under the discovered heading while no (unsaved) advert is live yet.
-        let searching = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        searching.append(&adw::Spinner::new());
-        let searching_label = gtk::Label::new(Some(client::hosts_searching()));
-        searching_label.add_css_class("dim-label");
-        searching.append(&searching_label);
-        searching.set_margin_top(6);
-        searching.set_margin_bottom(6);
-
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(24);
         content.set_margin_bottom(24);
@@ -240,7 +237,6 @@ impl SimpleComponent for HostsPage {
         content.set_margin_end(12);
         content.append(&saved);
         content.append(&disc_heading);
-        content.append(&searching);
         content.append(&discovered);
 
         let clamp = adw::Clamp::builder()
@@ -368,8 +364,9 @@ impl SimpleComponent for HostsPage {
                 stack,
                 banner,
                 saved,
+                disc_heading,
                 discovered,
-                searching,
+                rescan_btn,
                 arrange,
                 sort,
                 group,
@@ -392,6 +389,9 @@ impl SimpleComponent for HostsPage {
                 if let Some(rescan) = &self.rescan {
                     rescan.request();
                 }
+                let btn = self.widgets.rescan_btn.clone();
+                btn.set_sensitive(false);
+                glib::timeout_add_local_once(RESCAN_SETTLE, move || btn.set_sensitive(true));
                 self.rebuild();
             }
             HostsMsg::Probed(presence) => {
@@ -561,6 +561,8 @@ impl HostsPage {
         self.refresh_detail(&hosts, &settings);
     }
 
+    /// Redraw the saved bands and the discovered cards. With nothing saved and nothing found the
+    /// page is the empty state.
     fn draw(&self, (bands, discovered, presets): &(Vec<Band>, Vec<CardModel>, Vec<Preset>)) {
         let w = &self.widgets;
         while let Some(child) = w.saved.first_child() {
@@ -587,8 +589,8 @@ impl HostsPage {
                 .append(&card::build(m, presets, &self.identity, &self.sender));
         }
         let (have_saved, have_disc) = (!bands.is_empty(), !discovered.is_empty());
+        w.disc_heading.set_visible(have_disc);
         w.discovered.set_visible(have_disc);
-        w.searching.set_visible(!have_disc);
         w.stack.set_visible_child_name(if have_saved || have_disc {
             "grid"
         } else {
