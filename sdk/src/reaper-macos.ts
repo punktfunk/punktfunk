@@ -93,8 +93,9 @@ export const reapSandbox = (stateDir: string, log: LogSink): void => {
 			signal(pid, "SIGSTOP");
 		}
 	}
-	// Judged again: a pid that exited before its stop may be another process's by now.
-	for (const pid of held) if (ours(pid)) signal(pid, "SIGKILL");
+	// Judged again: a process can exit before its stop and its pid pass to another process,
+	// which is resumed.
+	for (const pid of held) signal(pid, ours(pid) ? "SIGKILL" : "SIGCONT");
 };
 
 const signal = (pid: number, sig: NodeJS.Signals): void => {
