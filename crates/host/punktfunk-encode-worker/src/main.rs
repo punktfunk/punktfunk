@@ -15,7 +15,9 @@
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::{ffi::OsString, path::Path};
 
-/// Kept as they are: logging, and GPU selectors whose value names a device, never a file.
+/// Kept as they are: logging, and GPU selectors and filters. A selector or filter names or
+/// narrows the device, driver or layer the worker gets, never a path, so the worker lands on the
+/// device the host probed.
 #[cfg(any(target_os = "linux", all(test, unix)))]
 const KEEP: &[&str] = &[
     "RUST_LOG",
@@ -30,6 +32,9 @@ const KEEP: &[&str] = &[
     "GRANITE_VULKAN_DEVICE_INDEX",
     "VK_LOADER_DEVICE_SELECT",
     "VK_LOADER_DRIVERS_SELECT",
+    "VK_LOADER_DRIVERS_DISABLE",
+    "VK_LOADER_LAYERS_DISABLE",
+    "NODEVICE_SELECT",
 ];
 
 /// GPU loader path lists, kept with only the entries [`root_only`] accepts.
@@ -190,6 +195,9 @@ mod tests {
             ("CUDA_VISIBLE_DEVICES", "0"),
             ("MESA_VK_DEVICE_SELECT", "1002:73bf"),
             ("GRANITE_VULKAN_DEVICE_INDEX", "1"),
+            ("VK_LOADER_DRIVERS_DISABLE", "*amdvlk*"),
+            ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+            ("NODEVICE_SELECT", "1"),
         ];
         let dropped = [
             ("PUNKTFUNK_ENCODE_WORKER", "/home/u/w"),
