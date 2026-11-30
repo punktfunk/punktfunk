@@ -500,8 +500,11 @@ impl<T: Clone> Dpb<T> {
         }
     }
 
-    /// Bumps the DPB if needed. DPB bumping is described on C.4.5.3.
+    /// Bumps the DPB if needed. DPB bumping is described on C.4.5.3. First, as C.4.4 orders,
+    /// every picture neither needed for output nor used for reference leaves the DPB: one the
+    /// current picture's marking just released would otherwise hold a frame buffer.
     pub fn bump_as_needed(&mut self, current_pic: &PictureData) -> Vec<Option<T>> {
+        self.remove_unused();
         let mut pics = vec![];
         while self.needs_bumping(current_pic) && self.len() >= self.max_num_reorder_frames {
             match self.bump() {

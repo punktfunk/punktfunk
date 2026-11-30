@@ -2449,6 +2449,38 @@ mod tests {
         );
     }
 
+    /// C.4.4: a picture the current one unmarks leaves the DPB before the current one is stored.
+    /// Here a frame_num gap's placeholder takes the last free buffer of a four-frame DPB, as a
+    /// loss before a recovery picture does.
+    #[test]
+    fn a_picture_unmarked_after_a_gap_leaves_room_for_the_next() {
+        let sps = base_sps()
+            .resolution(64, 64)
+            .bitstream_restriction(0)
+            .build();
+        let pps = PpsBuilder::new(Rc::clone(&sps))
+            .pic_parameter_set_id(0)
+            .pic_init_qp(26)
+            .build();
+        let mut au0 = param_set_au(&sps, &pps);
+        au0.extend(write_idr_slice());
+        let mut planner = H264Planner::new();
+        planner.plan_au(&au0).unwrap();
+        for n in 1..3 {
+            planner
+                .plan_au(&write_p_slice(n, 2 * n, 1, 1, None))
+                .unwrap();
+        }
+        // frame_num 3 is lost. MMCO 1 unmarks picture 0: pic num 4 - (3 + 1).
+        let plan = planner
+            .plan_au(&write_p_slice(4, 8, 1, 1, Some(&[(1, 3)])))
+            .expect("the unmarked picture made room");
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|w| matches!(w, PlanWarning::FrameNumGap { .. })));
+    }
+
     #[test]
     fn an_mmco_5_is_planned_with_a_rebase_warning_not_rejected() {
         let (sps, pps) = authored_sps_pps();

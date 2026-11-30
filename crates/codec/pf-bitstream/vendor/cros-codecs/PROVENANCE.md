@@ -461,5 +461,13 @@ this crate with overflow checks off, as it ships: 26, 28, 30 and 31 abort a rele
     Regression test: `a_pps_whose_tiles_run_past_the_picture_is_a_parse_error_not_a_panic`
     in `pf-bitstream`. **Report upstream — not yet filed.**
 
+45. `src/codec/h264/dpb.rs` — `Dpb::bump_as_needed`: empty every picture neither needed for
+    output nor used for reference before deciding to bump (C.4.4). Upstream emptied them only
+    after a bump. With nothing left to output, a picture the current one had just unmarked
+    held its frame buffer. After a loss, a gap placeholder took the last free buffer, and the
+    recovery picture failed with "DPB is full". Regression test:
+    `a_picture_unmarked_after_a_gap_leaves_room_for_the_next` in `pf-bitstream`.
+    **Report upstream — not yet filed.**
+
 Re-sync procedure: fetch the AOSP tree, re-apply this trim, diff `codec/` +
 `bitstream_utils.rs` (expect near-zero conflicts), update the commit pin above.

@@ -91,9 +91,9 @@ pub struct AuQueue<P, X = ()> {
     out: Mutex<Out<P, X>>,
     have: Ready,
     backend: &'static str,
-    /// The first AU since the open or the last [`Self::reset`] is logged. A context line with
-    /// no first-AU line after it is a silent hardware wedge.
-    first_au_logged: AtomicBool,
+    /// An AU has been handed out since the open or the last [`Self::reset`]. The first one is
+    /// logged: a context line with no first-AU line after it is a silent hardware wedge.
+    delivered: AtomicBool,
 }
 
 impl<P, X: Default> AuQueue<P, X> {
@@ -109,7 +109,7 @@ impl<P, X: Default> AuQueue<P, X> {
             }),
             have,
             backend,
-            first_au_logged: AtomicBool::new(false),
+            delivered: AtomicBool::new(false),
         })
     }
 }
@@ -149,7 +149,7 @@ impl<P, X> AuQueue<P, X> {
         g.ready.clear();
         g.err = None;
         self.have.clear();
-        self.first_au_logged.store(false, Ordering::Relaxed);
+        self.delivered.store(false, Ordering::Relaxed);
     }
 
     /// The oldest finished AU, or the source's failure. Clears the signal as the queue empties.
@@ -165,6 +165,12 @@ impl<P, X> AuQueue<P, X> {
         Ok(au)
     }
 
+    /// Whether [`Self::take_ready`] has handed out an AU since the open or the last
+    /// [`Self::reset`]. Until it has, the encoder may still be warming up.
+    pub fn delivered(&self) -> bool {
+        self.delivered.load(Ordering::Relaxed)
+    }
+
     /// [`Self::pop_ready`], waiting up to `wait_ms` on the signal for the source to produce one.
     /// Logs the first AU since the open or the last [`Self::reset`].
     pub fn take_ready(&self, wait_ms: u32) -> Result<Option<EncodedFrame>> {
@@ -173,7 +179,7 @@ impl<P, X> AuQueue<P, X> {
             au => au,
         };
         if let Some(au) = &au {
-            if !self.first_au_logged.swap(true, Ordering::Relaxed) {
+            if !self.delivered.swap(true, Ordering::Relaxed) {
                 tracing::info!(
                     bytes = au.data.len(),
                     keyframe = au.keyframe,
@@ -313,14 +319,13 @@ mod tests {
     #[test]
     fn a_reset_rearms_the_first_au_log() {
         let q: AuQueue<u32> = AuQueue::new("test").unwrap();
-        let logged = || q.first_au_logged.load(Ordering::Relaxed);
         assert!(q.take_ready(0).unwrap().is_none());
-        assert!(!logged(), "no AU yet");
+        assert!(!q.delivered(), "no AU yet");
         q.publish(&mut q.lock(), au());
         assert!(q.take_ready(0).unwrap().is_some());
-        assert!(logged());
+        assert!(q.delivered());
         q.reset();
-        assert!(!logged());
+        assert!(!q.delivered());
     }
 
     /// A parked thread leaves its park on a wake and on a stop, long before the park times out.

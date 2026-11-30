@@ -70,14 +70,24 @@ pub struct HevcSlice<'a> {
 }
 
 impl HevcParams {
-    /// Coded size: the picture padded to 16, which is a multiple of every minimum
-    /// coding block both drivers offer, and what the surfaces are allocated at.
+    /// Coded size: the picture rounded up to the grid the driver codes on. A driver that codes
+    /// the stated size reads every coded row from the surface, and no conversion writes one
+    /// past the picture, so it takes the minimum block's grid: 1080 rows stay 1080 on 8×8.
+    /// radeonsi codes on 16 whatever we state. The surfaces, allocated at 16, cover both.
     pub fn coded_width(&self) -> u32 {
-        self.common.width.div_ceil(16) * 16
+        self.common.width.next_multiple_of(self.coded_grid())
     }
 
     pub fn coded_height(&self) -> u32 {
-        self.common.height.div_ceil(16) * 16
+        self.common.height.next_multiple_of(self.coded_grid())
+    }
+
+    fn coded_grid(&self) -> u32 {
+        if self.features.exact_size {
+            self.features.min_cb_size()
+        } else {
+            16
+        }
     }
 
     /// Coding tree units in a picture: one slice covers them all.
@@ -451,6 +461,42 @@ mod tests {
             },
             // Intel's word: AMP, SAO, TMVP, depth 2, 64/8/4..32.
             features: HevcFeatures::from_attributes(0x0190_0464, 0x88c7),
+        }
+    }
+
+    /// A driver that codes the stated size gets the minimum block's grid: 1080 rows on 8×8
+    /// need no window, while 1084 rows, or 1080 on 16×16 blocks, code at 1088 and crop.
+    #[test]
+    fn an_exact_size_driver_codes_on_the_minimum_block_grid() {
+        let exact = |height: u32, log2_min_cb_minus3: u8| {
+            let mut p = params(false);
+            p.common.height = height;
+            p.features.exact_size = true;
+            p.features.log2_min_cb_minus3 = log2_min_cb_minus3;
+            p
+        };
+        for (p, coded, bottom) in [
+            (exact(1080, 0), 1080, None),
+            (exact(1084, 0), 1088, Some(2)),
+            (exact(1080, 1), 1088, Some(4)),
+        ] {
+            let mut parser = Parser::default();
+            let vps = p.vps();
+            parser
+                .parse_vps(&Nalu::next(&mut Cursor::new(&vps[..])).unwrap())
+                .unwrap();
+            let bytes = p.sps();
+            let sps = parser
+                .parse_sps(&Nalu::next(&mut Cursor::new(&bytes[..])).unwrap())
+                .unwrap()
+                .clone();
+            assert_eq!(sps.pic_height_in_luma_samples, coded);
+            assert_eq!(sps.conformance_window_flag, bottom.is_some());
+            assert_eq!(
+                sps.conf_win_bottom_offset,
+                bottom.unwrap_or(0),
+                "in chroma rows"
+            );
         }
     }
 
