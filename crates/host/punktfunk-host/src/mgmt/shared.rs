@@ -145,7 +145,7 @@ pub(crate) fn worker_sentence(worker: &str) -> Option<&'static str> {
         "seat" => "The seat stopped responding.",
         "seat_check" => "The seat check stopped responding.",
         "seat_ledger" => "The seat ledger stopped responding.",
-        "seat_supervisor" => "The seat supervisor stopped responding.",
+        "seat_supervisor" => "The seat service stopped responding.",
         "seats" => "The seats stopped responding.",
         "switch" => "The switch stopped responding.",
         "windows_accounts" => "The Windows accounts stopped responding.",

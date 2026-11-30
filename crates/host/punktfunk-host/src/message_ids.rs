@@ -330,6 +330,28 @@ fn every_id_the_host_sends_has_a_message() {
     eprintln!("messages no site sends: {unsent:?}");
 }
 
+/// A stopped worker's sentence is the English its message has, so a client without the message
+/// shows the same words.
+#[test]
+fn each_worker_sentence_is_its_message() {
+    let mut checked = 0;
+    for (key, text) in messages() {
+        let Some(worker) = key
+            .strip_prefix("apierr_worker_")
+            .and_then(|k| k.strip_suffix("_stopped"))
+        else {
+            continue;
+        };
+        assert_eq!(
+            crate::mgmt::shared::worker_sentence(worker),
+            text.as_str(),
+            "{key}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 15, "the worker messages were found");
+}
+
 /// Each `{name}` a message declares is among the params the host sends with it.
 #[test]
 fn a_worded_launch_fills_every_placeholder() {
