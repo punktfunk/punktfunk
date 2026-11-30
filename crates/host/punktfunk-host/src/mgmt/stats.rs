@@ -119,9 +119,9 @@ pub(crate) async fn stats_capture_live(
 )]
 pub(crate) async fn stats_recordings_list(State(st): State<Arc<MgmtState>>) -> Response {
     let stats = st.stats.clone();
-    match tokio::task::spawn_blocking(move || stats.list()).await {
+    match blocking("recording_list", move || stats.list()).await {
         Ok(list) => Json(list).into_response(),
-        Err(e) => host_error("recording list did not finish", &e),
+        Err(stopped) => stopped,
     }
 }
 

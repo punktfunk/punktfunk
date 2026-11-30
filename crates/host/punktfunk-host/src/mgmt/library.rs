@@ -399,7 +399,8 @@ pub(crate) async fn get_library(
     who: AsProfile,
 ) -> Response {
     let scoped = scoped!(who, st);
-    off_runtime(move || {
+    // A list reads files and hashes every art slot; the runtime also carries session tasks.
+    blocking("library_list", move || {
         let view = &scoped.view;
         // Operator list is a different type, not a flag, so a hidden title cannot reach a paired
         // client by forgetting a filter. Skip redaction here: this arm is the operator's token,
@@ -429,14 +430,7 @@ pub(crate) async fn get_library(
         Json(games).into_response()
     })
     .await
-}
-
-/// Runs a library list on the blocking pool. A list reads files and hashes every art slot, and
-/// the runtime's workers also carry the native session's tasks.
-async fn off_runtime(list: impl FnOnce() -> Response + Send + 'static) -> Response {
-    tokio::task::spawn_blocking(list)
-        .await
-        .unwrap_or_else(|e| host_error("library list did not finish", &e))
+    .unwrap_or_else(|stopped| stopped)
 }
 
 /// What a lane other than the operator's may not read. `cert_may_access` allows the library
@@ -590,7 +584,7 @@ pub(crate) async fn get_library_page(
     let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
     let only_hidden = q.hidden.as_deref() == Some("true")
         && (lane.is_operator() || (scoped.view.layer().is_some() && who.person(&st).await));
-    off_runtime(move || {
+    blocking("library_list", move || {
         let view = &scoped.view;
         // Read before the list: a change that lands while it builds replays to a reader of the
         // page.
@@ -689,6 +683,7 @@ pub(crate) async fn get_library_page(
         .into_response()
     })
     .await
+    .unwrap_or_else(|stopped| stopped)
 }
 
 /// Shared by both `get_library` arms so the filters cannot drift.
