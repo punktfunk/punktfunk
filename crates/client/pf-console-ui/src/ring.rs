@@ -389,6 +389,8 @@ impl Ring {
         self.facts.pad_mouse_target.hash(&mut h);
         self.facts.pointer_granted.hash(&mut h);
         self.facts.mode.hash(&mut h);
+        // End game's slot is enabled by this.
+        self.facts.streamed_game.is_some().hash(&mut h);
         // Hash `frame` while animating so the overlay keeps drawing until springs land.
         if self.animating() {
             self.frame.hash(&mut h);
@@ -2210,6 +2212,23 @@ mod tests {
             r.visible() && r.animating() && r.damage() != 0,
             "still drawn while it winds in"
         );
+    }
+
+    /// A settled ring redraws when the game it can end shows up.
+    #[test]
+    fn a_settled_ring_redraws_when_end_game_becomes_available() {
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
+        r.spring = Spring::rest(1.0);
+        r.shown = 1.0;
+        assert!(!r.animating(), "settled");
+        let before = r.damage();
+        r.set_facts(&RingFacts {
+            streamed_game: Some(("steam:570".into(), "Dota 2".into())),
+            ..facts()
+        });
+        assert_ne!(r.damage(), before);
     }
 
     #[test]
