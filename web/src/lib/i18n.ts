@@ -41,8 +41,9 @@ export function changeLocale(locale: Locale) {
 }
 
 /**
- * Adopt the user's persisted (localStorage) or browser (navigator) locale — call ONCE from a root
- * effect, AFTER hydration, so the switch never races the initial render (which must match SSR).
+ * Adopt the user's persisted (localStorage) or browser (navigator) locale. Call ONCE, after the
+ * page has hydrated: a root effect is too early, as the page hydrates in its own later pass and
+ * would then render in another language than the server HTML (__root.tsx, `AdoptLocale`).
  */
 export function adoptStoredLocale() {
 	if (typeof window === "undefined") return;
