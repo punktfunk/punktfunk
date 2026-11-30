@@ -55,6 +55,17 @@ export function getRouter() {
 		context: { queryClient },
 		defaultPreload: "intent",
 		scrollRestoration: true,
+		// 128 random bits per server render; the browser reads it back from the page's csp-nonce meta.
+		ssr:
+			typeof window === "undefined"
+				? {
+						nonce: btoa(
+							String.fromCharCode(
+								...crypto.getRandomValues(new Uint8Array(16)),
+							),
+						),
+					}
+				: undefined,
 		Wrap: ({ children }) => (
 			<QueryProvider client={queryClient}>{children}</QueryProvider>
 		),

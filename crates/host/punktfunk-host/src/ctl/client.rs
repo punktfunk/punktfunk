@@ -65,6 +65,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// A proxied answer's ceiling: library art is the largest thing a seat host serves.
 pub const RAW_BODY_LIMIT: u64 = 64 << 20;
+/// A seat host's answer starts within this, a tail's too: only a tail's body is untimed.
+const SEAT_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// All of `body`, refused past `limit` bytes.
 pub fn read_capped(body: impl std::io::Read, limit: u64) -> std::io::Result<Vec<u8>> {
@@ -109,18 +111,19 @@ impl Client {
     /// (`unsafe` since edition 2024).
     pub fn connect_in(dir: &Path, global_timeout: Option<Duration>) -> Result<Client> {
         let port = pf_paths::published_mgmt_port_in(dir).unwrap_or(crate::mgmt::DEFAULT_PORT);
-        Self::build(load_pin(dir)?, load_token(dir)?, port, global_timeout)
+        Self::build(load_pin(dir)?, load_token(dir)?, port, global_timeout, None)
     }
 
     /// A seat host's API on `port`, pinned to its own certificate (`pin`, from the ledger); the
-    /// token is the seat's, in `seat_dir`.
+    /// token is the seat's, in `seat_dir`. Each answer starts within [`SEAT_HEAD_TIMEOUT`].
     pub fn seat(
         pin: [u8; 32],
         seat_dir: &Path,
         port: u16,
         global_timeout: Option<Duration>,
     ) -> Result<Client> {
-        Self::build(pin, load_token(seat_dir)?, port, global_timeout)
+        let head = Some(SEAT_HEAD_TIMEOUT);
+        Self::build(pin, load_token(seat_dir)?, port, global_timeout, head)
     }
 
     fn build(
@@ -128,10 +131,11 @@ impl Client {
         token: String,
         port: u16,
         global_timeout: Option<Duration>,
+        head_timeout: Option<Duration>,
     ) -> Result<Client> {
         let observed = Arc::new(Mutex::new(None));
         Ok(Client {
-            agent: agent(pin, observed.clone(), global_timeout),
+            agent: agent(pin, observed.clone(), global_timeout, head_timeout),
             // Always loopback: mgmt honours LOOPBACK peers only, so any other
             // address would be refused anyway.
             base: format!("https://127.0.0.1:{port}"),
@@ -345,6 +349,7 @@ fn agent(
     pin: [u8; 32],
     observed: Arc<Mutex<Option<[u8; 32]>>>,
     global_timeout: Option<Duration>,
+    head_timeout: Option<Duration>,
 ) -> ureq::Agent {
     let tls = punktfunk_core::tls::pinned_builder(punktfunk_core::tls::PinVerify::with_observed(
         Some(pin),
@@ -359,6 +364,8 @@ fn agent(
         ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(global_timeout)
+            .timeout_send_request(head_timeout)
+            .timeout_recv_response(head_timeout)
             // 4xx/5xx as responses so the `ApiError` body reaches the operator
             // instead of flattening into "status 400".
             .http_status_as_error(false)

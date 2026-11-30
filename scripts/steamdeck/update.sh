@@ -148,6 +148,22 @@ if [ -f "$CONFIG/web.env" ] && find "$CONFIG/web.env" -maxdepth 0 -perm /0077 2>
     warn "  systemctl --user restart punktfunk-web"
 fi
 
+# The console's certificate is a trusted peer, never a CA, in the user's NSS store. SteamOS runs
+# no web-init.sh, so these lines are its copy (see there).
+NSSDB="$HOME/.pki/nssdb"
+if command -v certutil >/dev/null 2>&1 && [ -f "$NSSDB/cert9.db" ] &&
+    certutil -L -d "sql:$NSSDB" 2>/dev/null | grep -E '^punktfunk-console +[^ ]*C' >/dev/null; then
+    pem=
+    certutil -L -d "sql:$NSSDB" -n punktfunk-console -a 2>/dev/null | while IFS= read -r line; do
+        pem="$pem$line
+"
+        case "$line" in *'END CERTIFICATE'*)
+            printf '%s' "$pem" | certutil -A -d "sql:$NSSDB" -n punktfunk-console -t P,, -a || true
+            pem= ;;
+        esac
+    done || true
+fi
+
 # Retrofit config that install.sh now writes but older installs predate (both idempotent):
 # RADV_PERFTEST — Van Gogh RADV still gates VK_KHR_video_encode_* behind it; without it the
 # Vulkan backend can't open and sessions silently fall back to VAAPI. The KWin .desktop —

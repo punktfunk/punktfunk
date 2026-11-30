@@ -61,7 +61,7 @@ async fn a_tunnelled_request_is_the_lan_peer_it_came_from() {
     let via = |head: Head| {
         let app = app.clone();
         async move {
-            dispatch(&app, lan, plane, None, head, Vec::new())
+            dispatch(&app, lan, plane, None, Relay::Direct, head, Vec::new())
                 .await
                 .status()
         }
@@ -135,7 +135,7 @@ async fn a_tunnelled_device_token_reads_the_library_and_no_more() {
             h,
         };
         async move {
-            let res = dispatch(&app, lan, plane, None, head, body).await;
+            let res = dispatch(&app, lan, plane, None, Relay::Direct, head, body).await;
             let status = res.status();
             let bytes = res.into_body().collect().await.unwrap().to_bytes();
             let json = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -243,7 +243,7 @@ async fn a_paired_certificate_on_a_native_tunnel_reads_the_library() {
             h: vec![],
         };
         async move {
-            dispatch(&app, lan, plane, cert, head, Vec::new())
+            dispatch(&app, lan, plane, cert, Relay::Direct, head, Vec::new())
                 .await
                 .status()
         }
@@ -259,9 +259,9 @@ async fn a_paired_certificate_on_a_native_tunnel_reads_the_library() {
     );
 }
 
-/// A tunnelled call is from this machine only when its QUIC peer is: a paired device with the
-/// launch grant on a LAN tunnel is not this device, and the same call over a loopback tunnel
-/// passes the gate to the route's own answer.
+/// A tunnelled call is from this machine only when its QUIC peer is and no page server relayed
+/// the session: a paired device with the launch grant on a LAN tunnel or a relayed one is not
+/// this device, and a direct loopback tunnel passes the gate to the route's own answer.
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn a_tunnelled_launch_is_this_device_only_from_loopback() {
@@ -280,7 +280,7 @@ async fn a_tunnelled_launch_is_this_device_only_from_loopback() {
     np.add_with_access("Phone", &fp, Some(access)).unwrap();
     let app = test_app_native(test_state(), np);
     let plane: std::net::SocketAddr = "0.0.0.0:9777".parse().unwrap();
-    let launch = |peer: &str| {
+    let launch = |peer: &str, relay: Relay| {
         let app = app.clone();
         let peer: std::net::SocketAddr = peer.parse().unwrap();
         let head = Head {
@@ -291,21 +291,24 @@ async fn a_tunnelled_launch_is_this_device_only_from_loopback() {
         let body = br#"{"app_id":"custom:no-such-desk-title"}"#.to_vec();
         let cert = Some(fp.clone());
         async move {
-            let res = dispatch(&app, peer, plane, cert, head, body).await;
+            let res = dispatch(&app, peer, plane, cert, relay, head, body).await;
             let status = res.status();
             let bytes = res.into_body().collect().await.unwrap().to_bytes();
             let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
             (status, json["code"].as_str().unwrap_or("").to_string())
         }
     };
+    let refused = (StatusCode::FORBIDDEN, "local_not_this_device".to_string());
+    assert_eq!(launch("192.168.5.80:40100", Relay::Direct).await, refused);
+    let here = "127.0.0.1:40100";
     assert_eq!(
-        launch("192.168.5.80:40100").await,
-        (StatusCode::FORBIDDEN, "local_not_this_device".into())
-    );
-    assert_eq!(
-        launch("127.0.0.1:40100").await,
+        launch(here, Relay::Direct).await,
         (StatusCode::NOT_FOUND, "local_no_such_game".into())
     );
+    let browser = Relay::For("192.168.5.80".parse().unwrap());
+    for relay in [browser, Relay::Unnamed] {
+        assert_eq!(launch(here, relay).await, refused, "{relay:?}");
+    }
 }
 
 /// The browser's whole route into the management API: challenge, sign, exchange, then use the

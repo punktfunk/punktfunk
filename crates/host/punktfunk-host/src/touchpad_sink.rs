@@ -2,7 +2,8 @@
 //! states to present, a tombstone's doubt before its lift. Each lands on a [`VirtualTouchpad`]
 //! in pad units ([`TouchpadFrame::to_pad`]), touching contacts only. The device appears on the
 //! first frame, an empty one included, and dies with the session. A session whose Welcome left
-//! out `FEATURE_TOUCHPAD` drops every frame and builds none.
+//! out `FEATURE_TOUCHPAD` drops every frame and builds none. While another user's session holds
+//! the desk ([`crate::inject::desk_is_ours`]), the device goes and the frames drop.
 //!
 //! Clients repeat their frame while anything is down, so [`TOUCHPAD_TIMEOUT_MS`] without one
 //! lifts everything. A repeat keeps its `seq`: the gate drops it, the clock still counts it.
@@ -15,6 +16,10 @@ use std::time::{Duration, Instant};
 pub(crate) trait PadDevice: Sized {
     fn create() -> anyhow::Result<Self>;
     fn apply(&mut self, pad: &PadState);
+    /// Whether a device made now reaches this host's own user.
+    fn desk_is_ours() -> bool {
+        crate::inject::desk_is_ours()
+    }
 }
 
 impl PadDevice for VirtualTouchpad {
@@ -53,13 +58,17 @@ impl<D: PadDevice> TouchpadSink<D> {
         self.apply_at(frame, Instant::now());
     }
 
-    /// Builds the device on the first frame of a session that offered it, then presents.
+    /// Builds the device on the first frame of a session that offered it, then presents. While
+    /// the desk is another user's, the device goes; the first frame after builds a new one,
+    /// and libinput may miss that frame's touch while it adds the device.
     fn apply_at(&mut self, frame: &TouchpadFrame, now: Instant) {
         if self.withheld {
             return;
         }
         self.last_rx = now;
-        if self.dev.is_none() && !self.create_failed {
+        if !D::desk_is_ours() {
+            self.dev = None;
+        } else if self.dev.is_none() && !self.create_failed {
             match D::create() {
                 Ok(d) => self.dev = Some(d),
                 Err(e) => {
@@ -116,6 +125,7 @@ mod tests {
     thread_local! {
         static CREATES: RefCell<u32> = const { RefCell::new(0) };
         static FAIL: RefCell<bool> = const { RefCell::new(false) };
+        static DESK: RefCell<bool> = const { RefCell::new(true) };
     }
 
     #[derive(Default)]
@@ -133,11 +143,16 @@ mod tests {
         fn apply(&mut self, pad: &PadState) {
             self.0.push(*pad);
         }
+
+        fn desk_is_ours() -> bool {
+            DESK.with(|d| *d.borrow())
+        }
     }
 
     fn sink(fail: bool) -> TouchpadSink<Recorder> {
         CREATES.with(|c| *c.borrow_mut() = 0);
         FAIL.with(|f| *f.borrow_mut() = fail);
+        DESK.with(|d| *d.borrow_mut() = true);
         TouchpadSink::new(true)
     }
 
@@ -176,6 +191,27 @@ mod tests {
         assert_eq!(applied(&s).len(), 2, "the repeat and the stale frame drop");
         assert_eq!(applied(&s)[1].contacts()[0].x, 12500, "in pad units");
         assert!(s.active());
+    }
+
+    /// Another user's desk takes the device away; the tracker keeps following, and the first
+    /// frame once the desk is ours again builds a new device that holds the contact.
+    #[test]
+    fn another_user_s_desk_drops_the_touchpad_until_it_is_ours_again() {
+        let mut s = sink(false);
+        s.apply(&frame(0, &[finger(0)]));
+        assert_eq!(creates(), 1);
+        DESK.with(|d| *d.borrow_mut() = false);
+        s.apply(&frame(1, &[finger(5)]));
+        assert!(
+            s.dev.is_none() && s.active(),
+            "no device; the tracker follows"
+        );
+        assert_eq!(creates(), 1);
+        DESK.with(|d| *d.borrow_mut() = true);
+        s.apply(&frame(2, &[finger(10)]));
+        assert_eq!(creates(), 2);
+        let held = applied(&s).last().unwrap().contacts()[0];
+        assert_eq!(held.x, frame(2, &[finger(10)]).to_pad().contacts()[0].x);
     }
 
     #[test]

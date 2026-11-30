@@ -3,19 +3,24 @@
 //! Each operation takes a [`NetTarget`] that [`target`] resolved by its spelling into one of the
 //! plugin's own network grants, and runs as the desk user on the calling thread. That thread is
 //! never an async worker: a silent share holds a call for tens of seconds. What the OS opened is
-//! judged, not what was asked: a file's handle, or the folder an operation lands in, resolves
-//! inside the grant's root, or the operation is refused as not granted. A listing neither lists
-//! nor enters a link or other reparse point. A link the file server resolves itself never shows
-//! here: the granted folder is what the share presents under it.
+//! judged, not what was asked: every handle that reads, writes, lists, deletes or moves lies
+//! inside the grant's root, and the folder a new file or folder lands in resolves inside it, or
+//! the operation is refused as not granted. A listing reads through the folder handle it judged,
+//! and a remove or a move acts through the handle it judged, so no second open does the work. A
+//! listing neither lists nor enters a link or other reparse point; a remove takes a link itself.
+//! A link the file server resolves itself never shows here: the granted folder is what the share
+//! presents under it.
 //!
-//! What only Windows answers (a reparse point, a handle's final path) sits in small functions
-//! with a portable twin, so the tests run every decision against a temp folder.
+//! What only Windows answers (a reparse point, a handle's final path, a listing, delete or move
+//! by handle) sits in small functions with a portable twin, so the tests run every decision
+//! against a temp folder.
 
 use super::access::{AccessStore, NetTarget};
 use super::netpath;
 use serde::Serialize;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use utoipa::ToSchema;
 
@@ -25,6 +30,16 @@ pub const MAX_CHUNK: usize = 8 * 1024 * 1024;
 pub const MAX_DEPTH: u32 = 32;
 /// The most entries one listing holds before it answers `truncated`.
 pub const MAX_ENTRIES: usize = 200_000;
+/// The most path text one listing holds before it answers `truncated`: 200 000 paths of 168
+/// bytes.
+pub const MAX_PATH_BYTES: usize = 32 << 20;
+
+/// A delete retries, as std's `remove_dir_all` does, at most [`RETRIES`] times while another
+/// handle still holds the file (Win32 error 32) or the folder's children are still being
+/// deleted (145).
+const SHARING_VIOLATION: i32 = 32;
+const DIR_NOT_EMPTY: i32 = 145;
+const RETRIES: usize = 50;
 
 /// Why an operation did nothing. The routes answer each with its own status.
 #[derive(Debug)]
@@ -50,11 +65,11 @@ pub enum NetError {
 
 impl From<io::Error> for NetError {
     /// Windows files a server that didn't answer (53) under `NotFound` too, so there only a
-    /// missing file, path or share (2, 3, 67) is missing.
+    /// missing file, path or share (2, 3, 67), or one already being deleted (303), is missing.
     fn from(e: io::Error) -> Self {
         use io::ErrorKind as K;
         let missing = match e.raw_os_error() {
-            Some(code) if cfg!(windows) => matches!(code, 2 | 3 | 67),
+            Some(code) if cfg!(windows) => matches!(code, 2 | 3 | 67 | 303),
             _ => e.kind() == K::NotFound,
         };
         // No network path (51, 53, 1203), a network fault (59), a dropped connection (64, 2250),
@@ -117,8 +132,44 @@ pub struct NetEntry {
 pub struct NetTree {
     pub root: NetStat,
     pub entries: Vec<NetEntry>,
-    /// The listing stopped at its 200 000 entries.
+    /// The listing stopped at 200 000 entries or 32 MiB of paths.
     pub truncated: bool,
+}
+
+/// What a listing may still hold.
+#[derive(Clone, Copy)]
+struct Cap {
+    entries: usize,
+    /// Bytes of path text.
+    bytes: usize,
+}
+
+const CAP: Cap = Cap {
+    entries: MAX_ENTRIES,
+    bytes: MAX_PATH_BYTES,
+};
+
+/// One name a folder's listing holds.
+struct Listed {
+    name: String,
+    /// A folder that is not a link.
+    dir: bool,
+    /// A link, another reparse point or a device: never listed by a tree, never entered.
+    link: bool,
+    /// Bytes; 0 for a folder.
+    size: u64,
+    mtime_ms: u64,
+}
+
+/// What [`open`] opens a path for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    /// Its metadata.
+    Stat,
+    /// Its listing.
+    List,
+    /// Its delete or move.
+    Delete,
 }
 
 /// `raw`, absolute in either spelling, inside one of plugin `id`'s network grants: a write
@@ -137,17 +188,16 @@ pub fn target(
         .ok_or(NetError::NotGranted)
 }
 
-/// `path` itself and, when it is a folder, what lies `depth` levels below it, at most
-/// [`MAX_DEPTH`]. A folder below that can't be read lists nothing; past [`MAX_ENTRIES`] the
-/// listing stops as `truncated`.
+/// `path` itself, a link there followed, and, when it is a folder, what lies `depth` levels
+/// below it, at most [`MAX_DEPTH`]. A folder below that can't be read lists nothing; past
+/// [`MAX_ENTRIES`] entries or [`MAX_PATH_BYTES`] of paths the listing stops as `truncated`.
 pub fn tree(target: &NetTarget, depth: u32) -> Result<NetTree, NetError> {
-    tree_within(target, depth, MAX_ENTRIES)
+    tree_within(target, depth, CAP)
 }
 
-fn tree_within(target: &NetTarget, depth: u32, cap: usize) -> Result<NetTree, NetError> {
+fn tree_within(target: &NetTarget, depth: u32, mut cap: Cap) -> Result<NetTree, NetError> {
     desk(|| {
-        let real = resolve(&target.path, &target.root)?;
-        let meta = std::fs::metadata(&real)?;
+        let meta = open(&target.path, &target.root, Open::Stat, false)?.metadata()?;
         let dir = meta.is_dir();
         let free_bytes = dir
             .then(|| crate::hostsys::files::free_bytes(&target.path.join("")))
@@ -160,7 +210,15 @@ fn tree_within(target: &NetTarget, depth: u32, cap: usize) -> Result<NetTree, Ne
         };
         let mut entries = Vec::new();
         let depth = depth.min(MAX_DEPTH);
-        let truncated = dir && walk(&real, "", depth, cap, &mut entries)?;
+        let truncated = dir
+            && walk(
+                &target.path,
+                "",
+                depth,
+                &target.root,
+                &mut cap,
+                &mut entries,
+            )?;
         Ok(NetTree {
             root,
             entries,
@@ -169,58 +227,74 @@ fn tree_within(target: &NetTarget, depth: u32, cap: usize) -> Result<NetTree, Ne
     })
 }
 
-/// Lists folder `dir`, at `rel` below the listed one, `depth` levels deep into `entries`. True
-/// once the listing stops at `cap` entries. A subfolder that can't be read, or is gone, lists
-/// nothing; a share that stops answering fails the whole listing, never shortens it.
+/// Lists folder `dir`, at `rel` below the listed one, `depth` levels deep into `entries`,
+/// through a handle on `dir` that lies inside `root`; below the top a link opens as itself.
+/// True once the listing stops at `cap`. A subfolder that can't be read, is gone, lies outside
+/// `root` or isn't a real folder lists nothing; a share that stops answering fails the whole
+/// listing, never shortens it.
 fn walk(
     dir: &Path,
     rel: &str,
     depth: u32,
-    cap: usize,
+    root: &Path,
+    cap: &mut Cap,
     entries: &mut Vec<NetEntry>,
 ) -> Result<bool, NetError> {
     if depth == 0 {
         return Ok(false);
     }
-    let listing = match std::fs::read_dir(dir) {
-        Ok(listing) => listing,
-        Err(e) => {
-            return match NetError::from(e) {
-                NetError::Denied | NetError::Missing if !rel.is_empty() => Ok(false),
-                e => Err(e),
-            }
-        }
+    let top = rel.is_empty();
+    let unread = |e: &NetError| {
+        !top && matches!(
+            e,
+            NetError::Denied | NetError::Missing | NetError::NotGranted
+        )
     };
-    for item in listing {
-        let item = item?;
-        // A name that isn't Unicode can't be asked for again; an entry gone before its stat
-        // is left out.
-        let (Ok(name), Ok(meta)) = (item.file_name().into_string(), item.metadata()) else {
-            continue;
-        };
-        if link(&meta) || !(meta.is_file() || meta.is_dir()) {
-            continue;
+    let opened = open(dir, root, Open::List, !top).and_then(|h| Ok((h.metadata()?, h)));
+    let (meta, handle) = match opened {
+        Ok(opened) => opened,
+        Err(e) if unread(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() || (!top && link(&meta)) {
+        if top {
+            return Err(NetError::Failed(io::ErrorKind::NotADirectory.into()));
         }
-        if entries.len() >= cap {
-            return Ok(true);
+        return Ok(false);
+    }
+    let listed = listing(&handle, dir, |item| {
+        if item.link {
+            return Ok(ControlFlow::Continue(()));
         }
-        let path = if rel.is_empty() {
-            name
+        let child = item.dir.then(|| dir.join(&item.name));
+        let path = if top {
+            item.name
         } else {
-            format!("{rel}/{name}")
+            format!("{rel}/{}", item.name)
         };
-        let folder = meta.is_dir();
+        if cap.entries == 0 || path.len() > cap.bytes {
+            return Ok(ControlFlow::Break(()));
+        }
+        cap.entries -= 1;
+        cap.bytes -= path.len();
         entries.push(NetEntry {
             path: path.clone(),
-            dir: folder,
-            size: if folder { 0 } else { meta.len() },
-            mtime_ms: mtime_ms(&meta),
+            dir: item.dir,
+            size: item.size,
+            mtime_ms: item.mtime_ms,
         });
-        if folder && walk(&item.path(), &path, depth - 1, cap, entries)? {
-            return Ok(true);
+        match child {
+            Some(child) if walk(&child, &path, depth - 1, root, cap, entries)? => {
+                Ok(ControlFlow::Break(()))
+            }
+            _ => Ok(ControlFlow::Continue(())),
         }
+    });
+    match listed {
+        Ok(listed) => Ok(listed.is_break()),
+        Err(e) if unread(&e) => Ok(false),
+        Err(e) => Err(e),
     }
-    Ok(false)
 }
 
 /// Up to `length` bytes of the file at `target` from `offset`, at most [`MAX_CHUNK`], and the
@@ -228,7 +302,7 @@ fn walk(
 pub fn read(target: &NetTarget, offset: u64, length: u64) -> Result<(Vec<u8>, u64), NetError> {
     desk(|| {
         let mut f = File::open(&target.path)?;
-        held(&f, &target.root)?;
+        held(&f, &target.root, false)?;
         let meta = f.metadata()?;
         if !meta.is_file() {
             return Err(NetError::Invalid("the path is a folder"));
@@ -260,7 +334,7 @@ pub fn write(target: &NetTarget, offset: u64, body: &[u8]) -> Result<u64, NetErr
             .create(create)
             .open(&target.path)?;
         // Judged before anything shrinks: an open that landed outside the grant changes nothing.
-        held(&f, &target.root)?;
+        held(&f, &target.root, false)?;
         if create {
             f.set_len(0)?;
         } else if f.metadata()?.len() != offset {
@@ -289,8 +363,8 @@ pub fn mkdir(target: &NetTarget) -> Result<(), NetError> {
     })
 }
 
-/// Removes the file or the folder at `target`, with everything in it; nothing there is done. A
-/// link goes itself, never what it points at. The grant's root itself stays.
+/// Removes the file or the folder at `target`, with everything in it ([`clear`]); nothing there
+/// is done. A link goes itself, never what it points at. The grant's root itself stays.
 pub fn remove(target: &NetTarget) -> Result<(), NetError> {
     desk(|| {
         match resolve(parent(&target.path)?, &target.root) {
@@ -298,28 +372,108 @@ pub fn remove(target: &NetTarget) -> Result<(), NetError> {
             Err(NetError::Missing) => return Ok(()),
             Err(e) => return Err(e),
         }
-        let gone = match std::fs::symlink_metadata(&target.path) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&target.path),
-            Ok(_) => std::fs::remove_file(&target.path),
-            Err(e) => Err(e),
-        };
-        match gone.map_err(NetError::from) {
+        match clear(&target.path, &target.root) {
             Ok(()) | Err(NetError::Missing) => Ok(()),
             Err(e) => Err(e),
         }
     })
 }
 
+/// Removes `path` and, when it is a real folder, everything in it, deepest first. Each name is
+/// opened as itself and deleted through a handle below `root`, so a link goes itself. The heap
+/// holds one listing handle per folder level, never a list of names, and a folder is listed
+/// again from its start once a subfolder in it is gone.
+fn clear(path: &Path, root: &Path) -> Result<(), NetError> {
+    let meta = open(path, root, Open::Delete, true)?.metadata()?;
+    if !meta.is_dir() || link(&meta) {
+        return erase(path, root, false);
+    }
+    let mut at = path.to_path_buf();
+    let mut folders = vec![open(&at, root, Open::List, true)?];
+    while let Some(dir) = folders.last() {
+        let next = listing(dir, &at, |item| {
+            let child = at.join(&item.name);
+            if !item.dir {
+                return erase(&child, root, false).map(ControlFlow::Continue);
+            }
+            match open(&child, root, Open::List, true) {
+                Ok(handle) => Ok(ControlFlow::Break((item.name, handle))),
+                Err(NetError::Missing) => Ok(ControlFlow::Continue(())),
+                Err(e) => Err(e),
+            }
+        });
+        // A folder that went while it was listed is done, as a gone name is in `erase`.
+        let next = match next {
+            Err(NetError::Missing) => ControlFlow::Continue(()),
+            next => next?,
+        };
+        match next {
+            ControlFlow::Break((name, handle)) => {
+                at.push(name);
+                folders.push(handle);
+            }
+            ControlFlow::Continue(()) => {
+                // The listing handle closes first: a folder goes once its last handle does.
+                folders.pop();
+                erase(&at, root, true)?;
+                at.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deletes `path`, opened as itself below `root`, through its own handle. A share that is still
+/// letting go of it is asked again; nothing there, before or during the delete, or a delete
+/// already pending, is gone.
+fn erase(path: &Path, root: &Path, folder: bool) -> Result<(), NetError> {
+    let busy = if folder {
+        DIR_NOT_EMPTY
+    } else {
+        SHARING_VIOLATION
+    };
+    let once = || {
+        let done = open(path, root, Open::Delete, true).and_then(|f| Ok(delete(&f, path, folder)?));
+        match done {
+            Err(NetError::Missing) => Ok(()),
+            done => done,
+        }
+    };
+    for _ in 1..RETRIES {
+        match once() {
+            Err(NetError::Failed(e)) if cfg!(windows) && e.raw_os_error() == Some(busy) => {
+                std::thread::yield_now();
+            }
+            done => return done,
+        }
+    }
+    once()
+}
+
 /// Moves the file or folder at `from` to `to`, replacing a file there. Both ends' folders
-/// resolve inside their grants, and neither end is a grant's root.
+/// resolve inside their grants, neither end is a grant's root, and the move goes through
+/// `from`'s own handle, opened as itself below its root, to its name in the resolved folder of
+/// `to`, which on Windows is a `\\?\UNC\` path of any length.
 pub fn rename(from: &NetTarget, to: &NetTarget) -> Result<(), NetError> {
     desk(|| {
-        for end in [from, to] {
-            resolve(parent(&end.path)?, &end.root)?;
-        }
-        std::fs::rename(&from.path, &to.path)?;
+        resolve(parent(&from.path)?, &from.root)?;
+        let folder = resolve(parent(&to.path)?, &to.root)?;
+        let f = open(&from.path, &from.root, Open::Delete, true)?;
+        move_to(&f, &from.path, &folder.join(name(&to.path)?))?;
         Ok(())
     })
+}
+
+/// The last segment of `path`. On Windows without trailing dots and spaces, which a `\\?\`
+/// path keeps and any other path drops.
+fn name(path: &Path) -> Result<&std::ffi::OsStr, NetError> {
+    let name = path.file_name().ok_or(NetError::NotGranted)?;
+    #[cfg(windows)]
+    let name = match name.to_str().map(|n| n.trim_end_matches(['.', ' '])) {
+        Some(n) if !n.is_empty() => std::ffi::OsStr::new(n),
+        _ => return Err(NetError::NotGranted),
+    };
+    Ok(name)
 }
 
 /// `f` as the desk user ([`super::as_desk_user`]); nobody signed in is
@@ -347,10 +501,23 @@ fn resolve(path: &Path, root: &Path) -> Result<PathBuf, NetError> {
     }
 }
 
-/// Refused unless the file `f` is open on lies inside `root`, whatever path opened it.
-fn held(f: &File, root: &Path) -> Result<(), NetError> {
+/// `path` opened for `how`, kept only when the handle lies inside `root`, and for
+/// [`Open::Delete`] below it. `itself` opens a link as itself. Nothing outside `root` by
+/// spelling is opened.
+fn open(path: &Path, root: &Path, how: Open, itself: bool) -> Result<File, NetError> {
+    if !inside(path, root) {
+        return Err(NetError::NotGranted);
+    }
+    let f = open_as(path, how, itself)?;
+    held(&f, root, how == Open::Delete)?;
+    Ok(f)
+}
+
+/// Refused unless the file `f` is open on lies inside `root`, whatever path opened it, and is
+/// not `root` itself when `below`.
+fn held(f: &File, root: &Path, below: bool) -> Result<(), NetError> {
     match crate::hostsys::files::final_path_of(f) {
-        Some(real) if inside(&real, root) => Ok(()),
+        Some(real) if inside(&real, root) && !(below && inside(root, &real)) => Ok(()),
         _ => Err(NetError::NotGranted),
     }
 }
@@ -368,7 +535,7 @@ fn inside(path: &Path, root: &Path) -> bool {
 }
 
 /// A link or any other reparse point, which a listing neither lists nor enters. `meta` is a
-/// directory entry's own, never what it points at.
+/// directory entry's own, or a handle's opened as itself, never what it points at.
 #[cfg(windows)]
 fn link(meta: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt as _;
@@ -387,6 +554,327 @@ fn mtime_ms(meta: &Metadata) -> u64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// `path` opened for `how`, with every sharing mode, so it blocks no other open. A delete
+/// already pending answers 303, which [`NetError`] reads as missing.
+#[cfg(windows)]
+fn open_as(path: &Path, how: Open, itself: bool) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING, NTSTATUS, STATUS_DELETE_PENDING,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    windows::core::link!("ntdll.dll" "system" fn RtlGetLastNtStatus() -> NTSTATUS);
+    let access = match how {
+        Open::Stat => FILE_READ_ATTRIBUTES,
+        Open::List => FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+        Open::Delete => DELETE | FILE_READ_ATTRIBUTES,
+    };
+    let flags = if itself {
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+    } else {
+        FILE_FLAG_BACKUP_SEMANTICS
+    };
+    let opened = OpenOptions::new()
+        .access_mode(access.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags(flags.0)
+        .open(path);
+    opened.map_err(|e| {
+        let denied = e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32);
+        // SAFETY: the call takes nothing and reads the status this thread's failed open left,
+        // which CreateFileW files under access denied.
+        if denied && unsafe { RtlGetLastNtStatus() } == STATUS_DELETE_PENDING {
+            io::Error::from_raw_os_error(ERROR_DELETE_PENDING.0 as i32)
+        } else {
+            e
+        }
+    })
+}
+
+/// The portable form of the Windows [`open_as`]. On Linux the handle is `O_PATH`, which a
+/// folder or file the desk user may not read still answers.
+#[cfg(not(windows))]
+fn open_as(path: &Path, _how: Open, itself: bool) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[cfg(target_os = "linux")]
+    let flags = libc::O_PATH | if itself { libc::O_NOFOLLOW } else { 0 };
+    #[cfg(not(target_os = "linux"))]
+    let flags = if itself { libc::O_SYMLINK } else { 0 };
+    OpenOptions::new().read(true).custom_flags(flags).open(path)
+}
+
+/// One read of a folder's listing, which is one round trip to a share.
+#[cfg(windows)]
+const LISTING_BYTES: usize = 64 * 1024;
+
+/// Each name in the folder `dir` is open on, read through that handle from the folder's start,
+/// until `each` breaks. `.`, `..` and names that aren't Unicode are left out. A first read that
+/// finds no file at all is an empty folder, as a share's root without `.` answers.
+#[cfg(windows)]
+fn listing<T>(
+    dir: &File,
+    _path: &Path,
+    mut each: impl FnMut(Listed) -> Result<ControlFlow<T>, NetError>,
+) -> Result<ControlFlow<T>, NetError> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, HANDLE, WIN32_ERROR,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
+    };
+    let mut words = vec![0u64; LISTING_BYTES / 8];
+    let mut first = true;
+    loop {
+        let class = if first {
+            FileFullDirectoryRestartInfo
+        } else {
+            FileFullDirectoryInfo
+        };
+        // SAFETY: the handle is `dir`'s, open for the call, and the call writes at most
+        // `LISTING_BYTES` into `words`, which is that long and 8-byte aligned as the class needs.
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(dir.as_raw_handle()),
+                class,
+                words.as_mut_ptr().cast(),
+                LISTING_BYTES as u32,
+            )
+        };
+        if let Err(e) = read {
+            return match WIN32_ERROR::from_error(&e) {
+                Some(ERROR_NO_MORE_FILES) => Ok(ControlFlow::Continue(())),
+                Some(ERROR_FILE_NOT_FOUND) if first => Ok(ControlFlow::Continue(())),
+                _ => Err(os_error(e).into()),
+            };
+        }
+        first = false;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut at = 0;
+        while let Some((next, item)) = record(&bytes, at) {
+            if let Some(item) = item
+                && let ControlFlow::Break(t) = each(item)?
+            {
+                return Ok(ControlFlow::Break(t));
+            }
+            if next == 0 {
+                break;
+            }
+            at = at.saturating_add(next);
+        }
+    }
+}
+
+/// The `FILE_FULL_DIR_INFO` record at `at` in one read: the offset of the next one, 0 for the
+/// last, and its name unless that is `.`, `..`, empty, not Unicode or holds a separator. `None`
+/// when the record runs past the read.
+#[cfg(windows)]
+fn record(bytes: &[u8], at: usize) -> Option<(usize, Option<Listed>)> {
+    use std::mem::offset_of;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FULL_DIR_INFO as Info,
+    };
+    let record = bytes.get(at..)?;
+    let field = |offset: usize, len: usize| record.get(offset..offset.checked_add(len)?);
+    let u32_at = |offset| Some(u32::from_le_bytes(field(offset, 4)?.try_into().ok()?));
+    let i64_at = |offset| Some(i64::from_le_bytes(field(offset, 8)?.try_into().ok()?));
+    let next = u32_at(offset_of!(Info, NextEntryOffset))? as usize;
+    let attributes = u32_at(offset_of!(Info, FileAttributes))?;
+    let written = i64_at(offset_of!(Info, LastWriteTime))?;
+    let size = i64_at(offset_of!(Info, EndOfFile))?;
+    let length = u32_at(offset_of!(Info, FileNameLength))? as usize;
+    let units: Vec<u16> = field(offset_of!(Info, FileName), length)?
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    let name = String::from_utf16(&units)
+        .ok()
+        .filter(|n| !matches!(n.as_str(), "" | "." | "..") && !n.contains(['\\', '/']));
+    let Some(name) = name else {
+        return Some((next, None));
+    };
+    let link = attributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DEVICE.0) != 0;
+    let dir = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    // 100 ns ticks since 1601; before 1970 reads as 0, as `mtime_ms` does.
+    let since_1970 = written.saturating_sub(116_444_736_000_000_000) / 10_000;
+    let listed = Listed {
+        name,
+        dir: dir && !link,
+        link,
+        size: if dir {
+            0
+        } else {
+            u64::try_from(size).unwrap_or(0)
+        },
+        mtime_ms: u64::try_from(since_1970).unwrap_or(0),
+    };
+    Some((next, Some(listed)))
+}
+
+/// The portable form of the Windows [`listing`], by `path`, which the tests keep still.
+#[cfg(not(windows))]
+fn listing<T>(
+    _dir: &File,
+    path: &Path,
+    mut each: impl FnMut(Listed) -> Result<ControlFlow<T>, NetError>,
+) -> Result<ControlFlow<T>, NetError> {
+    for item in std::fs::read_dir(path)? {
+        let item = item?;
+        // A name that isn't Unicode can't be asked for again; an entry gone before its stat
+        // is left out.
+        let (Ok(name), Ok(meta)) = (item.file_name().into_string(), item.metadata()) else {
+            continue;
+        };
+        let link = link(&meta) || !(meta.is_file() || meta.is_dir());
+        let listed = Listed {
+            name,
+            dir: meta.is_dir() && !link,
+            link,
+            size: if meta.is_dir() { 0 } else { meta.len() },
+            mtime_ms: mtime_ms(&meta),
+        };
+        if let ControlFlow::Break(t) = each(listed)? {
+            return Ok(ControlFlow::Break(t));
+        }
+    }
+    Ok(ControlFlow::Continue(()))
+}
+
+/// Deletes what `f` is open on, with POSIX semantics and past a read-only attribute where the
+/// share takes them, else as Windows always did: the two steps std's `remove_dir_all` takes.
+#[cfg(windows)]
+fn delete(f: &File, _path: &Path, _folder: bool) -> io::Result<()> {
+    use windows::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+    };
+    let flags = FILE_DISPOSITION_INFO_EX_FLAGS(
+        FILE_DISPOSITION_FLAG_DELETE.0
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
+    );
+    let unsupported = [
+        ERROR_INVALID_FUNCTION,
+        ERROR_NOT_SUPPORTED,
+        ERROR_INVALID_PARAMETER,
+    ]
+    .map(|code| Some(code.0 as i32));
+    match set_info(
+        f,
+        FileDispositionInfoEx,
+        &FILE_DISPOSITION_INFO_EX { Flags: flags },
+    ) {
+        Err(e) if unsupported.contains(&e.raw_os_error()) => set_info(
+            f,
+            FileDispositionInfo,
+            &FILE_DISPOSITION_INFO { DeleteFile: true },
+        ),
+        done => done,
+    }
+}
+
+/// The portable form of the Windows [`delete`], by `path`.
+#[cfg(not(windows))]
+fn delete(_f: &File, path: &Path, folder: bool) -> io::Result<()> {
+    if folder {
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+/// Moves what `f` is open on to `to`, replacing a file there, as `MoveFileExW` does; a file in
+/// the way that refuses is replaced with POSIX semantics where the share takes them, as std's
+/// `rename` does. The move runs on `f`'s own connection to its share.
+#[cfg(windows)]
+fn move_to(f: &File, _from: &Path, to: &Path) -> io::Result<()> {
+    use std::mem::offset_of;
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, FileRenameInfoEx, FILE_INFO_BY_HANDLE_CLASS, FILE_RENAME_INFO,
+    };
+    // FILE_RENAME_FLAG_REPLACE_IF_EXISTS, which also reads as `ReplaceIfExists`, and
+    // FILE_RENAME_FLAG_POSIX_SEMANTICS.
+    const REPLACE: u32 = 1;
+    const POSIX: u32 = 2;
+    let name: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
+    let length = u32::try_from((name.len() - 1) * 2).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let start = offset_of!(FILE_RENAME_INFO, FileName);
+    let rename = |class: FILE_INFO_BY_HANDLE_CLASS, flags: u32| {
+        // The root handle stays null: `to` is a whole path.
+        let mut bytes = vec![0u8; start + name.len() * 2];
+        bytes[..4].copy_from_slice(&flags.to_le_bytes());
+        let at = offset_of!(FILE_RENAME_INFO, FileNameLength);
+        bytes[at..at + 4].copy_from_slice(&length.to_le_bytes());
+        for (unit, slot) in name.iter().zip(bytes[start..].chunks_exact_mut(2)) {
+            slot.copy_from_slice(&unit.to_le_bytes());
+        }
+        let words: Vec<u64> = bytes
+            .chunks(8)
+            .map(|chunk| {
+                let mut word = [0u8; 8];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u64::from_le_bytes(word)
+            })
+            .collect();
+        set_info(f, class, words.as_slice())
+    };
+    match rename(FileRenameInfo, REPLACE) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32) => {
+            rename(FileRenameInfoEx, REPLACE | POSIX).map_err(|_| e)
+        }
+        done => done,
+    }
+}
+
+/// The portable form of the Windows [`move_to`], by path.
+#[cfg(not(windows))]
+fn move_to(_f: &File, from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// Sets `info` of class `class` on what `f` is open on.
+#[cfg(windows)]
+fn set_info<T: ?Sized>(
+    f: &File,
+    class: windows::Win32::Storage::FileSystem::FILE_INFO_BY_HANDLE_CLASS,
+    info: &T,
+) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::SetFileInformationByHandle;
+    let size = u32::try_from(size_of_val(info)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: the handle is `f`'s, open for the call; `info` is `size` readable bytes that
+    // outlive it, and the call only reads them.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(f.as_raw_handle()),
+            class,
+            std::ptr::from_ref(info).cast(),
+            size,
+        )
+    }
+    .map_err(os_error)
+}
+
+/// A Win32 failure as the OS error it carries, so [`NetError`] reads its code.
+#[cfg(windows)]
+fn os_error(e: windows::core::Error) -> io::Error {
+    match windows::Win32::Foundation::WIN32_ERROR::from_error(&e) {
+        Some(code) => io::Error::from_raw_os_error(code.0 as i32),
+        None => io::Error::other(e),
+    }
 }
 
 #[cfg(test)]
@@ -486,10 +974,31 @@ mod tests {
         for name in ["a", "b", "c"] {
             put(&root, &format!("{name}/f"), b"x");
         }
-        let full = tree_within(&at(&root, ""), 2, 6).unwrap();
+        let entries = |entries| Cap {
+            entries,
+            bytes: MAX_PATH_BYTES,
+        };
+        let full = tree_within(&at(&root, ""), 2, entries(6)).unwrap();
         assert_eq!((full.entries.len(), full.truncated), (6, false));
-        let cut = tree_within(&at(&root, ""), 2, 4).unwrap();
+        let cut = tree_within(&at(&root, ""), 2, entries(4)).unwrap();
         assert_eq!((cut.entries.len(), cut.truncated), (4, true));
+    }
+
+    /// `a`, `a/f`, `b`, `b/f`, `c`, `c/f` hold 12 bytes of paths in any listing order.
+    #[test]
+    fn a_listing_stops_at_its_byte_cap() {
+        let (_dir, root) = folder();
+        for name in ["a", "b", "c"] {
+            put(&root, &format!("{name}/f"), b"x");
+        }
+        let bytes = |bytes| Cap {
+            entries: MAX_ENTRIES,
+            bytes,
+        };
+        let full = tree_within(&at(&root, ""), 2, bytes(12)).unwrap();
+        assert_eq!((full.entries.len(), full.truncated), (6, false));
+        let cut = tree_within(&at(&root, ""), 2, bytes(11)).unwrap();
+        assert_eq!((cut.entries.len(), cut.truncated), (5, true));
     }
 
     /// A link is neither listed nor entered, wherever it points.
@@ -674,6 +1183,100 @@ mod tests {
         // The link itself is the plugin's to remove.
         remove(&at(&root, "s.txt")).unwrap();
         assert!(!root.join("s.txt").exists() && outside.join("secret.txt").exists());
+    }
+
+    /// A listing or a remove judges each folder by its own handle: a path inside the root by
+    /// spelling that opens outside it, as a link in the middle does here, lists and removes
+    /// nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_handle_that_lands_outside_the_root_does_nothing() {
+        let (_dir, root) = folder();
+        let (_other, outside) = folder();
+        put(&outside, "sub/secret.txt", b"s");
+        std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+
+        let mut entries = Vec::new();
+        let mut cap = CAP;
+        assert!(matches!(
+            walk(&root.join("out"), "", 2, &root, &mut cap, &mut entries),
+            Err(NetError::NotGranted)
+        ));
+        assert!(matches!(
+            walk(
+                &root.join("out/sub"),
+                "out/sub",
+                2,
+                &root,
+                &mut cap,
+                &mut entries
+            ),
+            Ok(false)
+        ));
+        assert!(entries.is_empty());
+        for path in ["out/sub", "out/sub/secret.txt"] {
+            assert!(matches!(
+                clear(&root.join(path), &root),
+                Err(NetError::NotGranted)
+            ));
+        }
+        assert!(outside.join("sub/secret.txt").exists());
+    }
+
+    /// A removed folder takes the links in it, never what they name.
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_folder_takes_its_links_and_nothing_they_name() {
+        let (_dir, root) = folder();
+        let (_other, outside) = folder();
+        put(&outside, "keep/secret.txt", b"s");
+        put(&root, "a/file.sfc", b"x");
+        put(&root, "a/deep/er/b.sfc", b"y");
+        std::os::unix::fs::symlink(outside.join("keep"), root.join("a/deep/out")).unwrap();
+        remove(&at(&root, "a")).unwrap();
+        assert!(!root.join("a").exists());
+        assert!(outside.join("keep/secret.txt").exists());
+    }
+
+    /// Listing, delete, move and the handle check on real Windows handles, through the SMB
+    /// redirector at `\\localhost\C$`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs the C$ share on this computer and a temp folder on C:"]
+    fn handles_work_through_the_redirector() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().canonicalize().unwrap();
+        let rest = local.to_str().unwrap().strip_prefix(r"\\?\C:\").unwrap();
+        let root = PathBuf::from(format!(r"\\localhost\C$\{rest}"));
+        put(&root, "a/b/deep.sfc", b"abc");
+        put(&root, "a/x.part", b"data");
+        put(&root, "top.txt", b"hello");
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+
+        let listed = tree(&at(&root, ""), MAX_DEPTH).unwrap();
+        assert_eq!(
+            paths(&listed),
+            ["a", "a/b", "a/b/deep.sfc", "a/x.part", "empty", "top.txt"]
+        );
+        let deep = listed.entries.iter().find(|e| e.path == "a/b/deep.sfc");
+        assert!(deep.is_some_and(|e| e.size == 3 && !e.dir && e.mtime_ms > 0));
+        assert!(tree(&at(&root, "empty"), 1).unwrap().entries.is_empty());
+
+        rename(&at(&root, "a/x.part"), &at(&root, "a/x")).unwrap();
+        assert_eq!(read(&at(&root, "a/x"), 0, 9).unwrap().0, b"data");
+        assert!(!root.join("a/x.part").exists());
+        // A target past 260 characters moves as std's rename moves it.
+        let long = format!("a/{}/{}/x", "d".repeat(120), "e".repeat(120));
+        std::fs::create_dir_all(root.join(&long).parent().unwrap()).unwrap();
+        rename(&at(&root, "a/x"), &at(&root, &long)).unwrap();
+        assert_eq!(read(&at(&root, &long), 0, 9).unwrap().0, b"data");
+        rename(&at(&root, &long), &at(&root, "a/x")).unwrap();
+
+        // The root's own handle is never deleted, whatever path names it.
+        assert!(matches!(clear(&root, &root), Err(NetError::NotGranted)));
+        remove(&at(&root, "a")).unwrap();
+        remove(&at(&root, "top.txt")).unwrap();
+        assert_eq!(paths(&tree(&at(&root, ""), 2).unwrap()), ["empty"]);
     }
 
     /// A store whose `demo` plugin holds `\\nas\games\roms` read-only and `\\nas\games\saves`

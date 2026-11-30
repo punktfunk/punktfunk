@@ -832,7 +832,8 @@ pub enum SessionLine<'a> {
         w: u32,
         h: u32,
     },
-    /// `stats:` for a person reading a log, then `stats-json:` for a program.
+    /// `stats:` for a person reading a log, then `stats-json:` for a program. The text is
+    /// written as one line.
     Stats {
         text: &'a str,
         snap: &'a punktfunk_core::hud::StatsSnapshot,
@@ -862,8 +863,10 @@ impl SessionLine<'_> {
             SessionLine::Ended(msg) => json!({ "ended": msg }).to_string(),
             // Not `json!`: its map sorts keys, and this line is written `w` first.
             SessionLine::Window { w, h } => format!(r#"{{"window":{{"w":{w},"h":{h}}}}}"#),
+            // Always exactly two lines: a line break in the text would start a contract line.
             SessionLine::Stats { text, snap } => format!(
-                "stats: {text}\nstats-json: {}",
+                "stats: {}\nstats-json: {}",
+                text.replace(['\r', '\n'], " "),
                 serde_json::to_string(snap).unwrap_or_default()
             ),
         }
@@ -1964,6 +1967,15 @@ mod tests {
             Some(SessionEvent::Stats(s)) => assert_eq!((s.width, s.received), (1280, 60)),
             other => panic!("stats-json parsed as {other:?}"),
         }
+        let forged = SessionLine::Stats {
+            text: "a\n{\"ready\":true}\r",
+            snap: &snap,
+        }
+        .render();
+        assert_eq!(forged.lines().count(), 2, "{forged}");
+        assert!(forged
+            .lines()
+            .all(|l| parse_session_line(l) != Some(SessionEvent::Ready)));
     }
 
     /// No GPU and no store. Host, launch, clipboard, timeout, bitrate, codec, the ring and

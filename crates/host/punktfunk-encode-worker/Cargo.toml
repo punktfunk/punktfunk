@@ -9,8 +9,8 @@
 # fails. A hardlink to the host, or a hidden host subcommand, shares the inode and so shares the
 # capability: same failure, silently. Never do either.
 #
-# All the logic lives in `pf-encode::worker` and `pf-zerocopy::worker`; this crate is the file,
-# not the code.
+# The encode and import logic lives in `pf-encode::worker` and `pf-zerocopy::worker`. This crate
+# is the file, plus the environment it re-executes itself with.
 [package]
 name = "punktfunk-encode-worker"
 version.workspace = true

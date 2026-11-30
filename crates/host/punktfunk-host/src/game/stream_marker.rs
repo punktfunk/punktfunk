@@ -1,4 +1,5 @@
-//! Script-facing "a stream is live" marker at `$XDG_RUNTIME_DIR/punktfunk/stream`.
+//! Script-facing "a stream is live" marker at `$XDG_RUNTIME_DIR/punktfunk/stream`, or on
+//! macOS with no runtime dir at `<config_dir>/run/stream`.
 //!
 //! The file exists iff at least one client is streaming. Scripts treat absence as
 //! not-streaming and must not error. POSIX-`sh`-sourceable `KEY=value` lines:
@@ -84,6 +85,9 @@ impl Drop for Guard {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use imp::retract_stale;
+
 #[cfg(unix)]
 mod imp {
     use super::{Guard, StreamInfo};
@@ -116,18 +120,27 @@ mod imp {
         }
     }
 
-    /// `$XDG_RUNTIME_DIR/punktfunk/` of the live session, where its scripts look. Per-user
-    /// tmpfs, gone on logout, so a reboot cannot leave a live marker. `/tmp` only when no
-    /// runtime dir is known.
-    fn dir() -> PathBuf {
-        let base = pf_host_config::session::runtime_dir()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        base.join("punktfunk")
+    /// `$XDG_RUNTIME_DIR/punktfunk/` of the live session, where its scripts look: per-user
+    /// tmpfs, gone on logout. macOS with no runtime dir uses `<config_dir>/run`, inside the
+    /// host's private config folder. Elsewhere no runtime dir means no marker: a shared
+    /// folder such as `/tmp` would let another account plant the file.
+    fn dir() -> Option<PathBuf> {
+        pf_host_config::session::runtime_dir()
+            .map(|d| PathBuf::from(d).join("punktfunk"))
+            .or_else(|| cfg!(target_os = "macos").then(|| pf_paths::config_dir().join("run")))
     }
 
-    fn marker_path() -> PathBuf {
-        dir().join("stream")
+    fn marker_path() -> Option<PathBuf> {
+        dir().map(|d| d.join("stream"))
+    }
+
+    /// Remove a marker a crashed host left. The config folder outlives a reboot, so the
+    /// serving host clears it once it holds the instance lock.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn retract_stale() {
+        if let Some(p) = marker_path() {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     /// Strip quotes, controls, and spoofy bidi so the name is safe inside single quotes.
@@ -143,7 +156,9 @@ mod imp {
         let stream = super::stream_ref(&info);
         let mut reg = REGISTRY.lock().unwrap();
         let id = reg.insert(info);
-        rewrite_to(&marker_path(), &reg);
+        if let Some(p) = marker_path() {
+            rewrite_to(&p, &reg);
+        }
         Guard { id, stream }
     }
 
@@ -188,7 +203,9 @@ mod imp {
             {
                 let mut reg = REGISTRY.lock().unwrap();
                 reg.remove(self.id);
-                rewrite_to(&marker_path(), &reg);
+                if let Some(p) = marker_path() {
+                    rewrite_to(&p, &reg);
+                }
             }
             crate::events::emit(crate::events::EventKind::StreamStopped {
                 stream: self.stream.clone(),

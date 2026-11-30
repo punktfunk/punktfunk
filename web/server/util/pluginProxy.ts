@@ -145,12 +145,13 @@ export interface PersonReach {
  * A 401 means the secret rotated inside the cache window, so it retries once with a fresh
  * credential, and keeps the first answer when the retry finds no plugin. A throw (the port died)
  * busts the credential. `null` means unreachable. Callers read `body` before calling: a retry must
- * not resend an emptied stream.
+ * not resend an emptied stream. A redirect comes back as the answer, never followed: through the
+ * host's relay it would replay the request to the management API with the admin token.
  */
 export async function callPlugin(
 	id: string,
 	pathAndQuery: string,
-	{ headers = {}, body, ...init }: PluginRequest,
+	{ headers = {}, body, redirect = "manual", ...init }: PluginRequest,
 	person?: PersonReach,
 ): Promise<Response | null> {
 	const attempt = async (bustCache: boolean): Promise<Response | null> => {
@@ -159,7 +160,7 @@ export async function callPlugin(
 			? await person.credential({ bustCache })
 			: await fetchUiCredential(id, { bustCache });
 		if (!cred) return null;
-		const sent = { ...init, body: body as BodyInit | undefined };
+		const sent = { ...init, redirect, body: body as BodyInit | undefined };
 		try {
 			if (viaHost(cred)) {
 				const path = hostRelayPath(id, pathAndQuery);

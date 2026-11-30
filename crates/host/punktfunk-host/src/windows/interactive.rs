@@ -7,18 +7,22 @@
 //! [`ProcessIdToSessionId`] binds the launch to the host's session, then
 //! `WTSQueryUserToken` and `CreateProcessAsUserW` target `winsta0\default`.
 //! The SCM supervisor in [`crate::service`] separately selects the active
-//! console session when it starts the ordinary host.
+//! console session when it starts the ordinary host. [`as_restricted`] cuts
+//! the host's own token down for a thread that writes where players may plant links.
 
 use anyhow::{bail, Context, Result};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::core::{Owned, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_NO_TOKEN, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{
-    DuplicateTokenEx, GetTokenInformation, ImpersonateLoggedOnUser, RevertToSelf,
-    SecurityImpersonation, TokenElevation, TokenLinkedToken, TokenPrimary, TOKEN_ALL_ACCESS,
-    TOKEN_ELEVATION, TOKEN_LINKED_TOKEN,
+    CreateRestrictedToken, DuplicateTokenEx, GetLengthSid, GetTokenInformation,
+    ImpersonateLoggedOnUser, RevertToSelf, SecurityImpersonation, SetTokenInformation,
+    TokenElevation, TokenIntegrityLevel, TokenLinkedToken, TokenPrimary, DISABLE_MAX_PRIVILEGE,
+    SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ALL_ACCESS,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_LINKED_TOKEN,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::JobObjects::{
@@ -26,9 +30,10 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
 use windows::Win32::System::Threading::{
-    CreateProcessAsUserW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessAsUserW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess,
+    OpenProcessToken, OpenThreadToken, ResumeThread, SetThreadToken, TerminateProcess,
+    WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 /// Resolves one process through an injected WTS session query. A failed query
@@ -241,6 +246,145 @@ impl Drop for Revert {
     fn drop(&mut self) {
         // SAFETY: ends the impersonation this thread began; without one it changes nothing.
         let _ = unsafe { RevertToSelf() };
+    }
+}
+
+thread_local! {
+    /// This thread runs inside [`as_restricted`]: the one impersonation [`as_host`] steps out of.
+    static RESTRICTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The token this thread impersonates, opened with this process's rights for `access`. `None`
+/// while the thread runs as the process.
+fn thread_token(access: TOKEN_ACCESS_MASK) -> Result<Option<Owned<HANDLE>>> {
+    let mut token = HANDLE::default();
+    // SAFETY: the pseudo-handle of this thread; `token` is a live local out-param.
+    match unsafe { OpenThreadToken(GetCurrentThread(), access, true, &mut token) } {
+        // SAFETY: the call succeeded, so `token` is a handle this frame alone owns.
+        Ok(()) => Ok(Some(unsafe { Owned::new(token) })),
+        Err(e) if e.code() == ERROR_NO_TOKEN.to_hresult() => Ok(None),
+        Err(e) => Err(e).context("OpenThreadToken"),
+    }
+}
+
+/// Runs `f` on this thread as this process's account, cut down: an access check passes only
+/// where one of `sids` would pass too, no privilege but bypass-traverse is left, and the
+/// integrity level is Medium. A link `f` follows reaches nothing those groups can't write.
+/// `DISABLE_MAX_PRIVILEGE` is load-bearing: std opens folders with backup semantics, so a backup
+/// or restore privilege left on the token would pass every DACL. A process `f` starts is still
+/// this host's. Errs on a thread that already impersonates, whose token the end would drop.
+pub fn as_restricted<R>(sids: &[&str], f: impl FnOnce() -> R) -> Result<R> {
+    /// `SE_GROUP_INTEGRITY`: the label's SID is an integrity level.
+    const SE_GROUP_INTEGRITY: u32 = 0x20;
+    if thread_token(TOKEN_QUERY)?.is_some() {
+        bail!("this thread already acts as another account");
+    }
+    let access = TOKEN_DUPLICATE
+        | TOKEN_QUERY
+        | TOKEN_IMPERSONATE
+        | TOKEN_ASSIGN_PRIMARY
+        | TOKEN_ADJUST_DEFAULT;
+    let mut process = HANDLE::default();
+    // SAFETY: the pseudo-handle of this process; `process` is a live local out-param.
+    unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut process) }
+        .context("OpenProcessToken")?;
+    // SAFETY: the call succeeded, so `process` is a handle this frame alone owns.
+    let process = unsafe { Owned::new(process) };
+    let parsed = sids
+        .iter()
+        .map(|sid| super::registry_ace::parse_sid(sid))
+        .collect::<Result<Vec<_>>>()?;
+    let kept: Vec<SID_AND_ATTRIBUTES> = parsed
+        .iter()
+        .map(|(sid, _)| SID_AND_ATTRIBUTES {
+            Sid: *sid,
+            Attributes: 0,
+        })
+        .collect();
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is live with TOKEN_DUPLICATE; every SID in `kept` stays allocated in
+    // `parsed` past the call; `token` is a live local out-param.
+    unsafe {
+        CreateRestrictedToken(
+            *process,
+            DISABLE_MAX_PRIVILEGE,
+            None,
+            None,
+            Some(&kept),
+            &mut token,
+        )
+    }
+    .context("CreateRestrictedToken")?;
+    // SAFETY: the call succeeded, so `token` is a handle this frame alone owns, with the rights
+    // `process` was opened with.
+    let token = unsafe { Owned::new(token) };
+    let (medium, _medium) = super::registry_ace::parse_sid("S-1-16-8192")?;
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: medium,
+            Attributes: SE_GROUP_INTEGRITY,
+        },
+    };
+    // SAFETY: `medium` is a valid SID that `_medium` keeps allocated.
+    let size =
+        std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + unsafe { GetLengthSid(medium) };
+    // SAFETY: `token` carries TOKEN_ADJUST_DEFAULT; `label` and the SID it names outlive the call,
+    // and `size` spans both.
+    unsafe { SetTokenInformation(*token, TokenIntegrityLevel, (&raw const label).cast(), size) }
+        .context("SetTokenInformation(TokenIntegrityLevel)")?;
+    // SAFETY: `token` is the live token above; `_restricted` ends the impersonation on every path.
+    unsafe { ImpersonateLoggedOnUser(*token) }.context("ImpersonateLoggedOnUser")?;
+    let _restricted = Restricted::begin();
+    Ok(f())
+}
+
+/// [`as_restricted`]'s span on this thread; the impersonation ends when it drops.
+struct Restricted;
+
+impl Restricted {
+    fn begin() -> Self {
+        RESTRICTED.set(true);
+        Restricted
+    }
+}
+
+impl Drop for Restricted {
+    fn drop(&mut self) {
+        RESTRICTED.set(false);
+        // SAFETY: ends the impersonation `as_restricted` began on this thread.
+        let _ = unsafe { RevertToSelf() };
+    }
+}
+
+/// Runs `f` with this process's own rights, for a thread inside [`as_restricted`]: name lookups
+/// and TLS against the machine's trust store need them. The restricted token is back on the
+/// thread before this returns. A thread that impersonates nobody just runs `f`; one that
+/// impersonates any other account errs. Panics when the restricted token can't go back on: the
+/// thread must never go on with this process's rights.
+pub fn as_host<R>(f: impl FnOnce() -> R) -> Result<R> {
+    let Some(saved) = thread_token(TOKEN_IMPERSONATE)? else {
+        return Ok(f());
+    };
+    if !RESTRICTED.get() {
+        bail!("this thread acts as another account");
+    }
+    // SAFETY: ends this thread's impersonation; `_back` puts `saved` back on every path.
+    unsafe { RevertToSelf() }.context("RevertToSelf")?;
+    let _back = Restore(saved);
+    Ok(f())
+}
+
+/// Puts an impersonation token back on this thread when dropped.
+struct Restore(Owned<HANDLE>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let token: HANDLE = *self.0;
+        // SAFETY: `token` is the live impersonation token this thread held, opened with
+        // TOKEN_IMPERSONATE and owned by `self`; `None` names the calling thread.
+        if let Err(e) = unsafe { SetThreadToken(None, Some(token)) } {
+            panic!("put the restricted token back on the thread: {e}");
+        }
     }
 }
 
@@ -513,6 +657,116 @@ mod tests {
             Ok::<(), ()>(())
         });
         assert_eq!(session, Ok(7));
+    }
+
+    /// `program` from System32 with `args`, which must exit 0.
+    fn sys(program: &str, args: &[&str]) {
+        let ok = std::process::Command::new(pf_paths::system32(program))
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "{program} {args:?}");
+    }
+
+    /// The LUIDs of the privileges this thread's token holds.
+    fn thread_privileges() -> Vec<(u32, i32)> {
+        use windows::Win32::Security::{
+            TokenPrivileges, LUID_AND_ATTRIBUTES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        };
+        let token = super::thread_token(TOKEN_QUERY)
+            .unwrap()
+            .expect("the thread impersonates");
+        let mut len = 0u32;
+        // SAFETY: a size probe: with no buffer the call only writes `len`.
+        let _ = unsafe { super::GetTokenInformation(*token, TokenPrivileges, None, 0, &mut len) };
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` spans `len` bytes, aligned for TOKEN_PRIVILEGES.
+        unsafe {
+            super::GetTokenInformation(
+                *token,
+                TokenPrivileges,
+                Some(buf.as_mut_ptr().cast()),
+                len,
+                &mut len,
+            )
+        }
+        .unwrap();
+        let head = buf.as_ptr().cast::<TOKEN_PRIVILEGES>();
+        // SAFETY: the call wrote a TOKEN_PRIVILEGES into `buf`, its array of `PrivilegeCount`
+        // entries inside the `len` bytes it reported.
+        let all = unsafe {
+            std::slice::from_raw_parts(
+                (&raw const (*head).Privileges).cast::<LUID_AND_ATTRIBUTES>(),
+                (*head).PrivilegeCount as usize,
+            )
+        };
+        all.iter()
+            .map(|p| (p.Luid.LowPart, p.Luid.HighPart))
+            .collect()
+    }
+
+    /// A junction is followed and still reaches only where a group the thread kept may write;
+    /// `as_host` steps out for a moment and back. Needs Windows and `mklink`.
+    #[test]
+    fn a_restricted_thread_writes_only_where_a_kept_group_may() {
+        use super::{as_host, as_restricted};
+        use windows::Win32::Foundation::LUID;
+        use windows::Win32::Security::{LookupPrivilegeValueW, SE_CHANGE_NOTIFY_NAME};
+        const GUESTS: &str = "S-1-5-32-546";
+        let base = tempfile::tempdir().unwrap();
+        let (kept, closed) = (base.path().join("kept"), base.path().join("closed"));
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::create_dir(&closed).unwrap();
+        let text = |p: &std::path::Path| p.to_str().unwrap().to_string();
+        let (kept_at, closed_at) = (text(&kept), text(&closed));
+        let (signed_in, guests_may) = ("*S-1-5-11:(OI)(CI)F", format!("*{GUESTS}:(OI)(CI)M"));
+        sys(
+            "icacls.exe",
+            &[
+                &kept_at,
+                "/inheritance:r",
+                "/grant:r",
+                signed_in,
+                &guests_may,
+            ],
+        );
+        sys(
+            "icacls.exe",
+            &[closed_at.as_str(), "/inheritance:r", "/grant:r", signed_in],
+        );
+        let link = text(&kept.join("j"));
+        sys("cmd.exe", &["/c", "mklink", "/J", &link, &closed_at]);
+        let mut change_notify = LUID::default();
+        // SAFETY: the name is a static wide string; `change_notify` is a live out-param.
+        unsafe {
+            LookupPrivilegeValueW(
+                windows::core::PCWSTR::null(),
+                SE_CHANGE_NOTIFY_NAME,
+                &mut change_notify,
+            )
+        }
+        .unwrap();
+        let write = |p: std::path::PathBuf| std::fs::write(p, b"x");
+        let denied = |r: std::io::Result<()>| {
+            r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        };
+
+        as_restricted(&[GUESTS], || {
+            let only = vec![(change_notify.LowPart, change_notify.HighPart)];
+            assert_eq!(thread_privileges(), only, "only bypass-traverse is left");
+            assert!(as_restricted(&[GUESTS], || ()).is_err(), "never nested");
+            write(kept.join("a")).unwrap();
+            assert!(denied(write(closed.join("b"))));
+            assert!(denied(write(kept.join("j").join("c"))));
+            as_host(|| write(closed.join("d")).unwrap()).unwrap();
+            assert!(denied(write(closed.join("e"))), "restricted again");
+        })
+        .unwrap();
+        write(closed.join("f")).unwrap();
+        assert!(
+            as_host(|| ()).is_ok(),
+            "a thread of the process just runs it"
+        );
     }
 
     #[test]

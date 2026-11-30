@@ -63,6 +63,10 @@ BufferBlock BufferPool::allocate_block(VkDeviceSize size)
 	info.usage = usage;
 
 	block.buffer = device->create_buffer(info, nullptr);
+	// PUNKTFUNK (patch 0016): a null buffer is an empty block, so allocate() returns no host
+	// pointer and update_buffer returns null.
+	if (!block.buffer)
+		return {};
 	device->set_name(*block.buffer, "chain-allocated-block");
 	block.buffer->set_internal_sync_object();
 

@@ -484,6 +484,16 @@ fn system_root() -> String {
 /// Windows PowerShell under System32, for [`system32`].
 pub const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
 
+/// A path on a local drive letter: `X:\` or `X:/`. UNC, device, verbatim and relative paths
+/// are not, so SYSTEM never opens one: opening a remote path authenticates this machine's
+/// account to whoever serves it. The rule reads only the text: a link on a local disk that leads
+/// to a share is still followed. Ungated: string work only.
+pub fn on_local_disk(path: &std::path::Path) -> bool {
+    let lossy = path.to_string_lossy();
+    let b = lossy.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
 /// Run `command` to its end, or kill it after `limit` and fail with `TimedOut`. Stdout and
 /// stderr come back when the caller piped them. A system tool can hang, and
 /// `Command::output` waits on it forever.
@@ -689,6 +699,9 @@ enum Temp<'a> {
     UsersReadable(Option<&'a str>),
 }
 
+/// The temp is always a new file: whatever holds its name, a link included, is unlinked
+/// first, and the open refuses an entry that reappears, so a write never lands through a
+/// planted link. The parent is trusted: it must be a folder only this account can write.
 /// The temp is removed on every error. A crash between write and rename leaves it behind:
 /// nothing reaps `*.tmp`, since another writer may own an in-flight one.
 fn replace(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Result<()> {
@@ -702,7 +715,14 @@ fn replace(path: &std::path::Path, contents: &[u8], mode: Temp) -> std::io::Resu
     let tmp = TmpFile(Some(unique_tmp_path(path)));
     if mode == Temp::Plain {
         use std::io::Write;
-        let mut f = std::fs::File::create(tmp.path())?;
+        match std::fs::remove_file(tmp.path()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp.path())?;
         f.write_all(contents)?;
         f.sync_all()?;
     } else {
@@ -808,6 +828,30 @@ fn restrict_to_system_admins(path: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_drive_letter_path_is_on_local_disk() {
+        use super::on_local_disk;
+        use std::path::Path;
+        for local in [r"C:\Program Files\Playnite", "d:/Games", r"C:\"] {
+            assert!(on_local_disk(Path::new(local)), "{local}");
+        }
+        for elsewhere in [
+            r"\\server\share\Playnite",
+            "//server/share",
+            r"\/server\share",
+            r"\\server@80\x",
+            r"\\?\UNC\server\share",
+            r"\\?\C:\Games",
+            r"\\.\pipe\x",
+            r"\??\UNC\server\share",
+            "C:Games",
+            r"Games\Playnite",
+            "",
+        ] {
+            assert!(!on_local_disk(Path::new(elsewhere)), "{elsewhere}");
+        }
+    }
+
     /// A package manager renames a new file over the path; the kernel suffixes a
     /// deleted exe's link with ` (deleted)`. Both must read as replaced.
     #[cfg(unix)]
@@ -1297,6 +1341,28 @@ mod tests {
         assert!(replace_secret_file(&blocked, b"x").is_err());
         assert_eq!(names(&dir), ["blocked.json", "store.json"]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_replace_never_writes_through_a_planted_temp() {
+        let dir = std::env::temp_dir().join(format!("pf-paths-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        // Every temp name this binary reaches; the counter stays far below 256 here.
+        for n in 0..256 {
+            let tmp = format!("store.json.{}.{n}.tmp", std::process::id());
+            std::os::unix::fs::symlink(&victim, dir.join(tmp)).unwrap();
+        }
+        let store = dir.join("store.json");
+        replace_file(&store, b"x").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&store).unwrap(), b"x");
+        let planted = names(&dir).iter().filter(|n| n.ends_with(".tmp")).count();
+        assert_eq!(planted, 255, "the write took one planted name");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

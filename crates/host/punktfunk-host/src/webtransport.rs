@@ -577,10 +577,10 @@ async fn session(
         return echo(connection).await;
     }
     // The management API for a page that cannot `fetch` the host: no streaming slot, no
-    // handshake clock, its own caps (`mgmt`).
+    // handshake clock, its own caps (`mgmt`). Every request keeps the page server's relay mark.
     if path == "/mgmt" {
         drop(unadmitted);
-        return mgmt::serve(connection, serving).await;
+        return mgmt::serve(connection, serving, relay).await;
     }
 
     // An older page dials `/stream` on `punktfunk/1`. It reads a refusal in that framing.

@@ -3,7 +3,8 @@
 //! The entry names a template and supplies values for its parameters. Nothing a plugin says at
 //! runtime widens what can run: the program and the argv shape come from the installed package's
 //! manifest, every value is checked against the parameter's character class, and a `path` value
-//! must sit under a root that manifest declares.
+//! must sit under a root that manifest declares. A program or a working folder must also be on a
+//! local disk, outside every write the manifest declares ([`PluginManifest::launches_from`]).
 
 use super::*;
 use crate::plugins::manifest::{param_ok, ParamKind, PluginManifest};
@@ -31,7 +32,7 @@ pub fn recipe(entry: &GameEntry) -> Option<ExecRecipe> {
     }
     let provider = entry.provider.as_deref()?;
     let manifest = crate::plugins::manifest::for_provider(provider)?;
-    build(&manifest, &spec.value, spec.args.as_ref())
+    build(&manifest, &spec.value, spec.args.as_ref(), true)
         .map_err(|reason| {
             tracing::warn!(
                 provider,
@@ -44,16 +45,20 @@ pub fn recipe(entry: &GameEntry) -> Option<ExecRecipe> {
         .ok()
 }
 
-/// Whether `spec` would resolve, without touching the filesystem beyond the manifest and its
-/// grants. The publish routes use this to drop a bad entry at write time rather than at launch.
+/// Whether `spec` would resolve, judged against the manifest, its grants and the paths as they
+/// stand. The publish routes use this to drop a bad entry at write time rather than at launch.
+/// A program not installed yet still publishes.
 pub fn spec_is_valid(manifest: &PluginManifest, spec: &LaunchSpec) -> Result<(), &'static str> {
-    build(manifest, &spec.value, spec.args.as_ref()).map(|_| ())
+    build(manifest, &spec.value, spec.args.as_ref(), false).map(|_| ())
 }
 
+/// The recipe for `template` with `args`. At `launch` no link on the way to the program or its
+/// folder may dangle; a title not installed yet still resolves, as the download comes after.
 fn build(
     manifest: &PluginManifest,
     template: &str,
     args: Option<&Vec<LaunchArg>>,
+    launch: bool,
 ) -> Result<ExecRecipe, &'static str> {
     let tmpl = manifest.exec.get(template).ok_or("no such exec template")?;
     let empty = Vec::new();
@@ -90,7 +95,7 @@ fn build(
             None => return Err("missing argument"),
         }
     }
-    let program = program_for(manifest, &substitute(&tmpl.exe, &values)?)?;
+    let program = program_for(manifest, &substitute(&tmpl.exe, &values)?, launch)?;
     let mut argv = Vec::with_capacity(tmpl.args.len());
     for arg in &tmpl.args {
         // An element that is exactly one list placeholder expands in place; anything else is one
@@ -117,8 +122,8 @@ fn build(
         Some(dir) => {
             let dir = substitute(dir, &values)?;
             let path = PathBuf::from(&dir);
-            if !manifest.confines(&path) {
-                return Err("cwd is outside the plugin's declared paths");
+            if !manifest.launches_from(&path, launch) {
+                return Err("cwd is outside the roots a plugin may run from");
             }
             Some(path)
         }
@@ -154,20 +159,19 @@ fn sandbox_reads(
         .collect()
 }
 
-/// A bare program name (resolved from `PATH` by the spawn) or an absolute path inside the roots
-/// this plugin may reach — which is how a template runs the game itself (`"exe": "{game}"`, a
-/// `path` parameter under an install dir the operator granted). Never a relative path: that would
-/// resolve against whatever cwd we launch in.
-fn program_for(manifest: &PluginManifest, exe: &str) -> Result<String, &'static str> {
+/// A bare program name (resolved from `PATH` by the spawn) or an absolute path the plugin may run
+/// from ([`PluginManifest::launches_from`]) — which is how a template runs the game itself
+/// (`"exe": "{game}"`, a `path` parameter under an install dir the operator granted). Never a
+/// relative path: that would resolve against whatever cwd we launch in.
+fn program_for(manifest: &PluginManifest, exe: &str, launch: bool) -> Result<String, &'static str> {
     if exe.is_empty() || exe.chars().any(char::is_control) {
         return Err("exe is empty or has control characters");
     }
     let path = Path::new(exe);
     if path.is_absolute() {
-        return manifest
-            .confines(path)
+        return (manifest.launches_from(path, launch))
             .then(|| exe.to_string())
-            .ok_or("absolute exe is outside the plugin's declared paths");
+            .ok_or("absolute exe is outside the roots a plugin may run from");
     }
     if exe.contains('/') || exe.contains('\\') {
         return Err("exe must be a program name or an absolute path");
@@ -292,6 +296,15 @@ mod exec_tests {
             exec,
             ..Default::default()
         }
+    }
+
+    /// [`super::build`] as a publish judges it: the paths these tests name need not exist.
+    fn build(
+        m: &PluginManifest,
+        template: &str,
+        args: Option<&Vec<LaunchArg>>,
+    ) -> Result<ExecRecipe, &'static str> {
+        super::build(m, template, args, false)
     }
 
     fn args(pairs: &[(&str, &str)]) -> Vec<LaunchArg> {
@@ -502,7 +515,30 @@ mod exec_tests {
                 Some(&args(&[("core", "x"), ("rom", "/games/x.sfc")]))
             )
             .unwrap_err(),
-            "absolute exe is outside the plugin's declared paths"
+            "absolute exe is outside the roots a plugin may run from"
         );
+    }
+
+    /// A game not installed yet resolves at publish and at launch, which comes before the
+    /// download; a program never runs from a write the plugin declared.
+    #[test]
+    fn a_program_not_installed_yet_resolves_outside_the_declared_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("game"), "x").unwrap();
+        let mut m = manifest();
+        m.reads = vec![root.to_str().unwrap().into()];
+        m.writes = vec![root.join("dl").to_str().unwrap().into()];
+        m.exec.get_mut("retroarch").unwrap().exe = "{rom}".into();
+        let run = |rom: &Path, launch| {
+            let given = args(&[("core", "x"), ("rom", rom.to_str().unwrap())]);
+            super::build(&m, "retroarch", Some(&given), launch).map(|r| r.program)
+        };
+        assert!(run(&root.join("game"), true).is_ok());
+        assert!(run(&root.join("later"), false).is_ok());
+        assert!(run(&root.join("later"), true).is_ok());
+        let refused = Err("absolute exe is outside the roots a plugin may run from");
+        assert_eq!(run(&root.join("dl/payload"), false), refused);
+        assert_eq!(run(&root.join("dl/payload"), true), refused);
     }
 }

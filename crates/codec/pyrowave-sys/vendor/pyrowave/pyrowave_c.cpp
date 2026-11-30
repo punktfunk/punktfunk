@@ -2212,6 +2212,14 @@ pyrowave_decoder_decode_cpu_buffer_async(pyrowave_decoder decoder, const pyrowav
 
 		if (!context.readback_buffers[plane] || context.readback_buffers[plane]->get_create_info().size < bufinfo.size)
 			context.readback_buffers[plane] = device->create_buffer(bufinfo);
+		// PUNKTFUNK (patch 0016): a null readback buffer fails the decode, and with no fence
+		// decode_cpu_buffer_complete refuses the context.
+		if (!context.readback_buffers[plane])
+		{
+			device->submit_discard(cmd);
+			context.fence.reset();
+			return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
+		}
 
 		cmd->copy_image_to_buffer(*context.readback_buffers[plane], *context.planes[plane], 0, {},
 		                          { context.planes[plane]->get_width(), context.planes[plane]->get_height(), 1 },

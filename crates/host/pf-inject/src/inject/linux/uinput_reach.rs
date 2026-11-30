@@ -10,10 +10,15 @@
 //! KWin keeps a capability, which closes its file table to us. Every uinput device lands on
 //! one seat, so the tablet answers for the mouse and the touchpad as well. The answer is kept
 //! for the compositor's process; neither proof in two seconds reads as no.
+//!
+//! A uinput device lands on seat0 whichever session made it, so while another user's session
+//! is active there, that session's compositor reads the mouse, touchpad and pen
+//! ([`desk_is_ours`]).
 
 use crate::pen::{VirtualPen, PEN_NAME};
 use std::os::unix::net::UnixStream;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
@@ -133,6 +138,109 @@ fn read_by(stream: UnixStream, pid: i32) -> anyhow::Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+const LOGIN1: &str = "org.freedesktop.login1";
+const SEAT0: &str = "/org/freedesktop/login1/seat/seat0";
+/// How often the desk watch reads seat0 with no signal from logind, and how long it waits
+/// before it connects again.
+const DESK_REREAD: Duration = Duration::from_secs(30);
+
+/// Set only while logind names another uid as the user of seat0's active session.
+static DESK_OTHER: AtomicBool = AtomicBool::new(false);
+
+/// Whether this crate's seat0 devices reach this process's own user: seat0's active session
+/// is this uid's, nobody is active there, or logind can't tell. The check is by uid, so an
+/// inactive session of the same user changes nothing. The first call starts a thread that
+/// follows seat0, and the answer is yes until that thread reads another uid. A seat host whose
+/// devices go through the broker lands them on its own seat, so it always answers yes.
+pub fn desk_is_ours() -> bool {
+    static WATCH: Once = Once::new();
+    WATCH.call_once(|| {
+        if crate::pad_broker::brokered(std::path::Path::new("/dev/uinput")) {
+            return;
+        }
+        let started = std::thread::Builder::new()
+            .name("punktfunk-desk-watch".into())
+            .spawn(watch_desk);
+        if let Err(error) = started {
+            tracing::debug!(%error, "desk watch did not start");
+        }
+    });
+    !DESK_OTHER.load(Ordering::Acquire)
+}
+
+/// Follows seat0 for the process's life, and connects again after the bus or logind goes
+/// away. Without an answer, the desk reads as ours.
+fn watch_desk() {
+    let own = rustix::process::getuid().as_raw();
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    rt.block_on(async {
+        loop {
+            if let Err(error) = follow_desk(own).await {
+                tracing::debug!(%error, "seat0 not followed");
+            }
+            DESK_OTHER.store(false, Ordering::Release);
+            tokio::time::sleep(DESK_REREAD).await;
+        }
+    });
+}
+
+/// Reads seat0 at once, on each property change logind announces there, and every
+/// [`DESK_REREAD`]. A read that fails counts as ours. Returns once the signals end.
+async fn follow_desk(own: u32) -> zbus::Result<()> {
+    use futures_util::StreamExt as _;
+    let conn = zbus::Connection::system().await?;
+    let props = "org.freedesktop.DBus.Properties";
+    let seat = zbus::Proxy::new(&conn, LOGIN1, SEAT0, props).await?;
+    // Subscribed before the first read, so no change falls between the two.
+    let mut changed = seat.receive_signal("PropertiesChanged").await?;
+    loop {
+        let other = active_uid(&conn).await.ok().flatten();
+        DESK_OTHER.store(other.is_some_and(|uid| uid != own), Ordering::Release);
+        tokio::select! {
+            signal = changed.next() => if signal.is_none() {
+                return Ok(());
+            },
+            () = tokio::time::sleep(DESK_REREAD) => {}
+        }
+    }
+}
+
+/// The uid of the user of seat0's active session; `None` while no session is active there.
+async fn active_uid(conn: &zbus::Connection) -> zbus::Result<Option<u32>> {
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+    async fn get(
+        conn: &zbus::Connection,
+        path: &str,
+        iface: &str,
+        name: &str,
+    ) -> zbus::Result<OwnedValue> {
+        let props = Some("org.freedesktop.DBus.Properties");
+        let reply = conn
+            .call_method(Some(LOGIN1), path, props, "Get", &(iface, name))
+            .await?;
+        reply.body().deserialize()
+    }
+    let active = get(conn, SEAT0, "org.freedesktop.login1.Seat", "ActiveSession").await?;
+    let (id, session): (String, OwnedObjectPath) = active.try_into()?;
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let user = get(
+        conn,
+        session.as_str(),
+        "org.freedesktop.login1.Session",
+        "User",
+    )
+    .await?;
+    let (uid, _): (u32, OwnedObjectPath) = user.try_into()?;
+    Ok(Some(uid))
 }
 
 /// Whether process `pid` has `node` open. `false` too where its file table is not ours to read.

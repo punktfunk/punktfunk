@@ -1,6 +1,6 @@
 # punktfunk web console pre-start — systemd USER one-shot.
 #
-# Three jobs, all of which must happen BEFORE the console's exec:
+# Four jobs, run before the console's exec:
 #
 #  0. Write host.env's PUNKTFUNK_UI_BIND once, so the operator finds where the console listens
 #     (see web-init.sh).
@@ -12,6 +12,7 @@
 #     its identity cert/key). punktfunk-web.service's `After=punktfunk-host.service` does not do
 #     this: the host is Type=simple, so systemd calls it started the instant it is spawned. Being
 #     Type=oneshot, THIS unit is the ordering the console already declares — see web-init.sh.
+#  3. Keep the console's certificate a trusted peer (P,,), never a CA, in the user's NSS store.
 #
 # Pulled in by punktfunk-web.service (Wants= + After=); also runnable directly.
 #

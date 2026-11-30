@@ -262,11 +262,32 @@ fn shared(
     snap
 }
 
-/// The next [`snapshot`] reads afresh: a seat was just started or stopped.
+/// The last [`recent_ledger`] read.
+static LEDGER: Mutex<Cache> = Mutex::new(Cache {
+    epoch: 0,
+    last: None,
+});
+
+/// Held while one caller reads the ledger afresh.
+static LISTING: Mutex<()> = Mutex::new(());
+
+/// The ledger, at most [`FRESH`] old, with no seat host asked: which host a call goes to. A
+/// burst shares one supervisor read, so it never meets the supervisor's connection limit.
+/// Blocking.
+pub(crate) fn recent_ledger() -> Arc<Snapshot> {
+    if !has_supervisor() {
+        return Arc::default();
+    }
+    shared(&LEDGER, &LISTING, ledger)
+}
+
+/// The next [`snapshot`] and [`recent_ledger`] read afresh: a seat was just started or stopped.
 pub(crate) fn invalidate() {
-    let mut cache = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    cache.epoch += 1;
-    cache.last = None;
+    for cache in [&LAST, &LEDGER] {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.epoch += 1;
+        cache.last = None;
+    }
 }
 
 /// Each running seat's `/status`, `None` where its host didn't answer. The hosts are asked at
@@ -513,20 +534,109 @@ fn stop_on(seat: &pf_seats::Seat, path: &str) -> bool {
         .is_ok()
 }
 
-/// `call` on `seat`'s host's API, for the door and the console's proxy. `None` when the seat
-/// host doesn't answer. A tail has no deadline: it ends when the caller lets go.
-pub(crate) fn forward(
+/// Calls one caller has on one seat host at once, each on a blocking thread.
+const TURNS: usize = 4;
+
+/// Who calls a seat host. Each caller has its own [`TURNS`] on each host.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Caller {
+    /// The operator's console, and the door's own calls for it.
+    Admin,
+    /// A paired device, by fingerprint.
+    Device(String),
+    /// A person session, by profile.
+    Person(String),
+    /// A plugin's own token by plugin id, `""` for the runner's shared token.
+    Plugin(String),
+    /// The box checking a person session's token on its seat host, by profile.
+    SessionCheck(String),
+}
+
+/// Each (host, caller)'s turns, kept while one is held or awaited.
+type Gates = BTreeMap<(crate::mgmt::owner::Target, Caller), Arc<tokio::sync::Semaphore>>;
+static GATES: Mutex<Gates> = Mutex::new(BTreeMap::new());
+
+/// One caller's place in one seat host's [`TURNS`]. The blocking closure that makes the call
+/// owns it, so a request that ends early frees no turn while its call still runs.
+pub(crate) struct Turn {
+    host: crate::mgmt::owner::Target,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// A turn for `caller` on `host`, after the calls ahead of it. `None` when every turn stays
+/// taken for [`PROXY_TIMEOUT`]: that host isn't answering. A call may wait that long for its
+/// turn, then as long again for its answer.
+pub(crate) async fn turn(host: crate::mgmt::owner::Target, caller: Caller) -> Option<Turn> {
+    turn_within(host, caller, PROXY_TIMEOUT).await
+}
+
+async fn turn_within(
+    host: crate::mgmt::owner::Target,
+    caller: Caller,
+    wait: Duration,
+) -> Option<Turn> {
+    let gate = {
+        let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+        // A gate only the map holds has no turn taken and no caller waiting.
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        let gate = gates
+            .entry((host.clone(), caller))
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(TURNS)));
+        Arc::clone(gate)
+    };
+    let permit = tokio::time::timeout(wait, gate.acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
+    Some(Turn {
+        host,
+        _permit: permit,
+    })
+}
+
+/// `call` on `seat`'s host's API, its answer read up to `limit` bytes: the door's and the
+/// console's calls. `None` when the seat host doesn't answer, or `seat` isn't `turn`'s host.
+pub(crate) fn forward_in(
+    seat: &pf_seats::Seat,
+    call: crate::mgmt::owner::Forwarded,
+    turn: &Turn,
+    limit: u64,
+) -> Option<crate::mgmt::owner::Answer> {
+    let holds = match &turn.host {
+        crate::mgmt::owner::Target::Owner => seat.kind.is_owner(),
+        crate::mgmt::owner::Target::Seat(id) => seat.id.as_str() == id,
+    };
+    if !holds {
+        return None;
+    }
+    send_to(seat, call, PROXY_TIMEOUT, limit)
+}
+
+/// [`forward_in`] with no turn, answered within `timeout`: for this module's own threads, one
+/// call at a time each, and for a placement's short question.
+fn forward_within(
+    seat: &pf_seats::Seat,
+    call: crate::mgmt::owner::Forwarded,
+    timeout: Duration,
+) -> Option<crate::mgmt::owner::Answer> {
+    send_to(seat, call, timeout, crate::ctl::client::RAW_BODY_LIMIT)
+}
+
+/// [`forward_within`], answered within [`PROXY_TIMEOUT`].
+fn forward(
     seat: &pf_seats::Seat,
     call: crate::mgmt::owner::Forwarded,
 ) -> Option<crate::mgmt::owner::Answer> {
     forward_within(seat, call, PROXY_TIMEOUT)
 }
 
-/// [`forward`], answered within `timeout` rather than [`PROXY_TIMEOUT`].
-pub(crate) fn forward_within(
+/// `call` on `seat`'s host. A tail's answer starts within the seat client's head deadline and
+/// then has none: it ends when the caller lets go.
+fn send_to(
     seat: &pf_seats::Seat,
     call: crate::mgmt::owner::Forwarded,
     timeout: Duration,
+    limit: u64,
 ) -> Option<crate::mgmt::owner::Answer> {
     use crate::mgmt::owner::Answer;
     let stream = call.stream;
@@ -538,7 +648,7 @@ pub(crate) fn forward_within(
     if stream {
         return Some(Answer::Stream(status, content_type, tail_body(body)));
     }
-    let bytes = crate::ctl::client::read_capped(body, crate::ctl::client::RAW_BODY_LIMIT).ok()?;
+    let bytes = crate::ctl::client::read_capped(body, limit).ok()?;
     Some(Answer::Reply(status, content_type, bytes))
 }
 
@@ -612,6 +722,32 @@ mod tests {
             }
         });
         assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    /// A caller's calls to one host take four turns at most. The next waits and is refused while
+    /// all four stay taken. Another caller and another host have turns of their own, and a turn
+    /// handed back is free again.
+    #[tokio::test]
+    async fn a_caller_s_calls_past_its_turns_wait_and_are_refused() {
+        use super::{turn_within, Caller, TURNS};
+        use crate::mgmt::owner::Target;
+        let host = || Target::Seat("c0ffee0c0ffee0c0ffee0c0ffee0c0ff".into());
+        let me = || Caller::Device("c0ffee".into());
+        let wait = std::time::Duration::from_millis(20);
+        let mut held = Vec::new();
+        for _ in 0..TURNS {
+            held.push(turn_within(host(), me(), wait).await.expect("a free turn"));
+        }
+        assert!(turn_within(host(), me(), wait).await.is_none(), "all taken");
+        let admin = turn_within(host(), Caller::Admin, wait).await;
+        assert!(admin.is_some(), "another caller");
+        let owner = turn_within(Target::Owner, me(), wait).await;
+        assert!(owner.is_some(), "another host");
+        held.pop();
+        assert!(
+            turn_within(host(), me(), wait).await.is_some(),
+            "handed back"
+        );
     }
 
     #[test]

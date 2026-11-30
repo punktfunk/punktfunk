@@ -1,6 +1,7 @@
 // A sandboxed plugin's page is no loopback listener the console can dial. On Linux it listens on a
 // unix socket the runner forwards a port to; in a Windows AppContainer it is served over the host's
 // channel on the plugin's pipe. Pins: `ui-forward.test.ts`, `ui-channel.test.ts`.
+import * as fs from "node:fs";
 import * as net from "node:net";
 
 /** Where the sandbox sees the runner's UI dir. */
@@ -19,7 +20,13 @@ export interface UiForward {
  */
 export const forwardUi = (socket: string): UiForward => {
 	const server = net.createServer((client) => {
-		const upstream = net.connect(socket);
+		let upstream: net.Socket;
+		try {
+			upstream = dialPage(socket);
+		} catch {
+			client.destroy();
+			return;
+		}
 		client.pipe(upstream).pipe(client);
 		client.on("error", () => upstream.destroy());
 		upstream.on("error", () => client.destroy());
@@ -31,6 +38,38 @@ export const forwardUi = (socket: string): UiForward => {
 		throw new Error("the plugin UI forward has no port");
 	}
 	return { port: address.port, close: () => server.close() };
+};
+
+/** Linux's `O_PATH`, which `fs.constants` leaves out: a handle on the entry itself. */
+const O_PATH = 0o10000000;
+
+/**
+ * A connection to the socket the plugin bound at `socket`, never to what a link there names: the
+ * plugin can write its folder. On Linux the entry is held open and dialed through that handle, so
+ * a swap after the check changes nothing. On macOS the profile lets the plugin create only a
+ * socket there and unlink no socket (`seatbeltProfile`), and this check is a backstop.
+ */
+const dialPage = (socket: string): net.Socket => {
+	if (process.platform !== "linux") {
+		if (!fs.lstatSync(socket).isSocket()) throw new Error(`dial ${socket}: not a socket`);
+		return net.connect(socket);
+	}
+	const fd = fs.openSync(socket, O_PATH | fs.constants.O_NOFOLLOW);
+	let upstream: net.Socket;
+	try {
+		if (!fs.fstatSync(fd).isSocket()) throw new Error(`dial ${socket}: not a socket`);
+		upstream = net.connect(`/proc/self/fd/${fd}`);
+	} catch (e) {
+		fs.closeSync(fd);
+		throw e;
+	}
+	let open = true;
+	const close = () => {
+		if (open) fs.closeSync(fd);
+		open = false;
+	};
+	upstream.once("connect", close).once("error", close).once("close", close);
+	return upstream;
 };
 
 type Serve = typeof Bun.serve;

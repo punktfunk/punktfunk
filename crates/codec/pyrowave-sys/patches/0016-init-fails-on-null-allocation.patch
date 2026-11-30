@@ -1,0 +1,417 @@
+Fail init, or the decode, when Granite returns a null allocation — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. Granite returns a null handle when it can't create an image, view, buffer or
+sampler. WaveletBuffers::init, the decoder's payload upload and Granite's staging pool used
+the handle at once, so a device short of memory at a legal size crashed the process instead
+of failing the open or the frame.
+
+WHAT IT DOES. allocate_images, allocate_images_fragment and init_block_meta return false on
+a null image, view or buffer, and init fails on that or a null sampler. upload_payload fails
+its decode on a null payload buffer, texel view or staging allocation, and the next decode
+builds them again. The payload images' layout transition counts as done only once a decode
+succeeds, because a failed decode's command buffer is discarded. check_linear_texture_support drops its buffer unless all three linear
+images exist, so upload_payload builds the texel views. set_payload_memory fails on a null
+texel view. BufferPool::allocate_block returns an empty block on a null buffer, so
+update_buffer returns null. The CPU readback fails on a null buffer.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/buffer_pool.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/buffer_pool.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/buffer_pool.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/buffer_pool.cpp
+@@ -63,6 +63,10 @@ BufferBlock BufferPool::allocate_block(VkDeviceSize size)
+ 	info.usage = usage;
+ 
+ 	block.buffer = device->create_buffer(info, nullptr);
++	// PUNKTFUNK (patch 0016): a null buffer is an empty block, so allocate() returns no host
++	// pointer and update_buffer returns null.
++	if (!block.buffer)
++		return {};
+ 	device->set_name(*block.buffer, "chain-allocated-block");
+ 	block.buffer->set_internal_sync_object();
+ 
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -2212,6 +2212,14 @@ pyrowave_decoder_decode_cpu_buffer_async(pyrowave_decoder decoder, const pyrowav
+ 
+ 		if (!context.readback_buffers[plane] || context.readback_buffers[plane]->get_create_info().size < bufinfo.size)
+ 			context.readback_buffers[plane] = device->create_buffer(bufinfo);
++		// PUNKTFUNK (patch 0016): a null readback buffer fails the decode, and with no fence
++		// decode_cpu_buffer_complete refuses the context.
++		if (!context.readback_buffers[plane])
++		{
++			device->submit_discard(cmd);
++			context.fence.reset();
++			return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
++		}
+ 
+ 		cmd->copy_image_to_buffer(*context.readback_buffers[plane], *context.planes[plane], 0, {},
+ 		                          { context.planes[plane]->get_width(), context.planes[plane]->get_height(), 1 },
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.cpp
+@@ -56,7 +56,8 @@ void WaveletBuffers::init_samplers()
+ 	border_sampler = device->create_sampler(samp);
+ }
+ 
+-void WaveletBuffers::allocate_images_fragment()
++// PUNKTFUNK (patch 0016): false on a null image or view.
++bool WaveletBuffers::allocate_images_fragment()
+ {
+ 	auto format = Configuration::get().get_precision() == 2 ?
+ 	              VK_FORMAT_R32_SFLOAT : VK_FORMAT_R16_SFLOAT;
+@@ -81,6 +82,8 @@ void WaveletBuffers::allocate_images_fragment()
+ 			info.height = horiz_output_height;
+ 			info.format = format;
+ 			fragment.levels[level].horiz[comp] = device->create_image(info);
++			if (!fragment.levels[level].horiz[comp])
++				return false;
+ 			snprintf(label, sizeof(label), "Horiz Output (level %u, comp %u)", level, comp);
+ 			device->set_name(*fragment.levels[level].horiz[comp], label);
+ 
+@@ -91,6 +94,8 @@ void WaveletBuffers::allocate_images_fragment()
+ 				info.format = comp == 0 ? format : vert_chroma_format;
+ 				fragment.levels[level].vert[0][comp] = device->create_image(info);
+ 				fragment.levels[level].vert[1][comp] = device->create_image(info);
++				if (!fragment.levels[level].vert[0][comp] || !fragment.levels[level].vert[1][comp])
++					return false;
+ 
+ 				snprintf(label, sizeof(label), "Vert Even Input (level %u, comp %u)", level, comp);
+ 				device->set_name(*fragment.levels[level].vert[0][comp], label);
+@@ -125,12 +130,17 @@ void WaveletBuffers::allocate_images_fragment()
+ 				}
+ 
+ 				fragment.levels[level].decoded[comp][band] = device->create_image_view(view_info);
++				if (!fragment.levels[level].decoded[comp][band])
++					return false;
+ 			}
+ 		}
+ 	}
++
++	return true;
+ }
+ 
+-void WaveletBuffers::allocate_images()
++// PUNKTFUNK (patch 0016): false on a null image or view.
++bool WaveletBuffers::allocate_images()
+ {
+ 	auto info = ImageCreateInfo::immutable_2d_image(
+ 			aligned_width / 2, aligned_height / 2,
+@@ -143,6 +153,8 @@ void WaveletBuffers::allocate_images()
+ 	info.levels = Configuration::get().get_precision() != 1 ? DecompositionLevels : WaveletFP16Levels;
+ 
+ 	wavelet_img_high_res = device->create_image(info);
++	if (!wavelet_img_high_res)
++		return false;
+ 	device->set_name(*wavelet_img_high_res, "wavelet-buffer-high-res");
+ 
+ 	if (Configuration::get().get_precision() == 1)
+@@ -153,6 +165,8 @@ void WaveletBuffers::allocate_images()
+ 		info.width >>= WaveletFP16Levels;
+ 		info.height >>= WaveletFP16Levels;
+ 		wavelet_img_low_res = device->create_image(info);
++		if (!wavelet_img_low_res)
++			return false;
+ 		device->set_name(*wavelet_img_low_res, "wavelet-buffer-low-res");
+ 	}
+ 
+@@ -184,8 +198,12 @@ void WaveletBuffers::allocate_images()
+ 			view_info.view_type = VK_IMAGE_VIEW_TYPE_2D;
+ 			view_info.layers = 1;
+ 			component_ll_views[component][level] = device->create_image_view(view_info);
++			if (!component_layer_views[component][level] || !component_ll_views[component][level])
++				return false;
+ 		}
+ 	}
++
++	return true;
+ }
+ 
+ void WaveletBuffers::accumulate_block_mapping(int blocks_x_8x8, int blocks_y_8x8)
+@@ -210,7 +228,7 @@ void WaveletBuffers::accumulate_block_mapping(int blocks_x_8x8, int blocks_y_8x8
+ 	block_count_8x8 += blocks_x_8x8 * blocks_y_8x8;
+ }
+ 
+-void WaveletBuffers::init_block_meta()
++bool WaveletBuffers::init_block_meta()
+ {
+ 	for (int level = DecompositionLevels - 1; level >= 0; level--)
+ 	{
+@@ -240,6 +258,8 @@ void WaveletBuffers::init_block_meta()
+ 			}
+ 		}
+ 	}
++
++	return true;
+ }
+ 
+ bool WaveletBuffers::init(Device *device_, int width_, int height_, ChromaSubsampling chroma_, bool fragment_path_)
+@@ -256,11 +276,11 @@ bool WaveletBuffers::init(Device *device_, int width_, int height_, ChromaSubsam
+ 	aligned_height = std::max<int>(aligned_height, MinimumImageSize);
+ 
+ 	init_samplers();
+-	allocate_images();
+-	if (fragment_path)
+-		allocate_images_fragment();
+-
+-	init_block_meta();
++	// PUNKTFUNK (patch 0016): a null sampler, image, view or buffer fails init.
++	if (!mirror_repeat_sampler || !border_sampler)
++		return false;
++	if (!allocate_images() || (fragment_path && !allocate_images_fragment()) || !init_block_meta())
++		return false;
+ 
+ 	Vulkan::ResourceLayout layout;
+ 
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.hpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.hpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.hpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_common.hpp
+@@ -209,9 +209,10 @@ struct WaveletBuffers
+ 
+ protected:
+ 	void init_samplers();
+-	void allocate_images();
+-	void allocate_images_fragment();
+-	virtual void init_block_meta();
++	// PUNKTFUNK (patch 0016): false when Granite returns a null image, view or buffer.
++	bool allocate_images();
++	bool allocate_images_fragment();
++	virtual bool init_block_meta();
+ 	ChromaSubsampling chroma = {};
+ 
+ 	Shaders<> shaders;
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+@@ -57,7 +57,7 @@ struct Decoder::Impl final : public WaveletBuffers
+ 	bool dequant(CommandBuffer &cmd);
+ 	bool idwt(CommandBuffer &cmd, const ViewBuffers &views);
+ 	bool idwt_fragment(CommandBuffer &cmd, const ViewBuffers &views);
+-	void init_block_meta() override;
++	bool init_block_meta() override;
+ 	void clear();
+ 
+ 	bool upload_payload(CommandBuffer &cmd);
+@@ -101,6 +101,16 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
+ 	}
+ 	else if (!payload_data || required_size_padded > payload_data->get_create_info().size)
+ 	{
++		// This shouldn't happen to demote to texel buffers if we need to deal with massive gigantic payloads.
++		payload_r8_image.reset();
++		payload_r16_image.reset();
++		payload_r32_image.reset();
++		// PUNKTFUNK (patch 0016): no handle outlives the old buffer. A null buffer or view fails
++		// this decode with no payload buffer, so the next decode builds both again.
++		payload_u8_view.reset();
++		payload_u16_view.reset();
++		payload_u32_view.reset();
++
+ 		BufferCreateInfo bufinfo;
+ 		bufinfo.size = std::max<VkDeviceSize>(64 * 1024, required_size_padded * 2);
+ 		bufinfo.usage =
+@@ -109,6 +119,8 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
+ 			VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+ 		bufinfo.domain = BufferDomain::Device;
+ 		payload_data = device->create_buffer(bufinfo);
++		if (!payload_data)
++			return false;
+ 		device->set_name(*payload_data, "payload-data");
+ 
+ 		if (use_readonly_texel_buffer)
+@@ -123,12 +135,12 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
+ 			payload_u16_view = device->create_buffer_view(view_info);
+ 			view_info.format = VK_FORMAT_R32_UINT;
+ 			payload_u32_view = device->create_buffer_view(view_info);
++			if (!payload_u8_view || !payload_u16_view || !payload_u32_view)
++			{
++				payload_data.reset();
++				return false;
++			}
+ 		}
+-
+-		// This shouldn't happen to demote to texel buffers if we need to deal with massive gigantic payloads.
+-		payload_r8_image.reset();
+-		payload_r16_image.reset();
+-		payload_r32_image.reset();
+ 	}
+ 
+ 	if (need_image_transition)
+@@ -144,11 +156,18 @@ bool Decoder::Impl::upload_payload(CommandBuffer &cmd)
+ 			}
+ 		}
+ 		cmd.end_barrier_batch();
+-		need_image_transition = false;
++		// PUNKTFUNK (patch 0016): decode() clears need_image_transition on success. A failed
++		// decode discards this command buffer, barrier included.
+ 	}
+ 
++	// PUNKTFUNK (patch 0016): a null staging allocation fails the decode.
+ 	if (!payload_data_cpu.empty())
+-		memcpy(cmd.update_buffer(*payload_data, 0, required_size), payload_data_cpu.data(), required_size);
++	{
++		void *staging = cmd.update_buffer(*payload_data, 0, required_size);
++		if (!staging)
++			return false;
++		memcpy(staging, payload_data_cpu.data(), required_size);
++	}
+ 	return true;
+ }
+ 
+@@ -307,7 +326,8 @@ bool Decoder::Impl::push_packet(const void *data_, size_t size)
+ 	return true;
+ }
+ 
+-void Decoder::Impl::init_block_meta()
++// PUNKTFUNK (patch 0016): false on a null buffer.
++bool Decoder::Impl::init_block_meta()
+ {
+ 	WaveletBuffers::init_block_meta();
+ 
+@@ -317,10 +337,13 @@ void Decoder::Impl::init_block_meta()
+ 
+ 	info.size = block_count_32x32 * sizeof(uint32_t);
+ 	dequant_offset_buffer = device->create_buffer(info);
++	if (!dequant_offset_buffer)
++		return false;
+ 	device->set_name(*dequant_offset_buffer, "meta-buffer");
+ 	dequant_offset_buffer_cpu.resize(block_count_32x32);
+ 
+ 	payload_data_cpu.reserve(1024 * 1024);
++	return true;
+ }
+ 
+ bool Decoder::Impl::dequant(CommandBuffer &cmd)
+@@ -927,9 +950,15 @@ bool Decoder::Impl::decode(CommandBuffer &cmd, const ViewBuffers &views)
+ 			return false;
+ 		}
+ 
+-		memcpy(cmd.update_buffer(*dequant_offset_buffer, 0,
+-		                         dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front())),
+-		       dequant_offset_buffer_cpu.data(), dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front()));
++		// PUNKTFUNK (patch 0016): a null staging allocation fails the decode.
++		VkDeviceSize offsets_size = dequant_offset_buffer_cpu.size() * sizeof(dequant_offset_buffer_cpu.front());
++		void *offsets = cmd.update_buffer(*dequant_offset_buffer, 0, offsets_size);
++		if (!offsets)
++		{
++			cmd.end_region();
++			return false;
++		}
++		memcpy(offsets, dequant_offset_buffer_cpu.data(), offsets_size);
+ 
+ 		cmd.barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+ 		            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+@@ -954,6 +983,7 @@ bool Decoder::Impl::decode(CommandBuffer &cmd, const ViewBuffers &views)
+ 	}
+ 
+ 	decoded_frame_for_current_sequence = true;
++	need_image_transition = false;
+ 	return true;
+ }
+ 
+@@ -1018,6 +1048,9 @@ void Decoder::Impl::check_linear_texture_support()
+ 	bufinfo.allocation_requirements.size = 4 * 1024 * 1024;
+ 	bufinfo.allocation_requirements.memoryTypeBits = UINT32_MAX;
+ 	payload_data = device->create_buffer(bufinfo);
++	// PUNKTFUNK (patch 0016): with no buffer, upload_payload builds one and its texel views.
++	if (!payload_data)
++		return;
+ 	device->set_name(*payload_data, "payload-data");
+ 
+ 	const auto *alias = &payload_data->get_allocation();
+@@ -1045,7 +1078,18 @@ void Decoder::Impl::check_linear_texture_support()
+ 	}
+ 
+ 	if (payload_r8_image && payload_r16_image && payload_r32_image)
++	{
+ 		LOGI("Using linear textures instead of texel buffers.\n");
++	}
++	else
++	{
++		// PUNKTFUNK (patch 0016): this buffer has no texel views, so an incomplete set drops it
++		// and upload_payload builds the texel buffer path.
++		payload_r8_image.reset();
++		payload_r16_image.reset();
++		payload_r32_image.reset();
++		payload_data.reset();
++	}
+ }
+ 
+ // PUNKTFUNK (patch 0011): see Decoder::set_payload_memory. On failure the decoder keeps no
+@@ -1135,6 +1179,15 @@ bool Decoder::Impl::set_payload_memory(uint64_t buffer, uint64_t size, uint64_t
+ 		payload_u16_view = device->create_buffer_view(view_info);
+ 		view_info.format = VK_FORMAT_R32_UINT;
+ 		payload_u32_view = device->create_buffer_view(view_info);
++		// PUNKTFUNK (patch 0016): a null view fails the call like any other.
++		if (!payload_u8_view || !payload_u16_view || !payload_u32_view)
++		{
++			payload_u8_view.reset();
++			payload_u16_view.reset();
++			payload_u32_view.reset();
++			payload_data.reset();
++			return false;
++		}
+ 	}
+ 
+ 	in_place_base = static_cast<uint8_t *>(host);
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_encoder.cpp
+@@ -88,7 +88,7 @@ struct Encoder::Impl final : public WaveletBuffers
+ 	float get_quant_resolution(int level, int component, int band) const;
+ 	float get_quant_rdo_distortion_scale(int level, int component, int band) const;
+ 
+-	void init_block_meta() override;
++	bool init_block_meta() override;
+ 
+ 	size_t compute_num_packets(const void *meta, size_t packet_boundary, size_t padding_space) const;
+ 	size_t compute_num_critical_packets(int bands, const void *meta, size_t packet_boundary, size_t padding_space) const;
+@@ -175,7 +175,8 @@ float Encoder::Impl::get_noise_power_normalized_quant_resolution(int level, int
+ 	return float(1 << bits);
+ }
+ 
+-void Encoder::Impl::init_block_meta()
++// PUNKTFUNK (patch 0016): false on a null buffer.
++bool Encoder::Impl::init_block_meta()
+ {
+ 	WaveletBuffers::init_block_meta();
+ 
+@@ -185,10 +186,14 @@ void Encoder::Impl::init_block_meta()
+ 
+ 	info.size = block_count_8x8 * sizeof(BlockStats);
+ 	block_stat_buffer = device->create_buffer(info);
++	if (!block_stat_buffer)
++		return false;
+ 	device->set_name(*block_stat_buffer, "block-stat-buffer");
+ 
+ 	info.size = block_count_8x8 * sizeof(BlockMeta);
+ 	meta_buffer = device->create_buffer(info);
++	if (!meta_buffer)
++		return false;
+ 	device->set_name(*meta_buffer, "meta-buffer");
+ 
+ 	// Worst case estimate. PUNKTFUNK PATCH (patches/0001-payload-data-444-sizing.patch):
+@@ -199,10 +204,14 @@ void Encoder::Impl::init_block_meta()
+ 	info.size = VkDeviceSize(aligned_width) * aligned_height *
+ 	            (chroma == ChromaSubsampling::Chroma444 ? 4 : 2);
+ 	payload_data = device->create_buffer(info);
++	if (!payload_data)
++		return false;
+ 	device->set_name(*payload_data, "payload-data");
+ 
+ 	info.size = block_count_32x32 * sizeof(uint32_t);
+ 	quant_buffer = device->create_buffer(info);
++	if (!quant_buffer)
++		return false;
+ 	device->set_name(*quant_buffer, "quant-buffer");
+ 
+ 	info.size = RDOBucketOffset;
+@@ -210,7 +219,10 @@ void Encoder::Impl::init_block_meta()
+ 	info.size += NumRDOBuckets * compute_block_count_per_subdivision(block_count_32x32) *
+ 	             BlockSpaceSubdivision * sizeof(RDOperation);
+ 	bucket_buffer = device->create_buffer(info);
++	if (!bucket_buffer)
++		return false;
+ 	device->set_name(*bucket_buffer, "bucket-buffer");
++	return true;
+ }
+ 
+ bool Encoder::Impl::block_packing(CommandBuffer &cmd, const BitstreamBuffers &buffers, float quant_scale)

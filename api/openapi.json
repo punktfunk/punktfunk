@@ -7272,7 +7272,7 @@
           "plugin-access"
         ],
         "summary": "List a network folder for the calling plugin",
-        "description": "`path` and what lies below it, depth first, as the person signed in on the host sees it.\nFiles and folders only: a link or reparse point is neither listed nor followed, and a folder\nthat can't be read lists nothing. At most 200 000 entries, then `truncated`.",
+        "description": "`path` and what lies below it, depth first, as the person signed in on the host sees it.\nFiles and folders only: a link or reparse point is neither listed nor followed, and a folder\nthat can't be read lists nothing. At most 200 000 entries and 32 MiB of paths, then\n`truncated`.",
         "operationId": "getPluginNetTree",
         "parameters": [
           {
@@ -18328,7 +18328,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "The listing stopped at its 200 000 entries."
+            "description": "The listing stopped at 200 000 entries or 32 MiB of paths."
           }
         }
       },
@@ -18985,7 +18985,7 @@
               "string",
               "null"
             ],
-            "description": "How the plugin spelled `path` when that goes through a link, or through a mapped drive\nfor a network folder. An allow records it in [`PluginAccess::links`]: on Windows a local\nlink itself needs the runner's ACE."
+            "description": "How the plugin spelled `path` when that goes through a link, through a mapped drive for a\nnetwork folder, or through a share name that leads to `path`. An allow records it in\n[`PluginAccess::links`]: on Windows a local link itself needs the runner's ACE."
           },
           "write": {
             "type": "boolean"

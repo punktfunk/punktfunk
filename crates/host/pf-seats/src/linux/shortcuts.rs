@@ -14,9 +14,10 @@
 //! home after the move, the shortcut stays on the owner's desktop: a seat can't see there.
 //!
 //! Root writes the seat's Steam records through directory handles while the seat's session is
-//! down: each signed-in account's `shortcuts.vdf` and grid art, and the Proton rows of
-//! `config/config.vdf`. The appids are written twice: to the box's [`shortcuts::SEAT_FILE`], for
-//! the door, and to the seat's own copy, which also records what the box put there.
+//! down: `shortcuts.vdf` and grid art in [`shortcuts::MAX_SEAT_ACCOUNTS`] accounts at most
+//! ([`shortcuts::seat_accounts`]), and the Proton rows of `config/config.vdf`. The appids are
+//! written twice: to the box's [`shortcuts::SEAT_FILE`], for the door, and to the seat's own
+//! copy, which also records what the box put there.
 
 use super::accounts::Passwd;
 use super::libraries::{self, Library, Overlay, VIEW};
@@ -38,6 +39,8 @@ use std::sync::{Mutex, PoisonError};
 const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 /// A `shortcuts.vdf`, a `config.vdf` or a piece of grid art; past this it isn't one.
 const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Grid art one start writes into a seat's Steam installs; the rest waits for a later start.
+const MAX_ART_BYTES_PER_START: u64 = 4 * 1024 * 1024 * 1024;
 const TOOLS: &str = "compatibilitytools.d";
 
 /// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] in turn.
@@ -312,14 +315,16 @@ fn prepare(state: &Path, id: &SeatId, seat: &Passwd, overlay: &Overlay) -> std::
     layout::make_dir(&dir.join("work"), 0o700)
 }
 
-/// `picked` in each of the seat's Steam installs. The appids the box has in any account.
+/// `picked` in each of the seat's Steam installs, which share [`MAX_ART_BYTES_PER_START`] of art
+/// writes. The appids the box has in any account.
 fn place(seat: &Passwd, picked: &Picked, before: &BTreeSet<u32>) -> BTreeSet<u32> {
     let mut ours = BTreeSet::new();
+    let mut art = MAX_ART_BYTES_PER_START;
     for root in steam_home::SEAT_STEAMS {
         let names: Vec<&str> = root.split('/').collect();
         let steam = safe_open::dir(&seat.home).and_then(|home| safe_open::walk(home, &names));
         let placed = match steam {
-            Ok(Some(steam)) => place_in(&steam, seat, picked, before, &mut ours),
+            Ok(Some(steam)) => place_in(&steam, seat, picked, before, &mut ours, &mut art),
             Ok(None) => Ok(()),
             Err(error) => Err(error),
         };
@@ -330,23 +335,36 @@ fn place(seat: &Passwd, picked: &Picked, before: &BTreeSet<u32>) -> BTreeSet<u32
     ours
 }
 
-/// `picked` in the seat's Steam at `steam`: each signed-in account's shortcuts and art, the
-/// Proton rows, and the tools' links. Adds the appids the box has there to `ours`.
+/// `picked` in the seat's Steam at `steam`: the shortcuts and art of the accounts
+/// [`shortcuts::seat_accounts`] picks, the Proton rows, and the tools' links. Adds the appids the
+/// box has there to `ours`.
 ///
 /// Each art file is read from the owner's grid, written when the seat's copy differs, and dropped
 /// before the next, so one file's bytes are held at a time. Only the art of an appid the merge put
-/// in the account is read. A `config.vdf` over [`libraries::MAX_TEXT_VDF_BYTES`] is left as it is.
+/// in the account is read. A written art file takes its size from `art`; a file larger than what
+/// is left, or than [`room`], stays as the seat has it until a later start. A `config.vdf` over
+/// [`libraries::MAX_TEXT_VDF_BYTES`] is left as it is, and so is a file past [`room`]. An account
+/// whose `shortcuts.vdf` is past [`room`] keeps its file, no new art, and `before` as its record.
 fn place_in(
     steam: &OwnedFd,
     seat: &Passwd,
     picked: &Picked,
     before: &BTreeSet<u32>,
     ours: &mut BTreeSet<u32>,
+    art: &mut u64,
 ) -> std::io::Result<()> {
     let reader = Reader::person(seat.uid, seat.gid);
     let mut here = BTreeSet::new();
+    let mut waits = 0_usize;
     if let Some(userdata) = safe_open::dir_at(steam, "userdata")? {
-        for account in library_copy::names(&userdata)? {
+        let login_users = (safe_open::dir_at(steam, "config").ok().flatten())
+            .and_then(|config| read(&config, "loginusers.vdf", libraries::MAX_TEXT_VDF_BYTES))
+            .unwrap_or_default();
+        let accounts = shortcuts::seat_accounts(
+            library_copy::names(&userdata)?,
+            &String::from_utf8_lossy(&login_users),
+        );
+        for account in accounts {
             let config = safe_open::dir_at(&userdata, &account)?
                 .map(|account| safe_open::walk(account, &["config"]))
                 .transpose()?
@@ -358,20 +376,40 @@ fn place_in(
                     "seat's shortcuts.vdf unreadable; left as it is");
                 continue;
             };
+            if merged.file.len() as u64 > room(&config)? {
+                tracing::warn!(account = %seat.name, steam_account = %account,
+                    "seat's disk is full; shortcuts.vdf left as it is");
+                here.extend(before.iter().copied());
+                continue;
+            }
             trust_copy::put_file(&config, "shortcuts.vdf", &merged.file, reader)?;
             let mut seat_grid = None;
             for (_, name, from) in (picked.art.iter()).filter(|(id, ..)| merged.ours.contains(id)) {
-                let Some(bytes) = read_owned(from, name, picked.owner) else {
+                let Some((file, meta)) = owned_file(from, name, picked.owner) else {
                     continue;
                 };
                 let grid = match &seat_grid {
                     Some(grid) => grid,
                     None => seat_grid.insert(layout::seat_folder(&config, "grid", seat)?),
                 };
-                trust_copy::put_file(grid, name, &bytes, reader)?;
+                if meta.len() > (*art).min(room(grid)?) {
+                    waits += 1;
+                    continue;
+                }
+                let Ok(bytes) = safe_open::read_opened(file, &meta, name, MAX_STEAM_FILE_BYTES)
+                else {
+                    continue;
+                };
+                if trust_copy::put_file(grid, name, &bytes, reader)? {
+                    *art = art.saturating_sub(bytes.len() as u64);
+                }
             }
             here.extend(merged.ours);
         }
+    }
+    if waits > 0 {
+        tracing::warn!(account = %seat.name, waits,
+            "shortcut art over the start's budget or the disk's room; it waits for a later start");
     }
     let rows: Vec<CompatRow> = (picked.compat.iter())
         .filter(|row| here.contains(&row.appid))
@@ -383,6 +421,7 @@ fn place_in(
         let text = String::from_utf8_lossy(&text);
         if let Some(merged) = shortcuts::with_compat_rows(&text, &rows)
             && merged != text
+            && merged.len() as u64 <= room(&config)?
         {
             trust_copy::put_file(&config, "config.vdf", merged.as_bytes(), reader)?;
         }
@@ -487,8 +526,21 @@ fn read(dir: &OwnedFd, name: &str, max: u64) -> Option<Vec<u8>> {
 
 /// `name` in `dir` when it is `uid`'s.
 fn read_owned(dir: &OwnedFd, name: &str, uid: u32) -> Option<Vec<u8>> {
-    let (bytes, meta) = safe_open::read_at(dir, name, MAX_STEAM_FILE_BYTES).ok()??;
-    (meta.uid() == uid).then_some(bytes)
+    let (file, meta) = owned_file(dir, name, uid)?;
+    safe_open::read_opened(file, &meta, name, MAX_STEAM_FILE_BYTES).ok()
+}
+
+/// `name` in `dir`, opened and not read, when it is `uid`'s.
+fn owned_file(dir: &OwnedFd, name: &str, uid: u32) -> Option<(std::fs::File, std::fs::Metadata)> {
+    let (file, meta) = safe_open::file_at(dir, name, MAX_STEAM_FILE_BYTES).ok()??;
+    (meta.uid() == uid).then_some((file, meta))
+}
+
+/// Bytes an unprivileged user may still write on the filesystem holding `dir`. Root writes into
+/// a seat's home no more than this, so the filesystem's reserve stays root's own.
+fn room(dir: &OwnedFd) -> std::io::Result<u64> {
+    let fs = rustix::fs::fstatvfs(dir)?;
+    Ok(fs.f_bavail.saturating_mul(fs.f_frsize))
 }
 
 fn owns(path: &Path, uid: u32) -> bool {
@@ -616,6 +668,58 @@ mod tests {
             Some("hero")
         );
         assert_eq!(read(theirs.join("grid/2p.png")), None, "the person's appid");
+    }
+
+    /// Art past what one start may write keeps the seat's copy as it is and arrives at a later
+    /// start. Art the seat already has costs nothing.
+    #[test]
+    fn art_past_the_start_s_budget_waits_for_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let seat = seat_user(temp.path());
+        let owner_grid = temp.path().join("owner/grid");
+        std::fs::create_dir_all(&owner_grid).unwrap();
+        std::fs::write(owner_grid.join("1p.png"), "cover").unwrap();
+        std::fs::write(owner_grid.join("1_hero.jpg"), "hero").unwrap();
+        let root = seat.home.join(steam_home::SEAT_STEAMS[0]);
+        let config = root.join("userdata/10/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let picked = Picked {
+            entries: vec![entry(1)],
+            art: art(&owner_grid, &[1]),
+            owner: seat.uid,
+            ..Picked::default()
+        };
+        let steam = safe_open::dir(&root).unwrap();
+        let read = |name: &str| std::fs::read_to_string(config.join(name)).ok();
+        let inode = || std::fs::metadata(config.join("grid/1p.png")).unwrap().ino();
+        let (mut ours, mut budget) = (BTreeSet::new(), 5);
+        place_in(
+            &steam,
+            &seat,
+            &picked,
+            &BTreeSet::new(),
+            &mut ours,
+            &mut budget,
+        )
+        .unwrap();
+        assert!(config.join("shortcuts.vdf").is_file());
+        assert_eq!(read("grid/1p.png").as_deref(), Some("cover"));
+        assert_eq!(read("grid/1_hero.jpg"), None, "over the budget");
+        assert_eq!(budget, 0);
+        let cover = inode();
+        let mut budget = 100;
+        place_in(
+            &steam,
+            &seat,
+            &picked,
+            &ours.clone(),
+            &mut ours,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(read("grid/1_hero.jpg").as_deref(), Some("hero"));
+        assert_eq!(inode(), cover, "the same art isn't rewritten");
+        assert_eq!(budget, 96, "only the new art is charged");
     }
 
     /// A seat's `config.vdf` over the cap gets no Proton row and stays as it is, while the

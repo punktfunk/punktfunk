@@ -47,8 +47,9 @@ A plugin never starts a game. It publishes titles, and the host builds each comm
 
 An `exec` template names a program and its arguments with `{param}` placeholders. A title supplies
 the values, and the host builds the argv itself. `exe` is a program name looked up on `PATH`, or
-an absolute path inside the plugin's roots; it may be a `{param}` of kind `path`. `cwd` is
-optional and must also lie inside the roots. Each parameter declares its kind:
+an absolute path on this computer's own disks inside the plugin's roots, outside every `writes`
+entry; it may be a `{param}` of kind `path`. `cwd` is optional and follows the same rule. Each
+parameter declares its kind:
 
 | Kind | Accepts |
 |---|---|
@@ -72,9 +73,10 @@ that moves saves asks once with `saves: true` on `POST /api/v1/plugin-access/req
 
 ## Network
 
-A Linux plugin with `network` reaches the internet and the LAN, but not the `localhost` of the
-computer the host runs on, and that computer's own LAN address leads nowhere from inside the
-plugin.
+A Linux or macOS plugin with `network` reaches the internet and the LAN, but not the `localhost`
+of the computer the host runs on, and that computer's own LAN address leads nowhere from inside
+the plugin. On macOS it connects over IPv4 only: `fetch` reaches a name that also has an IPv4
+address over that address, and a server with only an IPv6 address can't be reached.
 
 To use a server there, ask for its TCP port with `ports: [8080]` on
 `POST /api/v1/plugin-access/requests`. The answer for each is `granted`, `pending`, `denied` or

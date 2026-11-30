@@ -349,7 +349,8 @@ internal fun SkiaConsole.fetchAvatar(c: JSONObject) {
 
 /**
  * One poster: the candidates in order, first success wins. Any failure, a malformed URL
- * included, moves on to the next candidate; none left is no cover.
+ * included, moves on to the next candidate; none left is no cover. [client] bounds the body:
+ * [posterHttp] fails a reply past 16 MiB.
  */
 internal fun fetchArt(candidates: List<String>, client: OkHttpClient, offline: Boolean): ByteArray? {
     for (url in candidates) {
@@ -360,7 +361,7 @@ internal fun fetchArt(candidates: List<String>, client: OkHttpClient, offline: B
             // connect, and reports a miss on bytes that are sitting on disk.
             if (offline) req.cacheControl(CacheControl.FORCE_CACHE)
             client.newCall(req.build()).execute().use { resp ->
-                if (resp.code == 200) resp.body.bytes().takeIf { it.isNotEmpty() && it.size <= 16 shl 20 } else null
+                if (resp.code == 200) resp.body.bytes().takeIf { it.isNotEmpty() } else null
             }
         }.getOrNull()
         if (bytes != null) return bytes

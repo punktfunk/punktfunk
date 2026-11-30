@@ -1,5 +1,6 @@
 // A plugin page's path is its only credential on the plugin listener: minted per plugin, ended by
-// expiry or logout, and never replaced by the session cookie. Every page is sandboxed.
+// expiry or logout, and never replaced by the session cookie. Every page is sandboxed, and the
+// console origin runs only its own scripts.
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
 	useSession,
 } from "h3";
 import gate from "../middleware/auth";
+import apiRoute from "../routes/api/[...]";
 import pluginUi from "../routes/plugin-ui/[...]";
 import { sessionConfig, sessionEpoch } from "./auth";
 import {
@@ -115,17 +117,22 @@ const host = Bun.serve({
 	port: 0,
 	hostname: "127.0.0.1",
 	fetch: (req) => {
-		const id = new URL(req.url).pathname.match(
-			/plugins\/([a-z]+)\/ui-credential$/,
-		)?.[1];
+		const { pathname } = new URL(req.url);
+		if (pathname === "/api/docs")
+			return new Response("<html><head></head><body>reference</body></html>", {
+				headers: { "content-type": "text/html" },
+			});
+		const id = pathname.match(/plugins\/([a-z]+)\/ui-credential$/)?.[1];
 		return id
 			? Response.json({ port: plugin.port, secret: `secret-${id}` })
 			: new Response("no", { status: 404 });
 	},
 });
-const consoleOk = defineEventHandler((e) =>
-	getRequestURL(e).pathname.startsWith("/plugin-ui/") ? pluginUi(e) : "console",
-);
+const consoleOk = defineEventHandler((e) => {
+	const { pathname } = getRequestURL(e);
+	if (pathname.startsWith("/api/")) return apiRoute(e);
+	return pathname.startsWith("/plugin-ui/") ? pluginUi(e) : "console";
+});
 const handle = toWebHandler(createApp().use(gate).use(consoleOk));
 const login = toWebHandler(
 	createApp().use(
@@ -227,6 +234,41 @@ test("every plugin listener answer is sandboxed, without allow-same-origin", asy
 		expect(csp).toContain("frame-ancestors");
 	}
 	expect(await (await send(a)).text()).toContain("pf-ui:theme-request");
+});
+
+test("a console answer runs only the console's own scripts", async () => {
+	const csp =
+		(await send("/x", { lane: "console" })).headers.get(
+			"content-security-policy",
+		) ?? "";
+	expect(csp).toStartWith("script-src 'self';");
+	expect(csp).not.toContain("unsafe-inline");
+	expect(csp).toContain("frame-ancestors 'self'");
+});
+
+test("the host's API reference renders sandboxed, and the rest of /api keeps the console's policy", async () => {
+	const cookie =
+		(await login(new Request("http://host/"))).headers
+			.get("set-cookie")
+			?.split(";")[0] ?? "";
+	const csp = async (path: string) =>
+		(await send(path, { lane: "console", headers: { cookie } })).headers.get(
+			"content-security-policy",
+		) ?? "";
+	for (const path of ["/api/docs", "/api//docs/"]) {
+		expect(await csp(path), path).toStartWith("sandbox allow-scripts ");
+		expect(await csp(path), path).not.toContain("allow-same-origin");
+	}
+	expect(await csp("/api/v1/status")).toStartWith("script-src 'self';");
+	// The page still draws: its storage stand-in runs before anything else in it.
+	const page = await send("/api/docs", {
+		lane: "console",
+		headers: { cookie },
+	});
+	expect(page.headers.get("content-type")).toBe("text/html");
+	expect(await page.text()).toMatch(
+		/^<html><head><script>.*localStorage.*<\/script><\/head><body>reference/,
+	);
 });
 
 test("a preflight is answered for a page path and never reaches the plugin", async () => {

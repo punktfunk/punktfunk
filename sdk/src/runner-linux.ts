@@ -22,6 +22,7 @@ import {
 	homeLink,
 	netlinkFilter,
 	onPath,
+	optionalBinds,
 	type PluginManifest,
 	pastaArgv,
 	refusedRoot,
@@ -103,7 +104,10 @@ export const writePluginToken = (
 	}
 };
 
-/** Say which of a plugin's declared paths and grants its sandbox leaves out, and why. */
+/**
+ * Say which of a plugin's declared paths and grants its sandbox leaves out, and why: a refused
+ * root, or one line for each path through a link a plugin or another account can change.
+ */
 export const warnRefused = (
 	manifest: PluginManifest,
 	grants: readonly GrantedRoot[],
@@ -125,6 +129,12 @@ export const warnRefused = (
 		.map(([p]) => p);
 	if (refused.length > 0)
 		log(`[runner] ${id}: not sharing ${refused.join(", ")} — no plugin gets those`, "warn");
+	optionalBinds(manifest, { home, configDir: config }, grants, (p) =>
+		log(
+			`[runner] ${id}: not sharing ${p} — a plugin or another account can change a link on its way`,
+			"warn",
+		),
+	);
 };
 
 /** The supervisor's end of a sandbox's way to the host: `socket`, forwarded over the pinned TLS. */

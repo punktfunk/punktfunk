@@ -42,6 +42,7 @@ import {
 	type PluginManifest,
 	sandboxProbe,
 } from "./sandbox.js";
+import { reapAll } from "./reaper-macos.js";
 import { pluginToken, runSandboxed } from "./runner-linux.js";
 import { defaultLog, type LogSink, type RunnerLogLevel } from "./runner-log.js";
 import { runSeatbelt } from "./runner-macos.js";
@@ -468,6 +469,7 @@ export const runnerExitStatus = (exit: Exit.Exit<void, SandboxRefused>): number 
  * a grants-file poll compares their effective roots and restarts only the plugin whose roots
  * changed. Every supervisor and the poller share this scope, so shutdown interrupts all of them
  * at once and runs their finalizers: one after another, each sandbox's stop grace would add up.
+ * On a Mac it first ends every process an earlier runner's sandboxes left running (`reapAll`).
  *
  * Fails with `SandboxRefused` before anything starts when a plugin is installed and this box
  * builds no sandbox. With no plugin installed there is nothing to refuse, and scripts run.
@@ -488,6 +490,8 @@ export const runner = (
 				);
 			}
 			const config = options.configDir ?? configDir();
+			// A Mac plugin's processes can outlive its runner: an uninstalled one's too.
+			if (process.platform === "darwin") reapAll(config, log);
 			const found = discoverUnits(options, log);
 			const refused = sandbox === "on" ? sandboxRefusal(found, config, options, log) : undefined;
 			if (refused) return yield* Effect.fail(refused);

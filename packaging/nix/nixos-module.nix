@@ -594,8 +594,8 @@ in
         source = "${cfg.host.package}/bin/punktfunk-encode-worker";
         capabilities = "cap_sys_nice=ep";
         owner = "root";
-        # The worker runs with AT_SECURE 0, so the GPU loaders read the caller's environment: only
-        # the host's users get it. `punktfunk` holds `host.users`; on a seats box `punktfunk-games`
+        # The store binary runs with AT_SECURE 0 and raises CPU and GPU queue priority: only the
+        # host's users get it. `punktfunk` holds `host.users`; on a seats box `punktfunk-games`
         # holds them and every seat user, and each seat's unit carries it for its own session.
         # Readable: the host pins the wrapper's inode by fd.
         group = if cfg.seats.enable then "punktfunk-games" else "punktfunk";

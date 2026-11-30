@@ -29,7 +29,7 @@ export interface TreeEntry {
 
 export interface FolderTree {
 	readonly entries: TreeEntry[];
-	/** The listing stopped at 200 000 entries. */
+	/** The listing stopped at its cap: 200 000 entries, and on a network folder 32 MiB of paths. */
 	readonly truncated: boolean;
 }
 

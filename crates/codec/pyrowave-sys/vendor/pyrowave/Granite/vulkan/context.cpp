@@ -255,7 +255,10 @@ bool Context::init_loader(PFN_vkGetInstanceProcAddr addr, bool force_reload)
 		static HMODULE module;
 		if (!module)
 		{
-			module = LoadLibraryA("vulkan-1.dll");
+			// PUNKTFUNK LOCAL PATCH (patches/0017-vulkan-loader-from-system32.patch), not upstream.
+			// vulkan-1.dll ships with the GPU driver in System32. The default search ends in PATH,
+			// where any writable folder could supply the loader, so only System32 is searched.
+			module = LoadLibraryExA("vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 			if (!module)
 				return false;
 		}

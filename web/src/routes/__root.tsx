@@ -16,6 +16,7 @@ import { useUiConfig } from "@/api/uiConfig";
 import { AppShell, PersonShell } from "@/components/app-shell";
 import { DialogsProvider } from "@/components/dialogs";
 import { currentAppearance } from "@/lib/appearanceRequest";
+import { consoleCsp } from "@/lib/csp";
 import { DensitySwitch, useDensity } from "@/lib/density";
 import { adoptStoredLocale, useLocale } from "@/lib/i18n";
 import { currentPersonMode } from "@/lib/personRequest";
@@ -47,6 +48,8 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 			{ rel: "manifest", href: "/manifest.webmanifest" },
 		],
 	}),
+	// Replaces the gate's policy on every rendered page, at any status, with this render's nonce.
+	headers: ({ ssr }) => ({ "Content-Security-Policy": consoleCsp(ssr?.nonce) }),
 	component: RootComponent,
 });
 
