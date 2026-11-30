@@ -9,7 +9,7 @@ import {
 	ShieldOff,
 	Trash2,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { type FC, type FormEvent, useState } from "react";
 import { ApiError } from "@/api/fetcher";
 import type { SourceView } from "@/api/gen/model";
@@ -23,7 +23,7 @@ import {
 import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
-import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
+import { ROW, ROW_EXIT, ROW_GAP, Stagger } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -156,70 +156,75 @@ export const SourceList: FC<{
 					refetch={sources.refetch}
 				>
 					<Stagger gap={ROW_GAP} className="flex flex-col gap-3">
-						{rows.map((s) => (
-							<motion.div
-								variants={ROW}
-								key={s.name}
-								className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-start"
-							>
-								<div className="min-w-0 flex-1 space-y-1">
-									<div className="flex flex-wrap items-center gap-2">
-										<span className="font-medium">{s.name}</span>
-										{s.builtin && (
-											<Badge variant="secondary" className="gap-1">
-												<Lock className="size-3" />
-												{m.store_source_builtin()}
-											</Badge>
-										)}
-										{s.signed ? (
-											<Badge variant="outline" className="gap-1">
-												<ShieldCheck className="size-3" />
-												{m.store_source_signed()}
-											</Badge>
-										) : (
-											<Badge
-												variant="outline"
-												className="gap-1 border-amber-600/40 text-amber-600 dark:border-amber-500/40 dark:text-amber-500"
-											>
-												<ShieldOff className="size-3" />
-												{m.store_source_unsigned()}
-											</Badge>
-										)}
-										{s.stale && (
-											<Badge
-												variant="outline"
-												className="gap-1 border-amber-600/40 text-amber-600 dark:border-amber-500/40 dark:text-amber-500"
-											>
-												<AlertTriangle className="size-3" />
-												{m.store_source_stale()}
-											</Badge>
+						<AnimatePresence>
+							{rows.map((s) => (
+								<motion.div
+									variants={ROW}
+									exit={ROW_EXIT}
+									key={s.name}
+									className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-start"
+								>
+									<div className="min-w-0 flex-1 space-y-1">
+										<div className="flex flex-wrap items-center gap-2">
+											<span className="font-medium">{s.name}</span>
+											{s.builtin && (
+												<Badge variant="secondary" className="gap-1">
+													<Lock className="size-3" />
+													{m.store_source_builtin()}
+												</Badge>
+											)}
+											{s.signed ? (
+												<Badge variant="outline" className="gap-1">
+													<ShieldCheck className="size-3" />
+													{m.store_source_signed()}
+												</Badge>
+											) : (
+												<Badge
+													variant="outline"
+													className="gap-1 border-amber-600/40 text-amber-600 dark:border-amber-500/40 dark:text-amber-500"
+												>
+													<ShieldOff className="size-3" />
+													{m.store_source_unsigned()}
+												</Badge>
+											)}
+											{s.stale && (
+												<Badge
+													variant="outline"
+													className="gap-1 border-amber-600/40 text-amber-600 dark:border-amber-500/40 dark:text-amber-500"
+												>
+													<AlertTriangle className="size-3" />
+													{m.store_source_stale()}
+												</Badge>
+											)}
+										</div>
+										<p className="truncate font-mono text-xs text-muted-foreground">
+											{s.url}
+										</p>
+										<p className="text-xs text-muted-foreground">
+											{m.store_source_entries({ count: s.entry_count })} ·{" "}
+											{m.store_source_fetched({
+												when: fmtFetched(s.fetched_at),
+											})}
+										</p>
+										{s.error && (
+											<p className="text-xs text-destructive">{s.error}</p>
 										)}
 									</div>
-									<p className="truncate font-mono text-xs text-muted-foreground">
-										{s.url}
-									</p>
-									<p className="text-xs text-muted-foreground">
-										{m.store_source_entries({ count: s.entry_count })} ·{" "}
-										{m.store_source_fetched({ when: fmtFetched(s.fetched_at) })}
-									</p>
-									{s.error && (
-										<p className="text-xs text-destructive">{s.error}</p>
+									{/* The built-in catalog gets no delete button at all — not a disabled one. */}
+									{!s.builtin && (
+										<Button
+											variant="ghost"
+											size="icon"
+											aria-label={m.store_source_remove()}
+											disabled={busyName === s.name}
+											onClick={() => onRemove(s)}
+										>
+											<Trash2 className="size-4 text-destructive" />
+										</Button>
 									)}
-								</div>
-								{/* The built-in catalog gets no delete button at all — not a disabled one. */}
-								{!s.builtin && (
-									<Button
-										variant="ghost"
-										size="icon"
-										aria-label={m.store_source_remove()}
-										disabled={busyName === s.name}
-										onClick={() => onRemove(s)}
-									>
-										<Trash2 className="size-4 text-destructive" />
-									</Button>
-								)}
-							</motion.div>
-						))}
+								</motion.div>
+							))}
+						</AnimatePresence>
 					</Stagger>
 				</QueryState>
 			</CardContent>

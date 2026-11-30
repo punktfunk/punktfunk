@@ -448,14 +448,14 @@ pub(super) fn rewrite_admitted(
 
 /// `bytes` as `name` in `dst` for `reader`, through a new file renamed over the old, when the
 /// file holds anything else or `reader` doesn't keep its owner ([`Reader::keeps`]). `true` when
-/// it changed.
+/// it changed. The file there is read up to `bytes`' length: a longer one differs unread.
 pub(super) fn put_file(
     dst: &OwnedFd,
     name: &str,
     bytes: &[u8],
     reader: Reader,
 ) -> std::io::Result<bool> {
-    let current = safe_open::read_at(dst, name, MAX_TRUST_BYTES)
+    let current = safe_open::read_at(dst, name, bytes.len() as u64)
         .ok()
         .flatten();
     if current.is_some_and(|(held, meta)| held == bytes && reader.keeps(meta.uid())) {

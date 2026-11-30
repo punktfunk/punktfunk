@@ -51,6 +51,9 @@ pub struct HevcFeatures {
     /// Generalised P/B: a P picture is coded as a B slice whose L1 repeats L0.
     /// Intel says so (`BI_NOT_EMPTY`) on both entrypoints; AMD takes P slices.
     pub gpb: bool,
+    /// The driver codes the size the SPS states, reading every coded row from the surface:
+    /// Intel's. radeonsi codes its own 16-row grid and crops with our conformance window.
+    pub exact_size: bool,
 }
 
 impl HevcFeatures {
@@ -77,6 +80,7 @@ impl HevcFeatures {
             max_transform_hierarchy_depth_inter: b(10),
             max_transform_hierarchy_depth_intra: b(14),
             gpb: false,
+            exact_size: false,
         }
     }
 
@@ -98,11 +102,16 @@ impl HevcFeatures {
             max_transform_hierarchy_depth_inter: 3,
             max_transform_hierarchy_depth_intra: 3,
             gpb: false,
+            exact_size: false,
         }
     }
 
     pub fn ctb_size(&self) -> u32 {
         1 << (self.log2_ctb_minus3 + 3)
+    }
+
+    pub fn min_cb_size(&self) -> u32 {
+        1 << (self.log2_min_cb_minus3 + 3)
     }
 }
 

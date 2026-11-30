@@ -399,6 +399,9 @@ public final class MetalVideoPresenter {
     /// thread. Read as each frame encodes, so deadline pacing sets it per present on the render
     /// thread.
     var onGPUTime: (@Sendable (_ start: CFTimeInterval, _ end: CFTimeInterval) -> Void)?
+    /// When each frame's `present()` goes out, `CACurrentMediaTime` seconds, on a Metal callback
+    /// thread. Set like `onGPUTime`.
+    var onPresentCall: (@Sendable (_ at: CFTimeInterval) -> Void)?
     /// Luma upscales with one bilinear tap instead of Catmull-Rom's nine. Deadline pacing sets it
     /// once the pass runs over half the refresh (`DeadlinePacer.overBudget`); a 1:1 or
     /// Lanczos-scaled luma takes one tap regardless. RENDER THREAD.
@@ -1103,9 +1106,11 @@ public final class MetalVideoPresenter {
         // earlier, the drawable has no pending write yet and CoreAnimation shows what it held.
         commandBuffer.addScheduledHandler { _ in
             parked.lock.lock()
-            let presents = parked.presents
+            let presents = parked.presents, onPresent = parked.onPresent
             parked.lock.unlock()
-            if presents { parked.drawable.present() }
+            guard presents else { return }
+            onPresent?(CACurrentMediaTime())
+            parked.drawable.present()
         }
         commandBuffer.addCompletedHandler { cb in
             done.withLock { $0 = max($0, value) }
@@ -1160,6 +1165,7 @@ public final class MetalVideoPresenter {
         parked.lock.lock()
         parked.keep = [pixelBuffer, planes.luma, planes.chroma]
         parked.onGPU = onGPUTime
+        parked.onPresent = onPresentCall
         parked.presents = true
         parked.signalAt = CACurrentMediaTime()
         parked.lock.unlock()
@@ -1389,6 +1395,10 @@ public final class MetalVideoPresenter {
                 commandBuffer.addCompletedHandler { _ in onPresented(nil) }
             }
             #endif
+        }
+        // `commandBuffer.present` presents as the buffer is scheduled: stamp that moment.
+        if let onPresentCall {
+            commandBuffer.addScheduledHandler { _ in onPresentCall(CACurrentMediaTime()) }
         }
         // Keep the bound sources alive until the GPU finishes sampling (see the callers).
         let onGPUTime = onGPUTime
@@ -1662,6 +1672,7 @@ final class ParkedPass {
     fileprivate var keep: [Any] = []
     fileprivate var signalAt: CFTimeInterval = 0
     fileprivate var onGPU: (@Sendable (CFTimeInterval, CFTimeInterval) -> Void)?
+    fileprivate var onPresent: (@Sendable (CFTimeInterval) -> Void)?
     /// Set by `latch`: the scheduled handler presents. A skip leaves it false.
     fileprivate var presents = false
 

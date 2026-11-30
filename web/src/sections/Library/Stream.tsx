@@ -4,6 +4,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { Pencil, Plus, Trash2 } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type ReactNode, useState } from "react";
 import {
 	getGetLibraryOverridesQueryKey,
@@ -18,6 +19,7 @@ import type { OverrideEntry } from "@/api/gen/model/overrideEntry";
 import { type ProfileView, useAs, useProfileView, whose } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import { QueryState } from "@/components/query-state";
+import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -434,7 +436,7 @@ const OwnerStreamControls: FC<StreamControlsProps> = ({ kind, id, from }) => {
 			error={doc.error}
 			refetch={doc.refetch}
 		>
-			<div className="space-y-4">
+			<motion.div variants={ROW} className="space-y-4">
 				<div className="max-w-sm">
 					<Choice
 						id={`${htmlId}-use`}
@@ -481,7 +483,7 @@ const OwnerStreamControls: FC<StreamControlsProps> = ({ kind, id, from }) => {
 					disabled={busy || setId !== undefined}
 					from={via}
 				/>
-			</div>
+			</motion.div>
 			{editing && (
 				<SharedOverridesDialog
 					only={editing}
@@ -582,7 +584,7 @@ const ProfileStreamControls: FC<
 			error={docs.error}
 			refetch={docs.refetch}
 		>
-			<div className="space-y-4">
+			<motion.div variants={ROW} className="space-y-4">
 				{s.mine && (
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 						<OwnBadge label={whose(view.name, view.person).own} />
@@ -629,7 +631,7 @@ const ProfileStreamControls: FC<
 					from={!s.mine && s.fallbackIsOwn ? from : undefined}
 					muted={!s.mine && !custom}
 				/>
-			</div>
+			</motion.div>
 		</QueryState>
 	);
 };
@@ -705,15 +707,22 @@ export const SharedOverridesDialog: FC<{
 					refetch={doc.refetch}
 				>
 					{sets.length === 0 ? (
-						<p className="text-sm text-muted-foreground">
+						<motion.p variants={ROW} className="text-sm text-muted-foreground">
 							{m.library_stream_shared_empty()}
-						</p>
+						</motion.p>
 					) : (
-						<ul className="@container divide-y">
+						<motion.ul
+							{...staggerProps(ROW_GAP)}
+							className="@container divide-y"
+						>
 							{sets.map((s) => {
 								const name = s.name ?? s.id;
 								return (
-									<li key={s.id} className="space-y-3 py-4 first:pt-0">
+									<motion.li
+										key={s.id}
+										variants={ROW}
+										className="space-y-3 py-4 first:pt-0"
+									>
 										<div className="flex items-center gap-2">
 											<div className="min-w-0 flex-1">
 												<p className="truncate font-medium">{name}</p>
@@ -754,10 +763,10 @@ export const SharedOverridesDialog: FC<{
 												)
 											}
 										/>
-									</li>
+									</motion.li>
 								);
 							})}
-						</ul>
+						</motion.ul>
 					)}
 					{!only && (
 						<Button

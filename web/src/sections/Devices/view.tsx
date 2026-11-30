@@ -1,8 +1,14 @@
 import Section from "@unom/ui/section";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import { QueryState } from "@/components/query-state";
-import { ROW_GAP, staggerProps } from "@/components/stagger";
+import {
+	ROW,
+	ROW_EXIT,
+	ROW_GAP,
+	Stagger,
+	staggerProps,
+} from "@/components/stagger";
 import { Card, CardContent } from "@/components/ui/card";
 import { m } from "@/paraglide/messages";
 import type { PairedListView } from "./pairedRows";
@@ -21,45 +27,66 @@ export const DevicesView: FC<{
 }> = ({ actions, waiting, paired, pairedState }) => (
 	<Section maxWidth={false}>
 		<div className="flex flex-col gap-card">
-			<div className="flex flex-wrap items-center justify-between gap-3">
+			<motion.div
+				variants={ROW}
+				className="flex flex-wrap items-center justify-between gap-3"
+			>
 				<h1 className="text-2xl font-semibold">{m.pairing_title()}</h1>
 				<div className="flex items-center gap-1">{actions}</div>
-			</div>
+			</motion.div>
 			<Card>
 				<CardContent className="space-y-5">
-					{waiting.length > 0 && (
-						<Group label={m.pairing_pending_title()}>
-							<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
-								{waiting}
-							</motion.ul>
-						</Group>
-					)}
+					<AnimatePresence>
+						{waiting.length > 0 && (
+							<motion.div key="waiting" variants={ROW} exit={ROW_EXIT}>
+								<Group label={m.pairing_pending_title()}>
+									<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
+										<AnimatePresence>{waiting}</AnimatePresence>
+									</motion.ul>
+								</Group>
+							</motion.div>
+						)}
+					</AnimatePresence>
 					<Group label={m.pairing_native_devices()}>
 						<QueryState isLoading={pairedState.loading} error={null}>
 							<ListError
 								error={pairedState.nativeError}
 								refetch={pairedState.refetch}
 							/>
-							{pairedState.empty ? (
-								<p className="py-2 text-sm text-muted-foreground">
-									{m.pairing_native_empty()}
-								</p>
-							) : (
-								paired.length > 0 && (
-									<>
-										<div className="mt-3 hidden gap-x-4 border-b pb-2 text-xs font-medium text-muted-foreground md:grid md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.6fr)_auto]">
-											<span>{m.devices_col_device()}</span>
-											<span>{m.devices_col_access()}</span>
-											<span>{m.devices_col_display()}</span>
-											<span />
-											<span className="w-9" />
-										</div>
-										<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
-											{paired}
-										</motion.ul>
-									</>
-								)
-							)}
+							{/* Keyed branches, so the last device unpaired leaves before the empty line comes. */}
+							<AnimatePresence mode="wait">
+								{pairedState.empty ? (
+									<motion.p
+										key="empty"
+										variants={ROW}
+										exit={ROW_EXIT}
+										className="py-2 text-sm text-muted-foreground"
+									>
+										{m.pairing_native_empty()}
+									</motion.p>
+								) : (
+									paired.length > 0 && (
+										<Stagger key="list" gap={ROW_GAP} exit={ROW_EXIT}>
+											<motion.div
+												variants={ROW}
+												className="mt-3 hidden gap-x-4 border-b pb-2 text-xs font-medium text-muted-foreground md:grid md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.6fr)_auto]"
+											>
+												<span>{m.devices_col_device()}</span>
+												<span>{m.devices_col_access()}</span>
+												<span>{m.devices_col_display()}</span>
+												<span />
+												<span className="w-9" />
+											</motion.div>
+											<motion.ul
+												{...staggerProps(ROW_GAP)}
+												className="divide-y"
+											>
+												<AnimatePresence>{paired}</AnimatePresence>
+											</motion.ul>
+										</Stagger>
+									)
+								)}
+							</AnimatePresence>
 							<ListError
 								error={pairedState.moonlightError}
 								refetch={pairedState.refetch}
@@ -78,11 +105,11 @@ const ListError: FC<{ error: unknown; refetch?: () => void }> = ({
 	refetch,
 }) =>
 	error ? (
-		<div className="mt-3">
+		<motion.div variants={ROW} className="mt-3">
 			<QueryState isLoading={false} error={error} refetch={refetch}>
 				{null}
 			</QueryState>
-		</div>
+		</motion.div>
 	) : null;
 
 const Group: FC<{ label: string; children: ReactNode }> = ({

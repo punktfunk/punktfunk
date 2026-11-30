@@ -56,7 +56,8 @@ void WaveletBuffers::init_samplers()
 	border_sampler = device->create_sampler(samp);
 }
 
-void WaveletBuffers::allocate_images_fragment()
+// PUNKTFUNK (patch 0016): false on a null image or view.
+bool WaveletBuffers::allocate_images_fragment()
 {
 	auto format = Configuration::get().get_precision() == 2 ?
 	              VK_FORMAT_R32_SFLOAT : VK_FORMAT_R16_SFLOAT;
@@ -81,6 +82,8 @@ void WaveletBuffers::allocate_images_fragment()
 			info.height = horiz_output_height;
 			info.format = format;
 			fragment.levels[level].horiz[comp] = device->create_image(info);
+			if (!fragment.levels[level].horiz[comp])
+				return false;
 			snprintf(label, sizeof(label), "Horiz Output (level %u, comp %u)", level, comp);
 			device->set_name(*fragment.levels[level].horiz[comp], label);
 
@@ -91,6 +94,8 @@ void WaveletBuffers::allocate_images_fragment()
 				info.format = comp == 0 ? format : vert_chroma_format;
 				fragment.levels[level].vert[0][comp] = device->create_image(info);
 				fragment.levels[level].vert[1][comp] = device->create_image(info);
+				if (!fragment.levels[level].vert[0][comp] || !fragment.levels[level].vert[1][comp])
+					return false;
 
 				snprintf(label, sizeof(label), "Vert Even Input (level %u, comp %u)", level, comp);
 				device->set_name(*fragment.levels[level].vert[0][comp], label);
@@ -125,12 +130,17 @@ void WaveletBuffers::allocate_images_fragment()
 				}
 
 				fragment.levels[level].decoded[comp][band] = device->create_image_view(view_info);
+				if (!fragment.levels[level].decoded[comp][band])
+					return false;
 			}
 		}
 	}
+
+	return true;
 }
 
-void WaveletBuffers::allocate_images()
+// PUNKTFUNK (patch 0016): false on a null image or view.
+bool WaveletBuffers::allocate_images()
 {
 	auto info = ImageCreateInfo::immutable_2d_image(
 			aligned_width / 2, aligned_height / 2,
@@ -143,6 +153,8 @@ void WaveletBuffers::allocate_images()
 	info.levels = Configuration::get().get_precision() != 1 ? DecompositionLevels : WaveletFP16Levels;
 
 	wavelet_img_high_res = device->create_image(info);
+	if (!wavelet_img_high_res)
+		return false;
 	device->set_name(*wavelet_img_high_res, "wavelet-buffer-high-res");
 
 	if (Configuration::get().get_precision() == 1)
@@ -153,6 +165,8 @@ void WaveletBuffers::allocate_images()
 		info.width >>= WaveletFP16Levels;
 		info.height >>= WaveletFP16Levels;
 		wavelet_img_low_res = device->create_image(info);
+		if (!wavelet_img_low_res)
+			return false;
 		device->set_name(*wavelet_img_low_res, "wavelet-buffer-low-res");
 	}
 
@@ -184,8 +198,12 @@ void WaveletBuffers::allocate_images()
 			view_info.view_type = VK_IMAGE_VIEW_TYPE_2D;
 			view_info.layers = 1;
 			component_ll_views[component][level] = device->create_image_view(view_info);
+			if (!component_layer_views[component][level] || !component_ll_views[component][level])
+				return false;
 		}
 	}
+
+	return true;
 }
 
 void WaveletBuffers::accumulate_block_mapping(int blocks_x_8x8, int blocks_y_8x8)
@@ -210,7 +228,7 @@ void WaveletBuffers::accumulate_block_mapping(int blocks_x_8x8, int blocks_y_8x8
 	block_count_8x8 += blocks_x_8x8 * blocks_y_8x8;
 }
 
-void WaveletBuffers::init_block_meta()
+bool WaveletBuffers::init_block_meta()
 {
 	for (int level = DecompositionLevels - 1; level >= 0; level--)
 	{
@@ -240,6 +258,8 @@ void WaveletBuffers::init_block_meta()
 			}
 		}
 	}
+
+	return true;
 }
 
 bool WaveletBuffers::init(Device *device_, int width_, int height_, ChromaSubsampling chroma_, bool fragment_path_)
@@ -256,11 +276,11 @@ bool WaveletBuffers::init(Device *device_, int width_, int height_, ChromaSubsam
 	aligned_height = std::max<int>(aligned_height, MinimumImageSize);
 
 	init_samplers();
-	allocate_images();
-	if (fragment_path)
-		allocate_images_fragment();
-
-	init_block_meta();
+	// PUNKTFUNK (patch 0016): a null sampler, image, view or buffer fails init.
+	if (!mirror_repeat_sampler || !border_sampler)
+		return false;
+	if (!allocate_images() || (fragment_path && !allocate_images_fragment()) || !init_block_meta())
+		return false;
 
 	Vulkan::ResourceLayout layout;
 

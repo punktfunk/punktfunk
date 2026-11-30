@@ -1,7 +1,8 @@
 //! The macOS host's virtual HID mouse and keyboard, behind `PUNKTFUNK_HID_INPUT=1`: one
 //! `IOHIDUserDevice` with [`pf_driver_proto::mouse`]'s relative mouse and keyboard collections.
 //! GameController and raw HID readers see it as hardware; a posted CGEvent reaches neither.
-//! Off, or refused for want of the entitlement, every event stays on CGEvent.
+//! Off, or refused for want of the entitlement, every event stays on CGEvent. So does every
+//! event while this login session is off the console: the device is box-wide.
 //!
 //! [`Router`] gives the device what a plugged-in mouse and keyboard would say:
 //! - Moves that carry a mouse's own counts ([`InputEvent::mouse_counts_time`]). macOS
@@ -105,17 +106,21 @@ impl Router {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use device::HidInput;
+pub(crate) use device::{on_console, HidInput};
 
 #[cfg(target_os = "macos")]
 mod device {
     use super::Router;
     use crate::hid_user_device::{HidUserDevice, Identity, CREATE_HINT};
+    use objc2_core_foundation::{CFBoolean, CFString, CFType};
+    use objc2_core_graphics::CGSessionCopyCurrentDictionary;
     use pf_driver_proto::mouse::{
         rel_keyboard_rdesc, MOUSE_PID, MOUSE_REL_REPORT_ID, MOUSE_VER, MOUSE_VID,
     };
     use punktfunk_core::input::InputEvent;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     /// `1` puts mouse and keyboard on the virtual HID device. Read when the injector opens.
     const HID_INPUT_ENV: &str = "PUNKTFUNK_HID_INPUT";
@@ -167,7 +172,15 @@ mod device {
         }
 
         /// Send `ev` as reports. `false` leaves it to CGEvent, also when the device is gone.
+        /// While this login session is off the console, the device lets go of what it holds
+        /// and takes nothing ([`on_console`]).
         pub fn take(&mut self, ev: &InputEvent) -> bool {
+            if !on_console() {
+                for report in self.router.release() {
+                    let _ = self.dev.write_input(&report);
+                }
+                return false;
+            }
             let Some(reports) = self.router.route(ev) else {
                 return false;
             };
@@ -195,6 +208,38 @@ mod device {
                 let _ = self.dev.write_input(&report);
             }
         }
+    }
+
+    /// How long one console reading holds: well under a fast user switch's own animation.
+    const CONSOLE_READ: Duration = Duration::from_millis(250);
+
+    /// Whether this process's login session is the one on the console. A virtual HID device
+    /// is box-wide: after a fast user switch it reaches the session that took the console.
+    /// Read at most every [`CONSOLE_READ`]; yes where no session answers.
+    pub(crate) fn on_console() -> bool {
+        static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            Some((at, on)) if at.elapsed() < CONSOLE_READ => on,
+            _ => {
+                let on = read_on_console();
+                *last = Some((Instant::now(), on));
+                on
+            }
+        }
+    }
+
+    fn read_on_console() -> bool {
+        let Some(session) = CGSessionCopyCurrentDictionary() else {
+            return true;
+        };
+        // SAFETY: CoreGraphics documents every key of the session dictionary as a CFString;
+        // a value is read only through a checked downcast.
+        let session = unsafe { session.cast_unchecked::<CFString, CFType>() };
+        let key = CFString::from_static_str("kCGSSessionOnConsoleKey");
+        let on = session.get(&key);
+        on.and_then(|v| v.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool))
+            .unwrap_or(true)
     }
 }
 

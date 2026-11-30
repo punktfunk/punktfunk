@@ -1,6 +1,8 @@
 import Section from "@unom/ui/section";
+import { motion } from "motion/react";
 import type { ComponentProps, FC } from "react";
 import { ProfileAvatar } from "@/components/profile-avatar";
+import { ROW } from "@/components/stagger";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocale } from "@/lib/i18n";
 import type { PersonMe } from "@/lib/person";
@@ -28,12 +30,15 @@ export const PersonHomeView: FC<{
 	exit: ComponentProps<typeof GameExitView> | null;
 }> = ({ me, exit }) => {
 	useLocale();
+	// Decided once the state answers, so the card never enters and then leaves.
 	const shown =
-		!exit?.state || exit.state.enforced.includes("session_on_game_exit");
+		!exit ||
+		(!exit.loading &&
+			(!exit.state || exit.state.enforced.includes("session_on_game_exit")));
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<div className="flex items-center gap-4">
+				<motion.div variants={ROW} className="flex items-center gap-4">
 					<ProfileAvatar
 						profile={{
 							id: me.profile,
@@ -51,7 +56,7 @@ export const PersonHomeView: FC<{
 								: m.person_home_line_here()}
 						</p>
 					</div>
-				</div>
+				</motion.div>
 				{shown && (
 					<Card className="max-w-lg">
 						<CardContent className="pt-card">

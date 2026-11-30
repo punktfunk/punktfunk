@@ -625,15 +625,57 @@ final class LatestBox<T>: @unchecked Sendable {
     }
 }
 
-/// A drawable the deadline link vended: when it did, Apple's deadline to call `present()`
-/// (`Update.targetTimestamp`), the refresh it is for (all `CACurrentMediaTime`) and the link's
-/// refresh period (0 until two updates have run).
+/// A drawable the deadline link vended: its IOSurface (0 when it has none), when it was vended,
+/// Apple's deadline to call `present()` (`Update.targetTimestamp`), the refresh it is for (all
+/// `CACurrentMediaTime`) and the link's refresh period (0 until two updates have run).
 struct VendedDrawable {
     let drawable: CAMetalDrawable
+    let surface: IOSurfaceID
     let vendAt: CFTimeInterval
     let deadline: CFTimeInterval
     let target: CFTimeInterval
     let period: CFTimeInterval
+}
+
+/// Where a vended surface stands against this layer's own presents, from the refresh each
+/// present targets. The link should vend only a surface a newer present has replaced on glass.
+/// tvOS sometimes vends one whose present is still queued: a pass written into it waits on the
+/// display's hold of that surface, the display waits on the pass, and the picture freezes until
+/// the GPU times out (~5 s). Lock-guarded: the render thread notes presents, the link thread
+/// asks. Internal for tests.
+final class PresentedSurfaces: @unchecked Sendable {
+    enum Standing: Equatable {
+        /// Replaced on glass: the normal vend.
+        case free
+        /// Shown now: a pass into it waits one flip, then runs.
+        case onGlass
+        /// Its present reaches glass this many seconds after the vend.
+        case queued(ahead: CFTimeInterval)
+    }
+
+    private let lock = NSLock()
+    private var targets: [IOSurfaceID: CFTimeInterval] = [:]
+
+    func note(_ surface: IOSurfaceID, target: CFTimeInterval) {
+        guard surface != 0 else { return }
+        lock.lock()
+        targets[surface] = target
+        lock.unlock()
+    }
+
+    /// A present targeting at most 1 ms after the vend counts as on glass, and one whose target
+    /// passed under half a refresh ago is still shown.
+    func standing(
+        of surface: IOSurfaceID, vendAt: CFTimeInterval, period: CFTimeInterval
+    ) -> Standing {
+        lock.lock()
+        let target = targets[surface]
+        lock.unlock()
+        guard let target else { return .free }
+        if target > vendAt + 0.001 { return .queued(ahead: target - vendAt) }
+        if period > 0, vendAt - target < period / 2 { return .onGlass }
+        return .free
+    }
 }
 
 /// Whether the deadline link is fed enough to park passes: a parked pass that goes unused
@@ -1402,6 +1444,9 @@ private final class DeadlineLinkDelegate: NSObject, CAMetalDisplayLinkDelegate {
     private let drawableCount: Int
     private let pacer: DeadlinePacer
     private let flight: PresentFlight
+    private let presented: PresentedSurfaces
+    /// When the render thread logs the flight record after a queued surface came back.
+    private let flightDumpAt: LatestBox<CFTimeInterval>
     /// The latency intent picks at the deadline; Smoothness presents on pairing.
     private let latePick: Bool
     private var loggedLinkUp = false
@@ -1418,7 +1463,8 @@ private final class DeadlineLinkDelegate: NSObject, CAMetalDisplayLinkDelegate {
         presenter: MetalVideoPresenter,
         stash: LatestBox<VendedDrawable>, renderSignal: DispatchSemaphore,
         hint: FrameRateHint, stats: PresentDebugStats, hud: HudSink,
-        drawableCount: Int, pacer: DeadlinePacer, flight: PresentFlight, latePick: Bool
+        drawableCount: Int, pacer: DeadlinePacer, flight: PresentFlight,
+        presented: PresentedSurfaces, flightDumpAt: LatestBox<CFTimeInterval>, latePick: Bool
     ) {
         self.presenter = presenter
         self.stash = stash
@@ -1429,6 +1475,8 @@ private final class DeadlineLinkDelegate: NSObject, CAMetalDisplayLinkDelegate {
         self.drawableCount = drawableCount
         self.pacer = pacer
         self.flight = flight
+        self.presented = presented
+        self.flightDumpAt = flightDumpAt
         self.latePick = latePick
     }
 
@@ -1472,11 +1520,49 @@ private final class DeadlineLinkDelegate: NSObject, CAMetalDisplayLinkDelegate {
         lastTarget = target
         let period = steps.min().flatMap { $0.isFinite ? $0 : nil } ?? 0
         let vended = VendedDrawable(
-            drawable: update.drawable, vendAt: vendAt, deadline: deadline, target: target,
-            period: period)
+            drawable: update.drawable,
+            surface: update.drawable.texture.iosurface.map { IOSurfaceGetID($0) } ?? 0,
+            vendAt: vendAt, deadline: deadline, target: target, period: period)
         flight.vend(vended)
+        switch presented.standing(of: vended.surface, vendAt: vendAt, period: period) {
+        case .queued(let ahead):
+            repeatQueued(vended, ahead: ahead)
+            return
+        case .onGlass:
+            Self.report("stage4: the link vended surface \(vended.surface) while it is on glass")
+        case .free:
+            break
+        }
         stash.put(vended)
         renderSignal.signal()
+    }
+
+    /// A vend of a surface whose present is still queued gets no pass (`PresentedSurfaces`):
+    /// presented as it is, it shows the queued frame one refresh longer.
+    private func repeatQueued(_ v: VendedDrawable, ahead: CFTimeInterval) {
+        let id = v.drawable.flightID, target = v.target, flight = flight
+        flight.fate(id, "R")
+        #if !targetEnvironment(simulator)
+        v.drawable.addPresentedHandler { d in
+            flight.glass(id, lateMs: d.presentedTime > 0 ? (d.presentedTime - target) * 1000 : nil)
+        }
+        #endif
+        flight.presentCall(id, at: CACurrentMediaTime())
+        v.drawable.present()
+        presented.note(v.surface, target: target)
+        flightDumpAt.put(CACurrentMediaTime() + 0.25)
+        Self.report(String(
+            format: "stage4: the link vended surface %u %.1f ms before its queued present reaches glass — presenting it untouched",
+            v.surface, ahead * 1000))
+    }
+
+    /// To the client log, and to stdout under PUNKTFUNK_PRESENT_DEBUG.
+    private static func report(_ line: String) {
+        presentLog.error("\(line, privacy: .public)")
+        if presentDebug {
+            print(line)
+            fflush(stdout)
+        }
     }
 }
 
@@ -2081,6 +2167,8 @@ public final class Stage2Pipeline {
         // cadence clock's timing and presents on pairing.
         let pacer = DeadlinePacer()
         let flight = PresentFlight()
+        let presented = PresentedSurfaces()
+        let flightDumpAt = LatestBox<CFTimeInterval>()
         let latePick = cadence == nil
 
         // Started by the render thread after the first frame's reconcileLayer: before it the
@@ -2095,7 +2183,7 @@ public final class Stage2Pipeline {
                     stash: stash, renderSignal: renderSignal, hint: hint, stats: debugStats,
                     hud: hud,
                     drawableCount: drawableCount, pacer: pacer, flight: flight,
-                    latePick: latePick)
+                    presented: presented, flightDumpAt: flightDumpAt, latePick: latePick)
                 let link = CAMetalDisplayLink(metalLayer: layer)
                 link.preferredFrameLatency = DeadlineLinkDelegate.frameLatency
                 if let range = hint.drain() ?? hint.current() { link.preferredFrameRateRange = range }
@@ -2209,6 +2297,10 @@ public final class Stage2Pipeline {
                                     headroom.current, headroom.potential,
                                     headroom.hdrOutput ? 1 : 0))
                     }
+                }
+                // A queued surface came back: its record, with the frames after it.
+                if flightDumpAt.take(where: { CACurrentMediaTime() >= $0 }) != nil {
+                    logFlight("repeat")
                 }
                 guard signaled else {
                     debugStats.flushIfDue(ring: ring, gate: nil)
@@ -2339,6 +2431,7 @@ public final class Stage2Pipeline {
                     gpuSpan.put((start: start, end: end))
                     flight.gpu(flightID, start: start, end: end)
                 }
+                presenter.onPresentCall = { at in flight.presentCall(flightID, at: at) }
                 // A pass the refresh cannot hold lands every present a refresh late, whatever the
                 // pick: luma upscales with one tap from here (`DeadlinePacer.overBudget`).
                 if pacer.overBudget, !presenter.oneTapLuma {
@@ -2398,6 +2491,7 @@ public final class Stage2Pipeline {
                     flight.fate(flightID, "F")
                 } else {
                     pacer.noteIssued(ns: issuedNs)
+                    presented.note(vended.surface, target: vended.target)
                 }
                 debugStats.flushIfDue(ring: ring, gate: nil)
             } }

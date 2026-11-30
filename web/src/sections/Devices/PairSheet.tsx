@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, KeyRound, Timer } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type ReactNode, useEffect, useRef, useState } from "react";
 import type { ArmNativePairing } from "@/api/gen/model/armNativePairing";
 import type { NativePairStatus } from "@/api/gen/model/nativePairStatus";
@@ -16,6 +17,7 @@ import {
 	usePasswordFailure,
 } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
+import { ROW } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -176,13 +178,14 @@ export const PairSheet: FC<{
 						isDisarming={pairing.isDisarming}
 					/>
 					{moonlight && !pairing.pin && (
-						<button
+						<motion.button
+							variants={ROW}
 							type="button"
-							className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+							className="text-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
 							onClick={() => onStep("moonlight")}
 						>
 							{m.pairing_sheet_moonlight()}
-						</button>
+						</motion.button>
 					)}
 				</div>
 			)}
@@ -243,11 +246,15 @@ export const NativePairingBody: FC<{
 			refetch={status.refetch}
 		>
 			{!d?.enabled ? (
-				<p className="text-sm text-muted-foreground">
+				<motion.p variants={ROW} className="text-sm text-muted-foreground">
 					{m.pairing_native_disabled()}
-				</p>
+				</motion.p>
 			) : d.armed && pin ? (
-				<div className="mx-auto w-full max-w-md space-y-3">
+				<motion.div
+					key="pin"
+					variants={ROW}
+					className="mx-auto w-full max-w-md space-y-3"
+				>
 					<p className="text-sm">
 						{boundTo
 							? m.pairing_native_bound_for({ name: boundTo.name })
@@ -275,9 +282,9 @@ export const NativePairingBody: FC<{
 					>
 						{m.pairing_native_cancel()}
 					</Button>
-				</div>
+				</motion.div>
 			) : (
-				<div className="space-y-4">
+				<motion.div key="arm" variants={ROW} className="space-y-4">
 					<p className="max-w-prose text-sm text-muted-foreground">
 						{m.pairing_native_desc()}
 					</p>
@@ -327,7 +334,7 @@ export const NativePairingBody: FC<{
 							{m.pairing_native_arm()}
 						</Button>
 					</form>
-				</div>
+				</motion.div>
 			)}
 		</QueryState>
 	);

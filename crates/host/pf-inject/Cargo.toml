@@ -54,8 +54,8 @@ zbus = { version = "5", default-features = false, features = ["tokio", "blocking
 # Vendored + trimmed usbip server core — presents every `*_usbip` virtual pad over USB/IP.
 usbip-sim = { path = "vendor/usbip-sim" }
 # The seat pad broker's relay (`pad_broker`): fd passing over its socket, the relay's poll, and
-# whether a pad node is writable here.
-rustix = { version = "1", features = ["net", "event", "fs"] }
+# whether a pad node is writable here. The desk watch's own uid (`uinput_reach`).
+rustix = { version = "1", features = ["net", "event", "fs", "process"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 pf-paths-win = { path = "../pf-paths-win" }

@@ -12,6 +12,7 @@ import {
 	grantedRoots,
 	homeLink,
 	netlinkFilter,
+	optionalBinds,
 	type PluginManifest,
 	pastaArgv,
 	readManifest,
@@ -338,6 +339,61 @@ describe("refusedRoot", () => {
 		expect(bound).not.toContain("/proc");
 		expect(bound).not.toContain("/home/u/.config/punktfunk/plugin-run");
 		expect(bound).not.toContain("/run/user/1000");
+	});
+
+	test("binds nothing through a link in /tmp, which any account may have made", () => {
+		const root = fs.mkdtempSync("/tmp/pf-links-");
+		try {
+			fs.mkdirSync(`${root}/d`);
+			fs.writeFileSync(`${root}/secret`, "x");
+			fs.symlinkSync(`${root}/secret`, `${root}/l`);
+			const m = manifest({ reads: [`${root}/l`, `${root}/d`] });
+			const dropped: string[] = [];
+			const kept = optionalBinds(m, paths, [], (p) => dropped.push(p));
+			expect(kept.map((b) => [b.path, b.real])).toEqual([[`${root}/d`, `${fs.realpathSync(root)}/d`]]);
+			expect(dropped).toEqual([`${root}/l`]);
+			const bound = binds(bwrapArgv(m, paths), "--ro-bind-try").map(([src]) => src);
+			expect(bound).toContain(`${root}/d`);
+			expect(bound).not.toContain(`${root}/l`);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("steps a link's `..` back from where the kernel stands, and counts other plugins' write grants", () => {
+		// Outside /tmp, where no other rule refuses these links.
+		const root = fs.mkdtempSync(path.join(import.meta.dir, "..", ".links-fixtures-"));
+		const tmp = fs.mkdtempSync("/tmp/pf-links-");
+		try {
+			fs.writeFileSync(`${root}/secret`, "x");
+			// `a` leads into /tmp, so `a/../data` is /tmp's `data`, never `${root}/data`.
+			fs.mkdirSync(`${tmp}/x/y`, { recursive: true });
+			fs.symlinkSync(`${root}/secret`, `${tmp}/x/data`);
+			fs.mkdirSync(`${root}/data`);
+			fs.symlinkSync(`${tmp}/x/y`, `${root}/a`);
+			fs.symlinkSync("a/../data", `${root}/l`);
+			// Another plugin writes `emu`, so the link in it is that plugin's to choose.
+			const config = `${root}/cfg`;
+			fs.mkdirSync(`${config}/plugin-run`, { recursive: true });
+			fs.writeFileSync(
+				`${config}/plugin-run/plugin-grants.json`,
+				JSON.stringify({ other: { grants: [{ path: `${root}/emu`, write: true }] } }),
+			);
+			fs.mkdirSync(`${root}/emu`);
+			fs.symlinkSync(`${root}/secret`, `${root}/emu/l`);
+			const dropped: string[] = [];
+			const kept = optionalBinds(
+				manifest({ reads: [`${root}/l`, `${root}/emu/l`, `${root}/data`] }),
+				{ ...paths, configDir: config },
+				[],
+				(p) => dropped.push(p),
+			);
+			expect(kept.map((b) => b.path)).toEqual([`${root}/data`]);
+			expect(dropped).toEqual([`${root}/l`, `${root}/emu/l`]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
 	});
 
 	test("a start-up location is bound read-only and never read-write", () => {

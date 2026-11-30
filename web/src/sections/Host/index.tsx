@@ -1,3 +1,4 @@
+import { AnimatePresence } from "motion/react";
 import type { FC } from "react";
 import { useGetHostInfo, useListCompositors } from "@/api/gen/host/host";
 import { QueryState } from "@/components/query-state";
@@ -41,7 +42,9 @@ export const SectionHost: FC = () => {
 							</Stagger>
 						)}
 					</QueryState>
-					{updateNeedsCard(update) && <UpdateCard {...update} />}
+					<AnimatePresence>
+						{updateNeedsCard(update) && <UpdateCard key="update" {...update} />}
+					</AnimatePresence>
 				</>
 			}
 		/>

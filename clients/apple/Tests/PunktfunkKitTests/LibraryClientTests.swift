@@ -426,6 +426,30 @@ final class LibraryClientTests: XCTestCase {
             cdn.absoluteString)
     }
 
+    /// The poster memory's key is the disk key, with the pin hexed once by the loader; any other
+    /// source keys a poster by its URL.
+    func testMemoryKeyScopesHostArtToThePin() {
+        let path = URL(string: "/api/v1/library/art/steam:570/portrait")!
+        func key(_ address: String, _ pin: [UInt8]) -> String {
+            LibraryArtLoader.cacheKey(
+                for: path, hostAddress: address, hostPort: 47990,
+                pinHex: MgmtTransport.hex(Data(pin)))
+        }
+        XCTAssertNotEqual(key("192.168.1.70", [0xDE, 0xAD]), key("192.168.1.70", [0xBE, 0xEF]))
+        XCTAssertEqual(key("192.168.1.70", [0xDE, 0xAD]), key("100.64.1.2", [0xDE, 0xAD]))
+        XCTAssertEqual(
+            key("192.168.1.70", [0xDE, 0xAD]),
+            LibraryArtLoader.cacheKey(
+                for: path, hostAddress: "192.168.1.70", hostPort: 47990, pin: Data([0xDE, 0xAD])))
+
+        struct Canned: LibraryArtSource {
+            func data(for url: URL) async throws -> Data { Data() }
+            func close() async {}
+        }
+        let cdn = URL(string: "https://cdn.example.com/hero.jpg")!
+        XCTAssertEqual(Canned().memoryKey(for: cdn), cdn.absoluteString)
+    }
+
     /// Age-out reads the file mtime, so stamp it instead of sleeping past `maxAge`.
     func testArtCacheAgesEntriesOut() async throws {
         let directory = temporaryCacheDirectory()

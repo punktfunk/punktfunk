@@ -75,6 +75,7 @@
 	"desktop_speedtest_legend_measured": "Mesuré",
 	"desktop_speedtest_findings_title": "Ce qu’a relevé la vérification",
 	"desktop_speedtest_save_failed": "Impossible d’enregistrer le débit — {reason}",
+	"desktop_speedtest_stream_running": "Impossible de lancer le test de débit pendant un streaming. Arrêtez le streaming, puis réessayez.",
 	"desktop_lib_pair_to_browse": "Associez {host} pour parcourir sa bibliothèque.",
 	"desktop_lib_failed_pin": "Le certificat de l’hôte {host} a changé depuis l’association. Refaites l’association pour voir ses jeux.",
 	"desktop_lib_failed_not_paired": "L’hôte {host} ne reconnaît plus cet appareil. Refaites l’association pour voir ses jeux.",

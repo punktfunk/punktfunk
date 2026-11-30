@@ -1,10 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
 import { Plus, SlidersHorizontal } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useState } from "react";
 import { useGetPluginAccess } from "@/api/gen/plugin-access/plugin-access";
 import { usePluginsReachable, useProfileView } from "@/api/seat";
 import { SeatScope, SeatTitle } from "@/components/seat-scope";
+import { ROW, Stagger } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -27,7 +29,10 @@ export const LibraryHeader: FC<{ onShared?: () => void }> = ({ onShared }) => {
 	const view = useProfileView();
 	return (
 		<div className="flex flex-col gap-2">
-			<div className="flex flex-wrap items-center justify-between gap-4">
+			<motion.div
+				variants={ROW}
+				className="flex flex-wrap items-center justify-between gap-4"
+			>
 				<SeatTitle title={m.library_title()} />
 				{view?.ownGames && (
 					<Button asChild>
@@ -55,7 +60,7 @@ export const LibraryHeader: FC<{ onShared?: () => void }> = ({ onShared }) => {
 						</Button>
 					</div>
 				)}
-			</div>
+			</motion.div>
 			<SharedNote />
 		</div>
 	);
@@ -93,30 +98,35 @@ const Library: FC = () => {
 				{shared && <SharedOverridesDialog onClose={() => setShared(false)} />}
 
 				<Tabs value={tab} onValueChange={(v) => setTab(v as Tab)}>
-					<TabsList>
-						<TabsTrigger value="games">{m.library_tab_games()}</TabsTrigger>
-						<TabsTrigger value="sources">
-							{m.library_tab_sources()}
-							{waiting > 0 && (
-								<Badge variant="secondary" className="ml-2">
-									{waiting}
-								</Badge>
-							)}
-						</TabsTrigger>
-					</TabsList>
-					<TabsContent value="games" className="flex flex-col gap-card">
-						<LibraryGridSection
-							providerFilter={providerFilter}
-							source={
-								providerFilter
-									? {
-											label: nameOf(providerFilter) ?? providerFilter,
-											onClear: () => setProviderFilter(null),
-										}
-									: undefined
-							}
-							onSources={() => setTab("sources")}
-						/>
+					<motion.div variants={ROW}>
+						<TabsList>
+							<TabsTrigger value="games">{m.library_tab_games()}</TabsTrigger>
+							<TabsTrigger value="sources">
+								{m.library_tab_sources()}
+								{waiting > 0 && (
+									<Badge variant="secondary" className="ml-2">
+										{waiting}
+									</Badge>
+								)}
+							</TabsTrigger>
+						</TabsList>
+					</motion.div>
+					<TabsContent value="games">
+						{/* One container, so a switch back staggers the downloads card and the grid. */}
+						<Stagger className="flex flex-col gap-card">
+							<LibraryGridSection
+								providerFilter={providerFilter}
+								source={
+									providerFilter
+										? {
+												label: nameOf(providerFilter) ?? providerFilter,
+												onClear: () => setProviderFilter(null),
+											}
+										: undefined
+								}
+								onSources={() => setTab("sources")}
+							/>
+						</Stagger>
 					</TabsContent>
 					<TabsContent value="sources" className="flex flex-col gap-card">
 						<SourcesSection

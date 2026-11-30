@@ -579,7 +579,7 @@ internal object ConsoleJson {
         }
         return JSONObject()
             .put("label", driving?.name ?: extra?.name ?: JSONObject.NULL)
-            .put("pref", driving?.let { Gamepad.prefFor(it) } ?: extra?.pref ?: JSONObject.NULL)
+            .put("pref", driving?.let { Gamepad.legendPref(it) } ?: extra?.pref ?: JSONObject.NULL)
             .put("pads", arr)
             .put("others", otherRows)
             .toString()

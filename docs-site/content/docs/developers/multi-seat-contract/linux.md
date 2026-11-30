@@ -98,8 +98,12 @@ box's `profiles.json`, and loses one that stops being its own.
 does the firmware plugins staged, `plugin-state/<provider>/firmware/<platform>/<file>` at exactly
 that depth, up to 1 GiB a file. Nothing else of `plugin-run` or `plugin-state` is read: the
 plugins' tokens and sign-ins live there. A link, a file with a second link or one over its cap is
-not copied. Play stats stay with each host. A config folder it can't open, as in a home not
-mounted yet, leaves the copy as it was. Deleting the owner's row deletes `library/`.
+not copied. One provider's firmware and `library-metadata/` each copy at most 4096 entries,
+folders included, and 8 GiB; an entry past that is not copied. A copy pass rewrites about 512 MiB
+of changed files in each, every provider's firmware together, and a changed file past that keeps
+its last copy until a later pass. Play stats stay with each host. A config folder it can't open,
+as in a home not mounted yet, leaves the copy as it was. Deleting the owner's row deletes
+`library/`.
 
 `sync_library` makes that copy at once and answers `synced` with whether it changed. The
 supervisor also reads both under their first names, `level_library` and `leveled`. It waits

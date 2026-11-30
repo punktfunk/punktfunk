@@ -43,6 +43,7 @@ struct MacHostWindow: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
+    /// A scene of its own, so its text size is set here, as the main window sets it.
     var body: some View {
         HostSectionsView(hostID: hostID, store: store, section: section) { request in
             let router = MacHostRouter.shared
@@ -50,6 +51,7 @@ struct MacHostWindow: View {
             if router.mainWindows == 0 { openWindow(id: PunktfunkClientApp.mainSceneID) }
             dismiss()
         }
+        .font(.geist(13, relativeTo: .body))
     }
 }
 #endif

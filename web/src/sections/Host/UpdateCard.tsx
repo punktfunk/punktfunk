@@ -11,6 +11,7 @@ import {
 } from "@/api/gen/update/update";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
+import { CARD_EXIT } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
@@ -126,7 +127,8 @@ export function updateLine(u: Update): string | undefined {
 /**
  * The card under the strip: a headline that says what is happening, the one action that moves it
  * on (Update now) beside it, the two versions, then whichever panel and notes apply. The strip
- * keeps Check for update, so the card only says when the last check ran.
+ * keeps Check for update, so the card only says when the last check ran. Its exit runs under the
+ * page's `AnimatePresence`.
  */
 export const UpdateCard: FC<{
 	state: Loadable<UpdateStatus>;
@@ -145,7 +147,7 @@ export const UpdateCard: FC<{
 	);
 	const { body } = view;
 	return (
-		<Card>
+		<Card exit={CARD_EXIT}>
 			<CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
 				<CardTitle className="flex items-center gap-2">
 					<ArrowUpCircle className="size-4" />

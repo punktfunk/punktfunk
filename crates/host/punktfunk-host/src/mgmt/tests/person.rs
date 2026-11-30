@@ -591,14 +591,20 @@ async fn only_a_person_lists_what_its_profile_hides() {
     assert_eq!(page_rows(&mine), [("Half-Life".to_string(), true)]);
     assert_eq!(mine["total"], 1);
 
+    // A page's `event_seq` is the number of the process's newest event, which a test beside
+    // this one can move.
+    let listed = |(status, mut json): (StatusCode, serde_json::Value)| {
+        json.as_object_mut().map(|o| o.remove("event_seq"));
+        (status, json)
+    };
     let today = |fp: &'static str, path: String| {
         let app = app.clone();
         async move {
-            let plain = as_device(&app, get_req(&path), fp).await;
+            let plain = listed(as_device(&app, get_req(&path), fp).await);
             for flag in ["hidden=true", "hidden=1", "hidden=TRUE", "hidden="] {
                 let sep = if path.contains('?') { '&' } else { '?' };
                 let asked = as_device(&app, get_req(&format!("{path}{sep}{flag}")), fp).await;
-                assert_eq!(asked, plain, "{fp} {path} {flag}");
+                assert_eq!(listed(asked), plain, "{fp} {path} {flag}");
             }
         }
     };
@@ -615,12 +621,12 @@ async fn only_a_person_lists_what_its_profile_hides() {
     }
     // The person's own flag only reads `true`, and the paged route only.
     let plain = page(&format!("as={SEAT_P}"));
-    let (_, without) = as_device(&app, get_req(&plain), LISTED).await;
+    let (_, without) = listed(as_device(&app, get_req(&plain), LISTED).await);
     assert!(!page_rows(&without)
         .iter()
         .any(|(t, _)| t == "Half-Life" || t == "Dota"));
     for flag in ["hidden=1", "hidden=TRUE", "hidden="] {
-        let asked = as_device(&app, get_req(&format!("{plain}&{flag}")), LISTED).await;
+        let asked = listed(as_device(&app, get_req(&format!("{plain}&{flag}")), LISTED).await);
         assert_eq!(asked.1, without, "{flag}");
     }
 

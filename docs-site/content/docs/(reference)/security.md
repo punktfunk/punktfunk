@@ -130,6 +130,15 @@ account can change Steam's own files there. It can also add a non-Steam game to 
 which the other seats then find in theirs. Give a Windows seat only to someone you would let
 install software on the PC.
 
+### The Mac host runs as your user
+
+The Mac host runs in your login session as your own account, and so do its web console and plugin
+runner. Any program that runs as your account can read the host's management token, pair a device
+of its own, and stream and control your Mac through the host. macOS also counts the commands the
+host starts as the host's own: hooks, prep steps and games started from a command. They share the
+permissions you gave Punktfunk Host: **Screen recording**, **System audio** and **Keyboard and
+mouse**. Run the Mac host in an account whose programs you trust.
+
 ### The Linux host runs as your user
 
 The Linux host runs in your desktop session as your own account, not root, and its web console
@@ -226,7 +235,8 @@ it:
   shape of their arguments; a library entry only fills in values. Paths outside what the package
   declares or you allowed are refused, and folder grants are read-only unless you allow a write.
   A write the package declares waits for that yes too and shows as a request; one under `/tmp`
-  doesn't.
+  doesn't. A program never runs from a folder the package declares as a write, or from a network
+  folder.
 - **A sandbox per plugin.** On Linux each plugin runs in its own
   [bubblewrap](https://github.com/containers/bubblewrap) sandbox: an empty home, no network unless
   its manifest asks, read access to the paths it declared and you allowed, and its own PID namespace,
@@ -235,7 +245,13 @@ it:
   [passt](https://passt.top), which the runner needs installed: it reaches the internet and your
   LAN, but no service listening on the host's own loopback and no abstract socket. A service that
   listens on every address is reachable through another address of the host, such as a Docker
-  bridge's. On Windows each plugin runs in its own AppContainer under the runner's
+  bridge's. On macOS each plugin runs under its own Seatbelt profile: it reaches the paths it
+  declared and you allowed, its own state and a temporary folder, and no network unless its
+  manifest asks. macOS doesn't keep a plugin away from your Mac's own loopback, though. Any plugin,
+  with or without network, can reach a program on the Mac that listens on `localhost` or on the
+  Mac's network address. On a Mac, install only plugins you trust, and don't count on a service
+  that listens only on `localhost` to keep a plugin out. On Windows each plugin runs in its own
+  AppContainer under the runner's
   `NT AUTHORITY\LocalService` account: it sees only the folders and registry keys its manifest
   declared and you allowed, its own state, no other plugin's, and no network unless its manifest
   asks. It reaches the host over a pipe of its own, not the management port. A box that can't

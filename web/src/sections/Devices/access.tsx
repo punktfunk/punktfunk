@@ -1,5 +1,7 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useEffect, useState } from "react";
+import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { InputNumber } from "@/components/ui/input-number";
@@ -324,7 +326,7 @@ export const AccessPicker: FC<{
 
 				<button
 					type="button"
-					className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+					className="flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
 					aria-expanded={advanced}
 					onClick={() => setAdvanced((v) => !v)}
 				>
@@ -336,7 +338,10 @@ export const AccessPicker: FC<{
 					{m.access_advanced()}
 				</button>
 				{advanced && (
-					<div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border p-3">
+					<motion.div
+						variants={ROW}
+						className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border p-3"
+					>
 						{GRANT_TOGGLES.map(({ bit, label, caption }) => (
 							<Label
 								key={bit}
@@ -366,7 +371,7 @@ export const AccessPicker: FC<{
 								)}
 							</Label>
 						))}
-					</div>
+					</motion.div>
 				)}
 			</div>
 
@@ -400,7 +405,7 @@ export const AccessPicker: FC<{
 					</SelectContent>
 				</Select>
 				{value.expiry === "custom" && (
-					<div className="space-y-2">
+					<motion.div variants={ROW} className="space-y-2">
 						<Label htmlFor={`${idPrefix}-hours`}>
 							{m.access_expires_custom_hours()}
 						</Label>
@@ -411,7 +416,7 @@ export const AccessPicker: FC<{
 							value={value.customHours}
 							onChange={(customHours) => onChange({ ...value, customHours })}
 						/>
-					</div>
+					</motion.div>
 				)}
 			</div>
 		</div>

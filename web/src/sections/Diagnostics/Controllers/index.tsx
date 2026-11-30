@@ -8,11 +8,13 @@
 // attached (`crates/host/punktfunk-host/src/pad_feed.rs`).
 
 import { Copy, Pause, Play } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useEffect, useState } from "react";
 import { useGetStatus } from "@/api/gen/host/host";
 import type { PadFrame } from "@/api/gen/model/padFrame";
 import type { SessionRow } from "@/api/gen/model/sessionRow";
 import { QueryState } from "@/components/query-state";
+import { ROW, Stagger } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,8 +40,10 @@ export const SectionControllers: FC = () => {
 		(s): s is SessionRow & { id: number } => typeof s.id === "number",
 	);
 	return (
-		<div className="flex flex-col gap-card">
-			<p className="text-sm text-muted-foreground">{m.controllers_intro()}</p>
+		<Stagger className="flex flex-col gap-card">
+			<motion.p variants={ROW} className="text-sm text-muted-foreground">
+				{m.controllers_intro()}
+			</motion.p>
 			<QueryState
 				isLoading={status.isLoading}
 				error={status.error}
@@ -57,14 +61,17 @@ export const SectionControllers: FC = () => {
 					<SessionPads sessions={sessions} />
 				)}
 			</QueryState>
-		</div>
+		</Stagger>
 	);
 };
 
 /** A session on this page: on a door each seat counts its own ids, so the seat is part of it. */
 const keyOf = (s: SessionRow & { id: number }) => `${s.seat ?? ""}:${s.id}`;
 
-/** One session at a time: a second stream would cost a second connection for nothing. */
+/**
+ * One session at a time: a second stream would cost a second connection for nothing. Its cards
+ * arrive after the status poll, so they carry their own cadence.
+ */
 const SessionPads: FC<{ sessions: (SessionRow & { id: number })[] }> = ({
 	sessions,
 }) => {
@@ -77,23 +84,25 @@ const SessionPads: FC<{ sessions: (SessionRow & { id: number })[] }> = ({
 	if (!session) return null;
 
 	return (
-		<div className="flex flex-col gap-card">
+		<Stagger className="flex flex-col gap-card">
 			{sessions.length > 1 && (
-				<Select value={keyOf(session)} onValueChange={setChosen}>
-					<SelectTrigger className="w-72">
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						{sessions.map((s) => (
-							<SelectItem key={keyOf(s)} value={keyOf(s)}>
-								{/* Whose session, where several people play. */}
-								{s.profile
-									? `${s.profile.display_name} · ${s.client_name ?? s.client}`
-									: (s.client_name ?? s.client)}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
+				<motion.div variants={ROW}>
+					<Select value={keyOf(session)} onValueChange={setChosen}>
+						<SelectTrigger className="w-72">
+							<SelectValue />
+						</SelectTrigger>
+						<SelectContent>
+							{sessions.map((s) => (
+								<SelectItem key={keyOf(s)} value={keyOf(s)}>
+									{/* Whose session, where several people play. */}
+									{s.profile
+										? `${s.profile.display_name} · ${s.client_name ?? s.client}`
+										: (s.client_name ?? s.client)}
+								</SelectItem>
+							))}
+						</SelectContent>
+					</Select>
+				</motion.div>
 			)}
 			{feed.failed ? (
 				<Card>
@@ -112,18 +121,18 @@ const SessionPads: FC<{ sessions: (SessionRow & { id: number })[] }> = ({
 					</CardContent>
 				</Card>
 			) : (
-				<div className="grid gap-card md:grid-cols-2">
+				<Stagger className="grid gap-card md:grid-cols-2">
 					{feed.pads.map((pad) => (
 						<PadCard key={pad.pad} frame={pad} client={session} />
 					))}
-				</div>
+				</Stagger>
 			)}
 			<LogCard
 				log={feed.log}
 				paused={paused}
 				onPause={() => setPaused((p) => !p)}
 			/>
-		</div>
+		</Stagger>
 	);
 };
 

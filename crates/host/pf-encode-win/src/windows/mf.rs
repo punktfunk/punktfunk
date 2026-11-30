@@ -1329,33 +1329,42 @@ mod tests {
         assert_stream_shape(&aus, 30);
     }
 
-    /// The first IDR's SPS carries BT.709 limited range, the capture's own colour.
+    /// The first IDR's SPS signals the range the encoder was given, and BT.709 or no colour
+    /// description. Intel's MFT writes none from the media type; clients read none as BT.709.
     #[test]
     #[ignore = "needs a hardware Media Foundation encoder"]
     fn mf_live_colour_description() {
-        use pf_bitstream::h264::ColourDescription;
-        let bt709 = ColourDescription {
-            colour_primaries: 1,
-            transfer_characteristics: 1,
-            matrix_coefficients: 1,
-            video_full_range: false,
-        };
         for codec in [Codec::H264, Codec::H265] {
-            let Some(aus) = drive_live(codec, 5, |_, _| {}) else {
-                continue;
-            };
-            let colour = match codec {
-                Codec::H264 => pf_bitstream::h264::H264Planner::new()
-                    .plan_au(&aus[0].data)
-                    .ok()
-                    .map(|p| p.picture.colour),
-                _ => pf_bitstream::h265::H265Planner::new()
-                    .plan_au(&aus[0].data)
-                    .ok()
-                    .map(|p| p.picture.colour),
+            for full_range in [false, true] {
+                let Some(aus) = drive_live(codec, 5, |enc, i| {
+                    if i == 0 {
+                        enc.set_full_range(full_range);
+                    }
+                }) else {
+                    continue;
+                };
+                let colour = match codec {
+                    Codec::H264 => pf_bitstream::h264::H264Planner::new()
+                        .plan_au(&aus[0].data)
+                        .ok()
+                        .map(|p| p.picture.colour),
+                    _ => pf_bitstream::h265::H265Planner::new()
+                        .plan_au(&aus[0].data)
+                        .ok()
+                        .map(|p| p.picture.colour),
+                }
+                .expect("first AU parses");
+                let described = (
+                    colour.colour_primaries,
+                    colour.transfer_characteristics,
+                    colour.matrix_coefficients,
+                );
+                assert!(
+                    matches!(described, (1, 1, 1) | (2, 2, 2)),
+                    "{codec:?}: BT.709 or unspecified, got {colour:?}"
+                );
+                assert_eq!(colour.video_full_range, full_range, "{codec:?} range");
             }
-            .expect("first AU parses");
-            assert_eq!(colour, bt709, "{codec:?} colour description");
         }
     }
 

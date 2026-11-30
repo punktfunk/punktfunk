@@ -32,6 +32,8 @@ struct HostSectionsView: View {
     @State private var confirmPower: PendingHostAction?
     /// The last send-logs or power outcome, for its alert.
     @State private var outcome: (title: String, message: String)?
+    /// "Link copied", a moment over the page's foot (`DoneLine`).
+    @State private var linkCopied: String?
     #if os(tvOS)
     @FocusState private var focusedSection: HostSection?
     #endif
@@ -99,6 +101,7 @@ struct HostSectionsView: View {
         } message: {
             Text(outcome?.message ?? "")
         }
+        .modifier(DoneLine(line: $linkCopied))
         .onAppear {
             if let host = store.hosts.first(where: { $0.id == hostID }) {
                 hostPower.refresh(host)
@@ -155,7 +158,8 @@ struct HostSectionsView: View {
         Binding(get: { section }, set: { if let next = $0 { section = next } })
     }
 
-    /// The grid's acts, run from here: sheets and prompts on this page, the rest handed back.
+    /// The grid's acts, run from here: sheets and prompts on this page, the rest handed back; a
+    /// copied link says so over the page.
     private func actions(for host: StoredHost) -> HostActions {
         HostActions(
             host: host, pinned: nil, online: store.probedOnline.contains(host.id), store: store,
@@ -182,7 +186,8 @@ struct HostSectionsView: View {
                 runPower: { power($0, on: host) },
                 screenRefused: {
                     outcome = (String(localized: L10n.appleHostcardActionFailedTitle), $0)
-                }))
+                },
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }))
     }
 
     /// A power action on its `HostOffers.route`, as the grid runs it.

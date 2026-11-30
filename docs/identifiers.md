@@ -37,6 +37,9 @@ convention instead.
   and every privacy grant name it. A new id starts them all over.
 - **Plugin AppContainers, `punktfunk.plugin.<id>`.** The name derives the SID that every folder
   grant names.
+- **The Windows emulator store, `NT SERVICE\PunktfunkEmulators`.** No service runs under it. The
+  name derives the SID that the emulator folders grant and that the host's emulator installs run
+  with.
 - **The host sysext image `punktfunk`.** systemd-sysext merges an image only when its
   `extension-release` name matches the file, and the feed's updater writes that file.
 

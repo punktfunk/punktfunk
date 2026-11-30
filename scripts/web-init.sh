@@ -5,7 +5,8 @@
 #      the journal;
 #   2. name the console's bind in host.env once, so the default can change without taking a
 #      running install's console off the LAN with it;
-#   3. wait for the host's first-run artifacts, so the console is not started before the files it
+#   3. keep the console's certificate a trusted peer, never a CA, in the user's NSS store;
+#   4. wait for the host's first-run artifacts, so the console is not started before the files it
 #      cannot start without exist.
 #
 # The mgmt token is NOT created here — the host owns it (~/.config/punktfunk/mgmt-token); this
@@ -47,6 +48,25 @@ if ! grep -q '^[[:space:]]*PUNKTFUNK_UI_BIND=' "$HOST_ENV" 2>/dev/null; then
     printf '\n# Where the web console listens: 0.0.0.0 (your network, never the internet), 127.0.0.1\n# (this machine only), or one address, e.g. a VPN interface.\nPUNKTFUNK_UI_BIND=0.0.0.0\n' >> "$HOST_ENV"
     echo "host.env: the web console answers on your local network (PUNKTFUNK_UI_BIND=0.0.0.0)."
     echo "To keep it to this machine, set PUNKTFUNK_UI_BIND=127.0.0.1 there and restart punktfunk-web."
+fi
+
+# ------------------------------------------------------ the console's certificate, a peer only
+#
+# Chromium trusts the console through the user's NSS store. A punktfunk-console entry flagged C is
+# a CA, which lets the host key vouch for any site. Re-adding a present cert with -t P,, sets its
+# trust, and -M reaches only one of several entries under a nickname, so each one is re-added.
+NSSDB="${HOME:-}/.pki/nssdb"
+if command -v certutil >/dev/null 2>&1 && [ -f "$NSSDB/cert9.db" ] &&
+    certutil -L -d "sql:$NSSDB" 2>/dev/null | grep -E '^punktfunk-console +[^ ]*C' >/dev/null; then
+    pem=
+    certutil -L -d "sql:$NSSDB" -n punktfunk-console -a 2>/dev/null | while IFS= read -r line; do
+        pem="$pem$line
+"
+        case "$line" in *'END CERTIFICATE'*)
+            printf '%s' "$pem" | certutil -A -d "sql:$NSSDB" -n punktfunk-console -t P,, -a || true
+            pem= ;;
+        esac
+    done || true
 fi
 
 # ---------------------------------------------------------------- wait for the host's first run

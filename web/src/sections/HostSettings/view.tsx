@@ -7,6 +7,7 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
 import { Lock, RotateCcw, Search } from "lucide-react";
+import { motion } from "motion/react";
 import {
 	type FC,
 	type ReactNode,
@@ -22,7 +23,7 @@ import {
 } from "@/api/gen/model";
 import { DocsLink } from "@/components/docs-link";
 import { QueryState } from "@/components/query-state";
-import { Stagger } from "@/components/stagger";
+import { ROW, Stagger } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardTitle } from "@/components/ui/card";
@@ -255,92 +256,100 @@ export const HostSettingsView: FC<{
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<h1 className="text-2xl font-semibold">{m.nav_host()}</h1>
+				<motion.h1 variants={ROW} className="text-2xl font-semibold">
+					{m.nav_host()}
+				</motion.h1>
 				{top}
-				{/* The search and Show advanced act on the settings below, so they sit with them. */}
-				<div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-					<p className="min-w-0 flex-1 basis-72 text-sm text-muted-foreground">
-						{m.host_settings_intro()}{" "}
-						<DocsLink path="configuration#settings-in-the-web-console" />
-					</p>
-					<div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 sm:ml-auto sm:w-auto">
-						<div className="relative w-full sm:w-64">
-							<Search
-								className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
-								aria-hidden
-							/>
-							<Input
-								type="search"
-								className="pl-8"
-								placeholder={m.host_settings_search()}
-								aria-label={m.host_settings_search()}
-								value={query}
-								onChange={(e) => setQuery(e.target.value)}
-							/>
-						</div>
-						<div className="flex items-center gap-2">
-							<Checkbox
-								id="host-settings-advanced"
-								checked={advanced}
-								onCheckedChange={(v) => setAdvanced(v === true)}
-							/>
-							<Label
-								htmlFor="host-settings-advanced"
-								className="font-normal whitespace-nowrap"
-							>
-								{m.host_settings_advanced()}
-							</Label>
-						</div>
-					</div>
-				</div>
-				{banner}
-
 				<QueryState
 					isLoading={state.isLoading}
 					error={state.error}
 					refetch={state.refetch}
 				>
-					{groups.length === 0 ? (
-						<p className="text-sm text-muted-foreground">
-							{m.host_settings_no_match({ query: query.trim() })}
-						</p>
-					) : q ? (
-						<Stagger className="flex min-w-0 flex-col gap-card">
-							{groups.map(card)}
-						</Stagger>
-					) : (
-						<Tabs
-							value={active}
-							onValueChange={pick}
-							className="flex min-w-0 flex-col gap-card"
+					{/* The search and Show advanced act on the settings, so they arrive with them: the
+					    toolbar, the strip, then the open panel, as one cascade. */}
+					<Stagger className="flex min-w-0 flex-col gap-card">
+						<motion.div
+							variants={ROW}
+							className="flex flex-wrap items-center gap-x-4 gap-y-3"
 						>
-							{/* The groups outgrow a phone: the strip scrolls, the page does not. */}
-							<div
-								ref={strip}
-								className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0"
-							>
-								<TabsList aria-label={m.host_settings_sections()}>
-									{groups.map(({ group }) => (
-										<TabsTrigger key={group} value={group}>
-											{GROUP_LABEL[group]()}
-										</TabsTrigger>
-									))}
-								</TabsList>
+							<p className="min-w-0 flex-1 basis-72 text-sm text-muted-foreground">
+								{m.host_settings_intro()}{" "}
+								<DocsLink path="configuration#settings-in-the-web-console" />
+							</p>
+							<div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 sm:ml-auto sm:w-auto">
+								<div className="relative w-full sm:w-64">
+									<Search
+										className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+										aria-hidden
+									/>
+									<Input
+										type="search"
+										className="pl-8"
+										placeholder={m.host_settings_search()}
+										aria-label={m.host_settings_search()}
+										value={query}
+										onChange={(e) => setQuery(e.target.value)}
+									/>
+								</div>
+								<div className="flex items-center gap-2">
+									<Checkbox
+										id="host-settings-advanced"
+										checked={advanced}
+										onCheckedChange={(v) => setAdvanced(v === true)}
+									/>
+									<Label
+										htmlFor="host-settings-advanced"
+										className="font-normal whitespace-nowrap"
+									>
+										{m.host_settings_advanced()}
+									</Label>
+								</div>
 							</div>
-							{groups.map((g) => (
-								// As tall as the viewport at least: a shorter panel would pull the page
-								// up when the strip sits at the top, and the tabs would jump.
-								<TabsContent
-									key={g.group}
-									value={g.group}
-									className="min-h-[calc(100dvh-9rem)]"
+						</motion.div>
+						{banner}
+						{groups.length === 0 ? (
+							<motion.p
+								variants={ROW}
+								className="text-sm text-muted-foreground"
+							>
+								{m.host_settings_no_match({ query: query.trim() })}
+							</motion.p>
+						) : q ? (
+							groups.map(card)
+						) : (
+							<Tabs
+								value={active}
+								onValueChange={pick}
+								className="flex min-w-0 flex-col gap-card"
+							>
+								{/* The groups outgrow a phone: the strip scrolls, the page does not. */}
+								<motion.div
+									ref={strip}
+									variants={ROW}
+									className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0"
 								>
-									{/* A panel mounts after the page animated: it runs its own. */}
-									<Stagger root>{card(g)}</Stagger>
-								</TabsContent>
-							))}
-						</Tabs>
-					)}
+									<TabsList aria-label={m.host_settings_sections()}>
+										{groups.map(({ group }) => (
+											<TabsTrigger key={group} value={group}>
+												{GROUP_LABEL[group]()}
+											</TabsTrigger>
+										))}
+									</TabsList>
+								</motion.div>
+								{groups.map((g) => (
+									// As tall as the viewport at least: a shorter panel would pull the page
+									// up when the strip sits at the top, and the tabs would jump.
+									<TabsContent
+										key={g.group}
+										value={g.group}
+										className="min-h-[calc(100dvh-9rem)]"
+									>
+										{card(g)}
+									</TabsContent>
+								))}
+							</Tabs>
+						)}
+					</Stagger>
 				</QueryState>
 			</div>
 		</Section>

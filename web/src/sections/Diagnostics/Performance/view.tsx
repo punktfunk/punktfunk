@@ -1,4 +1,6 @@
+import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
+import { ROW, Stagger } from "@/components/stagger";
 import { m } from "@/paraglide/messages";
 
 /**
@@ -13,11 +15,13 @@ export const StatsView: FC<{
 	recordings: ReactNode;
 	detail: ReactNode;
 }> = ({ control, live, recordings, detail }) => (
-	<div className="flex flex-col gap-card">
-		<p className="text-sm text-muted-foreground">{m.stats_subtitle()}</p>
+	<Stagger className="flex flex-col gap-card">
+		<motion.p variants={ROW} className="text-sm text-muted-foreground">
+			{m.stats_subtitle()}
+		</motion.p>
 		{control}
 		{live}
 		{recordings}
 		{detail}
-	</div>
+	</Stagger>
 );

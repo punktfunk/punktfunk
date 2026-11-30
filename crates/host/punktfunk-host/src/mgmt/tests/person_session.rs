@@ -476,7 +476,7 @@ impl Seats for SessionSeats {
         None
     }
 
-    fn call(&self, target: &Target, call: Forwarded) -> Answer {
+    fn call(&self, target: &Target, call: Forwarded, _: &crate::seats::Turn) -> Answer {
         self.calls
             .lock()
             .unwrap()

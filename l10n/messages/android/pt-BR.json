@@ -170,6 +170,17 @@
 	"android_already_streaming": "Já está transmitindo — encerre esta sessão primeiro.",
 	"android_launcher_saved": "Arquivo de inicialização salvo.",
 	"android_launcher_save_failed": "Não foi possível salvar o arquivo de inicialização.",
+	"android_launcher_files_saved": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} arquivo de inicialização salvo.",
+			"n=many": "{count} arquivos de inicialização salvos.",
+			"n=other": "{count} arquivos de inicialização salvos."
+		}
+	}],
+	"android_launcher_files_failed": "Não foi possível salvar todos os arquivos de inicialização.",
+	"android_launcher_files_none": "Os jogos deste host ainda não foram carregados neste dispositivo. Abra os jogos dele e tente novamente.",
 	"android_save_dialog_failed": "Não foi possível abrir uma caixa de diálogo de salvamento neste dispositivo.",
 	"android_link_file_unreadable": "Não foi possível ler um link do Punktfunk nesse arquivo.",
 	"android_link_pair_first": "Pareie com {host} primeiro — um link não consegue estabelecer confiança.",

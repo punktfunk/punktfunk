@@ -5,6 +5,7 @@ use super::*;
 use crate::mgmt::owner::{Answer, Forwarded, Seats, Target};
 use crate::seats::Snapshot;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const OWNER_SEAT: &str = "0123456789abcdef0123456789abcdef";
@@ -32,6 +33,10 @@ struct FakeSeats {
     relay: Option<Router>,
     /// Device fingerprint → the seat the door sent it to.
     sent: BTreeMap<String, String>,
+    /// How long each call takes.
+    hold: Option<std::time::Duration>,
+    /// Calls running now, and the most that ran at once.
+    running: (AtomicUsize, AtomicUsize),
 }
 
 impl FakeSeats {
@@ -43,7 +48,19 @@ impl FakeSeats {
             no_owner: false,
             relay: None,
             sent: BTreeMap::new(),
+            hold: None,
+            running: (AtomicUsize::new(0), AtomicUsize::new(0)),
         })
+    }
+
+    fn holding(mut self: Arc<Self>, hold: std::time::Duration) -> Arc<Self> {
+        Arc::get_mut(&mut self).unwrap().hold = Some(hold);
+        self
+    }
+
+    /// The most calls that ran at once.
+    fn peak(&self) -> usize {
+        self.running.1.load(Ordering::SeqCst)
     }
 
     fn sent(mut self: Arc<Self>, fp: &str, seat: &str) -> Arc<Self> {
@@ -105,13 +122,19 @@ impl Seats for FakeSeats {
         self.sent.get(fp).cloned()
     }
 
-    fn call(&self, target: &Target, call: Forwarded) -> Answer {
+    fn call(&self, target: &Target, call: Forwarded, _: &crate::seats::Turn) -> Answer {
         let stream = call.stream;
         let path = call.target.clone();
         self.calls
             .lock()
             .unwrap()
             .push((target.clone(), call.clone()));
+        if let Some(hold) = self.hold {
+            let now = self.running.0.fetch_add(1, Ordering::SeqCst) + 1;
+            self.running.1.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(hold);
+            self.running.0.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(host) = &self.relay {
             return relay(host, call);
         }
@@ -331,6 +354,31 @@ async fn a_device_s_screen_picker_reads_its_seat() {
     assert_eq!(calls[0].0, Target::Seat(KID_SEAT.into()));
     assert_eq!(calls[0].1.device.as_deref(), Some(fp));
     assert!(!calls[0].1.start, "a device's read wakes no seat");
+}
+
+/// A burst of one device's calls to its seat runs four at a time on the door's blocking
+/// threads; the rest wait their turn and are answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_s_calls_to_one_seat_take_four_threads_at_most() {
+    let fp = "ab11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233";
+    // A seat no other test sends to: every test in the process shares the turns.
+    let seat_id = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
+    let seats = FakeSeats::new(box_snapshot(None))
+        .sent(fp, seat_id)
+        .holding(std::time::Duration::from_millis(50))
+        .answering("display/targets", 200, serde_json::json!({"targets": []}));
+    let app = test_app_door(test_state(), Some(paired(&[fp])), seats.clone());
+    let burst = (0..12).map(|_| {
+        let mut req = get_req("/api/v1/display/targets");
+        req.extensions_mut()
+            .insert(PeerCertFingerprint(Some(fp.to_string())));
+        app.clone().oneshot(req)
+    });
+    for resp in futures_util::future::join_all(burst).await {
+        assert_eq!(resp.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(seats.calls().len(), 12);
+    assert!(seats.peak() <= 4, "{} calls at once", seats.peak());
 }
 
 /// A device's call goes to the seat the door sent it to. Another seat that lists the device,

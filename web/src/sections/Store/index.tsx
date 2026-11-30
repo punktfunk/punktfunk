@@ -1,5 +1,6 @@
 import Section from "@unom/ui/section";
 import { toast } from "@unom/ui/toast";
+import { motion } from "motion/react";
 import { type FC, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/fetcher";
 import type { CatalogEntry, InstalledView, Job } from "@/api/gen/model";
@@ -20,7 +21,7 @@ import {
 import { useDialogs } from "@/components/dialogs";
 import { passwordFailure } from "@/components/password-confirm";
 import { SeatScope, SeatTitle } from "@/components/seat-scope";
-import { Stagger } from "@/components/stagger";
+import { ROW, Stagger } from "@/components/stagger";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocale } from "@/lib/i18n";
 import { usePerson } from "@/lib/person";
@@ -32,7 +33,7 @@ import {
 	UpdateAllDialog,
 } from "./InstallDialogs";
 import { InstalledTab } from "./Installed";
-import { BatchPendingCard, JobProgressSection } from "./JobProgress";
+import { JobProgressSection } from "./JobProgress";
 import { SourcesTab } from "./Sources";
 
 type StoreTab = "browse" | "installed" | "sources";
@@ -73,12 +74,12 @@ export const StoreHere: FC = () => {
 	if (seat?.own !== "linux") return <Store />;
 	return (
 		<Section maxWidth={false}>
-			<div className="flex flex-col gap-card">
+			<motion.div variants={ROW} className="flex flex-col gap-card">
 				<SeatTitle title={m.store_title()} />
 				<p className="text-sm text-muted-foreground">
 					{m.seat_own_unmanaged({ name: seat.name })}
 				</p>
-			</div>
+			</motion.div>
 		</Section>
 	);
 };
@@ -122,8 +123,7 @@ const Store: FC = () => {
 	useEffect(() => {
 		// A run owns the job slot while it lasts, and it clears the id between packages. This list is
 		// only refetched on a focus or a stale read, so during that gap `orphan` can still be the job
-		// that just finished — re-attaching to it would remount the progress card, fire its settle
-		// handler a second time, and step the run forward over a package it never installed.
+		// that just finished: re-attaching to it would show that job again in the gap.
 		if (run) return;
 		if (orphan && !jobId) setJobId(orphan.id);
 	}, [orphan, jobId, run]);
@@ -195,9 +195,8 @@ const Store: FC = () => {
 			toast.success(m.store_update_all_finished({ count: done }));
 			return;
 		}
-		// Let the finished job's card go before asking for the next one: the run's own progress card
-		// takes over for the moment in between, so the page never shows "Installed." while the next
-		// package is already on its way.
+		// Let the finished job go before asking for the next one: the card shows the run's pending
+		// line until the next id arrives, never "Installed." while the next package is on its way.
 		setJobId(null);
 		setRun({ queue: rest, done, total });
 		try {
@@ -264,61 +263,64 @@ const Store: FC = () => {
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<div className="flex flex-wrap items-start justify-between gap-4">
+				<motion.div
+					variants={ROW}
+					className="flex flex-wrap items-start justify-between gap-4"
+				>
 					<div className="space-y-1">
 						<SeatTitle title={m.store_title()} />
 						<p className="text-sm text-muted-foreground">
 							{person ? m.person_store_subtitle() : m.store_subtitle()}
 						</p>
 					</div>
-				</div>
+				</motion.div>
 
-				{jobId ? (
+				{(jobId !== null || step) && (
 					<JobProgressSection
 						jobId={jobId}
 						onDismiss={() => setJobId(null)}
 						onSettled={onJobSettled}
 						step={step}
 					/>
-				) : (
-					// No job id yet, but a run is live — the install we just asked for has not come
-					// back with one. Only reachable mid-run; a lone install has nothing to show here.
-					step && <BatchPendingCard step={step} />
 				)}
 
 				<Tabs value={tab} onValueChange={(v) => setTab(v as StoreTab)}>
-					<TabsList>
-						<TabsTrigger value="browse">{m.store_tab_browse()}</TabsTrigger>
-						{/* Browse is the tab this page opens on, so the count has to travel to where the
-						    operator already is — otherwise "Update all" is only ever found by someone
-						    who went looking for it. */}
-						<TabsTrigger value="installed">
-							{m.store_tab_installed()}
-							{plan.updates.length > 0 && (
-								<>
-									{/* The digit is shorthand for the sentence beside it; a screen reader
-									    gets the sentence, not a tab label that ends in a bare number. */}
-									<span
-										aria-hidden="true"
-										className="ml-2 rounded-full bg-primary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums text-primary-foreground"
-									>
-										{plan.updates.length}
-									</span>
-									<span className="sr-only">
-										{m.store_updates_pending({ count: plan.updates.length })}
-									</span>
-								</>
+					<motion.div variants={ROW}>
+						<TabsList>
+							<TabsTrigger value="browse">{m.store_tab_browse()}</TabsTrigger>
+							{/* Browse is the tab this page opens on, so the count has to travel to where the
+							    operator already is — otherwise "Update all" is only ever found by someone
+							    who went looking for it. */}
+							<TabsTrigger value="installed">
+								{m.store_tab_installed()}
+								{plan.updates.length > 0 && (
+									<>
+										{/* The digit is shorthand for the sentence beside it; a screen reader
+										    gets the sentence, not a tab label that ends in a bare number. */}
+										<span
+											aria-hidden="true"
+											className="ml-2 rounded-full bg-primary px-1.5 py-0.5 text-[0.6875rem] font-medium leading-none tabular-nums text-primary-foreground"
+										>
+											{plan.updates.length}
+										</span>
+										<span className="sr-only">
+											{m.store_updates_pending({ count: plan.updates.length })}
+										</span>
+									</>
+								)}
+							</TabsTrigger>
+							{/* Which catalogs a host trusts stays the operator's choice. */}
+							{!person && (
+								<TabsTrigger value="sources">
+									{m.store_tab_sources()}
+								</TabsTrigger>
 							)}
-						</TabsTrigger>
-						{/* Which catalogs a host trusts stays the operator's choice. */}
-						{!person && (
-							<TabsTrigger value="sources">{m.store_tab_sources()}</TabsTrigger>
-						)}
-					</TabsList>
+						</TabsList>
+					</motion.div>
 
-					{/* Each panel drives its own entrance: switching tabs mounts it after the page animated. */}
+					{/* A tab switch mounts its panel late: the panel enters by itself and staggers its cards. */}
 					<TabsContent value="browse">
-						<Stagger root className="contents">
+						<Stagger className="contents">
 							<BrowseTab
 								onInstall={setTarget}
 								onInstallSpec={() => setSpecOpen(true)}
@@ -326,7 +328,7 @@ const Store: FC = () => {
 						</Stagger>
 					</TabsContent>
 					<TabsContent value="installed">
-						<Stagger root className="contents">
+						<Stagger className="contents">
 							<InstalledTab
 								onUpdate={onUpdate}
 								onUpdateAll={() => setUpdateAllTarget(plan)}
@@ -342,7 +344,7 @@ const Store: FC = () => {
 						</Stagger>
 					</TabsContent>
 					<TabsContent value="sources">
-						<Stagger root className="contents">
+						<Stagger className="contents">
 							<SourcesTab />
 						</Stagger>
 					</TabsContent>

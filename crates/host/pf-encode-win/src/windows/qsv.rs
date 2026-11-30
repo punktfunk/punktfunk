@@ -749,6 +749,10 @@ const IN_FLIGHT_MAX: usize = 4;
 /// under the session watchdog's ~2 s floor.
 const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// [`BUSY_BUDGET`] before the session's first AU, while the runtime warms up. H.265 from BGRA
+/// stays busy 240 ms on its first frame on a UHD 750; this is four times that, under the floor.
+const WARMUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
+
 /// Recycled bitstream boxes, under the queue lock beside the in-flight FIFO.
 #[derive(Default)]
 struct BsPool {
@@ -1375,7 +1379,7 @@ impl QsvEncoder {
         inner
             .retrieve
             .q
-            .wait_until(BUSY_BUDGET, "QSV output", |o| o.pending.len() < cap)?;
+            .wait_until(inner.busy_budget(), "QSV output", |o| o.pending.len() < cap)?;
         let mut input =
             inner.frame_input(&frame.texture, in_place.is_some(), cur_idx, captured.pts_ns)?;
         let mut ctrl = frame_ctrl(
@@ -1689,8 +1693,18 @@ impl Inner {
         }
     }
 
+    /// How long a submit waits out the runtime: [`WARMUP_BUDGET`] until this session's first AU
+    /// is out, [`BUSY_BUDGET`] after.
+    fn busy_budget(&self) -> std::time::Duration {
+        if self.retrieve.q.delivered() {
+            BUSY_BUDGET
+        } else {
+            WARMUP_BUDGET
+        }
+    }
+
     /// Hand `surf` to the runtime, re-offering it while the device stays busy within
-    /// [`BUSY_BUDGET`]. Returns the sync point the retrieve thread waits on.
+    /// [`Self::busy_budget`]. Returns the sync point the retrieve thread waits on.
     fn encode_async(
         &self,
         surf: *mut vpl::mfxFrameSurface1,
@@ -1699,7 +1713,7 @@ impl Inner {
     ) -> Result<vpl::mfxSyncPoint> {
         let ctrl_ptr = ctrl.map_or(ptr::null_mut(), |c| &mut c.ctrl as *mut vpl::mfxEncodeCtrl);
         let mut syncp: vpl::mfxSyncPoint = ptr::null_mut();
-        let deadline = std::time::Instant::now() + BUSY_BUDGET;
+        let deadline = std::time::Instant::now() + self.busy_budget();
         let sts = loop {
             // SAFETY: encode thread, live session. `EncodeFrameAsync` copies `ctrl`; its ext
             // buffers and `bs` live on in the `Pending` entry until the sync point completes.
@@ -1968,10 +1982,13 @@ impl Encoder for QsvEncoder {
             };
             // Reset needs every sync completed; the sync thread is what completes them, so this
             // waits for the queue to empty rather than draining it here.
-            let settled = inner
-                .retrieve
-                .q
-                .wait_until(BUSY_BUDGET, "QSV retarget drain", |o| o.pending.is_empty());
+            let settled =
+                inner
+                    .retrieve
+                    .q
+                    .wait_until(inner.busy_budget(), "QSV retarget drain", |o| {
+                        o.pending.is_empty()
+                    });
             if let Err(e) = settled {
                 tracing::warn!(
                     error = %format!("{e:#}"),

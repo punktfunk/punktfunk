@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { Check, ImageOff } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type FormEvent, useState } from "react";
 import { useListLibraryMetadata } from "@/api/gen/library/library";
 import {
@@ -17,6 +18,7 @@ import {
 import { usePlugins } from "@/api/plugins";
 import { usePluginsReachable, useProfileView } from "@/api/seat";
 import { QueryState } from "@/components/query-state";
+import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -113,7 +115,7 @@ export const MatchCard: FC<{
 			</p>
 		</CardHeader>
 		<CardContent>
-			<ul className="divide-y">
+			<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
 				{sources.map((s) => (
 					<MatchRow
 						key={s.id}
@@ -122,7 +124,7 @@ export const MatchCard: FC<{
 						entryTitle={entryTitle}
 					/>
 				))}
-			</ul>
+			</motion.ul>
 		</CardContent>
 	</Card>
 );
@@ -162,7 +164,10 @@ const MatchRow: FC<{
 	const matched = match.data?.match;
 	const cover = matched ? covers.data?.[0] : undefined;
 	return (
-		<li className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0">
+		<motion.li
+			variants={ROW}
+			className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0"
+		>
 			<Cover src={cover?.thumb ?? cover?.url} className="w-10" />
 			<div className="min-w-0 flex-1 basis-40 space-y-0.5">
 				<p className="text-xs font-medium text-muted-foreground">
@@ -212,7 +217,7 @@ const MatchRow: FC<{
 					onClose={() => setFinding(false)}
 				/>
 			)}
-		</li>
+		</motion.li>
 	);
 };
 
@@ -301,13 +306,19 @@ const MatchDialog: FC<{
 				) : (
 					<QueryState isLoading={found.isLoading} error={null}>
 						{found.data?.length === 0 ? (
-							<p className="text-sm text-muted-foreground">
+							<motion.p
+								variants={ROW}
+								className="text-sm text-muted-foreground"
+							>
 								{m.library_media_no_results()}
-							</p>
+							</motion.p>
 						) : (
-							<ul className="-mx-2 flex flex-col gap-1">
+							<motion.ul
+								{...staggerProps(ROW_GAP)}
+								className="-mx-2 flex flex-col gap-1"
+							>
 								{found.data?.map((c) => (
-									<li key={c.key}>
+									<motion.li key={c.key} variants={ROW}>
 										<button
 											type="button"
 											disabled={choosing !== null}
@@ -329,9 +340,9 @@ const MatchDialog: FC<{
 												)
 											)}
 										</button>
-									</li>
+									</motion.li>
 								))}
-							</ul>
+							</motion.ul>
 						)}
 					</QueryState>
 				)}
@@ -406,7 +417,7 @@ export const SourceImages: FC<{
 
 	const frame = FRAME[kind];
 	return (
-		<section className="space-y-2">
+		<motion.section variants={ROW} className="space-y-2">
 			<h4 className="text-xs font-medium text-muted-foreground">
 				{source.name}
 			</h4>
@@ -420,17 +431,22 @@ export const SourceImages: FC<{
 			) : (
 				<QueryState isLoading={images.isLoading} error={null}>
 					{images.data?.length === 0 ? (
-						<p className="text-sm text-muted-foreground">
+						<motion.p variants={ROW} className="text-sm text-muted-foreground">
 							{match.data && !match.data.match
 								? m.library_media_unmatched({ source: source.name })
 								: m.library_media_no_images()}
-						</p>
+						</motion.p>
 					) : (
-						<ul className={`grid gap-3 ${frame.grid}`}>
+						// Keyed on the slot: a cached slot picked again re-runs the cascade.
+						<motion.ul
+							key={kind}
+							{...staggerProps(ROW_GAP)}
+							className={`grid gap-3 ${frame.grid}`}
+						>
 							{images.data?.map((img) => {
 								const on = isShown(img.url);
 								return (
-									<li key={img.url}>
+									<motion.li key={img.url} variants={ROW}>
 										<button
 											type="button"
 											disabled={busy}
@@ -475,14 +491,14 @@ export const SourceImages: FC<{
 												</span>
 											)}
 										</button>
-									</li>
+									</motion.li>
 								);
 							})}
-						</ul>
+						</motion.ul>
 					)}
 				</QueryState>
 			)}
-		</section>
+		</motion.section>
 	);
 };
 

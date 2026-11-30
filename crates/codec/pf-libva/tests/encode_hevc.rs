@@ -21,6 +21,7 @@ use pf_vaapi::enc_params::SessionParams;
 use pf_vaapi::hevc::HdrStatic;
 use pf_vaapi::hevc::COLOUR_BT2020_PQ;
 use pf_vaapi::hevc::COLOUR_BT709;
+use pf_vaapi::vpp::VA_FOURCC_BGRA;
 use pf_vaapi::vpp::VA_FOURCC_X2R10G10B10;
 
 fn params() -> SessionParams {
@@ -101,6 +102,38 @@ fn the_hevc_stream_decodes() {
     }
     println!("30 frames, {} bytes", stream.len());
     write_out(&stream);
+}
+
+/// A height on the 8-row grid but off the 16-row one, as 1080 is: the stream shows exactly the
+/// session's picture on every driver. Intel codes 248 rows; radeonsi codes 256 and must crop
+/// 8, or a client shows the rows below the picture.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn the_stream_shows_the_sessions_picture() {
+    let p = SessionParams {
+        height: 248,
+        ..params()
+    };
+    let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
+    let white = [255u8, 255, 255, 255].repeat((p.width * p.height) as usize);
+    enc.submit_packed(
+        &white,
+        VA_FOURCC_BGRA,
+        p.width,
+        p.height,
+        p.width as usize * 4,
+    )
+    .expect("ingest");
+    enc.encode(true).expect("encode");
+    let pic = enc.collect(true).expect("collect").expect("a picture");
+    let plan = pf_bitstream::h265::H265Planner::new()
+        .plan_au(&pic.bytes)
+        .expect("the IDR plans");
+    let crop = plan.picture.display_crop;
+    assert_eq!(
+        (crop.x, crop.y, crop.width, crop.height),
+        (0, 0, p.width, p.height)
+    );
 }
 
 /// Two pictures lost; the next is predicted from the newest slot the client still

@@ -6,6 +6,7 @@
 
 use super::auth::{AuthLane, Loopback, PairedDevice};
 use super::shared::*;
+use crate::seats::{Caller, Turn};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, Method};
@@ -150,7 +151,7 @@ pub(crate) fn tail(rest: &str) -> bool {
 }
 
 /// Which seat host a call goes to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Target {
     Owner,
     Seat(String),
@@ -237,10 +238,14 @@ pub(crate) enum Answer {
 pub(crate) trait Seats: Send + Sync {
     /// Blocking.
     fn snapshot(&self) -> Arc<crate::seats::Snapshot>;
-    /// Blocking.
-    fn call(&self, target: &Target, call: Forwarded) -> Answer;
+    /// `call` on `target`, on a turn for that host ([`call_seat`]). Blocking.
+    fn call(&self, target: &Target, call: Forwarded, turn: &Turn) -> Answer;
     /// The ledger, with no seat host asked. Blocking.
     fn ledger(&self) -> crate::seats::Snapshot;
+    /// [`Self::ledger`], shared by a burst of calls ([`crate::seats::recent_ledger`]). Blocking.
+    fn recent_ledger(&self) -> Arc<crate::seats::Snapshot> {
+        Arc::new(self.ledger())
+    }
     /// One request to the seat supervisor. Blocking.
     fn ask(
         &self,
@@ -262,6 +267,10 @@ impl Seats for LiveSeats {
         crate::seats::ledger()
     }
 
+    fn recent_ledger(&self) -> Arc<crate::seats::Snapshot> {
+        crate::seats::recent_ledger()
+    }
+
     fn ask(
         &self,
         command: pf_seats::ipc::Command,
@@ -273,8 +282,8 @@ impl Seats for LiveSeats {
         crate::seats::sent::sent_to(fp).map(|sent| sent.seat)
     }
 
-    fn call(&self, target: &Target, call: Forwarded) -> Answer {
-        let seats = crate::seats::snapshot();
+    fn call(&self, target: &Target, call: Forwarded, turn: &Turn) -> Answer {
+        let seats = crate::seats::recent_ledger();
         let row = match row(&seats, target) {
             Ok(row) => row,
             Err(answer) => return answer,
@@ -286,7 +295,58 @@ impl Seats for LiveSeats {
             super::profiles::start_seat(row.id.as_str());
             return Answer::Starting;
         }
-        crate::seats::forward(row, call).unwrap_or(Answer::Down)
+        let limit = crate::ctl::client::RAW_BODY_LIMIT;
+        crate::seats::forward_in(row, call, turn, limit).unwrap_or(Answer::Down)
+    }
+}
+
+/// `call` on `target` for `caller`, off the async workers, once a turn for that host comes:
+/// [`Answer::Down`] when none does. The blocking call owns the turn.
+pub(crate) async fn call_seat(
+    seats: Arc<dyn Seats>,
+    target: Target,
+    caller: Caller,
+    call: Forwarded,
+) -> Answer {
+    let Some(turn) = crate::seats::turn(target.clone(), caller).await else {
+        return Answer::Down;
+    };
+    tokio::task::spawn_blocking(move || seats.call(&target, call, &turn))
+        .await
+        .unwrap_or(Answer::Down)
+}
+
+impl Caller {
+    /// Who a request is from, as [`super::auth::require_auth`] stamped it. An open route's call
+    /// waits with the operator's: none of those reaches a seat host.
+    pub(crate) fn of(ext: &axum::http::Extensions) -> Caller {
+        let named = |name: Option<&String>| name.cloned().unwrap_or_default();
+        match ext.get::<AuthLane>() {
+            Some(AuthLane::Cert) => Caller::Device(named(ext.get::<PairedDevice>().map(|d| &d.0))),
+            Some(AuthLane::PersonVouched) => {
+                Caller::Person(named(ext.get::<super::person::Vouched>().map(|v| &v.0)))
+            }
+            Some(AuthLane::Person) => {
+                let of = ext.get::<super::person_session::PersonOf>();
+                Caller::Person(named(of.map(|of| &of.profile)))
+            }
+            Some(AuthLane::Plugin) => {
+                let id = ext.get::<super::auth::PluginIdentity>();
+                Caller::Plugin(named(id.map(|p| &p.0)))
+            }
+            Some(AuthLane::Admin | AuthLane::Public) | None => Caller::Admin,
+        }
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Caller {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Caller::of(&parts.extensions))
     }
 }
 
@@ -305,14 +365,12 @@ fn row<'a>(
 }
 
 impl MgmtState {
-    /// `call` on `target`, off the async workers. [`Answer::NoSeat`] off a door.
+    /// `call` on `target` for the operator ([`call_seat`]). [`Answer::NoSeat`] off a door.
     pub(crate) async fn seat_call(&self, target: Target, call: Forwarded) -> Answer {
         let Some(seats) = self.door.clone() else {
             return Answer::NoSeat;
         };
-        tokio::task::spawn_blocking(move || seats.call(&target, call))
-            .await
-            .unwrap_or(Answer::Down)
+        call_seat(seats, target, Caller::Admin, call).await
     }
 
     /// The owner's host's answer to a buffered `method` `target`. `start` as [`Forwarded::start`].
@@ -396,12 +454,12 @@ impl Answer {
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// The seat a device plays on: `sent`, the one the door sent it to, else its own profile's row
-/// while it opens that profile with nothing asked. What a seat host lists never decides it: the
-/// player on a seat controls that host. A person's own Linux account is only ever the first: a
-/// device reaches it by unlocking.
+/// in the `ledger` while it opens that profile with nothing asked. What a seat host lists never
+/// decides it: the player on a seat controls that host. A person's own Linux account is only
+/// ever the first: a device reaches it by unlocking.
 fn device_seat(
     st: &MgmtState,
-    seats: &crate::seats::Snapshot,
+    ledger: &crate::seats::Snapshot,
     sent: Option<String>,
     fp: &str,
 ) -> Option<String> {
@@ -410,12 +468,12 @@ fn device_seat(
     }
     let profiles = st.app.profiles.get()?;
     let profile = profiles.resolve(Some(fp), None).ok()?;
-    if seats.person_row(&profile.os_account).is_some()
+    if ledger.person_row(&profile.os_account).is_some()
         || profiles.opens(&profile.id, Some(fp)) != crate::profiles::Opens::Yes
     {
         return None;
     }
-    seats.row_of(&profile.os_account).map(str::to_string)
+    ledger.row_of(&profile.os_account).map(str::to_string)
 }
 
 /// On a door: an admin call the door does not answer itself goes to the owner's host, and a
@@ -423,8 +481,9 @@ fn device_seat(
 /// whether it called from this machine, so that host answers as it would the device. A person's
 /// call carries the profile the door found the device is the person of, and any other is
 /// refused here. A person session goes to the owner's host as its profile, with no device,
-/// where the admin call would. A device's or a person session's read wakes no seat. Every other
-/// lane, and every other host, is answered here.
+/// where the admin call would. A device's or a person session's read wakes no seat. Each call
+/// waits for its caller's turn on that host ([`call_seat`]). Every other lane, and every other
+/// host, is answered here.
 pub(crate) async fn pass_on(
     State(st): State<Arc<MgmtState>>,
     req: Request,
@@ -442,6 +501,7 @@ pub(crate) async fn pass_on(
         .to_string();
     // `require_auth`'s loopback verdict for this call, stamped on the device lane alone.
     let local = req.extensions().get::<Loopback>().is_some_and(|l| l.0);
+    let caller = Caller::of(req.extensions());
     let mut person = None;
     let target = match (lane, device_route(req.method(), &rest)) {
         (Some(AuthLane::Admin), _) if classify(req.method(), &rest) == Verdict::Forward => {
@@ -470,13 +530,13 @@ pub(crate) async fn pass_on(
             if side == Side::Owner || (side == Side::Desk && local) {
                 Target::Owner
             } else {
-                let (snapshot, sent) = {
+                let (ledger, sent) = {
                     let (seats, fp) = (seats.clone(), fp.clone());
-                    tokio::task::spawn_blocking(move || (seats.snapshot(), seats.sent_to(&fp)))
+                    tokio::task::spawn_blocking(move || (seats.recent_ledger(), seats.sent_to(&fp)))
                         .await
                         .unwrap_or_default()
                 };
-                match device_seat(&st, &snapshot, sent, &fp) {
+                match device_seat(&st, &ledger, sent, &fp) {
                     Some(id) => Target::Seat(id),
                     None => return next.run(req).await,
                 }
@@ -510,12 +570,11 @@ pub(crate) async fn pass_on(
             || parts.method != Method::GET,
     };
     let to_owner = target == Target::Owner;
-    match tokio::task::spawn_blocking(move || seats.call(&target, call)).await {
+    match call_seat(seats, target, caller, call).await {
         // A running door always has an owner row; its own files are no stand-in for the owner's.
-        Ok(Answer::NoSeat) if to_owner => no_owner(StatusCode::SERVICE_UNAVAILABLE),
-        Ok(Answer::NoSeat) => next.run(Request::from_parts(parts, bytes.into())).await,
-        Ok(answer) => answer.into_response(),
-        Err(_) => Answer::Down.into_response(),
+        Answer::NoSeat if to_owner => no_owner(StatusCode::SERVICE_UNAVAILABLE),
+        Answer::NoSeat => next.run(Request::from_parts(parts, bytes.into())).await,
+        answer => answer.into_response(),
     }
 }
 
@@ -531,6 +590,53 @@ pub(crate) fn no_owner(status: StatusCode) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each lane maps to its own caller, so a device never spends the operator's turns.
+    #[test]
+    fn each_lane_is_its_own_caller() {
+        let of = |lane: Option<AuthLane>, stamp: &dyn Fn(&mut axum::http::Extensions)| {
+            let mut ext = axum::http::Extensions::new();
+            if let Some(lane) = lane {
+                ext.insert(lane);
+            }
+            stamp(&mut ext);
+            Caller::of(&ext)
+        };
+        let fp = |e: &mut axum::http::Extensions| {
+            e.insert(PairedDevice("c0ffee".into()));
+        };
+        let vouched = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::person::Vouched("anna".into()));
+        };
+        let session = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::person_session::PersonOf {
+                profile: "ben".into(),
+            });
+        };
+        let plugin = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::auth::PluginIdentity("steam".into()));
+        };
+        let none = |_: &mut axum::http::Extensions| {};
+        assert_eq!(
+            of(Some(AuthLane::Cert), &fp),
+            Caller::Device("c0ffee".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::PersonVouched), &vouched),
+            Caller::Person("anna".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::Person), &session),
+            Caller::Person("ben".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::Plugin), &plugin),
+            Caller::Plugin("steam".into())
+        );
+        assert_eq!(of(Some(AuthLane::Admin), &fp), Caller::Admin);
+        assert_eq!(of(None, &fp), Caller::Admin);
+        assert_eq!(of(None, &none), Caller::Admin);
+    }
 
     /// The door keeps pairing, placement, power and the box's files, and passes the rest on.
     #[test]

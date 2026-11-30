@@ -10,6 +10,7 @@
 // fields). A controller can't reach a `Form`'s text fields on iOS/macOS, so the console pairs on
 // its own screen instead — same ceremony, via the shared `PairCeremony`.
 
+import Accessibility
 import Foundation
 import PunktfunkKit
 import SwiftUI
@@ -34,6 +35,8 @@ struct PairSheet: View {
         var id: String { rawValue }
     }
     @State private var editing: EditField?
+    #else
+    @FocusState private var pinFocused: Bool
     #endif
 
     var body: some View {
@@ -97,10 +100,12 @@ struct PairSheet: View {
                     TextField(
                         String(localized: L10n.pairPin), text: $pin,
                         prompt: Text(L10n.pairPinPlaceholder))
-                        .font(.geistFixed(16)) // prominent, but on-brand mono (not oversized title3)
+                        .font(.geist(16, relativeTo: .body))
                         #if os(iOS) || os(visionOS)
                         .keyboardType(.numberPad)
                         #endif
+                        .focused($pinFocused)
+                        .onAppear { pinFocused = pin.isEmpty }
                     TextField(
                         String(localized: L10n.pairDeviceName), text: $clientName,
                         prompt: Text(L10n.pairDeviceNamePlaceholder))
@@ -123,14 +128,13 @@ struct PairSheet: View {
                     }
                 }
             }
-            #if !os(tvOS)
-        .formStyle(.grouped)
-        // Bring the grouped form's default system text down to the app's Geist scale so the sheet
-        // doesn't read oversized / out of place (matches AddHostSheet). The PIN field keeps its own
-        // explicit Geist Mono font.
-        .font(.geist(12, relativeTo: .callout))
-        .controlSize(.small)
-        #endif
+            .formStyle(.grouped)
+            #if os(macOS)
+            // The grouped form's system text is oversized next to the app's Geist on the Mac;
+            // iOS keeps the body size a touch target wants (as AddHostSheet does).
+            .font(.geist(12, relativeTo: .callout))
+            .controlSize(.small)
+            #endif
             HStack {
                 Button(L10n.commonCancel, role: .cancel) {
                     ceremony.abandon()
@@ -171,8 +175,20 @@ struct PairSheet: View {
         .presentationDragIndicator(busy ? .hidden : .visible)
         #endif
         .interactiveDismissDisabled(busy)
+        // A refusal is felt and read aloud; clearing it for the next try is silent.
+        .sensoryFeedback(.error, trigger: errorText) { _, new in new != nil }
+        .onChange(of: errorText) { _, new in announce(new) }
         .onDisappear { ceremony.abandon() } // any other dismissal path
         #endif
+    }
+
+    /// VoiceOver reads the refusal as it shows. High priority: the focused field's own speech
+    /// would cut a default one off.
+    private func announce(_ error: String?) {
+        guard let error else { return }
+        var line = AttributedString(error)
+        line.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(line).post()
     }
 
     private func runCeremony() {

@@ -164,8 +164,9 @@ struct AddHostSheet: View {
             .formStyle(.grouped)
             #endif
             #if os(iOS) || os(visionOS)
-            // The sheet is sized to its content, so there is nothing to scroll.
-            .scrollDisabled(true)
+            // The first detent fits the form, so it only scrolls when a larger text size or the
+            // keyboard crowds it.
+            .scrollBounceBehavior(.basedOnSize)
             #endif
             #if os(visionOS)
             // The form's own margins differ from the sheet's; `margin` below sets every gap.
@@ -210,8 +211,9 @@ struct AddHostSheet: View {
             #endif
         }
         #if os(iOS)
-        // Sized to its content: four fields, the clipboard toggle and the action row.
-        .presentationDetents([.height(392 + 44)])
+        // The first detent fits four fields, the clipboard toggle and the action row; large is
+        // for the keyboard and bigger text.
+        .presentationDetents([.height(436), .large])
         .presentationDragIndicator(.visible)
         #elseif os(visionOS)
         .presentationSizing(.form.fitted(horizontal: false, vertical: true))

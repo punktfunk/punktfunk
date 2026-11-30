@@ -1,5 +1,6 @@
 //! One session's stylus: [`PenTracker`] diffs batches into transitions on a lazily
-//! created [`VirtualPen`]. No ink, no device; the tablet dies with the session.
+//! created [`VirtualPen`]. No ink, no device; the tablet dies with the session, and while
+//! another user's session holds the desk ([`crate::inject::desk_is_ours`]).
 //! Both planes feed it; the stroke timeout is the native plane's own.
 
 use crate::inject::pen::VirtualPen;
@@ -28,8 +29,15 @@ impl PenSink {
     }
 
     /// Builds the tablet on the first batch, unless withheld, then presents its transitions.
+    /// While the desk is another user's, the tablet goes and the pen lifts; a pen still in
+    /// range enters again on a new tablet once the desk is ours.
     pub(crate) fn apply(&mut self, batch: &PenBatch) {
         if self.withheld {
+            return;
+        }
+        if !crate::inject::desk_is_ours() {
+            self.dev = None;
+            self.force_release();
             return;
         }
         if self.dev.is_none() && !self.create_failed {

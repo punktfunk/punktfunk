@@ -230,7 +230,8 @@ impl V2Message for ClientHello {
                 4 => h.compositor = CompositorPref::from_u8(u8_of(v)?),
                 5 => h.gamepad = GamepadPref::from_u8(u8_of(v)?),
                 6 => h.bitrate_kbps = u32_of(v)?,
-                // A label never fails the handshake: out of bounds or not UTF-8 is no label.
+                // A label never fails the handshake: out of bounds, not UTF-8 or holding a
+                // control character is no label.
                 7 => h.name = label(v, HELLO_NAME_MAX),
                 8 => h.launch = label(v, HELLO_LAUNCH_MAX),
                 9 => {
@@ -329,10 +330,13 @@ fn bad() -> crate::error::PunktfunkError {
     crate::error::PunktfunkError::InvalidArg("bad handshake field")
 }
 
+/// 1 to `max` bytes of UTF-8 with no control character, else no label.
 fn label(v: &[u8], max: usize) -> Option<String> {
     (!v.is_empty() && v.len() <= max)
-        .then(|| std::str::from_utf8(v).ok().map(String::from))
+        .then(|| std::str::from_utf8(v).ok())
         .flatten()
+        .filter(|s| !s.contains(char::is_control))
+        .map(String::from)
 }
 
 /// Longest connector a [`ScreenEcho::Monitor`] carries; a longer one reads as no echo.
@@ -1012,8 +1016,8 @@ mod tests {
     }
 
     /// The screen echo rides `ServerHello` tag 28, after the profile: `0x00` for the session's
-    /// own screen, else the connector. A host that says nothing, or an empty or oversized
-    /// value, reads as no echo.
+    /// own screen, else the connector. A host that says nothing, or an empty, oversized or
+    /// control-character value, reads as no echo.
     #[test]
     fn the_screen_echo_rides_server_hello() {
         let hex = |sh: &ServerHello| -> String {
@@ -1049,6 +1053,8 @@ mod tests {
         assert_eq!(read(b"DP-1"), Some(ScreenEcho::Monitor("DP-1".into())));
         assert_eq!(read(&[]), None);
         assert_eq!(read(&[b'x'; CONNECTOR_MAX + 1]), None);
+        assert_eq!(read(b"x\n{\"window\":{\"w\":1,\"h\":1}}"), None);
+        assert_eq!(read(b"DP-1\x7f"), None);
     }
 
     /// A shared screen rides tag 28 as `0xFF`. A build without the variant reads every value but

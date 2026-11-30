@@ -119,10 +119,12 @@ it declared plus the ones you allowed. It can change only its own library entrie
 sandbox needs `bubblewrap`, which the packages install, and unprivileged user namespaces. A plugin
 that uses the network also needs `passt`, which the packages install too; it reaches the internet
 and your LAN, and of this computer's own `localhost` only the ports you allowed. On **macOS** the
-sandbox is part of the system, and a plugin that uses the network reaches the same, plus servers on
-this computer that listen on its network address. On **Windows** it is an AppContainer under the `NT AUTHORITY\LocalService` account, which can read
-Program Files but not user profiles or other drives. Still, a plugin is code on your host: install
-only plugins you trust.
+sandbox is part of the system, but it doesn't keep a plugin away from programs on your Mac that
+listen on `localhost` or on the Mac's own network address. Any plugin can reach them, whether or
+not it uses the network. On **Windows** it is an AppContainer under the
+`NT AUTHORITY\LocalService` account, which can read Program Files but not user profiles or other
+drives. Still, a plugin is code on your host: install only plugins you trust, and on a Mac don't
+count on a service that listens only on `localhost` to keep a plugin out.
 
 Scripts you put in `~/.config/punktfunk/scripts/` are your own code; they run in the runner itself,
 not in a plugin sandbox.
@@ -166,6 +168,8 @@ else later changes nothing.
   folders keeps listing what it found there last.
 - A whole share (`\\server\share`), an administrative share (`C$`) and a share on the host
   itself are refused. Name a folder inside the share.
+- If the share leads the folder somewhere else, such as another server, allowing it grants
+  nothing yet: the request comes back naming where it leads, for another yes.
 - A game starts as the person signed in, so it opens the folder the way you do.
 
 ## Let a plugin reach a server on this computer

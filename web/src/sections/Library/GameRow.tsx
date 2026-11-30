@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { Eye, EyeOff, Trash2 } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useState } from "react";
 import { useWhose } from "@/api/seat";
 import { LauncherIcon } from "@/components/launcher-icon";
+import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages";
@@ -47,7 +49,10 @@ export const GameRow: FC<GameCardProps> = ({
 		(u): u is string => !!u && !failed[u],
 	);
 	return (
-		<li className="relative flex items-center gap-3 px-card py-2">
+		<motion.li
+			variants={ROW}
+			className="relative flex items-center gap-3 px-card py-2"
+		>
 			<Link
 				to="/library/$gameId"
 				params={{ gameId: game.id }}
@@ -158,6 +163,6 @@ export const GameRow: FC<GameCardProps> = ({
 					className="items-center justify-end px-card"
 				/>
 			)}
-		</li>
+		</motion.li>
 	);
 };

@@ -18,9 +18,9 @@ struct RunningBadge: View {
     var body: some View {
         Image(systemName: "play.fill")
             .font(.geist(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(.white)
-            // Semantic green rather than the brand violet: a state the host reports, not a
-            // Punktfunk surface.
+            // Black on the green: white reads at about 2:1 there. Semantic green rather than the
+            // brand violet: a state the host reports, not a Punktfunk surface.
+            .foregroundStyle(.black)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(Color.green.opacity(0.85), in: Capsule())
@@ -172,13 +172,41 @@ private struct TileFramePreference: PreferenceKey {
     }
 }
 
-/// Sequentially tries cover-art URLs over `loader` (so a paired client can reach the host's own
-/// art proxy, not just public CDNs — see `LibraryArtLoader`), advancing past any that fail to
-/// load, then a placeholder until `round` moves on. The loaded image is hard-clipped to fill the card's actual frame
-/// regardless of its own aspect ratio: a portrait capsule fills it as intended, and a fallback
-/// banner (wide hero/header art, used when a title has no portrait capsule) is cropped to the same
-/// tile rather than allowed to size it — see the `Color.clear` in `body` for why that takes more
-/// than a `.frame(maxWidth:)` and a `.clipped()`.
+/// Decoded posters this run has drawn, by `PosterImage.memoryKey`. A tile scrolled back into
+/// view, or a shelf opened again, draws its art in its first frame rather than after a disk read
+/// and a decode. The budget counts decoded bytes, not posters.
+@MainActor
+private enum PosterMemory {
+    private static let cache: NSCache<NSString, PlatformImage> = {
+        let cache = NSCache<NSString, PlatformImage>()
+        // A 24th of RAM, at most 192 MB: ~40 shipped-size capsules (2.2 MB) on a 2 GB Apple TV HD.
+        cache.totalCostLimit = Int(min(ProcessInfo.processInfo.physicalMemory / 24, 192 << 20))
+        return cache
+    }()
+
+    static func image(_ key: String?) -> PlatformImage? {
+        key.flatMap { cache.object(forKey: $0 as NSString) }
+    }
+
+    static func store(_ image: PlatformImage, _ key: String) {
+        #if canImport(UIKit)
+        let cg = image.cgImage
+        #elseif canImport(AppKit)
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+        let bytes = cg.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: key as NSString, cost: bytes)
+    }
+}
+
+/// A title's cover: the poster `PosterMemory` already holds, drawn in the first frame, or else the
+/// cover-art URLs tried in order over `loader` (so a paired client reaches the host's own art
+/// proxy, not just public CDNs — see `LibraryArtLoader`), past any that fail, until `round` moves
+/// on. Art that arrives after the first frame fades in over the placeholder; art from memory
+/// never animates. The image is hard-clipped to fill the card's actual frame whatever its aspect
+/// ratio: a portrait capsule fills it as intended, and a fallback banner (wide hero/header art) is
+/// cropped to the same tile rather than allowed to size it — see the `Color.clear` in `body` for
+/// why that takes more than a `.frame(maxWidth:)` and a `.clipped()`.
 struct PosterImage: View {
     let candidates: [URL]
     let title: String
@@ -199,40 +227,47 @@ struct PosterImage: View {
     @State private var image: PlatformImage?
     @Environment(\.displayScale) private var displayScale
 
-    /// What re-runs the load task: the next candidate, or a loader arriving. A remounted
-    /// shelf draws its restored tiles a tick before `load()` has built one, and keying on
-    /// `index` alone would spend every candidate on a `nil` loader — the placeholder for good.
+    /// What re-runs the load task: the next candidate, or a loader arriving. A poster can draw
+    /// before its loader exists (a shelf's first load builds one, the launch hold on appear), and
+    /// keying on `index` alone would spend every candidate on a `nil` loader — the placeholder
+    /// for good.
     private struct LoadKey: Equatable {
         var index: Int
         var hasLoader: Bool
     }
 
+    /// Twice the drawn edge in pixels: headroom for the focus pop and a Retina-crisp cover,
+    /// without holding the CDN's 600×900 (or larger) bitmap for the life of the tile.
+    private var maxPixels: Int? {
+        drawnSize.map { Int(max($0.width, $0.height) * displayScale * 2) }
+    }
+
+    /// This poster's slot in `PosterMemory`: its first candidate as the loader keys it, and the
+    /// decode bound. One slot whichever candidate loaded, so a title whose portrait failed finds
+    /// its header there. nil without a loader, and for inline art, which decodes from the manifest.
+    private var memoryKey: String? {
+        guard let loader, let first = candidates.first, first.scheme?.lowercased() != "data"
+        else { return nil }
+        return "\(loader.memoryKey(for: first))#\(maxPixels ?? 0)"
+    }
+
     var body: some View {
         Group {
-            if let image {
+            if let shown = image ?? PosterMemory.image(memoryKey) {
                 // `Color.clear` is what takes the proposed size; the art rides along as its
                 // overlay, where it can be DRAWN but never MEASURED. As the sizing view,
                 // `scaledToFill` reports a size that covers the proposal, and the flexible frame
                 // below clamps it to `.infinity`: a fallback banner would overrun the tile.
                 Color.clear
                     .overlay {
-                        Image(platformImage: image)
+                        Image(platformImage: shown)
                             .resizable()
                             .scaledToFill()
                     }
-                    .transition(.opacity)
-            } else if index < candidates.count {
-                ZStack { placeholder; ProgressView() }
-                    .transition(.opacity)
             } else {
                 placeholder
-                    .transition(.opacity)
             }
         }
-        // Art crosses over its placeholder instead of replacing it between two frames. Cover
-        // fetches land one by one, so without this a freshly opened library is a run of cards
-        // visibly snapping from grey to artwork after the strip has already settled.
-        .animation(.easeOut(duration: 0.3), value: image != nil)
         .background {
             if frameID != nil {
                 GeometryReader { geo in
@@ -251,15 +286,21 @@ struct PosterImage: View {
         .onChange(of: round) { if image == nil, index >= candidates.count { index = 0 } }
     }
 
+    /// Takes the poster from memory, or fetches and decodes the current candidate. Every
+    /// assignment fades: a poster `body` already drew from memory shows no change, so only art
+    /// that replaces the placeholder animates.
     private func loadCurrent() async {
         // Already drawn: a new loader (a tab switch back) must not fetch and decode it again.
         // Past the end: the placeholder IS the final look.
         guard image == nil, index < candidates.count else { return }
         // No loader yet is not a failed candidate — the task refires when one arrives.
         guard let loader else { return }
-        // Twice the drawn edge: headroom for the focus pop and a Retina-crisp cover, without
-        // ever holding the CDN's 600×900 (or larger) bitmap for the life of the tile.
-        let maxPixels = drawnSize.map { Int(max($0.width, $0.height) * displayScale * 2) }
+        let key = memoryKey
+        if let hit = PosterMemory.image(key) {
+            withAnimation(.easeOut(duration: 0.2)) { image = hit }
+            return
+        }
+        let maxPixels = maxPixels
         guard let data = try? await loader.data(for: candidates[index]) else {
             // A cancelled fetch is the shelf leaving, not a dead URL: keep `index` here so
             // the next appearance retries this candidate rather than skipping it.
@@ -270,21 +311,30 @@ struct PosterImage: View {
         let loaded = await Task.detached(priority: .userInitiated) {
             decodePoster(data, maxPixels: maxPixels)
         }.value
+        // Kept even when the tile has scrolled away: scrolling back is when it pays.
+        if let loaded, let key { PosterMemory.store(loaded, key) }
         guard !Task.isCancelled else { return }
         guard let loaded else {
             index += 1
             return
         }
-        image = loaded
+        withAnimation(.easeOut(duration: 0.2)) { image = loaded }
     }
 
+    #if os(tvOS)
+    private static let titleSize: CGFloat = 22
+    #else
+    private static let titleSize: CGFloat = 13
+    #endif
+
+    /// What a poster without art shows, loading or for good: a flat card with the launcher's
+    /// mark, or else the title.
     private var placeholder: some View {
         ZStack {
-            Rectangle().fill(.quaternary)
-            // A launcher's brand mark, drawn at poster size and tinted like the text it replaces.
-            // `scaledToFit` inside a fraction of the card keeps a non-square master (the Steam mark
-            // is 496×512, Playnite's 1024×1024) in its own aspect ratio rather than stretched.
-            // Without a mark the title shows instead, so an unshipped mark loses nothing.
+            Rectangle().fill(.fill.tertiary)
+            // A launcher's brand mark IS the poster. `scaledToFit` in a fraction of the card keeps a
+            // non-square master (Steam's is 496×512) in its own aspect ratio. Without a mark the
+            // title shows instead, so an unshipped mark loses nothing.
             if let mark = launcherIconImage(for: icon) {
                 GeometryReader { geo in
                     mark
@@ -296,9 +346,11 @@ struct PosterImage: View {
                 }
             } else {
                 Text(title)
-                    .font(.geist(17, .semibold, relativeTo: .headline))
+                    .font(.geist(Self.titleSize, .semibold, relativeTo: .footnote))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.8)
                     .padding(8)
             }
         }
@@ -313,6 +365,8 @@ struct LibraryDesktopTile: View {
     let nowPlaying: String?
     let action: () -> Void
 
+    /// A fixed width and at least the card's height: large type makes it taller, never cut.
+    /// VoiceOver reads the dot as Online or Offline.
     var body: some View {
         let m = Metrics.current
         return Button(action: action) {
@@ -343,7 +397,8 @@ struct LibraryDesktopTile: View {
                     .lineLimit(1)
             }
             .padding(m.padding)
-            .frame(width: m.width, height: m.height, alignment: .leading)
+            .frame(width: m.width, alignment: .leading)
+            .frame(minHeight: m.height, idealHeight: m.height)
             #if !os(tvOS)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
@@ -362,6 +417,7 @@ struct LibraryDesktopTile: View {
         .cardHover(RoundedRectangle(cornerRadius: 12, style: .continuous))
         #endif
         .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(isOnline ? L10n.hostcardStatusOnline : L10n.hostcardStatusOffline))
     }
 
     /// Touch and pointer sizes, and 10-foot ones on a TV.

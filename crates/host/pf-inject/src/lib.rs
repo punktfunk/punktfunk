@@ -613,6 +613,25 @@ pub fn uinput_reach_known() -> bool {
     true
 }
 
+/// Whether the box-wide devices this crate makes reach this process's own user: seat0's active
+/// session is this uid's ([`uinput_reach::desk_is_ours`]). Yes where nobody can tell.
+#[cfg(target_os = "linux")]
+pub fn desk_is_ours() -> bool {
+    uinput_reach::desk_is_ours()
+}
+
+/// Whether this login session is on the console, where the virtual HID devices land.
+#[cfg(target_os = "macos")]
+pub fn desk_is_ours() -> bool {
+    hid_input::on_console()
+}
+
+/// The Windows host follows the console session: the box is the principal.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn desk_is_ours() -> bool {
+    true
+}
+
 /// Result of [`uinput_probe`].
 ///
 /// [`pen_supported`] returns a bool, so "module missing" and "not in `input` group" look the

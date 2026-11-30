@@ -50,7 +50,7 @@ struct PunktfunkSessionLiveActivity: Widget {
                     // LARGE full-width action button.
                     VStack(spacing: 10) {
                         HStack {
-                            StatusLine(state: context.state)
+                            StatusLine(state: context.shown)
                             Spacer(minLength: 8)
                         }
                         Spacer(minLength: 0) // any slack height goes here — button hugs the bottom
@@ -64,7 +64,7 @@ struct PunktfunkSessionLiveActivity: Widget {
                 Image(systemName: "play.tv.fill")
                     .foregroundStyle(Color.brand)
             } compactTrailing: {
-                CompactReadout(state: context.state)
+                CompactReadout(state: context.shown)
             } minimal: {
                 Image(systemName: "play.tv.fill")
                     .foregroundStyle(Color.brand)
@@ -92,13 +92,13 @@ private struct LockScreenView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                StatusLine(state: context.state)
+                StatusLine(state: context.shown)
                 Text(context.state.modeLine)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
-            if context.state.stage == .background {
+            if context.shown.stage == .background {
                 EndButton()
             }
         }
@@ -107,6 +107,18 @@ private struct LockScreenView: View {
 }
 
 // MARK: - Shared pieces
+
+extension ActivityViewContext where Attributes == PunktfunkSessionAttributes {
+    /// The state as drawn. A backgrounded session past its deadline (the content's stale date)
+    /// has ended, even when iOS suspended the app before it could say so.
+    var shown: PunktfunkSessionAttributes.ContentState {
+        guard isStale, state.stage == .background else { return state }
+        var ended = state
+        ended.stage = .ending
+        ended.backgroundDeadline = nil
+        return ended
+    }
+}
 
 /// The ticking elapsed-session clock — client-side via `timerInterval`, no per-second push.
 private struct ElapsedClock: View {

@@ -39,12 +39,15 @@ pub fn open() -> hermir::Result<Hermir> {
 }
 
 /// [`open`], with `account`'s profile folder as hermir's home on Windows: a seat account's copies
-/// rather than the session player's. Elsewhere `account` is never given.
+/// rather than the session player's. Elsewhere `account` is never given. Windows fetches on
+/// this host's own token (`Fetch`).
 fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
     #[cfg(not(windows))]
     let _ = account;
     Hermir::open(Options {
         prefix: Some(prefix()),
+        #[cfg(windows)]
+        http: Box::new(Fetch(hermir::Ureq::new())),
         #[cfg(windows)]
         runner: Box::new(AsPlayer),
         #[cfg(windows)]
@@ -125,6 +128,127 @@ impl hermir::Runner for AsPlayer {
     }
 }
 
+/// `BUILTIN\Users`.
+#[cfg(windows)]
+const USERS: &str = "S-1-5-32-545";
+
+/// The service SID of `NT SERVICE\PunktfunkEmulators`: S-1-5-80, then the SHA-1 of the
+/// upper-case name in UTF-16LE as five little-endian words. No service runs under it. Only a
+/// thread [`as_store`] restricts holds it, and the prefix grants it Modify (`grant_store`).
+#[cfg(any(windows, test))]
+const STORE_SID: &str = "S-1-5-80-3906953644-3089366825-1245665305-2930101102-428581851";
+
+/// `run`, which writes into the prefix by path, with no more right there than `BUILTIN\Users`
+/// and `STORE_SID` have, on Windows. A junction a player makes in `app` then reaches only what
+/// a player may write already. Users stays in the set: `app`, and what a player moved into it,
+/// carry only Users' ACE. POSIX runs `run` as it is; the prefix is this user's own.
+fn as_store<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::Result<T> {
+    #[cfg(windows)]
+    return restricted(what, &[USERS, STORE_SID], run);
+    #[cfg(not(windows))]
+    {
+        let _ = what;
+        run()
+    }
+}
+
+/// [`as_store`], plus `NT AUTHORITY\Authenticated Users` and the player signed in to this
+/// host's session: for a RetroArch outside the prefix, whose folder is that player's or one at a
+/// drive's root that every signed-in account may write.
+#[cfg(windows)]
+fn as_player<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::Result<T> {
+    const AUTHENTICATED_USERS: &str = "S-1-5-11";
+    let player = crate::windows::theme::session_sid();
+    let mut sids = vec![USERS, AUTHENTICATED_USERS, STORE_SID];
+    sids.extend(player.as_deref());
+    restricted(what, &sids, run)
+}
+
+/// `run` on this thread restricted to `sids` ([`crate::interactive::as_restricted`]), once the
+/// prefix grants [`STORE_SID`]. A thread that can't be restricted runs nothing.
+#[cfg(windows)]
+fn restricted<T>(
+    what: &str,
+    sids: &[&str],
+    run: impl FnOnce() -> hermir::Result<T>,
+) -> hermir::Result<T> {
+    grant_store();
+    crate::interactive::as_restricted(sids, run).map_err(|e| place(what, format!("{e:#}")))?
+}
+
+/// The prefix grants [`STORE_SID`] Modify, inherited by everything in it. icacls sets the
+/// prefix's ACE before it walks the files under it, so a walk that ran to its end leaves
+/// `.store-granted`. A walk that a host exit cut short leaves no mark and runs again. A file in
+/// `app` that a player closed to SYSTEM keeps its own ACL, and that only warns. Once both hold
+/// this is one descriptor read and one stat.
+#[cfg(windows)]
+fn grant_store() {
+    use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+    /// `(M)` as icacls writes it.
+    const MODIFY: u32 = 0x0013_01BF;
+    let dir = prefix();
+    let done = dir.join(".store-granted");
+    let held = || {
+        crate::windows::registry_ace::rights(&dir.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
+            .is_ok_and(|mask| mask & MODIFY == MODIFY)
+    };
+    if held() && done.is_file() {
+        return;
+    }
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return tracing::warn!(%error, "emulator prefix not created");
+    }
+    let grant = format!("*{STORE_SID}:(OI)(CI)M");
+    let walk = std::process::Command::new(pf_paths::system32("icacls.exe"))
+        .arg(&dir)
+        .args(["/grant", &grant, "/C", "/Q"])
+        .output();
+    if let Ok(Err(error)) = walk.as_ref().map(|_| std::fs::write(&done, b"")) {
+        tracing::warn!(%error, "emulator prefix grant mark not written");
+    }
+    if !walk.is_ok_and(|out| out.status.success()) {
+        let landed = held();
+        tracing::warn!(dir = %dir.display(), landed, "emulator prefix grant did not finish");
+    }
+}
+
+/// hermir's HTTP on this host's own token ([`crate::interactive::as_host`]): a thread
+/// [`as_store`] restricted can't check TLS against the machine's trust store. A download lands
+/// only in the prefix's `.tmp`, which no player reaches.
+#[cfg(windows)]
+struct Fetch(hermir::Ureq);
+
+#[cfg(windows)]
+impl hermir::Http for Fetch {
+    fn get_json(&self, url: &str) -> hermir::Result<serde_json::Value> {
+        on_host(url, || self.0.get_json(url))
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        part: &Path,
+        expected_size: Option<u64>,
+        progress: &dyn hermir::progress::Progress,
+    ) -> hermir::Result<u64> {
+        let tmp = prefix().join(".tmp");
+        if part.parent() != Some(tmp.as_path()) || part.file_name().is_none() {
+            let why = format!("{} is outside {}", part.display(), tmp.display());
+            return Err(place(url, why));
+        }
+        on_host(url, || self.0.download(url, part, expected_size, progress))
+    }
+}
+
+/// `run` as this host ([`Fetch`]); a thread that can't step back runs nothing.
+#[cfg(windows)]
+fn on_host<T>(url: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::Result<T> {
+    crate::interactive::as_host(run).map_err(|e| hermir::Error::Network {
+        op: url.into(),
+        why: format!("{e:#}"),
+    })?
+}
+
 /// Whether this OS has an install channel for `id`; `NotInCatalog` for an unknown id.
 pub fn offered(id: &str) -> hermir::Result<bool> {
     let h = open()?;
@@ -138,8 +262,9 @@ pub fn offered(id: &str) -> hermir::Result<bool> {
 /// Installs (or reinstalls) `id` and makes its folder exist, so the grant that follows has a
 /// directory to land on even when the copy itself is a Flatpak. On a Linux box with seats every
 /// copy is box-wide: a Flatpak through [`install_box_wide`], an AppImage or archive through
-/// [`install_box_archive`]. Players may write in [`home_of`] only, set before hermir writes its
-/// manifests beside it. `progress` hears a download; a box-wide copy reports none.
+/// [`install_box_archive`]. Any other copy installs as [`as_store`] lets it. Players may write
+/// in [`home_of`] only, set before hermir writes its manifests beside it, and again after for
+/// the files the release brought. `progress` hears a download; a box-wide copy reports none.
 pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::Result<Installed> {
     let h = open()?;
     let emulator = h.emulator(id)?;
@@ -148,7 +273,7 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
     let row = match box_flatpak(emulator.entry()).filter(|_| box_wide()) {
         Some(app) => install_box_wide(&h, id, app)?,
         None if box_wide() => install_box_archive(&h, id)?,
-        None => emulator.install(progress)?,
+        None => as_store(id, || emulator.install(progress))?,
     };
     std::fs::create_dir_all(&home).map_err(|e| hermir::Error::Io {
         op: "create",
@@ -160,7 +285,10 @@ pub fn install(id: &str, progress: &dyn hermir::progress::Progress) -> hermir::R
 }
 
 /// Removes the managed copy where its row says it went: a box-wide copy through the seat
-/// supervisor, which purges root's data of a Flatpak and never a person's.
+/// supervisor, which purges root's data of a Flatpak and never a person's. A purge deletes the
+/// emulator's folder whole and never through a link in it. Any other remove opens `app` to
+/// players again first, so a folder moved in with its own ACL is theirs, then runs as
+/// [`as_store`] lets it.
 pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
     let h = open()?;
     let emulator = h.emulator(id)?;
@@ -179,7 +307,11 @@ pub fn remove(id: &str, purge: bool) -> hermir::Result<()> {
             let _lock = h.store().lock()?;
             h.store().forget(id)
         }
-        _ => emulator.remove(purge),
+        _ if purge => emulator.remove(true),
+        _ => {
+            crate::plugins::open_for_players(&home_of(id));
+            as_store(id, || emulator.remove(false))
+        }
     }
 }
 
@@ -302,10 +434,14 @@ pub fn keep_updated() {
 }
 
 /// One pass over the managed copies. A box-wide copy updates through the seat supervisor, any
-/// other copy through hermir. An AppImage or archive waits while a process runs from its folder,
-/// whose files the update replaces; a Flatpak updates beside a running copy. On a Linux box with
-/// seats an archive copy of this account's own moves box-wide, so every seat can play it.
+/// other copy through hermir, an archive through [`update_archive`]. An AppImage or archive waits
+/// while a process runs from its folder, whose files the update replaces; a Flatpak updates
+/// beside a running copy. On a Linux box with seats an archive copy of this account's own moves
+/// box-wide, so every seat can play it. The prefix's grant comes first: its first walk over every
+/// copy must not hold a launch back.
 fn update_all() {
+    #[cfg(windows)]
+    grant_store();
     let h = match open() {
         Ok(h) => h,
         Err(error) => return tracing::warn!(%error, "emulators not checked for updates"),
@@ -337,7 +473,7 @@ fn update_all() {
                 continue;
             }
             _ if box_wide() => update_box_archive(&h, id, &row),
-            _ => emulator.update(&hermir::progress::Quiet),
+            _ => update_archive(id, &emulator),
         };
         let was = row.version.as_deref().unwrap_or("?");
         match updated {
@@ -349,6 +485,22 @@ fn update_all() {
             Err(error) => tracing::warn!(emulator = %id, %error, "emulator not updated"),
         }
     }
+}
+
+/// An archive copy's update, as [`as_store`] lets it. `app` opens to players before, so a
+/// folder moved in with its own ACL is theirs to replace, and after a release lands, so the
+/// files it moved in from `.tmp` are theirs to run.
+fn update_archive(
+    id: &str,
+    emulator: &hermir::EmulatorHandle<'_>,
+) -> hermir::Result<Option<Installed>> {
+    let home = home_of(id);
+    crate::plugins::open_for_players(&home);
+    let updated = as_store(id, || emulator.update(&hermir::progress::Quiet))?;
+    if updated.is_some() {
+        crate::plugins::open_for_players(&home);
+    }
+    Ok(updated)
 }
 
 /// A box-wide Flatpak's update, recorded when the version Flatpak reports moved.
@@ -413,12 +565,26 @@ pub fn cores_dir() -> hermir::Result<Option<PathBuf>> {
         .map(|root| root.join("cores")))
 }
 
-/// A libretro core from the buildbot into that folder; `progress` hears its download.
+/// A libretro core from the buildbot into the cores folder of the RetroArch hermir writes to,
+/// the first it lists, managed first; `progress` hears its download. A folder in the prefix is
+/// written as [`as_store`] lets it, any other as `as_player` does.
 pub fn install_core(
     core: &str,
     progress: &dyn hermir::progress::Progress,
 ) -> hermir::Result<PathBuf> {
-    open()?.install_core(core, progress)
+    let h = open()?;
+    let what = format!("core {core}");
+    #[cfg(windows)]
+    {
+        let first = h.emulator("retroarch")?.copies()?.into_iter().next();
+        if !first
+            .and_then(|copy| copy.config_root)
+            .is_some_and(|root| root.starts_with(prefix()))
+        {
+            return as_player(&what, || h.install_core(core, progress));
+        }
+    }
+    as_store(&what, || h.install_core(core, progress))
 }
 
 /// Whether RetroArch's cores folder `dir` already holds `core`, under the name hermir gives it.
@@ -1264,9 +1430,6 @@ fn prepare_as(
 /// ([`handover::Scratch`]). Any other file is left as it is.
 #[cfg(windows)]
 fn let_player_read(files: &[PathBuf]) {
-    /// `BUILTIN\Users`. A host copy holds game files and no secret, and an installer reads it
-    /// as whoever is signed in.
-    const USERS: &str = "S-1-5-32-545";
     let session = crate::windows::theme::session_sid();
     let copies: Vec<PathBuf> = (handover::scratch_base().canonicalize().ok())
         .into_iter()
@@ -1287,6 +1450,8 @@ fn let_player_read(files: &[PathBuf]) {
         }) else {
             continue;
         };
+        // A host copy holds game files and no secret, and an installer reads it as whoever is
+        // signed in.
         let sid = match copies.iter().any(|c| real.starts_with(c)) {
             true => USERS,
             false => match &session {
@@ -2199,6 +2364,34 @@ pub(crate) mod handover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The service SID of `name`: S-1-5-80, then the SHA-1 of the upper-case name in UTF-16LE
+    /// read as five little-endian words.
+    fn service_sid(name: &str) -> String {
+        let wide: Vec<u8> = (name.to_uppercase().encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let sha1 = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, &wide);
+        let words = sha1
+            .as_ref()
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().expect("four bytes")).to_string());
+        std::iter::once("S-1-5-80".to_string())
+            .chain(words)
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
+    /// Every ACL on the box names this SID, so it is the name's for good. TrustedInstaller's is
+    /// the known answer that checks the derivation.
+    #[test]
+    fn the_store_sid_is_the_service_sid_of_punktfunk_emulators() {
+        assert_eq!(
+            service_sid("TrustedInstaller"),
+            "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+        );
+        assert_eq!(service_sid("PunktfunkEmulators"), STORE_SID);
+    }
 
     /// A Windows launch can't set variables, and in the player's home it needs none.
     #[test]

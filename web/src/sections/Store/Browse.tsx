@@ -1,4 +1,5 @@
 import { AlertTriangle, Ban, Check, Download, Search } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useMemo, useState } from "react";
 import type { CatalogEntry } from "@/api/gen/model";
 import { useGetPluginCatalog } from "@/api/gen/store/store";
@@ -6,7 +7,13 @@ import { pluginIcon } from "@/api/plugins";
 import { useSeat } from "@/api/seat";
 import { installable } from "@/api/store";
 import { QueryState } from "@/components/query-state";
-import { Stagger } from "@/components/stagger";
+import {
+	FADE,
+	ROW,
+	ROW_GAP,
+	Stagger,
+	staggerProps,
+} from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -106,12 +113,15 @@ export const BrowseTab: FC<{
 		<div className="flex flex-col gap-card">
 			<RunnerBanner />
 			{seat?.own === "windows" && (
-				<p className="text-sm text-muted-foreground">
+				<motion.p variants={ROW} className="text-sm text-muted-foreground">
 					{m.seat_own_verified({ name: seat.name })}
-				</p>
+				</motion.p>
 			)}
 
-			<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+			<motion.div
+				variants={ROW}
+				className="flex flex-col gap-3 sm:flex-row sm:items-center"
+			>
 				<div className="relative sm:max-w-xs sm:flex-1">
 					<Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
 					<Input
@@ -126,7 +136,7 @@ export const BrowseTab: FC<{
 				{/* One chip per source, so an operator can see a third-party catalog's entries alone.
 				    Beside the search they take its height. */}
 				{sources.length > 1 && (
-					<div className="flex flex-wrap gap-2">
+					<Stagger gap={ROW_GAP} className="flex flex-wrap gap-2">
 						<Button
 							size="sm"
 							className="sm:h-input-height"
@@ -148,12 +158,15 @@ export const BrowseTab: FC<{
 								{s.name}
 							</Button>
 						))}
-					</div>
+					</Stagger>
 				)}
 				{/* Only offered when it would reveal something — an all-compatible catalog does
 				    not need a filter for the empty set. */}
 				{(hiddenCount > 0 || allPlatforms) && (
-					<div className="flex items-center gap-2 sm:ml-auto">
+					<motion.div
+						variants={FADE}
+						className="flex items-center gap-2 sm:ml-auto"
+					>
 						<Checkbox
 							id="store-all-platforms"
 							checked={allPlatforms}
@@ -165,12 +178,12 @@ export const BrowseTab: FC<{
 						>
 							{m.store_all_platforms()}
 						</Label>
-					</div>
+					</motion.div>
 				)}
-			</div>
+			</motion.div>
 
 			{present.length > 1 && (
-				<div className="flex flex-wrap gap-2">
+				<Stagger gap={ROW_GAP} className="flex flex-wrap gap-2">
 					{[null, ...present].map((g) => (
 						<Button
 							key={g ?? "all"}
@@ -182,7 +195,7 @@ export const BrowseTab: FC<{
 							{g === null ? m.store_category_all() : GROUP_LABEL[g]()}
 						</Button>
 					))}
-				</div>
+				</Stagger>
 			)}
 
 			<QueryState
@@ -210,18 +223,19 @@ export const BrowseTab: FC<{
 					</Card>
 				) : (
 					<div className="@container">
-						{/* `root` because this is a tab panel behind a query — two layers between
-						    it and the page's `<Section>` that decide for themselves when to mount.
-						    Each group's grid inherits its cadence through the plain `<section>`. */}
-						<Stagger root className="flex flex-col gap-8">
+						<Stagger className="flex flex-col gap-8">
 							{shown.map(([g, list]) => (
-								<section key={g} className="flex flex-col gap-3">
-									<h2 className="text-base font-semibold">
+								<motion.section
+									key={g}
+									{...staggerProps()}
+									className="flex flex-col gap-3"
+								>
+									<motion.h2 variants={ROW} className="text-base font-semibold">
 										{GROUP_LABEL[g]()}{" "}
 										<span className="font-normal text-muted-foreground">
 											{list.length}
 										</span>
-									</h2>
+									</motion.h2>
 									<Stagger className="grid grid-cols-1 gap-card @xl:grid-cols-2 @4xl:grid-cols-3">
 										{list.map((entry) => (
 											<StoreCard
@@ -231,7 +245,7 @@ export const BrowseTab: FC<{
 											/>
 										))}
 									</Stagger>
-								</section>
+								</motion.section>
 							))}
 						</Stagger>
 					</div>
@@ -241,7 +255,7 @@ export const BrowseTab: FC<{
 			{/* The ONLY way to the raw-spec install. Deliberately a quiet footer link, not a button on
 			    a card: an unverified install should take a decision, never a stray click. */}
 			{!own && !person && (
-				<div className="text-center">
+				<motion.div variants={ROW} className="text-center">
 					<button
 						type="button"
 						onClick={onInstallSpec}
@@ -249,7 +263,7 @@ export const BrowseTab: FC<{
 					>
 						{m.store_spec_open()}
 					</button>
-				</div>
+				</motion.div>
 			)}
 		</div>
 	);

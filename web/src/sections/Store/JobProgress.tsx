@@ -39,9 +39,13 @@ export interface BatchStep {
  * Container: the in-flight install/uninstall. Polls the job once a second while it runs (the query
  * stops polling itself once the job settles), and refreshes everything the job touched — catalog,
  * installed list, runner state, plugin directory — the moment it finishes.
+ *
+ * Every state renders inside one card, so an "Update all" run's card enters once rather than at
+ * each package.
  */
 export const JobProgressSection: FC<{
-	jobId: string;
+	/** Null between two installs of a run, while the next one has not come back with an id. */
+	jobId: string | null;
 	onDismiss: () => void;
 	/**
 	 * Called once, with the final job, when it reaches `done` or `failed` — how an Update-all run
@@ -69,61 +73,65 @@ export const JobProgressSection: FC<{
 		onSettled?.(final);
 	}, [final, jobId, qc, onSettled]);
 
-	// A job the host can no longer tell us about — it restarted, and jobs live in memory. Rendering
-	// `null` would make the card vanish while the Install buttons stay armed. Say what happened and
-	// offer the way out.
-	if (!job.data) {
-		// Mid-run, "no data yet" is just the first poll of the install we only now started, and
-		// rendering nothing would blink the run's progress off the page between every package.
-		if (!job.isError) return step ? <BatchPendingCard step={step} /> : null;
-		return (
-			<Card className="ring-2 ring-destructive/60">
-				<CardContent className="flex items-start gap-3">
-					<XCircle className="mt-0.5 size-5 shrink-0 text-destructive" />
-					<div className="min-w-0 flex-1">
-						<p className="text-sm font-medium">{m.store_job_lost()}</p>
-						<p className="text-sm text-muted-foreground">
-							{m.store_job_lost_hint()}
-						</p>
-					</div>
-					<Button
-						variant="ghost"
-						size="icon"
-						aria-label={m.store_job_dismiss()}
-						onClick={onDismiss}
-					>
-						<X className="size-4" />
-					</Button>
-				</CardContent>
-			</Card>
-		);
-	}
-	return <JobProgressCard job={job.data} onDismiss={onDismiss} step={step} />;
+	const body = job.data ? (
+		<JobProgress job={job.data} onDismiss={onDismiss} step={step} />
+	) : job.isError ? (
+		// A job the host can no longer tell us about — it restarted, and jobs live in memory.
+		// Rendering nothing would leave the Install buttons armed with no word of what happened.
+		<JobLost onDismiss={onDismiss} />
+	) : step ? (
+		// Mid-run, "no data yet" is the gap between two installs: keep the run's progress up.
+		<BatchPending step={step} />
+	) : null;
+	if (!body) return null;
+	const failed = job.data ? job.data.state === "failed" : job.isError;
+	return (
+		<Card
+			className={failed ? "ring-2 ring-destructive/60" : undefined}
+			aria-live="polite"
+		>
+			<CardContent className="space-y-3">{body}</CardContent>
+		</Card>
+	);
 };
+
+/** The job the host no longer knows, and the way out. */
+const JobLost: FC<{ onDismiss: () => void }> = ({ onDismiss }) => (
+	<div className="flex items-start gap-3">
+		<XCircle className="mt-0.5 size-5 shrink-0 text-destructive" />
+		<div className="min-w-0 flex-1">
+			<p className="text-sm font-medium">{m.store_job_lost()}</p>
+			<p className="text-sm text-muted-foreground">{m.store_job_lost_hint()}</p>
+		</div>
+		<Button
+			variant="ghost"
+			size="icon"
+			aria-label={m.store_job_dismiss()}
+			onClick={onDismiss}
+		>
+			<X className="size-4" />
+		</Button>
+	</div>
+);
 
 /**
  * The gap between two installs of a run: the last one finished, the next has not been accepted yet.
- *
- * It exists so the run never appears to stop. Without it the card unmounts the moment the finished
- * job is let go and comes back a request later, which reads as "it gave up" precisely when the
- * operator is watching to see that it hasn't.
+ * It keeps the run on screen, so the run never reads as stopped while the operator watches it.
  */
-export const BatchPendingCard: FC<{ step: BatchStep }> = ({ step }) => (
-	<Card aria-live="polite">
-		<CardContent className="flex items-start gap-3">
-			<Spinner className="mt-0.5 size-5 shrink-0" />
-			<div className="min-w-0 flex-1">
-				<p className="text-sm font-medium">{m.store_update_all_running()}</p>
-				<p className="text-sm text-muted-foreground">
-					{m.store_update_all_step({ index: step.index, total: step.total })}
-				</p>
-			</div>
-		</CardContent>
-	</Card>
+const BatchPending: FC<{ step: BatchStep }> = ({ step }) => (
+	<div className="flex items-start gap-3">
+		<Spinner className="mt-0.5 size-5 shrink-0" />
+		<div className="min-w-0 flex-1">
+			<p className="text-sm font-medium">{m.store_update_all_running()}</p>
+			<p className="text-sm text-muted-foreground">
+				{m.store_update_all_step({ index: step.index, total: step.total })}
+			</p>
+		</div>
+	</div>
 );
 
-/** The progress card: phase (or outcome), a collapsible log tail, and the failure reason if any. */
-export const JobProgressCard: FC<{
+/** A job's progress: phase (or outcome), the failure reason if any, and a collapsible log tail. */
+const JobProgress: FC<{
 	job: Job;
 	onDismiss: () => void;
 	step?: BatchStep;
@@ -133,91 +141,86 @@ export const JobProgressCard: FC<{
 	const log = job.log.slice(-LOG_TAIL);
 
 	return (
-		<Card
-			className={failed ? "ring-2 ring-destructive/60" : undefined}
-			aria-live="polite"
-		>
-			<CardContent className="space-y-3">
-				<div className="flex items-start gap-3">
-					{running ? (
-						<Spinner className="mt-0.5 size-5 shrink-0" />
-					) : failed ? (
-						<XCircle className="mt-0.5 size-5 shrink-0 text-destructive" />
-					) : (
-						<CheckCircle2 className="mt-0.5 size-5 shrink-0 text-[var(--success)]" />
+		<>
+			<div className="flex items-start gap-3">
+				{running ? (
+					<Spinner className="mt-0.5 size-5 shrink-0" />
+				) : failed ? (
+					<XCircle className="mt-0.5 size-5 shrink-0 text-destructive" />
+				) : (
+					<CheckCircle2 className="mt-0.5 size-5 shrink-0 text-[var(--success)]" />
+				)}
+				<div className="min-w-0 flex-1">
+					<p className="text-sm font-medium">
+						{job.kind === "uninstall"
+							? m.store_job_uninstall({ target: job.target })
+							: m.store_job_install({ target: job.target })}
+					</p>
+					{/* Which package is being installed answers "what is happening"; the step answers
+					    "how much longer", which is the only question a multi-package run adds. */}
+					{step && (
+						<p className="text-xs text-muted-foreground">
+							{m.store_update_all_step({
+								index: step.index,
+								total: step.total,
+							})}
+						</p>
 					)}
-					<div className="min-w-0 flex-1">
-						<p className="text-sm font-medium">
-							{job.kind === "uninstall"
-								? m.store_job_uninstall({ target: job.target })
-								: m.store_job_install({ target: job.target })}
+					<p className="text-sm text-muted-foreground">
+						{running
+							? phaseLabel(job.phase)
+							: failed
+								? m.store_job_failed()
+								: job.kind === "uninstall"
+									? m.store_job_done_uninstall()
+									: m.store_job_done_install()}
+					</p>
+					{running && job.walk && (
+						<p className="break-all text-xs text-muted-foreground">
+							{m.store_job_walk({
+								path: job.walk.path,
+								seconds: job.walk.seconds,
+							})}
 						</p>
-						{/* Which package is being installed answers "what is happening"; the step answers
-						    "how much longer", which is the only question a multi-package run adds. */}
-						{step && (
-							<p className="text-xs text-muted-foreground">
-								{m.store_update_all_step({
-									index: step.index,
-									total: step.total,
-								})}
-							</p>
-						)}
-						<p className="text-sm text-muted-foreground">
-							{running
-								? phaseLabel(job.phase)
-								: failed
-									? m.store_job_failed()
-									: job.kind === "uninstall"
-										? m.store_job_done_uninstall()
-										: m.store_job_done_install()}
-						</p>
-						{running && job.walk && (
-							<p className="break-all text-xs text-muted-foreground">
-								{m.store_job_walk({
-									path: job.walk.path,
-									seconds: job.walk.seconds,
-								})}
-							</p>
-						)}
-					</div>
-					{!running && (
-						<Button
-							variant="ghost"
-							size="icon"
-							aria-label={m.store_job_dismiss()}
-							onClick={onDismiss}
-						>
-							<X className="size-4" />
-						</Button>
 					)}
 				</div>
-
-				{failed && job.error && (
-					<p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-						{job.error}
-					</p>
+				{!running && (
+					<Button
+						variant="ghost"
+						size="icon"
+						aria-label={m.store_job_dismiss()}
+						onClick={onDismiss}
+					>
+						<X className="size-4" />
+					</Button>
 				)}
+			</div>
 
-				{/* The runner is bounced at the end of every successful job, so the plugin's nav entry
-				    (and its UI) takes a moment longer to appear than the job's "done". Say so. */}
-				{job.state === "done" && (
-					<p className="flex items-center gap-2 text-xs text-muted-foreground">
-						<RotateCw className="size-3.5" />
-						{m.store_job_restarting()}
-					</p>
-				)}
+			{failed && job.error && (
+				<p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+					{job.error}
+				</p>
+			)}
 
-				{log.length > 0 && (
-					<details className="group">
-						<summary className="cursor-pointer list-none text-xs text-muted-foreground transition-colors hover:text-foreground">
-							{m.store_job_log()}
-						</summary>
-						<pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 text-left text-xs text-muted-foreground">
-							<code>{log.join("\n")}</code>
-						</pre>
-					</details>
-				)}
-			</CardContent>
-		</Card>
+			{/* The runner is bounced at the end of every successful job, so the plugin's nav entry
+			    (and its UI) takes a moment longer to appear than the job's "done". Say so. */}
+			{job.state === "done" && (
+				<p className="flex items-center gap-2 text-xs text-muted-foreground">
+					<RotateCw className="size-3.5" />
+					{m.store_job_restarting()}
+				</p>
+			)}
+
+			{log.length > 0 && (
+				<details className="group">
+					<summary className="cursor-pointer list-none text-xs text-muted-foreground transition-colors hover:text-foreground">
+						{m.store_job_log()}
+					</summary>
+					<pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-3 text-left text-xs text-muted-foreground">
+						<code>{log.join("\n")}</code>
+					</pre>
+				</details>
+			)}
+		</>
 	);
 };

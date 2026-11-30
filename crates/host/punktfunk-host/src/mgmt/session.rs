@@ -452,8 +452,9 @@ fn not_on_this_plane() -> Response {
 }
 
 /// Who may end which launched game. The operator, the plugin runner and a person on their own
-/// seat host reach every launch; a paired device reaches only its own, and the desk's when it
-/// holds the launch grant and calls from this machine, and nothing once its access expired.
+/// seat host reach every launch; a paired device reaches only its own, and nothing once its
+/// access expired. It reaches the desk's when it could launch there: it holds the launch grant,
+/// calls from this machine and opens the owner's profile ([`desk_owner`]).
 pub(crate) struct GameEnder {
     /// `None` = every device's launches.
     owner: Option<String>,
@@ -480,7 +481,9 @@ impl GameEnder {
                 });
                 Self {
                     owner: fp.map(str::to_string),
-                    desk: loopback && super::downloads::granted(st, fp, GRANT_LAUNCH),
+                    desk: loopback
+                        && super::downloads::granted(st, fp, GRANT_LAUNCH)
+                        && desk_owner(st, fp).1,
                     refused: !live,
                 }
             }

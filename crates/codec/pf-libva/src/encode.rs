@@ -300,10 +300,11 @@ impl Encoder {
 
         let supported_rc = probe[1].value;
         let supported_packed = probe[2].value;
+        let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
         let quality_level = preset(
             matches!(codec, CodecParams::Hevc { .. }),
             entrypoint,
-            crate::node_vendor_id(std::path::Path::new(&display.path)),
+            vendor,
             probe[6].value,
         );
         if let Some(level) = quality_level {
@@ -332,6 +333,7 @@ impl Encoder {
                 let direction = probe[5].value;
                 features.gpb = direction != vahevc::VA_ATTRIB_NOT_SUPPORTED
                     && direction & vahevc::VA_PREDICTION_DIRECTION_BI_NOT_EMPTY != 0;
+                features.exact_size = vendor == Some(PCI_VENDOR_INTEL);
                 Codec::Hevc(HevcParams {
                     common: params,
                     ten_bit,

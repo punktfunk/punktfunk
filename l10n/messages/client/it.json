@@ -535,6 +535,7 @@
 	"ended_lost_reconnecting": "Connessione persa — riconnessione in corso.",
 	"link_home_screen": "Aggiungi alla schermata Home",
 	"link_launcher_file": "Salva file di avvio…",
+	"link_launcher_files": "Salva i file di avvio…",
 	"lib_host_not_saved": "Questo host non è più salvato",
 	"ended_unexpected": "Lo streaming si è interrotto in modo imprevisto",
 	"ended_no_codec": "Il codec {codec} non può essere decodificato su questo dispositivo e non ne è disponibile nessun altro",

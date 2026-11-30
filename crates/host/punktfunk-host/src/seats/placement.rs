@@ -163,10 +163,11 @@ fn watch_landing(seat: Seat) {
     }
 }
 
-/// `seat`'s browser plane as its host's `/webtransport` answers, `None` when it doesn't. Blocking.
+/// `seat`'s browser plane as its host's `/webtransport` answers, `None` when it doesn't within
+/// [`super::STATUS_TIMEOUT`]: the dial holds a session permit while it asks. Blocking.
 fn browser_plane(seat: &Seat) -> Option<serde_json::Value> {
     let call = crate::mgmt::owner::Forwarded::get("webtransport".into());
-    match super::forward(seat, call) {
+    match super::forward_within(seat, call, super::STATUS_TIMEOUT) {
         Some(crate::mgmt::owner::Answer::Reply(200, _, body)) => serde_json::from_slice(&body).ok(),
         _ => None,
     }

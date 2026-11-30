@@ -1,10 +1,12 @@
 import { toast } from "@unom/ui/toast";
 import { AlertTriangle, CloudDownload, Pause } from "lucide-react";
+import { motion } from "motion/react";
 import type { FC } from "react";
 import { isLive, useDownloads, useInstallActions } from "@/api/downloads";
 import type { Download } from "@/api/gen/model/download";
 import type { Install } from "@/api/gen/model/install";
 import { useDialogs } from "@/components/dialogs";
+import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -284,7 +286,8 @@ const InstallControls: FC<{
 	);
 };
 
-/** Every download on the host: live ones first, then the last finished. Hidden when empty. */
+/** Every download on the host: live ones first, then the last finished. Hidden when empty. A
+ * download that starts while the list is open fades in; a poll updates rows in place. */
 export const DownloadsList: FC = () => {
 	const locale = useLocale();
 	const downloads = useDownloads();
@@ -306,7 +309,11 @@ export const DownloadsList: FC = () => {
 					)}
 				</div>
 				{rows.map((d) => (
-					<div key={d.app_id} className="flex flex-col gap-1.5">
+					<motion.div
+						key={d.app_id}
+						variants={ROW}
+						className="flex flex-col gap-1.5"
+					>
 						<div className="flex items-center justify-between gap-3">
 							<p className="min-w-0 truncate text-sm">{d.title}</p>
 							<div className="flex shrink-0 gap-1">
@@ -340,7 +347,7 @@ export const DownloadsList: FC = () => {
 						<p className="text-xs text-muted-foreground">
 							{stateLine(d, locale)}
 						</p>
-					</div>
+					</motion.div>
 				))}
 			</CardContent>
 		</Card>

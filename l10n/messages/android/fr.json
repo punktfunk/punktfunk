@@ -170,6 +170,17 @@
 	"android_already_streaming": "Streaming déjà en cours — terminez d’abord cette session.",
 	"android_launcher_saved": "Fichier de lancement enregistré.",
 	"android_launcher_save_failed": "Impossible d’enregistrer le fichier de lancement.",
+	"android_launcher_files_saved": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} fichier de lancement enregistré.",
+			"n=many": "{count} fichiers de lancement enregistrés.",
+			"n=other": "{count} fichiers de lancement enregistrés."
+		}
+	}],
+	"android_launcher_files_failed": "Impossible d’enregistrer tous les fichiers de lancement.",
+	"android_launcher_files_none": "Les jeux de cet hôte ne sont pas encore chargés sur cet appareil. Ouvrez ses jeux, puis réessayez.",
 	"android_save_dialog_failed": "Impossible d’ouvrir une boîte de dialogue d’enregistrement sur cet appareil.",
 	"android_link_file_unreadable": "Impossible de lire un lien Punktfunk dans ce fichier.",
 	"android_link_pair_first": "Associez-vous d’abord à {host} — un lien ne peut pas établir la confiance.",

@@ -12,6 +12,8 @@
 //! wheel's turns. Finished pointer distances, absolute moves, a finger's scroll, keys and
 //! touches stay with the compositor's protocol. Nothing reaches the mouse until the compositor
 //! has said it reads uinput devices ([`crate::uinput_reach`]); gamescope and a seat never do.
+//! Nothing new reaches it while another user's session holds seat0
+//! ([`crate::uinput_reach::desk_is_ours`]).
 
 use crate::plan::{mouse_op, MouseOp};
 use crate::scroll::WheelAxis;
@@ -190,7 +192,9 @@ struct MouseLayer {
 }
 
 impl MouseLayer {
-    /// Put `ev` on the mouse. `false` leaves it to the compositor's protocol.
+    /// Put `ev` on the mouse. `false` leaves it to the compositor's protocol. The mouse is live
+    /// once the compositor reads it and while seat0 is this user's desk; otherwise it only
+    /// releases the buttons it holds.
     fn take(&mut self, ev: &InputEvent) -> bool {
         let reads = self.reads.load(Ordering::Acquire);
         if reads == READS_NOT {
@@ -199,7 +203,8 @@ impl MouseLayer {
         let Some(mouse) = self.mouse.as_mut() else {
             return false;
         };
-        match mouse_op(ev, reads == READS, &mut self.held) {
+        let live = reads == READS && crate::uinput_reach::desk_is_ours();
+        match mouse_op(ev, live, &mut self.held) {
             Some(MouseOp::Motion { dx, dy, scan }) => mouse.motion(dx, dy, Some(scan)),
             Some(MouseOp::Button { evdev, down }) => mouse.button(evdev, down),
             Some(MouseOp::Wheel { horizontal, q8 }) => mouse.wheel(horizontal, q8),

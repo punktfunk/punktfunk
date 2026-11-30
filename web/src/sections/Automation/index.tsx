@@ -1,6 +1,7 @@
 import Section from "@unom/ui/section";
 import { toast } from "@unom/ui/toast";
 import { Pencil, Plus, Terminal, Trash2, Webhook, Zap } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { type FC, useEffect, useMemo, useState } from "react";
 import { useListPairedClients } from "@/api/gen/clients/clients";
 import { useGetHooks } from "@/api/gen/hooks/hooks";
@@ -12,6 +13,7 @@ import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
 import { SeatScope, SeatTitle } from "@/components/seat-scope";
+import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +21,19 @@ import { apiErrorMessage } from "@/lib/errors";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
 import { HookForm } from "./HookForm";
+
+/** A hook's row key. The list has no ids, so the entry object is the identity: removing a row
+ * leaves the rows after it mounted, and an edit hands its row's key to the new entry. */
+const rowIds = new WeakMap<HookEntry, number>();
+let nextRowId = 0;
+const rowKey = (h: HookEntry): number => {
+	let id = rowIds.get(h);
+	if (id === undefined) {
+		id = nextRowId++;
+		rowIds.set(h, id);
+	}
+	return id;
+};
 
 /** **Automation**, for the owner or a person whose seat has a host of its own. */
 export const SectionAutomation: FC = () => (
@@ -34,12 +49,12 @@ export const AutomationHere: FC = () => {
 	if (!seat?.own) return <Automation />;
 	return (
 		<Section maxWidth={false}>
-			<div className="flex flex-col gap-card">
+			<motion.div variants={ROW} className="flex flex-col gap-card">
 				<SeatTitle title={m.automation_title()} />
 				<p className="max-w-prose text-sm text-muted-foreground">
 					{m.seat_own_automation({ name: seat.name })}
 				</p>
-			</div>
+			</motion.div>
 		</Section>
 	);
 };
@@ -91,12 +106,14 @@ const Automation: FC = () => {
 		if (hooks === null && server) setHooks(server);
 	}, [server, hooks]);
 
-	const list = hooks ?? [];
+	const list = hooks ?? server ?? [];
 	const dirty =
 		hooks !== null && JSON.stringify(hooks) !== JSON.stringify(server ?? []);
 
 	const upsert = (hook: HookEntry) => {
 		if (!editing) return;
+		// The edited hook keeps its row's key, so the row updates in place.
+		if (editing.index >= 0) rowIds.set(hook, rowKey(editing.hook));
 		setHooks((prev) => {
 			const next = [...(prev ?? [])];
 			if (editing.index < 0) next.push(hook);
@@ -132,12 +149,12 @@ const Automation: FC = () => {
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<div className="space-y-1">
+				<motion.div variants={ROW} className="space-y-1">
 					<SeatTitle title={m.automation_title()} />
 					<p className="max-w-prose text-sm text-muted-foreground">
 						{person ? m.person_automation_subtitle() : m.automation_subtitle()}
 					</p>
-				</div>
+				</motion.div>
 
 				<Card>
 					<CardHeader className="flex-row items-center justify-between space-y-0">
@@ -165,94 +182,116 @@ const Automation: FC = () => {
 							error={query.error}
 							refetch={query.refetch}
 						>
-							{list.length === 0 ? (
-								<p className="text-sm text-muted-foreground">
-									{m.automation_empty()}
-								</p>
-							) : (
-								<ul className="flex flex-col gap-2">
-									{list.map((h, i) => (
-										<li
-											// The list is operator-ordered and has no ids; the index IS the identity
-											// here, and rows only move when the operator moves them.
-											key={`${h.on}:${hookAction(h)}:${i}`}
-											className="flex items-start gap-3 rounded-lg border p-3"
-										>
-											{h.webhook ? (
-												<Webhook className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-											) : (
-												<Terminal className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-											)}
-											<div className="min-w-0 flex-1 space-y-1">
-												<div className="flex flex-wrap items-center gap-2">
-													<Badge variant="secondary">{h.on}</Badge>
-													{hookFilterSummary(h, deviceNames) && (
-														<Badge variant="outline">
-															{hookFilterSummary(h, deviceNames)}
-														</Badge>
+							{/* Keyed branches, so the last hook deleted leaves before the empty line comes. */}
+							<AnimatePresence mode="wait">
+								{list.length === 0 ? (
+									<motion.p
+										key="empty"
+										variants={ROW}
+										exit={ROW_EXIT}
+										className="text-sm text-muted-foreground"
+									>
+										{m.automation_empty()}
+									</motion.p>
+								) : (
+									<motion.ul
+										key="list"
+										{...staggerProps(ROW_GAP)}
+										exit={ROW_EXIT}
+										className="flex flex-col gap-2"
+									>
+										<AnimatePresence>
+											{list.map((h, i) => (
+												<motion.li
+													key={rowKey(h)}
+													variants={ROW}
+													exit={ROW_EXIT}
+													className="flex items-start gap-3 rounded-lg border p-3"
+												>
+													{h.webhook ? (
+														<Webhook className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+													) : (
+														<Terminal className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
 													)}
-													{!!h.debounce_ms && (
-														<Badge variant="outline">
-															{m.automation_debounce_badge({
-																ms: h.debounce_ms,
-															})}
-														</Badge>
-													)}
-													{h.elevated && (
-														<Badge variant="outline">
-															{m.automation_elevated_badge()}
-														</Badge>
-													)}
-												</div>
-												<p className="truncate font-mono text-xs text-muted-foreground">
-													{hookAction(h)}
-												</p>
-											</div>
-											<Button
-												variant="ghost"
-												size="icon"
-												aria-label={m.automation_edit()}
-												onClick={() => setEditing({ index: i, hook: h })}
-											>
-												<Pencil className="size-4" />
-											</Button>
-											<Button
-												variant="ghost"
-												size="icon"
-												aria-label={m.automation_delete()}
-												onClick={() => remove(i)}
-											>
-												<Trash2 className="size-4 text-destructive" />
-											</Button>
-										</li>
-									))}
-								</ul>
-							)}
+													<div className="min-w-0 flex-1 space-y-1">
+														<div className="flex flex-wrap items-center gap-2">
+															<Badge variant="secondary">{h.on}</Badge>
+															{hookFilterSummary(h, deviceNames) && (
+																<Badge variant="outline">
+																	{hookFilterSummary(h, deviceNames)}
+																</Badge>
+															)}
+															{!!h.debounce_ms && (
+																<Badge variant="outline">
+																	{m.automation_debounce_badge({
+																		ms: h.debounce_ms,
+																	})}
+																</Badge>
+															)}
+															{h.elevated && (
+																<Badge variant="outline">
+																	{m.automation_elevated_badge()}
+																</Badge>
+															)}
+														</div>
+														<p className="truncate font-mono text-xs text-muted-foreground">
+															{hookAction(h)}
+														</p>
+													</div>
+													<Button
+														variant="ghost"
+														size="icon"
+														aria-label={m.automation_edit()}
+														onClick={() => setEditing({ index: i, hook: h })}
+													>
+														<Pencil className="size-4" />
+													</Button>
+													<Button
+														variant="ghost"
+														size="icon"
+														aria-label={m.automation_delete()}
+														onClick={() => remove(i)}
+													>
+														<Trash2 className="size-4 text-destructive" />
+													</Button>
+												</motion.li>
+											))}
+										</AnimatePresence>
+									</motion.ul>
+								)}
+							</AnimatePresence>
 						</QueryState>
 
-						{dirty && (
-							<div className="flex flex-wrap items-center gap-3 rounded-md bg-[var(--warning)]/10 px-3 py-2">
-								<span className="text-sm font-medium">
-									{m.automation_unsaved()}
-								</span>
-								<div className="ml-auto flex gap-2">
-									<Button
-										variant="outline"
-										size="sm"
-										onClick={() => setHooks(server ?? [])}
-									>
-										{m.display_revert()}
-									</Button>
-									<Button
-										size="sm"
-										disabled={save.isPending}
-										onClick={() => (person ? saveOwn() : setConfirming(true))}
-									>
-										{m.display_save()}
-									</Button>
-								</div>
-							</div>
-						)}
+						<AnimatePresence>
+							{dirty && (
+								<motion.div
+									key="unsaved"
+									variants={ROW}
+									exit={ROW_EXIT}
+									className="flex flex-wrap items-center gap-3 rounded-md bg-[var(--warning)]/10 px-3 py-2"
+								>
+									<span className="text-sm font-medium">
+										{m.automation_unsaved()}
+									</span>
+									<div className="ml-auto flex gap-2">
+										<Button
+											variant="outline"
+											size="sm"
+											onClick={() => setHooks(server ?? [])}
+										>
+											{m.display_revert()}
+										</Button>
+										<Button
+											size="sm"
+											disabled={save.isPending}
+											onClick={() => (person ? saveOwn() : setConfirming(true))}
+										>
+											{m.display_save()}
+										</Button>
+									</div>
+								</motion.div>
+							)}
+						</AnimatePresence>
 					</CardContent>
 				</Card>
 			</div>

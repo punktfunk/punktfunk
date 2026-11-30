@@ -1,5 +1,7 @@
+import { motion } from "motion/react";
 import type { FC } from "react";
 import { useProfileView } from "@/api/seat";
+import { ROW } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { m } from "@/paraglide/messages";
 
@@ -13,12 +15,18 @@ export const SharedNote: FC = () => {
 	if (!view) return null;
 	if (view.person)
 		return (
-			<p className="max-w-prose text-sm text-muted-foreground">
+			<motion.p
+				variants={ROW}
+				className="max-w-prose text-sm text-muted-foreground"
+			>
 				{m.person_shared_note({ owner: view.ownerName })}
-			</p>
+			</motion.p>
 		);
 	return (
-		<p className="max-w-prose text-sm text-muted-foreground">
+		<motion.p
+			variants={ROW}
+			className="max-w-prose text-sm text-muted-foreground"
+		>
 			{view.ownGames
 				? m.profile_view_shared_own({
 						owner: view.ownerName,
@@ -32,6 +40,6 @@ export const SharedNote: FC = () => {
 			>
 				{m.profile_view_open_owner({ owner: view.ownerName })}
 			</Button>
-		</p>
+		</motion.p>
 	);
 };

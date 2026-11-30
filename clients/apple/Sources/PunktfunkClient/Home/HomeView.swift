@@ -1,7 +1,6 @@
 // The home screen: a grid of saved hosts + an "On this network" section of mDNS-discovered
-// hosts, with the add/settings toolbar and the pairing / speed-test / add / settings
-// navigation. The connect logic lives in ContentView (it reads the @AppStorage stream mode) and
-// is passed in as closures.
+// hosts, with its toolbar and the pairing / speed-test / add navigation. The connect
+// logic lives in ContentView (it reads the @AppStorage stream mode) and is passed in as closures.
 
 import PunktfunkKit
 import SwiftUI
@@ -24,9 +23,6 @@ struct HomeView: View {
     @Binding var pairingTarget: StoredHost?
     @Binding var speedTestTarget: StoredHost?
     @Binding var libraryTarget: LibraryTarget?
-    #if !os(macOS)
-    @Binding var showSettings: Bool
-    #endif
     /// Start a session with this host, using the given preset selection — `.inherit` for a plain
     /// card tap (the host's binding), an explicit pick from "Connect with ▸" or a pinned card.
     let connect: (StoredHost, PresetSelection) -> Void
@@ -41,6 +37,7 @@ struct HomeView: View {
     /// Explicit Wake-on-LAN of an offline host — fires the packet and waits for it to come online
     /// (the "Waking…" overlay), without connecting. Routed through ContentView's HostWaker.
     let wake: (StoredHost) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #else
@@ -73,6 +70,8 @@ struct HomeView: View {
     /// A destructive host action awaiting its confirmation.
     @State private var confirmHostAction: PendingHostAction?
     @State private var hostActionResult: (ok: Bool, message: String)?
+    /// "Link copied", a moment over the screen's foot (`DoneLine`).
+    @State private var linkCopied: String?
     // How this device shows its own list. The sort defaults to `.added`, so an update never
     // rearranges anyone's hosts.
     @AppStorage(DefaultsKey.hostSort) private var sortRaw = SettingDefault.hostSort
@@ -110,6 +109,9 @@ struct HomeView: View {
                                 }
                             }
                             .padding()
+                            // Cards slide to their new place when a sort, a group or a host's
+                            // reachability reorders them.
+                            .animation(reduceMotion ? nil : .snappy, value: gridOrder)
                             // Mirror of the action row's focusSection below: an UPWARD move from
                             // the centered buttons must land back in the grid even when no card
                             // sits in the buttons' columns (a lone top-left card, say). The grid
@@ -148,8 +150,10 @@ struct HomeView: View {
                 }
             }
             // A TV's tab bar names the place, so its root carries no title.
-            #if !os(tvOS)
-            .navigationTitle("Punktfunk")
+            #if os(iOS) || os(visionOS)
+            .modifier(TabTitle(L10n.hostsTab, compact: sizeClass == .compact))
+            #elseif os(macOS)
+            .navigationTitle(L10n.hostsTab)
             #endif
             // The host page, from a card's ⓘ or its menu (design/apple-touch-ui-overhaul.md
             // §2.4), and the speed test pushed from it. The Mac opens both in the host's own
@@ -189,12 +193,14 @@ struct HomeView: View {
             #if !os(tvOS)
             .toolbar {
                 #if os(iOS) || os(visionOS)
-                // Adjacent trailing items share one glass pill (the system default).
-                ToolbarItem(placement: .topBarTrailing) { settingsButton }
+                // Arrange and Add in two glass pills: one changes the view, one adds a host. A
+                // touch screen rescans with a pull.
                 if showsArrangeMenu {
                     ToolbarItem(placement: .topBarTrailing) { arrangeMenu }
+                    #if os(iOS)
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+                    #endif
                 }
-                ToolbarItem(placement: .topBarTrailing) { refreshButton }
                 ToolbarItem(placement: .topBarTrailing) { addHostButton }
                 #if os(visionOS)
                 ToolbarItem(placement: .topBarTrailing) { NewWindowButton() }
@@ -268,6 +274,7 @@ struct HomeView: View {
         } message: {
             Text(hostActionResult?.message ?? "")
         }
+        .modifier(DoneLine(line: $linkCopied))
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 360)
         #endif
@@ -278,14 +285,6 @@ struct HomeView: View {
             AddHostSheet { store.add($0) }
         }
         #if os(iOS) || os(visionOS)
-        // SettingsView owns its own NavigationSplitView (sidebar + detail) and Done button, so it
-        // is presented directly — wrapping it in a NavigationStack here would nest a split view in
-        // a stack (double title bars). `settingsSheetSizing()` widens the sheet on iPad for the
-        // two-column layout.
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-                .settingsSheetSizing()
-        }
         // The iPad's host page, laid out like the Mac's host window.
         .sheet(item: $sectionsHost, onDismiss: runHandOff) { host in
             HostSectionsView(hostID: host.id, store: store) { request in
@@ -311,6 +310,12 @@ struct HomeView: View {
             grouping: HostGrouping(rawValue: groupingRaw) ?? .none)
     }
 
+    /// Every card id in the order the grid draws them, bands included: what the grid's motion
+    /// follows.
+    private var gridOrder: [String] {
+        hostGroups.flatMap { [$0.id] + $0.cards.map(\.id) }
+    }
+
     /// Online = answered the last reachability probe. A live advert is deliberately NOT enough:
     /// it is a cache entry a sleeping host keeps alive for up to 75 minutes (`HostStore.isReachable`).
     /// One definition, used by the cards and by the Status grouping alike.
@@ -329,6 +334,8 @@ struct HomeView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.top, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func hostCard(_ host: StoredHost, pinned: StreamPreset?) -> some View {
@@ -344,7 +351,8 @@ struct HomeView: View {
             nowPlaying: nowPlaying.title(for: host))
     }
 
-    /// Everything a card and the host page can do for `host`, run on this grid's sheets.
+    /// Everything a card and the host page can do for `host`, run on this grid's sheets; a copied
+    /// link says so over the grid.
     private func hostActions(for host: StoredHost, pinned: StreamPreset?) -> HostActions {
         HostActions(
             host: host, pinned: pinned, online: isOnline(host), store: store,
@@ -360,7 +368,8 @@ struct HomeView: View {
                 showDetails: { showDetails(host) },
                 runPower: { hostAction($0, on: host) },
                 switchProfile: { profileSwitch.start(host, store: store) },
-                screenRefused: { hostActionResult = (false, $0) }))
+                screenRefused: { hostActionResult = (false, $0) },
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }))
     }
 
     /// The host page: its own window on the Mac, a sheet of sections on the iPad, pushed on the
@@ -404,12 +413,12 @@ struct HomeView: View {
         Task { hostActionResult = await hostPower.invoke(action, on: host) }
     }
 
+    /// The "On this network" header and the discovered hosts under it, on the saved grid's margins.
     private var discoveredSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(L10n.hostsSectionDiscovered, systemImage: "antenna.radiowaves.left.and.right")
-                .font(.geist(15, .semibold, relativeTo: .headline))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal)
+                .font(.geist(Self.discoveredHeaderSize, .semibold, relativeTo: .headline))
+                .accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: gridColumns, spacing: gridSpacing) {
                 ForEach(discoveredUnsaved) { discovered in
                     DiscoveredCardView(
@@ -419,12 +428,18 @@ struct HomeView: View {
             }
         }
         .padding([.horizontal, .bottom])
-        .padding(.top, store.hosts.isEmpty ? 0 : 8)
+        .padding(.top, store.hosts.isEmpty ? 16 : 8)
         // Same reachability contract as the saved grid above — see its focusSection comment.
         #if os(tvOS)
         .focusSection()
         #endif
     }
+
+    #if os(tvOS)
+    private static let discoveredHeaderSize: CGFloat = 24
+    #else
+    private static let discoveredHeaderSize: CGFloat = 17
+    #endif
 
     /// Discovered hosts not already saved (see `HostDiscovery.unsaved` — shared with the gamepad
     /// launcher so both screens classify hosts identically).
@@ -485,65 +500,28 @@ struct HomeView: View {
     /// there is a list to arrange.
     private var showsArrangeMenu: Bool { store.hosts.count > 1 }
 
-    /// Sort and group, as two inline pickers in one menu — both are about the same list, and
-    /// splitting them across two toolbar items would say otherwise. A Vision Pro draws no inline
-    /// picker titles, so there each list sits under its heading (`MenuChoices`), and the button is
-    /// a circle, like its neighbours.
+    /// Sort and group as two submenu rows in one menu — both are about the same list, and
+    /// splitting them across two toolbar items would say otherwise.
     private var arrangeMenu: some View {
         Menu {
-            #if os(visionOS)
             MenuChoices(
                 title: String(localized: L10n.hostsSort),
+                symbol: "arrow.up.arrow.down",
                 choices: HostSort.allCases.map {
                     MenuChoice(label: $0.label, symbol: $0.symbol, tag: $0.rawValue)
                 },
                 selection: $sortRaw)
             MenuChoices(
                 title: String(localized: L10n.hostsGroup),
+                symbol: "rectangle.3.group",
                 choices: HostGrouping.allCases.map {
                     MenuChoice(label: $0.label, symbol: $0.symbol, tag: $0.rawValue)
                 },
                 selection: $groupingRaw)
-            #else
-            Picker(L10n.hostsSort, selection: $sortRaw) {
-                ForEach(HostSort.allCases) { option in
-                    Label(option.label, systemImage: option.symbol).tag(option.rawValue)
-                }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Picker(L10n.hostsGroup, selection: $groupingRaw) {
-                ForEach(HostGrouping.allCases) { option in
-                    Label(option.label, systemImage: option.symbol).tag(option.rawValue)
-                }
-            }
-            .pickerStyle(.inline)
-            #endif
         } label: {
-            Label(L10n.hostsArrange, systemImage: "line.3.horizontal.decrease.circle")
+            Label(L10n.hostsArrange, systemImage: "line.3.horizontal.decrease")
         }
-        #if os(visionOS)
-        // The menu indicator widened it to a capsule.
-        .menuIndicator(.hidden)
-        .buttonBorderShape(.circle)
-        #endif
-        #if os(macOS)
-        // A Menu draws its label in the ACCENT colour where a Button draws it in the label
-        // colour, so next to Add Host and Settings it would stand out. macOS only: on iOS
-        // every toolbar item is accent-tinted, and pinning this one to primary would make it
-        // the odd one out there instead.
-        .tint(.primary)
-        #endif
-    }
-    #endif
-
-    #if !os(macOS)
-    private var settingsButton: some View {
-        Button {
-            showSettings = true
-        } label: {
-            Label(L10n.hostsOpenSettings, systemImage: "gearshape")
-        }
+        .viewOptionsMenuStyle()
     }
     #endif
 
@@ -609,35 +587,98 @@ struct MenuChoice: Identifiable {
     var id: String { tag }
 }
 
-/// A sort or group list in a menu, under its heading. A Vision Pro drops a section's heading over
-/// a picker and repeats it over a submenu, so there the options are checkmark rows of their own.
+/// A sort or group list in a menu: a submenu row showing the current value, with the options
+/// inside. tvOS has no submenus, so there the list sits under its heading.
 struct MenuChoices: View {
     let title: String
+    let symbol: String
     let choices: [MenuChoice]
     @Binding var selection: String
 
     var body: some View {
+        #if os(tvOS)
         Section(title) {
-            #if os(visionOS)
-            ForEach(choices) { choice in
-                Toggle(isOn: Binding(
-                    get: { selection == choice.tag },
-                    set: { if $0 { selection = choice.tag } })
-                ) { label(choice) }
-            }
-            #else
-            Picker(title, selection: $selection) {
-                ForEach(choices) { label($0).tag($0.tag) }
-            }
-            #endif
+            Picker(title, selection: $selection) { options }
         }
+        #else
+        Picker(selection: $selection) {
+            options
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .pickerStyle(.menu)
+        #endif
     }
 
-    @ViewBuilder private func label(_ choice: MenuChoice) -> some View {
-        if let symbol = choice.symbol {
-            Label(choice.label, systemImage: symbol)
-        } else {
-            Text(choice.label)
+    private var options: some View {
+        ForEach(choices) { choice in
+            if let symbol = choice.symbol {
+                Label(choice.label, systemImage: symbol).tag(choice.tag)
+            } else {
+                Text(choice.label).tag(choice.tag)
+            }
         }
     }
 }
+
+extension View {
+    /// The sort/group button sits in the toolbar next to plain buttons and looks like them.
+    func viewOptionsMenuStyle() -> some View {
+        #if os(macOS)
+        // A Menu draws its label in the accent colour; a Button draws it in the label colour.
+        tint(.primary)
+        #elseif os(visionOS)
+        // The menu indicator would widen the button to a capsule.
+        menuIndicator(.hidden).buttonBorderShape(.circle)
+        #else
+        self
+        #endif
+    }
+}
+
+#if !os(tvOS)
+/// A tab root's title: Hosts, Library and the Settings list. On an iOS 26 phone (`compact`, read
+/// by the caller outside any split-view column) it is a leading inline title in the large title's
+/// typeface, so it stays at the left edge when the content scrolls; iOS would center a collapsed
+/// title. Elsewhere it is the system's title.
+struct TabTitle: ViewModifier {
+    let text: LocalizedStringResource
+    let compact: Bool
+
+    init(_ text: LocalizedStringResource, compact: Bool) {
+        self.text = text
+        self.compact = compact
+    }
+
+    /// `compact` switches modifier values, never the view's structure: a size-class change (an
+    /// iPad window resized, a large phone turned) must not rebuild the tab's content.
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content
+                .navigationTitle(text)
+                .toolbarTitleDisplayMode(compact ? .inline : .automatic)
+                .toolbar(removing: compact ? .title : nil)
+                .toolbar {
+                    if compact {
+                        ToolbarItem(placement: .topBarLeading) {
+                            // At its own width: the bar clips it otherwise.
+                            Text(text)
+                                .font(.geist(34, .bold, relativeTo: .largeTitle))
+                                .fixedSize()
+                                // Past this size a long title runs into the toolbar's buttons.
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    }
+                }
+        } else {
+            content.navigationTitle(text)
+        }
+        #else
+        content.navigationTitle(text)
+        #endif
+    }
+}
+#endif

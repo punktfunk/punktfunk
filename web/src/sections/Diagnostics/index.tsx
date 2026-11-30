@@ -1,6 +1,8 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import Section from "@unom/ui/section";
+import { motion } from "motion/react";
 import type { FC } from "react";
+import { ROW } from "@/components/stagger";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
@@ -14,7 +16,7 @@ const SEGMENTS = [
 
 /**
  * Diagnostics: one destination, one segment per tool. The segment is the URL, so a tab is a link
- * and the router decides which one is on.
+ * and the router decides which one is on. Each segment's page staggers its own cards.
  */
 export const SectionDiagnostics: FC = () => {
 	useLocale();
@@ -23,15 +25,19 @@ export const SectionDiagnostics: FC = () => {
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<h1 className="text-2xl font-semibold">{m.nav_diagnostics()}</h1>
+				<motion.h1 variants={ROW} className="text-2xl font-semibold">
+					{m.nav_diagnostics()}
+				</motion.h1>
 				<Tabs value={on ?? ""} activationMode="manual">
-					<TabsList>
-						{SEGMENTS.map((s) => (
-							<TabsTrigger key={s.to} value={s.to} asChild>
-								<Link to={s.to}>{s.label()}</Link>
-							</TabsTrigger>
-						))}
-					</TabsList>
+					<motion.div variants={ROW}>
+						<TabsList>
+							{SEGMENTS.map((s) => (
+								<TabsTrigger key={s.to} value={s.to} asChild>
+									<Link to={s.to}>{s.label()}</Link>
+								</TabsTrigger>
+							))}
+						</TabsList>
+					</motion.div>
 				</Tabs>
 				<Outlet />
 			</div>

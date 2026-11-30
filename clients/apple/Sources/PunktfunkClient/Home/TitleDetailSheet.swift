@@ -22,6 +22,8 @@ struct TitleDetailSheet: View {
     /// The host the title is on, among a TV page's facts.
     var host: StoredHost?
     @Environment(\.dismiss) private var dismiss
+    /// What Copy Link came to, a moment over the sheet's foot.
+    @State private var doneLine: String?
 
     #if os(tvOS)
     // 10-foot sizes. Back closes the page, so it carries no Done.
@@ -38,9 +40,12 @@ struct TitleDetailSheet: View {
     private let actionSpacing: CGFloat = 10
     #endif
 
+    /// The cover and what the title is, its acts right under them, then its description and
+    /// play stats. A TV's page is `tvPage`. Copy Link's done line shows over either.
     var body: some View {
         #if os(tvOS)
         tvPage
+            .modifier(DoneLine(line: $doneLine))
         #else
         NavigationStack {
             ScrollView {
@@ -49,6 +54,7 @@ struct TitleDetailSheet: View {
                         poster
                         info
                     }
+                    actions
                     if let about = game.description, !about.isEmpty {
                         Text(about)
                             .font(.geist(14, relativeTo: .body))
@@ -59,7 +65,6 @@ struct TitleDetailSheet: View {
                             .font(.geist(factSize, relativeTo: .subheadline))
                             .foregroundStyle(.secondary)
                     }
-                    actions
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
@@ -73,6 +78,7 @@ struct TitleDetailSheet: View {
                 }
             }
         }
+        .modifier(DoneLine(line: $doneLine))
         #endif
     }
 
@@ -85,6 +91,8 @@ struct TitleDetailSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: posterRadius, style: .continuous))
     }
 
+    /// Play first, then the heart, Copy Link and End Game as named icons. The heart swaps its
+    /// symbol with a selection tap; Copy Link shows its done line.
     private var actions: some View {
         HStack(spacing: actionSpacing) {
             if let onPlay {
@@ -95,24 +103,35 @@ struct TitleDetailSheet: View {
                         .frame(maxWidth: .infinity)
                         #endif
                 }
-                .buttonStyle(.borderedProminent)
+                .glassProminentButtonStyle()
             }
             if let isFavorite {
+                let name = Text(isFavorite ? L10n.libFavoriteRemove : L10n.libFavoriteAdd)
                 Button(action: onToggleFavorite) {
                     Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel(isFavorite ? L10n.libFavoriteRemove : L10n.libFavoriteAdd)
+                .accessibilityLabel(name)
+                .help(name)
+                .sensoryFeedback(.selection, trigger: isFavorite)
             }
             if let onCopyLink {
-                Button(action: onCopyLink) { Image(systemName: "link") }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel(L10n.hostcardCopyLink)
+                Button {
+                    onCopyLink()
+                    doneLine = String(localized: L10n.hostcardLinkCopied)
+                } label: {
+                    Image(systemName: "link")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(L10n.hostcardCopyLink)
+                .help(Text(L10n.hostcardCopyLink))
             }
             if let onEndGame {
                 Button(role: .destructive, action: onEndGame) { Image(systemName: "xmark.circle") }
                     .buttonStyle(.bordered)
                     .accessibilityLabel(L10n.libEndGame)
+                    .help(Text(L10n.libEndGame))
             }
         }
         #if os(tvOS)
@@ -165,12 +184,14 @@ struct TitleDetailSheet: View {
         .background { backdrop }
     }
 
-    /// The title's wide art, else its cover, blurred and dimmed behind the page.
+    /// The title's wide art, else its cover, blurred and dimmed behind the page. Decoded small:
+    /// a wash shows no detail, and a full-size hero would crowd posters out of memory.
     private var backdrop: some View {
         PosterImage(
             candidates: [game.art.hero, game.art.header].compactMap { $0.flatMap { URL(string: $0) } }
                 + game.art.posterCandidates,
-            title: game.title, loader: artLoader, icon: game.iconToken)
+            title: game.title, loader: artLoader, icon: game.iconToken,
+            drawnSize: CGSize(width: 160, height: 90))
             .aspectRatio(contentMode: .fill)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()

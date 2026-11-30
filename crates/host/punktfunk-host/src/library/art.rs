@@ -25,7 +25,7 @@ use self::posix as plat;
 
 /// 16 MiB. A cover never approaches it; the ceiling is what bounds host memory on a disk read
 /// and on a fetch.
-const MAX_ART_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_ART_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A stored cover is revalidated no more often than this, whatever the CDN's `max-age` says:
 /// revalidation is a network round trip on a client's request path.
@@ -277,13 +277,12 @@ pub(crate) fn users_base() -> Option<PathBuf> {
 /// Canonicalize first so a junction out of the root is resolved before the containment test.
 /// The config-dir exclusion is unconditional even if `PUNKTFUNK_LIBRARY_ART_ROOTS` names it.
 fn art_path_is_confined(path: &Path) -> bool {
-    // Refuse UNC before touching the filesystem: `canonicalize` would itself coerce the host's
-    // machine account into outbound SMB. Any two leading separators — `\\`, `//`, mixed — count:
-    // Windows accepts each form equally.
+    // Refuse a share or a device spelling (`\??\UNC\…`) before touching the filesystem:
+    // `canonicalize` would itself coerce the host's machine account into outbound SMB.
     let lossy = path.to_string_lossy();
-    let bytes = lossy.as_bytes();
-    let is_sep = |c: u8| c == b'\\' || c == b'/';
-    if bytes.len() >= 2 && is_sep(bytes[0]) && is_sep(bytes[1]) {
+    if crate::plugins::netpath::device_path(&lossy)
+        || !crate::plugins::manifest::on_local_disk(path)
+    {
         return false;
     }
     let Ok(real) = path.canonicalize() else {
@@ -1205,8 +1204,10 @@ mod tests {
             "percent-encoded traversal must be refused"
         );
 
-        // UNC is refused before any filesystem hit (outbound SMB auth coercion).
-        assert!(!art_path_is_servable(r"\\attacker\share\a.png"));
+        // A share is refused before any filesystem hit (outbound SMB auth coercion).
+        for share in [r"\\attacker\share\a.png", r"\??\UNC\attacker\share\a.png"] {
+            assert!(!art_path_is_servable(share), "{share}");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);

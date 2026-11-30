@@ -554,6 +554,7 @@
 	"ended_lost_reconnecting": "Verbindung unterbrochen – wird wiederhergestellt.",
 	"link_home_screen": "Zum Startbildschirm hinzufügen",
 	"link_launcher_file": "Starterdatei speichern…",
+	"link_launcher_files": "Starterdateien speichern…",
 	"lib_host_not_saved": "Dieser Host ist nicht mehr gespeichert",
 	"ended_unexpected": "Der Stream wurde unerwartet beendet",
 	"ended_no_codec": "{codec} lässt sich auf diesem Gerät nicht dekodieren, und es gibt keinen anderen Codec",

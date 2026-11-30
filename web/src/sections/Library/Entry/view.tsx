@@ -1,8 +1,10 @@
 import Section from "@unom/ui/section";
+import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import type { OperatorGameEntry } from "@/api/gen/model/operatorGameEntry";
 import { useProfileView } from "@/api/seat";
 import { QueryState } from "@/components/query-state";
+import { ROW, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { apiErrorMessage } from "@/lib/errors";
@@ -23,6 +25,19 @@ export interface PluginTabSpec {
 	title: string;
 	panel: ReactNode;
 }
+
+/**
+ * A tab's cards as one group: the page's next slot when the page opens on it, a cascade of its
+ * own when a switch mounts it.
+ */
+const Panel: FC<{ value: string; children: ReactNode }> = ({
+	value,
+	children,
+}) => (
+	<TabsContent value={value}>
+		<Stagger className="flex flex-col gap-card">{children}</Stagger>
+	</TabsContent>
+);
 
 export type EntryViewProps = TabProps & {
 	header: Omit<EntryHeaderProps, "entry" | "title">;
@@ -60,7 +75,7 @@ export const EntryView: FC<EntryViewProps> = ({
 				{!header.own && <SharedNote />}
 				{!view && <InstallPanel entry={tabProps.entry} />}
 				<Tabs value={active} onValueChange={onTab}>
-					<div className="-mx-1 overflow-x-auto px-1">
+					<motion.div variants={ROW} className="-mx-1 overflow-x-auto px-1">
 						<TabsList>
 							<TabsTrigger value="information">
 								{m.library_entry_tab_information()}
@@ -77,25 +92,21 @@ export const EntryView: FC<EntryViewProps> = ({
 								</TabsTrigger>
 							))}
 						</TabsList>
-					</div>
+					</motion.div>
 					<fieldset disabled={!!header.waiting} className="contents">
-						<TabsContent value="information" className="flex flex-col gap-card">
+						<Panel value="information">
 							<InformationTab {...tabProps} />
-						</TabsContent>
-						<TabsContent value="media" className="flex flex-col gap-card">
+						</Panel>
+						<Panel value="media">
 							<MediaTab {...tabProps} />
-						</TabsContent>
-						<TabsContent value="launch" className="flex flex-col gap-card">
+						</Panel>
+						<Panel value="launch">
 							<LaunchTab {...tabProps} />
-						</TabsContent>
+						</Panel>
 						{plugins.map((p) => (
-							<TabsContent
-								key={p.id}
-								value={p.id}
-								className="flex flex-col gap-card"
-							>
+							<Panel key={p.id} value={p.id}>
 								{p.panel}
-							</TabsContent>
+							</Panel>
 						))}
 					</fieldset>
 				</Tabs>
@@ -137,7 +148,8 @@ export const OwnEntryWait: FC<{
 				/>
 			)}
 			{error ? (
-				<div
+				<motion.div
+					variants={ROW}
 					role="alert"
 					className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm"
 				>
@@ -147,7 +159,7 @@ export const OwnEntryWait: FC<{
 					<Button variant="outline" size="sm" onClick={onRetry}>
 						{m.common_retry()}
 					</Button>
-				</div>
+				</motion.div>
 			) : waiting ? (
 				<DesktopWait line={m.profile_view_desktop_wait_open({ name: who })} />
 			) : (

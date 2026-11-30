@@ -1080,11 +1080,14 @@ impl NativeClient {
     }
 
     /// The device's network path changed: an interface came up, went down or took over the
-    /// default route. Re-picks the socket's source address and sends the host a copy of the
-    /// last feedback, so it follows a roam within a round trip instead of a keep-alive.
+    /// default route. The host gets a copy of the last feedback, so it follows a roam within a
+    /// round trip instead of a keep-alive. On the shared socket that copy waits for the socket
+    /// to re-pick its source address once the path has settled: a VPN applying its settings
+    /// reports a change while its routes are still out.
     pub fn path_changed(&self) {
         if let Some(reconnect) = &*self.shared.reconnect.lock().unwrap() {
             reconnect();
+            return;
         }
         let fb = self.shared.feedback.lock().unwrap().again();
         self.shared.send_feedback(&fb);

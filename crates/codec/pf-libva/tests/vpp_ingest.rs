@@ -511,70 +511,53 @@ fn chroma_is_sited_on_the_left_column() {
     vpp.destroy(&display);
 }
 
-/// Rows below the picture in a macroblock-aligned target: what does a convert leave there?
-/// The encoder codes them and deblocks across the edge, so they must not be stale.
+/// The rows below a picture off the macroblock grid hold whatever the surface held. None of it
+/// may reach the stream: iHD's convert writes them black, and radeonsi's encoder never reads
+/// them. Two sessions that start from different garbage there must code the same bytes.
 #[test]
-#[ignore = "needs a VAAPI device"]
-fn padding_rows_below_the_picture_are_written() {
-    let (w, h, coded_h) = (320u32, 250u32, 256u32);
-    let display = display();
-    let vpp = Vpp::new(&display, w, h, true).expect("VideoProc");
-    let src = display
-        .create_surface(VA_RT_FORMAT_RGB32, Some(VA_FOURCC_BGRA), w, h)
-        .expect("a BGRA surface");
-    let dst = display
-        .create_surface(VA_RT_FORMAT_YUV420, Some(VA_FOURCC_NV12), w, coded_h)
-        .expect("an aligned NV12 surface");
-    // A sentinel the convert has to overwrite.
-    display
-        .map_image(dst, |image, ptr| {
-            for y in 0..usize::from(image.height) {
-                // SAFETY: inside the mapped image, by the driver's own pitches and offsets.
-                unsafe {
-                    let luma = image.offsets[0] as usize + y * image.pitches[0] as usize;
-                    std::ptr::write_bytes(ptr.add(luma), 7, w as usize);
-                    if y % 2 == 0 {
-                        let uv = image.offsets[1] as usize + (y / 2) * image.pitches[1] as usize;
-                        std::ptr::write_bytes(ptr.add(uv), 7, w as usize);
-                    }
+#[ignore = "needs a VAAPI encode device"]
+fn stale_rows_below_the_picture_never_reach_the_stream() {
+    let (w, h) = (320u32, 250u32);
+    let white = [255u8, 255, 255, 255].repeat((w * h) as usize);
+    let hevc = CodecParams::Hevc {
+        ten_bit: false,
+        colour: pf_vaapi::hevc::COLOUR_BT709,
+    };
+    for codec in [CodecParams::H264, hevc] {
+        let streams: Vec<Vec<u8>> = [(0u8, 0u8), (255, 60)]
+            .into_iter()
+            .map(|(luma, chroma)| {
+                let params = SessionParams {
+                    width: w,
+                    height: h,
+                    fps_num: 60,
+                    fps_den: 1,
+                    bitrate_bps: 2_000_000,
+                    slots: 1,
+                    max_num_reorder_frames: 0,
+                    initial_qp: 26,
+                    vbv_frames: 1.0,
+                    full_range: true,
+                };
+                let mut enc = open(params, codec).expect("an encoder");
+                let mut stream = Vec::new();
+                for i in 0..2 {
+                    // Garbage over the whole surface, at least its size; the convert then
+                    // writes the picture.
+                    enc.write_nv12(&[luma; 1 << 20], &[chroma; 1 << 19])
+                        .expect("fill the garbage");
+                    enc.submit_packed(&white, VA_FOURCC_BGRA, w, h, w as usize * 4)
+                        .expect("ingest");
+                    enc.encode(i == 0).expect("encode");
+                    let pic = enc.collect(true).expect("collect").expect("a picture");
+                    stream.extend_from_slice(&pic.bytes);
                 }
-            }
-            Ok(())
-        })
-        .expect("fill the sentinel");
-    display
-        .write_packed(
-            src,
-            &[255, 255, 255, 255].repeat((w * h) as usize),
-            w as usize * 4,
-        )
-        .expect("upload white");
-    vpp.convert(
-        &display,
-        src,
-        (w, h),
-        true,
-        pf_vaapi::hevc::COLOUR_BT709,
-        dst,
-    )
-    .expect("convert");
-    for y in [h as usize - 1, h as usize, coded_h as usize - 1] {
-        println!("row {y}: {:?}", yuv_at(&display, dst, w as usize / 2, y));
-    }
-    near(
-        yuv_at(&display, dst, w as usize / 2, h as usize - 1),
-        (255, 128, 128),
-        "last row",
-    );
-    for y in h as usize..coded_h as usize {
-        let got = yuv_at(&display, dst, w as usize / 2, y);
-        assert_ne!(
-            got,
-            (7, 7, 7),
-            "row {y} kept the sentinel: the convert never wrote it"
+                stream
+            })
+            .collect();
+        assert_eq!(
+            streams[0], streams[1],
+            "{codec:?}: the rows below the picture reached the stream"
         );
     }
-    display.destroy_surface(src);
-    display.destroy_surface(dst);
-    vpp.destroy(&display);
 }

@@ -68,6 +68,8 @@ const REGISTRATIONS: [&str; 2] = [r"SOFTWARE\WOW6432Node\Valve\Steam", r"SOFTWAR
 
 /// The Steam registered machine-wide, when that isn't a seat's copy: a seat's copy rewrites
 /// `InstallPath` to itself whenever it runs. Only for telling the operator where Steam is.
+/// Users can write that key, so a value off a local disk is dropped before any filesystem call.
+/// The rule reads only the text: a link on a local disk that leads to a share is still followed.
 pub(super) fn registered_install() -> Option<PathBuf> {
     REGISTRATIONS
         .into_iter()
@@ -78,7 +80,7 @@ pub(super) fn registered_install() -> Option<PathBuf> {
                 .ok()
         })
         .map(PathBuf::from)
-        .filter(|dir| dir.join("steam.exe").is_file())
+        .filter(|dir| pf_paths::on_local_disk(dir) && dir.join("steam.exe").is_file())
         .find(|dir| !seat_copy(dir))
 }
 
@@ -266,8 +268,9 @@ fn delete_tree(hive: &RegKey, path: &str) {
 
 /// The copy for `account`, signed in to `session`, when the box has Steam and the seat has none
 /// yet, then its library list and its launchers, and with `share` the owner's shortcuts
-/// ([`share_shortcuts`]). The files are written as that user: the profile is theirs, and SYSTEM
-/// writing into a folder its user controls could be steered elsewhere through a junction.
+/// ([`share_shortcuts`]). The seat's files are probed, read and written as that user: the
+/// profile is theirs, and SYSTEM opening a path in a folder its user controls could be steered
+/// elsewhere through a junction. A copy whose probe fails counts as not made yet.
 pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: bool) {
     let (Some(src), Some(exe)) = (box_install(), seat_exe(account)) else {
         return;
@@ -275,7 +278,13 @@ pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: boo
     let Some(dst) = exe.parent().map(Path::to_path_buf) else {
         return;
     };
-    let copied = exe.is_file();
+    // `as_user` needs a thread of its own; this one goes on to start processes as SYSTEM.
+    let copied = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("seat-steam-probe".into())
+            .spawn_scoped(s, || as_user(session, |_| exe.is_file()).unwrap_or(false))
+            .is_ok_and(|probe| probe.join().unwrap_or(false))
+    });
     if copied {
         ensure_launchers(account, seat_id, &exe);
     }
@@ -715,22 +724,33 @@ const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] in turn.
 static SEAT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
-/// One owner's shortcut a seat may get: its entry, and each grid art file by name, opened as
-/// SYSTEM and not yet read. A handle keeps the access it was opened with, so
-/// [`place_shortcuts`] reads the file through it while it runs as the seat's user.
+/// One owner's shortcut a seat may get: its entry, and each grid art file by name, opened as the
+/// seat's user and not yet read. [`place_shortcuts`] reads each file through its handle.
 struct Owned {
     entry: shortcuts::Fields,
     art: Vec<(String, std::fs::File)>,
 }
 
-/// The box owner's shortcuts that seat `seat_id`, signed in to `session`, can start, into each
-/// account of its Steam copy at `dst`, and their appids into the box's [`shortcuts::SEAT_FILE`].
-/// SYSTEM reads the owner's files and the catalog; the seat's own are written as its user, and
-/// only a shortcut whose program that user can open goes in. Steam reads the file at its start
-/// and rewrites it only when a shortcut changes or starts, so a Steam running now gets them next.
+/// The box owner's shortcuts that seat `seat_id`, signed in to `session`, can start, into the
+/// accounts of its Steam copy at `dst`, and their appids into the box's [`shortcuts::SEAT_FILE`].
+/// SYSTEM reads the catalog and the box's list. The owner's files are read, and the seat's files
+/// written, as the seat's user: the bytes reach that user, so a link in the Users-writable
+/// `userdata` reaches only what the seat could open. The owner's files are opened before the
+/// list's lock is taken. Steam reads the file at its start and rewrites it only when a shortcut
+/// changes or starts, so a Steam running now gets them next.
 fn share_shortcuts(session: u32, src: &Path, dst: &Path, seat_id: &str) {
     let config = pf_paths::config_dir();
-    let owned = owner_shortcuts(src, &config);
+    let catalog = read_capped(&config.join("library.json"), MAX_CATALOG_BYTES);
+    let scanners = read_capped(&config.join("library-scanners.json"), MAX_STEAM_FILE_BYTES);
+    let off = shortcuts::off_sources(&scanners.ok().flatten().unwrap_or_default());
+    let listed = shortcuts::listed(&catalog.ok().flatten().unwrap_or_default(), &off);
+    let owned = match as_user(session, |_| owner_shortcuts(src, &listed)) {
+        Ok(owned) => owned,
+        Err(error) => {
+            tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
+            return;
+        }
+    };
     let list = config.join(shortcuts::SEAT_FILE);
     let _turn = SEAT_FILE_LOCK
         .lock()
@@ -761,14 +781,11 @@ fn share_shortcuts(session: u32, src: &Path, dst: &Path, seat_id: &str) {
     tracing::info!(seat = seat_id, shared = ours.len(), "seat shortcuts shared");
 }
 
-/// Every shortcut the box's catalog lists from a source left on, from each account of the box's
-/// Steam at `src`, the first of an appid kept, with its grid art opened but not read. An art file
-/// over [`MAX_STEAM_FILE_BYTES`] is left out.
-fn owner_shortcuts(src: &Path, config: &Path) -> Vec<Owned> {
-    let catalog = read_capped(&config.join("library.json"), MAX_CATALOG_BYTES);
-    let scanners = read_capped(&config.join("library-scanners.json"), MAX_STEAM_FILE_BYTES);
-    let off = shortcuts::off_sources(&scanners.ok().flatten().unwrap_or_default());
-    let listed = shortcuts::listed(&catalog.ok().flatten().unwrap_or_default(), &off);
+/// As the seat's user: every shortcut whose appid is in `listed`, the catalog's from sources left
+/// on, from each account of the box's Steam at `src`, with its grid art opened but not read. The
+/// first entry of an appid whose program this user can open ([`opens`]) is kept. An art file over
+/// [`MAX_STEAM_FILE_BYTES`] is left out.
+fn owner_shortcuts(src: &Path, listed: &BTreeSet<u32>) -> Vec<Owned> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for account in std::fs::read_dir(src.join("userdata"))
@@ -789,9 +806,10 @@ fn owner_shortcuts(src: &Path, config: &Path) -> Vec<Owned> {
             let Some(id) = shortcuts::appid(&entry).filter(|id| listed.contains(id)) else {
                 continue;
             };
-            if !seen.insert(id) {
+            if seen.contains(&id) || !opens(&entry) {
                 continue;
             }
+            seen.insert(id);
             let art = shortcuts::art_names(id)
                 .filter_map(|name| {
                     let file = std::fs::File::open(config.join("grid").join(&name)).ok()?;
@@ -805,22 +823,23 @@ fn owner_shortcuts(src: &Path, config: &Path) -> Vec<Owned> {
     out
 }
 
-/// As the seat's user: the shortcuts of `owned` it can start, merged into each account of the
-/// copy at `dst` that has signed in, with their art. The appids the box has in any of them.
+/// As the seat's user: the shortcuts of `owned`, merged into each account of the copy at `dst`
+/// that [`shortcuts::seat_accounts`] picks and that has a `config` folder, with their art. The
+/// appids the box has in any of them.
 ///
 /// Only the art of an appid the merge put in the account is read. Each file is read through its
 /// handle, written when the seat's copy differs, and dropped before the next, so one file's bytes
 /// are held at a time.
 fn place_shortcuts(dst: &Path, owned: &[Owned], before: &BTreeSet<u32>) -> BTreeSet<u32> {
-    let reachable: Vec<&Owned> = owned.iter().filter(|o| opens(&o.entry)).collect();
-    let entries: Vec<shortcuts::Fields> = reachable.iter().map(|o| o.entry.clone()).collect();
+    let entries: Vec<shortcuts::Fields> = owned.iter().map(|o| o.entry.clone()).collect();
+    let userdata = dst.join("userdata");
+    let folders = (std::fs::read_dir(&userdata).into_iter().flatten().flatten())
+        .filter_map(|account| account.file_name().into_string().ok())
+        .collect();
+    let login_users = read_list(&dst.join("config").join("loginusers.vdf")).unwrap_or_default();
     let mut ours = BTreeSet::new();
-    for account in std::fs::read_dir(dst.join("userdata"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let config = account.path().join("config");
+    for account in shortcuts::seat_accounts(folders, &login_users) {
+        let config = userdata.join(account).join("config");
         if !config.is_dir() {
             continue;
         }
@@ -841,8 +860,8 @@ fn place_shortcuts(dst: &Path, owned: &[Owned], before: &BTreeSet<u32>) -> BTree
             continue;
         }
         let placed =
-            |o: &&&Owned| shortcuts::appid(&o.entry).is_some_and(|id| merged.ours.contains(&id));
-        for (name, file) in reachable.iter().filter(placed).flat_map(|o| &o.art) {
+            |o: &&Owned| shortcuts::appid(&o.entry).is_some_and(|id| merged.ours.contains(&id));
+        for (name, file) in owned.iter().filter(placed).flat_map(|o| &o.art) {
             let Ok(bytes) = read_opened(file, MAX_STEAM_FILE_BYTES) else {
                 continue;
             };
@@ -861,14 +880,22 @@ fn place_shortcuts(dst: &Path, owned: &[Owned], before: &BTreeSet<u32>) -> BTree
     ours
 }
 
-/// Whether this thread's user can open the program `entry` starts. Steam keeps it quoted.
+/// Whether this thread's user can open the program `entry` starts. Steam keeps it quoted. A
+/// [`device_path`] is refused unopened: a named pipe's server gets the opener's token.
 fn opens(entry: &shortcuts::Fields) -> bool {
     let Some(shortcuts::Value::Str(exe)) = shortcuts::field(entry, "exe") else {
         return false;
     };
     let exe = String::from_utf8_lossy(exe);
-    let path = Path::new(exe.trim().trim_matches('"'));
-    path.is_absolute() && std::fs::File::open(path).is_ok()
+    let exe = exe.trim().trim_matches('"');
+    let path = Path::new(exe);
+    !device_path(exe) && path.is_absolute() && std::fs::File::open(path).is_ok()
+}
+
+/// `\\.\` or `\\?\`, with either slash: a path into the device namespace, pipes included.
+fn device_path(path: &str) -> bool {
+    let lead = path.get(..4).unwrap_or_default().replace('/', "\\");
+    lead == r"\\.\" || lead == r"\\?\"
 }
 
 /// `path`'s bytes: `Ok(None)` when it isn't there, an error when it can't be read or runs over
@@ -904,8 +931,9 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temp, path)
 }
 
-/// A Steam library list is a few kilobytes. The seat's copy is the seat user's to write, and
-/// the service parses it whole: one over this reads as no list and is written afresh.
+/// A Steam library list or `loginusers.vdf` is a few kilobytes. The seat's copy is the seat
+/// user's to write, and the service parses it whole: one over this reads as no list, and a library
+/// list is then written afresh.
 const MAX_LIST_BYTES: u64 = 1024 * 1024;
 
 /// `file`'s text, `None` when it is missing, unreadable or over [`MAX_LIST_BYTES`].
@@ -937,4 +965,29 @@ fn list_libraries(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_device_path_is_never_a_shortcut_program() {
+        for device in [
+            r"\\.\pipe\x",
+            "//./pipe/x",
+            r"\/.\pipe\x",
+            r"\\?\C:\x.exe",
+            r"\\?\UNC\s\x",
+        ] {
+            assert!(super::device_path(device), "{device}");
+        }
+        for plain in [
+            r"C:\Games\x.exe",
+            r"\\server\share\x.exe",
+            r"\??\C:\x.exe",
+            "",
+            "aéé",
+        ] {
+            assert!(!super::device_path(plain), "{plain}");
+        }
+    }
 }

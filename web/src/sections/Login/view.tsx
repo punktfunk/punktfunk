@@ -1,5 +1,3 @@
-import { ease } from "@unom/style";
-import { motion } from "motion/react";
 import type { FC } from "react";
 import { DocsLink } from "@/components/docs-link";
 import Logo from "@/components/logo";
@@ -23,15 +21,12 @@ export const LoginView: FC<{
 }> = ({ action, error, busy }) => {
 	const locale = useLocale();
 	return (
+		// CSS, not motion: the form works before hydration, so it must be visible before JS runs.
 		<div className="flex flex-col min-h-screen items-center justify-center p-6">
-			<motion.div
-				transition={ease.quint(0.9).out}
-				variants={{ enter: { scale: 1, y: 0 }, from: { scale: 0, y: 100 } }}
-				className="mb-8 flex w-[120px]"
-			>
+			<div className="mb-8 flex w-[120px] animate-in fade-in zoom-in-50 slide-in-from-bottom-12 fill-mode-both duration-900 ease-(--ease-out-quint)">
 				<Logo />
-			</motion.div>
-			<Card className="w-full max-w-sm h-fit grow-0">
+			</div>
+			<Card className="w-full max-w-sm h-fit grow-0 animate-in fade-in zoom-in-90 fill-mode-both delay-150 duration-700 ease-(--ease-out-quint)">
 				<CardHeader className="items-start text-left">
 					<CardTitle className="text-xl">{m.login_title()}</CardTitle>
 					<p className="text-sm text-muted-foreground">

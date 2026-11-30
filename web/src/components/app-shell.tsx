@@ -15,7 +15,7 @@ import { BrandMark } from "@/components/brand-mark";
 import { CommandPalette, PaletteButton } from "@/components/command-palette";
 import { ProfileAvatar } from "@/components/profile-avatar";
 import { QueryState } from "@/components/query-state";
-import { ROW, Stagger, staggerProps } from "@/components/stagger";
+import { capped, ROW, Stagger, staggerProps } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Wordmark } from "@/components/wordmark";
 import { apiErrorCode } from "@/lib/errors";
@@ -76,7 +76,7 @@ const SHEET: Variants = {
 			type: "spring",
 			bounce: 0,
 			duration: 0.35,
-			delayChildren: stagger(0.03, { startDelay: 0.05 }),
+			delayChildren: (i: number) => 0.05 + capped(0.03)(i),
 		},
 	},
 	exit: { opacity: 0, y: 16, transition: { duration: 0.15 } },
@@ -166,11 +166,10 @@ function Sidebar() {
 			{MANAGE.map((n) => (
 				<SidebarLink key={n.to} entry={n} />
 			))}
-			{/* Its own group, driving itself: the pins come from the plugins query and land after
-			    the nav above them has finished arriving, so they get their own cadence on arrival
-			    rather than a slot in a cascade that is over. */}
+			{/* Its own group: pins that arrive with the nav follow it, and pins the plugins query
+			    brings later rise in their own cadence. */}
 			{pinned.length > 0 && (
-				<Stagger root className="flex flex-col gap-1">
+				<Stagger className="flex flex-col gap-1">
 					<GroupLabel>{m.nav_group_pinned()}</GroupLabel>
 					{pinned.map((p) => (
 						<PluginLink
@@ -309,7 +308,7 @@ function MobileNav() {
 						onClick={close}
 						initial={{ opacity: 0 }}
 						animate={{ opacity: 1 }}
-						exit={{ opacity: 0 }}
+						exit={{ opacity: 0, transition: { duration: 0.15 } }}
 					/>
 				)}
 			</AnimatePresence>
@@ -413,7 +412,7 @@ function TabIcon({
 				<motion.span
 					layoutId="tab-pill"
 					className="absolute inset-0 rounded-full bg-primary/15"
-					transition={{ type: "spring", bounce: 0.2, duration: 0.4 }}
+					transition={{ type: "spring", bounce: 0, duration: 0.4 }}
 				/>
 			)}
 			<span className="relative">{children}</span>
@@ -431,9 +430,12 @@ function MoreGroup({
 	return (
 		<div className="border-b last:border-0">
 			{label && (
-				<p className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground/70">
+				<motion.p
+					variants={ROW}
+					className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground/70"
+				>
 					{label}
-				</p>
+				</motion.p>
 			)}
 			<ul className={label ? undefined : "pt-2"}>{children}</ul>
 		</div>
@@ -630,7 +632,12 @@ export function PersonFrame({
 				<header className="flex items-center gap-3 border-b bg-card/40 px-4 py-2.5 sm:hidden">
 					<BrandMark className="size-6 shrink-0" />
 					{me && (
-						<>
+						<motion.div
+							initial="from"
+							animate="enter"
+							variants={ROW}
+							className="flex min-w-0 flex-1 items-center gap-3"
+						>
 							<ProfileAvatar
 								profile={avatarOf(me)}
 								className="size-7 text-xs"
@@ -638,7 +645,7 @@ export function PersonFrame({
 							<span className="min-w-0 flex-1 truncate text-sm font-medium">
 								{me.name}
 							</span>
-						</>
+						</motion.div>
 					)}
 					<Button
 						variant="ghost"
@@ -706,10 +713,16 @@ const avatarOf = (me: PersonMe) => ({
 	avatar: me.avatar,
 });
 
-/** Whose console: their picture, their name, and the computer's. At icon width the picture alone. */
+/**
+ * Whose console: their picture, their name, and the computer's. At icon width the picture alone.
+ * It arrives with the person, after the frame, so it drives its own entrance.
+ */
 function Identity({ me }: { me: PersonMe }) {
 	return (
-		<div
+		<motion.div
+			initial="from"
+			animate="enter"
+			variants={ROW}
 			title={me.name}
 			className="flex items-center justify-center gap-3 rounded-lg lg:justify-start lg:bg-muted/60 lg:p-2.5"
 		>
@@ -720,6 +733,6 @@ function Identity({ me }: { me: PersonMe }) {
 					<p className="truncate text-xs text-muted-foreground">{me.host}</p>
 				)}
 			</div>
-		</div>
+		</motion.div>
 	);
 }

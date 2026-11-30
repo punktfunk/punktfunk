@@ -337,6 +337,7 @@ struct StreamBadgeStack: View {
         .animation(.easeOut(duration: 0.2), value: model.notices.motionUnreachable.value)
         .animation(.easeOut(duration: 0.2), value: model.notices.sc2Captured.isShown)
         .animation(.easeOut(duration: 0.2), value: model.notices.sc2Refused.isShown)
+        .animation(.easeOut(duration: 0.2), value: model.notices.touchFallback.isShown)
         .animation(.easeOut(duration: 0.6), value: model.notices.exitHint.isShown)
         .animation(.easeOut(duration: 0.2), value: model.notices.vrrWarning)
     }

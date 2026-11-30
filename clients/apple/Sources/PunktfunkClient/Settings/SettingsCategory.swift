@@ -1,5 +1,5 @@
 // SettingsView's navigation and presentation helpers: the settings categories (the iPhone, iPad
-// and Apple TV sidebars) and the iPad sheet sizing.
+// and Apple TV sidebars) and the iPad sheet sizing for split-view pages.
 
 import PunktfunkKit
 import SwiftUI
@@ -60,11 +60,9 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
 #if os(iOS) || os(visionOS)
 extension View {
-    /// Present the settings sheet large on iPad and Vision Pro so the NavigationSplitView has room
-    /// for its sidebar + detail — a default form sheet is too narrow and the split view would
-    /// collapse to the iPhone push list. No-op on iPhone (the standard sheet is already right) and
-    /// on iOS 17 (no `presentationSizing` — it falls back to the default sheet, which still
-    /// degrades cleanly to the push list).
+    /// Present a sheet of sections large on iPad and Vision Pro, so its split view has room for
+    /// the sidebar beside the page: a default form sheet collapses it to the iPhone push list.
+    /// No-op on iPhone and on iOS 17 (no `presentationSizing`), where the push list is right.
     @ViewBuilder
     func settingsSheetSizing() -> some View {
         let idiom = UIDevice.current.userInterfaceIdiom
