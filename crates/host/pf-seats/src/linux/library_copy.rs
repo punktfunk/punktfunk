@@ -21,6 +21,7 @@ use crate::model::SeatId;
 use rustix::fs::{AtFlags, Mode};
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
@@ -441,7 +442,8 @@ pub(super) fn sync_flat_dir(
 /// Copies each file of `src` with a safe name into `copies`, and drops every copy whose source
 /// is gone or isn't such a file. A file takes at most `max` bytes and what `budget` has left of
 /// its bytes; each name `src` lists takes one of its names ([`names_within`]). Once the pass's
-/// rewrites are spent, a changed file within those limits keeps its last copy.
+/// rewrites are spent, a changed file within those limits keeps its last copy. A copy refused
+/// for growing past `max` while it was written spends `max` of the pass's rewrite bytes.
 fn sync_files(
     src: Option<&OwnedFd>,
     copies: &OwnedFd,
@@ -457,7 +459,14 @@ fn sync_files(
             let max = max.min(budget.bytes.get());
             // A link, a second link or an entry over `max` is skipped, not copied and not fatal.
             let kept = if budget.rewrite.get() > 0 {
-                sync_file(Some(src), copies, &name, reader, max).ok()
+                let copied = sync_file(Some(src), copies, &name, reader, max);
+                if copied
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == ErrorKind::InvalidData)
+                {
+                    budget.rewrite.set(budget.rewrite.get().saturating_sub(max));
+                }
+                copied.ok()
             } else {
                 matches!(safe_open::file_at(src, &name, max), Ok(Some(_))).then_some(false)
             };
@@ -1020,5 +1029,29 @@ pub(super) mod tests {
 
         sync(10, 9, 100);
         assert_eq!(listing(&dst).len(), 2, "the third file is past the bytes");
+    }
+
+    #[test]
+    fn a_copy_that_outgrows_its_size_spends_the_rewrites() {
+        // A /proc file stats at zero bytes and reads more, as a file grown during its copy does.
+        let from = safe_open::dir(Path::new("/proc/sys/kernel/random")).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let to = safe_open::dir(temp.path()).unwrap();
+        let rewrite = Cell::new(100);
+        let budget = Budget {
+            names: Cell::new(64),
+            bytes: Cell::new(100),
+            rewrite: &rewrite,
+        };
+        let reader = Reader::group(own_gid(temp.path()));
+        // Each of these files reads at least a digit and a newline.
+        sync_files(Some(&from), &to, reader, 1, &budget).unwrap();
+        let kept = listing(temp.path());
+        assert!(kept.is_empty(), "a copy past 1 byte is not kept: {kept:?}");
+        assert!(
+            rewrite.get() <= 98,
+            "each refused copy spent 1: {}",
+            rewrite.get()
+        );
     }
 }
