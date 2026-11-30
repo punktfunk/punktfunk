@@ -212,11 +212,14 @@ final class PresentFlight: @unchecked Sendable {
         /// The pool slot: three surfaces recur while the drawable IDs count up.
         let surface: UInt32
         let vendAt: CFTimeInterval, deadline: CFTimeInterval, target: CFTimeInterval
-        /// `-` untouched, `X` expired, `S` skipped, `I` issued, `F` render failed.
+        /// `-` untouched, `X` expired, `S` skipped, `I` issued, `F` render failed, `R` presented
+        /// untouched (its surface's present was still queued).
         var fate: Character = "-"
         var fateAt: CFTimeInterval = 0
         /// The decoded frame's surface an issued present samples; 0 without one.
         var source: UInt32 = 0
+        /// When `present()` went out.
+        var presentAt: CFTimeInterval?
         var gpu: (start: CFTimeInterval, end: CFTimeInterval)?
         /// Set by the presented handler: glass past the target, or dropped.
         var seenAt: CFTimeInterval?
@@ -228,9 +231,8 @@ final class PresentFlight: @unchecked Sendable {
 
     func vend(_ v: VendedDrawable) {
         vend(
-            id: v.drawable.flightID,
-            surface: v.drawable.texture.iosurface.map { IOSurfaceGetID($0) } ?? 0,
-            at: v.vendAt, deadline: v.deadline, target: v.target)
+            id: v.drawable.flightID, surface: v.surface, at: v.vendAt, deadline: v.deadline,
+            target: v.target)
     }
 
     func vend(
@@ -247,6 +249,10 @@ final class PresentFlight: @unchecked Sendable {
     func fate(_ id: Int, _ fate: Character, source: UInt32 = 0) {
         let now = CACurrentMediaTime()
         update(id) { $0.fate = fate; $0.fateAt = now; $0.source = source }
+    }
+
+    func presentCall(_ id: Int, at: CFTimeInterval) {
+        update(id) { $0.presentAt = at }
     }
 
     func gpu(_ id: Int, start: CFTimeInterval, end: CFTimeInterval) {
@@ -266,7 +272,8 @@ final class PresentFlight: @unchecked Sendable {
     }
 
     /// One line per vend, oldest first, and the record starts over. `vendMs` and `seenMs` count
-    /// back from now, `fate` from the vend, `gpuMs` from the deadline (positive after it).
+    /// back from now, `fate` from the vend, `presMs` and `gpuMs` from the deadline (positive
+    /// after it).
     func drain(_ why: String) -> [String] {
         lock.lock()
         let all = vends
@@ -287,6 +294,7 @@ final class PresentFlight: @unchecked Sendable {
                 + " vendMs=\(ms(v.vendAt - now)) dlMs=\(ms(v.deadline - v.vendAt))"
                 + " tgtMs=\(ms(v.target - v.vendAt)) src=\(v.source)"
                 + " fate=\(v.fate)@\(v.fate == "-" ? "na" : ms(v.fateAt - v.vendAt))"
+                + " presMs=\(v.presentAt.map { ms($0 - v.deadline) } ?? "na")"
                 + " gpuMs=\(gpu ?? "na") glass=\(glass)"
         }
     }
