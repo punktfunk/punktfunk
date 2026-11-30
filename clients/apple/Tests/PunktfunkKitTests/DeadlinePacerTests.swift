@@ -635,6 +635,41 @@ final class DeadlineSelectorTests: XCTestCase {
         XCTAssertTrue(flight.drain("stall").isEmpty, "a drain starts the record over")
     }
 
+    /// The 14:16 freeze on 2026-11-30: surface 62 presented for T+32.8 ms came back at T+16.7.
+    func testAVendOfASurfaceStillQueuedForGlassIsCaught() {
+        let presented = PresentedSurfaces()
+        let period = 1.0 / 60, t = 100.0
+        presented.note(30, target: t - 0.0006) // on glass from T-0.6 ms
+        presented.note(59, target: t + 0.0161) // queued for the next flip
+        presented.note(62, target: t + 0.0328) // queued behind it
+        XCTAssertEqual(
+            presented.standing(of: 30, vendAt: t + 0.0167, period: period), .free,
+            "the steady vend: 30 left glass at T+16.1")
+        if case .queued(let ahead) = presented.standing(of: 62, vendAt: t + 0.0167, period: period) {
+            XCTAssertEqual(ahead, 0.0161, accuracy: 0.0001)
+        } else {
+            XCTFail("62's present is still queued at T+16.7")
+        }
+        XCTAssertEqual(
+            presented.standing(of: 59, vendAt: t + 0.0167, period: period), .onGlass,
+            "59 flipped in at T+16.1")
+        XCTAssertEqual(presented.standing(of: 7, vendAt: t, period: period), .free, "never presented")
+        presented.note(0, target: t + 1)
+        XCTAssertEqual(presented.standing(of: 0, vendAt: t, period: period), .free, "no surface")
+    }
+
+    func testTheFlightRecordStampsThePresentCall() {
+        let flight = PresentFlight()
+        flight.vend(id: 1, surface: 62, at: 1, deadline: 1.016, target: 1.033)
+        flight.fate(1, "I")
+        flight.presentCall(1, at: 1.007)
+        flight.vend(id: 2, surface: 62, at: 1.017, deadline: 1.033, target: 1.050)
+        flight.fate(2, "R")
+        let lines = flight.drain("repeat")
+        XCTAssertTrue(lines[0].contains("presMs=-9.00 gpuMs=na"), lines[0])
+        XCTAssertTrue(lines[1].contains("fate=R@") && lines[1].contains("presMs=na"), lines[1])
+    }
+
     func testTheFlightRecordKeepsTheNewestVends() {
         let flight = PresentFlight()
         for id in 0..<(PresentFlight.capacity + 5) {
