@@ -60,11 +60,9 @@ struct LibraryTabView: View {
     @ObservedObject private var presets = PresetStore.shared
     @AppStorage(DefaultsKey.libraryShelf) private var shelfID = ""
     @AppStorage(DefaultsKey.defaultHost) private var defaultHostID = ""
-    /// The shelf last picked from the host filter. Only that pick animates its shelf in and
-    /// reopens the filter where it was; any other change of shelf clears it.
+    /// The shelf last picked from the host filter. Only that pick animates its sections in; any
+    /// other change of shelf clears it.
     @State private var pickedID: String?
-    /// The filter row's leading chip, so the row rebuilt with each shelf opens where it was.
-    @State private var chipAnchor: String?
     /// The Library tab's own title search (`InlineSearch`), kept across shelves.
     @State private var query = ""
     @State private var showCustomize = false
@@ -94,13 +92,14 @@ struct LibraryTabView: View {
         return all.first
     }
 
-    /// The title, toolbar and search sit outside the shelf's identity, so a new shelf redraws
-    /// only its titles. With no shelf the Library tab keeps only its title.
+    /// A new shelf is another model under the same `LibraryView`: the title, toolbar, search,
+    /// host filter and scroll stay up, and only the titles change. With no shelf the Library tab
+    /// keeps only its title.
     var body: some View {
         NavigationStack {
             if let search {
                 if let shelf {
-                    Group { library(shelf, query: search.wrappedValue).id(identity(shelf)) }
+                    library(shelf, query: search.wrappedValue)
                         #if os(iOS) || os(visionOS)
                         .modifier(SearchScreen(text: search, host: shelf.title(in: presets)))
                         #endif
@@ -110,7 +109,7 @@ struct LibraryTabView: View {
             } else {
                 Group {
                     if let shelf {
-                        Group { library(shelf, query: query).id(identity(shelf)) }
+                        library(shelf, query: query)
                             #if !os(tvOS)
                             .toolbar { toolbar }
                             .modifier(InlineSearch(text: $query))
@@ -140,8 +139,7 @@ struct LibraryTabView: View {
         #endif
     }
 
-    /// A shelf's view identity: the shelf and the profile its host plays as, so a profile
-    /// switch remounts it on that profile's own titles.
+    /// A shelf and the profile its host plays as: a change of either closes the hidden titles.
     private func identity(_ shelf: LibraryTarget) -> String {
         "\(shelf.id)|\(shelf.host.pickedProfile?.id ?? "")"
     }
@@ -220,15 +218,12 @@ struct LibraryTabView: View {
     }
     #endif
 
-    /// The host filter, when there is more than one shelf to pick. A pick opens the shelf at its
-    /// top: its remembered title is for coming back from a stream, not for switching hosts.
-    /// After a pick (`picked`) the row reopens where it was.
+    /// The host filter, when there is more than one shelf to pick. A pick forgets the shelf's
+    /// remembered title: that is for coming back from a stream, not for switching hosts.
     private func filter(current: LibraryTarget, picked: Bool) -> AnyView? {
         let all = shelves
         guard all.count > 1 else { return nil }
-        return AnyView(ShelfFilter(
-            shelves: all, current: current.id, anchor: $chipAnchor, restores: picked
-        ) { id in
+        return AnyView(ShelfFilter(shelves: all, current: current.id, picked: picked) { id in
             if let chosen = all.first(where: { $0.id == id }) {
                 LibraryScrollMemory.forget(hostID: chosen.host.id.uuidString)
             }
@@ -308,14 +303,13 @@ private struct SearchScreen: ViewModifier {
 private struct ShelfFilter: View {
     let shelves: [LibraryTarget]
     let current: String
-    /// The row's leading chip, kept across the rebuild each shelf brings.
-    @Binding var anchor: String?
-    /// The row opens at `anchor`; otherwise, or with no anchor yet, on the current chip.
-    let restores: Bool
+    /// The current chip was tapped in this row, which then stays where the tap left it.
+    let picked: Bool
     let pick: (String) -> Void
     @ObservedObject private var presets = PresetStore.shared
 
-    /// The row draws no scroll bar, on a Mac either: it would outweigh one line of chips.
+    /// The row draws no scroll bar, on a Mac either: it would outweigh one line of chips. It
+    /// stays up across picks, and moves only to show a shelf opened anywhere else.
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -324,17 +318,12 @@ private struct ShelfFilter: View {
                         chip(shelf).id(shelf.id)
                     }
                 }
-                .scrollTargetLayout()
                 .padding(.horizontal)
                 .padding(.vertical, chipLift)
             }
-            .scrollPosition(id: $anchor)
-            // A shelf opened anywhere but this row brings its chip into view. The anchor is
-            // dropped first, so its restore cannot win over the scroll.
-            .onAppear {
-                guard anchor == nil || !restores else { return }
-                anchor = nil
-                proxy.scrollTo(current)
+            .onChange(of: current, initial: true) { old, new in
+                guard !picked else { return }
+                withAnimation(old == new ? nil : .smooth(duration: 0.25)) { proxy.scrollTo(new) }
             }
         }
         #if os(tvOS)
