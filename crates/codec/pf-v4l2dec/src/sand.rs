@@ -38,29 +38,21 @@ impl std::fmt::Display for SandError {
 
 impl std::error::Error for SandError {}
 
-/// Tightly packed Y, Cb, Cr planes of the visible picture.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Planar {
-    pub y: Vec<u8>,
-    pub cb: Vec<u8>,
-    pub cr: Vec<u8>,
-}
-
-/// Unpack the visible `width` x `height` of a column-format buffer.
-/// `coded_height` and `column_height` are the format's `height` and
-/// `bytesperline`.
+/// Unpack the visible `width` x `height` of a column-format buffer into one
+/// tight buffer: Y (`width` x `height`), then Cb, then Cr (each
+/// `width.div_ceil(2)` x `height.div_ceil(2)`). `coded_height` and
+/// `column_height` are the format's `height` and `bytesperline`.
 ///
 /// Each column is read front to back: the CAPTURE mapping may be uncached,
 /// where only a sequential read is cheap. A chroma line is copied whole to the
-/// stack and split there. `y` has room for all three planes, so a caller that
-/// appends `cb` and `cr` to it does not reallocate.
+/// stack and split there.
 pub fn unpack(
     src: &[u8],
     width: usize,
     height: usize,
     coded_height: usize,
     column_height: usize,
-) -> Result<Planar, SandError> {
+) -> Result<Vec<u8>, SandError> {
     let chroma_rows = height.div_ceil(2);
     if width == 0 || height == 0 || height > coded_height {
         return Err(SandError::Geometry);
@@ -80,10 +72,9 @@ pub fn unpack(
 
     let chroma_width = width.div_ceil(2);
     let chroma_len = chroma_width * chroma_rows;
-    let mut y = Vec::with_capacity(width * height + 2 * chroma_len);
-    y.resize(width * height, 0);
-    let mut cb = vec![0u8; chroma_len];
-    let mut cr = vec![0u8; chroma_len];
+    let mut picture = vec![0u8; width * height + 2 * chroma_len];
+    let (y, chroma) = picture.split_at_mut(width * height);
+    let (cb, cr) = chroma.split_at_mut(chroma_len);
     for column in 0..columns {
         let base = column * column_bytes;
         let x0 = column * COLUMN;
@@ -106,7 +97,7 @@ pub fn unpack(
             }
         }
     }
-    Ok(Planar { y, cb, cr })
+    Ok(picture)
 }
 
 #[cfg(test)]
@@ -146,6 +137,23 @@ mod tests {
         (x * 11 + y * 17 + 2) as u8
     }
 
+    struct Planes {
+        y: Vec<u8>,
+        cb: Vec<u8>,
+        cr: Vec<u8>,
+    }
+
+    /// `unpack`'s buffer cut into its planes, which must fill it exactly.
+    fn planes(buf: Vec<u8>, w: usize, h: usize) -> Planes {
+        let (luma, chroma) = (w * h, w.div_ceil(2) * h.div_ceil(2));
+        assert_eq!(buf.len(), luma + 2 * chroma, "Y, Cb and Cr fill the buffer");
+        Planes {
+            y: buf[..luma].to_vec(),
+            cb: buf[luma..luma + chroma].to_vec(),
+            cr: buf[luma + chroma..].to_vec(),
+        }
+    }
+
     #[test]
     fn every_sample_lands_at_its_own_coordinates() {
         // 1080p as the driver lays it out: 15 columns, rows padded to 1088,
@@ -153,7 +161,7 @@ mod tests {
         let (w, h, coded_w, coded_h) = (1920, 1080, 1920, 1088);
         let column_height = coded_h * 3 / 2;
         let src = pack(coded_w, coded_h, column_height);
-        let out = unpack(&src, w, h, coded_h, column_height).unwrap();
+        let out = planes(unpack(&src, w, h, coded_h, column_height).unwrap(), w, h);
         for (x, y) in [(0, 0), (127, 0), (128, 0), (1919, 1079), (640, 333)] {
             assert_eq!(out.y[y * w + x], luma(x, y), "luma ({x}, {y})");
         }
@@ -170,20 +178,19 @@ mod tests {
         let (w, h, coded_h) = (200, 64, 64);
         let column_height = 96;
         let src = pack(256, coded_h, column_height);
-        let out = unpack(&src, w, h, coded_h, column_height).unwrap();
+        let out = planes(unpack(&src, w, h, coded_h, column_height).unwrap(), w, h);
         assert_eq!(out.y[199], luma(199, 0));
         assert_eq!(out.y[63 * w + 199], luma(199, 63));
         assert_eq!(out.cb[31 * 100 + 99], cb(99, 31));
         assert_eq!(out.y.len(), w * h);
     }
 
-    /// Odd sizes end inside a column and on half a chroma row. Every sample lands, and
-    /// `y` has room for the chroma a caller appends.
+    /// Odd sizes end inside a column and on half a chroma row. Every sample lands.
     #[test]
-    fn every_plane_is_tight_and_luma_has_room_for_chroma() {
+    fn every_plane_of_an_odd_size_is_tight() {
         let (w, h, coded_h, column_height) = (201, 75, 80, 120);
         let src = pack(256, coded_h, column_height);
-        let out = unpack(&src, w, h, coded_h, column_height).unwrap();
+        let out = planes(unpack(&src, w, h, coded_h, column_height).unwrap(), w, h);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let plane = |w: usize, h: usize, f: fn(usize, usize) -> u8| -> Vec<u8> {
             (0..h).flat_map(|y| (0..w).map(move |x| f(x, y))).collect()
@@ -191,7 +198,6 @@ mod tests {
         assert_eq!(out.y, plane(w, h, luma));
         assert_eq!(out.cb, plane(cw, ch, cb));
         assert_eq!(out.cr, plane(cw, ch, cr));
-        assert!(out.y.capacity() >= w * h + 2 * cw * ch);
     }
 
     #[test]
