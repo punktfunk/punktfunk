@@ -144,9 +144,6 @@ struct LibraryView: View {
     /// The shelf went behind a full-screen details page (tvOS) or the hidden titles with its
     /// catalog loaded.
     @State private var keptForDetail = false
-    /// The profile this shelf plays as, while the host lets this device hide its titles
-    /// (`HideForMe.offer`). nil offers nothing.
-    @State private var hidesFor: ListedProfile?
     /// The hidden titles are pushed over the shelf, when no tab holds that push (`showHidden`).
     @State private var ownShowHidden = false
     /// What a hide, or its undo, came to: a moment over the shelf.
@@ -162,43 +159,44 @@ struct LibraryView: View {
     /// The host this shelf belongs to — every fetch, every poster URL and the launch itself address
     /// it, and a pinned shelf is the same host seen through one of its cards.
     private var host: StoredHost { target.host }
+    /// The store's record of `host`: a host re-addressed, or given another profile, while the
+    /// shelf is up is asked where and as whom it is now.
+    private var currentHost: StoredHost { store.hosts.first { $0.id == host.id } ?? host }
 
-    /// The titles, where they came from, and what the host runs: `LibraryShelf.reduce` fills it.
-    @State private var shelf = LibraryShelf.State()
+    /// This shelf's titles and the host work that writes them, shared for the run by every view
+    /// of the host as it plays now. Another target hands this view another model.
+    private var model: LibraryShelfModel {
+        #if DEBUG
+        if shotPhase != nil { return shotModel }
+        #endif
+        return .shelf(for: currentHost)
+    }
+    #if DEBUG
+    /// Shot harness: a shelf of this view's own, so shots of one host in different phases never
+    /// share titles.
+    @State private var shotModel = LibraryShelfModel(key: "shot")
+    #endif
+    private var shelf: LibraryShelf.State { model.shelf }
+    private var hidesFor: ListedProfile? { model.hidesFor }
+    /// The shelf and the profile its host plays as: each one brings the tab's sections in anew
+    /// and scrolls the grid back once.
+    private var shelfKey: String { "\(target.id)|\(currentHost.pickedProfile?.id ?? "")" }
+
     /// Bumped by Reload, Retry and a pull: the load runs in the view's task, which leaving cancels.
     @State private var reloadToken = 0
-    /// Where the library watch resumes (`watchLibrary`), from the last catalog the host answered.
-    /// nil watches nothing.
-    @State private var watchCursor: UInt64?
     /// Held back a moment, so a cache that answers at once never flashes a spinner or the
     /// waking note.
     @State private var spinnerDue = false
     /// A pull's spinner is up (`pull()`).
     @State private var pulling = false
-    /// The running load began over remembered titles, so its waking note shows at once.
-    @State private var remembered = false
-    /// The tab's sections are up: set on appear, animated only under `animateIn`. A later
-    /// `animateIn` with no remount (the current chip picked again) finds it set.
-    @State private var entered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Each host's shelf as this run last drew it, per profile (`shownKey`), so a shelf the filter
-    /// switches back to opens on its titles, badges and provenance. Written only by
-    /// `.onChange(of: shelf)`.
-    @MainActor private static var shown: [String: LibraryShelf.State] = [:]
-
-    /// This shelf's slot in `shown`: the host and the profile it plays as, which the catalog
-    /// cache is keyed by too.
-    private var shownKey: String {
-        let current = store.hosts.first { $0.id == host.id } ?? host
-        return "\(host.id.uuidString)|\(current.pickedProfile?.id ?? "")"
-    }
-    /// Guards the one-shot scroll restore. `onAppear` fires again on every re-layout (and once per
-    /// section), and re-scrolling after the player has started browsing would yank the grid out
-    /// from under them.
-    @State private var restoredScroll = false
+    /// The shelf (`shelfKey`) whose remembered title the grid scrolled back to. `onAppear` fires
+    /// again on every re-layout (and once per section), and re-scrolling after the player has
+    /// started browsing would yank the grid out from under them.
+    @State private var scrollRestored: String?
     /// Cover-art loader (the same paired identity + host pinning as the list fetch, reused across
-    /// every poster in the grid). Built on appear for a shelf seen this run, and again by each
-    /// `load()`; dropped on disappear.
+    /// every poster in the grid). Built on appear for a shelf with titles, and again by each
+    /// load; dropped on disappear and when the view takes another shelf.
     @State private var artLoader: (any LibraryArtSource)?
     /// Compact is a phone, or an iPad window as narrow as one: `gridMetrics` fits it three covers.
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -264,10 +262,11 @@ struct LibraryView: View {
             .onChange(of: hiddenPushed.wrappedValue) { _, shown in if !shown { hiddenFocused = true } }
             #endif
             // Percentages move while a download runs and the shelf is up.
-            .task(id: shelf.polls) {
-                while shelf.polls, !isSearch, !Task.isCancelled {
+            .task(id: "\(model.key)|\(shelf.polls)") {
+                let (model, host) = (self.model, self.host)
+                while model.shelf.polls, !isSearch, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(2))
-                    await refreshStatus()
+                    await model.refreshStatus(host: host)
                 }
             }
     }
@@ -308,33 +307,13 @@ struct LibraryView: View {
             #else
             .sheet(item: $detailGame, onDismiss: runAfterDetails) { detailSheet($0) }
             #endif
-            // Before the first frame: a seen shelf opens as drawn, loading, so the load re-derives
-            // its error, wake offer and note; only it builds the loader here (a cold Keychain read
-            // can block). A shelf kept behind details stays. Search takes the seen shelf as it
-            // stands, since it runs no watch, and with none (a new profile) loads a fresh one.
-            .onAppear {
-                withAnimation(animateIn && !entered ? .smooth(duration: 0.3) : nil) { entered = true }
-                let seen = Self.shown[shownKey]
-                if artLoader == nil, seen != nil { artLoader = makeArtLoader() }
-                if isSearch {
-                    shelf = seen ?? LibraryShelf.State()
-                    if seen == nil { shelf.loading = true }
-                    return
-                }
-                guard shelf.games.isEmpty, !keptForDetail else { return }
-                var prefill = seen ?? LibraryShelf.State()
-                prefill.errorText = nil
-                prefill.wakeOffered = false
-                prefill.loading = true
-                remembered = prefill.servedFromCacheAt != nil
-                shelf = prefill
-            }
-            .onChange(of: shelf) { _, drawn in Self.shown[shownKey] = drawn }
+            .onAppear(perform: open)
+            .onChange(of: model.key) { switched() }
             // Search loads only a shelf nobody has loaded, or one still loading.
-            .task(id: reloadToken) {
+            .task(id: "\(model.key)|\(reloadToken)") {
                 if keptForDetail {
                     keptForDetail = false
-                    if !isSearch { await watchLibrary() }
+                    if !isSearch { await watch() }
                 } else if !isSearch || shelf.loading {
                     await load()
                 }
@@ -372,7 +351,7 @@ struct LibraryView: View {
     /// over remembered titles keeps its note. The search tab, and a non-empty filter, show none.
     private var shownStaleness: LibraryStaleness {
         if isSearch || !query.isEmpty { return .none }
-        if shelf.staleness == .waking, !remembered, !spinnerDue || pulling { return .none }
+        if shelf.staleness == .waking, !model.remembered, !spinnerDue || pulling { return .none }
         return shelf.staleness
     }
 
@@ -472,11 +451,11 @@ struct LibraryView: View {
         }
         .padding(.horizontal)
         .onAppear {
-            guard !restoredScroll, !isSearch,
+            guard scrollRestored != shelfKey, !isSearch,
                   let last = LibraryScrollMemory.last(forHost: host.id.uuidString),
                   sections.contains(where: { $0.games.contains { $0.id == last } })
             else { return }
-            restoredScroll = true
+            scrollRestored = shelfKey
             proxy.scrollTo(last, anchor: .center)
         }
         #if os(iOS) || os(visionOS) || os(macOS)
@@ -522,7 +501,8 @@ struct LibraryView: View {
     /// The Library tab: the stored sections in order, each hidden while it has nothing to show.
     /// The rows are computed once here, over the titles the search leaves; a word that leaves
     /// none says so. Under an animation (`animateIn`, a cold load's first titles) the sections
-    /// rise in, a beat apart; a touch screen reloads the shelf with a pull.
+    /// rise in, a beat apart; a touch screen reloads the shelf with a pull. The sections are
+    /// keyed by the shelf (`ShelfEntrance`); the header and the scroll outlive it.
     private var tabBody: some View {
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
@@ -539,21 +519,26 @@ struct LibraryView: View {
                         #if os(tvOS)
                         staleNote
                         #endif
-                        if entered || !animateIn {
-                            ForEach(Array(sectionLayout.visible.enumerated()), id: \.element) {
-                                index, section in
-                                tabSection(section, rows: rows, proxy: proxy)
-                                    .transition(rise)
-                                    .transaction {
-                                        $0.animation = $0.animation?.delay(Double(min(index, 3)) * 0.03)
+                        ShelfEntrance(animated: animateIn) { entered in
+                            VStack(alignment: .leading, spacing: 26) {
+                                if entered {
+                                    ForEach(Array(sectionLayout.visible.enumerated()), id: \.element) {
+                                        index, section in
+                                        tabSection(section, rows: rows, proxy: proxy)
+                                            .transition(rise)
+                                            .transaction {
+                                                $0.animation = $0.animation?.delay(Double(min(index, 3)) * 0.03)
+                                            }
                                     }
+                                }
+                                shelfState
+                                if !query.isEmpty, !shelf.games.isEmpty, rows.launchers.isEmpty,
+                                   rows.games.isEmpty {
+                                    noMatches
+                                }
                             }
                         }
-                        shelfState
-                        if !query.isEmpty, !shelf.games.isEmpty, rows.launchers.isEmpty,
-                           rows.games.isEmpty {
-                            noMatches
-                        }
+                        .id(shelfKey)
                     }
                     .padding(.vertical)
                 }
@@ -785,9 +770,9 @@ struct LibraryView: View {
 
     /// A mouse has no sideways scroll, so a Mac's rows show their scroll bar.
     #if os(macOS)
-    static let rowIndicators = true
+    private static let rowIndicators = true
     #else
-    static let rowIndicators = false
+    private static let rowIndicators = false
     #endif
 
     private var favoriteIDs: [String] {
@@ -941,16 +926,10 @@ struct LibraryView: View {
     /// Ask the host to change `game`'s files. A refusal, or no way to ask, says why; a removal
     /// turns the tile to "not installed" here, and `/status` is read again either way.
     private func changeInstall(_ game: GameEntry, _ action: InstallAction) {
-        guard let target = MgmtTarget.make(host: host).target(orSay: { endGameNotice = $0 })
-        else { return }
+        let (model, host) = (self.model, self.host)
         Task {
-            let outcome = await LibraryClient.changeInstall(appID: game.id, action: action, on: target)
-            if outcome == .done, action == .remove,
-               let i = shelf.games.firstIndex(where: { $0.id == game.id }) {
-                shelf.games[i].install?.state = "missing"
-            }
-            if outcome != .done { endGameNotice = outcome.notice(action, title: game.title) }
-            await refreshStatus()
+            if let notice = await model.changeInstall(game, action, on: host) { endGameNotice = notice }
+            await model.refreshStatus(host: host)
         }
     }
 
@@ -981,17 +960,8 @@ struct LibraryView: View {
     /// in its place.
     private func moved(_ game: GameEntry, hidden: Bool) {
         withAnimation(shelfMotion) {
-            if hidden {
-                handOff(from: [game.id])
-                shelf.games.removeAll { $0.id == game.id }
-            } else if !shelf.games.contains(where: { $0.id == game.id }) {
-                shelf.games.append(game)
-            }
-        }
-        let (hostID, profile) = (host.id.uuidString, hidesFor?.id)
-        Task {
-            await LibraryCache.shared?.noteHidden(
-                game.id, back: hidden ? nil : game, hostID: hostID, profile: profile)
+            if hidden { handOff(from: [game.id]) }
+            model.moved(game, hidden: hidden, hostID: host.id.uuidString)
         }
     }
 
@@ -1014,25 +984,16 @@ struct LibraryView: View {
         #endif
     }
 
-    /// Replaces the titles in place as the host's library changes, from `watchCursor`, while the
-    /// view's task runs: no spinner, no stale note, no error. Focus and the keyboard cursor keep
-    /// their title, else take the tile in its place; an open details sheet follows its title
-    /// and closes when it left. tvOS's full-screen details end the task, so there the shelf
-    /// catches up once they close.
-    private func watchLibrary() async {
-        let current = store.hosts.first { $0.id == host.id } ?? host
-        guard let since = watchCursor, case .success(let target) = MgmtTarget.make(host: current)
-        else { return }
-        let hostID = current.id.uuidString
-        let changes = LibraryLoad.changes(
-            target: target, hostID: hostID, profile: current.pickedProfile?.id, since: since)
-        for await change in changes {
-            watchCursor = change.cursor
-            handOff(from: Set(shelf.games.map(\.id)).subtracting(change.games.map(\.id)))
-            shelf = LibraryShelf.reduce(
-                shelf, .fetched(change.games, seq: nil), autoWake: autoWake, canWake: false)
-            if let open = detailGame { detailGame = change.games.first { $0.id == open.id } }
-        }
+    /// Follows the host's library while the view's task runs (`LibraryShelfModel.watch`). Focus
+    /// and the keyboard cursor keep their title, else take the tile in its place; an open details
+    /// sheet follows its title and closes when it left. tvOS's full-screen details end the task,
+    /// so there the shelf catches up once they close.
+    private func watch() async {
+        await model.watch(
+            host: currentHost, leaving: { handOff(from: $0) },
+            changed: { games in
+                if let open = detailGame { detailGame = games.first { $0.id == open.id } }
+            })
     }
 
     /// Every tile key on screen, by row and section in order, as `tile` names them.
@@ -1065,32 +1026,12 @@ struct LibraryView: View {
         }
     }
 
-    /// What the host runs and downloads, and what this device may do there. A read the host
-    /// didn't answer changes nothing.
-    private func refreshStatus() async {
-        let current = host
-        guard case .success(let target) = MgmtTarget.make(host: current) else { return }
-        let answer = await LibraryClient.statusIfAnswered(target)
-        shelf = shelf.applying(answer)
-        // The host cards read what runs from the store: hand it this answer rather than let
-        // their TTL ask again. It also carries what no badge can: an untracked launch has no id.
-        if let answer { nowPlayingStore.adopt(answer.games, for: current) }
-    }
-
     /// Ask the host to end `game`. Gone either way drops the badge; a refusal, or no way to ask,
     /// says why.
     private func endGame(_ game: GameEntry) {
-        let current = host
-        guard let target = MgmtTarget.make(host: current).target(orSay: { endGameNotice = $0 })
-        else { return }
+        let (model, host) = (self.model, self.host)
         Task {
-            let outcome = await LibraryClient.endGame(appID: game.id, on: target)
-            if outcome.gameGone {
-                shelf.running[game.id] = nil
-                nowPlayingStore.invalidate(current)
-            } else {
-                endGameNotice = outcome.notice(title: game.title)
-            }
+            if let notice = await model.endGame(game, on: host) { endGameNotice = notice }
         }
     }
 
@@ -1243,14 +1184,53 @@ struct LibraryView: View {
 
     /// Loads the shelf again, marked loading first: search loads only a shelf that is loading.
     private func reload() {
-        markLoading()
+        model.markLoading()
         reloadToken += 1
     }
 
-    /// Marks the shelf loading, noting whether its titles were already remembered.
-    private func markLoading() {
-        remembered = shelf.servedFromCacheAt != nil
-        shelf.loading = true
+    /// Before the first frame: a shelf with titles builds its art loader (a cold Keychain read
+    /// can block) and opens as last drawn, loading (`LibraryShelfModel.reopen`). A shelf kept
+    /// behind details stays. Search shows the shelf as it stands, since it runs no watch, and
+    /// loads only one nobody has loaded.
+    private func open() {
+        let model = self.model
+        if artLoader == nil, !model.shelf.games.isEmpty { artLoader = makeArtLoader() }
+        if isSearch {
+            if model.untouched { model.markLoading() }
+        } else if !keptForDetail {
+            model.reopen()
+        }
+    }
+
+    /// The view took another shelf: the last one's cursor goes, its art loader closes for the
+    /// new host's, and the new shelf opens. Its titles are the model's own, so nothing of the
+    /// last shelf shows on it.
+    private func switched() {
+        #if os(iOS) || os(visionOS) || os(macOS)
+        keyCursor = nil
+        #endif
+        keptForDetail = false
+        let leaving = artLoader
+        artLoader = makeArtLoader()
+        Task { await leaving?.close() }
+        open()
+    }
+
+    /// The model's load with a fresh art loader, then the watch, which search leaves to the
+    /// Library tab. The shot harness's phase stands in for the fetch.
+    private func load() async {
+        let model = self.model
+        // Rebuilt on every load, ahead of the first suspension: every poster on screen waits
+        // for it, and a host that moved or re-paired is asked where it is now.
+        artLoader = makeArtLoader()
+        #if DEBUG
+        if let shotPhase {
+            model.applyShot(shotPhase, hides: shotHides)
+            return
+        }
+        #endif
+        await model.load(host: currentHost, autoWake: autoWake)
+        if !isSearch { await watch() }
     }
 
     #if os(iOS) || os(visionOS)
@@ -1258,12 +1238,13 @@ struct LibraryView: View {
     /// lands, 3 s at most; a slower host hands over to the waking note, which explains the
     /// wait. A pull while a load runs adds nothing.
     private func pull() async {
-        guard !shelf.loading else { return }
+        let model = self.model
+        guard !model.shelf.loading else { return }
         pulling = true
         defer { pulling = false }
         reload()
         let deadline = ContinuousClock.now + .seconds(3)
-        while shelf.loading, !Task.isCancelled, ContinuousClock.now < deadline {
+        while model.shelf.loading, !Task.isCancelled, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -1273,8 +1254,7 @@ struct LibraryView: View {
     /// paired host's. nil when the host has no identity or pin.
     private func makeArtLoader() -> (any LibraryArtSource)? {
         if let canned = cannedArt() { return canned }
-        let current = store.hosts.first { $0.id == host.id } ?? host
-        guard case .success(let target) = MgmtTarget.make(host: current) else { return nil }
+        guard case .success(let target) = MgmtTarget.make(host: currentHost) else { return nil }
         return LibraryArtLoader(target)
     }
 
@@ -1289,130 +1269,6 @@ struct LibraryView: View {
             return ShotArtSource(fixtures: [:])
         }
         return nil
-    }
-
-    /// Fills the shelf: the cached catalog, then the host's, then what it runs, then the watch,
-    /// which search leaves to the Library tab. Every path ends with `loading` false unless it is
-    /// cancelled, which `pull()` waits for.
-    private func load() async {
-        // Rebuilt on every load, ahead of the first suspension: every poster on screen waits
-        // for it, and a host that moved or re-paired is asked where it is now.
-        if let canned = cannedArt() { artLoader = canned }
-        #if DEBUG
-        if let shotPhase {
-            applyShot(shotPhase)
-            return
-        }
-        #endif
-        // The demo host serves no management API; its shelf is built in.
-        if DemoMode.isDemo(host) {
-            shelf.games = DemoMode.games
-            shelf.running = [:]
-            shelf.servedFromCacheAt = nil
-            shelf.errorText = nil
-            shelf.loading = false
-            return
-        }
-        markLoading()
-        shelf.errorText = nil
-        shelf.wakeOffered = false
-        // Dev hook, the twin of the desktop console's `PUNKTFUNK_FAKE_LIBRARY`: a file holding
-        // the host's `/api/v1/library` JSON (or the shared collate vectors file, whose `library`
-        // array is the same shape) stands in for the host, so the grid, the sort bar and the
-        // collections can be exercised on a Mac with no host at all. No wake, no cache, no
-        // `/status`, and no art — the posters are placeholders.
-        if let fake = ProcessInfo.processInfo.environment["PUNKTFUNK_FAKE_LIBRARY"], !fake.isEmpty {
-            loadFake(path: fake)
-            return
-        }
-        let current = store.hosts.first { $0.id == host.id } ?? host
-        guard let target = MgmtTarget.make(host: current).target(orSay: {
-            shelf = LibraryShelf.State()
-            shelf.errorText = $0
-        })
-        else {
-            shelf.loading = false
-            return
-        }
-        artLoader = LibraryArtLoader(target)
-
-        // The last-known titles go up before the host is asked, marked as remembered, and the
-        // box is woken while the player is still choosing: opening the library is the earliest
-        // honest signal that someone intends to play. Auto-wake off asks once and offers a wake.
-        let hostID = current.id.uuidString
-        let events = LibraryLoad.run(
-            target: target, hostID: hostID, wakeMacs: current.wakeMacs, autoWake: autoWake,
-            profile: current.pickedProfile?.id)
-        let canWake = WakePolicy.canWake(current.wakeMacs)
-        watchCursor = nil
-        for await event in events {
-            let next = LibraryShelf.reduce(shelf, event, autoWake: autoWake, canWake: canWake)
-            // The first titles on an empty shelf come in; every later change lands as it is.
-            if shelf.games.isEmpty, !next.games.isEmpty {
-                withAnimation(.smooth(duration: 0.3)) { shelf = next }
-            } else {
-                shelf = next
-            }
-            switch event {
-            case .fetched(_, let seq): watchCursor = seq
-            case .status(let answer?): nowPlayingStore.adopt(answer.games, for: current)
-            case .cached, .waking, .failed, .status(nil): break
-            }
-        }
-        // The profile's own enumerate row says whether this device may hide its titles; with no
-        // saved pick nothing is asked.
-        var listed: [ListedProfile]?
-        let pick = current.pickedProfile?.id
-        if pick != nil { listed = (try? await LibraryClient.profiles(target)) ?? nil }
-        if Task.isCancelled { return }
-        hidesFor = HideForMe.offer(listed: listed, pick: pick)
-        if !isSearch { await watchLibrary() }
-    }
-
-    #if DEBUG
-    /// The shot harness's phase in place of the fetch, over a fresh shelf: the prefill may have
-    /// copied another shot's. Only the loading phases keep `loading`.
-    private func applyShot(_ phase: ShotLibraryPhase) {
-        hidesFor = shotHides.map { ListedProfile(id: "shot", displayName: $0, person: true) }
-        shelf = LibraryShelf.State()
-        switch phase {
-        case .loading:
-            shelf.loading = true
-        case .error(let text):
-            shelf.errorText = text
-        case .empty:
-            break
-        case .catalog(let list, let staleness, let up):
-            shelf.games = list.launchersFirst
-            shelf.servedFromCacheAt = staleness == .none ? nil : Date()
-            shelf.loading = staleness == .waking
-            shelf.running = Dictionary(
-                up.compactMap { id in ShotMock.running(id).map { (id, $0) } },
-                uniquingKeysWith: { first, _ in first })
-        }
-    }
-    #endif
-
-    /// The `PUNKTFUNK_FAKE_LIBRARY` path: a plain `[GameEntry]` array, or a `{ "library": [...] }`
-    /// wrapper (the shared vectors file). A bad file reads as an error state, not a crash.
-    private func loadFake(path: String) {
-        defer { shelf.loading = false }
-        struct Wrapped: Decodable { let library: [GameEntry] }
-        shelf = LibraryShelf.State()
-        guard let data = FileManager.default.contents(atPath: path) else {
-            shelf.games = []
-            shelf.errorText = "PUNKTFUNK_FAKE_LIBRARY: can't read \(path)"
-            return
-        }
-        let decoder = JSONDecoder()
-        if let list = try? decoder.decode([GameEntry].self, from: data) {
-            shelf.games = list.launchersFirst
-        } else if let wrapped = try? decoder.decode(Wrapped.self, from: data) {
-            shelf.games = wrapped.library.launchersFirst
-        } else {
-            shelf.games = []
-            shelf.errorText = "PUNKTFUNK_FAKE_LIBRARY: \(path) is not a library JSON"
-        }
     }
 
     /// Every launch from this shelf goes through here, so the player's position is recorded on
@@ -1441,6 +1297,22 @@ struct LibraryView: View {
     /// `host`, or `host · preset` for a pinned card's shelf — the desktop's title shape.
     private var shelfTitle: String {
         target.title(in: presets)
+    }
+}
+
+/// One shelf's sections in the tab, keyed by that shelf. Under `animated` (a pick from the host
+/// filter) they come in on appear, else they show on the first frame; the current chip picked
+/// again keeps them as they are.
+private struct ShelfEntrance<Content: View>: View {
+    let animated: Bool
+    @ViewBuilder let content: (_ entered: Bool) -> Content
+    @State private var entered = false
+
+    var body: some View {
+        content(entered || !animated)
+            .onAppear {
+                withAnimation(animated && !entered ? .smooth(duration: 0.3) : nil) { entered = true }
+            }
     }
 }
 
