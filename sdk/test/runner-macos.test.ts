@@ -171,7 +171,16 @@ describe("seatbeltProfile", () => {
 		expect(seatbeltProfile(manifest(), paths)).not.toContain("network-bind");
 		const ui = seatbeltProfile(manifest(), { ...paths, ui: true });
 		expect(ui).toContain(`(allow network-bind (local unix-socket (path-literal "${paths.view}/ui.sock")))`);
-		expect(ui).toContain(`(allow file-write-create file-write-unlink (literal "${paths.view}/ui.sock"))`);
+		expect(ui).toContain(
+			`(allow file-write-create (require-all (vnode-type SOCKET) (require-any (literal "${paths.view}/ui.sock"))))`,
+		);
+		// An unlink would let the plugin swap a link in for the socket the runner dials, or move
+		// another socket there.
+		expect(ui.split("\n").filter((l) => l.includes("ui.sock") && l.includes("unlink"))).toEqual([]);
+		const lines = ui.split("\n");
+		const deny = lines.indexOf("(deny file-write-unlink (vnode-type SOCKET))");
+		const writes = lines.flatMap((l, i) => (l.includes("file-write*") ? [i] : []));
+		expect(deny).toBeGreaterThan(Math.max(...writes));
 	});
 
 	test("a link the plugin asked through is readable as a link, its target through the grant", () => {
@@ -326,6 +335,16 @@ const nc = (host, port, udp) => {
 const token = fs.readFileSync(process.env.PUNKTFUNK_CONFIG_DIR + "/plugin-token", "utf8").trim().split("=")[1];
 await t("host", async () => (await fetch("http://punktfunk.host/api/v1/host", { unix: process.env.PUNKTFUNK_MGMT_UNIX, headers: { authorization: "Bearer " + token } })).text());
 await t("other_socket", async () => (await fetch("http://x/", { unix: P.otherSocket })).text());
+const page = process.env.PUNKTFUNK_UI_SOCKET;
+await t("page_link", () => { fs.symlinkSync(P.otherSocket, page); return "linked"; });
+await t("page_move", () => { fs.renameSync(P.grantedRw + "/foreign.sock", page); return "moved"; });
+await t("page_hardlink", () => { fs.linkSync(P.grantedRw + "/foreign.sock", page); return "linked"; });
+await t("page", () => {
+	const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("page") });
+	const kind = fs.lstatSync(page).isSocket() ? "socket" : "other";
+	s.stop(true);
+	return kind + ":" + s.port;
+});
 await t("declared", () => fs.readFileSync(P.declared + "/marker", "utf8").trim());
 await t("declared_write", () => { fs.writeFileSync(P.declared + "/w", "x"); return "written"; });
 await t("sibling", () => fs.readFileSync(P.sibling + "/marker", "utf8").trim());
@@ -416,6 +435,8 @@ describe.skipIf(process.platform !== "darwin")("a plugin under sandbox-exec", ()
 		ports.other = await listen();
 		fs.rmSync(at("other.sock"), { force: true });
 		servers.push(Bun.serve({ unix: at("other.sock"), fetch: () => new Response("other-socket") }));
+		// A socket of another program in a folder the plugin may write.
+		servers.push(Bun.serve({ unix: at("granted-rw/foreign.sock"), fetch: () => new Response("foreign") }));
 		sleeper = Bun.spawn(["/bin/sleep", "60"]);
 	});
 
@@ -520,6 +541,13 @@ describe.skipIf(process.platform !== "darwin")("a plugin under sandbox-exec", ()
 		expect(got.host).toBe("host:Bearer token-probe");
 		expect(got.other_socket).toStartWith("ERR:");
 		expect(await (await fetch("http://x/", { unix: at("other.sock") })).text()).toBe("other-socket");
+		// The plugin's page socket, which the runner dials: no link and no other socket takes its
+		// place, and the plugin's page still binds there.
+		expect(got.page_link).toBe("ERR:EPERM");
+		expect(got.page_move).toBe("ERR:EPERM");
+		expect(got.page_hardlink).toBe("ERR:EPERM");
+		expect(fs.lstatSync(at("granted-rw/foreign.sock")).isSocket()).toBe(true);
+		expect(got.page).toMatch(/^socket:\d+$/);
 		// Declared: readable, not writable. A sibling and a home folder it never named: unreadable.
 		expect(got.declared).toBe("steamlike-data");
 		expect(got.declared_write).toBe("ERR:EPERM");

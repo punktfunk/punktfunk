@@ -942,8 +942,12 @@ export const seatbeltProfile = (
 	rules.push("(allow system-socket (socket-domain AF_UNIX))");
 	allow("network-outbound", socket);
 	if (paths.ui) {
+		// The runner dials this name. The plugin may only bind a socket there, and moves no socket:
+		// a rename unlinks its source, so no link or other socket is moved or swapped in.
 		const page = spellings(path.join(paths.view, VIEW.ui)).filter(quotable);
-		allow("file-write-create file-write-unlink", page.map((s) => `(literal "${s}")`));
+		const names = page.map((s) => `(literal "${s}")`).join(" ");
+		if (names) rules.push(`(allow file-write-create (require-all (vnode-type SOCKET) (require-any ${names})))`);
+		rules.push("(deny file-write-unlink (vnode-type SOCKET))");
 		allow("network-bind", page.map((s) => `(local unix-socket (path-literal "${s}"))`));
 	}
 	if (manifest.network) {

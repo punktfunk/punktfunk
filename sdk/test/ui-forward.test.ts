@@ -39,6 +39,30 @@ describe("ui forward", () => {
 		}
 	});
 
+	test("a link at the page socket is never dialed", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-ui-"));
+		const socket = path.join(dir, "ui.sock");
+		let reached = false;
+		const other = Bun.serve({
+			unix: path.join(dir, "other.sock"),
+			fetch: () => {
+				reached = true;
+				return new Response("other");
+			},
+		});
+		fs.symlinkSync(path.join(dir, "other.sock"), socket);
+		const forward = forwardUi(socket);
+		try {
+			const res = await fetch(`http://127.0.0.1:${forward.port}/`).catch((e: Error) => e);
+			expect(res).toBeInstanceOf(Error);
+			expect(reached).toBe(false);
+		} finally {
+			other.stop(true);
+			forward.close();
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("a fixed port or a non-loopback host is left alone", () => {
 		redirectUiServe(1, "/nonexistent/ui.sock");
 		const fixed = Bun.serve({ hostname: "0.0.0.0", port: 0, fetch: () => new Response("x") });
