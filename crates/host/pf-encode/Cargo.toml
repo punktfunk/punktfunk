@@ -29,6 +29,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Shared test drivers: the PyroWave window walk and decoder, the trait-forwarding guard.
 pf-encode-core = { path = "../pf-encode-core", features = ["test-support"] }
+# Runs the VideoToolbox SPS restatement's tests (`vt_au`) on every target's CI.
+cros-codecs = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The encode-worker protocol tests measure what an AU costs as a serde_json body — the reason the
@@ -82,6 +84,8 @@ objc2-core-foundation = { workspace = true }
 objc2-core-video = { workspace = true }
 objc2-core-media = { workspace = true }
 objc2-video-toolbox = { workspace = true }
+# Restates VideoToolbox's H.264 SPS with a reorder bound (`vt_au::restate_sps`).
+cros-codecs = { workspace = true }
 
 [features]
 default = []
