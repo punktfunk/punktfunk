@@ -591,6 +591,53 @@ pub(crate) fn no_owner(status: StatusCode) -> Response {
 mod tests {
     use super::*;
 
+    /// Each lane maps to its own caller, so a device never spends the operator's turns.
+    #[test]
+    fn each_lane_is_its_own_caller() {
+        let of = |lane: Option<AuthLane>, stamp: &dyn Fn(&mut axum::http::Extensions)| {
+            let mut ext = axum::http::Extensions::new();
+            if let Some(lane) = lane {
+                ext.insert(lane);
+            }
+            stamp(&mut ext);
+            Caller::of(&ext)
+        };
+        let fp = |e: &mut axum::http::Extensions| {
+            e.insert(PairedDevice("c0ffee".into()));
+        };
+        let vouched = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::person::Vouched("anna".into()));
+        };
+        let session = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::person_session::PersonOf {
+                profile: "ben".into(),
+            });
+        };
+        let plugin = |e: &mut axum::http::Extensions| {
+            e.insert(super::super::auth::PluginIdentity("steam".into()));
+        };
+        let none = |_: &mut axum::http::Extensions| {};
+        assert_eq!(
+            of(Some(AuthLane::Cert), &fp),
+            Caller::Device("c0ffee".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::PersonVouched), &vouched),
+            Caller::Person("anna".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::Person), &session),
+            Caller::Person("ben".into())
+        );
+        assert_eq!(
+            of(Some(AuthLane::Plugin), &plugin),
+            Caller::Plugin("steam".into())
+        );
+        assert_eq!(of(Some(AuthLane::Admin), &fp), Caller::Admin);
+        assert_eq!(of(None, &fp), Caller::Admin);
+        assert_eq!(of(None, &none), Caller::Admin);
+    }
+
     /// The door keeps pairing, placement, power and the box's files, and passes the rest on.
     #[test]
     fn the_door_answers_its_own_routes_and_passes_the_rest_on() {
