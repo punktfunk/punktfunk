@@ -176,32 +176,37 @@ fn restricted<T>(
     crate::interactive::as_restricted(sids, run).map_err(|e| place(what, format!("{e:#}")))?
 }
 
-/// The prefix grants [`STORE_SID`] Modify, inherited by everything in it. The ACE on the prefix
-/// is what counts. A file in `app` that a player closed to SYSTEM keeps its own ACL, and that
-/// only warns. Once the prefix holds the ACE this is one descriptor read.
+/// The prefix grants [`STORE_SID`] Modify, inherited by everything in it. icacls sets the
+/// prefix's ACE before it walks the files under it, so a walk that ran to its end leaves
+/// `.store-granted`. A walk that a host exit cut short leaves no mark and runs again. A file in
+/// `app` that a player closed to SYSTEM keeps its own ACL, and that only warns. Once both hold
+/// this is one descriptor read and one stat.
 #[cfg(windows)]
 fn grant_store() {
     use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
     /// `(M)` as icacls writes it.
     const MODIFY: u32 = 0x0013_01BF;
     let dir = prefix();
+    let done = dir.join(".store-granted");
     let held = || {
         crate::windows::registry_ace::rights(&dir.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
             .is_ok_and(|mask| mask & MODIFY == MODIFY)
     };
-    if held() {
+    if held() && done.is_file() {
         return;
     }
     if let Err(error) = std::fs::create_dir_all(&dir) {
         return tracing::warn!(%error, "emulator prefix not created");
     }
     let grant = format!("*{STORE_SID}:(OI)(CI)M");
-    let walked = std::process::Command::new(pf_paths::system32("icacls.exe"))
+    let walk = std::process::Command::new(pf_paths::system32("icacls.exe"))
         .arg(&dir)
         .args(["/grant", &grant, "/C", "/Q"])
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !walked {
+        .output();
+    if let Ok(Err(error)) = walk.as_ref().map(|_| std::fs::write(&done, b"")) {
+        tracing::warn!(%error, "emulator prefix grant mark not written");
+    }
+    if !walk.is_ok_and(|out| out.status.success()) {
         let landed = held();
         tracing::warn!(dir = %dir.display(), landed, "emulator prefix grant did not finish");
     }
