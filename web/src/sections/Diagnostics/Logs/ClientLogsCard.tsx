@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { ChevronDown, ChevronRight, Download, Trash2 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { type FC, useState } from "react";
 import {
 	clientLogsGet,
@@ -10,10 +11,12 @@ import {
 import type { ClientLogMeta } from "@/api/gen/model/clientLogMeta";
 import { useDialogs } from "@/components/dialogs";
 import { QueryState } from "@/components/query-state";
+import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import {
+	MotionTableBody,
+	MotionTableRow,
 	Table,
-	TableBody,
 	TableCell,
 	TableHead,
 	TableHeader,
@@ -117,7 +120,7 @@ export const ClientLogsCard: FC<{
 		<div className="flex flex-col gap-2">
 			<button
 				type="button"
-				className="flex items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground"
+				className="flex items-center gap-1 self-start text-xs text-muted-foreground transition-colors hover:text-foreground"
 				aria-expanded={open}
 				onClick={() => setOpen((v) => !v)}
 			>
@@ -135,7 +138,7 @@ export const ClientLogsCard: FC<{
 					error={bundles.error}
 					refetch={bundles.refetch}
 				>
-					<div className="rounded-md border">
+					<motion.div variants={ROW} className="rounded-md border">
 						<Table>
 							<TableHeader>
 								<TableRow>
@@ -147,49 +150,51 @@ export const ClientLogsCard: FC<{
 									<TableHead className="w-24" />
 								</TableRow>
 							</TableHeader>
-							<TableBody>
-								{rows.map((r) => (
-									<TableRow key={r.id}>
-										<TableCell className="whitespace-nowrap font-medium">
-											{fmtTimestamp(r.received_ms)}
-										</TableCell>
-										<TableCell>
-											<span>{r.device_name}</span>
-											<span className="ml-2 font-mono text-xs text-muted-foreground">
-												{r.fingerprint_prefix}
-											</span>
-										</TableCell>
-										<TableCell className="text-right tabular-nums">
-											{fmtSize(r.size_bytes)}
-										</TableCell>
-										<TableCell>
-											<div className="flex justify-end gap-1">
-												<Button
-													variant="ghost"
-													size="icon"
-													aria-label={m.client_logs_download()}
-													title={m.client_logs_download()}
-													onClick={() => onDownload(r.id)}
-												>
-													<Download className="size-4" />
-												</Button>
-												<Button
-													variant="ghost"
-													size="icon"
-													aria-label={m.client_logs_delete()}
-													title={m.client_logs_delete()}
-													disabled={isDeleting}
-													onClick={() => onDelete(r.id)}
-												>
-													<Trash2 className="size-4 text-destructive" />
-												</Button>
-											</div>
-										</TableCell>
-									</TableRow>
-								))}
-							</TableBody>
+							<MotionTableBody {...staggerProps(ROW_GAP)}>
+								<AnimatePresence>
+									{rows.map((r) => (
+										<MotionTableRow key={r.id} variants={ROW} exit={ROW_EXIT}>
+											<TableCell className="whitespace-nowrap font-medium">
+												{fmtTimestamp(r.received_ms)}
+											</TableCell>
+											<TableCell>
+												<span>{r.device_name}</span>
+												<span className="ml-2 font-mono text-xs text-muted-foreground">
+													{r.fingerprint_prefix}
+												</span>
+											</TableCell>
+											<TableCell className="text-right tabular-nums">
+												{fmtSize(r.size_bytes)}
+											</TableCell>
+											<TableCell>
+												<div className="flex justify-end gap-1">
+													<Button
+														variant="ghost"
+														size="icon"
+														aria-label={m.client_logs_download()}
+														title={m.client_logs_download()}
+														onClick={() => onDownload(r.id)}
+													>
+														<Download className="size-4" />
+													</Button>
+													<Button
+														variant="ghost"
+														size="icon"
+														aria-label={m.client_logs_delete()}
+														title={m.client_logs_delete()}
+														disabled={isDeleting}
+														onClick={() => onDelete(r.id)}
+													>
+														<Trash2 className="size-4 text-destructive" />
+													</Button>
+												</div>
+											</TableCell>
+										</MotionTableRow>
+									))}
+								</AnimatePresence>
+							</MotionTableBody>
 						</Table>
-					</div>
+					</motion.div>
 				</QueryState>
 			)}
 		</div>

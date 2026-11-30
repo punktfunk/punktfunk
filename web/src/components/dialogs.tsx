@@ -4,6 +4,7 @@ import {
 	type ReactNode,
 	useContext,
 	useMemo,
+	useRef,
 	useState,
 } from "react";
 import { Button } from "@/components/ui/button";
@@ -117,7 +118,11 @@ export const DialogsProvider: FC<{ children: ReactNode }> = ({ children }) => {
 	};
 
 	const cancelled = () => close(pending?.kind === "prompt" ? null : false);
-	const options = pending?.options;
+	// The last request stays rendered after it settles, so the dialog can play its exit.
+	const last = useRef(pending);
+	if (pending) last.current = pending;
+	const shown = pending ?? last.current;
+	const options = shown?.options;
 
 	return (
 		<DialogsContext.Provider value={api}>
@@ -128,7 +133,7 @@ export const DialogsProvider: FC<{ children: ReactNode }> = ({ children }) => {
 					if (!open) cancelled();
 				}}
 			>
-				{pending && options && (
+				{shown && options && (
 					<DialogContent className="max-w-md">
 						<DialogHeader>
 							<DialogTitle>{options.title}</DialogTitle>
@@ -143,9 +148,9 @@ export const DialogsProvider: FC<{ children: ReactNode }> = ({ children }) => {
 							)}
 						</DialogHeader>
 
-						{pending.kind === "prompt" && (
+						{shown.kind === "prompt" && (
 							<div className="space-y-2">
-								<Label htmlFor="dialog-prompt">{pending.options.label}</Label>
+								<Label htmlFor="dialog-prompt">{shown.options.label}</Label>
 								<Input
 									id="dialog-prompt"
 									// Autofocus is right here and nowhere else: a modal text prompt exists
@@ -153,7 +158,7 @@ export const DialogsProvider: FC<{ children: ReactNode }> = ({ children }) => {
 									autoFocus
 									autoComplete="off"
 									value={draft}
-									placeholder={pending.options.placeholder}
+									placeholder={shown.options.placeholder}
 									onChange={(e) => setDraft(e.target.value)}
 									onKeyDown={(e) => {
 										// Enter submits — the reflex `prompt()` trained everyone into.
@@ -172,14 +177,14 @@ export const DialogsProvider: FC<{ children: ReactNode }> = ({ children }) => {
 							</Button>
 							<Button
 								variant={
-									pending.kind === "confirm" && pending.options.destructive
+									shown.kind === "confirm" && shown.options.destructive
 										? "destructive"
 										: "default"
 								}
-								onClick={() => close(pending.kind === "prompt" ? draft : true)}
+								onClick={() => close(shown.kind === "prompt" ? draft : true)}
 							>
 								{options.confirmLabel ??
-									(pending.kind === "prompt"
+									(shown.kind === "prompt"
 										? m.common_save()
 										: m.common_confirm())}
 							</Button>

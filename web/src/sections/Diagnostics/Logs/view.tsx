@@ -1,4 +1,6 @@
+import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
+import { ROW, Stagger } from "@/components/stagger";
 import { m } from "@/paraglide/messages";
 
 /**
@@ -23,15 +25,18 @@ export const LogsView: FC<{
 	actions?: ReactNode;
 	viewer: ReactNode;
 }> = ({ checks, actions, viewer }) => (
-	<div className="flex flex-col gap-card">
-		<div className="flex flex-wrap items-start justify-between gap-2">
+	<Stagger className="flex flex-col gap-card">
+		<motion.div
+			variants={ROW}
+			className="flex flex-wrap items-start justify-between gap-2"
+		>
 			<p className="text-sm text-muted-foreground">
 				{m.troubleshooting_subtitle()}
 			</p>
 			{actions}
-		</div>
+		</motion.div>
 
 		{checks}
 		{viewer}
-	</div>
+	</Stagger>
 );

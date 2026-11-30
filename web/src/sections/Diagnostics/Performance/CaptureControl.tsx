@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { Circle, CircleDot, Square } from "lucide-react";
+import { motion } from "motion/react";
 import type { FC } from "react";
 import type { StatsStatus } from "@/api/gen/model/statsStatus";
 import {
@@ -11,6 +12,7 @@ import {
 	useStatsCaptureStop,
 } from "@/api/gen/stats/stats";
 import { QueryState } from "@/components/query-state";
+import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -100,7 +102,10 @@ export const CaptureControlCard: FC<{
 						{m.stats_capture_desc()}
 					</p>
 					{armed && s && (
-						<dl className="flex flex-wrap gap-x-8 gap-y-2 text-sm tabular-nums">
+						<motion.dl
+							variants={ROW}
+							className="flex flex-wrap gap-x-8 gap-y-2 text-sm tabular-nums"
+						>
 							<Stat
 								label={m.stats_elapsed()}
 								value={fmtClockDuration(elapsed / 1000)}
@@ -109,7 +114,7 @@ export const CaptureControlCard: FC<{
 							{s.kind && (
 								<Stat label={m.stats_kind()} value={kindLabel(s.kind)} />
 							)}
-						</dl>
+						</motion.dl>
 					)}
 					<div className="flex gap-2">
 						{armed ? (

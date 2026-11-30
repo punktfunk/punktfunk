@@ -18,7 +18,7 @@ export const DocsLink: FC<{
 		target="_blank"
 		rel="noreferrer"
 		className={cn(
-			"inline-flex items-center gap-0.5 underline underline-offset-4 hover:text-foreground",
+			"inline-flex items-center gap-0.5 underline underline-offset-4 transition-colors hover:text-foreground",
 			className,
 		)}
 	>

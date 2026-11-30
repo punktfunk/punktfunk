@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
+import { motion } from "motion/react";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import type {
 	GameOnNewLaunch,
@@ -12,6 +13,7 @@ import {
 	useSetSessionSettings,
 } from "@/api/gen/session/session";
 import { usePlatform } from "@/api/platform";
+import { capped, ROW, ROW_GAP } from "@/components/stagger";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { apiErrorMessage } from "@/lib/errors";
@@ -72,6 +74,7 @@ export const SessionGameRows: FC = () => {
 		<>
 			{enforces("session_on_game_exit") && (
 				<Row
+					order={0}
 					label={m.session_game_on_exit()}
 					hint={m.session_game_on_exit_help()}
 				>
@@ -88,6 +91,7 @@ export const SessionGameRows: FC = () => {
 			)}
 			{enforces("game_on_session_end") && (
 				<Row
+					order={1}
 					label={m.session_game_end_game()}
 					hint={m.session_game_end_game_help()}
 					// On a nested gamescope launch the game IS inside the streamed display, so the
@@ -110,6 +114,7 @@ export const SessionGameRows: FC = () => {
 			{/* What a new launch owes the last game, not what a session owes its game. */}
 			{enforces("game_on_new_launch") && (
 				<Row
+					order={2}
 					label={m.session_game_new_launch()}
 					hint={m.session_game_new_launch_help()}
 					notes={[launch === "end" ? m.session_game_new_launch_scope() : null]}
@@ -125,7 +130,11 @@ export const SessionGameRows: FC = () => {
 				</Row>
 			)}
 			{enforces("disconnect_grace_seconds") && end === "always" && (
-				<Row label={m.session_game_grace()} hint={m.session_game_grace_help()}>
+				<Row
+					order={3}
+					label={m.session_game_grace()}
+					hint={m.session_game_grace_help()}
+				>
 					<span className="flex items-center gap-2">
 						{/* Not `InputNumber`: that commits while typing, and this writes on blur. */}
 						<Input
@@ -157,14 +166,23 @@ export const SessionGameRows: FC = () => {
 	);
 };
 
-/** The shape of a Host → Settings row: what it is on the left, its control on the right. */
+/**
+ * The shape of a Host → Settings row: what it is on the left, its control on the right. The rows
+ * answer after their card arrived, so each waits its `order` in the row cadence (no `layout`, so a
+ * row's own delay never replays).
+ */
 const Row: FC<{
+	order: number;
 	label: string;
 	hint: string;
 	notes?: (string | null)[];
 	children: ReactNode;
-}> = ({ label, hint, notes = [], children }) => (
-	<li className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8">
+}> = ({ order, label, hint, notes = [], children }) => (
+	<motion.li
+		variants={ROW}
+		transition={{ delay: capped(ROW_GAP)(order) }}
+		className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8"
+	>
 		<div className="min-w-0 space-y-1 md:max-w-md">
 			<span className="text-sm font-medium">{label}</span>
 			<p className="text-xs text-muted-foreground">{hint}</p>
@@ -177,5 +195,5 @@ const Row: FC<{
 				))}
 		</div>
 		<div className="md:shrink-0">{children}</div>
-	</li>
+	</motion.li>
 );

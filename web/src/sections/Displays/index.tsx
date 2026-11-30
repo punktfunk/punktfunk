@@ -10,6 +10,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import Section from "@unom/ui/section";
 import { toast } from "@unom/ui/toast";
+import { motion } from "motion/react";
 import { type FC, useState } from "react";
 import {
 	getGetDisplayMonitorsQueryKey,
@@ -36,7 +37,7 @@ import { usePlatform } from "@/api/platform";
 import { useDialogs } from "@/components/dialogs";
 import { DocsLink } from "@/components/docs-link";
 import { QueryState } from "@/components/query-state";
-import { Stagger } from "@/components/stagger";
+import { ROW, Stagger } from "@/components/stagger";
 import { Card, CardContent, CardTitle } from "@/components/ui/card";
 import { RowActions } from "@/components/ui/menu";
 import { apiErrorMessage } from "@/lib/errors";
@@ -216,7 +217,10 @@ export const SectionDisplays: FC = () => {
 	return (
 		<Section maxWidth={false}>
 			<div className="flex flex-col gap-card">
-				<div className="flex flex-wrap items-center gap-3">
+				<motion.div
+					variants={ROW}
+					className="flex flex-wrap items-center gap-3"
+				>
 					<h1 className="text-2xl font-semibold">{m.nav_displays()}</h1>
 					<DocsLink path="virtual-displays" className="text-sm" />
 					{kept.length > 0 && (
@@ -232,11 +236,13 @@ export const SectionDisplays: FC = () => {
 							/>
 						</div>
 					)}
-				</div>
+				</motion.div>
 
-				{/* One group, mounted once both queries settle. Errors stay with each card. */}
+				{/* One group, mounted once all three queries settle. The map card shows the settings and monitors errors. */}
 				<QueryState
-					isLoading={settings.isLoading || monitors.isLoading}
+					isLoading={
+						settings.isLoading || monitors.isLoading || state.isLoading
+					}
 					error={undefined}
 				>
 					<Stagger className="flex flex-col gap-card">

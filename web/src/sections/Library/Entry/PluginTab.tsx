@@ -3,6 +3,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "@unom/ui/toast";
 import { ExternalLink } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useState } from "react";
 import type { PluginSummary } from "@/api/gen/model";
 import {
@@ -18,6 +19,7 @@ import {
 	type JsonSchemaDoc,
 	SchemaForm,
 } from "@/components/schema-form";
+import { ROW } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { type GrantRefusal, type Handover, handover } from "@/lib/handed-paths";
 import { apiText } from "@/lib/host-messages";
@@ -200,8 +202,9 @@ const PluginTab: FC<{
 				grantee={plugin.title}
 			/>
 			{refused.map((r) => (
-				<p
+				<motion.p
 					key={r.path}
+					variants={ROW}
 					role="alert"
 					className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
 				>
@@ -209,7 +212,7 @@ const PluginTab: FC<{
 						path: r.path,
 						issue: apiText(r.code, r.params, r.error),
 					})}
-				</p>
+				</motion.p>
 			))}
 			<div>
 				<Button

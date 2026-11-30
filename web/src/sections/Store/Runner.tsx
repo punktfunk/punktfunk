@@ -1,9 +1,11 @@
 import { toast } from "@unom/ui/toast";
 import { Container, Play, Power, PowerOff } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC } from "react";
 import type { RuntimeView } from "@/api/gen/model";
 import { useGetPluginRuntime } from "@/api/gen/store/store";
 import { useSetRuntime } from "@/api/store";
+import { ROW, ROW_EXIT } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,23 +33,31 @@ function useRunnerToggle() {
  * Browse-tab banner: the runner is installed but not running, so nothing an operator installs
  * here would start. A runner the host reports as failing says that instead of "switched off".
  * Renders nothing in every other state (including "not installed" — the Installed tab's card
- * explains that case properly).
+ * explains that case properly). It fades out once the runner comes up.
  */
 export const RunnerBanner: FC = () => {
 	const runtime = useGetPluginRuntime();
 	const { toggle, isPending } = useRunnerToggle();
 	const s = runtime.data;
-	if (!s?.installed || s.running) return null;
 
 	return (
-		<div className="flex flex-col gap-3 rounded-lg border border-amber-600/40 bg-amber-500/10 p-4 text-sm text-amber-600 sm:flex-row sm:items-center dark:border-amber-500/40 dark:text-amber-500">
-			<PowerOff className="size-5 shrink-0" />
-			<p className="flex-1">{s.detail || m.store_runner_banner()}</p>
-			<Button size="sm" disabled={isPending} onClick={() => toggle(true)}>
-				<Play className="size-4" />
-				{m.store_runner_enable()}
-			</Button>
-		</div>
+		<AnimatePresence>
+			{s?.installed && !s.running && (
+				<motion.div
+					key="runner-off"
+					variants={ROW}
+					exit={ROW_EXIT}
+					className="flex flex-col gap-3 rounded-lg border border-amber-600/40 bg-amber-500/10 p-4 text-sm text-amber-600 sm:flex-row sm:items-center dark:border-amber-500/40 dark:text-amber-500"
+				>
+					<PowerOff className="size-5 shrink-0" />
+					<p className="flex-1">{s.detail || m.store_runner_banner()}</p>
+					<Button size="sm" disabled={isPending} onClick={() => toggle(true)}>
+						<Play className="size-4" />
+						{m.store_runner_enable()}
+					</Button>
+				</motion.div>
+			)}
+		</AnimatePresence>
 	);
 };
 

@@ -44,7 +44,7 @@ import { useLibraryEntries } from "@/api/library";
 import { isFullSeat, seatClient } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import type { AvatarProfile } from "@/components/profile-avatar";
-import { ROW_GAP, staggerProps } from "@/components/stagger";
+import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiErrorMessage } from "@/lib/errors";
@@ -266,7 +266,7 @@ const SeatSessions: FC<{
 
 /** Nothing streams: the address a device types, its QR code, and pairing a new device. */
 const IdleConnect: FC<{ host: HostInfo }> = ({ host }) => (
-	<div className="flex flex-wrap items-end gap-3">
+	<motion.div variants={ROW} className="flex flex-wrap items-end gap-3">
 		<div className="min-w-0 max-w-md flex-1 basis-64">
 			<CopyRow
 				label={m.connect_address()}
@@ -280,7 +280,7 @@ const IdleConnect: FC<{ host: HostInfo }> = ({ host }) => (
 				{m.pairing_native_title()}
 			</Link>
 		</Button>
-	</div>
+	</motion.div>
 );
 
 /** Home: the operator's, or in a person's own console, their own page. */
@@ -462,7 +462,7 @@ const OperatorHome: FC = () => {
 						)}
 						{orphans.map((g, i) => (
 							<GameRowView
-								key={`${g.plane}:${g.state}:${g.app_id ?? g.title}:${i}`}
+								key={`${g.plane}:${g.app_id ?? g.title}:${i}`}
 								game={g}
 								art={coverOf(g)}
 								onEnd={() => onEndGame(g)}

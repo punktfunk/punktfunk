@@ -21,7 +21,7 @@ import {
 } from "@/api/gen/native/native";
 import { useDialogs } from "@/components/dialogs";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
-import { ROW } from "@/components/stagger";
+import { ROW, ROW_EXIT } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { fmtAgo } from "@/lib/format";
@@ -338,6 +338,7 @@ export const PairedRowView: FC<{
 }) => (
 	<motion.li
 		variants={ROW}
+		exit={ROW_EXIT}
 		className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.6fr)_auto]"
 	>
 		<div className="order-1 min-w-0">

@@ -17,7 +17,7 @@ import {
 	useRefreshDiagnostics,
 } from "@/api/gen/diagnostics/diagnostics";
 import type { HostCheck } from "@/api/gen/model/hostCheck";
-import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
+import { ROW, ROW_GAP, Stagger, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardTitle } from "@/components/ui/card";
@@ -126,12 +126,15 @@ export const ChecksCard: FC<{
 				) : isLoading ? (
 					<p className="text-sm text-muted-foreground">{m.diag_loading()}</p>
 				) : (
-					<>
+					<Stagger gap={ROW_GAP} className="flex flex-col gap-3">
 						{problems === 0 && applicable.length > 0 && (
-							<p className="flex items-center gap-2 text-sm text-muted-foreground">
+							<motion.p
+								variants={ROW}
+								className="flex items-center gap-2 text-sm text-muted-foreground"
+							>
 								<CheckCircle2 className="size-4 text-[var(--success)]" />
 								{m.diag_all_ok()}
-							</p>
+							</motion.p>
 						)}
 						<motion.ul
 							{...staggerProps(ROW_GAP)}
@@ -142,10 +145,10 @@ export const ChecksCard: FC<{
 							))}
 						</motion.ul>
 						{inapplicable.length > 0 && (
-							<div className="flex flex-col gap-2">
+							<motion.div variants={ROW} className="flex flex-col gap-2">
 								<button
 									type="button"
-									className="flex items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground"
+									className="flex items-center gap-1 self-start text-xs text-muted-foreground transition-colors hover:text-foreground"
 									aria-expanded={showInapplicable}
 									onClick={() => setShowInapplicable((v) => !v)}
 								>
@@ -170,9 +173,9 @@ export const ChecksCard: FC<{
 										))}
 									</motion.ul>
 								)}
-							</div>
+							</motion.div>
 						)}
-					</>
+					</Stagger>
 				)}
 			</CardContent>
 		</Card>
@@ -225,7 +228,7 @@ const CheckRow: FC<{ check: HostCheck }> = ({ check }) => {
 			)}
 
 			{expandable && open && (
-				<div className="mt-3 flex flex-col gap-3 text-sm">
+				<motion.div variants={ROW} className="mt-3 flex flex-col gap-3 text-sm">
 					{check.impact && (
 						<div>
 							<p className="text-xs text-muted-foreground">
@@ -250,7 +253,7 @@ const CheckRow: FC<{ check: HostCheck }> = ({ check }) => {
 							)}
 						</div>
 					)}
-				</div>
+				</motion.div>
 			)}
 		</motion.li>
 	);

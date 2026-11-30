@@ -98,7 +98,7 @@ export const PolicyQuestions: FC<{
 	busy?: boolean;
 	/** Shown first, in the same stagger: a device sheet's own `Question`. */
 	lead?: ReactNode;
-	/** Shown last, in the same stagger: Customise's sentence. */
+	/** Shown last, in the same stagger: the sentence the answers add up to. */
 	footer?: ReactNode;
 }> = ({ value, axes, onSet, inherited, busy, lead, footer }) => {
 	const keep = value.keep_alive;

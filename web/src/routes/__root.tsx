@@ -9,12 +9,14 @@ import {
 	useRouterState,
 } from "@tanstack/react-router";
 import "@fontsource-variable/geist";
+import { AnimationProvider } from "@unom/ui/animation";
 import { Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
 import { type CSSProperties, useEffect, useState } from "react";
 import { useUiConfig } from "@/api/uiConfig";
 import { AppShell, PersonShell } from "@/components/app-shell";
 import { DialogsProvider } from "@/components/dialogs";
+import { ANIMATION_THEME } from "@/components/stagger";
 import { currentAppearance } from "@/lib/appearanceRequest";
 import { consoleCsp } from "@/lib/csp";
 import { DensitySwitch, useDensity } from "@/lib/density";
@@ -132,24 +134,27 @@ function RootComponent() {
 				    animates at full strength even for someone whose OS asks for less. "user" honours
 				    the OS setting. */}
 				<MotionConfig reducedMotion="user">
-					{/* The console's own confirm/prompt, in place of the browser's grey boxes. Mounted
+					{/* Every page's Section staggers cards that arrive with late data (stagger.tsx). */}
+					<AnimationProvider theme={ANIMATION_THEME}>
+						{/* The console's own confirm/prompt, in place of the browser's grey boxes. Mounted
 					    at the root because the navigation guard on a library entry's page asks for one
 					    while LEAVING that page — see components/dialogs.tsx. */}
-					<DialogsProvider>
-						{isBare ? (
-							<Outlet />
-						) : person ? (
-							<PersonShell>
+						<DialogsProvider>
+							{isBare ? (
 								<Outlet />
-								<AccessPrompt />
-							</PersonShell>
-						) : (
-							<AppShell>
-								<Outlet />
-								<AccessPrompt />
-							</AppShell>
-						)}
-					</DialogsProvider>
+							) : person ? (
+								<PersonShell>
+									<Outlet />
+									<AccessPrompt />
+								</PersonShell>
+							) : (
+								<AppShell>
+									<Outlet />
+									<AccessPrompt />
+								</AppShell>
+							)}
+						</DialogsProvider>
+					</AnimationProvider>
 				</MotionConfig>
 				{/* Sonner toaster (lazy client-side) — success feedback for auto-saved settings. */}
 				<Toaster />

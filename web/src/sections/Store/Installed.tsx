@@ -7,14 +7,14 @@ import {
 	Package,
 	Trash2,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import type { InstalledView } from "@/api/gen/model";
 import type { PluginAccessSnapshot } from "@/api/gen/model/pluginAccessSnapshot";
 import { uiPlugins, usePlugins } from "@/api/plugins";
 import { useInstalledPlugins } from "@/api/store";
 import { QueryState } from "@/components/query-state";
-import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
+import { ROW, ROW_EXIT, ROW_GAP, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RowActions } from "@/components/ui/menu";
@@ -165,31 +165,46 @@ export const InstalledList: FC<{
 					error={installed.error}
 					refetch={installed.refetch}
 				>
-					{rows.length === 0 ? (
-						<p className="p-padding-card pt-0 text-sm text-muted-foreground">
-							{m.store_installed_empty()}
-						</p>
-					) : (
-						<Stagger gap={ROW_GAP} className="divide-y px-padding-card pb-2">
-							{rows.map((p) => (
-								<InstalledRow
-									key={p.pkg}
-									plugin={p}
-									page={!!p.plugin_id && pages.has(p.plugin_id)}
-									busy={batchRunning || busyPkg === p.pkg}
-									onUpdate={() => onUpdate(p)}
-									onUninstall={() => onUninstall(p)}
-								>
-									<InstalledAccess
-										plugin={p}
-										access={access}
-										busy={accessBusy}
-										onDecision={onAccessDecision}
-									/>
-								</InstalledRow>
-							))}
-						</Stagger>
-					)}
+					{/* Keyed branches, so the last plugin removed leaves before the empty line comes. */}
+					<AnimatePresence mode="wait">
+						{rows.length === 0 ? (
+							<motion.p
+								key="empty"
+								variants={ROW}
+								exit={ROW_EXIT}
+								className="p-padding-card pt-0 text-sm text-muted-foreground"
+							>
+								{m.store_installed_empty()}
+							</motion.p>
+						) : (
+							<Stagger
+								key="list"
+								gap={ROW_GAP}
+								exit={ROW_EXIT}
+								className="divide-y px-padding-card pb-2"
+							>
+								<AnimatePresence>
+									{rows.map((p) => (
+										<InstalledRow
+											key={p.pkg}
+											plugin={p}
+											page={!!p.plugin_id && pages.has(p.plugin_id)}
+											busy={batchRunning || busyPkg === p.pkg}
+											onUpdate={() => onUpdate(p)}
+											onUninstall={() => onUninstall(p)}
+										>
+											<InstalledAccess
+												plugin={p}
+												access={access}
+												busy={accessBusy}
+												onDecision={onAccessDecision}
+											/>
+										</InstalledRow>
+									))}
+								</AnimatePresence>
+							</Stagger>
+						)}
+					</AnimatePresence>
 				</QueryState>
 			</CardContent>
 		</Card>
@@ -211,7 +226,7 @@ const InstalledRow: FC<{
 }> = ({ plugin: p, page, busy, onUpdate, onUninstall, children }) => {
 	const title = p.title ?? p.pkg;
 	return (
-		<motion.div variants={ROW} className="py-3">
+		<motion.div variants={ROW} exit={ROW_EXIT} className="py-3">
 			<div className="flex items-center gap-3">
 				<div className="min-w-0 flex-1" title={p.pkg}>
 					<div className="flex min-w-0 items-center gap-2">

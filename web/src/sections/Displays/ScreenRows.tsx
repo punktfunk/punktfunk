@@ -3,7 +3,7 @@
 // row carries its state and **Release**, which has no other home. Streaming a monitor replaces
 // every device's own screen, so the card says that before the button is pressed.
 import { Monitor, MonitorPlay, Settings2 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import type {
 	ApiDisplayInfo,
@@ -13,7 +13,7 @@ import type {
 	DisplayTarget,
 	EffectivePolicy,
 } from "@/api/gen/model";
-import { ROW, ROW_GAP, staggerProps } from "@/components/stagger";
+import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardTitle } from "@/components/ui/card";
@@ -202,37 +202,40 @@ export const ScreenRows: FC<{
 								}
 							/>
 						))}
-						{displays.map((d) => (
-							<Row
-								key={d.slot}
-								icon={<MonitorPlay className="size-4" />}
-								title={d.client ?? m.display_map_unnamed()}
-								detail={`${d.mode} · ${stateLabel(d.state, d.expires_in_ms)}`}
-								badges={
-									d.client != null &&
-									overlaid.includes(d.client) && (
-										<Settings2
-											className="size-3.5 text-muted-foreground"
-											aria-label={m.display_device_settings()}
-										/>
-									)
-								}
-								actions={
-									// An active screen belongs to a live session: ending it is session
-									// control, so only a kept one offers Release.
-									d.state !== "active" && (
-										<Button
-											size="sm"
-											variant="outline"
-											disabled={releasing}
-											onClick={() => onRelease(d.slot)}
-										>
-											{m.display_release()}
-										</Button>
-									)
-								}
-							/>
-						))}
+						{/* A released or expired display leaves while its countdown is watched. */}
+						<AnimatePresence>
+							{displays.map((d) => (
+								<Row
+									key={d.slot}
+									icon={<MonitorPlay className="size-4" />}
+									title={d.client ?? m.display_map_unnamed()}
+									detail={`${d.mode} · ${stateLabel(d.state, d.expires_in_ms)}`}
+									badges={
+										d.client != null &&
+										overlaid.includes(d.client) && (
+											<Settings2
+												className="size-3.5 text-muted-foreground"
+												aria-label={m.display_device_settings()}
+											/>
+										)
+									}
+									actions={
+										// An active screen belongs to a live session: ending it is session
+										// control, so only a kept one offers Release.
+										d.state !== "active" && (
+											<Button
+												size="sm"
+												variant="outline"
+												disabled={releasing}
+												onClick={() => onRelease(d.slot)}
+											>
+												{m.display_release()}
+											</Button>
+										)
+									}
+								/>
+							))}
+						</AnimatePresence>
 					</motion.ul>
 				)}
 			</CardContent>
@@ -249,6 +252,7 @@ const Row: FC<{
 }> = ({ icon, title, detail, badges, actions }) => (
 	<motion.li
 		variants={ROW}
+		exit={ROW_EXIT}
 		className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
 	>
 		<span className="text-muted-foreground">{icon}</span>
