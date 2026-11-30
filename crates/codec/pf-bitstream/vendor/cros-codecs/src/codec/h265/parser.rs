@@ -1720,8 +1720,8 @@ pub struct SliceHeader {
     /// The slice segment data that follow the slice segment header consists of
     /// num_entry_point_offsets + 1 subsets, with subset index values ranging
     /// from 0 to num_entry_point_offsets, inclusive. See the specification for
-    /// more details.
-    pub entry_point_offset_minus1: [u32; 32],
+    /// more details. Holds exactly `num_entry_point_offsets` entries.
+    pub entry_point_offset_minus1: Vec<u32>,
     /// Same as NumPicTotalCurr in the specification.
     pub num_pic_total_curr: u32,
     // Size of slice_header() in bits.
@@ -1820,7 +1820,8 @@ impl<'a> Slice<'a> {
 
             let num_entry_point_offsets = self.header.num_entry_point_offsets;
             let offset_len_minus1 = self.header.offset_len_minus1;
-            let entry_point_offset_minus1 = self.header.entry_point_offset_minus1;
+            let entry_point_offset_minus1 =
+                std::mem::take(&mut self.header.entry_point_offset_minus1);
             let header_bit_size = self.header.header_bit_size;
             let n_emulation_prevention_bytes = self.header.n_emulation_prevention_bytes;
 
@@ -4196,17 +4197,15 @@ impl Parser {
                 (u32::from(pps.num_tile_columns_minus1) + 1) * sps.pic_height_in_ctbs_y - 1
             };
 
-            // 7.4.7.1 puts no 32-entry cap on num_entry_point_offsets, but
-            // entry_point_offset_minus1 is that deep, so the array is the real bound.
-            hdr.num_entry_point_offsets = r.read_ue_max(std::cmp::min(
-                max,
-                hdr.entry_point_offset_minus1.len() as u32 - 1,
-            ))?;
+            // 7.4.7.1's maximum is the only bound. Offsets are pushed as read, never
+            // reserved from the count: each takes at least one bit, so the Vec never
+            // holds more entries than the NAL has bits.
+            hdr.num_entry_point_offsets = r.read_ue_max(max)?;
             if hdr.num_entry_point_offsets > 0 {
                 hdr.offset_len_minus1 = r.read_ue_max(31)?;
-                for i in 0..hdr.num_entry_point_offsets as usize {
-                    let num_bits = usize::from(hdr.offset_len_minus1 + 1);
-                    hdr.entry_point_offset_minus1[i] = r.read_bits(num_bits)?;
+                let num_bits = usize::from(hdr.offset_len_minus1 + 1);
+                for _ in 0..hdr.num_entry_point_offsets {
+                    hdr.entry_point_offset_minus1.push(r.read_bits(num_bits)?);
                 }
             }
         }

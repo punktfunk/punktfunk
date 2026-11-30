@@ -552,7 +552,8 @@ impl BitWriter {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{
-        idr_slice, param_sets, param_sets_lists, synth_slice, SliceOpts, SpsOpts,
+        idr_slice, param_sets, param_sets_lists, synth_slice, wpp_idr_au, wpp_offsets, SliceOpts,
+        SpsOpts,
     };
     use super::*;
 
@@ -708,6 +709,27 @@ mod tests {
         );
         assert_eq!(current(&h[4]), (vec![true], true, 2), "two slices");
         assert_eq!((h[3].pic_order_cnt_lsb, h[3].poc_lsb_lt[0]), (3, 0));
+    }
+
+    /// The header bits after the widened POC, entry points included, and the slice data
+    /// come through bit for bit.
+    #[test]
+    fn a_wpp_slice_keeps_its_entry_points_and_data() {
+        let data = [0xa5, 0x5a, 0xc3, 0x3c];
+        let mut p = synth_slice(&SliceOpts {
+            poc_lsb: 1,
+            neg: vec![(0, true)],
+            entry_points: Some(wpp_offsets()),
+            ..Default::default()
+        });
+        p.extend(data);
+        let aus = [wpp_idr_au(), p];
+        let hdr = headers(&aus).pop().unwrap();
+        assert_eq!(hdr.pic_order_cnt_lsb, 1);
+        assert_eq!(hdr.entry_point_offset_minus1[..], wpp_offsets()[..]);
+        let mut widener = PocWidener::new();
+        widener.widen(&aus[0]).expect("recodes");
+        assert!(widener.widen(&aus[1]).expect("recodes").ends_with(&data));
     }
 
     /// Parameter sets around a picture are no slices; each slice NAL of a wave picture is.
