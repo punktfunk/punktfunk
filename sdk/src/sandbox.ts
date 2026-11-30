@@ -505,10 +505,7 @@ const fileId = (p: string, follow = true): string | undefined => {
 /** Every plugin's grants: one plugin's write grant holds what another one's reads may pass. */
 const everyGrant = (configDir: string): GrantedRoot[] => {
 	try {
-		const map = JSON.parse(
-			fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"),
-		) as Record<string, unknown>;
-		return Object.keys(map).flatMap((id) => grantedRoots(configDir, id));
+		return Object.values(readGrants(configDir)).flatMap(rootsOf);
 	} catch {
 		return [];
 	}
@@ -741,10 +738,18 @@ export const grantedPorts = (configDir: string, id: string): number[] => {
  */
 export const grantedRoots = (configDir: string, id: string): GrantedRoot[] => {
 	try {
-		const map = JSON.parse(
-			fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"),
-		) as Record<string, unknown>;
-		const entry = map[id];
+		return rootsOf(readGrants(configDir)[id]);
+	} catch {
+		return [];
+	}
+};
+
+const readGrants = (configDir: string): Record<string, unknown> =>
+	JSON.parse(fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"));
+
+/** One plugin's entry of `plugin-grants.json`, as {@link grantedRoots} reads it. */
+const rootsOf = (entry: unknown): GrantedRoot[] => {
+	try {
 		if (Array.isArray(entry)) {
 			if (!entry.every((p) => typeof p === "string")) return [];
 			return entry.map((p) => ({ path: p, write: false }));
