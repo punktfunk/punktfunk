@@ -213,7 +213,16 @@ async fn dial(
     // The host streams as soon as it has `Start`, so its address is whitelisted for media
     // before the handshake. Later is the opening IDR.
     media.set_host(conn.remote_address());
-    *args.shared.reconnect.lock().unwrap() = Some(Box::new(media.reconnector()));
+    // Weak: the session's state holds the reconnector, which holds the socket's stats, which
+    // hold this nudge. A strong reference back would keep all three alive.
+    let session = Arc::downgrade(&args.shared);
+    let reconnect = media.reconnector(move || {
+        if let Some(shared) = session.upgrade() {
+            let fb = shared.feedback.lock().unwrap().again();
+            shared.send_feedback(&fb);
+        }
+    });
+    *args.shared.reconnect.lock().unwrap() = Some(Box::new(reconnect));
     // Inner future so a failure can read `conn.close_reason()`: a typed application
     // close is `Rejected`, not the generic transport error the failed read produces.
     let handshake = async {
