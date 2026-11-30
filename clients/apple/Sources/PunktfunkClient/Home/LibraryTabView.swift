@@ -315,9 +315,10 @@ private struct ShelfFilter: View {
     let pick: (String) -> Void
     @ObservedObject private var presets = PresetStore.shared
 
+    /// The row draws no scroll bar, on a Mac either: it would outweigh one line of chips.
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: LibraryView.rowIndicators) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: chipSpacing) {
                     ForEach(shelves) { shelf in
                         chip(shelf).id(shelf.id)

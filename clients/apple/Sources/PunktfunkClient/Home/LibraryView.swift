@@ -785,9 +785,9 @@ struct LibraryView: View {
 
     /// A mouse has no sideways scroll, so a Mac's rows show their scroll bar.
     #if os(macOS)
-    static let rowIndicators = true
+    private static let rowIndicators = true
     #else
-    static let rowIndicators = false
+    private static let rowIndicators = false
     #endif
 
     private var favoriteIDs: [String] {
