@@ -483,6 +483,8 @@ fn audio_body(
         let frame_in = samples_per_channel * cap_ch;
         clock.chunk(chunk.len(), Instant::now());
         acc.extend_from_slice(&chunk);
+        // Back to the capturer, which refills it on its realtime callback instead of allocating.
+        lease.recycle(chunk);
         // The stop is read per frame: with a standing backlog this loop need never empty `acc`.
         while acc.len() >= frame_in && !stopped() {
             let mut frame = pad_channels(acc.drain(..frame_in), cap_ch, layout.channels.into());
@@ -553,6 +555,7 @@ fn audio_body(
             {
                 clock.chunk(c.len(), now);
                 acc.extend_from_slice(&c);
+                lease.recycle(c);
             }
             if !lease.is_live() {
                 break;
