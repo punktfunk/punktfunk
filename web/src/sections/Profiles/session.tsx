@@ -3,6 +3,7 @@
 // the seat follows the host's choice for every seat.
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
+import { motion } from "motion/react";
 import type { ComponentProps, FC, ReactNode } from "react";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import type { SessionSettingsState } from "@/api/gen/model/sessionSettingsState";
@@ -13,6 +14,7 @@ import {
 	useSetSessionSettings,
 } from "@/api/gen/session/session";
 import { seatClient } from "@/api/seat";
+import { ROW } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { Spinner } from "@/components/ui/spinner";
@@ -150,7 +152,7 @@ export const GameExitView: FC<{
 					)}
 				</div>
 			) : (
-				<>
+				<motion.div variants={ROW} className="space-y-2">
 					<Segmented<GameExitChoice>
 						busy={busy}
 						label={m.session_game_on_exit()}
@@ -169,7 +171,7 @@ export const GameExitView: FC<{
 								: m.profiles_game_exit_host_keep()}
 						</p>
 					)}
-				</>
+				</motion.div>
 			)}
 		</Frame>
 	);

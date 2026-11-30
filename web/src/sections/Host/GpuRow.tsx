@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
+import { motion } from "motion/react";
 import type { FC } from "react";
 import {
 	getListGpusQueryKey,
@@ -7,6 +8,7 @@ import {
 	useSetGpuPreference,
 } from "@/api/gen/gpu/gpu";
 import type { GpuState } from "@/api/gen/model";
+import { ROW } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import {
 	Select,
@@ -73,7 +75,10 @@ export const GpuRowView: FC<{
 	const pinConflict =
 		pinVendor && s.selected && s.selected.vendor !== pinVendor.toLowerCase();
 	return (
-		<li className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8">
+		<motion.li
+			variants={ROW}
+			className="flex flex-col gap-3 py-4 first:pt-1 last:pb-1 md:flex-row md:items-start md:justify-between md:gap-8"
+		>
 			<div className="min-w-0 space-y-1 md:max-w-md">
 				<div className="flex flex-wrap items-center gap-2">
 					<span className="text-sm font-medium">{m.host_gpus()}</span>
@@ -132,6 +137,6 @@ export const GpuRowView: FC<{
 					))}
 				</SelectContent>
 			</Select>
-		</li>
+		</motion.li>
 	);
 };

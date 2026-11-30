@@ -1,11 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { ImageOff } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type ReactNode, useState } from "react";
 import { useSetLibraryArtPick } from "@/api/gen/library/library";
 import { versionOf } from "@/api/metadata";
 import { useAs, useProfileView, whose } from "@/api/seat";
 import { LAUNCHER_ICONS, LauncherIcon } from "@/components/launcher-icon";
+import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -358,7 +360,10 @@ export const MediaTab: FC<TabProps> = ({
 								)}
 								{entry && picks && sources.length > 0 && (
 									// Beside the stage the list scrolls in place, so the slots stay in view.
-									<div className="space-y-4 @3xl/art:-mx-1 @3xl/art:max-h-[34rem] @3xl/art:overflow-y-auto @3xl/art:p-1">
+									<Stagger
+										gap={ROW_GAP}
+										className="space-y-4 @3xl/art:-mx-1 @3xl/art:max-h-[34rem] @3xl/art:overflow-y-auto @3xl/art:p-1"
+									>
 										{sources.map((s) => (
 											<SourceImages
 												key={s.id}
@@ -370,12 +375,15 @@ export const MediaTab: FC<TabProps> = ({
 												onPick={(img) => store(kind, img.url, img.thumb)}
 											/>
 										))}
-									</div>
+									</Stagger>
 								)}
 								{picks && !loading && sources.length === 0 && (
-									<p className="text-sm text-muted-foreground">
+									<motion.p
+										variants={ROW}
+										className="text-sm text-muted-foreground"
+									>
 										{m.library_media_no_sources()}
-									</p>
+									</motion.p>
 								)}
 								{readOnly && (
 									<PasteImage

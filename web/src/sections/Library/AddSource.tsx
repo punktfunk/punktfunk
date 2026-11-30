@@ -18,7 +18,7 @@ import { InstallDialog } from "@/sections/Store/InstallDialogs";
 /**
  * Catalogued plugins a source section can add, as buttons. Installing confirms through the
  * Store's own dialog: one installer, one trust decision, the same warning for an entry from an
- * operator-added catalog.
+ * operator-added catalog. The catalog answers after its card is up: the rail fades in as one.
  */
 export const AddSourceRail: FC<{
 	entries: CatalogEntry[];
@@ -28,7 +28,10 @@ export const AddSourceRail: FC<{
 	const [confirming, setConfirming] = useState<CatalogEntry | null>(null);
 	if (entries.length === 0) return null;
 	return (
-		<div className="space-y-2 border-t pt-4 first:border-t-0 first:pt-0">
+		<motion.div
+			variants={ROW}
+			className="space-y-2 border-t pt-4 first:border-t-0 first:pt-0"
+		>
 			<p className="text-sm font-medium">{m.library_add_source()}</p>
 			<div className="flex flex-wrap gap-2">
 				{entries.map((entry) => (
@@ -58,7 +61,7 @@ export const AddSourceRail: FC<{
 					onInstall(entry);
 				}}
 			/>
-		</div>
+		</motion.div>
 	);
 };
 

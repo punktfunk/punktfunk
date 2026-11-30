@@ -9,6 +9,7 @@ import {
 	Settings2,
 	Trash2,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type ReactNode, useMemo, useState } from "react";
 import {
 	getListLibraryScannersQueryKey,
@@ -24,7 +25,7 @@ import { usePlugins } from "@/api/plugins";
 import { useAs, usePluginsReachable, useProfileView, whose } from "@/api/seat";
 import { installable, useInstallPlugin } from "@/api/store";
 import { useDialogs } from "@/components/dialogs";
-import { ROW_GAP, Stagger } from "@/components/stagger";
+import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -170,10 +171,9 @@ export const SourcesSection: FC<{
 			(r): r is { source: ScannerInfo; entry: CatalogEntry } => !!r.entry,
 		);
 
-	// A tab panel that mounts once the sources answer: the page's cascade is long over, so it
-	// runs its own (stagger.tsx, `root`).
+	// A tab panel: a switch mounts it late, so it enters by itself and staggers its cards.
 	return (
-		<Stagger root className="flex flex-col gap-card">
+		<Stagger className="flex flex-col gap-card">
 			{!view && migratable.length > 0 && (
 				<MigrationBanner
 					rows={migratable}
@@ -493,7 +493,7 @@ const SourceRow: FC<{
 			}
 		>
 			{access && access.pending.length > 0 && (
-				<div className="mt-2 pl-7">
+				<motion.div variants={ROW} className="mt-2 pl-7">
 					<button
 						type="button"
 						className="text-left text-sm font-medium text-amber-600 hover:underline dark:text-amber-500"
@@ -502,15 +502,17 @@ const SourceRow: FC<{
 						{accessLine(access, source.label)}
 					</button>
 					{accessOpen && (
-						<PendingAccess
-							access={access}
-							busy={accessBusy}
-							onDecide={(paths, decision) =>
-								onAccessDecision(access.plugin, paths, decision)
-							}
-						/>
+						<motion.div variants={ROW}>
+							<PendingAccess
+								access={access}
+								busy={accessBusy}
+								onDecide={(paths, decision) =>
+									onAccessDecision(access.plugin, paths, decision)
+								}
+							/>
+						</motion.div>
 					)}
-				</div>
+				</motion.div>
 			)}
 		</SourceItem>
 	);

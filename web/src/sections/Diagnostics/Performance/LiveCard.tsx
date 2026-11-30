@@ -1,4 +1,5 @@
 import { Radio } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useMemo } from "react";
 import { ApiError } from "@/api/fetcher";
 import type { Capture } from "@/api/gen/model/capture";
@@ -7,6 +8,7 @@ import {
 	useStatsCaptureStatus,
 } from "@/api/gen/stats/stats";
 import { QueryState } from "@/components/query-state";
+import { ROW, Stagger } from "@/components/stagger";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { Loadable } from "@/lib/query";
 import { m } from "@/paraglide/messages";
@@ -79,7 +81,7 @@ export const LiveCard: FC<{ live: Loadable<Capture> }> = ({ live }) => {
 							{m.stats_live_waiting()}
 						</p>
 					) : (
-						<>
+						<Stagger className="space-y-8">
 							<ChartBlock
 								title={m.stats_latency_title()}
 								desc={m.stats_latency_desc()}
@@ -105,11 +107,14 @@ export const LiveCard: FC<{ live: Loadable<Capture> }> = ({ live }) => {
 								</ChartBlock>
 							)}
 							{(live.data?.samples?.length ?? 0) > LIVE_WINDOW && (
-								<p className="text-xs text-muted-foreground">
+								<motion.p
+									variants={ROW}
+									className="text-xs text-muted-foreground"
+								>
 									{m.stats_live_window({ count: LIVE_WINDOW })}
-								</p>
+								</motion.p>
 							)}
-						</>
+						</Stagger>
 					)}
 				</QueryState>
 			</CardContent>

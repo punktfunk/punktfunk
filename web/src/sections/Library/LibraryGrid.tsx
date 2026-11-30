@@ -6,7 +6,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { toast } from "@unom/ui/toast";
 import { LayoutGrid, Rows3, Search, SquareCheck, X } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { type FC, useEffect, useRef, useState } from "react";
 import { useDownloads } from "@/api/downloads";
 import {
@@ -26,7 +26,13 @@ import { useAs, useProfileView } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
 import { LauncherIcon } from "@/components/launcher-icon";
 import { QueryState } from "@/components/query-state";
-import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
+import {
+	ROW,
+	ROW_EXIT,
+	ROW_GAP,
+	Stagger,
+	staggerProps,
+} from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -396,7 +402,11 @@ const SelectionBar: FC<{ selection: LibrarySelection }> = ({ selection }) => {
 					: {}
 				: { set: v };
 	return (
-		<div className="sticky bottom-4 z-30 flex flex-wrap items-center gap-3 rounded-card border bg-card p-3">
+		<motion.div
+			variants={ROW}
+			exit={ROW_EXIT}
+			className="sticky bottom-4 z-30 flex flex-wrap items-center gap-3 rounded-card border bg-card p-3"
+		>
 			<p className="text-sm font-medium tabular-nums" aria-live="polite">
 				{m.library_stream_selected({ count: ids.size })}
 			</p>
@@ -428,7 +438,7 @@ const SelectionBar: FC<{ selection: LibrarySelection }> = ({ selection }) => {
 			>
 				{m.common_done()}
 			</Button>
-		</div>
+		</motion.div>
 	);
 };
 
@@ -540,9 +550,9 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 			error={games.error}
 			refetch={games.refetch}
 		>
-			{/* Mounts with the first page: its cascade runs over the toolbar, the launchers and the
-			    covers together, never over a spinner. Its own clock: the page's ran during loading. */}
-			<Stagger root className="flex flex-col gap-card">
+			{/* Mounts with the first page, so its cascade runs over the toolbar, the launchers and the
+			    covers, never over a spinner: in the page's next slot, or at once when it mounts later. */}
+			<Stagger className="flex flex-col gap-card">
 				{/* Search and the view on one line at every width; the filters and the count below. */}
 				<motion.div variants={ROW} className="flex items-center gap-2">
 					<div className="relative min-w-0 flex-1 sm:max-w-sm">
@@ -674,9 +684,12 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 				{/* A launcher is a door, not a game: one chip each, not a poster. */}
 				{launchers.length > 0 && (
 					<Stagger gap={ROW_GAP} className="flex flex-wrap items-center gap-2">
-						<span className="mr-1 text-xs font-medium text-muted-foreground/70">
+						<motion.span
+							variants={ROW}
+							className="mr-1 text-xs font-medium text-muted-foreground/70"
+						>
 							{m.library_launchers_title()}
-						</span>
+						</motion.span>
 						{launchers.map((g) => (
 							<LauncherChip key={g.id} game={g} />
 						))}
@@ -713,11 +726,14 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 					</Card>
 				) : view === "rows" ? (
 					<Card>
-						<ul className="divide-y divide-border">
+						<motion.ul
+							{...staggerProps(ROW_GAP)}
+							className="divide-y divide-border"
+						>
 							{shown.map((g) => (
 								<GameRow key={g.id} {...props(g)} />
 							))}
-						</ul>
+						</motion.ul>
 					</Card>
 				) : (
 					<div className="@container">
@@ -728,7 +744,9 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 						</Stagger>
 					</div>
 				)}
-				{selection && selecting && <SelectionBar selection={selection} />}
+				<AnimatePresence>
+					{selection && selecting && <SelectionBar selection={selection} />}
+				</AnimatePresence>
 				{hasMore && (
 					<div className="flex flex-col items-center gap-2">
 						<Sentinel onSeen={onMore} active={!loadingMore} />

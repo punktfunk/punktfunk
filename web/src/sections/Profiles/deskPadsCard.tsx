@@ -1,10 +1,18 @@
 // **Controllers on this PC**: each controller plugged into the host, its name, and who plays
 // with it.
 import { Gamepad2, Pencil } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC } from "react";
 import type { DeskPad } from "@/api/gen/model/deskPad";
 import type { PadFrame } from "@/api/gen/model/padFrame";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
+import {
+	CARD_EXIT,
+	ROW,
+	ROW_EXIT,
+	ROW_GAP,
+	staggerProps,
+} from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -63,7 +71,7 @@ const idle = (device: string): PadFrame => ({
 export const DeskPadsCard: FC<
 	PadLending & { profiles: readonly ProfileAdmin[] }
 > = ({ pads, profiles, busyKey, onGive, onRename }) => (
-	<Card>
+	<Card exit={CARD_EXIT}>
 		<CardHeader>
 			<CardTitle className="flex items-center gap-2">
 				<Gamepad2 className="size-4" aria-hidden />
@@ -72,19 +80,21 @@ export const DeskPadsCard: FC<
 			<CardDescription>{m.profiles_pads_hint()}</CardDescription>
 		</CardHeader>
 		<CardContent>
-			<ul className="divide-y">
-				{pads.map((pad) => (
-					<PadRow
-						key={pad.key}
-						pad={pad}
-						all={pads}
-						profiles={profiles}
-						busy={busyKey === pad.key}
-						onGive={onGive}
-						onRename={onRename}
-					/>
-				))}
-			</ul>
+			<motion.ul {...staggerProps(ROW_GAP)} className="divide-y">
+				<AnimatePresence>
+					{pads.map((pad) => (
+						<PadRow
+							key={pad.key}
+							pad={pad}
+							all={pads}
+							profiles={profiles}
+							busy={busyKey === pad.key}
+							onGive={onGive}
+							onRename={onRename}
+						/>
+					))}
+				</AnimatePresence>
+			</motion.ul>
 		</CardContent>
 	</Card>
 );
@@ -102,7 +112,11 @@ const PadRow: FC<{
 	const tell = tellApart(pad, all);
 	const id = `pad-holder-${pad.key}`;
 	return (
-		<li className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
+		<motion.li
+			variants={ROW}
+			exit={ROW_EXIT}
+			className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
+		>
 			<div className="flex min-w-0 flex-1 items-center gap-3">
 				{/* Decoration: the name beside it says what it is. */}
 				<span
@@ -166,6 +180,6 @@ const PadRow: FC<{
 					</SelectContent>
 				</Select>
 			</div>
-		</li>
+		</motion.li>
 	);
 };

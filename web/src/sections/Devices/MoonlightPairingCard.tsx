@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useEffect, useRef, useState } from "react";
 import { getListPairedClientsQueryKey } from "@/api/gen/clients/clients";
 import type { PairingStatus } from "@/api/gen/model/pairingStatus";
@@ -14,6 +15,7 @@ import {
 	usePasswordFailure,
 } from "@/components/password-confirm";
 import { QueryState } from "@/components/query-state";
+import { ROW } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -173,9 +175,12 @@ export const MoonlightPairing: FC<{
 			refetch={pairing.refetch}
 		>
 			{!pending ? (
-				<p className="text-sm text-muted-foreground">{m.pairing_idle()}</p>
+				<motion.p variants={ROW} className="text-sm text-muted-foreground">
+					{m.pairing_idle()}
+				</motion.p>
 			) : (
-				<form
+				<motion.form
+					variants={ROW}
 					onSubmit={(e) => {
 						e.preventDefault();
 						onSubmit();
@@ -277,7 +282,7 @@ export const MoonlightPairing: FC<{
 					{isError && (
 						<p className="text-sm text-destructive">{m.pairing_failed()}</p>
 					)}
-				</form>
+				</motion.form>
 			)}
 		</QueryState>
 	);

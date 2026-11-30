@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
 import { ChevronDown, Cpu, Download } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, type FormEvent, useState } from "react";
 import {
 	getGetEmulatorsQueryKey,
@@ -12,7 +13,7 @@ import {
 import type { AdoptRequest } from "@/api/gen/model/adoptRequest";
 import type { EmulatorStatus } from "@/api/gen/model/emulatorStatus";
 import { PasswordConfirmDialog } from "@/components/password-confirm";
-import { ROW_GAP, Stagger } from "@/components/stagger";
+import { ROW, ROW_GAP, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MenuItem, MenuSeparator, RowMenu } from "@/components/ui/menu";
@@ -206,7 +207,7 @@ export const EmulatorsCard: FC = () => {
 						}
 					>
 						{adopting === e.id && (
-							<div className="mt-2">
+							<motion.div variants={ROW} className="mt-2">
 								<Adopt
 									id={e.id}
 									onDone={() => {
@@ -214,7 +215,7 @@ export const EmulatorsCard: FC = () => {
 										void refresh();
 									}}
 								/>
-							</div>
+							</motion.div>
 						)}
 					</SourceItem>
 				))}

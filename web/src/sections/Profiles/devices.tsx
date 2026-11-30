@@ -2,6 +2,7 @@
 // seat supervisor's list, on a locked profile the lock's. The same routes answer both.
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@unom/ui/toast";
+import { AnimatePresence, motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import type { SignedInDevice } from "@/api/gen/model/signedInDevice";
@@ -13,6 +14,7 @@ import {
 	useListProfileDevices,
 } from "@/api/gen/profiles/profiles";
 import { useDialogs } from "@/components/dialogs";
+import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { apiErrorMessage } from "@/lib/errors";
 import { fmtDateTimeSecs } from "@/lib/format";
@@ -160,38 +162,70 @@ export const DevicesList: FC<{
 					{m.profiles_devices_trust({ account })}
 				</p>
 			)}
-			{error ? (
-				<p className="text-sm text-destructive">{error}</p>
-			) : devices?.length === 0 ? (
-				<p className="text-sm text-muted-foreground">{empty}</p>
-			) : (
-				<ul className="divide-y">
-					{devices?.map((d) => (
-						<li
-							key={d.fingerprint}
-							className="flex items-center justify-between gap-4 py-2"
+			{/* Keyed branches, so the last row signed out leaves before the empty line comes. */}
+			<AnimatePresence mode="wait">
+				{error ? (
+					<motion.p
+						key="error"
+						variants={ROW}
+						exit={ROW_EXIT}
+						className="text-sm text-destructive"
+					>
+						{error}
+					</motion.p>
+				) : devices?.length === 0 ? (
+					<motion.p
+						key="empty"
+						variants={ROW}
+						exit={ROW_EXIT}
+						className="text-sm text-muted-foreground"
+					>
+						{empty}
+					</motion.p>
+				) : (
+					devices && (
+						<motion.ul
+							key="list"
+							{...staggerProps(ROW_GAP)}
+							exit={ROW_EXIT}
+							className="divide-y"
 						>
-							<div className="min-w-0">
-								<p className="truncate text-sm">{deviceName(d)}</p>
-								<p className="text-xs text-muted-foreground">
-									{[
-										KIND_WORD[d.kind]?.(),
-										d.moonlight && m.pairing_protocol_moonlight(),
-										m.profiles_device_last_used({
-											when: fmtDateTimeSecs(d.last_unix),
-										}),
-									]
-										.filter(Boolean)
-										.join(" · ")}
-								</p>
-							</div>
-							<Button variant="ghost" size="sm" onClick={() => onSignOut(d)}>
-								{m.profiles_device_sign_out()}
-							</Button>
-						</li>
-					))}
-				</ul>
-			)}
+							<AnimatePresence>
+								{devices.map((d) => (
+									<motion.li
+										key={d.fingerprint}
+										variants={ROW}
+										exit={ROW_EXIT}
+										className="flex items-center justify-between gap-4 py-2"
+									>
+										<div className="min-w-0">
+											<p className="truncate text-sm">{deviceName(d)}</p>
+											<p className="text-xs text-muted-foreground">
+												{[
+													KIND_WORD[d.kind]?.(),
+													d.moonlight && m.pairing_protocol_moonlight(),
+													m.profiles_device_last_used({
+														when: fmtDateTimeSecs(d.last_unix),
+													}),
+												]
+													.filter(Boolean)
+													.join(" · ")}
+											</p>
+										</div>
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() => onSignOut(d)}
+										>
+											{m.profiles_device_sign_out()}
+										</Button>
+									</motion.li>
+								))}
+							</AnimatePresence>
+						</motion.ul>
+					)
+				)}
+			</AnimatePresence>
 		</div>
 	);
 };

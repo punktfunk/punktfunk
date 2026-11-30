@@ -9,12 +9,14 @@ import {
 	useRouterState,
 } from "@tanstack/react-router";
 import "@fontsource-variable/geist";
+import { AnimationProvider } from "@unom/ui/animation";
 import { Toaster } from "@unom/ui/toast";
 import { MotionConfig } from "motion/react";
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, Suspense, useEffect, useState } from "react";
 import { useUiConfig } from "@/api/uiConfig";
 import { AppShell, PersonShell } from "@/components/app-shell";
 import { DialogsProvider } from "@/components/dialogs";
+import { ANIMATION_THEME } from "@/components/stagger";
 import { currentAppearance } from "@/lib/appearanceRequest";
 import { consoleCsp } from "@/lib/csp";
 import { DensitySwitch, useDensity } from "@/lib/density";
@@ -53,12 +55,15 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 	component: RootComponent,
 });
 
-function RootComponent() {
-	// Adopt the persisted/browser locale AFTER hydration — the initial render stays at the base
-	// locale to match SSR (see lib/i18n.ts), so this is the single, mismatch-free locale switch.
+/** Switches to the persisted/browser locale when it mounts; the root places it (see there). */
+function AdoptLocale() {
 	useEffect(() => {
 		adoptStoredLocale();
 	}, []);
+	return null;
+}
+
+function RootComponent() {
 	// `lang` must track the locale the page is actually rendered in — it is what tells a screen
 	// reader which pronunciation to use. `adoptStoredLocale` also sets it on the live document;
 	// this keeps SSR honest.
@@ -132,24 +137,33 @@ function RootComponent() {
 				    animates at full strength even for someone whose OS asks for less. "user" honours
 				    the OS setting. */}
 				<MotionConfig reducedMotion="user">
-					{/* The console's own confirm/prompt, in place of the browser's grey boxes. Mounted
-					    at the root because the navigation guard on a library entry's page asks for one
-					    while LEAVING that page — see components/dialogs.tsx. */}
-					<DialogsProvider>
-						{isBare ? (
-							<Outlet />
-						) : person ? (
-							<PersonShell>
+					{/* Every page's Section staggers cards that arrive with late data (stagger.tsx). */}
+					<AnimationProvider theme={ANIMATION_THEME}>
+						{/* The console's own confirm/prompt, in place of the browser's grey boxes. Mounted
+						    at the root because the navigation guard on a library entry's page asks for one
+						    while LEAVING that page — see components/dialogs.tsx. */}
+						<DialogsProvider>
+							{isBare ? (
 								<Outlet />
-								<AccessPrompt />
-							</PersonShell>
-						) : (
-							<AppShell>
-								<Outlet />
-								<AccessPrompt />
-							</AppShell>
-						)}
-					</DialogsProvider>
+							) : person ? (
+								<PersonShell>
+									<Outlet />
+									<AccessPrompt />
+								</PersonShell>
+							) : (
+								<AppShell>
+									<Outlet />
+									<AccessPrompt />
+								</AppShell>
+							)}
+						</DialogsProvider>
+						{/* The page hydrates in its own boundary after the shell; switching before it does
+						    rebuilds it, as its text no longer matches the server's. Boundaries hydrate in
+						    order, so this one's effect runs once the page has (lib/i18n.ts). */}
+						<Suspense fallback={null}>
+							<AdoptLocale />
+						</Suspense>
+					</AnimationProvider>
 				</MotionConfig>
 				{/* Sonner toaster (lazy client-side) — success feedback for auto-saved settings. */}
 				<Toaster />

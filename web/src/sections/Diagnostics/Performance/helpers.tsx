@@ -1,4 +1,6 @@
+import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
+import { ROW } from "@/components/stagger";
 import { fmtDateTime } from "@/lib/format";
 import { m } from "@/paraglide/messages";
 
@@ -24,16 +26,17 @@ export const Stat: FC<{ label: string; value: string }> = ({
 	</div>
 );
 
+/** A titled chart. It enters as a row, so a group of them inside a `<Stagger>` arrives in turn. */
 export const ChartBlock: FC<{
 	title: string;
 	desc?: string;
 	children: ReactNode;
 }> = ({ title, desc, children }) => (
-	<div className="space-y-2">
+	<motion.div variants={ROW} className="space-y-2">
 		<div>
 			<h3 className="text-sm font-medium">{title}</h3>
 			{desc && <p className="text-xs text-muted-foreground">{desc}</p>}
 		</div>
 		{children}
-	</div>
+	</motion.div>
 );

@@ -10,11 +10,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { ExternalLink, Pin, PinOff, RefreshCw } from "lucide-react";
+import { motion } from "motion/react";
 import { type FC, useEffect, useMemo, useRef } from "react";
 import { pluginIcon, usePlugins } from "@/api/plugins";
 import { useInstalledPlugins } from "@/api/store";
 import { pluginOriginFrom, useUiConfig } from "@/api/uiConfig";
 import { DocsLink } from "@/components/docs-link";
+import { FADE, ROW, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/i18n";
 import { pluginPin, togglePin, usePins } from "@/lib/nav";
@@ -184,19 +186,29 @@ export const SectionPlugin: FC = () => {
 	}, [pluginId, navigate]);
 
 	return (
-		<div className="flex h-[calc(100dvh-7rem)] min-h-[480px] flex-col gap-3 sm:h-[calc(100dvh-5rem)]">
+		// No Section above the page, so it drives its own cascade: the header strip, then the body.
+		<Stagger
+			root
+			className="flex h-[calc(100dvh-7rem)] min-h-[480px] flex-col gap-3 sm:h-[calc(100dvh-5rem)]"
+		>
 			{/* Header strip: identity + open-in-new-tab (the plugin stands alone full-window too). */}
 			{/* On a phone the title truncates and the two actions keep their icons only. */}
-			<div className="flex min-w-0 items-center gap-3">
+			<motion.div variants={ROW} className="flex min-w-0 items-center gap-3">
 				<Icon className="size-5 shrink-0 text-muted-foreground" />
 				<h1 className="min-w-0 truncate text-lg font-semibold">{title}</h1>
+				{/* Version, badge and link answer from their own queries, often after the strip rose. */}
 				{meta?.version && (
-					<span className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">
+					<motion.span
+						variants={FADE}
+						className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline"
+					>
 						v{meta.version}
-					</span>
+					</motion.span>
 				)}
 				{provenance && (
-					<TierBadge tier={provenance.tier} className="shrink-0" />
+					<motion.span variants={FADE} className="shrink-0">
+						<TierBadge tier={provenance.tier} />
+					</motion.span>
 				)}
 				{/* A person's sidebar holds their pages alone, so it takes no pin. */}
 				{!person && (
@@ -219,7 +231,8 @@ export const SectionPlugin: FC = () => {
 				)}
 				{/* Full-window, on the plugin origin: never a top-level page on the console's. */}
 				{pluginOrigin != null && (
-					<a
+					<motion.a
+						variants={FADE}
 						href={`${pluginOrigin}${pagePath}`}
 						target="_blank"
 						rel="noreferrer"
@@ -229,35 +242,38 @@ export const SectionPlugin: FC = () => {
 					>
 						<ExternalLink className="size-4" />
 						<span className="hidden sm:inline">{m.plugin_open_new_tab()}</span>
-					</a>
+					</motion.a>
 				)}
-			</div>
+			</motion.div>
 
-			{body === "unavailable" ? (
-				<UnavailableCard />
-			) : body === "untrusted" ? (
-				<UntrustedOriginCard
-					href={`${pluginOrigin}${pagePath}`}
-					onRetry={() => reachable.refetch()}
-				/>
-			) : body === "offline" ? (
-				<OfflineCard title={title} onRetry={() => health.refetch()} />
-			) : body === "frame" ? (
-				<iframe
-					ref={iframeRef}
-					src={initialSrc}
-					title={title}
-					className="w-full flex-1 rounded-lg border bg-card"
-					// No `allow-same-origin`: the page gets an opaque origin, as the listener's CSP
-					// `sandbox` also forces. Links it opens leave the sandbox, like any other tab.
-					sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
-					allow="fullscreen"
-				/>
-			) : (
-				// Probing: a calm shimmer rather than a flash of empty frame.
-				<div className="flex-1 animate-pulse rounded-lg border bg-card/50" />
-			)}
-		</div>
+			{/* Keyed by state, so the frame or a card that replaces the probe rises in. */}
+			<motion.div key={body} variants={ROW} className="flex flex-1 flex-col">
+				{body === "unavailable" ? (
+					<UnavailableCard />
+				) : body === "untrusted" ? (
+					<UntrustedOriginCard
+						href={`${pluginOrigin}${pagePath}`}
+						onRetry={() => reachable.refetch()}
+					/>
+				) : body === "offline" ? (
+					<OfflineCard title={title} onRetry={() => health.refetch()} />
+				) : body === "frame" ? (
+					<iframe
+						ref={iframeRef}
+						src={initialSrc}
+						title={title}
+						className="w-full flex-1 rounded-lg border bg-card"
+						// No `allow-same-origin`: the page gets an opaque origin, as the listener's CSP
+						// `sandbox` also forces. Links it opens leave the sandbox, like any other tab.
+						sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
+						allow="fullscreen"
+					/>
+				) : (
+					// Probing: a calm shimmer rather than a flash of empty frame.
+					<div className="flex-1 animate-pulse rounded-lg border bg-card/50" />
+				)}
+			</motion.div>
+		</Stagger>
 	);
 };
 

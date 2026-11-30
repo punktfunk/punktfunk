@@ -78,7 +78,7 @@ export const PicturePicker: FC<{
 			{picture ? (
 				<button
 					type="button"
-					className="text-xs text-muted-foreground hover:text-foreground"
+					className="text-xs text-muted-foreground transition-colors hover:text-foreground"
 					onClick={() => onPick(null)}
 				>
 					{m.profiles_picture_remove()}

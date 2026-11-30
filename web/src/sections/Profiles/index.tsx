@@ -342,8 +342,11 @@ export const SectionProfiles: FC = () => {
 					linux && door ? (p) => <SignedInDevices profile={p} /> : undefined
 				}
 				onLock={locks.onLock}
+				// A transient failure keeps the last list; a 4xx says this host has no such list.
 				pads={
-					!deskPads.isError &&
+					!(
+						deskPads.error instanceof ApiError && deskPads.error.status < 500
+					) &&
 					deskPads.data?.supported &&
 					deskPads.data.pads.length > 0
 						? {

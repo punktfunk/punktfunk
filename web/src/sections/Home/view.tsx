@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import type { RuntimeStatus } from "@/api/gen/model/runtimeStatus";
 import { QueryState } from "@/components/query-state";
-import { ROW_GAP, staggerProps } from "@/components/stagger";
+import { ROW, ROW_GAP, Stagger, staggerProps } from "@/components/stagger";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { Loadable } from "@/lib/query";
 import { m } from "@/paraglide/messages";
@@ -21,7 +21,7 @@ export const HomeView: FC<{
 	status: Loadable<RuntimeStatus>;
 	live: boolean;
 	now: ReactNode;
-	/** Under "Nothing is streaming": how a device connects. */
+	/** Under "Nothing is streaming": how a device connects. A `ROW` motion element, so it staggers in. */
 	idle?: ReactNode;
 	/** The last few sessions, as a card; absent while the host remembers none. */
 	sessions?: ReactNode;
@@ -29,7 +29,9 @@ export const HomeView: FC<{
 }> = ({ attention, status, live, now, idle, sessions, recent }) => (
 	<Section maxWidth={false}>
 		<div className="flex flex-col gap-card">
-			<h1 className="text-2xl font-semibold">{m.nav_home()}</h1>
+			<motion.h1 variants={ROW} className="text-2xl font-semibold">
+				{m.nav_home()}
+			</motion.h1>
 			{attention}
 			<Card>
 				<CardHeader>
@@ -41,7 +43,7 @@ export const HomeView: FC<{
 						error={status.error}
 						refetch={status.refetch}
 					>
-						{/* Rows mount once /status answers: their own container staggers them. */}
+						{/* Each branch mounts once /status answers: its own container staggers it. */}
 						{live ? (
 							<motion.ul
 								{...staggerProps(ROW_GAP)}
@@ -50,12 +52,15 @@ export const HomeView: FC<{
 								{now}
 							</motion.ul>
 						) : (
-							<div className="space-y-4">
-								<p className="text-sm text-muted-foreground">
+							<Stagger className="space-y-4">
+								<motion.p
+									variants={ROW}
+									className="text-sm text-muted-foreground"
+								>
 									{m.home_now_empty()}
-								</p>
+								</motion.p>
 								{idle}
-							</div>
+							</Stagger>
 						)}
 					</QueryState>
 				</CardContent>

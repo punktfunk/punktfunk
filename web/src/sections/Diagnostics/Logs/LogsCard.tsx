@@ -8,6 +8,7 @@ import {
 	Share2,
 	Trash2,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import {
 	type FC,
 	type ReactNode,
@@ -17,6 +18,7 @@ import {
 	useState,
 } from "react";
 import { DocsLink } from "@/components/docs-link";
+import { ROW, ROW_EXIT } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -246,9 +248,12 @@ export const LogsCard: FC<{
 				</div>
 				{/* The one place that teaches "your devices can send their logs here". */}
 				{devicesEmpty && (
-					<p className="-mt-1 text-xs text-muted-foreground">
+					<motion.p
+						variants={ROW}
+						className="-mt-1 text-xs text-muted-foreground"
+					>
 						{m.logs_devices_empty()}
-					</p>
+					</motion.p>
 				)}
 
 				<div className="flex items-center gap-2">
@@ -278,23 +283,36 @@ export const LogsCard: FC<{
 						</SelectContent>
 					</Select>
 				</div>
-				{dropped && (
-					<p role="status" className="text-xs text-muted-foreground">
-						{m.logs_dropped()}
-					</p>
-				)}
+				<AnimatePresence>
+					{dropped && (
+						<motion.p
+							key="dropped"
+							variants={ROW}
+							exit={ROW_EXIT}
+							role="status"
+							className="text-xs text-muted-foreground"
+						>
+							{m.logs_dropped()}
+						</motion.p>
+					)}
+				</AnimatePresence>
 
 				{/* A failing poll while lines are already on screen keeps them there — during a host
 				    restart the last lines before it went away are the interesting ones — but says so,
 				    instead of letting a frozen view read as a quiet host. */}
-				{error != null && rows.length > 0 && (
-					<p
-						role="status"
-						className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-					>
-						{m.logs_stalled()}
-					</p>
-				)}
+				<AnimatePresence>
+					{error != null && rows.length > 0 && (
+						<motion.p
+							key="stalled"
+							variants={ROW}
+							exit={ROW_EXIT}
+							role="status"
+							className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+						>
+							{m.logs_stalled()}
+						</motion.p>
+					)}
+				</AnimatePresence>
 
 				<div
 					ref={listRef}

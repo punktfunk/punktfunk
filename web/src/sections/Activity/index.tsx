@@ -20,6 +20,7 @@ import {
 } from "@/api/events";
 import { useListNativeClients } from "@/api/gen/native/native";
 import { useLibraryEntries } from "@/api/library";
+import { ROW, ROW_EXIT } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -60,13 +61,6 @@ const ROW_VARIANTS = {
 	from: { opacity: 0, y: -10 },
 	enter: { opacity: 1, y: 0 },
 };
-
-/**
- * A row leaving. An object, never a variant label: a label on `initial`, `animate` or `exit` makes
- * the row drive its own variants, so it stops inheriting `from → enter` and mounts at full opacity
- * with no entrance at all.
- */
-const ROW_EXIT = { opacity: 0, y: 6 };
 
 /** An entry, with how many identical ones followed it in a row. */
 export type ActivityRow = ActivityEntry & { count: number };
@@ -185,9 +179,12 @@ export const ActivityCardView: FC<{
 						/>
 						{all ? (
 							// The ring is per page load; a reader at its bottom has earned that fact.
-							<p className="border-t pt-3 text-xs text-muted-foreground">
+							<motion.p
+								variants={ROW}
+								className="border-t pt-3 text-xs text-muted-foreground"
+							>
 								{m.activity_ring_note()}
-							</p>
+							</motion.p>
 						) : (
 							rows.length > CARD_MAX && (
 								<div className="flex justify-end border-t pt-3">

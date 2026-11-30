@@ -385,3 +385,16 @@
 		overflow-wrap: anywhere;
 	}
 }
+
+/* Under reduced motion a CSS entrance or exit lands at once. 0.01 ms still fires the
+   `animationend` that Radix waits for before it unmounts a dialog or menu. */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	::before,
+	::after {
+		/* biome-ignore lint/complexity/noImportantStyles: outranks each element's duration utility */
+		animation-duration: 0.01ms !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outranks repeat-infinite */
+		animation-iteration-count: 1 !important;
+	}
+}

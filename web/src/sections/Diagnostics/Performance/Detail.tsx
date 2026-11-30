@@ -1,8 +1,10 @@
 import { ChartColumn, X } from "lucide-react";
+import { motion } from "motion/react";
 import type { FC } from "react";
 import type { Capture } from "@/api/gen/model/capture";
 import { useStatsRecordingGet } from "@/api/gen/stats/stats";
 import { QueryState } from "@/components/query-state";
+import { ROW, Stagger } from "@/components/stagger";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { Loadable } from "@/lib/query";
@@ -73,15 +75,21 @@ export const DetailCard: FC<{
 					refetch={detail.refetch}
 				>
 					{samples.length === 0 ? (
-						<p className="py-8 text-center text-sm text-muted-foreground">
+						<motion.p
+							variants={ROW}
+							className="py-8 text-center text-sm text-muted-foreground"
+						>
 							{m.stats_no_samples()}
-						</p>
+						</motion.p>
 					) : (
-						<div className="space-y-8">
+						<Stagger className="space-y-8">
 							{cap?.meta.truncated && (
-								<p className="text-xs text-muted-foreground">
+								<motion.p
+									variants={ROW}
+									className="text-xs text-muted-foreground"
+								>
 									{m.stats_truncated_note()}
-								</p>
+								</motion.p>
 							)}
 							<ChartBlock
 								title={m.stats_latency_title()}
@@ -105,7 +113,7 @@ export const DetailCard: FC<{
 									<SendSplitChart samples={samples} />
 								</ChartBlock>
 							)}
-						</div>
+						</Stagger>
 					)}
 				</QueryState>
 			</CardContent>

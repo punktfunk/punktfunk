@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, Eye, EyeOff, Trash2 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { type FC, type ReactNode, useState } from "react";
 import type { OperatorGameEntry } from "@/api/gen/model/operatorGameEntry";
 import { useWhose } from "@/api/seat";
@@ -8,6 +9,7 @@ import {
 	PasswordConfirmField,
 	type PasswordFailure,
 } from "@/components/password-confirm";
+import { ROW, ROW_EXIT } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -57,7 +59,10 @@ export const DesktopWait: FC<{ line: string; onCancel?: () => void }> = ({
 	line,
 	onCancel,
 }) => (
-	<div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+	<motion.div
+		variants={ROW}
+		className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-muted/40 px-3 py-2 text-sm"
+	>
 		<Spinner className="size-4 shrink-0" aria-hidden />
 		<p role="status" className="min-w-0 flex-1">
 			{line}
@@ -67,7 +72,7 @@ export const DesktopWait: FC<{ line: string; onCancel?: () => void }> = ({
 				{m.common_cancel()}
 			</Button>
 		)}
-	</div>
+	</motion.div>
 );
 
 /** The page's inset (the main's padding plus the section's), for a band that runs past it. */
@@ -184,8 +189,10 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 			{whose ? whose.library : m.library_title()}
 		</Link>
 	);
+	// One slot of the page's cascade. A line that appears later (the password, a wait, an error)
+	// fades in by itself where it lands.
 	return (
-		<div className="flex flex-col gap-4">
+		<motion.div variants={ROW} className="flex flex-col gap-4">
 			{!hero && back}
 			<div className="@container">
 				{hero && (
@@ -260,7 +267,7 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 			    profile's own game as its account: the console password is asked for exactly when
 			    the BFF gate applies. A save waiting for a desktop has already taken it. */}
 			{onSave && gated && (
-				<div className="max-w-sm">
+				<motion.div variants={ROW} className="max-w-sm">
 					<PasswordConfirmField
 						id="entry-password"
 						value={password}
@@ -273,43 +280,50 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 								: m.library_field_password_help()
 						}
 					/>
-				</div>
+				</motion.div>
 			)}
 			{waiting ? (
 				<DesktopWait line={waiting.line} onCancel={waiting.onCancel} />
 			) : (
 				error && (
-					<p
+					<motion.p
+						variants={ROW}
 						role="alert"
 						className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
 					>
 						{error}
-					</p>
+					</motion.p>
 				)
 			)}
 			{/* Phones: the header's Save scrolls away on a long tab, so a dirty page keeps one in
 			    reach above the bottom nav, and the wait for a desktop with its Cancel. */}
-			{onSave && dirty && (
-				<div className="fixed inset-x-4 bottom-20 z-30 flex items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-lg backdrop-blur sm:hidden">
-					{waiting && <Spinner className="size-4 shrink-0" aria-hidden />}
-					<span className="min-w-0 flex-1 text-sm text-muted-foreground">
-						{waiting
-							? waiting.line
-							: gated && !password
-								? m.library_entry_password_first()
-								: m.library_entry_unsaved()}
-					</span>
-					{waiting ? (
-						<Button size="sm" variant="outline" onClick={waiting.onCancel}>
-							{m.common_cancel()}
-						</Button>
-					) : (
-						<Button size="sm" disabled={blocked} onClick={onSave}>
-							{creating ? m.library_create() : m.library_save()}
-						</Button>
-					)}
-				</div>
-			)}
-		</div>
+			<AnimatePresence>
+				{onSave && dirty && (
+					<motion.div
+						variants={ROW}
+						exit={ROW_EXIT}
+						className="fixed inset-x-4 bottom-20 z-30 flex items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-lg backdrop-blur sm:hidden"
+					>
+						{waiting && <Spinner className="size-4 shrink-0" aria-hidden />}
+						<span className="min-w-0 flex-1 text-sm text-muted-foreground">
+							{waiting
+								? waiting.line
+								: gated && !password
+									? m.library_entry_password_first()
+									: m.library_entry_unsaved()}
+						</span>
+						{waiting ? (
+							<Button size="sm" variant="outline" onClick={waiting.onCancel}>
+								{m.common_cancel()}
+							</Button>
+						) : (
+							<Button size="sm" disabled={blocked} onClick={onSave}>
+								{creating ? m.library_create() : m.library_save()}
+							</Button>
+						)}
+					</motion.div>
+				)}
+			</AnimatePresence>
+		</motion.div>
 	);
 };
