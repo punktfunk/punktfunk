@@ -170,6 +170,17 @@
 	"android_already_streaming": "Ya estás transmitiendo — finaliza primero esta sesión.",
 	"android_launcher_saved": "Archivo de lanzador guardado.",
 	"android_launcher_save_failed": "No se pudo guardar el archivo de lanzador.",
+	"android_launcher_files_saved": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} archivo de lanzador guardado.",
+			"n=many": "{count} archivos de lanzador guardados.",
+			"n=other": "{count} archivos de lanzador guardados."
+		}
+	}],
+	"android_launcher_files_failed": "No se pudieron guardar todos los archivos de lanzador.",
+	"android_launcher_files_none": "Los juegos de este host aún no se han cargado en este dispositivo. Abre sus juegos e inténtalo de nuevo.",
 	"android_save_dialog_failed": "No se pudo abrir un cuadro de diálogo de guardado en este dispositivo.",
 	"android_link_file_unreadable": "No se pudo leer ningún enlace de Punktfunk en ese archivo.",
 	"android_link_pair_first": "Empareja primero con {host} — un enlace no puede establecer confianza.",

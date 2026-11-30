@@ -176,6 +176,16 @@
 	"android_already_streaming": "Es läuft schon ein Stream – beende zuerst diese Sitzung.",
 	"android_launcher_saved": "Starterdatei gespeichert.",
 	"android_launcher_save_failed": "Die Starterdatei konnte nicht gespeichert werden.",
+	"android_launcher_files_saved": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "{count} Starterdatei gespeichert.",
+			"n=other": "{count} Starterdateien gespeichert."
+		}
+	}],
+	"android_launcher_files_failed": "Nicht alle Starterdateien konnten gespeichert werden.",
+	"android_launcher_files_none": "Die Spiele dieses Hosts sind auf diesem Gerät noch nicht geladen. Öffne seine Spiele und versuch es dann noch einmal.",
 	"android_save_dialog_failed": "Auf diesem Gerät ließ sich kein Speichern-Dialog öffnen.",
 	"android_link_file_unreadable": "In dieser Datei ließ sich kein Punktfunk-Link lesen.",
 	"android_link_pair_first": "Kopple zuerst {host} – ein Link kann kein Vertrauen herstellen.",

@@ -535,6 +535,7 @@
 	"ended_lost_reconnecting": "Se perdió la conexión — reconectando.",
 	"link_home_screen": "Añadir a la pantalla de inicio",
 	"link_launcher_file": "Guardar archivo de lanzamiento…",
+	"link_launcher_files": "Guardar archivos de lanzamiento…",
 	"lib_host_not_saved": "Este host ya no está guardado",
 	"ended_unexpected": "La transmisión se detuvo de forma inesperada",
 	"ended_no_codec": "Este dispositivo no puede decodificar {codec} y no hay otro códec disponible",
