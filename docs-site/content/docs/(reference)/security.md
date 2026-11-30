@@ -245,7 +245,13 @@ it:
   [passt](https://passt.top), which the runner needs installed: it reaches the internet and your
   LAN, but no service listening on the host's own loopback and no abstract socket. A service that
   listens on every address is reachable through another address of the host, such as a Docker
-  bridge's. On Windows each plugin runs in its own AppContainer under the runner's
+  bridge's. On macOS each plugin runs under its own Seatbelt profile: it reaches the paths it
+  declared and you allowed, its own state and a temporary folder, and no network unless its
+  manifest asks. macOS doesn't keep a plugin away from your Mac's own loopback, though. Any plugin,
+  with or without network, can reach a program on the Mac that listens on `localhost` or on the
+  Mac's network address. On a Mac, install only plugins you trust, and don't count on a service
+  that listens only on `localhost` to keep a plugin out. On Windows each plugin runs in its own
+  AppContainer under the runner's
   `NT AUTHORITY\LocalService` account: it sees only the folders and registry keys its manifest
   declared and you allowed, its own state, no other plugin's, and no network unless its manifest
   asks. It reaches the host over a pipe of its own, not the management port. A box that can't
