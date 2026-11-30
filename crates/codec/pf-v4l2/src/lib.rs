@@ -726,8 +726,17 @@ impl pf_v4l2dec::stateless::Device for RequestNode {
         // The payload pointers name `controls`, which outlive this call; the
         // kernel copies them in before the ioctl returns.
         ioctl(self.video.raw(), req::VIDIOC_S_EXT_CTRLS, &mut ext).map_err(|e| {
-            let failed = list.get(ext.error_idx as usize).map(|c| c.id);
-            std::io::Error::new(e.kind(), format!("control {failed:#x?}: {e}"))
+            // An index of `count` means the kernel applied no control, often
+            // because the set names an id the driver lacks.
+            let lacks = |id: &u32| matches!(query_control(&self.video, *id), Ok(None));
+            let what = match list.get(ext.error_idx as usize).map(|c| c.id) {
+                Some(id) => format!("control {id:#x}"),
+                None => match list.iter().map(|c| c.id).find(lacks) {
+                    Some(id) => format!("control {id:#x}, which the driver lacks"),
+                    None => "no single control".to_owned(),
+                },
+            };
+            std::io::Error::new(e.kind(), format!("{what}: {e}"))
         })
     }
 

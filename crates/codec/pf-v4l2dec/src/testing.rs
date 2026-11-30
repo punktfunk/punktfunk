@@ -182,12 +182,17 @@ impl Device for FakeDecoder {
 
 /// A stateless decoder that checks each request the way hardware would fail
 /// on it: every reference must name a buffer that still holds that picture.
+/// A control set that names a control the fake lacks fails whole, as in the
+/// kernel, and each request must carry the SPS's short-term sets.
 #[derive(Default)]
 pub struct FakeStateless {
     /// The driver takes slices with start codes only.
     pub annex_b_only: bool,
     /// The driver has no frame-based mode.
     pub slice_based_only: bool,
+    /// The driver has no SLICE_PARAMS control and finds the slices by their
+    /// start codes.
+    pub no_slice_params: bool,
     /// Requests decoded.
     pub decoded: usize,
     /// References resolved across all requests.
@@ -205,6 +210,10 @@ pub struct FakeStateless {
     /// `(bit_size, data_byte_offset)`.
     dpb: Option<Vec<u64>>,
     slices: Option<Vec<(u32, u32)>>,
+    /// The short-term set count of the last SPS the decoder set.
+    sps_short_term_sets: usize,
+    /// The short-term sets the pending request carries.
+    st_rps: Option<usize>,
     parameter_sets: u8,
     done: Option<crate::stateful::Dequeued>,
     input_done: bool,
@@ -275,8 +284,15 @@ impl crate::stateless::Device for FakeStateless {
                 minimum: i64::from(self.annex_b_only),
                 maximum: 1,
             }),
-            uapi::V4L2_CID_STATELESS_HEVC_SCALING_MATRIX
-            | uapi::V4L2_CID_STATELESS_HEVC_ENTRY_POINT_OFFSETS => Some(ControlRange {
+            uapi::V4L2_CID_STATELESS_HEVC_SLICE_PARAMS if self.no_slice_params => None,
+            uapi::V4L2_CID_STATELESS_HEVC_SPS
+            | uapi::V4L2_CID_STATELESS_HEVC_PPS
+            | uapi::V4L2_CID_STATELESS_HEVC_DECODE_PARAMS
+            | uapi::V4L2_CID_STATELESS_HEVC_SLICE_PARAMS
+            | uapi::V4L2_CID_STATELESS_HEVC_SCALING_MATRIX
+            | uapi::V4L2_CID_STATELESS_HEVC_ENTRY_POINT_OFFSETS
+            | uapi::V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS
+            | uapi::V4L2_CID_STATELESS_HEVC_EXT_SPS_LT_RPS => Some(ControlRange {
                 minimum: 0,
                 maximum: 0,
             }),
@@ -291,6 +307,11 @@ impl crate::stateless::Device for FakeStateless {
     ) -> std::io::Result<()> {
         use crate::stateless::Control;
         use crate::uapi_stateless as uapi;
+        for control in controls {
+            if self.control(control.id())?.is_none() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+        }
         for control in controls {
             match control {
                 Control::Value { id, value } => {
@@ -307,6 +328,7 @@ impl crate::stateless::Device for FakeStateless {
                         u32::from(sps.pic_width_in_luma_samples),
                         u32::from(sps.pic_height_in_luma_samples),
                     );
+                    self.sps_short_term_sets = usize::from(sps.num_short_term_ref_pic_sets);
                     self.parameter_sets |= 1;
                 }
                 Control::HevcPps(_) => self.parameter_sets |= 2,
@@ -322,6 +344,7 @@ impl crate::stateless::Device for FakeStateless {
                             .collect(),
                     );
                 }
+                Control::HevcStRps(sets) => self.st_rps = Some(sets.len()),
                 _ => {}
             }
         }
@@ -380,12 +403,16 @@ impl crate::stateless::Device for FakeStateless {
             .take()
             .expect("a request needs a picture buffer");
         let dpb = self.dpb.take().expect("decode params are required");
-        let slices = self.slices.take().expect("slice params are required");
         assert_eq!(
             self.parameter_sets, 3,
             "SPS and PPS travel with the request"
         );
         self.parameter_sets = 0;
+        assert_eq!(
+            self.st_rps.take().unwrap_or(0),
+            self.sps_short_term_sets,
+            "the SPS's short-term sets travel with the request"
+        );
         for timestamp in &dpb {
             let holder = self.pictures.iter().position(|p| *p == Some(*timestamp));
             assert!(
@@ -395,17 +422,26 @@ impl crate::stateless::Device for FakeStateless {
             );
             self.references += 1;
         }
-        let mut at = 0usize;
-        for (bit_size, data_byte_offset) in slices {
-            let bytes = (bit_size / 8) as usize;
-            let slice = &data[at..at + bytes];
-            let prefixed = slice.starts_with(&[0, 0, 1]);
-            assert_eq!(prefixed, self.start_codes, "start code per the mode set");
-            self.saw_start_codes |= prefixed;
-            assert!((data_byte_offset as usize) < bytes);
-            at += bytes;
+        if let Some(slices) = self.slices.take() {
+            let mut at = 0usize;
+            for (bit_size, data_byte_offset) in slices {
+                let bytes = (bit_size / 8) as usize;
+                let slice = &data[at..at + bytes];
+                let prefixed = slice.starts_with(&[0, 0, 1]);
+                assert_eq!(prefixed, self.start_codes, "start code per the mode set");
+                self.saw_start_codes |= prefixed;
+                assert!((data_byte_offset as usize) < bytes);
+                at += bytes;
+            }
+            assert_eq!(at, data.len(), "the slices cover the buffer");
+        } else {
+            assert!(self.no_slice_params, "slice params are required");
+            assert!(
+                self.start_codes && data.starts_with(&[0, 0, 1]),
+                "a driver without slice params finds the slices by start codes"
+            );
+            self.saw_start_codes = true;
         }
-        assert_eq!(at, data.len(), "the slices cover the buffer");
         self.pictures[target as usize] = Some(stamp * 1000);
         self.decoded += 1;
         self.input_done = true;

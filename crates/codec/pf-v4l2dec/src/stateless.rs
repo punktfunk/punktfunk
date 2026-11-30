@@ -358,7 +358,10 @@ pub struct HevcDecoder<D: Device, F> {
     session: Session<D>,
     ledger: Ledger<F>,
     annex_b: bool,
-    /// Controls the driver has beyond the four every HEVC decoder takes.
+    // Whether the driver has each control below. Every HEVC driver has the
+    // SPS, PPS and decode params. A set naming a control the driver lacks
+    // fails whole.
+    slice_params: bool,
     scaling: bool,
     entry_points: bool,
     st_rps: bool,
@@ -387,11 +390,13 @@ impl<D: Device, F> HevcDecoder<D, F> {
             "query the start-code mode",
             dev.control(uapi::V4L2_CID_STATELESS_HEVC_START_CODE),
         )?;
-        // Without the control the default is start codes; with it, take the
-        // bare NAL units where the driver allows them.
-        let annex_b =
-            start_code.is_none_or(|r| r.minimum > uapi::V4L2_STATELESS_HEVC_START_CODE_NONE);
         let mut has = |id: u32| op("query a control", dev.control(id)).map(|r| r.is_some());
+        let slice_params = has(uapi::V4L2_CID_STATELESS_HEVC_SLICE_PARAMS)?;
+        // Without the control the default is start codes. A driver without
+        // slice params finds the slices by their start codes. Otherwise take
+        // the bare NAL units where the driver allows them.
+        let annex_b = !slice_params
+            || start_code.is_none_or(|r| r.minimum > uapi::V4L2_STATELESS_HEVC_START_CODE_NONE);
         let scaling = has(uapi::V4L2_CID_STATELESS_HEVC_SCALING_MATRIX)?;
         let entry_points = has(uapi::V4L2_CID_STATELESS_HEVC_ENTRY_POINT_OFFSETS)?;
         let st_rps = has(uapi::V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS)?;
@@ -429,6 +434,7 @@ impl<D: Device, F> HevcDecoder<D, F> {
             session,
             ledger,
             annex_b,
+            slice_params,
             scaling,
             entry_points,
             st_rps,
@@ -471,8 +477,10 @@ impl<D: Device, F> HevcDecoder<D, F> {
             Control::HevcSps(&req.sps),
             Control::HevcPps(&req.pps),
             Control::HevcDecodeParams(&req.decode),
-            Control::HevcSliceParams(&req.slices),
         ];
+        if self.slice_params {
+            controls.push(Control::HevcSliceParams(&req.slices));
+        }
         if self.scaling {
             controls.push(Control::HevcScalingMatrix(&req.scaling));
         }
@@ -503,6 +511,9 @@ impl<D: Device, F> HevcDecoder<D, F> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use cros_codecs::codec::h265::parser::ShortTermRefPicSet;
     use pf_bitstream::h265::H265Planner;
     use pf_bitstream::testing::split_h265_aus;
     use pf_bitstream::testing::H265_25FPS;
@@ -511,17 +522,26 @@ mod tests {
     use crate::testing::FakeStateless;
     use crate::uapi::V4L2_PIX_FMT_NV12;
 
-    fn decode_all(annex_only: bool, hold: usize) -> (FakeStateless, usize) {
+    fn decode_all(driver: fn(&mut FakeStateless), hold: usize) -> (FakeStateless, usize) {
         let aus = split_h265_aus(H265_25FPS);
         let mut planner = H265Planner::new();
         let mut decoder: Option<HevcDecoder<FakeStateless, usize>> = None;
         let mut shown = 0usize;
         let mut held = std::collections::VecDeque::new();
         for (n, au) in aus.iter().enumerate() {
-            let plan = planner.plan_au(au).expect("the vector plans");
+            let mut plan = planner.plan_au(au).expect("the vector plans");
+            // No vendored vector has SPS short-term sets. One that no slice
+            // uses lets the fake check that the sets travel with each request.
+            let sps = Rc::make_mut(&mut plan.sps);
+            sps.short_term_ref_pic_set.push(ShortTermRefPicSet {
+                num_negative_pics: 1,
+                num_delta_pocs: 1,
+                ..Default::default()
+            });
+            sps.num_short_term_ref_pic_sets += 1;
             let d = decoder.get_or_insert_with(|| {
                 let mut fake = FakeStateless::new(&[V4L2_PIX_FMT_NV12]);
-                fake.annex_b_only = annex_only;
+                driver(&mut fake);
                 HevcDecoder::open(fake, &plan, au, &[V4L2_PIX_FMT_NV12]).expect("open")
             });
             for picture in d.decode(&plan, au, n).expect("decode") {
@@ -542,7 +562,7 @@ mod tests {
     /// still holds that picture, and the target is not one of them.
     #[test]
     fn every_reference_is_a_live_buffer() {
-        let (fake, shown) = decode_all(false, 0);
+        let (fake, shown) = decode_all(|_| {}, 0);
         assert_eq!(fake.decoded, 250);
         assert!(fake.references > 0, "the vector has inter pictures");
         // The tail stays in the DPB: the stream ends without a flush.
@@ -552,13 +572,23 @@ mod tests {
 
     #[test]
     fn a_consumer_holding_pictures_never_has_one_overwritten() {
-        let (fake, _) = decode_all(false, 3);
+        let (fake, _) = decode_all(|_| {}, 3);
         assert_eq!(fake.decoded, 250);
     }
 
     #[test]
     fn a_driver_that_wants_start_codes_gets_them() {
-        let (fake, _) = decode_all(true, 0);
+        let (fake, _) = decode_all(|f| f.annex_b_only = true, 0);
+        assert_eq!(fake.decoded, 250);
+        assert!(fake.saw_start_codes);
+    }
+
+    /// RK3588's rkvdec has no SLICE_PARAMS control: a set naming it fails
+    /// whole, so no picture decodes. The driver finds the slices by their
+    /// start codes instead.
+    #[test]
+    fn a_driver_without_slice_params_never_gets_them() {
+        let (fake, _) = decode_all(|f| f.no_slice_params = true, 0);
         assert_eq!(fake.decoded, 250);
         assert!(fake.saw_start_codes);
     }
