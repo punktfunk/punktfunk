@@ -138,14 +138,28 @@ impl AdvertWatch {
 
 /// Continuous browse plus [`Rescan`]. A browse that does not start yields a closed receiver.
 pub fn browse() -> (async_channel::Receiver<DiscoveryEvent>, Rescan) {
-    try_browse().unwrap_or_else(|| (async_channel::unbounded().1, Rescan::pair().0))
+    browse_with(|| {})
 }
 
-/// [`browse`], or `None` when the daemon, its browse or its worker does not start. The
-/// worker sleeps until an advert, a [`Rescan`] or the receiver's drop wakes it, so an empty
-/// LAN still stops. It exits when the receiver is dropped or the daemon dies, and shuts the
-/// daemon down on its way out.
+/// [`browse`] that calls `wake` after each event it sends, for a consumer that sleeps
+/// between events instead of polling the receiver.
+pub fn browse_with(
+    wake: impl Fn() + Send + 'static,
+) -> (async_channel::Receiver<DiscoveryEvent>, Rescan) {
+    try_browse_with(wake).unwrap_or_else(|| (async_channel::unbounded().1, Rescan::pair().0))
+}
+
+/// [`browse`], or `None` when the daemon, its browse or its worker does not start.
 pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)> {
+    try_browse_with(|| {})
+}
+
+/// [`try_browse`], calling `wake` after each event it sends. The worker sleeps until an
+/// advert, a [`Rescan`] or the receiver's drop wakes it, so an empty LAN still stops. It exits
+/// when the receiver is dropped or the daemon dies, and shuts the daemon down on its way out.
+fn try_browse_with(
+    wake: impl Fn() + Send + 'static,
+) -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)> {
     let daemon = ServiceDaemon::new()
         .inspect_err(|e| tracing::warn!(error = %e, "mDNS daemon failed — discovery disabled"))
         .ok()?;
@@ -215,6 +229,7 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
                 if tx.send_blocking(update).is_err() {
                     break;
                 }
+                wake();
             }
             let _ = worker.shutdown();
         });

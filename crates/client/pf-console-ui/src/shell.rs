@@ -598,10 +598,9 @@ impl Shell {
         self.touch = touch;
     }
 
-    /// Host session edge. `Connecting` is a no-op: the shell already showed
-    /// the takeover when it raised Launch.
-    /// A session's phase. The model says a stream plays from its first frame until it ends or
-    /// fails, and the binary is nudged when it stops.
+    /// A session's phase. A stream plays from its first frame until it ends or fails; the end
+    /// nudges the binary. `Connecting` needs nothing: the shell showed the takeover when it
+    /// raised Launch.
     pub(crate) fn session_phase(&mut self, phase: pf_client_core::console::SessionPhase) {
         use pf_client_core::console::SessionPhase;
         match phase {

@@ -661,12 +661,13 @@ impl Stores {
 const ROWS_FLOOR: Duration = Duration::from_millis(500);
 
 impl ServiceState {
-    /// The service loop. It sleeps until a command or a nudge comes, the rows' floor or the
-    /// next sweep is due, and passes again 100 ms after a woken host's rows, which its status
-    /// follows. While a stream plays it leaves the hosts alone: the list is off screen and one
+    /// The service loop. It sleeps until a command, an advert or a nudge comes, the rows' floor
+    /// or the next sweep is due, and passes again 100 ms after a woken host's rows, which its
+    /// status follows. While a stream plays it leaves the hosts alone: the list is off screen and one
     /// of them is streaming. The stores under the rows are read again only when a file changed.
     fn run(mut self, stop: Arc<AtomicBool>) {
-        let (discovery_rx, rescan) = discovery::browse();
+        let bus = self.bus.clone();
+        let (discovery_rx, rescan) = discovery::browse_with(move || bus.nudge());
         self.rescan = Some(rescan);
         let mut dirty = true;
         let mut last_rows = Instant::now();
@@ -702,10 +703,7 @@ impl ServiceState {
             }
 
             let streaming = self.console.streaming();
-            let to_probe = (self.last_probe).map_or(Duration::ZERO, |t| {
-                trust::PROBE_INTERVAL.saturating_sub(t.elapsed())
-            });
-            let probe_due = !streaming && to_probe.is_zero();
+            let probe_due = !streaming && self.to_probe().is_zero();
             let floor_due = !streaming && last_rows.elapsed() >= ROWS_FLOOR;
             if dirty || probe_due || floor_due {
                 self.publish_rows(probe_due);
@@ -716,12 +714,19 @@ impl ServiceState {
                 _ if self.woken.held.is_some() => Duration::from_millis(100),
                 // Discovery still lands now and then; the stream's end nudges.
                 _ if streaming => trust::PROBE_INTERVAL,
-                _ => (ROWS_FLOOR.saturating_sub(last_rows.elapsed())).min(to_probe),
+                _ => (ROWS_FLOOR.saturating_sub(last_rows.elapsed())).min(self.to_probe()),
             };
         }
         if let Some(c) = &self.wake_cancel {
             c.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Time until the next reachability sweep; zero when one is due.
+    fn to_probe(&self) -> Duration {
+        (self.last_probe).map_or(Duration::ZERO, |t| {
+            trust::PROBE_INTERVAL.saturating_sub(t.elapsed())
+        })
     }
 
     /// An advert came or went: the list moves, and each saved host may learn from it.
