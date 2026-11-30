@@ -184,6 +184,8 @@ struct LibraryView: View {
 
     /// Bumped by Reload, Retry and a pull: the load runs in the view's task, which leaving cancels.
     @State private var reloadToken = 0
+    /// Bumped each time the watch replaces the titles: the grid then brings the focused tile back.
+    @State private var refreshes = 0
     /// Held back a moment, so a cache that answers at once never flashes a spinner or the
     /// waking note.
     @State private var spinnerDue = false
@@ -431,6 +433,7 @@ struct LibraryView: View {
                 .refreshable { await pull() }
                 #endif
             }
+            .onChange(of: refreshes) { _, _ in keepFocused(proxy) }
         }
     }
 
@@ -546,6 +549,7 @@ struct LibraryView: View {
                 .refreshable { await pull() }
                 #endif
             }
+            .onChange(of: refreshes) { _, _ in keepFocused(proxy) }
         }
     }
 
@@ -606,6 +610,17 @@ struct LibraryView: View {
                 #endif
             }
         }
+    }
+
+    /// After the titles change under it, the focused tile (tvOS) or the keyboard cursor scrolls
+    /// back on screen by the least distance: titles added above would push it off.
+    private func keepFocused(_ proxy: ScrollViewProxy) {
+        #if os(tvOS)
+        let key = focusedTile
+        #else
+        let key = keyCursor
+        #endif
+        if let key { proxy.scrollTo(key) }
     }
 
     @ViewBuilder private func tabSection(
@@ -985,14 +1000,15 @@ struct LibraryView: View {
     }
 
     /// Follows the host's library while the view's task runs (`LibraryShelfModel.watch`). Focus
-    /// and the keyboard cursor keep their title, else take the tile in its place; an open details
-    /// sheet follows its title and closes when it left. tvOS's full-screen details end the task,
-    /// so there the shelf catches up once they close.
+    /// and the keyboard cursor keep their title, else take the tile in its place, and stay on
+    /// screen; an open details sheet follows its title and closes when it left. tvOS's
+    /// full-screen details end the shelf's task, so there the details run the watch.
     private func watch() async {
         await model.watch(
             host: currentHost, leaving: { handOff(from: $0) },
             changed: { games in
                 if let open = detailGame { detailGame = games.first { $0.id == open.id } }
+                refreshes += 1
             })
     }
 
@@ -1053,6 +1069,9 @@ struct LibraryView: View {
             .presentationDetents([.medium, .large])
             #elseif os(macOS)
             .frame(minWidth: 440, minHeight: 360)
+            #elseif os(tvOS)
+            // The cover hides the shelf and ends its task; the shelf resumes from the cursor.
+            .task { if !isSearch { await watch() } }
             #endif
     }
 
