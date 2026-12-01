@@ -620,19 +620,15 @@ impl PresetEdit {
         save(&d.id, &d.name, &d.overlay)
     }
 
-    /// A row that is a page of its own opens that page over this preset.
+    /// A row that is a page of its own opens that page over this preset. The editor lists no
+    /// preset of the Presets tab, so it hands that tab's catalogue as empty.
     fn open(&self, id: super::settings::rows::RowId, ctx: &Ctx, fx: &mut Outbox) -> bool {
-        use super::settings::rows::RowId;
-        let scope = Scope::Preset(self.draft.clone());
-        match id {
-            RowId::ShortcutsPage => fx.push(Screen::Shortcuts(
-                super::shortcuts::ShortcutsScreen::new(ctx, scope),
-            )),
-            RowId::QuickActions => fx.push(Screen::RingEditor(Box::new(
-                super::ring_editor::RingEditorScreen::new(ctx, scope),
-            ))),
-            _ => return false,
-        }
+        use super::settings::rows::RowAction;
+        let Some(RowAction::Open(page)) = id.action() else {
+            return false;
+        };
+        let screen = page.screen(Scope::Preset(self.draft.clone()), &[], ctx, fx);
+        fx.push(screen);
         true
     }
 

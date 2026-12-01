@@ -12,6 +12,7 @@
 //! Section names match `settings_sections` in `clients/shared/console-vectors.json`.
 //! The rows themselves (ids, platform split, availability, spec, step) are [`rows`].
 
+use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView, TextEntry};
@@ -41,6 +42,54 @@ enum Typing {
     Width,
     /// The width typed a step earlier.
     Height(u32),
+}
+
+/// A screen an action row opens ([`RowAction::Open`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    /// A preset's menu, by its index on the Presets tab.
+    PresetMenu(usize),
+    PresetStarter,
+    Customize,
+    Palette,
+    RingEditor,
+    Shortcuts,
+    /// The question before every setting goes back to a fresh install's.
+    ResetPrompt,
+    /// The licences, with the host's sections.
+    Licenses,
+}
+
+impl Page {
+    /// The page as a screen. The ring editor and the shortcuts edit `scope`; a preset's menu
+    /// reads its name from `presets`, the Presets tab's catalogue.
+    pub(crate) fn screen(
+        self,
+        scope: Scope,
+        presets: &[(String, String)],
+        ctx: &Ctx,
+        fx: &mut Outbox,
+    ) -> Screen {
+        match self {
+            Page::PresetMenu(i) => {
+                let (id, name) = presets[i].clone();
+                Screen::PresetMenu(super::preset::PresetMenu::new(id, name))
+            }
+            Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
+            Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),
+            Page::Palette => {
+                Screen::Palette(super::palette::PaletteScreen::new(&ctx.settings.ui_palette))
+            }
+            Page::RingEditor => Screen::RingEditor(Box::new(
+                super::ring_editor::RingEditorScreen::new(ctx, scope),
+            )),
+            Page::Shortcuts => {
+                Screen::Shortcuts(super::shortcuts::ShortcutsScreen::new(ctx, scope))
+            }
+            Page::ResetPrompt => Screen::Prompt(super::prompt::PromptScreen::reset_settings()),
+            Page::Licenses => Screen::Licenses(super::licenses::LicensesScreen::new(fx)),
+        }
+    }
 }
 
 pub(crate) struct SettingsScreen {
@@ -299,7 +348,8 @@ impl SettingsScreen {
         }
     }
 
-    /// Shared by pad and pointer so a click and an A press cannot drift apart.
+    /// Shared by pad and pointer so a click and an A press cannot drift apart. An action row
+    /// acts on A and is a boundary to a step; any other row steps its value.
     fn apply_row(
         &mut self,
         msg: ListMsg,
@@ -312,112 +362,42 @@ impl SettingsScreen {
         let Some(&focused) = ids.get(self.list.cursor) else {
             return pulse;
         };
-        // Presets navigate; they must not hit the settings save path.
+        // An action row must not hit the settings save path.
+        if let Some(action) = focused.action() {
+            return match (msg, action) {
+                (ListMsg::None, _) => pulse,
+                (ListMsg::Adjust(_), _) | (ListMsg::Activate, RowAction::Info) => {
+                    Some(MenuPulse::Boundary)
+                }
+                (ListMsg::Activate, RowAction::Open(page)) => {
+                    let screen = page.screen(Scope::Global, &self.presets, ctx, fx);
+                    fx.push(screen);
+                    pulse
+                }
+                (ListMsg::Activate, RowAction::TypeSize) => {
+                    self.typing = Some((Typing::Width, String::new()));
+                    Some(MenuPulse::Confirm)
+                }
+                (ListMsg::Activate, RowAction::Jump(tab)) => {
+                    fx.tab = Some(tab);
+                    pulse
+                }
+                // Shows the advanced rows and lands on the first changed one.
+                (ListMsg::Activate, RowAction::Reveal) => {
+                    let first = changed_advanced(self.tab, ctx).first().copied();
+                    ctx.write(|c| {
+                        c.settings.show_advanced = true;
+                        true
+                    });
+                    let ids = self.row_ids(ctx);
+                    if let Some(i) = first.and_then(|id| ids.iter().position(|r| *r == id)) {
+                        self.list.jump_to(i);
+                    }
+                    pulse
+                }
+            };
+        }
         match focused {
-            RowId::Preset(i) => {
-                return match msg {
-                    ListMsg::Activate => {
-                        let (id, name) = self.presets[i].clone();
-                        fx.push(Screen::PresetMenu(super::preset::PresetMenu::new(id, name)));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::NewPreset => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::PresetStarter(super::preset::PresetStarter::new()));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::Version => {
-                return match msg {
-                    ListMsg::Adjust(_) | ListMsg::Activate => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::LibrarySections => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::Customize(super::library::CustomizeScreen::new()));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::Palette => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::Palette(super::palette::PaletteScreen::new(
-                            &ctx.settings.ui_palette,
-                        )));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            // Action row: adjust is a boundary.
-            RowId::QuickActions => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::RingEditor(Box::new(
-                            super::ring_editor::RingEditorScreen::new(ctx, Default::default()),
-                        )));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::ShortcutsPage => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::Shortcuts(super::shortcuts::ShortcutsScreen::new(
-                            ctx,
-                            Default::default(),
-                        )));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::Controllers => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.tab = Some(crate::shell::Tab::Players);
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            // Shows the advanced rows and lands on the first changed one.
-            RowId::AdvancedChanged => {
-                return match msg {
-                    ListMsg::Activate => {
-                        let first = changed_advanced(self.tab, ctx).first().copied();
-                        ctx.write(|c| {
-                            c.settings.show_advanced = true;
-                            true
-                        });
-                        let ids = self.row_ids(ctx);
-                        if let Some(i) = first.and_then(|id| ids.iter().position(|r| *r == id)) {
-                            self.list.jump_to(i);
-                        }
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
             RowId::Hdr if hdr_asks_first(ctx) => {
                 return match msg {
                     ListMsg::Activate | ListMsg::Adjust(1..) => {
@@ -425,38 +405,6 @@ impl SettingsScreen {
                             super::prompt::PromptScreen::hdr_without_headroom(Default::default()),
                         ));
                         pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::ResetSettings => {
-                return match msg {
-                    ListMsg::Activate => {
-                        fx.push(Screen::Prompt(super::prompt::PromptScreen::reset_settings()));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            // The console draws the licences with the host's sections.
-            RowId::Licenses => {
-                return match msg {
-                    ListMsg::Activate => {
-                        let screen = super::licenses::LicensesScreen::new(fx);
-                        fx.push(Screen::Licenses(screen));
-                        pulse
-                    }
-                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
-                    ListMsg::None => pulse,
-                };
-            }
-            RowId::CustomSize => {
-                return match msg {
-                    ListMsg::Activate => {
-                        self.typing = Some((Typing::Width, String::new()));
-                        Some(MenuPulse::Confirm)
                     }
                     ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
                     ListMsg::None => pulse,
@@ -688,36 +636,34 @@ impl ScreenView for SettingsScreen {
             ];
         }
         let ids = self.row_ids(ctx);
+        let focused = ids.get(self.list.cursor).copied();
         let mut hints = vec![Hint::new(
             HintKey::Shoulders,
             console::console_hint_section(),
         )];
-        hints.extend(match ids.get(self.list.cursor) {
-            Some(RowId::Preset(_)) => vec![
+        hints.extend(match (focused, focused.and_then(RowId::action)) {
+            (Some(RowId::Preset(_)), _) => vec![
                 Hint::new(HintKey::Confirm, console::console_hint_preset_options()),
                 done(),
             ],
-            Some(RowId::NewPreset) => vec![
+            (Some(RowId::NewPreset), _) => vec![
                 Hint::new(HintKey::Confirm, console::console_hint_create()),
                 done(),
             ],
-            Some(RowId::ResetSettings) => {
+            (Some(RowId::ResetSettings), _) => {
                 vec![
                     Hint::new(HintKey::Confirm, console::console_hint_reset()),
                     done(),
                 ]
             }
-            Some(RowId::Version) | None => vec![done()],
-            Some(
-                RowId::Controllers
-                | RowId::QuickActions
-                | RowId::ShortcutsPage
-                | RowId::Licenses
-                | RowId::LibrarySections
-                | RowId::Palette
-                | RowId::AdvancedChanged,
-            ) => vec![Hint::new(HintKey::Confirm, common::common_open()), done()],
-            Some(RowId::Bitrate) if !pyrowave_rate(ctx) => vec![
+            (Some(RowId::CustomSize), _) => vec![
+                Hint::new(HintKey::Confirm, console::console_resolution_type_action()),
+                done(),
+            ],
+            (None, _) | (_, Some(RowAction::Info)) => vec![done()],
+            // Every other action row opens what it names.
+            (_, Some(_)) => vec![Hint::new(HintKey::Confirm, common::common_open()), done()],
+            (Some(RowId::Bitrate), _) if !pyrowave_rate(ctx) => vec![
                 adjust(),
                 Hint::new(
                     HintKey::Confirm,
@@ -725,11 +671,7 @@ impl ScreenView for SettingsScreen {
                 ),
                 done(),
             ],
-            Some(RowId::CustomSize) => vec![
-                Hint::new(HintKey::Confirm, console::console_resolution_type_action()),
-                done(),
-            ],
-            Some(RowId::Resolution) => vec![
+            (Some(RowId::Resolution), _) => vec![
                 adjust(),
                 Hint::new(
                     HintKey::Secondary,
@@ -737,7 +679,7 @@ impl ScreenView for SettingsScreen {
                 ),
                 done(),
             ],
-            Some(RowId::RenderScale) => vec![
+            (Some(RowId::RenderScale), _) => vec![
                 adjust(),
                 Hint::new(
                     HintKey::Secondary,
@@ -745,7 +687,7 @@ impl ScreenView for SettingsScreen {
                 ),
                 done(),
             ],
-            Some(_) => vec![
+            _ => vec![
                 adjust(),
                 Hint::new(HintKey::Confirm, common::common_change()),
                 done(),

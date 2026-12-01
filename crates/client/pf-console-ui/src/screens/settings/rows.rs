@@ -2,6 +2,7 @@
 //! screen ([`super::SettingsScreen`]) and the preset editor lay these rows out;
 //! [`crate::settings_rows`] re-exports them for a shell that lays them out its own way.
 
+use super::Page;
 use crate::platform::Platform;
 use crate::screens::{home, Ctx};
 use crate::widgets::RowSpec;
@@ -193,8 +194,23 @@ pub(super) enum Store {
     Extra(Extra),
     /// Read in `row_spec_base` and stepped in `adjust`, each in the row's own arm.
     Own,
-    /// No value to step: choosing the row acts in `SettingsScreen::apply_row`.
-    Action,
+    /// No value to step: choosing the row does this.
+    Action(RowAction),
+}
+
+/// What choosing an action row does, in place of stepping a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowAction {
+    /// Opens a screen over this one.
+    Open(Page),
+    /// Types a size on the digit pad: a width, then a height.
+    TypeSize,
+    /// Goes to another tab of the shell.
+    Jump(crate::shell::Tab),
+    /// Lists the tab's advanced rows, at the first one that differs from a fresh install's.
+    Reveal,
+    /// Shows a fact. There is nothing to choose.
+    Info,
 }
 
 /// What [`RowId::facts`] starts from: offered everywhere, not advanced, its value its own.
@@ -222,6 +238,14 @@ fn preset(icon: &'static str, key: &'static str) -> RowFacts {
     RowFacts {
         preset: true,
         ..setting(icon, key)
+    }
+}
+
+/// A row that does `action` when chosen.
+fn action_row(icon: &'static str, action: RowAction) -> RowFacts {
+    RowFacts {
+        store: Store::Action(action),
+        ..row(icon)
     }
 }
 
@@ -260,15 +284,11 @@ impl RowId {
         // Chroma and the window-manager knobs: the TV has no window manager and the browser
         // binds no system chord, while Android pins a fixed mode on purpose (`allow_vrr`).
         const WINDOWED: &[Platform] = &[Desktop, Apple];
-        let action = |icon| RowFacts {
-            store: Store::Action,
-            ..row(icon)
-        };
         match self {
-            RowId::Preset(_) => action("settings"),
-            RowId::NewPreset => action("settings"),
+            RowId::Preset(i) => action_row("settings", RowAction::Open(Page::PresetMenu(i))),
+            RowId::NewPreset => action_row("settings", RowAction::Open(Page::PresetStarter)),
             RowId::Resolution => preset("monitor", "resolution"),
-            RowId::CustomSize => action("monitor"),
+            RowId::CustomSize => action_row("monitor", RowAction::TypeSize),
             // Steps the resolution through one shape's sizes; Resolution is the catalogue's row.
             RowId::Aspect => preset("maximize", "resolution"),
             RowId::Refresh => preset("refresh-cw", "refresh_hz"),
@@ -434,14 +454,14 @@ impl RowId {
                 ..preset("keyboard", "inhibit_shortcuts")
             },
             RowId::QuickActions => RowFacts {
-                store: Store::Action,
+                store: Store::Action(RowAction::Open(Page::RingEditor)),
                 ..preset("ellipsis", "overlay_actions")
             },
             RowId::ShortcutsPage => RowFacts {
                 // Every client binds something mid-stream: keys, chords, or a remote's colour
                 // buttons.
                 on: &Platform::ALL,
-                store: Store::Action,
+                store: Store::Action(RowAction::Open(Page::Shortcuts)),
                 ..preset("keyboard", "shortcuts")
             },
             RowId::Stats => preset("chart-column", "stats_verbosity"),
@@ -469,7 +489,7 @@ impl RowId {
                 ..setting("moon", "follow_os_theme")
             },
             RowId::Palette => RowFacts {
-                store: Store::Action,
+                store: Store::Action(RowAction::Open(Page::Palette)),
                 ..setting("palette", "ui_palette")
             },
             RowId::ReduceMotion => RowFacts {
@@ -597,18 +617,18 @@ impl RowId {
             RowId::Controllers => RowFacts {
                 // A pad list: real on a TV, and on Apple its Controllers screen.
                 on: &[Android, WebOS, Apple],
-                ..action("gamepad-2")
+                ..action_row("gamepad-2", RowAction::Jump(crate::shell::Tab::Players))
             },
             RowId::Licenses => RowFacts {
                 // Every client ships third-party code. The browser build has no bundle to list.
                 on: &[Desktop, Android, WebOS, Apple, Ps5],
-                ..action("info")
+                ..action_row("info", RowAction::Open(Page::Licenses))
             },
             RowId::LibrarySections => RowFacts {
-                store: Store::Action,
+                store: Store::Action(RowAction::Open(Page::Customize)),
                 ..setting("grip-vertical", "library_sections")
             },
-            RowId::Version => action("info"),
+            RowId::Version => action_row("info", RowAction::Info),
             RowId::ShowAdvanced => RowFacts {
                 store: flag(|s| s.show_advanced, |s| &mut s.show_advanced),
                 ..setting("wrench", "show_advanced")
@@ -624,12 +644,12 @@ impl RowId {
                 store: flag(|s| s.exit_hint, |s| &mut s.exit_hint),
                 ..setting("log-out", "exit_hint")
             },
-            RowId::AdvancedChanged => action("wrench"),
+            RowId::AdvancedChanged => action_row("wrench", RowAction::Reveal),
             RowId::ResetSettings => RowFacts {
                 // Where the console owns the settings file. A host app keeps its own store and
                 // reset.
                 on: &[Desktop],
-                ..action("undo-2")
+                ..action_row("undo-2", RowAction::Open(Page::ResetPrompt))
             },
         }
     }
@@ -851,6 +871,14 @@ impl RowId {
     pub(super) fn extra(self) -> Option<Extra> {
         match self.facts().store {
             Store::Extra(extra) => Some(extra),
+            _ => None,
+        }
+    }
+
+    /// What choosing the row does, for a row with no value to step.
+    pub(crate) fn action(self) -> Option<RowAction> {
+        match self.facts().store {
+            Store::Action(action) => Some(action),
             _ => None,
         }
     }
@@ -1531,9 +1559,14 @@ pub(crate) fn overrides_row(id: RowId, o: &SettingsOverlay) -> bool {
     preset_field(id).is_some_and(|f| o.overrides(f))
 }
 
+/// The row as drawn, before a preset or a game adds its note. A row that is not a label and
+/// one value returns its spec from its own arm.
 fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec {
-    // Pin count from live host rows, matching the carousel.
-    match id {
+    let s = &ctx.settings;
+    let enabled = row_enabled(id, s);
+    let extra = || id.extra().expect("an extra row").label(s);
+    let (header, label, value): (Option<&'static str>, &str, String) = match id {
+        // Pin count from live host rows, matching the carousel.
         RowId::Preset(i) => {
             let (pid, name) = &presets[i];
             let pins = ctx
@@ -1619,12 +1652,6 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec 
                 None => spec,
             };
         }
-        _ => {}
-    }
-    let s = &ctx.settings;
-    let enabled = row_enabled(id, s);
-    let extra = || id.extra().expect("an extra row").label(s);
-    let (header, label, value): (Option<&'static str>, &str, String) = match id {
         RowId::Resolution => (
             None,
             m::player_resolution(),
@@ -1886,21 +1913,6 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec 
             m::player_gamepad_ui_mode(),
             extra(),
         ),
-        RowId::Preset(_)
-        | RowId::NewPreset
-        | RowId::Controllers
-        | RowId::AdvancedChanged
-        | RowId::Licenses
-        | RowId::CustomSize
-        | RowId::ResetSettings
-        | RowId::QuickActions
-        | RowId::ShortcutsPage
-        | RowId::LibrarySections
-        | RowId::Palette
-        | RowId::PyroWaveQuality
-        | RowId::Version => {
-            unreachable!("returned above")
-        }
     };
     RowSpec {
         header,
@@ -2126,7 +2138,7 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
     }
     match id.facts().store {
         Store::Extra(extra) => return extra.step(ctx.settings, delta, wrap).is_some(),
-        Store::Action => return false,
+        Store::Action(_) => return false,
         Store::Own => {}
     }
     let platform = ctx.device.platform;
