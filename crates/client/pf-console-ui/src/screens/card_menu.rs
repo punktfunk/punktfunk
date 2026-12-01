@@ -90,6 +90,82 @@ pub(super) enum Action {
     Preset(Option<usize>),
 }
 
+/// What a row is, apart from its words and its effect.
+#[derive(Clone, Copy)]
+struct ActionFacts {
+    /// The tab of a host's details the row sits in; `None` for a row details never show.
+    section: Option<Section>,
+    /// The row only means something for a stream: this device's own host offers none.
+    stream_only: bool,
+    /// The row loses what the player cannot get back: the first press arms it, the second
+    /// fires. A host action arms by the host's word instead.
+    destructive: bool,
+}
+
+impl Action {
+    /// One arm per row and no wildcard: a new row does not build until its facts are written.
+    fn facts(self) -> ActionFacts {
+        let row = ActionFacts {
+            section: None,
+            stream_only: false,
+            destructive: false,
+        };
+        let stream = ActionFacts {
+            stream_only: true,
+            ..row
+        };
+        let tab = |s, of: ActionFacts| ActionFacts {
+            section: Some(s),
+            ..of
+        };
+        match self {
+            Action::ConnectWith | Action::PlayWith | Action::Preset(_) => stream,
+            Action::Browse
+            | Action::SwitchProfile
+            | Action::CopyLink
+            | Action::HomeScreen
+            | Action::LauncherFile
+            | Action::Details
+            | Action::Unpin
+            | Action::AddHost
+            | Action::Play
+            | Action::Favorite
+            | Action::Hide
+            | Action::TitleDetails => row,
+            // Ending a game can lose unsaved progress; removing a title's files loses the
+            // download.
+            Action::EndGame => ActionFacts {
+                destructive: true,
+                ..row
+            },
+            Action::Files(f) => ActionFacts {
+                destructive: f == InstallAction::Remove,
+                ..row
+            },
+            Action::BindPreset | Action::Pin(_) => tab(Section::Presets, stream),
+            Action::Screen(_) | Action::ScreenNote => tab(Section::Screen, stream),
+            Action::SpeedTest | Action::Clipboard | Action::LauncherFiles => {
+                tab(Section::Connection, stream)
+            }
+            Action::KeepAddress | Action::Edit | Action::MakeDefault => {
+                tab(Section::Connection, row)
+            }
+            Action::Pair => tab(Section::Pairing, row),
+            Action::Unpair => ActionFacts {
+                destructive: true,
+                ..tab(Section::Pairing, row)
+            },
+            Action::Wake => tab(Section::Power, stream),
+            Action::Host(_) => tab(Section::Power, row),
+            Action::SendLogs => tab(Section::Logs, row),
+            Action::Forget => ActionFacts {
+                destructive: true,
+                ..tab(Section::Remove, row)
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Menu,
@@ -349,20 +425,7 @@ impl CardMenu {
 
     /// Rows that only mean something for a stream: none is offered for this device's own host.
     fn streams(a: Action) -> bool {
-        matches!(
-            a,
-            Action::ConnectWith
-                | Action::PlayWith
-                | Action::Preset(_)
-                | Action::BindPreset
-                | Action::Pin(_)
-                | Action::Screen(_)
-                | Action::ScreenNote
-                | Action::SpeedTest
-                | Action::Clipboard
-                | Action::Wake
-                | Action::LauncherFiles
-        )
+        a.facts().stream_only
     }
 
     /// Host details, section by section; the tab strip takes the sections in this order.
@@ -411,22 +474,10 @@ impl CardMenu {
         a
     }
 
-    /// The section, and so the tab, a details row sits in.
+    /// The section, and so the tab, a details row sits in. A row details never show falls in
+    /// the last.
     fn section(a: Action) -> Section {
-        match a {
-            Action::BindPreset | Action::Pin(_) => Section::Presets,
-            Action::Screen(_) | Action::ScreenNote => Section::Screen,
-            Action::SpeedTest
-            | Action::Clipboard
-            | Action::KeepAddress
-            | Action::Edit
-            | Action::MakeDefault
-            | Action::LauncherFiles => Section::Connection,
-            Action::Pair | Action::Unpair => Section::Pairing,
-            Action::Wake | Action::Host(_) => Section::Power,
-            Action::SendLogs => Section::Logs,
-            _ => Section::Remove,
-        }
+        a.facts().section.unwrap_or(Section::Remove)
     }
 
     fn icon(&self, a: Action) -> &'static str {
@@ -678,6 +729,11 @@ impl CardMenu {
     }
 
     fn run(&mut self, action: Action, ctx: &mut Ctx, fx: &mut Outbox) {
+        // A destructive row's first press only arms it.
+        if action.facts().destructive && self.armed != Some(action) {
+            self.armed = Some(action);
+            return;
+        }
         let store = ctx.store;
         let key = self.host_key().to_string();
         match action {
@@ -887,19 +943,12 @@ impl CardMenu {
                 fx.cmds.push(ConsoleCmd::SetKeepAddress { key, on });
                 fx.pop();
             }
-            Action::Unpair if self.armed != Some(Action::Unpair) => {
-                self.armed = Some(Action::Unpair)
-            }
             Action::Unpair => {
                 fx.cmds.push(ConsoleCmd::UnpairHost { key });
                 fx.toast = Some(pf_l10n::console::console_card_unpaired_body(
                     &self.host().name,
                 ));
                 fx.pop();
-            }
-            // Ending a game can lose unsaved progress: arm, then fire.
-            Action::EndGame if self.armed != Some(Action::EndGame) => {
-                self.armed = Some(Action::EndGame)
             }
             Action::EndGame => {
                 let Subject::Game { host, game, .. } = &self.subject else {
@@ -914,10 +963,6 @@ impl CardMenu {
                 });
                 fx.toast = Some(pf_l10n::client::lib_end_game_ending(&game.title));
                 fx.pop();
-            }
-            // Removing loses the download: arm, then fire.
-            Action::Files(InstallAction::Remove) if self.armed != Some(action) => {
-                self.armed = Some(action)
             }
             Action::Files(f) => {
                 let Subject::Game { host, game, .. } = &self.subject else {
@@ -939,9 +984,6 @@ impl CardMenu {
                     InstallAction::Remove => pf_l10n::client::lib_removing(&game.title),
                 });
                 fx.pop();
-            }
-            Action::Forget if self.armed != Some(Action::Forget) => {
-                self.armed = Some(Action::Forget)
             }
             Action::Forget => {
                 fx.cmds.push(ConsoleCmd::ForgetHost { key });
