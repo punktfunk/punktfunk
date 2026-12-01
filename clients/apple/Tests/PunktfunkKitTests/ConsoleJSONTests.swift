@@ -77,7 +77,6 @@ final class ConsoleJSONTests: XCTestCase {
             "id": NSNull(), "clipboard_sync": false, "keep_addr": false, "auto_wake_off": false,
             "game_presets": [String: String](), "profile": NSNull(), "local": false,
         ]
-        let unread: Set<String> = ["auto_wake_off"]
         for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) where c["here"] is NSNull {
             let name = c["name"] as? String ?? "?"
             var ids: [String: UUID] = [:]
@@ -118,12 +117,13 @@ final class ConsoleJSONTests: XCTestCase {
             let online = Set((c["online"] as? [String] ?? []).compactMap { ids[$0] })
             let presets = (c["presets"] as? [String] ?? []).map { StreamPreset(name: $0, id: $0) }
             let got = try rows(ConsoleJSON.hostRows(
-                saved: saved, discovered: discovered, online: online, presets: presets))
+                saved: saved, discovered: discovered, online: online, presets: presets,
+                autoWake: try XCTUnwrap(c["auto_wake"] as? Bool, name)))
             let want = try XCTUnwrap(c["rows"] as? [[String: Any]], name)
             XCTAssertEqual(got.count, want.count, "\(name) row count")
             for (i, (w, g)) in zip(want, got).enumerated() {
                 let at = "\(name) row \(i)"
-                for (k, expected) in w where !unread.contains(k) {
+                for (k, expected) in w {
                     var expected = expected
                     let written: Any
                     switch k {

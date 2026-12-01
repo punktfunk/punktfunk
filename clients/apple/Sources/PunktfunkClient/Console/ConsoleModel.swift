@@ -344,11 +344,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             if !list.isEmpty { actions[fp] = list }
             offered[fp] = screens.targets(for: host)
         }
+        let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
+            ?? SettingDefault.autoWake
         bridge.push(
             .hosts,
             ConsoleJSON.hostRows(
                 saved: store.hosts, discovered: discovery.hosts, online: store.probedOnline,
-                presets: presets.presets, actions: actions, running: running, screens: offered))
+                presets: presets.presets, autoWake: autoWake, actions: actions, running: running,
+                screens: offered))
     }
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }
@@ -489,6 +492,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         if let settings = event["settings"] as? [String: Any] {
             ConsoleSettings.apply(settings)
             applyFavorites(settings)
+            // The rows carry Auto-wake, which the save may have changed.
+            pushHosts()
         } else if let text = event["announce"] as? String {
             announce(text)
         } else if let action = event["action"] {

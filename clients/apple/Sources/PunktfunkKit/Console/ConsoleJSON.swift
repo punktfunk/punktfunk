@@ -102,11 +102,14 @@ public enum ConsoleJSON {
 
     /// The home carousel: saved hosts in store order, which is the order they were added, each
     /// followed by its pinned preset cards, then the discovered-but-unsaved by name. The console
-    /// applies the player's sort on top. `clients/shared/host-row-vectors.json` holds this, the
-    /// desktop service's `rows()` and the Android producer to the same rows.
+    /// applies the player's sort on top. `autoWake` is the player's Auto-wake: off, a saved row
+    /// says so, and OK on a sleeping card dials without a wake.
+    /// `clients/shared/host-row-vectors.json` holds this, the desktop service's `build_rows` and
+    /// the Android producer to the same rows.
     public static func hostRows(
         saved: [StoredHost], discovered: [DiscoveredHost], online: Set<StoredHost.ID>,
-        presets: [StreamPreset], actions hostActions: [String: [HostAction]] = [:],
+        presets: [StreamPreset], autoWake: Bool = true,
+        actions hostActions: [String: [HostAction]] = [:],
         running: [String: String] = [:], screens: [String: DisplayTargets] = [:]
     ) -> String {
         var out: [[String: Any]] = []
@@ -118,6 +121,7 @@ public enum ConsoleJSON {
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
             base["screens"] = screensJSON(screens, host)
+            base["auto_wake_off"] = !autoWake
             out.append(base)
             // A pinned card shares the primary tile's live state; its key rides the preset id
             // behind a NUL, which no fingerprint or `addr:port` can hold.
