@@ -141,6 +141,8 @@ pub struct Ring {
     sheet: bool,
     armed: Option<String>,
     hint: Option<String>,
+    /// The toggle whose state `hint` names: `set_facts` rewrites the hint from the new facts.
+    toggled: Option<SlotId>,
     hint_at: Instant,
     last_touch: Instant,
     /// Slot 0…5, or 6 for the centre. `None` until a pad or key moves it.
@@ -190,6 +192,7 @@ impl Ring {
             sheet: false,
             armed: None,
             hint: None,
+            toggled: None,
             hint_at: Instant::now(),
             last_touch: Instant::now(),
             highlight: None,
@@ -264,8 +267,8 @@ impl Ring {
         self.edits.pop_front()
     }
 
-    /// Copied, and counted for `damage`, only when they changed; the overlay config is
-    /// re-parsed only when its blob did.
+    /// Copied, counted for `damage` and read into a toggle's hint only when they changed;
+    /// the overlay config is re-parsed only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
         if *facts == self.facts {
             return;
@@ -275,6 +278,9 @@ impl Ring {
         }
         self.facts = facts.clone();
         self.facts_gen = self.facts_gen.wrapping_add(1);
+        if let Some(slot) = self.toggled.clone().filter(|_| self.hint.is_some()) {
+            self.hint = Some(self.toggle_hint(&slot));
+        }
     }
 
     pub fn input(&mut self, input: RingInput) {
@@ -341,7 +347,13 @@ impl Ring {
 
     fn say(&mut self, text: String) {
         self.hint = Some(text);
+        self.toggled = None;
         self.hint_at = Instant::now();
+    }
+
+    fn toggle_hint(&self, slot: &SlotId) -> String {
+        let s = self.spec(slot);
+        format!("{}: {}", s.label, s.state)
     }
 
     /// Idle-close after `IDLE_CLOSE` unless the sheet or editor is up; drop arm/hint
@@ -723,8 +735,9 @@ impl Ring {
             _ => {}
         }
         if s.toggle {
-            // Label is the state before the command; next frame's facts correct it.
-            self.say(format!("{}: {}", s.label, s.state));
+            // The state before the command, until the facts that follow it arrive.
+            self.say(self.toggle_hint(slot));
+            self.toggled = Some(slot.clone());
         }
     }
 
@@ -2204,6 +2217,24 @@ mod tests {
             ..facts()
         });
         assert_ne!(r.damage(), before);
+    }
+
+    #[test]
+    fn a_toggles_hint_names_the_state_the_facts_report_after_it() {
+        let mut r = Ring::new();
+        let mut f = facts();
+        r.set_facts(&f);
+        r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
+        r.fire(&SlotId::Mic);
+        assert_eq!(r.take_command(), Some(RingCommand::ToggleMic));
+        f.mic_muted = true;
+        r.set_facts(&f);
+        let muted = format!("{}: {}", c::ring_mic(), c::ring_mic_muted());
+        assert_eq!(r.hint.as_deref(), Some(muted.as_str()));
+        r.fire(&SlotId::Keyboard);
+        f.mic_muted = false;
+        r.set_facts(&f);
+        assert_eq!(r.hint, None, "another command's hint is not the toggle's");
     }
 
     #[test]
