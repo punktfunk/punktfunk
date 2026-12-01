@@ -322,25 +322,31 @@ impl RingEditorScreen {
                     RowSpec::field(sc.label.clone(), chip, "")
                 };
                 r.adjustable = false;
+                r.id = Some(sc.id.clone());
                 if i == 0 {
                     r.header = Some(c::ring_editor_shortcuts());
                 }
                 r
             })
             .collect();
+        // Shortcuts come and go above the last two rows, so each row carries an id.
         let mut new = RowSpec::action(c::ring_shortcut_add(), true);
+        new.id = Some("add".into());
         if rows.is_empty() {
             new.header = Some(c::ring_editor_shortcuts());
         }
         rows.push(new);
-        rows.push(RowSpec::action(
-            if self.reset_armed {
-                c::ring_reset_confirm()
-            } else {
-                c::ring_reset()
-            },
-            true,
-        ));
+        rows.push(RowSpec {
+            id: Some("reset".into()),
+            ..RowSpec::action(
+                if self.reset_armed {
+                    c::ring_reset_confirm()
+                } else {
+                    c::ring_reset()
+                },
+                true,
+            )
+        });
         rows
     }
 

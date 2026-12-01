@@ -1130,8 +1130,10 @@ impl ScreenView for CustomizeScreen {
         let rows: Vec<RowSpec> = crate::library::sections(&ctx.settings.library_sections)
             .iter()
             .enumerate()
-            .map(|(i, (s, on))| {
-                RowSpec::toggle(s.label(), *on).with_handle(self.held && i == self.list.cursor)
+            // A held section moves: its id goes with it.
+            .map(|(i, (s, on))| RowSpec {
+                id: Some(s.id().into()),
+                ..RowSpec::toggle(s.label(), *on).with_handle(self.held && i == self.list.cursor)
             })
             .collect();
         self.list

@@ -1184,7 +1184,13 @@ impl ScreenView for CardMenu {
         let strip_top = list_rect.top;
         list_rect.top += strip_h as f32;
         let actions = self.actions(ctx.store, ctx.profiles, ctx.device);
-        let rows: Vec<RowSpec> = actions.iter().map(|&a| self.row(a, ctx)).collect();
+        // A verb comes or goes as the host wakes or lists its profiles: its action is its id.
+        let rows: Vec<RowSpec> = (actions.iter())
+            .map(|&a| RowSpec {
+                id: Some(format!("{a:?}")),
+                ..self.row(a, ctx)
+            })
+            .collect();
         let active = !self.strip_focus;
         self.list
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, active);

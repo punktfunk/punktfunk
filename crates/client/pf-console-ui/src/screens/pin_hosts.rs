@@ -152,6 +152,9 @@ impl ScreenView for PinHostsScreen {
                 let pinned = self.pinned(ctx, i);
                 RowSpec {
                     header: None,
+                    // Two saved hosts can share a name, and a host comes or goes while this
+                    // is up.
+                    id: Some(h.host_key().to_string()),
                     label: h.name.clone(),
                     value: Some(if pinned {
                         pf_l10n::console::console_preset_pin_on().into()

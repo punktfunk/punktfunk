@@ -42,8 +42,8 @@ pub struct RowSpec {
     /// Header above this row; only the first row of a group carries it.
     pub header: Option<&'static str>,
     pub label: String,
-    /// What finds the row's state again next frame as rows come and go: a setting's id, never
-    /// its words. `None` falls back to the label.
+    /// What finds the row's state again next frame as rows come, go and move: a setting's id,
+    /// never its words. `None` keys the row by its place, for a list whose rows stay put.
     pub id: Option<String>,
     /// `None` = action row: the label alone, where every row's label starts.
     pub value: Option<String>,
@@ -587,10 +587,10 @@ fn soft_edges(
 }
 
 struct SlipPrev {
-    /// Index and [`row_name`] both: the screen rebuilds rows every frame, so an index
+    /// Index and [`RowSpec::id`] both: the screen rebuilds rows every frame, so an index
     /// alone would slide this text onto whichever row inherited it.
     row: usize,
-    name: String,
+    id: Option<String>,
     text: String,
     /// Offset from the incoming value (∓[`SLIP_DP`]). Relative so a reverse
     /// through zero on a held repeat still travels the right way.
@@ -614,12 +614,22 @@ struct RowState {
     knob: f64,
 }
 
-/// A row across frames: its [`row_name`], and how many rows above it carry the same name.
-type RowKey = (String, usize);
+/// A row across frames: its [`RowSpec::id`] and how many rows above it carry the same id, or
+/// its place in the list where it has none. Never its label: one label can name two rows,
+/// and a label changes with the row's state and with the language.
+type RowKey = (Option<String>, usize);
 
-/// The row's [`RowSpec::id`], or its label when it has none.
-fn row_name(row: &RowSpec) -> &str {
-    row.id.as_deref().unwrap_or(&row.label)
+fn row_key(rows: &[RowSpec], i: usize) -> RowKey {
+    match &rows[i].id {
+        Some(id) => {
+            let twins = rows[..i]
+                .iter()
+                .filter(|r| r.id.as_ref() == Some(id))
+                .count();
+            (Some(id.clone()), twins)
+        }
+        None => (None, i),
+    }
 }
 
 /// Where a row's switch rests: on or off, and nowhere for a row without one.
@@ -986,7 +996,7 @@ impl MenuList {
                 } else {
                     Some(SlipPrev {
                         row: self.cursor,
-                        name: row_name(row).to_string(),
+                        id: row.id.clone(),
                         text: prev,
                         offset: -SLIP_DP * f64::from(dir),
                         arm: self.slip.pos,
@@ -1013,7 +1023,7 @@ impl MenuList {
     /// [`RowKey`], and a new row starts unfocused with its switch at rest.
     fn carry(&mut self, rows: &[RowSpec]) {
         let same = self.state.len() == rows.len()
-            && (self.state.iter().zip(rows)).all(|((key, _), row)| key.0 == row_name(row));
+            && (self.state.iter().zip(rows)).all(|((key, _), row)| key.0 == row.id);
         if same {
             return;
         }
@@ -1021,9 +1031,7 @@ impl MenuList {
             std::mem::take(&mut self.state).into_iter().collect();
         self.state = (rows.iter().enumerate())
             .map(|(i, row)| {
-                let name = row_name(row);
-                let twins = rows[..i].iter().filter(|r| row_name(r) == name).count();
-                let key = (name.to_string(), twins);
+                let key = row_key(rows, i);
                 let st = last.remove(&key).unwrap_or(RowState {
                     focus: 0.0,
                     shown: None,
@@ -1419,11 +1427,11 @@ impl MenuList {
             - track_w
             - if track_w > 0.0 { 12.0 * k } else { 0.0 };
         let place = |s: &str| val_right - f64::from(fonts.measure(s, W::Medium, 15.0 * k));
-        // Gate on index AND name: an index is not identity across a rebuild.
+        // Gate on index AND id: an index is not identity across a rebuild.
         let slipping = self
             .slip_prev
             .as_ref()
-            .filter(|p| p.row == i && p.name == row_name(row));
+            .filter(|p| p.row == i && p.id == row.id);
         let dx = if slipping.is_some() {
             self.slip.pos * k
         } else {
@@ -1809,7 +1817,7 @@ mod tests {
     }
 
     /// A row keeps its own focus and switch when a row above it goes: the state follows the
-    /// row, not its place.
+    /// row's id, not its place.
     #[test]
     fn a_row_keeps_its_state_when_a_row_above_it_goes() {
         let ui = &crate::theme::Frame::default();
@@ -1817,7 +1825,12 @@ mod tests {
         let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
         let rect = Rect::from_xywh(0.0, 0.0, 900.0, 600.0);
         let rows = |of: &[(&str, bool)]| -> Vec<RowSpec> {
-            of.iter().map(|(l, on)| RowSpec::toggle(*l, *on)).collect()
+            (of.iter())
+                .map(|(l, on)| RowSpec {
+                    id: Some(l.to_string()),
+                    ..RowSpec::toggle(*l, *on)
+                })
+                .collect()
         };
         let mut list = MenuList::new();
         list.jump_to(2);
@@ -1851,6 +1864,29 @@ mod tests {
         assert_eq!(list.state[1].1.focus, 1.0, "C stays focused");
         assert_eq!(list.state[1].1.knob, 1.0, "and on");
         assert_eq!(list.state[0].1.focus, 0.0, "B stays unfocused");
+    }
+
+    /// A row's label is not its identity. An action relabels itself while it runs, and every
+    /// label changes with the language: the focused row stays lit through the change.
+    #[test]
+    fn a_row_keeps_its_state_when_its_label_changes() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 900.0, 600.0);
+        let rows = |pin: &str, action: &str| {
+            let pin = RowSpec::field(pin, String::new(), "1234");
+            vec![pin, RowSpec::action(action, true)]
+        };
+        let mut list = MenuList::new();
+        list.jump_to(1);
+        let mut focus = |rows: &[RowSpec]| {
+            list.render(surface.canvas(), ui, rect, rows, &fonts, 1.0, 0.0, true);
+            list.state[1].1.focus
+        };
+        assert_eq!(focus(&rows("PIN", "Pair")), 1.0);
+        assert_eq!(focus(&rows("PIN", "Pairing…")), 1.0, "Pair runs");
+        assert_eq!(focus(&rows("PIN", "Koppeln")), 1.0, "German");
     }
 
     /// A pointer reaches a row only where the row is drawn. Scrolled down, the list keeps its

@@ -309,7 +309,13 @@ impl ScreenView for ShortcutsScreen {
     ) {
         let ui = ctx.ui;
         let below = blurb(canvas, ui, fonts, c::shortcuts_lead(), rect, k);
-        let rows: Vec<RowSpec> = self.lines(ctx).into_iter().map(|(_, r)| r).collect();
+        // A keyboard's group arrives above the rest with the keyboard: each line is its id.
+        let rows: Vec<RowSpec> = (self.lines(ctx).into_iter())
+            .map(|(line, r)| RowSpec {
+                id: Some(format!("{line:?}")),
+                ..r
+            })
+            .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
         let list_rect = Rect::from_ltrb(rect.left, below.top, rect.right, rect.bottom);
         self.list
@@ -1089,8 +1095,14 @@ impl ScreenView for ShortcutRowScreen {
         let seat_buttons = self.buttons.seat(self.tray == Some(Tray::Buttons), dt);
         let tray_h = (self.keys.height() + 12.0) * k * seat_keys
             + (self.buttons.height() + 12.0) * k * seat_buttons;
+        // The fields change with the trigger and with the replace question: each is its id.
         let fields = self.fields(ctx);
-        let rows: Vec<RowSpec> = fields.iter().map(|f| self.spec(*f, ctx)).collect();
+        let rows: Vec<RowSpec> = (fields.iter())
+            .map(|f| RowSpec {
+                id: Some(format!("{f:?}")),
+                ..self.spec(*f, ctx)
+            })
+            .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
         let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
         let active = self.picker.is_none() && self.tray.is_none() && self.recorder.is_none();
