@@ -188,7 +188,8 @@ struct StreamShared {
     /// Failure memory scoped to this producer identity and shared with encoder frames.
     health: pf_zerocopy::ZeroCopyHealth,
     /// [`crate::Feed::set_active`]: the PipeWire thread's per-frame de-pad runs only while
-    /// set, so pooling a 5K capturer is cheap between streams. The direct capturer has none.
+    /// set, and the stream is paused while clear, so a pooled capturer costs nothing between
+    /// streams. The direct capturer has none.
     active: Arc<AtomicBool>,
     /// The producer's last reported [`StreamStatus`], written by its thread alone. An atomic:
     /// `.process` reads the status per buffer and must not wait on the consumer.

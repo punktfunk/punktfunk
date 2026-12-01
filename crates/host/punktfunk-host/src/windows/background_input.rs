@@ -61,32 +61,40 @@ pub(crate) fn apply() {
 
 /// How often the box re-asks whether it has seats. The supervisor answers over a pipe.
 const SEATS_CHECK: Duration = Duration::from_secs(3);
+/// How often a watcher with nothing to grant looks again. A game that starts meanwhile is
+/// granted on the first pass that is on, before its next launch.
+const OFF_TICK: Duration = SEATS_CHECK;
 
 fn watch() {
     let windows_dir = std::env::var_os("SystemRoot").map(PathBuf::from);
     let mut seen = HashSet::new();
     let mut seats_checked: Option<(std::time::Instant, bool)> = None;
+    let mut nap = TICK;
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(nap);
         let on = if pf_paths::seat::role().follows_contract() {
             pf_host_config::seat_defaults::current().is_some_and(|d| d.background_input)
         } else {
             // The box grants only while it has seats: without one there is no second session to
             // take a desk game's pad, so a game's GameInput behaviour is left as Windows has it.
-            let has_seats = match seats_checked {
-                Some((at, has)) if at.elapsed() < SEATS_CHECK => has,
-                _ => {
-                    let has = !crate::seats::ledger().seats.is_empty();
-                    seats_checked = Some((std::time::Instant::now(), has));
-                    has
+            // The row and the Seats key are read before the supervisor is asked.
+            pf_host_config::config().seat_background_input
+                && crate::seats::enabled()
+                && match seats_checked {
+                    Some((at, has)) if at.elapsed() < SEATS_CHECK => has,
+                    _ => {
+                        let has = !crate::seats::ledger().seats.is_empty();
+                        seats_checked = Some((std::time::Instant::now(), has));
+                        has
+                    }
                 }
-            };
-            has_seats && pf_host_config::config().seat_background_input
         };
         if !on {
             seen.clear();
+            nap = OFF_TICK;
             continue;
         }
+        nap = TICK;
         let now: HashSet<u32> = crate::procscan::processes()
             .into_iter()
             .map(|(pid, ..)| pid)

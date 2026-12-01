@@ -245,7 +245,7 @@ impl RetrieveThread {
         })
     }
 
-    /// Wake the thread if it parked ([`std::thread::park_timeout`]) on an empty queue. A wake
+    /// Wake the thread if it parked ([`std::thread::park`]) on an empty queue. A wake
     /// that lands before the park makes the park return at once, so the caller pushes first and
     /// wakes after.
     pub fn wake(&self) {

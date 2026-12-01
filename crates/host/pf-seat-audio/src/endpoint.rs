@@ -2,7 +2,8 @@
 //! one period at a time, and the frames go into the slot's ring for the seat host.
 //!
 //! Real-time methods (`GetCurrentPadding`, `GetOutputDataPointer`, `ReleaseOutputDataPointer`)
-//! only touch atomics, the scratch buffer and the mapped ring: no allocation, lock or wait.
+//! only touch atomics, the scratch buffer, the mapped ring and its wake event: no allocation,
+//! lock or wait.
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -27,6 +28,7 @@ use windows::Win32::System::RemoteDesktop::{
     IAudioEndpointControl_Impl, IAudioEndpointRT, IAudioEndpointRT_Impl, IAudioEndpoint_Impl,
     IAudioOutputEndpointRT, IAudioOutputEndpointRT_Impl, AE_CURRENT_POSITION, POSITION_CONTINUOUS,
 };
+use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
 
 /// The engine's default period when it passes none: 10 ms in 100 ns units.
 const DEFAULT_PERIOD: i64 = 100_000;
@@ -347,14 +349,15 @@ impl Drop for Scratch {
     }
 }
 
-/// The slot's ring section, mapped for writing.
+/// The slot's ring section, mapped for writing, and the seat host's wake event when it made one.
 struct Ring {
     view: NonNull<u8>,
     mapping: HANDLE,
+    wake: Option<HANDLE>,
 }
 
-// SAFETY: the view is shared memory; endpoints move `write_pos` only through
-// `proto::publish`, and every access goes through raw pointers or atomics.
+// SAFETY: the handles are process-wide. The view is shared memory; endpoints move `write_pos`
+// only through `proto::publish`, and every access goes through raw pointers or atomics.
 unsafe impl Send for Ring {}
 // SAFETY: as above.
 unsafe impl Sync for Ring {}
@@ -380,10 +383,21 @@ impl Ring {
             let _ = unsafe { CloseHandle(mapping) };
             return None;
         };
-        let ring = Self { view, mapping };
+        let mut ring = Self {
+            view,
+            mapping,
+            wake: None,
+        };
         if !ring.header().belongs_to(session, slot) {
             return None;
         }
+        let name = HSTRING::from(proto::wake_name(session, slot));
+        // SAFETY: opens a named event to signal it; the handle is owned by `ring`.
+        ring.wake = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &name) }.ok();
+        let wakes = if ring.wake.is_some() { proto::WAKES } else { 0 };
+        // SAFETY: `wakes` is an aligned u32 inside the mapped view, shared as an atomic.
+        unsafe { AtomicU32::from_ptr(view.as_ptr().add(proto::WAKES_OFFSET).cast()) }
+            .store(wakes, Ordering::Release);
         // SAFETY: the mapped range is SECTION_BYTES long. Best effort, as for `Scratch`.
         let _ = unsafe { VirtualLock(view.as_ptr().cast(), proto::SECTION_BYTES) };
         Some(ring)
@@ -411,9 +425,9 @@ impl Ring {
         unsafe { AtomicU64::from_ptr(self.view.as_ptr().add(proto::WRITE_POS_OFFSET).cast()) }
     }
 
-    /// Append `frames` from `source`, or that many silent frames, and publish them. Each
-    /// activation of a slot is an endpoint of its own on this ring, and [`proto::publish`] keeps
-    /// two of them from moving the cursor back.
+    /// Append `frames` from `source`, or that many silent frames, publish them and wake the
+    /// seat host. Each activation of a slot is an endpoint of its own on this ring, and
+    /// [`proto::publish`] keeps two of them from moving the cursor back.
     fn write(&self, source: NonNull<u8>, frames: u32, silent: bool) {
         let cursor = self.write_pos();
         let from = cursor.load(Ordering::Relaxed);
@@ -440,7 +454,12 @@ impl Ring {
             left -= run as u64;
             done += run;
         }
-        proto::publish(cursor, from, u64::from(frames));
+        if proto::publish(cursor, from, u64::from(frames)) {
+            if let Some(wake) = self.wake {
+                // SAFETY: the event was opened in `open` and is closed in `drop`.
+                let _ = unsafe { SetEvent(wake) };
+            }
+        }
     }
 }
 
@@ -452,6 +471,9 @@ impl Drop for Ring {
                 Value: self.view.as_ptr().cast(),
             });
             let _ = CloseHandle(self.mapping);
+            if let Some(wake) = self.wake {
+                let _ = CloseHandle(wake);
+            }
         }
     }
 }

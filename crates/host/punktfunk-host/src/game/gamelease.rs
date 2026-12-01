@@ -1474,6 +1474,9 @@ fn registry() -> &'static Mutex<Vec<Pending>> {
     REG.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Signalled after [`arm_grace`] adds to [`registry`]: the reaper waits on it.
+static ARMED: std::sync::Condvar = std::sync::Condvar::new();
+
 /// Game ends in `grace` unless the same client reconnects first.
 pub fn arm_grace(shared: Arc<LeaseShared>, fingerprint: Option<String>, grace: Duration) {
     if !shared.is_trackable() {
@@ -1492,6 +1495,7 @@ pub fn arm_grace(shared: Arc<LeaseShared>, fingerprint: Option<String>, grace: D
             deadline: Instant::now() + grace,
             fingerprint,
         });
+    ARMED.notify_one();
     start_reaper();
 }
 
@@ -1599,14 +1603,14 @@ pub fn end_detached(d: crate::launchreg::Detached, why: &'static str) {
         });
 }
 
-/// One process-lifetime thread; started on demand; sleeps while empty.
+/// One process-lifetime thread, started on demand. It sleeps until the earliest deadline, and
+/// with none pending until [`arm_grace`] adds one.
 fn start_reaper() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         let _ = std::thread::Builder::new()
             .name("pf1-gamegrace".into())
             .spawn(|| loop {
-                std::thread::sleep(POLL);
                 let now = Instant::now();
                 let due: Vec<Arc<LeaseShared>> = {
                     let mut reg = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -1614,6 +1618,14 @@ fn start_reaper() {
                         .into_iter()
                         .partition(|p| now >= p.deadline);
                     *reg = keep;
+                    if due.is_empty() {
+                        let next = reg.iter().map(|p| p.deadline).min();
+                        match next {
+                            Some(at) => drop(ARMED.wait_timeout(reg, at - now)),
+                            None => drop(ARMED.wait(reg)),
+                        }
+                        continue;
+                    }
                     due.into_iter().map(|p| p.shared).collect()
                 };
                 for shared in due {
@@ -2187,6 +2199,20 @@ mod tests {
         assert!(mine.1 > 290 && mine.1 <= 300, "remaining was {}", mine.1);
         // Clear this entry so a sibling test cannot see it.
         assert_eq!(readopt(Some("fp-140"), Some(id)).len(), 1);
+    }
+
+    /// The reaper ends a game when its window closes, well inside a second.
+    #[test]
+    fn a_closed_window_ends_the_game_at_its_deadline() {
+        let id = "steam:145";
+        let l = open(req(id, DetectSpec::steam(145), false), Box::new(|| {}));
+        arm_grace(l.shared(), Some("fp-145".into()), Duration::from_millis(50));
+        let until = Instant::now() + Duration::from_millis(900);
+        while !l.shared().is_terminating() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(l.shared().is_terminating(), "ended by the reaper");
+        assert!(!is_pending(id));
     }
 
     #[test]

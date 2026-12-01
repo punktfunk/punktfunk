@@ -59,7 +59,7 @@ use objc2_video_toolbox::{
 };
 use pf_frame::{CapturedFrame, FramePayload, HdrMeta, PixelFormat};
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -401,7 +401,7 @@ pub(crate) struct VtEncoder {
     hdr_meta: Option<HdrMeta>,
     cpu: CpuIngest,
     staging: Option<Staging>,
-    /// The sample bytes of the AU being assembled, kept across frames.
+    /// A fragmented sample's bytes, gathered for the AU being assembled; kept across frames.
     scratch: Vec<u8>,
     /// The loop's AU wake ([`Encoder::set_au_wake`]), handed to every session a reset opens.
     au_wake: AuWake,
@@ -507,20 +507,36 @@ impl VtEncoder {
             bail!("VideoToolbox dropped frame {}", meta.seq);
         };
         // SAFETY: a complete sample buffer VideoToolbox handed over; each getter returns a
-        // retained object or `None`, and the copy writes exactly the length the buffer reports.
-        let (keyframe, format) = unsafe {
+        // retained object or `None`.
+        let (data, keyframe, format) = unsafe {
             let data = sample
                 .data_buffer()
                 .ok_or_else(|| anyhow!("sample has no data"))?;
-            let len = data.data_length();
-            self.scratch.resize(len, 0);
-            let dst = NonNull::new(self.scratch.as_mut_ptr().cast()).expect("vec pointer");
-            let status = data.copy_data_bytes(0, len, dst);
-            ensure!(status == 0, "CMBlockBufferCopyDataBytes: OSStatus {status}");
             let format = sample
                 .format_description()
                 .ok_or_else(|| anyhow!("sample has no format description"))?;
-            (is_sync(&sample), format)
+            (data, is_sync(&sample), format)
+        };
+        // A contiguous block buffer is read in place. A fragmented one is gathered into
+        // `scratch` first.
+        let (mut at, mut base) = (0usize, ptr::null_mut::<c_char>());
+        // SAFETY: `data` is retained; both out-pointers are live locals.
+        let (len, status) = unsafe {
+            let len = data.data_length();
+            let status = data.data_pointer(0, &mut at, ptr::null_mut(), &mut base);
+            (len, status)
+        };
+        let sample_bytes: &[u8] = if status == 0 && at == len && !base.is_null() {
+            // SAFETY: `base` addresses `len` contiguous bytes owned by `data`, which
+            // outlives this borrow.
+            unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) }
+        } else {
+            self.scratch.resize(len, 0);
+            let dst = NonNull::new(self.scratch.as_mut_ptr().cast()).expect("vec pointer");
+            // SAFETY: `dst` holds `len` writable bytes, the length the buffer reports.
+            let status = unsafe { data.copy_data_bytes(0, len, dst) };
+            ensure!(status == 0, "CMBlockBufferCopyDataBytes: OSStatus {status}");
+            &self.scratch
         };
         let mut head: Vec<Vec<u8>> = Vec::new();
         let restate = self.cfg.codec == Codec::H264 && !ALLOW_FRAME_REORDERING;
@@ -544,7 +560,7 @@ impl VtEncoder {
         }
         let head: Vec<&[u8]> = head.iter().map(Vec::as_slice).collect();
         Ok(EncodedFrame {
-            data: annex_b(&head, &self.scratch, len_size)?,
+            data: annex_b(&head, sample_bytes, len_size)?,
             pts_ns: meta.pts_ns,
             keyframe,
             recovery_anchor: false,

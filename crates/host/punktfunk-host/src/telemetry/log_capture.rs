@@ -156,10 +156,11 @@ fn truncate_msg(mut msg: String) -> String {
 
 /// DEBUG/TRACE from these modules is steady chatter and would evict the tail.
 /// `rustls` narrates four lines per accepted connection, and the console polls
-/// this ring over TLS, so it outruns everything the ring exists to keep.
+/// this ring over TLS, so it outruns everything the ring exists to keep. `h2`
+/// logs every HTTP/2 frame, about twenty per cover a client loads.
 /// The ring keeps their INFO-and-up; the file/stderr EnvFilter caps them
 /// separately. Prefix-matched on module-path boundaries.
-const NOISY_DEBUG_TARGETS: &[&str] = &["mdns_sd", "rustls", "wasapi"];
+const NOISY_DEBUG_TARGETS: &[&str] = &["h2", "mdns_sd", "rustls", "wasapi"];
 
 fn is_noisy_debug(target: &str) -> bool {
     NOISY_DEBUG_TARGETS.iter().any(|t| {

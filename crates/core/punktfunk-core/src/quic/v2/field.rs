@@ -25,6 +25,16 @@ pub fn put_varint(out: &mut Vec<u8>, v: u64) {
     }
 }
 
+/// The bytes [`put_varint`] writes for `v`.
+pub fn varint_len(v: u64) -> usize {
+    match v {
+        0..=0x3F => 1,
+        0x40..=0x3FFF => 2,
+        0x4000..=0x3FFF_FFFF => 4,
+        _ => 8,
+    }
+}
+
 /// The varint at the front of `b` and the bytes it took; `None` while `b` is too short.
 /// A longer-than-needed encoding is accepted, as QUIC accepts it.
 pub fn get_varint(b: &[u8]) -> Option<(u64, usize)> {

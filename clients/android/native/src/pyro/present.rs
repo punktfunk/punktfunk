@@ -574,13 +574,13 @@ impl<'d> Present<'d> {
             self.device.end_command_buffer(cmd)?;
         }
         let done = self.asc.as_ref().map(|a| a.done(frame)).unwrap_or_default();
-        let wait: Vec<vk::Semaphore> = draw.wait.into_iter().collect();
-        let stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; wait.len()];
+        let wait = draw.wait.as_slice();
+        let stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
         let signal = [done];
         let cmds = [cmd];
         let submit = vk::SubmitInfo::default()
-            .wait_semaphores(&wait)
-            .wait_dst_stage_mask(&stages)
+            .wait_semaphores(wait)
+            .wait_dst_stage_mask(&stages[..wait.len()])
             .command_buffers(&cmds)
             .signal_semaphores(&signal);
         {
@@ -604,24 +604,19 @@ impl<'d> Present<'d> {
     /// queue and its closing barrier orders our sampling after its writes, in GENERAL.
     fn bind_planes(&self, frame: usize, views: [u64; 3]) {
         let set = self.sets[frame];
-        let infos: Vec<vk::DescriptorImageInfo> = views
-            .iter()
-            .map(|&v| {
-                vk::DescriptorImageInfo::default()
-                    .sampler(self.sampler)
-                    .image_view(vk::ImageView::from_raw(v))
-                    .image_layout(vk::ImageLayout::GENERAL)
-            })
-            .collect();
-        let writes: Vec<vk::WriteDescriptorSet> = (0..3)
-            .map(|i| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(i as u32)
-                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .image_info(std::slice::from_ref(&infos[i]))
-            })
-            .collect();
+        let infos = views.map(|v| {
+            vk::DescriptorImageInfo::default()
+                .sampler(self.sampler)
+                .image_view(vk::ImageView::from_raw(v))
+                .image_layout(vk::ImageLayout::GENERAL)
+        });
+        let writes: [vk::WriteDescriptorSet; 3] = std::array::from_fn(|i| {
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(i as u32)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(std::slice::from_ref(&infos[i]))
+        });
         // SAFETY: `writes` borrows `infos`, both live for the call; the set is idle.
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
     }

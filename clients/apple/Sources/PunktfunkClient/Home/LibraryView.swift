@@ -182,6 +182,9 @@ struct LibraryView: View {
     /// and scrolls the grid back once.
     private var shelfKey: String { "\(target.id)|\(currentHost.pickedProfile?.id ?? "")" }
 
+    /// The shelf's sections and rows, kept from one redraw to the next until an input changes.
+    @State private var shelfMemo = LibraryShelf.Memo()
+
     /// Bumped by Reload, Retry and a pull: the load runs in the view's task, which leaving cancels.
     @State private var reloadToken = 0
     /// Bumped each time the watch replaces the titles: the grid then brings the focused tile back.
@@ -421,7 +424,7 @@ struct LibraryView: View {
     /// The plain grid, launchers included. Headers only when there is more than one section.
     /// A touch screen reloads it with a pull.
     private var grid: some View {
-        let sections = LibraryShelf.grid(
+        let sections = shelfMemo.grid(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys))
         return ScrollViewReader { proxy in
             keyNavigation(sections: sections, proxy: proxy) {
@@ -507,7 +510,7 @@ struct LibraryView: View {
     /// rise in, a beat apart; a touch screen reloads the shelf with a pull. The sections are
     /// keyed by the shelf (`ShelfEntrance`); the header and the scroll outlive it.
     private var tabBody: some View {
-        let rows = LibraryShelf.rows(
+        let rows = shelfMemo.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
             favorites: Set(favoriteIDs), search: query)
         let rise: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))

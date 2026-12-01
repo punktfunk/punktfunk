@@ -364,6 +364,10 @@ pub(crate) fn sync(state: &Arc<AppState>) -> Result<()> {
         (true, false) => {
             let r = slot.take().expect("slot checked non-empty");
             r.stop.store(true, Ordering::SeqCst);
+            // A datagram ends the loop's quiet one-second read; the filter drops it unread.
+            if let Ok(poke) = UdpSocket::bind(("127.0.0.1", 0)) {
+                let _ = poke.send_to(&[0], ("127.0.0.1", CONTROL_PORT));
+            }
             // Join so the socket is closed before a re-pair rebinds. Bounded: the loop
             // ticks every 2 ms, plus ~100 ms farewell flush if a client was connected.
             let _ = r.thread.join();
@@ -391,7 +395,8 @@ pub(crate) fn sync(state: &Arc<AppState>) -> Result<()> {
 struct OwnerFilteredSocket {
     inner: UdpSocket,
     state: Arc<AppState>,
-    /// The read timeout of a pass's first read: [`IDLE_TICK`] in service.
+    /// The read timeout of a pass's first read: [`IDLE_TICK`] in service, [`QUIET_TICK`] with
+    /// nothing owed.
     idle: Duration,
     /// The socket is non-blocking: this pass read a datagram.
     draining: bool,
@@ -405,6 +410,15 @@ impl OwnerFilteredSocket {
             idle,
             draining: false,
         }
+    }
+
+    /// The next read's timeout.
+    fn pace(&mut self, idle: Duration) -> std::io::Result<()> {
+        if self.idle != idle {
+            self.inner.set_read_timeout(Some(idle))?;
+            self.idle = idle;
+        }
+        Ok(())
     }
 
     /// Non-blocking while a pass drains what is queued; blocking under `idle` otherwise.
@@ -484,6 +498,10 @@ const MAX_DROPS_PER_RECEIVE: usize = 64;
 /// longest the pumps (force-feedback answers, rumble, key repeat) wait between runs.
 const IDLE_TICK: Duration = Duration::from_millis(2);
 
+/// The tick while nothing is owed: no launch, no tracked peer, every ENet peer disconnected.
+/// A connect datagram still ends the wait at once.
+const QUIET_TICK: Duration = Duration::from_secs(1);
+
 /// Admit a fresh ENet connect only behind a live `/launch` (Moonlight connects after
 /// RTSP, so there is no legitimate connect without one). When both sides captured the
 /// launching IP it must match, same bind as `rtsp::authorized_launch`. Free function so
@@ -549,6 +567,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                 // reaches the wire, then exit. Dropping `host` closes the socket.
                 if stop_seen.load(Ordering::SeqCst) {
                     if peer.farewell(&mut host) {
+                        let _ = host.socket_mut().pace(IDLE_TICK);
                         // ~100 ms (50 × 2 ms timeout) for ENet to emit termination and the
                         // disconnect handshake. Each empty receive already blocks 2 ms.
                         for _ in 0..50 {
@@ -564,6 +583,18 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                 // below then tells the client.
                 state.end_if_preempted();
                 tick_access(&mut access, &state, &mut peer, &inj_tx);
+                let quiet = peer.id.is_none()
+                    && state
+                        .launch
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_none()
+                    && host
+                        .peers()
+                        .all(|p| p.state() == rusty_enet::PeerState::Disconnected);
+                let _ = host
+                    .socket_mut()
+                    .pace(if quiet { QUIET_TICK } else { IDLE_TICK });
                 // Events as they come, but a steady stream still yields to the pumps below once
                 // a tick. What ENet holds back goes out first in the next pass.
                 let pump_by = std::time::Instant::now() + IDLE_TICK;

@@ -3,7 +3,8 @@
 //!
 //! `overlay_tick` gathers while a console exists and hands [`OverlayFacts::ctx`] to
 //! `Overlay::frame` once. The gather keeps the mute notices' clocks. The stream's chrome,
-//! notices and ring show once it is connected.
+//! notices and ring show once it is connected. The pads are gathered only while the console
+//! shows and the ring's facts only while the ring does: nothing else reads them.
 
 use super::shell::{capture_hint, overlay_scale};
 use super::stream::ring_facts;
@@ -21,7 +22,7 @@ pub(super) struct OverlayFacts<'s> {
     stats_corner: HudCorner,
     stats_scale: f32,
     exit_hint: bool,
-    hint: Option<String>,
+    hint: Option<std::rc::Rc<str>>,
     access: Option<String>,
     notice: Option<&'s str>,
     mic_notice: Option<bool>,
@@ -72,6 +73,9 @@ impl Shell {
         let live = stream.filter(|st| st.connector.is_some());
         let chrome = self.stats_verbosity != StatsVerbosity::Off;
         let pad = self.gamepad.active();
+        let overlay = self.overlay.as_deref();
+        let console_visible = overlay.is_some_and(|o| o.console_visible());
+        let ring_visible = overlay.is_some_and(|o| o.ring_visible());
         // Read live from the session's control rather than mirrored into StreamState: the
         // pump knows whether an uplink exists, and a copy would go stale at session end.
         let mic_muted = stream.is_some_and(|st| st.handle.mic.muted());
@@ -108,7 +112,7 @@ impl Shell {
             hint: live
                 .and_then(|st| st.capture.as_ref())
                 .filter(|cap| !cap.captured() && cap.can_capture() && !self.focus_lost)
-                .map(|_| capture_hint(pad.is_some(), &self.shortcuts)),
+                .map(|_| self.cached_capture_hint(pad.is_some())),
             // A pill that never goes away is chrome, so it rides the stats tier. `None` for a
             // full-control permanent session.
             access: live
@@ -121,8 +125,12 @@ impl Shell {
             audio_mute,
             resizing: live.is_some_and(|st| st.resize_overlay.active()),
             pad,
-            pads: self.gamepad.pads(),
-            ring: live.map(|st| {
+            pads: if console_visible {
+                self.gamepad.pads()
+            } else {
+                Vec::new()
+            },
+            ring: live.filter(|_| ring_visible).map(|st| {
                 ring_facts(
                     st,
                     &self.opts,
@@ -134,6 +142,23 @@ impl Shell {
             }),
             native: self.native,
             shortcuts: self.shortcuts.clone(),
+        }
+    }
+
+    /// [`capture_hint`], built again only when the pad's presence or the shortcuts change.
+    /// The language is set once, when the console is built.
+    fn cached_capture_hint(&mut self, pad: bool) -> std::rc::Rc<str> {
+        match &self.capture_hint {
+            Some((was_pad, keys, text))
+                if *was_pad == pad && std::rc::Rc::ptr_eq(keys, &self.shortcuts) =>
+            {
+                text.clone()
+            }
+            _ => {
+                let text: std::rc::Rc<str> = capture_hint(pad, &self.shortcuts).into();
+                self.capture_hint = Some((pad, self.shortcuts.clone(), text.clone()));
+                text
+            }
         }
     }
 }

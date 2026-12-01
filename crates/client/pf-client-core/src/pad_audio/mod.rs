@@ -348,8 +348,8 @@ pub(crate) fn container_guid_from_blob(bytes: &[u8]) -> Option<String> {
     ))
 }
 
-/// Pad-audio renderer: 0xD1 consumer. Opens the sink on the first frame so a session without
-/// a DualSense is an idle 10 ms poll. Exits on the session stop flag or the plane closing.
+/// Pad-audio renderer: 0xD1 consumer. Opens the sink on the first frame, so a session without
+/// a DualSense opens nothing. Exits on the session stop flag or the plane closing.
 pub(crate) fn spawn(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
@@ -377,7 +377,9 @@ fn run(connector: &NativeClient, stop: &AtomicBool, haptics: bool, speaker: bool
     let mut retry_at = Instant::now();
     let mut backoff = RETRY_MIN;
     while !stop.load(Ordering::SeqCst) {
-        let Some(f) = connector.next_pad_audio(Duration::from_millis(10)) else {
+        // A frame returns at once. The timeout only bounds how late `stop` and the session's
+        // end are seen, as on the main audio thread.
+        let Some(f) = connector.next_pad_audio(Duration::from_millis(100)) else {
             if connector.is_session_ended() {
                 break;
             }

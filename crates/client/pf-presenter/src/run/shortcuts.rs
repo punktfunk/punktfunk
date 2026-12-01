@@ -243,7 +243,6 @@ impl Shell {
         let Some(st) = stream.as_mut() else {
             return;
         };
-        let mgmt = st.connector.as_ref().map_or(0, |c| c.mgmt_port());
         let host = match slot {
             SlotId::Host(id) => {
                 let cached = pf_client_core::host_actions::cached(&st.fp_hex);
@@ -259,7 +258,7 @@ impl Shell {
             }
             _ => None,
         };
-        let game = streamed_game(&st.params.host, (mgmt, st.params.port), &st.fp_hex);
+        let game = streamed_game(&st.fp_hex);
         if *slot == SlotId::EndGame && game.is_none() {
             st.session_notice = Some((c::ring_end_game_unavailable().into(), Instant::now()));
             return;

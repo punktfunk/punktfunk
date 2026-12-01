@@ -409,19 +409,13 @@ impl SimpleComponent for AppModel {
             fullscreen_by_setting: false,
         };
         install_actions(&model.window, &sender);
-        // Controller-optimized UI reads the count on every change; the service has no event
-        // for a pad arriving, and a 1 s poll is one lock and a short Vec.
+        // Controller-optimized UI reads the count on every change, which the gamepad thread
+        // reports. A message to an app that has gone is dropped.
         if cfg!(feature = "console") && crate::shots::shot_scene().is_none() {
-            let (gamepad, sender) = (model.gamepad.clone(), sender.clone());
-            let mut last = 0;
-            glib::timeout_add_seconds_local(1, move || {
-                let n = gamepad.pads().len();
-                if n != last {
-                    last = n;
-                    sender.input(AppMsg::Pads(n));
-                }
-                glib::ControlFlow::Continue
-            });
+            let input = sender.input_sender().clone();
+            model.gamepad.on_pads_changed(Some(Box::new(move |n| {
+                let _ = input.send(AppMsg::Pads(n));
+            })));
         }
 
         // CI screenshot mode: dispatch the scripted scene once the window is actually

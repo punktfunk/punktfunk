@@ -38,6 +38,13 @@ impl crate::audio::AudioCapturer for LinuxPadCapture {
             LinuxPadCapture::Sink(c) => c.channels(),
         }
     }
+
+    fn recycle(&mut self, chunk: Vec<f32>) {
+        match self {
+            LinuxPadCapture::Usb(c) => c.recycle(chunk),
+            LinuxPadCapture::Sink(c) => c.recycle(chunk),
+        }
+    }
 }
 
 /// Open capture lazily on the streamer thread (open-with-backoff, same as Windows). `edge`

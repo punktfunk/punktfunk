@@ -33,8 +33,8 @@ let consoleDrawable: MTLPixelFormat = {
 /// What the view hands back to its owner. The view itself knows nothing about hosts.
 @MainActor
 public protocol ConsoleViewDelegate: AnyObject {
-    /// The frame call returned, drawn or idle: the moment to drain what the shell raised. Not
-    /// called on a tick with no drawable.
+    /// A tick ended, drawn or held idle: the moment to drain what the shell raised. Not called
+    /// on a tick that wanted a drawable and got none.
     func consoleDidDrawFrame()
     /// The console asked to quit — a Back the shell did not take (tvOS Menu at the root).
     func consoleDidRequestQuit()
@@ -122,16 +122,22 @@ public final class ConsoleMetalView: ConsolePlatformView {
         #endif
     }
 
+    /// One display-link tick. A tick the idle shell holds takes no drawable, and its events
+    /// still drain.
     @objc private func tick() {
         resize()
         let layer = metalLayer
-        guard layer.drawableSize.width > 0, let drawable = layer.nextDrawable() else { return }
-        let drawn = bridge.frame(
-            texture: drawable.texture, width: drawable.texture.width,
-            height: drawable.texture.height, insets: pixelInsets, scale: designScale)
-        if drawn, let commands = queue.makeCommandBuffer() {
-            commands.present(drawable)
-            commands.commit()
+        let size = layer.drawableSize
+        guard size.width > 0 else { return }
+        if bridge.wantsFrame(width: Int(size.width), height: Int(size.height)) {
+            guard let drawable = layer.nextDrawable() else { return }
+            let drawn = bridge.frame(
+                texture: drawable.texture, width: drawable.texture.width,
+                height: drawable.texture.height, insets: pixelInsets, scale: designScale)
+            if drawn, let commands = queue.makeCommandBuffer() {
+                commands.present(drawable)
+                commands.commit()
+            }
         }
         delegate?.consoleDidDrawFrame()
     }

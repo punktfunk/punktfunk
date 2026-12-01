@@ -44,9 +44,6 @@ const CAP_HEADROOM_BYTES: usize = (SAMPLE_RATE as usize * 32 / 1000) * BLOCK_ALI
 /// sleep (a running WASAPI stream holds a power request). Longer than a talk
 /// pause; resume is one condvar wake + `IAudioClient::Start`.
 const IDLE_STOP_AFTER: Duration = Duration::from_secs(10);
-/// Condvar wait while idle-stopped; bounds how long a host-shutdown `stop` can
-/// sit unnoticed (same as the pump's `drain_sleep`).
-const IDLE_WAKE_CHECK: Duration = Duration::from_millis(250);
 
 /// Inject ring plus the idle-stop wake: `push` notifies empty→non-empty, which
 /// is when a stopped stream must resume.
@@ -124,8 +121,17 @@ impl WasapiVirtualMic {
 }
 
 impl Drop for WasapiVirtualMic {
+    /// Wakes an idle-stopped render thread, which parks without a timeout. The notify runs
+    /// under the queue lock, so it cannot fall between that thread's `stop` check and its wait.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        {
+            let (lock, wake) = &*self.queue;
+            let _q = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            wake.notify_all();
+        }
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
@@ -455,7 +461,7 @@ fn render_thread(
     let mut idle_mark: Option<(usize, Instant)> = None;
     'render: while !stop.load(Ordering::Relaxed) {
         if !running {
-            // Park until push notifies empty→non-empty; timeout keeps `stop` live.
+            // Park until push notifies empty→non-empty, or `Drop` notifies a stop.
             {
                 let (lock, wake) = &*queue;
                 let mut q = lock.lock().unwrap();
@@ -463,8 +469,7 @@ fn render_thread(
                     if stop.load(Ordering::Relaxed) {
                         break 'render;
                     }
-                    let (guard, _timed_out) = wake.wait_timeout(q, IDLE_WAKE_CHECK).unwrap();
-                    q = guard;
+                    q = wake.wait(q).unwrap();
                 }
             }
             // Endpoint died while stopped — same path as any death: exit, pump reopens.

@@ -119,12 +119,12 @@ impl VoiceRoute {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
             }
         }
-        let Some(target) = self.target.clone() else {
-            return;
-        };
         if self.last_scan.is_some_and(|t| t.elapsed() < RESCAN_EVERY) {
             return;
         }
+        let Some(target) = self.target.clone() else {
+            return;
+        };
         self.last_scan = Some(Instant::now());
         self.refused.retain(|_, at| at.elapsed() < REFUSED_RETRY);
         let mut known = self.pinned.clone();

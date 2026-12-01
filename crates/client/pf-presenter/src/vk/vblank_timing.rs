@@ -140,6 +140,9 @@ fn output_for(monitor: isize) -> Option<IDXGIOutput> {
 /// 1 ms: no panel refreshes faster, so an answer inside it is no vblank.
 const MIN_VBLANK_NS: u64 = 1_000_000;
 
+/// How long the waiter keeps waking every refresh after the last present.
+const PARK_AFTER: Duration = Duration::from_secs(1);
+
 #[allow(clippy::too_many_arguments)]
 fn run(
     monitor: isize,
@@ -160,7 +163,21 @@ fn run(
     let mut queue: VecDeque<Job> = VecDeque::new();
     let mut last_vblank_ns = 0u64;
     let mut spans: Vec<u64> = Vec::with_capacity(REFRESH_SPANS);
+    let mut last_present = Instant::now();
     while !stop.load(Ordering::Acquire) {
+        // Nothing to place for a while (a menu, a paused stream): wait for the next message
+        // instead of every refresh. The refresh is measured again from the first vblank after.
+        if queue.is_empty() && last_present.elapsed() >= PARK_AFTER {
+            spans.clear();
+            refresh_ns.store(0, Ordering::Relaxed);
+            last_vblank_ns = 0;
+            match rx.recv() {
+                Ok(Msg::Present(j)) => queue.push_back(j),
+                Ok(Msg::Retarget(m)) => output = output_for(m).or(output),
+                Err(mpsc::RecvError) => return,
+            }
+            last_present = Instant::now();
+        }
         // SAFETY: a COM call on the live output; it blocks until the monitor's next vblank.
         let answered = output
             .as_ref()
@@ -195,7 +212,10 @@ fn run(
         // Presents handed over during the wait are candidates for this vblank too.
         loop {
             match rx.try_recv() {
-                Ok(Msg::Present(j)) => queue.push_back(j),
+                Ok(Msg::Present(j)) => {
+                    queue.push_back(j);
+                    last_present = Instant::now();
+                }
                 Ok(Msg::Retarget(m)) => {
                     if let Some(o) = output_for(m) {
                         output = Some(o);
@@ -346,8 +366,8 @@ impl VblankTimer {
 
 impl Drop for VblankTimer {
     fn drop(&mut self) {
-        // Dropping `tx` ends the GPU stage after at most one [`STALE`] wait; the vblank
-        // loop checks `stop` every vblank, so the joins wait out one refresh past that.
+        // Dropping `tx` ends the GPU stage after at most one [`STALE`] wait, which closes the
+        // vblank loop's channel: a parked loop returns, a waking one sees `stop` within a refresh.
         self.stop.store(true, Ordering::Release);
         self.tx.take();
         for j in self.join.drain(..) {

@@ -99,13 +99,16 @@ pub struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    fn matches(&self, i: usize) -> bool {
-        let g = &self.games[i];
-        g.id != DESKTOP_ID
-            && (self.search.is_empty()
-                || g.title
-                    .to_lowercase()
-                    .contains(&self.search.trim().to_lowercase()))
+    /// Which titles show, by index: every one the search finds, never the desktop entry.
+    /// One pass, so each title is lowercased once however many sections ask.
+    fn listed(&self) -> Vec<bool> {
+        let needle = self.search.trim().to_lowercase();
+        (self.games.iter())
+            .map(|g| {
+                g.id != DESKTOP_ID
+                    && (self.search.is_empty() || g.title.to_lowercase().contains(&needle))
+            })
+            .collect()
     }
 
     fn sort_caption(&self) -> Caption {
@@ -119,10 +122,12 @@ impl Layout<'_> {
 
 /// The rows for one shelf. An empty section hides; Desktops ignores the search. The grid leads
 /// with the shelf host's desktop when Desktops does not show and the host has one to stream.
+/// One sort serves every section when the grid is not grouped.
 pub fn rows(l: &Layout) -> Vec<Row> {
     let mut out = Vec::new();
+    let listed = l.listed();
+    let shown = |i: usize| listed[i];
     let groups = collate::collate(l.games, l.sort, None);
-    let in_order: Vec<usize> = groups.iter().flat_map(|g| g.games.clone()).collect();
     let desktops_on = l
         .sections
         .iter()
@@ -144,7 +149,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
             }
             Section::Recent => {
                 let mut played: Vec<usize> = (0..l.games.len())
-                    .filter(|&i| l.matches(i) && last_played(&l.games[i]) > 0)
+                    .filter(|&i| shown(i) && last_played(&l.games[i]) > 0)
                     .collect();
                 played.sort_by_key(|&i| std::cmp::Reverse(last_played(&l.games[i])));
                 played.truncate(RECENT_MAX);
@@ -157,10 +162,9 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                 );
             }
             Section::Favorites => {
-                let tiles = in_order
-                    .iter()
-                    .copied()
-                    .filter(|&i| l.matches(i) && l.favorites.contains(&l.games[i].id))
+                let tiles = (groups.iter())
+                    .flat_map(|g| g.games.iter().copied())
+                    .filter(|&i| shown(i) && l.favorites.contains(&l.games[i].id))
                     .map(Tile::Game)
                     .collect();
                 band(
@@ -175,7 +179,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                     .iter()
                     .filter(|g| g.key == GroupKey::Launchers)
                     .flat_map(|g| g.games.iter().copied())
-                    .filter(|&i| l.matches(i))
+                    .filter(|&i| shown(i))
                     .map(Tile::Game)
                     .collect();
                 band(
@@ -185,7 +189,10 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                     &mut out,
                 );
             }
-            Section::Games => games(l, !desktops_on && l.own_desktop, &mut out),
+            Section::Games => {
+                let lead_desktop = !desktops_on && l.own_desktop;
+                games(l, &listed, &groups, lead_desktop, &mut out)
+            }
             // The console's; the desktop shell groups the grid instead.
             Section::Collections | Section::Desktops => {}
         }
@@ -213,10 +220,11 @@ pub fn hidden(
         desktops: Vec::new(),
         own_desktop: false,
     };
+    let listed = l.listed();
     let tiles: Vec<Tile> = collate::collate(games, sort, None)
         .into_iter()
         .flat_map(|g| g.games)
-        .filter(|&i| l.matches(i))
+        .filter(|&i| listed[i])
         .map(Tile::Game)
         .collect();
     if tiles.is_empty() {
@@ -231,19 +239,32 @@ pub fn hidden(
     out
 }
 
-/// The grid, grouped when asked, chunked into rows of posters.
-fn games(l: &Layout, lead_desktop: bool, out: &mut Vec<Row>) {
+/// The grid, grouped when asked, chunked into rows of posters. `ungrouped` is the shelf's
+/// [`collate::collate`] with no grouping, which an ungrouped grid reuses.
+fn games(
+    l: &Layout,
+    listed: &[bool],
+    ungrouped: &[collate::Group],
+    lead_desktop: bool,
+    out: &mut Vec<Row>,
+) {
     let caption = l.sort_caption();
     let columns = l.columns.max(1);
     let mut first = true;
-    for group in collate::collate(l.games, l.sort, l.group) {
+    let grouped;
+    let groups = match l.group {
+        None => ungrouped,
+        Some(by) => {
+            grouped = collate::collate(l.games, l.sort, Some(by));
+            &grouped[..]
+        }
+    };
+    for group in groups {
         if group.key == GroupKey::Launchers {
             continue;
         }
-        let mut tiles: Vec<Tile> = group
-            .games
-            .into_iter()
-            .filter(|&i| l.matches(i))
+        let mut tiles: Vec<Tile> = (group.games.iter().copied())
+            .filter(|&i| listed[i])
             .map(Tile::Game)
             .collect();
         if first && lead_desktop && l.search.is_empty() {
@@ -253,7 +274,7 @@ fn games(l: &Layout, lead_desktop: bool, out: &mut Vec<Row>) {
             continue;
         }
         let heading = match l.group {
-            Some(_) => group.label,
+            Some(_) => group.label.clone(),
             None => client::lib_section_games().into(),
         };
         out.push(Row::Heading(heading));

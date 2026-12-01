@@ -11,9 +11,11 @@
 //! duplicated into this WUDFHost, bootstrapped over the `Global\pfxusb-boot-<i>` mailbox. Its
 //! unsafe surface lives in `pf_umdf_util`, so the only `unsafe` here is WDF FFI.
 //!
-//! A periodic WDF timer owns the channel pump (adoption, re-delivery, host-gone) and completes
-//! the pended `WAIT_FOR_INPUT` requests, so the IOCTL path reads the cached view and never
-//! opens the mailbox per poll.
+//! A periodic WDF timer owns the channel pump (adoption, re-delivery, host-gone), so the IOCTL
+//! path reads the cached view and never opens the mailbox per poll. A `WAIT_FOR_INPUT` is
+//! answered as it arrives when its handle has not seen the current packet, and parked otherwise.
+//! Parked waits complete when the packet moves, checked on a 2 ms high-resolution ticker, since
+//! WUDFHost runs a WDF timer at its 15.6 ms system tick.
 
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc)]
 
@@ -22,11 +24,13 @@ use pf_driver_proto::gamepad::XusbShm;
 use pf_umdf_util::channel::{ChannelClient, ChannelConfig};
 use pf_umdf_util::section::MappedView;
 use pf_umdf_util::skeleton::{self, STATUS_INVALID_DEVICE_REQUEST, STATUS_SUCCESS};
+use pf_umdf_util::ticker::Ticker;
 use pf_umdf_util::wdf::{self, Request};
 use pf_umdf_util::{dbglog, nt_success};
 use wdk_sys::{
     GUID, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, PWDFDEVICE_INIT, ULONG,
-    WDF_NO_OBJECT_ATTRIBUTES, WDFDEVICE, WDFDRIVER, WDFQUEUE, WDFQUEUE__, WDFREQUEST, WDFTIMER,
+    WDF_FILEOBJECT_CONFIG, WDF_NO_OBJECT_ATTRIBUTES, WDF_PNPPOWER_EVENT_CALLBACKS, WDFDEVICE,
+    WDFDRIVER, WDFFILEOBJECT, WDFQUEUE, WDFQUEUE__, WDFREQUEST, WDFTIMER,
     call_unsafe_wdf_function_binding,
 };
 
@@ -66,13 +70,24 @@ const XUSB_VID: u16 = 0x045E;
 const XUSB_PID: u16 = 0x028E;
 const XUSB_VERSION: u16 = 0x0103;
 
-/// Manual queue holding pended [`IOCTL_XUSB_WAIT_FOR_INPUT`] requests; the periodic timer completes
-/// them when the host publishes a new packet. See [`evt_timer`].
+/// Manual queue holding parked [`IOCTL_XUSB_WAIT_FOR_INPUT`] requests; [`release_parked`]
+/// completes them when the host publishes a new packet.
 static WAIT_QUEUE: AtomicPtr<WDFQUEUE__> = AtomicPtr::new(core::ptr::null_mut());
-/// The `dwPacketNumber` the last completed wait reported — the edge the timer compares against, so
-/// a waiter is only released when the state actually MOVED (that is the contract of an async wait;
-/// completing it unconditionally would spin the caller at timer rate).
+/// The `dwPacketNumber` the parked waits were last released at, read without [`RELEASE`] by the
+/// ticker's check. Only a moved packet releases them: an async wait completed unconditionally
+/// would spin its caller at the check rate.
 static WAIT_LAST_PACKET: AtomicU32 = AtomicU32::new(0);
+/// One release at a time (the ticker, the WDF timer and a wait's arrival all release), and the
+/// packet each reader's handle was last answered with.
+static RELEASE: std::sync::Mutex<Answered> = std::sync::Mutex::new(Answered::new());
+/// Open reader handles [`Answered`] remembers. A pad's readers (WGI, GameInput, Steam and the
+/// session's apps) are a handful; past this many, readers between waits would evict each other
+/// and be answered again and again while the packet stands still.
+const HANDLES: usize = 64;
+/// The edge check's period: a Sony pad's report period is 4 ms, and a wired 360 pad's 8 ms.
+const TICK: std::time::Duration = std::time::Duration::from_millis(2);
+/// Runs [`release_waiters`] every [`TICK`] while the device is started.
+static TICKER: std::sync::Mutex<Option<Ticker>> = std::sync::Mutex::new(None);
 // ---- the sealed host channel: layouts + offsets from pf_driver_proto (drift = compile error) ----
 const SHM_MAGIC: u32 = pf_driver_proto::gamepad::XUSB_MAGIC; // "PFXU"
 const SHM_SIZE: usize = core::mem::size_of::<XusbShm>();
@@ -134,6 +149,40 @@ pub unsafe extern "system" fn driver_entry(
 extern "C" fn evt_device_add(_driver: WDFDRIVER, mut device_init: PWDFDEVICE_INIT) -> NTSTATUS {
     log("[pf-xusb] EvtDeviceAdd");
 
+    // The ticker starts once the device is up and is joined at removal, before its queue goes.
+    let mut pnp = WDF_PNPPOWER_EVENT_CALLBACKS {
+        Size: core::mem::size_of::<WDF_PNPPOWER_EVENT_CALLBACKS>() as ULONG,
+        EvtDeviceSelfManagedIoInit: Some(evt_self_managed_io_init),
+        EvtDeviceSelfManagedIoCleanup: Some(evt_self_managed_io_cleanup),
+        ..Default::default()
+    };
+    // SAFETY: device_init is the framework's live init struct, not yet consumed by WdfDeviceCreate.
+    unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfDeviceInitSetPnpPowerEventCallbacks,
+            device_init,
+            &mut pnp
+        )
+    };
+
+    // A closing reader handle leaves the wait table (`evt_file_cleanup`).
+    let mut files = WDF_FILEOBJECT_CONFIG {
+        Size: core::mem::size_of::<WDF_FILEOBJECT_CONFIG>() as ULONG,
+        EvtFileCleanup: Some(evt_file_cleanup),
+        AutoForwardCleanupClose: wdk_sys::_WDF_TRI_STATE::WdfUseDefault,
+        FileObjectClass: wdk_sys::_WDF_FILEOBJECT_CLASS::WdfFileObjectWdfCannotUseFsContexts,
+        ..Default::default()
+    };
+    // SAFETY: as above; `files` is valid for the call.
+    unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfDeviceInitSetFileObjectConfig,
+            device_init,
+            &mut files,
+            WDF_NO_OBJECT_ATTRIBUTES
+        )
+    };
+
     let mut device: WDFDEVICE = core::ptr::null_mut();
     // SAFETY: `device_init` is the framework-provided init; attributes null; `device` receives it.
     let st = unsafe {
@@ -181,7 +230,7 @@ extern "C" fn evt_device_add(_driver: WDFDRIVER, mut device_init: PWDFDEVICE_INI
         return st;
     }
 
-    // Manual queue for the ASYNC input wait (`IOCTL_XUSB_WAIT_FOR_INPUT`), completed by the timer.
+    // Manual queue for the ASYNC input wait (`IOCTL_XUSB_WAIT_FOR_INPUT`), see `release_waiters`.
     // Classic XInput falls back to GET_STATE polling when it is declined; WGI and GameInput read
     // the pad through these waits.
     // SAFETY: `device` is the live device just created.
@@ -208,24 +257,93 @@ extern "C" fn evt_device_add(_driver: WDFDRIVER, mut device_init: PWDFDEVICE_INI
     STATUS_SUCCESS
 }
 
+/// Starts the edge-check ticker. A ticker that does not start leaves the 8 ms timer's check.
+extern "C" fn evt_self_managed_io_init(_device: WDFDEVICE) -> NTSTATUS {
+    let ticker = Ticker::spawn("pf-xusb-tick", TICK, release_waiters);
+    if ticker.is_none() {
+        dbglog!("[pf-xusb] tick thread did not start - waits follow the 8 ms timer");
+    }
+    *TICKER.lock().unwrap_or_else(|e| e.into_inner()) = ticker;
+    STATUS_SUCCESS
+}
+
+/// Joins the ticker before the framework deletes the manual queue it completes waits on.
+extern "C" fn evt_self_managed_io_cleanup(_device: WDFDEVICE) {
+    let ticker = TICKER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(ticker);
+}
+
 /// One sealed-channel tick: pump the bootstrap mailbox (adopt a delivery / detect host-gone) and
 /// refresh [`HOST_LIVE`]. This is the ONLY steady-state pump — the IOCTL path reads the cached
-/// view. All safe; the channel state machine lives in pf_umdf_util.
+/// view. All safe; the channel state machine lives in pf_umdf_util. It also releases waiters,
+/// for a ticker that did not start.
 extern "C" fn evt_timer(_timer: WDFTIMER) {
     let live = CHANNEL.pump(&channel_cfg()).is_some();
     HOST_LIVE.store(live, Ordering::Relaxed);
+    release_waiters();
+}
 
-    // On a new `dwPacketNumber`, release every pended `WAIT_FOR_INPUT`: each client (WGI,
-    // GameInput, Steam) parks its own, and releasing one per packet starves the rest. An unchanged
-    // packet releases none, or the waiters would spin at timer rate.
-    let data = CHANNEL.data();
-    let (packet, ..) = read_state(data);
-    if packet == WAIT_LAST_PACKET.load(Ordering::Relaxed) {
+/// The packet each open reader handle (its `WDFFILEOBJECT`) was last answered with, least
+/// recent first. A wait is answered at once only with a packet its own handle has not seen, so a
+/// reader that parks late never loses the packet a faster one took. A handle's entry goes when
+/// it closes ([`evt_file_cleanup`]). A handle forgotten past [`HANDLES`] costs one extra answer.
+struct Answered(Vec<(usize, u32)>);
+
+impl Answered {
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Whether `handle` has not been answered with `packet`.
+    fn owes(&self, handle: usize, packet: u32) -> bool {
+        self.0
+            .iter()
+            .find(|(h, _)| *h == handle)
+            .is_none_or(|&(_, last)| last != packet)
+    }
+
+    /// Records the answer. Past [`HANDLES`] the least recent handle is forgotten.
+    fn answer(&mut self, handle: usize, packet: u32) {
+        self.forget(handle);
+        if self.0.len() == HANDLES {
+            self.0.remove(0);
+        }
+        self.0.push((handle, packet));
+    }
+
+    fn forget(&mut self, handle: usize) {
+        self.0.retain(|(h, _)| *h != handle);
+    }
+}
+
+/// A reader handle is closing: its [`Answered`] entry goes, so the table holds open handles.
+extern "C" fn evt_file_cleanup(file_object: WDFFILEOBJECT) {
+    RELEASE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .forget(file_object as usize);
+}
+
+/// The ticker's and the timer's check: [`release_parked`] once the packet moved.
+fn release_waiters() {
+    if read_state(CHANNEL.data()).0 == WAIT_LAST_PACKET.load(Ordering::Relaxed) {
         return;
     }
     let wq: WDFQUEUE = WAIT_QUEUE.load(Ordering::SeqCst);
     if wq.is_null() {
         return;
+    }
+    release_parked(wq, &mut RELEASE.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// Under [`RELEASE`]: on a new `dwPacketNumber`, answers every parked wait with it, since each
+/// client (WGI, GameInput, Steam) parks its own. Returns the packet. The lock keeps the edge from
+/// moving back to an older packet.
+fn release_parked(wq: WDFQUEUE, answered: &mut Answered) -> u32 {
+    let data = CHANNEL.data();
+    let (packet, ..) = read_state(data);
+    if packet == WAIT_LAST_PACKET.load(Ordering::Relaxed) {
+        return packet;
     }
     let state = build_wait_state(data);
     #[expect(
@@ -235,10 +353,29 @@ extern "C" fn evt_timer(_timer: WDFTIMER) {
     // SAFETY: `wq` is the live manual queue created in EvtDeviceAdd — the contract
     // `retrieve_next_request` requires. `None` simply means nobody is waiting.
     while let Some(request) = unsafe { wdf::retrieve_next_request(wq) } {
-        WAIT_LAST_PACKET.store(packet, Ordering::Relaxed);
+        answered.answer(request.file_object() as usize, packet);
         let st = request.copy_to_output(&state);
         request.complete(st);
     }
+    WAIT_LAST_PACKET.store(packet, Ordering::Relaxed);
+    packet
+}
+
+/// A wait's arrival: parked when its handle has seen the current packet, else returned with its
+/// answer for the caller to complete once [`RELEASE`] is let go. A failed park is returned with
+/// its error.
+fn park_or_answer(wq: WDFQUEUE, request: Request) -> Option<(Request, NTSTATUS)> {
+    let mut answered = RELEASE.lock().unwrap_or_else(|e| e.into_inner());
+    let packet = release_parked(wq, &mut answered);
+    let handle = request.file_object() as usize;
+    if !answered.owes(handle, packet) {
+        // SAFETY: `wq` is the live manual queue created in EvtDeviceAdd; `request` is this
+        // dispatch's request and is consumed by the forward.
+        return unsafe { request.forward_to_queue(wq) }.err();
+    }
+    answered.answer(handle, packet);
+    let st = request.copy_to_output(&build_wait_state(CHANNEL.data()));
+    Some((request, st))
 }
 
 /// The `GET_STATE` bytes plus the two WGI's XUSB parser gates on: `[2] = 3` (resumed; until one
@@ -415,20 +552,15 @@ extern "C" fn evt_io_device_control(
         IOCTL_XUSB_GET_BATTERY_INFORMATION => request.copy_to_output(&[0x00, 0x01, 0x03, 0x00]),
         IOCTL_XUSB_SET_STATE => on_set_state(&request, data),
         IOCTL_XUSB_POWER_DOWN | IOCTL_XUSB_GET_XINPUT_MANAGEMENT_DRIVER => STATUS_SUCCESS,
-        // The async input wait is PENDED on the manual queue and completed by the timer when the
-        // packet number moves (see `evt_timer`) — WGI/GameInput poll this way and will not admit a
-        // device that refuses it. Classic `xinput1_4` never issues it (it polls GET_STATE), so this
-        // costs the working path nothing. A forward failure completes the request with its error.
+        // The async input wait (`park_or_answer`). WGI and GameInput poll this way and will not
+        // admit a device that refuses it. Classic `xinput1_4` polls GET_STATE instead.
         IOCTL_XUSB_WAIT_FOR_INPUT => {
             let wq: WDFQUEUE = WAIT_QUEUE.load(Ordering::SeqCst);
             if wq.is_null() {
                 STATUS_INVALID_DEVICE_REQUEST
             } else {
-                // SAFETY: `wq` is the live manual queue created in EvtDeviceAdd; `request` is this
-                // dispatch's request and is CONSUMED by the forward (hence the early return).
-                match unsafe { request.forward_to_queue(wq) } {
-                    Ok(()) => return,
-                    Err((req, st)) => req.complete(st),
+                if let Some((request, st)) = park_or_answer(wq, request) {
+                    request.complete(st);
                 }
                 return;
             }
@@ -464,4 +596,60 @@ fn on_set_state(request: &Request, data: Option<&MappedView>) -> NTSTATUS {
         }
     }
     STATUS_SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Steam and GameInput were both answered with packet 7. Packet 8 lands while both are
+    /// between waits, and GameInput's next wait takes it first: Steam's wait still gets it.
+    #[test]
+    fn a_reader_that_parks_late_still_gets_the_packet() {
+        let (steam, game_input) = (0x1000, 0x2000);
+        let mut answered = Answered::new();
+        answered.answer(steam, 7);
+        answered.answer(game_input, 7);
+        assert!(answered.owes(game_input, 8));
+        answered.answer(game_input, 8);
+        assert!(answered.owes(steam, 8), "Steam has not seen packet 8");
+        answered.answer(steam, 8);
+        assert!(
+            !answered.owes(steam, 8),
+            "an unchanged packet parks the wait"
+        );
+        assert!(!answered.owes(game_input, 8));
+    }
+
+    /// Nine readers answered with one packet all park while it stands still: none evicts
+    /// another into an answer at once, which would repeat around the ring.
+    #[test]
+    fn nine_readers_of_a_still_packet_all_park() {
+        let mut answered = Answered::new();
+        for reader in 0..9 {
+            assert!(answered.owes(reader, 3));
+            answered.answer(reader, 3);
+        }
+        assert!((0..9).all(|reader| !answered.owes(reader, 3)));
+    }
+
+    #[test]
+    fn a_closed_handle_is_answered_again() {
+        let mut answered = Answered::new();
+        answered.answer(0x1000, 3);
+        answered.forget(0x1000);
+        assert!(answered.owes(0x1000, 3));
+        assert!(answered.0.is_empty());
+    }
+
+    #[test]
+    fn the_least_recent_handle_is_forgotten() {
+        let mut answered = Answered::new();
+        for handle in 0..=HANDLES {
+            answered.answer(handle, 1);
+        }
+        assert_eq!(answered.0.len(), HANDLES);
+        assert!(answered.owes(0, 1), "a forgotten handle is answered again");
+        assert!(!answered.owes(HANDLES, 1));
+    }
 }

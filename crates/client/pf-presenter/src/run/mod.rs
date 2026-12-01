@@ -282,8 +282,8 @@ enum ModeCtl<'a> {
     Browse(OnAction<'a>),
 }
 
-/// Custom SDL event pushed when a decoded frame lands (see [`StreamState::new`]) and when a
-/// present completes. Pure wake-up: the loop drains the frame channel regardless of why it
+/// Custom SDL event pushed when a decoded frame lands ([`stream::FrameQueue`]) and when a
+/// present completes. Pure wake-up: the loop drains the frame channels regardless of why it
 /// woke.
 struct FrameWake;
 
@@ -324,6 +324,12 @@ struct Shell {
     /// This launch's shortcuts, for the hints; the keyboard's engine over them.
     shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
     keys: shortcuts::Keys,
+    /// The capture hint as last built: for a pad or not, over which shortcuts.
+    capture_hint: Option<(
+        bool,
+        std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+        std::rc::Rc<str>,
+    )>,
     /// End game or a dangerous host action fired once, and when: a second fire within
     /// `shortcuts::ARM` runs it.
     armed: Option<(pf_client_core::overlay_actions::SlotId, Instant)>,
@@ -382,10 +388,9 @@ struct Paced {
 /// several per process.
 struct StreamState {
     handle: SessionHandle,
-    /// Decoded frames, re-queued by the wake forwarder (newest-wins, like the pump).
-    /// The loop drains this, never `handle.frames` — the forwarder is that channel's
-    /// one consumer.
-    frames: async_channel::Receiver<DecodedFrame>,
+    /// Decoded frames from `handle.frames`. A send into the empty queue wakes the loop
+    /// ([`stream::FrameQueue`]).
+    frames: stream::FrameQueue,
     connector: Option<Arc<NativeClient>>,
     capture: Option<Capture>,
     force_software: Arc<AtomicBool>,
@@ -418,12 +423,9 @@ struct StreamState {
     /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
     last_forced: u32,
     /// Newest-wins under latency, smoothing FIFO under smoothness. A smoothing store
-    /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 wake
-    /// channels — headroom for 1..=3; deeper must revisit pool sizing.
+    /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 frame
+    /// channel — headroom for 1..=3; deeper must revisit pool sizing.
     store: FrameStore<Paced>,
-    /// Frames the wake forwarder displaced (three arrivals between two intakes: the loop
-    /// stalled two frame intervals). Drained into `skipped` once a second.
-    forwarder_drops: Arc<std::sync::atomic::AtomicU32>,
     /// Panel latch grid (present-wait glass stamps; submit-anchored fallback). Smoothness
     /// slot clock.
     clock: LatchClock,
@@ -564,6 +566,8 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
     // reaches the teardown, which stops a dial already running.
     let outcome = (|| -> Result<Outcome> {
         sh.finish_open()?;
+        // One pass's SDL events, the buffer kept across passes.
+        let mut queued: Vec<Event> = Vec::new();
         Ok('main: loop {
             // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
             // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
@@ -572,10 +576,7 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
                 .as_ref()
                 .map_or(Duration::from_millis(15), |st| st.wake_timeout());
             let first = wait_event(&mut sh.event_pump, timeout);
-            let mut queued: Vec<Event> = Vec::new();
-            if let Some(e) = first {
-                queued.push(e);
-            }
+            queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {
                 queued.push(e);
             }
@@ -583,7 +584,7 @@ fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
                 stream.as_ref().and_then(|s| s.capture.as_ref()),
                 sh.overlay.as_deref(),
             );
-            for event in queued {
+            for event in queued.drain(..) {
                 if let ControlFlow::Break(outcome) = sh.on_event(&mut stream, event)? {
                     break 'main outcome;
                 }

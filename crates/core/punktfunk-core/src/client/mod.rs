@@ -1204,18 +1204,9 @@ impl NativeClient {
         self.shared.recovery.lock().unwrap().arms()
     }
 
-    /// Fold one event under the lock and send what it asks for. An embedder's `report`
-    /// makes the driver's gate live from the first one; the pump's tick then asks for it.
+    /// One embedder event through [`ClientShared::recovery_step`].
     fn recovery_step(&self, ev: RecoveryEvent, report: bool) -> recovery::RecoveryStep {
-        let step = {
-            let mut r = self.shared.recovery.lock().unwrap();
-            if report {
-                r.engage(self.shared.frames_dropped.load(Ordering::Relaxed));
-            }
-            r.step(ev, Instant::now())
-        };
-        send_recovery(&self.shared, step.ask);
-        step
+        self.shared.recovery_step(ev, report)
     }
 
     /// Unrecoverable AUs (FEC failed). Poll and [`request_keyframe`](Self::request_keyframe)

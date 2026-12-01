@@ -166,6 +166,9 @@ pub const MOUSE_RING_LEN: usize = 64;
 pub const MOUSE_RING_SLOT: usize = 32;
 /// `driver_features` bit: this driver drains [`MouseShm::ring`] and serves all four collections.
 pub const MOUSE_FEATURE_RING: u32 = 1;
+/// `host_features` bit: the host holds the doorbell open, so every report that lands in an empty
+/// ring rings the driver, and the driver's timer may idle. A driver that predates it ignores it.
+pub const MOUSE_HOST_DOORBELL: u32 = 1;
 /// Section size of hosts that predate the ring. The driver still attaches to them.
 pub const MOUSE_SHM_LEGACY_SIZE: usize = 64;
 
@@ -201,7 +204,10 @@ pub struct MouseShm {
     pub wheel_counts: u32,
     /// Horizontal-wheel counts per notch, as `wheel_counts`.
     pub pan_counts: u32,
-    pub _reserved: [u8; 16],
+    /// Host-stamped [`MOUSE_HOST_DOORBELL`]. `0` = a host that predates it, or one without a
+    /// doorbell: the driver then keeps its timer at the report cadence.
+    pub host_features: u32,
+    pub _reserved: [u8; 12],
     pub ring: [[u8; MOUSE_RING_SLOT]; MOUSE_RING_LEN],
 }
 
@@ -219,6 +225,7 @@ const _: () = {
     assert!(offset_of!(MouseShm, ring_tail) == 36);
     assert!(offset_of!(MouseShm, wheel_counts) == 40);
     assert!(offset_of!(MouseShm, pan_counts) == 44);
+    assert!(offset_of!(MouseShm, host_features) == 48);
     assert!(offset_of!(MouseShm, ring) == MOUSE_SHM_LEGACY_SIZE);
     assert!(KEYBOARD_REPORT_LEN <= MOUSE_RING_SLOT);
 };

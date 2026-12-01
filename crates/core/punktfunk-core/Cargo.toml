@@ -61,6 +61,8 @@ socket2 = { version = "0.6", features = [
     "all",
 ] } # SO_SNDBUF/SO_RCVBUF growth (default UDP buffers too small for 4K/5K bursts) + DSCP/SO_PRIORITY media QoS
 thiserror = "2"
+# Integer-keyed maps on the per-packet path (the reassembler's frame and block indices).
+rustc-hash = "2"
 # `log`: tracing events are mirrored as `log` records when no tracing subscriber is installed, so
 # a `log` backend (the C ABI's log callback, Android's logcat bridge) hears core's lines.
 tracing = { version = "0.1", default-features = false, features = ["std", "log"] }

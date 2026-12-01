@@ -376,7 +376,7 @@ impl CpuPlanarFrame {
         }
     }
 
-    /// Copy strided I420 into one tightly-packed allocation.
+    /// Copy strided I420 into one tightly-packed allocation, writing each byte once.
     ///
     /// Refuses rather than truncates: a short plane is a geometry disagreement,
     /// and reading the rows that are there would paint uninitialized memory.
@@ -393,9 +393,8 @@ impl CpuPlanarFrame {
         let (cw, ch) = Self::chroma_dims(width, height);
         let dims = [(width, height), (cw, ch), (cw, ch)];
         let total: usize = dims.iter().map(|(w, h)| *w as usize * *h as usize).sum();
-        let mut data = vec![0u8; total];
+        let mut data = Vec::with_capacity(total);
         let mut offsets = [0usize; 3];
-        let mut at = 0usize;
         for i in 0..3 {
             let (w, h) = (dims[i].0 as usize, dims[i].1 as usize);
             anyhow::ensure!(
@@ -409,11 +408,10 @@ impl CpuPlanarFrame {
                 planes[i].len(),
                 strides[i]
             );
-            offsets[i] = at;
+            offsets[i] = data.len();
             for row in 0..h {
                 let src = row * strides[i];
-                data[at..at + w].copy_from_slice(&planes[i][src..src + w]);
-                at += w;
+                data.extend_from_slice(&planes[i][src..src + w]);
             }
         }
         Ok(CpuPlanarFrame {
@@ -428,45 +426,31 @@ impl CpuPlanarFrame {
         })
     }
 
-    /// Take three already tight planes. Refuses a plane whose length is not
-    /// its size: uploading it would shear the picture.
+    /// Take one buffer of tight planes: Y, then Cb, then Cr. Refuses a buffer
+    /// whose length is not the planes' sum: uploading it would shear the picture.
     #[cfg(target_os = "linux")]
-    pub(crate) fn from_planes(
+    pub(crate) fn from_tight(
         width: u32,
         height: u32,
-        planes: [Vec<u8>; 3],
+        data: Vec<u8>,
         color: ColorDesc,
         keyframe: bool,
         path: &'static str,
     ) -> Result<CpuPlanarFrame> {
-        let (cw, ch) = Self::chroma_dims(width, height);
-        let sizes = [
-            width as usize * height as usize,
-            cw as usize * ch as usize,
-            cw as usize * ch as usize,
-        ];
         anyhow::ensure!(width > 0 && height > 0, "empty picture {width}x{height}");
-        let mut offsets = [0usize; 3];
-        let mut at = 0usize;
-        for i in 0..3 {
-            anyhow::ensure!(
-                planes[i].len() == sizes[i],
-                "plane {i}: {} bytes for a {} byte plane",
-                planes[i].len(),
-                sizes[i]
-            );
-            offsets[i] = at;
-            at += sizes[i];
-        }
-        let [mut data, cb, cr] = planes;
-        data.reserve_exact(sizes[1] + sizes[2]);
-        data.extend_from_slice(&cb);
-        data.extend_from_slice(&cr);
+        let (cw, ch) = Self::chroma_dims(width, height);
+        let (luma, chroma) = (width as usize * height as usize, cw as usize * ch as usize);
+        anyhow::ensure!(
+            data.len() == luma + 2 * chroma,
+            "{} bytes for a {} byte {width}x{height} picture",
+            data.len(),
+            luma + 2 * chroma
+        );
         Ok(CpuPlanarFrame {
             width,
             height,
             data,
-            offsets,
+            offsets: [0, luma, luma + chroma],
             color,
             keyframe,
             recovery: punktfunk_core::reanchor::LocalRecovery::NONE,
@@ -1273,6 +1257,26 @@ mod tests {
         assert!(
             CpuPlanarFrame::from_i420(4, 2, [&y, &u, &v], [2, 5, 5], color, true, none).is_err()
         );
+    }
+
+    /// One tight buffer is taken as it is, Y then Cb then Cr; any other length is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tight_buffer_becomes_its_three_planes() {
+        let color = ColorDesc {
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: false,
+        };
+        // 5×3 luma, 3×2 chroma.
+        let data: Vec<u8> = (0..15 + 6 + 6).collect();
+        let f = CpuPlanarFrame::from_tight(5, 3, data.clone(), color, true, "test").unwrap();
+        assert_eq!(f.plane(0), &data[..15]);
+        assert_eq!(f.plane(1), &data[15..21]);
+        assert_eq!(f.plane(2), &data[21..]);
+        assert!(CpuPlanarFrame::from_tight(5, 3, data[1..].to_vec(), color, true, "test").is_err());
+        assert!(CpuPlanarFrame::from_tight(0, 3, Vec::new(), color, true, "test").is_err());
     }
 
     /// An `Ok` clears the demotion streak only when it proves the rung works.

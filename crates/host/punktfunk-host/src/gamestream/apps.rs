@@ -207,14 +207,34 @@ fn stable_app_id(library_id: &str) -> u32 {
     LIBRARY_ID_BASE | (h & 0x3FFF_FFFF)
 }
 
+/// The entry `id` names in the catalog as it is now: `/launch` and RTSP must not open a title
+/// hidden or removed since the last `/applist`.
 pub fn by_id(id: u32) -> Option<AppEntry> {
     catalog().into_iter().find(|a| a.id == id)
 }
 
+/// [`catalog`], built at most once per [`CATALOG_TTL`], for `/applist` and `/appasset`.
+/// Moonlight asks `/appasset` once per title, and each build reads `apps.json` and walks the
+/// whole library.
+fn recent_catalog() -> std::sync::Arc<Vec<AppEntry>> {
+    type Built = std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<AppEntry>>)>>;
+    static LAST: Built = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, apps)) = last.as_ref().filter(|(at, _)| at.elapsed() < CATALOG_TTL) {
+        return apps.clone();
+    }
+    let apps = std::sync::Arc::new(catalog());
+    *last = Some((std::time::Instant::now(), apps.clone()));
+    apps
+}
+
+/// 5 s: one build per run of cover requests. A library edit reaches `/applist` within that.
+const CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Cover for `appid`, else the baked tile for its mark. Blocking (disk + network) — call
 /// off the async runtime.
 pub fn appasset_bytes(appid: u32) -> Option<(Vec<u8>, String)> {
-    let app = by_id(appid)?;
+    let app = recent_catalog().iter().find(|a| a.id == appid).cloned()?;
     app.library_id
         .as_deref()
         .and_then(crate::library::fetch_box_art)
@@ -244,7 +264,7 @@ fn tile_png(icon: &str) -> Option<&'static [u8]> {
 /// text node before the first `<App>`; a pretty-print newline then throws
 /// `NoSuchElementException`. `IsHdrSupported` is each entry's own route ([`hdr_by_entry`]).
 pub fn applist_xml() -> String {
-    let apps = catalog();
+    let apps = recent_catalog();
     let encoder = crate::encode::resolve();
     let mut xml =
         String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><root status_code=\"200\">");

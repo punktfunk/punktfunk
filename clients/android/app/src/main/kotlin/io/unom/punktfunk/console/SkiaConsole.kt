@@ -124,7 +124,7 @@ object SkiaConsole {
     internal var appContext: Context? = null
         private set
 
-    /** The two cadences: the presence sweep and the command drain. */
+    /** The presence sweep's cadence. */
     private val main = Handler(Looper.getMainLooper())
     internal val ioPool = Executors.newCachedThreadPool { r -> Thread(r, "pf-console-io").apply { isDaemon = true } }
     /** One thread, so pad lists reach the console in the order they were asked for. */
@@ -376,26 +376,32 @@ object SkiaConsole {
     }
 
     private fun startServices(app: Context) {
-        identities.ensure()
+        val load = identities.ensure()
         discovery = HostDiscovery.shared(app).also { it.addNetworkListener(onNetworkChanged) }
         resumeDiscovery()
-        // Commands from the console, drained on a short cadence once the identity load ends:
-        // a start entry queues its shelf fetch and its connect's profile ask before that.
-        main.post(object : Runnable {
-            var codeSent = false
-
-            override fun run() {
-                if (handle == 0L) return
-                // Once, when the identity is there: the console shows it while a request waits.
-                if (!codeSent) identity?.let { id ->
-                    codeSent = true
-                    id.deviceCode()?.let { NativeBridge.nativeConsoleSetDeviceCode(handle, it) }
-                }
-                if (identities.settled) drainCommands()
-                main.postDelayed(this, 100)
-            }
-        })
+        // Commands wait in [ConsoleState.heldCmds] until the identity load ends: a start entry
+        // queues its shelf fetch and its connect's profile ask before that.
+        ioPool.execute {
+            runCatching { load.get() }
+            state.launch { identitySettled() }
+        }
         pushHosts()
+    }
+
+    /** The first identity load has ended: run the commands that waited for it, in order. */
+    private fun ConsoleState.identitySettled() {
+        sendDeviceCode()
+        val held = heldCmds ?: return
+        heldCmds = null
+        held.forEach { runCommands(it) }
+    }
+
+    /** Once, when the identity is there: the console shows this device's code while a request waits. */
+    private fun ConsoleState.sendDeviceCode() {
+        if (codeSent) return
+        val id = identity ?: return
+        codeSent = true
+        id.deviceCode()?.let { NativeBridge.nativeConsoleSetDeviceCode(handle, it) }
     }
 
     private fun startEventThread() {
@@ -752,7 +758,14 @@ object SkiaConsole {
     // ---- events from the console ---------------------------------------------------------
 
     private fun ConsoleState.onEvent(ev: JSONObject) {
+        // An identity that loads on a later try reaches the console with its next event.
+        sendDeviceCode()
         when {
+            ev.has("cmds") -> {
+                val cmds = ev.getJSONArray("cmds")
+                val held = heldCmds
+                if (held != null) held.add(cmds) else runCommands(cmds)
+            }
             ev.has("action") -> onAction(ev.get("action"))
             ev.has("pulse") -> onPulse?.invoke(ev.optString("pulse"))
             ev.has("edit_text") -> systemEntry = SystemEntry.from(ev.getJSONObject("edit_text"))
@@ -999,9 +1012,8 @@ object SkiaConsole {
         }
     }
 
-    /** Runs what the console queued. A unit variant is a bare string, one with fields `{"Name": {…}}`. */
-    private fun drainCommands() {
-        val arr = runCatching { JSONArray(NativeBridge.nativeConsoleDrainCmds(handle)) }.getOrNull() ?: return
+    /** Runs one batch the console queued. A unit variant is a bare string, one with fields `{"Name": {…}}`. */
+    private fun runCommands(arr: JSONArray) {
         for (i in 0 until arr.length()) {
             when (val c = arr.opt(i)) {
                 is String -> commands[c]?.invoke(JSONObject())

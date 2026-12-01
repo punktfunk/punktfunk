@@ -191,7 +191,7 @@ fn connect_spawn(
     // A fresh child slot per spawn, installed where Disconnect/Cancel can reach it.
     let child = CancelHandle::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
-    *ctx.shared.stats.lock().unwrap() = None;
+    ctx.shared.show_stats(None);
     ctx.shared.browse.store(false, Ordering::SeqCst);
     set_status.call(String::new());
     set_screen.call(Screen::Connecting);
@@ -242,7 +242,7 @@ fn connect_spawn(
                 crate::shell_window::hide();
                 ss.call(Screen::Stream);
             }
-            SpawnEvent::Stats(s) => *shared.stats.lock().unwrap() = Some(*s),
+            SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
             SpawnEvent::Exited(outcome) => {
                 if std::mem::take(&mut starting) {
                     st.call(String::new());
@@ -329,7 +329,7 @@ pub(crate) fn open_console(
 ) {
     let child = CancelHandle::default();
     *ctx.shared.session.lock().unwrap() = child.clone();
-    *ctx.shared.stats.lock().unwrap() = None;
+    ctx.shared.show_stats(None);
     ctx.shared.browse.store(true, Ordering::SeqCst);
     let fullscreen = ctx.settings.lock().unwrap().fullscreen_on_stream;
     set_status.call(String::new());
@@ -346,7 +346,7 @@ pub(crate) fn open_console(
                 crate::shell_window::hide();
                 ss.call(Screen::Stream);
             }
-            SpawnEvent::Stats(s) => *shared.stats.lock().unwrap() = Some(*s),
+            SpawnEvent::Stats(s) => shared.show_stats(Some(*s)),
             // The console's own window shows the approval wait.
             SpawnEvent::AwaitingApproval => {}
             SpawnEvent::Exited(outcome) => {

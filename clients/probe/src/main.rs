@@ -2539,8 +2539,12 @@ fn data_plane(
         }
         let frame = match session.poll_frame() {
             Ok(frame) => frame,
+            // Blocks for up to 1 ms and wakes when a datagram lands, so the receive instant below
+            // is not a poll late.
             Err(PunktfunkError::NoFrame) => {
-                std::thread::sleep(std::time::Duration::from_micros(300));
+                session
+                    .wait_packets(std::time::Duration::from_millis(1))
+                    .map_err(|e| anyhow!("wait for packets: {e:?}"))?;
                 continue;
             }
             Err(e) => return Err(anyhow!("poll_frame: {e:?}")),

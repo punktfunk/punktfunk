@@ -961,7 +961,7 @@ impl Fonts {
         }
     }
 
-    /// `draw_str` at a baseline, not a top edge. Returns the advance so callers can chain runs.
+    /// `draw_str` at a baseline, not a top edge.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -972,12 +972,13 @@ impl Fonts {
         w: W,
         size: f64,
         color: Color4f,
-    ) -> f32 {
+    ) {
         self.put(canvas, text, x, baseline, w, size, color, None)
     }
 
     /// [`draw`](Self::draw) for a run its caller gave `boxed` width. Each face's run sits on
-    /// the one baseline. The text probe checks the run against `boxed`, else the canvas clip.
+    /// the one baseline, after the runs before it. The text probe checks the run against
+    /// `boxed`, else the canvas clip.
     #[allow(clippy::too_many_arguments)]
     #[cfg_attr(not(test), allow(unused_variables))]
     fn put(
@@ -990,14 +991,13 @@ impl Fonts {
         size: f64,
         color: Color4f,
         boxed: Option<f64>,
-    ) -> f32 {
+    ) {
         let paint = fill(color);
         let runs = self.runs(text, w);
-        let advance = match &runs {
+        match &runs {
             None => {
                 let font = self.font(w, size);
                 canvas.draw_str(text, Point::new(x as f32, baseline as f32), &font, &paint);
-                font.measure_str(text, None).0
             }
             Some(runs) => {
                 let mut pen = x as f32;
@@ -1006,14 +1006,16 @@ impl Fonts {
                     canvas.draw_str(t, Point::new(pen, baseline as f32), &font, &paint);
                     pen += font.measure_str(t, None).0;
                 }
-                pen - x as f32
             }
-        };
+        }
         #[cfg(test)]
         {
             let whole = [(text, self.face(w).clone())];
-            let missing = (runs.as_deref().unwrap_or(&whole).iter())
-                .any(|(t, face)| t.chars().any(|c| !has(face, c)));
+            let runs = runs.as_deref().unwrap_or(&whole);
+            let missing = (runs.iter()).any(|(t, face)| t.chars().any(|c| !has(face, c)));
+            let advance: f32 = (runs.iter())
+                .map(|(t, face)| sized(face, size).measure_str(t, None).0)
+                .sum();
             crate::textprobe::run(
                 canvas,
                 text,
@@ -1026,7 +1028,6 @@ impl Fonts {
                 missing,
             );
         }
-        advance
     }
 
     /// Bump the paragraph-cache clock. Entries not drawn this frame or the last
@@ -1354,8 +1355,10 @@ mod tests {
         assert_ne!(bare, latin + lucide);
         let mut surface = skia_safe::surfaces::raster_n32_premul((200, 40)).unwrap();
         let ink = Color4f::new(1.0, 1.0, 1.0, 1.0);
-        let drawn = fonts.draw(surface.canvas(), text, 0.0, 30.0, W::Regular, 16.0, ink);
-        assert_eq!(drawn, latin + lucide);
+        crate::textprobe::begin();
+        fonts.draw(surface.canvas(), text, 0.0, 30.0, W::Regular, 16.0, ink);
+        let drawn = &crate::textprobe::end()[0];
+        assert_eq!(drawn.x1 - drawn.x0, latin + lucide);
     }
 
     /// A face added to live fonts draws, on both text paths, the char that drew as a box,

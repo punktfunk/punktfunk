@@ -187,6 +187,14 @@ impl CaptureLease {
         }
     }
 
+    /// Hands a chunk from [`Self::next_chunk`] back to the live capturer once its samples are
+    /// copied out ([`AudioCapturer::recycle`]).
+    pub fn recycle(&mut self, chunk: Vec<f32>) {
+        if let Some(cap) = &mut self.cap {
+            cap.recycle(chunk);
+        }
+    }
+
     /// The capture thread died: reopen after the backoff.
     fn lost(&mut self) {
         self.cap = None;

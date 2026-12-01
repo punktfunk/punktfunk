@@ -31,20 +31,21 @@ import { ChartBlock } from "./helpers";
 export const LiveSection: FC = () => {
 	const status = useStatsCaptureStatus({ query: { refetchInterval: 2_000 } });
 	const armed = status.data?.armed ?? false;
-	const live = useStatsCaptureLive({
-		query: { refetchInterval: 2_000, enabled: armed },
-	});
+	const live = useStatsCaptureLive(
+		{ tail: LIVE_WINDOW },
+		{ query: { refetchInterval: 2_000, enabled: armed } },
+	);
 	if (!armed) return null;
 	return <LiveCard live={live} />;
 };
 
 /**
- * How many samples the live charts plot.
+ * How many samples the live charts plot, and the `tail` the poll asks the host for.
  *
- * The live endpoint returns the capture SO FAR, which grows until the host's sample cap
- * (`MAX_SAMPLES`, hours of capture) — thousands of samples, re-serialised and re-plotted every 2 s.
- * The tail is also the only part anyone watches live (the full series is what the saved recording
- * is for), so plot a bounded window and leave the rest to the detail view.
+ * The capture grows until the host's sample cap (`MAX_SAMPLES`, hours of capture). Only the tail is
+ * watched live; the full series is what the saved recording is for. The host copies the samples
+ * under the lock its send thread pushes into, so asking for the tail also bounds that copy. The
+ * slice below keeps the window on a host that ignores `tail`.
  */
 const LIVE_WINDOW = 600;
 
@@ -106,7 +107,7 @@ export const LiveCard: FC<{ live: Loadable<Capture> }> = ({ live }) => {
 									<SendSplitChart samples={samples} />
 								</ChartBlock>
 							)}
-							{(live.data?.samples?.length ?? 0) > LIVE_WINDOW && (
+							{(live.data?.meta?.sample_count ?? 0) > LIVE_WINDOW && (
 								<motion.p
 									variants={ROW}
 									className="text-xs text-muted-foreground"

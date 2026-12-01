@@ -2,9 +2,9 @@
 //
 // Threading contract (mirrors the C header): each plane has one puller thread. Video pulls
 // nextAU() and nextHdrMeta(); each further screen's pump pulls nextScreenAU(); audio pulls
-// nextAudioPcm()/audioPlc(); feedback pulls nextRumbleCommand() and nextHidOutput() in turn;
-// cursor pulls nextCursorShape()/nextCursorState(); nextClipboard() and nextHostTiming() each
-// have their own. The core keeps per-plane borrow slots, so the planes never alias. send() is
+// withNextAudioPcm()/withAudioPlc(); feedback pulls nextRumbleCommand() and nextHidOutput() in
+// turn; cursor pulls nextCursorShape()/nextCursorState(); nextClipboard() and nextHostTiming()
+// each have their own. The core keeps per-plane borrow slots, so the planes never alias. send() is
 // enqueue-only and safe alongside all of them.
 // A borrowed pointer is valid only until the next call of the same kind, so every puller
 // copies into an owned value.
@@ -198,7 +198,7 @@ final class AccessUnitLenders {
     func removeAll() { boxes.removeAll() }
 }
 
-/// One raw audio packet as it came off the wire. The app reads decoded PCM from `nextAudioPcm`;
+/// One raw audio packet as it came off the wire. The app reads decoded PCM from `withNextAudioPcm`;
 /// this form is for tests (`nextAudio`).
 public struct AudioPacket: Sendable {
     public let data: Data
@@ -804,7 +804,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// The audio channel count the host resolved for this session (the Welcome's echo of the
     /// requested `audioChannels`, clamped to what the host can capture): `2` (stereo), `6` (5.1)
     /// or `8` (7.1). Build the playback layout from THIS, never the request. `2` for an older host.
-    /// PCM from `nextAudioPcm` is interleaved in the canonical wire order FL FR FC LFE RL RR SL SR.
+    /// PCM from `withNextAudioPcm` is interleaved in the canonical wire order
+    /// FL FR FC LFE RL RR SL SR.
     public private(set) var resolvedAudioChannels: UInt8 = 2
 
     /// The sample rate the host RESOLVED for this session: `48000` on every Opus session and every
@@ -815,13 +816,13 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// **Open the output device and size the jitter ring from THIS, never from the request.**
     /// Opening at 96 kHz because we asked for 96 kHz, when the host answered 48 kHz, is §4.3's
     /// failure repeated at the client end: everything audits clean and the content is wrong. The
-    /// samples `nextAudioPcm` hands back are at this rate, so it is also what every ms↔sample
+    /// samples `withNextAudioPcm` hands back are at this rate, so it is also what every ms↔sample
     /// conversion in `AudioRing`/`AvSync` has to be denominated in.
     public private(set) var resolvedAudioRateHz: UInt32 = 48_000
 
     /// The sample depth the host resolved: `16` on every Opus session and every older host, `16` or
-    /// `24` on the lossless plane. Reporting only — `nextAudioPcm` unpacks either depth in core and
-    /// hands back f32 regardless. It exists so a UI can state the format HONESTLY; a client that
+    /// `24` on the lossless plane. Reporting only — `withNextAudioPcm` unpacks either depth in
+    /// core and hands back f32 regardless. It exists so a UI can state the format HONESTLY; a client that
     /// says "24-bit" while the host declined is the same class of lie as claiming a rate it did not
     /// get. Which PLANE a session runs is `hostCaps & PUNKTFUNK_HOST_CAP_AUDIO_HIRES`, not this:
     /// 48 kHz/16-bit reads identically on both.
@@ -844,11 +845,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Needed only because this client ports the de-jitter policy into Swift rather than letting
     /// core run it: the smooth shed drops exactly one frame and the effective-target floor is a
     /// device quantum plus one, so a ring compiled against 5 ms sheds two and a half frames at a
-    /// time on a 96 kHz session. **Not derivable from `nextAudioPcm`**: concealed frames are
+    /// time on a 96 kHz session. **Not derivable from `withNextAudioPcm`**: concealed frames are
     /// prepended into the same buffer, so `frameCount` is not the length of one frame.
     public private(set) var resolvedAudioFrameUs: UInt16 = UInt16(PUNKTFUNK_AUDIO_FRAME_MS * 1000)
 
-    /// What the audio `nextAudioPcm` hands back is in now: the `resolvedAudio*` values until it
+    /// What the audio `withNextAudioPcm` hands back is in now: the `resolvedAudio*` values until it
     /// throws `PUNKTFUNK_STATUS_AUDIO_FORMAT`, which says the host moved the format at the next
     /// frame. Read live from the core; the connect-time values once the session closed.
     public struct AudioFormat: Sendable, Equatable {
@@ -1324,7 +1325,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.delivery_flags = deliveryFlags
         opts.audio_rate_hz = wantsHiRes ? audioRateHz : 0
         opts.audio_bits = wantsHiRes ? audioBits : 0
-        // The drain reopens playback when `nextAudioPcm` reports a new audio format.
+        // The drain reopens playback when `withNextAudioPcm` reports a new audio format.
         opts.reformat |= UInt8(PUNKTFUNK_REFORMAT_AUDIO)
         opts.video_codecs = videoCodecs
         opts.preferred_codec = preferredCodec
@@ -1990,7 +1991,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// Pull the next raw Opus packet; nil on timeout, throws `.closed` once the session ended.
-    /// Tests only: it drains the queue `nextAudioPcm` reads, so a session uses one or the other.
+    /// Tests only: it drains the queue `withNextAudioPcm` reads, so a session uses one or the
+    /// other.
     func nextAudio(timeoutMs: UInt32 = 100) throws -> AudioPacket? {
         var pkt = PunktfunkAudioPacket()
         return try poll(audioLock) { h in
@@ -2002,12 +2004,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
-    /// One decoded audio frame from `nextAudioPcm`: interleaved 32-bit float at
+    /// One decoded audio frame from `withNextAudioPcm`: interleaved 32-bit float at
     /// `resolvedAudioRateHz` — 48 kHz on the Opus plane, any rate on the lossless ladder on `0xD3`
     /// — in the canonical wire channel order FL FR FC LFE RL RR SL SR (the first `channels`).
-    public struct AudioPCM: Sendable {
-        /// Interleaved f32 samples (`frameCount * channels` long), wire channel order.
-        public let samples: [Float]
+    /// Lent, not owned: valid only inside the call that hands it over.
+    public struct AudioPCM {
+        /// Interleaved f32 samples (`frameCount * channels` long), wire channel order, in the
+        /// core's slot, which the next PCM call overwrites.
+        public let samples: UnsafeBufferPointer<Float>
         /// Samples per channel.
         public let frameCount: Int
         /// Channel count (2/6/8) — `resolvedAudioChannels`.
@@ -2017,50 +2021,52 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// Pull the next audio frame, **decoded in-core** to interleaved f32 PCM by the Rust core,
-    /// stereo and surround alike (Opus through libopus multistream). nil on timeout, throws
-    /// `.closed` once the session ended. Drain from a dedicated audio thread. The returned
-    /// `samples` are copied out, so the buffer is owned.
-    public func nextAudioPcm(timeoutMs: UInt32 = 100) throws -> AudioPCM? {
+    /// stereo and surround alike (Opus through libopus multistream), and lend it to `play` in
+    /// the core's slot with the audio plane locked. `false` on timeout, throws `.closed` once
+    /// the session ended. From the dedicated audio thread; `play` must not keep `samples`.
+    public func withNextAudioPcm(
+        timeoutMs: UInt32 = 100, _ play: (AudioPCM) -> Void
+    ) throws -> Bool {
         var out = PunktfunkAudioPcm()
         return try poll(audioLock) { h in
             punktfunk_connection_next_audio_pcm(h, &out, timeoutMs)
         } decode: {
-            Self.decodePcm(out)
-        }
+            Self.lend(out, to: play)
+        } ?? false
     }
 
-    /// Copy one in-core PCM frame out of its slot, which the next PCM call overwrites.
-    private static func decodePcm(_ out: PunktfunkAudioPcm) -> AudioPCM? {
+    /// Hand one in-core PCM frame to `play` in its slot; nil when it holds no samples.
+    private static func lend(_ out: PunktfunkAudioPcm, to play: (AudioPCM) -> Void) -> Bool? {
         let channels = Int(out.channels)
         let total = Int(out.frame_count) * channels
         guard let base = out.samples, total > 0 else { return nil }
-        let samples = Array(UnsafeBufferPointer(start: base, count: total))
-        return AudioPCM(
-            samples: samples, frameCount: Int(out.frame_count),
-            channels: channels, ptsNs: out.pts_ns, seq: out.seq)
+        play(AudioPCM(
+            samples: UnsafeBufferPointer(start: base, count: total),
+            frameCount: Int(out.frame_count), channels: channels, ptsNs: out.pts_ns, seq: out.seq))
+        return true
     }
 
     /// Synthesize one frame of concealment from the in-core decoder's own state — no packet
-    /// involved, nothing pulled off the wire. `nil` when there is nothing to extrapolate from
+    /// involved, nothing pulled off the wire. `false` when there is nothing to extrapolate from
     /// (before the first decode, or when libopus declines), which the caller treats exactly like a
     /// timeout: write nothing this tick. Throws `.closed` once the session ended.
     ///
-    /// `nextAudioPcm` heals a gap the SEQUENCE reveals; that needs a later packet to arrive and
-    /// reveal it. This is for the wire simply going quiet, where nothing arrives to reveal
+    /// `withNextAudioPcm` heals a gap the SEQUENCE reveals; that needs a later packet to arrive
+    /// and reveal it. This is for the wire simply going quiet, where nothing arrives to reveal
     /// anything and the ring drains into an underrun and a de-prime whose re-prime is a longer
     /// artifact than the audio that was missing. `DroughtConceal` owns WHEN to ask — bounded in
     /// time, and only while the ring is genuinely running out.
     ///
-    /// Same audio thread as `nextAudioPcm`, whose borrowed buffer this call invalidates (they
-    /// share the slot). The returned `samples` are copied out. `ptsNs`/`seq` read 0: this frame was
-    /// never on the wire, so it has no capture instant and must not reach an `AvSync` observation.
-    public func audioPlc() throws -> AudioPCM? {
+    /// Same audio thread and slot as `withNextAudioPcm`, and lent to `play` the same way.
+    /// `ptsNs`/`seq` read 0: this frame was never on the wire, so it has no capture instant and
+    /// must not reach an `AvSync` observation.
+    public func withAudioPlc(_ play: (AudioPCM) -> Void) throws -> Bool {
         var out = PunktfunkAudioPcm()
         return try poll(audioLock) { h in
             punktfunk_connection_audio_plc(h, &out)
         } decode: {
-            Self.decodePcm(out)
-        }
+            Self.lend(out, to: play)
+        } ?? false
     }
 
     /// Pull the next raw rumble envelope `(pad, low, high, ttlMs)`, reorder gate already applied.

@@ -101,7 +101,8 @@ impl Viewers {
     }
 
     /// Record `seat`'s [`crate::Feed::set_active`]; `gate` is on while any viewer is active.
-    pub(super) fn set_active(&self, seat: Seat, active: bool, gate: &AtomicBool) {
+    /// `true` when the gate flipped.
+    pub(super) fn set_active(&self, seat: Seat, active: bool, gate: &AtomicBool) -> bool {
         let mut inner = self.lock();
         match seat {
             Seat::Opener => inner.opener = inner.opener.map(|_| active),
@@ -111,11 +112,13 @@ impl Viewers {
                 }
             }
         }
-        gate.store(inner.any_active(), Ordering::Relaxed);
+        let on = inner.any_active();
+        gate.swap(on, Ordering::Relaxed) != on
     }
 
-    /// `seat`'s capturer is gone; `gate` stays on while a viewer left is active.
-    pub(super) fn leave(&self, seat: Seat, gate: &AtomicBool) {
+    /// `seat`'s capturer is gone; `gate` stays on while a viewer left is active. `true` when
+    /// the gate flipped.
+    pub(super) fn leave(&self, seat: Seat, gate: &AtomicBool) -> bool {
         let mut inner = self.lock();
         match seat {
             Seat::Opener => {
@@ -124,7 +127,8 @@ impl Viewers {
             }
             Seat::Joined(id) => inner.joined.retain(|j| j.id != id),
         }
-        gate.store(inner.any_active(), Ordering::Relaxed);
+        let on = inner.any_active();
+        gate.swap(on, Ordering::Relaxed) != on
     }
 
     /// The loop thread ended: drop every joined wake so its viewer sees the stream gone.
@@ -231,6 +235,8 @@ pub(super) struct ShareKey {
 /// capturer drops this.
 pub(super) struct StreamCore {
     pub(super) ctl: Option<::pipewire::channel::Sender<PwCtl>>,
+    /// The opener's wake sender, for a nudge. The loop thread holds the only strong one.
+    pub(super) poke_wake: Weak<SyncSender<()>>,
     pub(super) join: Mutex<Option<JoinHandle<()>>>,
     pub(super) viewers: Arc<Viewers>,
     pub(super) shared: StreamShared,
@@ -256,6 +262,13 @@ impl StreamCore {
     /// Take a viewer's seat on this stream. `None` once its thread ended.
     pub(super) fn join(&self) -> Option<(Seat, FrameQueue, Receiver<()>)> {
         self.viewers.join()
+    }
+
+    /// Have the loop thread pause or resume the stream to match the viewers' gate.
+    pub(super) fn follow_gate(&self) {
+        if let Some(ctl) = &self.ctl {
+            let _ = ctl.send(PwCtl::Active);
+        }
     }
 }
 
@@ -378,6 +391,23 @@ mod tests {
             "nothing piles up behind a gone opener"
         );
         v.leave(a, &gate);
+        assert!(!gate.load(Relaxed));
+    }
+
+    /// Only an edge of the gate pauses or resumes the stream: the first viewer to go active,
+    /// and the last one to go idle or leave.
+    #[test]
+    fn only_the_gate_edges_pause_or_resume_the_stream() {
+        let v = Viewers::default();
+        let (a, _qa, _wa) = v.join().unwrap();
+        let gate = AtomicBool::new(false);
+        assert!(v.set_active(Seat::Opener, true, &gate));
+        assert!(!v.set_active(a, true, &gate));
+        assert!(!v.set_active(Seat::Opener, false, &gate));
+        assert!(v.set_active(a, false, &gate));
+        assert!(!v.set_active(a, false, &gate));
+        assert!(v.set_active(a, true, &gate));
+        assert!(v.leave(a, &gate));
         assert!(!gate.load(Relaxed));
     }
 

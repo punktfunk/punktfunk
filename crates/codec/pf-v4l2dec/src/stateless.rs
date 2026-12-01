@@ -97,6 +97,16 @@ pub trait Device {
     fn stream(&mut self, queue: Queue, on: bool) -> std::io::Result<()>;
     /// Queue the bitstream into the pending request.
     fn queue_output(&mut self, index: u32, data: &[u8], stamp: u64) -> std::io::Result<()>;
+    /// [`Self::queue_output`] of `data`'s pieces back to back. A device that maps its
+    /// input buffer writes each piece in place; this default joins them first.
+    fn queue_output_pieces(
+        &mut self,
+        index: u32,
+        data: &[&[u8]],
+        stamp: u64,
+    ) -> std::io::Result<()> {
+        self.queue_output(index, &data.concat(), stamp)
+    }
     fn queue_capture(&mut self, index: u32) -> std::io::Result<()>;
     /// Queue the request and wait for it. `false` is a timeout; on `true`
     /// the request is ready to be filled again.
@@ -229,16 +239,19 @@ impl<D: Device> Session<D> {
         self.buffers
     }
 
-    /// Decode one picture into `target`. Returns whether the driver flagged
-    /// the result as corrupt.
+    /// Decode one picture into `target` from `data`'s pieces, back to back. Returns
+    /// whether the driver flagged the result as corrupt.
     pub fn decode(
         &mut self,
         target: u32,
         controls: &[Control<'_>],
-        data: &[u8],
+        data: &[&[u8]],
         stamp: u64,
     ) -> Result<bool, Error> {
-        op("queue the bitstream", self.dev.queue_output(0, data, stamp))?;
+        op(
+            "queue the bitstream",
+            self.dev.queue_output_pieces(0, data, stamp),
+        )?;
         op(
             "set the picture parameters",
             self.dev.set_controls(true, controls),

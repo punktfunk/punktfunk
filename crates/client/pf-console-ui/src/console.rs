@@ -630,8 +630,8 @@ mod tests {
         assert!(matches!(snap.phase, crate::LibraryPhase::Loading));
         handles.library.set_games(&shown, vec![title("den:1")]);
         draw(&mut console);
-        let ids: Vec<String> = (handles.library.snapshot().games.into_iter())
-            .map(|g| g.id)
+        let ids: Vec<String> = (handles.library.snapshot().games.iter())
+            .map(|g| g.id.clone())
             .collect();
         assert_eq!(ids, [crate::library::DESKTOP_ID, "den:1"]);
     }

@@ -121,7 +121,7 @@ pub fn draw_icon_weight(
     stroke_px: f32,
     color: Color4f,
 ) {
-    let Some(path) = parse_path::from_svg(icon.0) else {
+    let Some(path) = parsed(icon) else {
         return;
     };
     let f = box_px / 24.0;
@@ -133,6 +133,17 @@ pub fn draw_icon_weight(
     canvas.scale((f, f));
     canvas.draw_path(&path, &p);
     canvas.restore();
+}
+
+/// `icon`'s path, parsed once: icons draw every frame. Keyed by the address and length of its
+/// static path data.
+fn parsed(icon: Icon) -> Option<Path> {
+    type Parsed = HashMap<(usize, usize), Option<Path>>;
+    static CACHE: OnceLock<Mutex<Parsed>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    (cache.entry((icon.0.as_ptr() as usize, icon.0.len())))
+        .or_insert_with(|| parse_path::from_svg(icon.0))
+        .clone()
 }
 
 /// A generated table of SVG path marks ([`crate::launcher_icons`], [`crate::os_marks`]):

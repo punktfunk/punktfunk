@@ -526,6 +526,43 @@ fn a_loading_list_keeps_focus_on_the_desktops_row() {
     assert_eq!(s.zone, Zone::Chip(0));
 }
 
+/// Favorites takes the grid's order, then the titles a band keeps out of the grid in catalog
+/// order.
+#[test]
+fn favorites_follow_the_grid_then_the_banded_titles() {
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    let mut list = games(&[
+        ("Steam", None),
+        ("Zed", None),
+        ("Alpha", None),
+        ("Mid", None),
+    ]);
+    list[0].launcher = true;
+    library.set_games(&library.req(), list);
+    let mut s = LibraryScreen::new(&host());
+    s.sync(&library);
+    let mut settings = pf_client_core::trust::Settings {
+        library_sort: "title".into(),
+        ..Default::default()
+    };
+    for id in ["g0", "g1", "g2"] {
+        crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, id);
+    }
+    s.adopt_settings(&Ctx::test(&mut settings, &library));
+    let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
+    let favorites = (bands.iter())
+        .find(|b| b.section == crate::library::Section::Favorites)
+        .expect("a favorites band");
+    let titles: Vec<&str> = (favorites.items.iter())
+        .map(|it| match it {
+            games::Item::Game(i) => s.games[*i].title.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(titles, ["Alpha", "Zed", "Steam"]);
+}
+
 /// A band holds its titles out of the grid only while it shows; Recently played is
 /// newest first and skips what was never played.
 #[test]
@@ -628,24 +665,26 @@ fn a_plain_shelf_offers_no_pills_until_its_field_shows() {
 fn waiting_shelf() -> LibraryScreen {
     let mut s = LibraryScreen::new(&host());
     s.phase = LibraryPhase::Ready;
-    s.games = (0..6)
-        .map(|i| LibraryGame {
-            id: format!("g{i}"),
-            title: format!("Game {i}"),
-            store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
-        })
-        .collect();
+    s.games = std::sync::Arc::new(
+        (0..6)
+            .map(|i| LibraryGame {
+                id: format!("g{i}"),
+                title: format!("Game {i}"),
+                store: "steam".into(),
+                launcher: false,
+                icon: String::new(),
+                platform: None,
+                developer: None,
+                year: None,
+                genres: Vec::new(),
+                stats: None,
+                running: false,
+                endable: false,
+                install: None,
+                overrides: None,
+            })
+            .collect(),
+    );
     s.recollate();
     s
 }
@@ -919,6 +958,43 @@ fn a_long_grid_draws_only_the_rows_in_view() {
     let drawn = grid_frames(&mut s, &library, &mut settings, 90, "grid-end");
     assert_eq!(drawn.last(), Some(&200), "the last title in view");
     assert!(drawn.len() < 40, "{drawn:?}");
+}
+
+/// The covers asked for from the frames' stamps are the ones a look at every title finds.
+#[test]
+fn the_stamps_ask_for_what_every_title_would() {
+    let (mut s, library, mut settings) = long_grid();
+    grid_frames(&mut s, &library, &mut settings, 10, "stamps-top");
+    s.cursor = 120;
+    s.seat_grid_col();
+    grid_frames(&mut s, &library, &mut settings, 2, "stamps-mid");
+    s.keep_cover("g7");
+    let stamped = s.art_wanted();
+    assert!(stamped.contains(&"g7".to_string()), "{stamped:?}");
+    s.stamps_from = u64::MAX;
+    assert_eq!(stamped, s.art_wanted());
+
+    // A title that starts leads the list, so every index moves. The frames after the re-sort
+    // ask for the same covers as the full look, the ones with stamps from before it included.
+    library.set_running(&[pf_client_core::library::RunningGame {
+        app_id: Some("g150".into()),
+        title: String::new(),
+        state: "running".into(),
+        awaiting_window: false,
+        session_id: None,
+        endable: false,
+        plane: String::new(),
+        outcome: None,
+    }]);
+    s.sync(&library);
+    assert!(s.stamps_from > s.frame, "the re-sort restarted the stamps");
+    for after in 1..=4 {
+        grid_frames(&mut s, &library, &mut settings, 1, "stamps-resort");
+        let stamped = s.art_wanted();
+        let from = std::mem::replace(&mut s.stamps_from, u64::MAX);
+        assert_eq!(stamped, s.art_wanted(), "frame {after} after the re-sort");
+        s.stamps_from = from;
+    }
 }
 
 /// Under Reduce Motion a jump lands at once, and the row it lands on is drawn in that frame:

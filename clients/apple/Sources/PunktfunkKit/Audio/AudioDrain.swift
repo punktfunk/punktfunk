@@ -50,14 +50,42 @@ enum AudioDrain {
         var alive = true
         while alive, !flag.isStopped {
             alive = autoreleasepool { () -> Bool in
-            let pcm: PunktfunkConnection.AudioPCM?
+            // Place a frame against the picture it belongs with BEFORE queueing it: the depth
+            // read here is everything that must still play first, which is exactly what delays
+            // it. Skipped wholesale when no meter was wired, so an un-armed session does not
+            // even read the ring. Runs inside the pull, on the frame where the core decoded it.
+            func play(_ pcm: PunktfunkConnection.AudioPCM) {
+                decoded = true
+                lastPacketNs = DispatchTime.now().uptimeNanoseconds
+                drought.packet()
+                if let videoLatency {
+                    let depth = ring.bufferedSamples
+                    let nowNs = realtimeNowNs()
+                    // Half a second of tolerance on the reference, and steer only on an
+                    // observation the sync ACCEPTED: the desired depth builds on the current
+                    // one, so re-requesting it against a frozen offset walks the ring to its cap.
+                    let accepted = av.observe(AvSync.Observation(
+                        ptsNs: pcm.ptsNs, nowLocalNs: nowNs,
+                        clockOffsetNs: connection.clockOffsetNs, bufferedAhead: depth,
+                        outputLatencyNs: ring.outputLatencyNs,
+                        videoE2eNs: videoLatency.latestSample(asOfNs: nowNs, maxAgeMs: 500)))
+                    if accepted != nil {
+                        ring.setSyncTarget(av.desiredDepth(currentDepth: depth))
+                    }
+                    ring.noteAvOffset(av.offsetMS)
+                }
+                if let base = pcm.samples.baseAddress {
+                    ring.write(base, count: pcm.samples.count)
+                }
+            }
+            let played: Bool
             do {
                 // Wait at most one frame WHILE there is a stream to protect: the drought
                 // decision has to be made on the wire's schedule, not whenever the next packet
                 // happens to turn up. The SESSION's frame, so a lossless plane sending every
                 // 2 ms is not judged on a 5 ms clock.
-                pcm = try connection.nextAudioPcm(
-                    timeoutMs: decoded ? UInt32(frameMS) : 100)
+                played = try connection.withNextAudioPcm(
+                    timeoutMs: decoded ? UInt32(frameMS) : 100, play)
             } catch PunktfunkClientError.status(let rc)
                 where rc == PUNKTFUNK_STATUS_BAD_PACKET.rawValue
             {
@@ -77,7 +105,7 @@ enum AudioDrain {
                 log.error("audio playback stopped: \(error)")
                 return false
             }
-            guard let pcm, pcm.frameCount > 0 else {
+            guard played else {
                 // Nothing on the wire: conceal from the decoder's own state, bounded by the
                 // de-prime fuse so a dead stream is not papered over. ONE frame per tick, so
                 // concealment keeps pace with playout instead of racing a stale depth reading.
@@ -88,49 +116,17 @@ enum AudioDrain {
                 else {
                     return true
                 }
-                let plc: PunktfunkConnection.AudioPCM?
                 do {
-                    plc = try connection.audioPlc()
+                    _ = try connection.withAudioPlc { plc in
+                        if let base = plc.samples.baseAddress {
+                            ring.write(base, count: plc.samples.count)
+                        }
+                    }
                 } catch {
                     return false // session closed
                 }
-                if let plc {
-                    plc.samples.withUnsafeBufferPointer { p in
-                        if let base = p.baseAddress {
-                            ring.write(base, count: plc.frameCount * plc.channels)
-                        }
-                    }
-                }
                 ring.notePlcMS(drought.totalMS)
                 return true
-            }
-            decoded = true
-            lastPacketNs = DispatchTime.now().uptimeNanoseconds
-            drought.packet()
-            // Place this frame against the picture it belongs with BEFORE queueing it: the
-            // depth read here is everything that must still play first, which is exactly what
-            // delays it. Skipped wholesale when no meter was wired, so an un-armed session
-            // does not even read the ring.
-            if let videoLatency {
-                let depth = ring.bufferedSamples
-                let nowNs = realtimeNowNs()
-                // Half a second of tolerance on the reference, and steer only on an
-                // observation the sync ACCEPTED: the desired depth builds on the current one,
-                // so re-requesting it against a frozen offset walks the ring to its cap.
-                let accepted = av.observe(AvSync.Observation(
-                    ptsNs: pcm.ptsNs, nowLocalNs: nowNs,
-                    clockOffsetNs: connection.clockOffsetNs, bufferedAhead: depth,
-                    outputLatencyNs: ring.outputLatencyNs,
-                    videoE2eNs: videoLatency.latestSample(asOfNs: nowNs, maxAgeMs: 500)))
-                if accepted != nil {
-                    ring.setSyncTarget(av.desiredDepth(currentDepth: depth))
-                }
-                ring.noteAvOffset(av.offsetMS)
-            }
-            pcm.samples.withUnsafeBufferPointer { p in
-                if let base = p.baseAddress {
-                    ring.write(base, count: pcm.frameCount * pcm.channels)
-                }
             }
             // Periodic vitals, so an audio report arrives with numbers. `plc_ms` rides along
             // because healthy `underruns` bought with a climbing `plc_ms` is a link in trouble;

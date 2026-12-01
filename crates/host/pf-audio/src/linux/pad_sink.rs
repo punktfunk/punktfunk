@@ -23,7 +23,9 @@ use super::pw_setup::{f32_format_pod, pw_connect};
 use anyhow::{anyhow, Context, Result};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TrySendError};
+use std::sync::Arc;
 use std::time::Duration;
 
 struct Terminate;
@@ -237,19 +239,29 @@ struct Mixer {
     /// Bitmask of [`PadNode`]s that have contributed to the open window.
     contributed: u8,
     tx: std::sync::mpsc::SyncSender<Vec<f32>>,
-    /// Full channel = 0xD1 encode stalled. Count and warn, power-of-two
-    /// throttled (this runs at graph quantum).
-    dropped: u64,
+    /// Chunks the capturer is done with, to refill instead of allocating here.
+    spares: Receiver<Vec<f32>>,
+    /// A chunk a full channel bounced back, refilled next instead of freed here.
+    spare: Option<Vec<f32>>,
+    /// Full channel = 0xD1 encode stalled. The capturer reads and warns; this runs on the
+    /// realtime thread, which logs nothing.
+    dropped: Arc<AtomicU64>,
 }
 
 impl Mixer {
-    fn new(tx: std::sync::mpsc::SyncSender<Vec<f32>>) -> Mixer {
+    fn new(
+        tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+        spares: Receiver<Vec<f32>>,
+        dropped: Arc<AtomicU64>,
+    ) -> Mixer {
         Mixer {
             buf: Vec::new(),
             frames: 0,
             contributed: 0,
             tx,
-            dropped: 0,
+            spares,
+            spare: None,
+            dropped,
         }
     }
 
@@ -274,24 +286,25 @@ impl Mixer {
         }
     }
 
+    /// Hands the window over in a returned chunk: allocates nothing once the capturer's spare
+    /// chunks have grown to the window.
     fn flush(&mut self) {
         self.contributed = 0;
         if self.frames == 0 {
             return;
         }
         let used = self.frames * PAD_CHANNELS as usize;
-        let out = self.buf[..used].to_vec();
+        let mut out = (self.spare.take())
+            .or_else(|| self.spares.try_recv().ok())
+            .unwrap_or_default();
+        out.clear();
+        out.extend_from_slice(&self.buf[..used]);
         self.buf[..used].fill(0.0);
         self.frames = 0;
-        if self.tx.try_send(out).is_err() {
-            self.dropped += 1;
-            if self.dropped.is_power_of_two() {
-                tracing::warn!(
-                    dropped = self.dropped,
-                    "pad-audio encode thread not keeping up — captured pad audio dropped \
-                     (haptics will click)"
-                );
-            }
+        if let Err(e) = self.tx.try_send(out) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            let (TrySendError::Full(back) | TrySendError::Disconnected(back)) = e;
+            self.spare = Some(back);
         }
     }
 }
@@ -318,6 +331,11 @@ impl PadUd {
 /// sends Terminate promptly — a wedged PipeWire link head-blocks the daemon.
 pub struct PadSinkCapturer {
     chunks: Receiver<Vec<f32>>,
+    /// Chunks back to the mixer for reuse ([`crate::AudioCapturer::recycle`]).
+    spares: std::sync::mpsc::SyncSender<Vec<f32>>,
+    /// Windows the mixer dropped on a full channel, and the count that warns next.
+    dropped: Arc<AtomicU64>,
+    next_warn: u64,
     quit: pipewire::channel::Sender<Terminate>,
     /// Public mono speaker sink — the identity a title has to match.
     pub node_name: String,
@@ -339,6 +357,9 @@ impl PadSinkCapturer {
         let parent_name = identity.parent_name.clone();
         let split_name = identity.split_name.clone();
         let (tx, rx) = sync_channel::<Vec<f32>>(64);
+        let (spares, spares_rx) = sync_channel::<Vec<f32>>(8);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mixer = Mixer::new(tx, spares_rx, dropped.clone());
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
         // A missing PipeWire fails `open`; the caller owns backoff. The thread keeps no
         // handle: it exits on Terminate.
@@ -346,7 +367,7 @@ impl PadSinkCapturer {
             &format!("punktfunk-pw-pad{pad}"),
             Duration::from_secs(5),
             move |ready| {
-                if let Err(e) = pad_sink_thread(tx, quit_rx, identity, ready) {
+                if let Err(e) = pad_sink_thread(mixer, quit_rx, identity, ready) {
                     tracing::warn!(pad, error = %format!("{e:#}"), "pipewire pad-sink thread failed");
                 }
             },
@@ -373,6 +394,9 @@ impl PadSinkCapturer {
         );
         Ok(PadSinkCapturer {
             chunks: rx,
+            spares,
+            dropped,
+            next_warn: 1,
             quit: quit_tx,
             node_name,
             haptic_name,
@@ -389,7 +413,17 @@ impl Drop for PadSinkCapturer {
 }
 
 impl crate::AudioCapturer for PadSinkCapturer {
+    /// Warns, once per doubling, about windows the mixer dropped since the last chunk.
     fn next_chunk(&mut self) -> Result<Vec<f32>> {
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        if dropped >= self.next_warn {
+            self.next_warn = dropped.saturating_mul(2);
+            tracing::warn!(
+                dropped,
+                "pad-audio encode thread not keeping up — captured pad audio dropped \
+                 (haptics will click)"
+            );
+        }
         match self.chunks.recv_timeout(Duration::from_secs(5)) {
             Ok(c) => Ok(c),
             // Quiet pad is not a failure: keep the capturer; silence gate stays closed.
@@ -400,6 +434,13 @@ impl crate::AudioCapturer for PadSinkCapturer {
 
     fn channels(&self) -> u32 {
         PAD_CHANNELS
+    }
+
+    /// The mixer clears and refills it. An empty `Vec` from a timeout holds nothing to reuse.
+    fn recycle(&mut self, chunk: Vec<f32>) {
+        if chunk.capacity() > 0 {
+            let _ = self.spares.try_send(chunk);
+        }
     }
 }
 
@@ -471,7 +512,7 @@ macro_rules! pad_process {
 /// `!Send` MainLoop/Stream thread: mint the three nodes, hand mixed chunks
 /// over, run until Terminate or daemon death.
 fn pad_sink_thread(
-    tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+    mixer: Mixer,
     quit_rx: pipewire::channel::Receiver<Terminate>,
     identity: PadSinkIdentity,
     ready: std::sync::mpsc::SyncSender<Result<()>>,
@@ -502,7 +543,7 @@ fn pad_sink_thread(
             })
             .register();
 
-        let mix = Rc::new(RefCell::new(Mixer::new(tx)));
+        let mix = Rc::new(RefCell::new(mixer));
 
         // Same card identity on every node: they are three views of one USB
         // card, and matchers read these off whichever node they hold.
@@ -773,12 +814,45 @@ mod tests {
         assert_eq!(PadNode::Haptic.src_channels(), 4);
     }
 
+    fn mixer(tx: std::sync::mpsc::SyncSender<Vec<f32>>) -> Mixer {
+        Mixer::new(tx, sync_channel(1).1, Arc::default())
+    }
+
+    /// A chunk the capturer hands back carries the next window, and one a full channel
+    /// bounces stays with the mixer: once warm, the realtime thread allocates nothing.
+    #[test]
+    fn mixer_refills_returned_chunks() {
+        let (tx, rx) = sync_channel::<Vec<f32>>(1);
+        let (spares, spares_rx) = sync_channel::<Vec<f32>>(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut m = Mixer::new(tx, spares_rx, dropped.clone());
+        m.add(PadNode::Parent, &[0.1, 0.2, 0.3, 0.4]);
+        m.flush();
+        let first = rx.try_recv().unwrap();
+        let at = first.as_ptr();
+        spares.send(first).unwrap();
+        m.add(PadNode::Parent, &[0.5, 0.6, 0.7, 0.8]);
+        m.flush();
+        let second = rx.try_recv().unwrap();
+        assert_eq!((second.as_ptr(), second), (at, vec![0.5, 0.6, 0.7, 0.8]));
+        m.add(PadNode::Parent, &[1.0; 4]);
+        m.flush();
+        m.add(PadNode::Parent, &[1.0; 4]);
+        m.flush();
+        let kept = m.spare.as_ref().map(|c| c.as_ptr());
+        assert!(kept.is_some(), "the bounced chunk stays");
+        m.add(PadNode::Parent, &[1.0; 4]);
+        m.flush();
+        assert_eq!(m.spare.as_ref().map(|c| c.as_ptr()), kept);
+        assert_eq!(dropped.load(Ordering::Relaxed), 2);
+    }
+
     /// One node alone: a round closes when that node contributes again, so the
     /// quad comes out index-exact.
     #[test]
     fn mixer_passes_a_lone_quad_through_unchanged() {
         let (tx, rx) = sync_channel::<Vec<f32>>(8);
-        let mut m = Mixer::new(tx);
+        let mut m = mixer(tx);
         m.add(PadNode::Parent, &[0.1, 0.2, 0.3, 0.4]);
         // Nothing emitted yet — the window is open for peers to sum into.
         assert!(rx.try_recv().is_err());
@@ -790,7 +864,7 @@ mod tests {
     #[test]
     fn mixer_sums_concurrent_nodes_into_one_quad() {
         let (tx, rx) = sync_channel::<Vec<f32>>(8);
-        let mut m = Mixer::new(tx);
+        let mut m = mixer(tx);
         // Haptics on the positioned sink (coils only).
         m.add(PadNode::Haptic, &[0.0, 0.0, 0.5, 0.25]);
         // Controller-effect on the mono sink, same round.
@@ -804,7 +878,7 @@ mod tests {
     #[test]
     fn mixer_handles_unequal_frame_counts() {
         let (tx, rx) = sync_channel::<Vec<f32>>(8);
-        let mut m = Mixer::new(tx);
+        let mut m = mixer(tx);
         m.add(PadNode::Parent, &[1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0]);
         m.add(PadNode::Speaker, &[0.5]);
         m.flush();
@@ -820,7 +894,7 @@ mod tests {
     #[test]
     fn mixer_clears_between_rounds() {
         let (tx, rx) = sync_channel::<Vec<f32>>(8);
-        let mut m = Mixer::new(tx);
+        let mut m = mixer(tx);
         m.add(PadNode::Parent, &[1.0, 1.0, 1.0, 1.0]);
         m.flush();
         assert_eq!(rx.try_recv().unwrap(), vec![1.0, 1.0, 1.0, 1.0]);

@@ -55,6 +55,7 @@ import { seatClientIfAny } from "@/api/seat";
 import { HOST_EVENT_KINDS, type HostEventKind } from "@/lib/event-kinds";
 import { m } from "@/paraglide/messages";
 import { type ActivityEntry, mergeActivity } from "./activity-ring";
+import { coalesce } from "./coalesce";
 
 export type { ActivityEntry } from "./activity-ring";
 
@@ -142,6 +143,9 @@ const INVALIDATES = {
 	"host.sleeping": [],
 } satisfies Record<HostEventKind, readonly (readonly unknown[])[]>;
 
+/** How long a burst of events for one key folds into a single trailing refetch. */
+const COALESCE_MS = 250;
+
 /**
  * Mark one key's data wrong and refetch it.
  *
@@ -149,9 +153,18 @@ const INVALIDATES = {
  * cached copy is wrong, whether or not a mounted component happens to be observing it right now.
  * The default only refetches queries with a live observer and leaves the rest marked stale but
  * unfetched.
+ *
+ * The first event refetches at once. Others for the same key inside `COALESCE_MS` (a plugin's
+ * sync raises several in a row) fold into one more refetch when the window ends, since each
+ * invalidation restarts a library page chain.
  */
 function invalidate(qc: QueryClient, queryKey: readonly unknown[]): void {
-	qc.invalidateQueries({ queryKey, refetchType: "all" });
+	coalesce(
+		qc,
+		JSON.stringify(queryKey),
+		() => void qc.invalidateQueries({ queryKey, refetchType: "all" }),
+		COALESCE_MS,
+	);
 }
 
 /** Invalidate every query — used on `dropped` (we fell off the ring) and on `host.started`. */

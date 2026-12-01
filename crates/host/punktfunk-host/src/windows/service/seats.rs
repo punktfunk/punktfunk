@@ -94,14 +94,9 @@ impl SeatsSlot {
                 warm.keep_rdp_local();
                 drop(pf_seats::backend::PlatformBackend::seating(&warm));
                 warm.delete_owed_profiles();
-                for second in 1_u64.. {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    if checks_stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if second % RDP_LOCAL_TICK_SECS == 0 {
-                        warm.keep_rdp_local();
-                    }
+                let tick = std::time::Duration::from_secs(RDP_LOCAL_TICK_SECS);
+                while !crate::seats::lifecycle::wait_stop(&checks_stop, tick) {
+                    warm.keep_rdp_local();
                 }
             });
         SeatsSlot {
@@ -166,6 +161,7 @@ fn warm(
 impl Drop for SeatsSlot {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        crate::seats::lifecycle::wake_stopped();
         wake(pf_seats::ipc::PIPE_NAME);
         if let Some(backend) = &self.backend {
             backend.stop_all();

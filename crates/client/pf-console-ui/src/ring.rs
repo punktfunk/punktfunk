@@ -215,9 +215,9 @@ impl Ring {
         self.committed || self.progress > 0.0
     }
 
-    /// Open, or closed and still winding in — what `render` and `damage` go by.
-    /// Input uses [`Ring::open`]: a closing ring takes nothing.
-    fn visible(&self) -> bool {
+    /// Open, or closed and still winding in — what `render` and `damage` go by. The run loop
+    /// gathers the facts only then. Input uses [`Ring::open`]: a closing ring takes nothing.
+    pub(crate) fn visible(&self) -> bool {
         self.open() || self.closing
     }
 
@@ -262,8 +262,11 @@ impl Ring {
         self.edits.pop_front()
     }
 
-    /// Overlay config is re-parsed only when the blob changes.
+    /// Copied only when they changed; the overlay config is re-parsed only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
+        if *facts == self.facts {
+            return;
+        }
         if facts.overlay_actions != self.facts.overlay_actions {
             self.cfg = OverlayConfig::parse(&facts.overlay_actions, RingPlatform::Desktop);
         }
@@ -386,6 +389,8 @@ impl Ring {
         self.facts.pad_mouse_target.hash(&mut h);
         self.facts.pointer_granted.hash(&mut h);
         self.facts.mode.hash(&mut h);
+        // End game's slot is enabled by this.
+        self.facts.streamed_game.is_some().hash(&mut h);
         // Hash `frame` while animating so the overlay keeps drawing until springs land.
         if self.animating() {
             self.frame.hash(&mut h);
@@ -2207,6 +2212,23 @@ mod tests {
             r.visible() && r.animating() && r.damage() != 0,
             "still drawn while it winds in"
         );
+    }
+
+    /// A settled ring redraws when the game it can end shows up.
+    #[test]
+    fn a_settled_ring_redraws_when_end_game_becomes_available() {
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
+        r.spring = Spring::rest(1.0);
+        r.shown = 1.0;
+        assert!(!r.animating(), "settled");
+        let before = r.damage();
+        r.set_facts(&RingFacts {
+            streamed_game: Some(("steam:570".into(), "Dota 2".into())),
+            ..facts()
+        });
+        assert_ne!(r.damage(), before);
     }
 
     #[test]

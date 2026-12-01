@@ -25,8 +25,9 @@ pub(super) fn wire_interval(
     std::time::Duration::from_nanos(1_000_000_000 / u64::from(hz))
 }
 
-/// One-shot loop timer the pacer re-arms from any of its entry points. Both pointers belong
-/// to the loop thread and outlive the pacer's listeners.
+/// A loop timer by its raw pointers, re-armed from the loop thread: the pacer's one-shot cap
+/// timer, and the undelivered sweep that a pause stops. Both pointers belong to the loop
+/// thread and outlive its last dispatch.
 #[derive(Clone, Copy)]
 pub(super) struct RawTimer {
     pub(super) utils: *mut spa::sys::spa_loop_utils,
@@ -35,13 +36,19 @@ pub(super) struct RawTimer {
 
 impl RawTimer {
     fn arm(&self, after: std::time::Duration) {
+        self.update(after, std::time::Duration::ZERO);
+    }
+
+    /// Fire after `after`, then every `every`; a zero `every` fires once. A zero `after`
+    /// disarms the timer.
+    pub(super) fn update(&self, after: std::time::Duration, every: std::time::Duration) {
         let value = spa::sys::timespec {
             tv_sec: after.as_secs() as _,
             tv_nsec: after.subsec_nanos() as _,
         };
         let interval = spa::sys::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
+            tv_sec: every.as_secs() as _,
+            tv_nsec: every.subsec_nanos() as _,
         };
         // SAFETY: `utils` is the loop's utils interface and `source` a live timer source of
         // that loop; `update_timer` reads the two timespecs for the duration of the call.

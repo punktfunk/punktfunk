@@ -23,7 +23,6 @@ use crate::{AuChunk, ChromaFormat, EncodedFrame, Encoder, EncoderCaps};
 use anyhow::{bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload};
 use pf_zerocopy::ipc::{self, resolve_worker_path, WorkerPath, ENCODE_WORKER_BIN as WORKER_BIN};
-use rustix::buffer::spare_capacity;
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io;
@@ -260,20 +259,22 @@ fn dmabuf_key(fd: BorrowedFd) -> io::Result<u64> {
     Ok(pf_zerocopy::fd_identity(fd)?.1)
 }
 
-/// The first `len` bytes of `file`, with no zero pass over the `Vec`. The read is positioned:
-/// the worker holds the same open file, so a cursor read would move its offset too. A file
-/// shorter than `len` is an `UnexpectedEof`.
+/// The first `len` bytes of `file`, in a buffer from [`crate::au_pool`]: a reused buffer is
+/// zero-filled only where it grows. The read is positioned: the worker holds the same open
+/// file, so a cursor read would move its offset too. A file shorter than `len` is an
+/// `UnexpectedEof`.
 fn read_au(file: &File, len: usize) -> io::Result<Vec<u8>> {
-    let mut data = Vec::with_capacity(len);
-    while data.len() < len {
-        let at = data.len() as u64;
-        match rustix::io::pread(file, spare_capacity(&mut data), at) {
+    let mut data = crate::au_pool::take();
+    data.resize(len, 0);
+    let mut filled = 0;
+    while filled < len {
+        match rustix::io::pread(file, &mut data[filled..], filled as u64) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Ok(n) => filled += n,
+            Err(rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
     }
-    data.truncate(len);
     Ok(data)
 }
 

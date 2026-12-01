@@ -281,7 +281,12 @@ pub struct StatsRecorder {
     next_sid: AtomicU32,
     /// Bumped per fresh capture, so a loop that outlives a capture registers again.
     generation: AtomicU64,
+    /// Each saved recording's meta by file, with the `(mtime, len)` it was read at ([`Self::list`]).
+    metas: Mutex<RecordingMetas>,
 }
+
+type RecordingMetas =
+    std::collections::HashMap<PathBuf, ((Option<std::time::SystemTime>, u64), CaptureMeta)>;
 
 /// `captures/` under [`pf_paths::config_dir`], the same dir as `cert.pem`.
 pub fn default_dir() -> PathBuf {
@@ -319,6 +324,7 @@ impl StatsRecorder {
             live: Mutex::new(None),
             next_sid: AtomicU32::new(0),
             generation: AtomicU64::new(0),
+            metas: Mutex::default(),
         })
     }
 
@@ -459,39 +465,55 @@ impl StatsRecorder {
         status_of(self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
     }
 
-    /// Clone of the in-progress capture (`None` when idle).
-    pub fn live_snapshot(&self) -> Option<Capture> {
+    /// Clone of the in-progress capture (`None` when idle), its samples cut to the last `tail`.
+    /// `meta.sample_count` stays the whole count. The lock is the one the send thread pushes
+    /// under, so a bounded `tail` bounds how long a push can wait.
+    pub fn live_snapshot(&self, tail: Option<usize>) -> Option<Capture> {
         let guard = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let live = guard.as_ref()?;
+        let from = tail.map_or(0, |n| live.samples.len().saturating_sub(n));
         Some(Capture {
             meta: meta_of(live),
-            samples: live.samples.clone(),
+            samples: live.samples[from..].to_vec(),
             link: live.link.clone(),
         })
     }
 
-    /// Saved recordings, newest first. Parses each file's `meta` head only.
+    /// Saved recordings, newest first. A file is read again only when its `(mtime, len)` moves:
+    /// the console lists them on every Home visit, and one capture is megabytes. Blocking.
     pub fn list(&self) -> Vec<CaptureMeta> {
         /// `meta` only — serde skips the large `samples` array.
         #[derive(Deserialize)]
         struct MetaOnly {
             meta: CaptureMeta,
         }
-        let mut out: Vec<CaptureMeta> = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return out;
+            return Vec::new();
         };
+        let mut kept = self.metas.lock().unwrap_or_else(|e| e.into_inner());
+        let mut listed = RecordingMetas::new();
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(parsed) = serde_json::from_slice::<MetaOnly>(&bytes) {
-                    out.push(parsed.meta);
-                }
+            let Ok(md) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let stamp = (md.modified().ok(), md.len());
+            let meta = match kept.remove(&path) {
+                Some((at, meta)) if at == stamp => Some(meta),
+                _ => std::fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<MetaOnly>(&bytes).ok())
+                    .map(|parsed| parsed.meta),
+            };
+            if let Some(meta) = meta {
+                listed.insert(path, (stamp, meta));
             }
         }
+        *kept = listed;
+        let mut out: Vec<CaptureMeta> = kept.values().map(|(_, meta)| meta.clone()).collect();
         out.sort_by_key(|m| std::cmp::Reverse(m.started_unix_ms));
         out
     }
@@ -730,7 +752,11 @@ mod tests {
         rec.push_sample(sid, sample());
         assert_eq!(rec.status().sample_count, 2);
         assert_eq!(rec.status().kind, "native");
-        assert!(rec.live_snapshot().is_some());
+        let whole = rec.live_snapshot(None).expect("a capture is recording");
+        assert_eq!(whole.samples.len(), 2);
+        let tail = rec.live_snapshot(Some(1)).expect("a capture is recording");
+        assert_eq!((tail.samples.len(), tail.meta.sample_count), (1, 2));
+        assert_eq!(rec.live_snapshot(Some(5)).map(|c| c.samples.len()), Some(2));
 
         let meta = rec.stop().unwrap().expect("a capture was recording");
         assert_eq!(meta.sample_count, 2);
@@ -738,12 +764,13 @@ mod tests {
         assert_eq!(meta.width, 5120);
         assert!(meta.id.ends_with("_5120x1440"), "id was {}", meta.id);
         assert!(!rec.is_armed());
-        assert!(rec.live_snapshot().is_none());
+        assert!(rec.live_snapshot(None).is_none());
         assert!(rec.stop().unwrap().is_none());
 
         let list = rec.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, meta.id);
+        assert_eq!(rec.list()[0].sample_count, 2, "a kept meta lists the same");
         let loaded = rec.load(&meta.id).unwrap();
         assert_eq!(loaded.samples.len(), 2);
         assert_eq!(loaded.meta.codec, "hevc");

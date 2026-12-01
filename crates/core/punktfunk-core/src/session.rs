@@ -919,6 +919,11 @@ impl Session {
         self.reassembler.set_partial_hold(frame);
     }
 
+    /// Client: a partial waits for the next [`poll_frame`](Self::poll_frame).
+    pub fn partial_pending(&self) -> bool {
+        self.reassembler.partial_pending()
+    }
+
     /// Hand chunk-aligned frame `frame_index` up as a partial now; with `need_head`, only once
     /// its head block is whole. The next [`poll_frame`](Self::poll_frame) returns it.
     pub fn release_partial(&mut self, frame_index: u32, need_head: bool) -> bool {

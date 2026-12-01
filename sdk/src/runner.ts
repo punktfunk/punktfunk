@@ -40,6 +40,7 @@ import {
 	grantedRoots,
 	optionalBinds,
 	type PluginManifest,
+	readGrants,
 	sandboxProbe,
 } from "./sandbox.js";
 import { reapAll } from "./reaper-macos.js";
@@ -344,18 +345,19 @@ export const runOneUnit = (
 
 /**
  * What a unit's sandbox reaches: the folders the operator granted, its ports on this computer,
- * and which of its optional folders exist ({@link optionalBinds}).
+ * and which of its optional folders exist ({@link optionalBinds}). `grants` is the grants file
+ * read once by the caller, so every unit of a tick reads one snapshot.
  */
-const grantKey = (config: string, unit: Unit): string => {
+const grantKey = (config: string, unit: Unit, grants: Record<string, unknown>): string => {
 	const id = unit.manifest?.id ?? unit.name;
-	const roots = grantedRoots(config, id);
+	const roots = grantedRoots(config, id, grants);
 	const paths = { home: os.homedir(), configDir: config };
 	const present = unit.manifest
 		? optionalBinds(unit.manifest, paths, roots)
 				.map((bind) => bind.path)
 				.filter((p) => fs.existsSync(p))
 		: [];
-	return JSON.stringify([roots, grantedPorts(config, id), present]);
+	return JSON.stringify([roots, grantedPorts(config, id, grants), present]);
 };
 
 /** Poll what each unit's sandbox reaches and replace only the supervisor whose access changed. */
@@ -366,13 +368,15 @@ const watchGrantChanges = (
 	options: RunnerOptions & { sandbox: "on" | "off" },
 	log: LogSink,
 ) => {
-	const grantKeys = new Map(units.map((unit) => [unit.name, grantKey(config, unit)]));
+	const first = readGrants(config);
+	const grantKeys = new Map(units.map((unit) => [unit.name, grantKey(config, unit, first)]));
 	return Effect.forever(
 		Effect.sleep(options.grantPollInterval ?? "2 seconds").pipe(
 			Effect.andThen(
 				Effect.gen(function* () {
+					const grants = readGrants(config);
 					for (const unit of units) {
-						const nextKey = grantKey(config, unit);
+						const nextKey = grantKey(config, unit, grants);
 						if (grantKeys.get(unit.name) === nextKey) continue;
 						const id = unit.manifest?.id ?? unit.name;
 						log(`[runner] ${id}: access changed — restarting`);

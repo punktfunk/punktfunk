@@ -136,6 +136,8 @@ enum Step {
     Frame,
     /// Queued for the loop to drain before the next frame.
     Ctl(Ctl),
+    /// A header cell stored, then an op queued, both before the same drain.
+    CellThen(usize, u64, Ctl),
 }
 
 #[derive(Default)]
@@ -171,6 +173,12 @@ impl FrameSource for ScriptedPool<'_> {
                 (Some((0, 0, st.taken)), 0)
             }
             Some(Step::Ctl(op)) => {
+                self.session.push_ctl(op);
+                signal(self.wake);
+                (None, 0)
+            }
+            Some(Step::CellThen(off, cell, op)) => {
+                self.mem.words64[off / 8].store(cell, Ordering::Relaxed);
                 self.session.push_ctl(op);
                 signal(self.wake);
                 (None, 0)
@@ -333,6 +341,44 @@ fn a_loss_during_a_wave_is_published_as_a_queued_wave() {
     assert_eq!(
         mem.word(offset_of!(AuHeader, encoder_state)),
         au::ENCODER_ENCODING
+    );
+}
+
+/// A floor the host stores in the header cell reaches the encoder with no ctl queued: the
+/// frames after the IDR reference the confirmed one. The session stamps that it reads the
+/// cells before any thread runs.
+#[test]
+fn a_floor_in_the_header_cell_reaches_the_encoder() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    assert_eq!(mem.word(offset_of!(AuHeader, reads_ack_cells)), 1);
+    let floor = au::ack_cell(Some((100, 0)));
+    mem.words64[offset_of!(AuHeader, reference_floor) / 8].store(floor, Ordering::Relaxed);
+    let (aus, _) = run(&mem, &session, FakeEncoder::new(WAVE), frames(3), true);
+    let acked = WHOLE | au::AU_RECOVERY_ANCHOR;
+    assert_eq!(aus, [(100, KEY), (101, acked), (102, acked)]);
+}
+
+/// An RFI picks its anchor against the floor stored before it, as the ctl path ordered them.
+/// This floor confirms none of the frames before the loss, so no anchor is left and a wave
+/// starts. Read after the RFI, the same floor would leave 102 as the anchor.
+#[test]
+fn an_rfi_sees_the_floor_stored_before_it() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let mut script = frames(4);
+    script.push(Step::CellThen(
+        offset_of!(AuHeader, reference_floor),
+        au::ack_cell(Some((110, 0))),
+        Ctl::InvalidateRefFrames(103, 103),
+    ));
+    script.extend(frames(1));
+    let (aus, _) = run(&mem, &session, FakeEncoder::new(WAVE), script, true);
+    assert_eq!(aus.len(), 5);
+    assert_eq!(
+        aus[4],
+        (104, POINT),
+        "a wave, not an anchor the floor rules out"
     );
 }
 

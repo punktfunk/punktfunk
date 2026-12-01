@@ -105,6 +105,12 @@ fn a_host_game_override_marks_the_row_it_sets() {
         let spec = row_spec(id, &ctx, &[], &none);
         assert!(!spec.dot && spec.note.is_none(), "{id:?} is the device's");
     }
+    // A new list without the override takes the note away.
+    let mut plain = library.shelf_for_test().1;
+    plain.retain(|g| g.id != crate::library::DESKTOP_ID);
+    plain[0].overrides = None;
+    library.set_games(&req, plain);
+    assert!(!row_spec(RowId::Resolution, &ctx, &[], &none).dot);
 }
 
 /// A preset's Aspect note names the pinned size's shape among this device's own, as the

@@ -351,6 +351,21 @@ pub fn prefix_diverged(shadow: &[u8], emitted: usize, seen: usize, full: &[u8]) 
     emitted > full.len() || (full.is_empty() && seen > 0) || shadow != &full[..emitted]
 }
 
+/// The finished AU's length, and its bytes past `emitted`: `None` when it disowns the emitted
+/// ones ([`prefix_diverged`]).
+pub fn unsent_tail(
+    shadow: &[u8],
+    emitted: usize,
+    seen: usize,
+    full: &[u8],
+) -> (usize, Option<Vec<u8>>) {
+    let owned = !prefix_diverged(shadow, emitted, seen, full);
+    (
+        full.len(),
+        owned.then(|| crate::au_pool::copied(&full[emitted..])),
+    )
+}
+
 /// Whether a doNotWait sample holds a new slice in `tail`, its bytes past the emitted ones.
 /// A driver counts the slices as it writes them, or reports none until the AU completes
 /// (R620) while the bytes still grow a whole slice at a time: `tail` then opens a NAL.
@@ -999,6 +1014,8 @@ mod tests {
             prefix_diverged(&[], 0, 4, &[]),
             "a sampled AU finished empty"
         );
+        assert_eq!(unsent_tail(&[1, 2], 2, 3, &full), (4, Some(vec![3, 4])));
+        assert_eq!(unsent_tail(&[1, 9], 2, 2, &full), (4, None));
     }
 
     #[test]

@@ -70,7 +70,10 @@ pub struct RingHeader {
     pub slot: u32,
     /// [`RING_FRAMES`].
     pub ring_frames: u32,
-    pub reserved: [u32; 11],
+    /// [`WAKES`] while the endpoint that opened the ring last signals [`wake_name`] after each
+    /// [`publish`], else 0. Endpoints write it; the seat host only reads it.
+    pub wakes: u32,
+    pub reserved: [u32; 10],
     /// Frames written since the section was created. Endpoints move it with [`publish`] after
     /// the frames; readers load it with Acquire.
     pub write_pos: u64,
@@ -78,12 +81,16 @@ pub struct RingHeader {
 }
 
 pub const WRITE_POS_OFFSET: usize = offset_of!(RingHeader, write_pos);
+/// [`RingHeader::wakes`] of a ring whose endpoints signal the wake event.
+pub const WAKES: u32 = 1;
+pub const WAKES_OFFSET: usize = offset_of!(RingHeader, wakes);
 /// Where frame 0 of the ring starts in the section.
 pub const RING_OFFSET: usize = size_of::<RingHeader>();
 pub const SECTION_BYTES: usize = RING_OFFSET + RING_FRAMES as usize * FRAME_BYTES;
 
 const _: () = assert!(size_of::<RingHeader>() == 128);
 const _: () = assert!(WRITE_POS_OFFSET == 64);
+const _: () = assert!(WAKES_OFFSET == 20);
 const _: () = assert!(RING_FRAMES.is_power_of_two());
 
 impl RingHeader {
@@ -121,6 +128,13 @@ pub fn presence_name(session: u32, slot: u8) -> alloc::string::String {
 #[must_use]
 pub fn ring_name(session: u32, slot: u8) -> alloc::string::String {
     alloc::format!("Global\\punktfunk-seat-pad-{session}-{slot}-pcm")
+}
+
+/// `Global\punktfunk-seat-pad-<session>-<slot>-wake`: an auto-reset event the seat host creates
+/// with the ring, so its reader can sleep until an endpoint publishes.
+#[must_use]
+pub fn wake_name(session: u32, slot: u8) -> alloc::string::String {
+    alloc::format!("Global\\punktfunk-seat-pad-{session}-{slot}-wake")
 }
 
 /// The slot's bare endpoint GUID. AudioEndpointBuilder prefixes `{3.0.0.<session hex>}.`.
@@ -221,6 +235,7 @@ mod tests {
             "Global\\punktfunk-seat-pad-5-2-present"
         );
         assert_eq!(ring_name(5, 2), "Global\\punktfunk-seat-pad-5-2-pcm");
+        assert_eq!(wake_name(5, 2), "Global\\punktfunk-seat-pad-5-2-wake");
     }
 
     #[test]

@@ -132,9 +132,10 @@ pub fn surround_params(layout: &OpusLayout, high_quality: bool) -> String {
 }
 
 /// GF(2⁸) multiply, reduction poly 0x11d (nanors/oblas on both wire ends).
-fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+const fn gf_mul(mut a: u8, mut b: u8) -> u8 {
     let mut p = 0u8;
-    for _ in 0..8 {
+    let mut bit = 0;
+    while bit < 8 {
         if b & 1 != 0 {
             p ^= a;
         }
@@ -144,13 +145,34 @@ fn gf_mul(mut a: u8, mut b: u8) -> u8 {
             a ^= 0x1d;
         }
         b >>= 1;
+        bit += 1;
     }
     p
 }
 
+/// `FEC_MUL[j][i][d] == gf_mul(FEC_MATRIX[j][i], d)`, built at compile time (2 KiB).
+const FEC_MUL: [[[u8; 256]; FEC_DATA_SHARDS]; FEC_PARITY_SHARDS] = {
+    let mut t = [[[0u8; 256]; FEC_DATA_SHARDS]; FEC_PARITY_SHARDS];
+    let mut j = 0;
+    while j < FEC_PARITY_SHARDS {
+        let mut i = 0;
+        while i < FEC_DATA_SHARDS {
+            let mut d = 0;
+            while d < 256 {
+                t[j][i][d] = gf_mul(FEC_MATRIX[j][i], d as u8);
+                d += 1;
+            }
+            i += 1;
+        }
+        j += 1;
+    }
+    t
+};
+
 /// RS(4,2) over one aligned block of encrypted payloads, matching nanors
-/// `reed_solomon_encode` with [`FEC_MATRIX`]. Unequal shard lengths return `None`
-/// and skip the block — FEC is opportunistic, so that only costs recovery.
+/// `reed_solomon_encode` with [`FEC_MATRIX`], through the [`FEC_MUL`] table. Unequal
+/// shard lengths return `None` and skip the block — FEC is opportunistic, so that only
+/// costs recovery.
 fn audio_parity(data: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
     debug_assert_eq!(data.len(), FEC_DATA_SHARDS);
     let len = data[0].len();
@@ -158,11 +180,10 @@ fn audio_parity(data: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
         return None;
     }
     let mut parity = vec![vec![0u8; len]; FEC_PARITY_SHARDS];
-    for (j, row) in FEC_MATRIX.iter().enumerate() {
-        for (i, shard) in data.iter().enumerate() {
-            let coef = row[i];
-            for (p, &d) in parity[j].iter_mut().zip(shard.iter()) {
-                *p ^= gf_mul(coef, d);
+    for (out, row) in parity.iter_mut().zip(&FEC_MUL) {
+        for (shard, mul) in data.iter().zip(row) {
+            for (p, &d) in out.iter_mut().zip(shard.iter()) {
+                *p ^= mul[d as usize];
             }
         }
     }
@@ -462,6 +483,8 @@ fn audio_body(
         let frame_in = samples_per_channel * cap_ch;
         clock.chunk(chunk.len(), Instant::now());
         acc.extend_from_slice(&chunk);
+        // Back to the capturer, which refills it on its realtime callback instead of allocating.
+        lease.recycle(chunk);
         // The stop is read per frame: with a standing backlog this loop need never empty `acc`.
         while acc.len() >= frame_in && !stopped() {
             let mut frame = pad_channels(acc.drain(..frame_in), cap_ch, layout.channels.into());
@@ -532,6 +555,7 @@ fn audio_body(
             {
                 clock.chunk(c.len(), now);
                 acc.extend_from_slice(&c);
+                lease.recycle(c);
             }
             if !lease.is_live() {
                 break;

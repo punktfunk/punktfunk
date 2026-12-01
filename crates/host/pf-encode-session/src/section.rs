@@ -172,6 +172,10 @@ impl AuSection {
         self.u64_at(off).store(v, Ordering::Relaxed);
     }
 
+    pub fn load_u64(&self, off: usize) -> u64 {
+        self.u64_at(off).load(Ordering::Relaxed)
+    }
+
     pub fn add_u32(&self, off: usize, n: u32) -> u32 {
         self.u32_at(off).fetch_add(n, Ordering::Relaxed) + n
     }
@@ -257,6 +261,9 @@ impl EncodeSession {
         section.store_u32(offset_of!(AuHeader, generation), generation);
         section.store_u32(offset_of!(AuHeader, wire_seq_base), request.wire_seq_base);
         section.store_u32(offset_of!(AuHeader, encoder_state), au::ENCODER_CLOSED);
+        // Before the thread starts and the open reply goes, so the host never sends a floor op
+        // that the cells would then overtake.
+        section.store_u32(offset_of!(AuHeader, reads_ack_cells), 1);
         Self {
             request,
             section,

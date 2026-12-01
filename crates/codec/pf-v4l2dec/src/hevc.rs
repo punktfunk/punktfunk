@@ -40,9 +40,9 @@ pub const UNUSED: u8 = 0xff;
 
 const START_CODE: [u8; 3] = [0, 0, 1];
 
-/// Everything one decode request carries.
+/// Everything one decode request carries. The slice data borrows the access unit.
 #[derive(Debug, Clone)]
-pub struct Request {
+pub struct Request<'a> {
     pub sps: V4l2CtrlHevcSps,
     pub pps: V4l2CtrlHevcPps,
     pub decode: V4l2CtrlHevcDecodeParams,
@@ -54,8 +54,9 @@ pub struct Request {
     pub entry_points: Vec<u32>,
     pub st_rps: Vec<V4l2CtrlHevcExtSpsStRps>,
     pub lt_rps: Vec<V4l2CtrlHevcExtSpsLtRps>,
-    /// The slices as the driver reads them, back to back.
-    pub data: Vec<u8>,
+    /// The slices as the driver reads them, in pieces to be written back to back: each
+    /// slice's start code when the driver wants one, then its NAL unit.
+    pub data: Vec<&'a [u8]>,
 }
 
 /// Why a plan cannot be expressed as stateless controls.
@@ -117,13 +118,13 @@ impl std::error::Error for FillError {}
 
 /// Convert one planned access unit. `timestamp_of` answers with the CAPTURE
 /// timestamp (ns) of a stored picture; `annex_b` prefixes each slice with a
-/// start code, for drivers that want one.
-pub fn fill(
+/// start code, for drivers that want one. The request's data borrows `au`.
+pub fn fill<'a>(
     plan: &AuPlan,
-    au: &[u8],
+    au: &'a [u8],
     timestamp_of: impl Fn(PicId) -> Option<u64>,
     annex_b: bool,
-) -> Result<Request, FillError> {
+) -> Result<Request<'a>, FillError> {
     if plan.slices.is_empty() {
         return Err(FillError::NoSlices);
     }
@@ -177,7 +178,7 @@ pub fn fill(
 
     let mut slices = Vec::with_capacity(plan.slices.len());
     let mut entry_points = Vec::new();
-    let mut data = Vec::with_capacity(au.len() + plan.slices.len() * START_CODE.len());
+    let mut data: Vec<&[u8]> = Vec::with_capacity(plan.slices.len() * 2);
     for (index, sp) in plan.slices.iter().enumerate() {
         let hdr = &sp.header;
         let nal = au
@@ -192,9 +193,9 @@ pub fn fill(
         }
         let prefix = if annex_b { START_CODE.len() } else { 0 };
         if annex_b {
-            data.extend_from_slice(&START_CODE);
+            data.push(&START_CODE);
         }
-        data.extend_from_slice(nal);
+        data.push(nal);
 
         let mut rec = V4l2CtrlHevcSliceParams {
             bit_size: ((prefix + nal.len()) * 8) as u32,
@@ -722,12 +723,13 @@ mod tests {
                 let req = fill(&plan, au, |id| Some(id * 1000), annex_b)
                     .unwrap_or_else(|e| panic!("AU {index}: {e}"));
                 assert_eq!(req.slices.len(), plan.slices.len());
+                let data = req.data.concat();
                 let total: u32 = req.slices.iter().map(|s| s.bit_size).sum();
-                assert_eq!(total as usize, req.data.len() * 8);
+                assert_eq!(total as usize, data.len() * 8);
                 let mut at = 0usize;
                 for (n, (rec, sp)) in req.slices.iter().zip(&plan.slices).enumerate() {
                     let bytes = (rec.bit_size / 8) as usize;
-                    let slice = &req.data[at..at + bytes];
+                    let slice = &data[at..at + bytes];
                     let nal = if annex_b {
                         assert_eq!(&slice[..3], [0, 0, 1], "AU {index} slice {n}");
                         &slice[3..]

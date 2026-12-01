@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -62,7 +63,28 @@ class DeviceGyro(
         }
     }.getOrNull()
 
+    private val displayManager: DisplayManager? = context.getSystemService(DisplayManager::class.java)
+
+    /**
+     * [display]'s rotation, read on the sensor thread before the first sample and again on each
+     * display change. [Display.getRotation] is a binder call on API 28-29, too slow per sample.
+     */
+    private var rotation = Surface.ROTATION_0
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+
+        override fun onDisplayRemoved(displayId: Int) {}
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == display?.displayId) readRotation()
+        }
+    }
+
     private val thread = HandlerThread("pf-phone-gyro")
+
+    /** One remapped sample, reused: the sensor thread is its only user. */
+    private val sample = FloatArray(3)
 
     /** Latest converted accel, paired with each gyro send (the wire fuses both per sample). */
     private val lastAccel = intArrayOf(0, Gamepad.MOTION_ACCEL_LSB_PER_G, 0)
@@ -76,6 +98,8 @@ class DeviceGyro(
         val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return
         thread.start()
         val h = Handler(thread.looper)
+        displayManager?.registerDisplayListener(displayListener, h)
+        h.post(::readRotation)
         // ~200 Hz requested (the framework clamps to what the hardware offers), zero report
         // latency: batching is poison for gyro aim.
         sm.registerListener(this, gyro, SAMPLING_PERIOD_US, 0, h)
@@ -91,6 +115,7 @@ class DeviceGyro(
      */
     fun stop() {
         sensorManager?.unregisterListener(this)
+        displayManager?.unregisterDisplayListener(displayListener)
         thread.quitSafely()
         runCatching { thread.join() }
         if (wasWriting) {
@@ -99,11 +124,14 @@ class DeviceGyro(
         }
     }
 
+    private fun readRotation() {
+        rotation = display?.rotation ?: Surface.ROTATION_0
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
-        val rotation = display?.rotation ?: Surface.ROTATION_0
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
-                val v = remap(rotation, event.values[0], event.values[1], event.values[2])
+                val v = remap(rotation, event.values[0], event.values[1], event.values[2], sample)
                 for (i in 0..2) lastAccel[i] = Gamepad.motionAccelWire(v[i])
             }
             Sensor.TYPE_GYROSCOPE -> {
@@ -122,7 +150,7 @@ class DeviceGyro(
                     return
                 }
                 wasWriting = true
-                val v = remap(rotation, event.values[0], event.values[1], event.values[2])
+                val v = remap(rotation, event.values[0], event.values[1], event.values[2], sample)
                 NativeBridge.nativeSendPadMotion(
                     handle, 0,
                     Gamepad.motionGyroWire(v[0]),
@@ -163,13 +191,29 @@ class DeviceGyro(
          * ([Surface].ROTATION_*). Sensors report in the natural-portrait frame (+x right edge,
          * +y top, +z out of the screen); the controller frame keeps +z (the screen always faces
          * the player) and rotates x/y to mean "player's right" and "player's up". ROTATION_90 =
-         * the device physically turned counter-clockwise, top to the player's LEFT.
+         * the device physically turned counter-clockwise, top to the player's LEFT. Writes into
+         * [out] and returns it.
          */
-        fun remap(rotation: Int, x: Float, y: Float, z: Float): FloatArray = when (rotation) {
-            Surface.ROTATION_90 -> floatArrayOf(-y, x, z) // top left: right = bottom, up = +x
-            Surface.ROTATION_270 -> floatArrayOf(y, -x, z) // top right: right = top, up = −x
-            Surface.ROTATION_180 -> floatArrayOf(-x, -y, z)
-            else -> floatArrayOf(x, y, z)
+        fun remap(
+            rotation: Int,
+            x: Float,
+            y: Float,
+            z: Float,
+            out: FloatArray = FloatArray(3),
+        ): FloatArray {
+            when (rotation) {
+                Surface.ROTATION_90 -> out.put(-y, x, z) // top left: right = bottom, up = +x
+                Surface.ROTATION_270 -> out.put(y, -x, z) // top right: right = top, up = −x
+                Surface.ROTATION_180 -> out.put(-x, -y, z)
+                else -> out.put(x, y, z)
+            }
+            return out
+        }
+
+        private fun FloatArray.put(x: Float, y: Float, z: Float) {
+            this[0] = x
+            this[1] = y
+            this[2] = z
         }
     }
 }

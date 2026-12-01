@@ -456,10 +456,10 @@ impl XDisplay {
         d
     }
 
-    /// Drain this display's events, take a resized root, re-read the gamescope atoms when
-    /// one changed (or on `resync`), then poll the pointer. `true` when it moved since the
-    /// last poll; an I/O error marks the display dead.
-    fn pump(&mut self, resync: bool) -> bool {
+    /// Drain this display's events, take a resized root, and re-read the gamescope atoms
+    /// when one changed (or on `resync`). No round trip unless an atom is re-read; an I/O
+    /// error marks the display dead.
+    fn drain(&mut self, resync: bool) {
         // CursorNotify = shape changed. PropertyNotify on either gamescope atom
         // = a new verdict or focus (the root has many properties).
         let mut need_feedback = resync;
@@ -484,6 +484,11 @@ impl XDisplay {
         if need_feedback && !self.dead {
             self.resync_gamescope_atoms();
         }
+    }
+
+    /// Read the pointer: one round trip. `true` when it moved since the last read; an I/O
+    /// error marks the display dead.
+    fn poll_pointer(&mut self) -> bool {
         match fetch_pointer(&self.conn, self.root) {
             Ok(p) if p.same_screen => {
                 let pos = (i32::from(p.root_x), i32::from(p.root_y));
@@ -573,21 +578,9 @@ fn run(
             rediscover(&mut displays, &targets, false);
         }
 
-        // Pointer motion is the fallback focus signal when no display publishes
-        // a cursor verdict.
-        let mut active_moved = false;
-        let mut other_moved: Option<usize> = None;
-        for (i, d) in displays.iter_mut().enumerate() {
-            if d.dead || !d.pump(resync) {
-                continue;
-            }
-            if i == active {
-                active_moved = true;
-            } else if other_moved.is_none() {
-                other_moved = Some(i);
-            }
+        for d in displays.iter_mut().filter(|d| !d.dead) {
+            d.drain(resync);
         }
-
         let states: Vec<(bool, Option<bool>)> =
             displays.iter().map(|d| (d.dead, d.gs_visible)).collect();
         let focus = focus_index(
@@ -596,6 +589,23 @@ fn run(
                 .map(|d| (d.dead, d.name.as_str(), d.mouse_focus.as_deref()))
                 .collect::<Vec<_>>(),
         );
+        // A focus or a verdict picks the display, and only its pointer is read. With
+        // neither, every pointer is read: motion is the fallback focus signal.
+        let decided = focus.is_some() || states.iter().any(|&(dead, v)| !dead && v.is_some());
+        let mut active_moved = false;
+        let mut other_moved: Option<usize> = None;
+        if !decided {
+            for (i, d) in displays.iter_mut().enumerate() {
+                if d.dead || !d.poll_pointer() {
+                    continue;
+                }
+                if i == active {
+                    active_moved = true;
+                } else if other_moved.is_none() {
+                    other_moved = Some(i);
+                }
+            }
+        }
         let hidden_by_gamescope;
         (active, hidden_by_gamescope) =
             pick_active(&states, focus, active, active_moved, other_moved);
@@ -607,6 +617,15 @@ fn run(
                     continue;
                 }
             }
+        }
+        if decided {
+            // An unread position goes stale: a later motion tick must not take it for a move.
+            for (i, d) in displays.iter_mut().enumerate() {
+                if i != active {
+                    d.last_pos = None;
+                }
+            }
+            displays[active].poll_pointer();
         }
 
         if displays[active].need_shape {

@@ -19,7 +19,6 @@
 use super::capture_policy::{CaptureStats, FightDamper, FIGHT_BACKOFF};
 use super::{audio_control, voice_route, wiring_plan, AudioCapturer, SAMPLE_RATE};
 use anyhow::{anyhow, Context, Result};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -874,12 +873,14 @@ fn converge_default(
     }
 }
 
-/// Reads every ready packet into `bytes`, zeroing SILENT ones, and scores holes and empty
-/// reads. `true` when any packet was ready. `scratch` is the reused packet buffer: a release
-/// failure on a lost device comes back as `Err`, where the deque read panics.
+/// Appends every ready packet to `samples` as `f32`, silence for a SILENT one, and scores
+/// holes and empty reads. `true` when any packet was ready. `scratch` is the reused packet
+/// buffer, read with `read_from_device`: a release failure on a lost device comes back as
+/// `Err`, where `read_from_device_to_deque` panics. A packet holds whole frames, so `samples`
+/// does too.
 fn read_packets(
     capture: &wasapi::AudioCaptureClient,
-    bytes: &mut VecDeque<u8>,
+    samples: &mut Vec<f32>,
     scratch: &mut Vec<u8>,
     block_align: usize,
     gaps: &mut LoopbackGaps,
@@ -891,15 +892,12 @@ fn read_packets(
             Ok(Some(0)) | Ok(None) => return Ok(saw),
             Ok(Some(n)) => {
                 saw = true;
-                let before = bytes.len();
                 scratch.resize(n as usize * block_align, 0);
                 let (read, info) = capture.read_from_device(scratch).context("read loopback")?;
-                bytes.extend(&scratch[..read as usize * block_align]);
+                let packet = &scratch[..read as usize * block_align];
                 // WASAPI: a SILENT packet's data is not defined; it is silence.
-                if info.flags.silent {
-                    bytes.range_mut(before..).for_each(|b| *b = 0);
-                }
-                let frames = ((bytes.len() - before) / block_align) as u64;
+                append_f32(samples, packet, info.flags.silent);
+                let frames = (packet.len() / block_align) as u64;
                 if frames == 0 {
                     // Packet-ready then zero frames: a spinning tap looks like a quiet desktop.
                     stats.missed_dequeues += 1;
@@ -915,6 +913,19 @@ fn read_packets(
             }
             Err(e) => return Err(anyhow!("get_next_packet_size: {e}")),
         }
+    }
+}
+
+/// `packet`'s little-endian `f32` samples onto `out`, or as many zeros when it is `silent`.
+pub(super) fn append_f32(out: &mut Vec<f32>, packet: &[u8], silent: bool) {
+    if silent {
+        out.resize(out.len() + packet.len() / 4, 0.0);
+    } else {
+        out.extend(
+            packet
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+        );
     }
 }
 
@@ -942,7 +953,7 @@ fn run_loop(
 
     // 4 bytes per f32 sample, interleaved.
     let block_align = channels as usize * 4;
-    let mut bytes: VecDeque<u8> = VecDeque::new();
+    let mut samples: Vec<f32> = Vec::new();
     let mut scratch: Vec<u8> = Vec::new();
     let mut last_fp_check = Instant::now();
     // 30 s with zero packets: a broken loopback looks like a quiet desktop. Info, not warn —
@@ -970,7 +981,7 @@ fn run_loop(
         voice.tick();
         saw_packets |= read_packets(
             &opened.capture,
-            &mut bytes,
+            &mut samples,
             &mut scratch,
             block_align,
             &mut gaps,
@@ -991,13 +1002,8 @@ fn run_loop(
                      audio_output_mode = host_and_client to prefer real hardware)");
             }
         }
-        let whole = (bytes.len() / block_align) * block_align;
-        if whole > 0 {
-            let raw: Vec<u8> = bytes.drain(..whole).collect();
-            let mut samples = Vec::with_capacity(whole / 4);
-            for c in raw.chunks_exact(4) {
-                samples.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-            }
+        if !samples.is_empty() {
+            let samples = std::mem::take(&mut samples);
             stats.observe(&samples, channels);
             if let Some(p) = playthrough.as_mut() {
                 p.write(&samples);

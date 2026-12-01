@@ -37,6 +37,8 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.models.ActiveSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -96,6 +98,7 @@ internal fun LibraryTab(
     }
 
     // Which hosts answer, and what each has up: the Desktops row. Blocked UDP would only time out.
+    // Every host is asked at once, so one that is off costs the lap one timeout, not one each.
     var online by remember { mutableStateOf(emptySet<String>()) }
     var playing by remember { mutableStateOf(emptyMap<String, String>()) }
     val services = remember { HostServices(store, JniHostNative(context)) }
@@ -106,16 +109,21 @@ internal fun LibraryTab(
         while (true) {
             // The laps wait while the app is away.
             lifecycle?.withStarted {}
-            val up = withContext(Dispatchers.IO) { hosts.filter { services.answers(it, null, 1_500) } }
+            val up = withContext(Dispatchers.IO) {
+                hosts.map { host -> async { host.takeIf { services.answers(host, null, 1_500) } } }
+                    .awaitAll().filterNotNull()
+            }
             online = up.map { it.id }.toSet()
             if (identity != null) {
                 playing = withContext(Dispatchers.IO) {
-                    up.mapNotNull { host ->
-                        LibraryClient.fetchRunning(
-                            host.address, host.effectiveMgmtPort, identity.certPem, identity.privateKeyPem,
-                            host.fpHex, host.port,
-                        ).firstOrNull { it.isUp }?.title?.let { host.id to it }
-                    }.toMap()
+                    up.map { host ->
+                        async {
+                            LibraryClient.fetchRunning(
+                                host.address, host.effectiveMgmtPort, identity.certPem, identity.privateKeyPem,
+                                host.fpHex, host.port,
+                            ).firstOrNull { it.isUp }?.title?.let { host.id to it }
+                        }
+                    }.awaitAll().filterNotNull().toMap()
                 }
             }
             delay(PRESENCE_LAP_MS)

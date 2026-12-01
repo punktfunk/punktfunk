@@ -126,6 +126,8 @@ pub struct NativePairing {
     /// Fingerprint (lowercased) → live-session channel. Senders stay after unpair so a
     /// late subscriber cannot race a close; a re-pair publishes on the same channel.
     access_watch: Mutex<HashMap<String, watch::Sender<AccessState>>>,
+    /// Woken by each [`Self::subscribe`], so a seat host's box watch republishes at once.
+    subscribe_wake: tokio::sync::Notify,
     /// Live session counts plus last-out generation, keyed by lowercased fingerprint.
     /// Every admitted session counts; only a "this session" record reads the total.
     live: Mutex<Live>,
@@ -183,6 +185,7 @@ impl NativePairing {
             store,
             approval: approval::ApprovalQueue::new(),
             access_watch: Mutex::new(HashMap::new()),
+            subscribe_wake: tokio::sync::Notify::new(),
             live: Mutex::new(Live {
                 counts: HashMap::new(),
                 last_out: HashMap::new(),
@@ -421,12 +424,25 @@ impl NativePairing {
     }
 
     /// Subscribe to this fingerprint's access. Current value is the state now (unpaired ⇒
-    /// already `revoked`); later pair/edit/unpair arrive as change notifications.
+    /// already `revoked`), read from the store first: a seat host's box watch skips its
+    /// republish while nobody listens. Later pair/edit/unpair arrive as change notifications,
+    /// and the wake moves the box watch to its 1 s cadence ([`Self::subscribed`]).
     pub fn subscribe(&self, fp_hex: &str) -> watch::Receiver<AccessState> {
-        let mut map = self.access_watch.lock().unwrap();
-        map.entry(fp_hex.to_ascii_lowercase())
-            .or_insert_with(|| watch::channel(self.current_state(fp_hex)).0)
-            .subscribe()
+        self.publish_current(fp_hex);
+        let rx = self.access_watch.lock().unwrap()[&fp_hex.to_ascii_lowercase()].subscribe();
+        self.subscribe_wake.notify_one();
+        rx
+    }
+
+    /// Resolves after the next [`Self::subscribe`], or at once if one came since the last wait.
+    pub async fn subscribed(&self) {
+        self.subscribe_wake.notified().await;
+    }
+
+    /// Whether a session or a stream still listens to any fingerprint's access.
+    pub fn watched(&self) -> bool {
+        let map = self.access_watch.lock().unwrap();
+        map.values().any(|tx| tx.receiver_count() > 0)
     }
 
     fn current_state(&self, fp_hex: &str) -> AccessState {
@@ -469,9 +485,10 @@ impl NativePairing {
 
     /// Publishes every watched fingerprint from the store as it is now. A seat host's store is
     /// the box's file, so its edits arrive here and not through a mutator. A file that is missing
-    /// or garbled says nothing, so a glitch in the copy doesn't end every session.
+    /// or garbled says nothing, so a glitch in the copy doesn't end every session. With nobody
+    /// listening the file is not read.
     pub fn republish_watched(&self) {
-        if !self.store.readable() {
+        if !self.watched() || !self.store.readable() {
             return;
         }
         let watched: Vec<String> = self.access_watch.lock().unwrap().keys().cloned().collect();
@@ -1729,6 +1746,22 @@ mod tests {
         assert_eq!(np.list().len(), 1, "the row survives for the console");
     }
 
+    /// The box watch idles while nobody listens, and a subscriber wakes it at once.
+    #[tokio::test]
+    async fn a_subscriber_wakes_the_box_watch() {
+        let (_temp, p) = temp();
+        let np = NativePairing::load_with(Some(p), None, false).unwrap();
+        np.add("Watched Device", "ab12").unwrap();
+        assert!(!np.watched(), "a mutation alone leaves nobody listening");
+        let rx = np.subscribe("ab12");
+        assert!(np.watched());
+        tokio::time::timeout(std::time::Duration::from_secs(1), np.subscribed())
+            .await
+            .expect("the subscribe is remembered for the next wait");
+        drop(rx);
+        assert!(!np.watched());
+    }
+
     /// A store that smuggles reserved bits cannot feed them into enforcement:
     /// `effective()` and the watch mask with GRANT_ALL on read.
     #[test]
@@ -1889,6 +1922,33 @@ mod tests {
         stamp(10);
         seat.republish_watched();
         assert!(rx.borrow().revoked);
+    }
+
+    /// A device that reconnects after the box extended its grant while nobody listened gets the
+    /// new deadline, not the one its last session ended on.
+    #[test]
+    fn a_seat_subscriber_reads_the_boxes_edit_made_while_nobody_listened() {
+        let (_temp, p) = temp();
+        let box_np = NativePairing::load_with(Some(p.clone()), None, false).unwrap();
+        box_np.add("Living Room", "ee77").unwrap();
+        let seat = NativePairing::with_store(store::TrustStore::at(p.clone(), true), None, false);
+        let access = |expires_unix| Access {
+            grants: GRANT_ALL,
+            expires_unix: Some(expires_unix),
+            until_disconnect: false,
+        };
+        let (ended, extended) = (wall_now() + 60, wall_now() + 7200);
+        box_np.set_access("ee77", access(ended)).unwrap();
+        later_mtime(&p, 5);
+        drop(seat.subscribe("ee77"));
+
+        box_np.set_access("ee77", access(extended)).unwrap();
+        later_mtime(&p, 10);
+        seat.republish_watched();
+        assert_eq!(
+            seat.subscribe("ee77").borrow().deadline_unix,
+            Some(extended)
+        );
     }
 
     /// Absent Moonlight record = ungoverned full control (the GameStream cert list is

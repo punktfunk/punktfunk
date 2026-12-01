@@ -122,14 +122,23 @@ impl Shell {
         Ok(true)
     }
 
-    /// The 1 Hz close: the HUD window, the adaptive slot margin, and the presenter line.
+    /// The 1 Hz close: the HUD window, the adaptive slot margin, the presenter line, and the
+    /// running cache the ring's End game reads.
     fn close_present_window(&mut self, st: &mut StreamState) {
+        if let Some(c) = &st.connector {
+            // TTL-gated: this asks the host only when the last answer has expired.
+            pf_client_core::library::refresh_running(
+                &st.params.host,
+                c.mgmt_port(),
+                st.params.port,
+                &st.fp_hex,
+            );
+        }
         let [import, submit, fence, acquire, queue_present] = st.win.take_timings();
         // Drained once per window and shared by the HUD and the log line — a
         // second `take_counters` would read zeros.
         let (replaced, q_drop) = st.store.take_counters();
         let (gated, forced) = st.gate.take_counters();
-        let forwarded = st.forwarder_drops.swap(0, Ordering::Relaxed);
         let cadence_err = hud::Summary::of(&mut st.win.cadence_err_us);
         st.win.cadence_err_us.clear();
         let grid_err = hud::Summary::of(&mut st.win.grid_err_us);
@@ -155,7 +164,6 @@ impl Shell {
             q_drop,
             gated,
             forced,
-            forwarded,
             scanout,
         };
         let (pace_ms, latch_ms) = close_window(
@@ -220,7 +228,6 @@ impl Shell {
                 scanout = ?present.scanout,
                 replaced,
                 q_drop,
-                forwarded = present.forwarded,
                 repeats = st.win.repeats,
                 // Loop passes this second: far above the frame rate is a spin.
                 ticks = st.win.ticks,
@@ -378,7 +385,7 @@ impl StreamState {
     /// plane-ring retirement assumes the newest-wins hand-off, and all-intra frames
     /// make buffering moot.
     pub(super) fn intake(&mut self) {
-        while let Ok(f) = self.frames.try_recv() {
+        while let Some(f) = self.frames.try_recv() {
             let repeat = f.repeat;
             self.win.repeats += u32::from(repeat);
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
@@ -1028,8 +1035,6 @@ pub(super) struct PresentCounters {
     pub(super) q_drop: u32,
     pub(super) gated: u32,
     pub(super) forced: u32,
-    /// Wake-forwarder displacements: the loop stalled two frame intervals.
-    pub(super) forwarded: u32,
     /// (flipped without a copy, shown) this window, by the compositor's own word; `None`
     /// where it never says (KWin before 6.8 once the native lane retires, Windows, macOS).
     pub(super) scanout: Option<(u32, u32)>,
@@ -1047,14 +1052,10 @@ pub(super) fn close_window(
     let Some(c) = st.connector.clone() else {
         return (0.0, 0.0);
     };
-    // Replaced before display, dropped from a full smoothing queue, or displaced in the
-    // wake forwarder: decoded, never shown.
-    c.hud().note_skipped(
-        replaced
-            .saturating_add(present.q_drop)
-            .saturating_add(present.forwarded),
-        0,
-    );
+    // Replaced before display or dropped from a full smoothing queue: decoded, never shown.
+    // The pump counts what its own channel displaced.
+    c.hud()
+        .note_skipped(replaced.saturating_add(present.q_drop), 0);
     let mut snap = c.hud_snapshot();
     snap.picture = st.last_video;
     snap.decoder = st.facts.decoder.to_string();
@@ -1139,7 +1140,6 @@ pub(super) fn desktop_extras(
         }
         for (name, n) in [
             ("qdrop", p.q_drop),
-            ("fwd", p.forwarded),
             ("gated", p.gated),
             ("forced", p.forced),
         ] {
@@ -1316,7 +1316,6 @@ mod tests {
             q_drop: 0,
             gated: 0,
             forced: 0,
-            forwarded: 0,
             scanout: None,
         }
     }

@@ -75,19 +75,30 @@ pub(crate) async fn stats_capture_status(State(st): State<Arc<MgmtState>>) -> Js
     Json(st.stats.status())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct LiveQuery {
+    tail: Option<u32>,
+}
+
 #[utoipa::path(
     get,
     path = "/stats/capture/live",
     tag = "stats",
     operation_id = "statsCaptureLive",
+    params(
+        ("tail" = Option<u32>, Query, description = "Only the newest this many samples. `meta.sample_count` stays the whole count. Every sample when absent"),
+    ),
     responses(
         (status = OK, description = "The in-progress capture (meta + samples so far)", body = Capture),
         (status = NOT_FOUND, description = "No capture is currently recording", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn stats_capture_live(State(st): State<Arc<MgmtState>>) -> Response {
-    match st.stats.live_snapshot() {
+pub(crate) async fn stats_capture_live(
+    State(st): State<Arc<MgmtState>>,
+    Query(q): Query<LiveQuery>,
+) -> Response {
+    match st.stats.live_snapshot(q.tail.map(|n| n as usize)) {
         Some(capture) => Json(capture).into_response(),
         None => api_error(StatusCode::NOT_FOUND, "no capture is currently recording"),
     }
@@ -106,10 +117,12 @@ pub(crate) async fn stats_capture_live(State(st): State<Arc<MgmtState>>) -> Resp
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
     )
 )]
-pub(crate) async fn stats_recordings_list(
-    State(st): State<Arc<MgmtState>>,
-) -> Json<Vec<CaptureMeta>> {
-    Json(st.stats.list())
+pub(crate) async fn stats_recordings_list(State(st): State<Arc<MgmtState>>) -> Response {
+    let stats = st.stats.clone();
+    match blocking("recording_list", move || stats.list()).await {
+        Ok(list) => Json(list).into_response(),
+        Err(stopped) => stopped,
+    }
 }
 
 #[utoipa::path(

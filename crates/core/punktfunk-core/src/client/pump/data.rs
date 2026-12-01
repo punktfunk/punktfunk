@@ -73,6 +73,12 @@ pub(super) struct DataPump {
 const HOLD_FOR: Duration = Duration::from_millis(250);
 /// Frames that wait at most. 16 is 67 ms at 240 Hz, longer than the paths' skew.
 const HOLD_MAX: usize = 16;
+/// The pump's wait on an idle wire while a timer it serves is armed ([`DataPump::timer_armed`]).
+const ARMED_WAIT: Duration = Duration::from_millis(1);
+/// The wait with none armed. A datagram wakes the pump at once, and so does another thread
+/// arming a timer ([`ClientShared::wake_pump`]). What comes due meanwhile on the pump's own
+/// clock is the 750 ms report window and the 100 ms socket sample.
+const IDLE_WAIT: Duration = Duration::from_millis(8);
 
 /// What one pump run carries from iteration to iteration.
 struct PumpLoop {
@@ -175,7 +181,8 @@ impl PerfWindow {
 
 impl DataPump {
     /// Poll the session until shutdown or a session error: feed the driver,
-    /// send what it asks for, close its windows, and queue frames.
+    /// send what it asks for, close its windows, and queue frames. Between datagrams it
+    /// waits [`ARMED_WAIT`] while a timer is armed, else [`IDLE_WAIT`].
     pub(super) fn run(mut self) {
         pin_thread_user_interactive(); // frame channel → user-interactive video pump
         register_hot_tid(&self.shared.hot_tids); // UDP receive + FEC reassembly
@@ -248,9 +255,14 @@ impl DataPump {
             }
             match polled {
                 Ok(frame) => self.on_frame(&mut lp, frame, clock_offset_ns, probe_active),
-                // Idle wire: a datagram wakes this at once; 1 ms bounds the timers above.
+                // Idle wire: a datagram wakes this at once.
                 Err(PunktfunkError::NoFrame) => {
-                    if self.session.wait_packets(Duration::from_millis(1)).is_err() {
+                    let wait = if self.timer_armed(probe_active, &lp.feed.driver) {
+                        ARMED_WAIT
+                    } else {
+                        IDLE_WAIT
+                    };
+                    if self.session.wait_packets(wait).is_err() {
                         break;
                     }
                 }
@@ -260,6 +272,25 @@ impl DataPump {
         // Wake a consumer blocked in `next_frame` with Closed, not a timeout.
         self.shared.frames.close();
         self.shared.screens.close();
+    }
+
+    /// Whether a timer the loop above serves is armed: a probe or ramp, a frame waiting for its
+    /// config or its head, a partial released for the next poll, a frame drop the recovery
+    /// tick has not seen, a NACK hold, an open ask, a recovery freeze or deferred RFI, or a
+    /// further screen. Each can come due before the next datagram; the pump-local checks go
+    /// first.
+    fn timer_armed(&self, probe_active: bool, driver: &crate::abr::Driver) -> bool {
+        probe_active
+            || driver.ramping()
+            || !self.partial_wait.is_empty()
+            || self.held_since.is_some()
+            || self.session.partial_pending()
+            || self.session.stats().frames_dropped
+                != self.shared.frames_dropped.load(Ordering::Relaxed)
+            || self.shared.frames.held().is_some()
+            || self.shared.feedback.lock().unwrap().asking()
+            || self.shared.recovery.lock().unwrap().pending()
+            || self.shared.screens.has_lanes()
     }
 
     /// One polled frame. Probe filler is skipped, a frame with no decoder
@@ -643,6 +674,76 @@ mod tests {
         assert_eq!(shared.frames.depth(), 4, "the bound lets it go");
         let assumed = shared.anchor.lock().unwrap().format(2).map(|f| f.codec);
         assert_eq!(assumed, Some(CODEC_H264), "in the newest configured format");
+    }
+
+    /// An idle pump takes the long wait; each timer it serves keeps the 1 ms one. Not built
+    /// here: a ramp and a parked partial, which need a ramping host and a lossy frame.
+    #[test]
+    fn an_armed_timer_keeps_the_short_wait() {
+        let (_host_tp, session) = idle_client_session(0);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let driver = pump.feed(Instant::now()).driver;
+        let now = Instant::now();
+        let armed = |pump: &DataPump| pump.timer_armed(false, &driver);
+        assert!(!armed(&pump), "nothing armed");
+        assert!(pump.timer_armed(true, &driver), "a probe");
+        shared.frames_dropped.store(1, Ordering::Relaxed);
+        assert!(armed(&pump), "a drop the tick has not seen");
+        shared.frames_dropped.store(0, Ordering::Relaxed);
+        pump.partial_wait.push(3);
+        assert!(armed(&pump), "a frame waiting for its head");
+        pump.partial_wait.clear();
+        pump.held_since = Some(now);
+        assert!(armed(&pump), "a frame waiting for its config");
+        pump.held_since = None;
+        assert!(shared.frames.hold(1, now));
+        assert!(armed(&pump), "a NACK hold");
+        assert!(shared.frames.expire_hold(now));
+        {
+            let mut r = shared.recovery.lock().unwrap();
+            r.engage(0);
+            let _ = r.step(crate::client::RecoveryEvent::Lost, now);
+        }
+        assert!(armed(&pump), "a recovery freeze");
+        shared.recovery.lock().unwrap().reset();
+        let _ = shared.feedback.lock().unwrap().ask(None, true, now);
+        assert!(armed(&pump), "an open ask");
+        let key = u32::from(crate::packet::FLAG_SOF);
+        shared.feedback.lock().unwrap().on_frame(1, key);
+        assert!(!armed(&pump), "the keyframe answered it");
+        shared.screens.set_on(true);
+        shared.screens.config(crate::quic::v2::msg::StreamConfig {
+            stream: 1,
+            ..Default::default()
+        });
+        assert!(armed(&pump), "a further screen");
+    }
+
+    /// A timer another thread arms wakes the pump at once: a recovery event that arms the
+    /// freeze, and each ask an embedder's decoder opens.
+    #[test]
+    fn a_timer_armed_on_another_thread_wakes_the_pump() {
+        let (_host_tp, session) = idle_client_session(0);
+        let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
+        let (pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let driver = pump.feed(Instant::now()).driver;
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = wakes.clone();
+        *shared.pump_wake.lock().unwrap() = Some(Box::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        let decoder = shared.clone();
+        std::thread::spawn(move || {
+            let _ = decoder.recovery_step(crate::client::RecoveryEvent::Lost, true);
+        })
+        .join()
+        .unwrap();
+        let after_lost = wakes.load(Ordering::Relaxed);
+        assert!(after_lost >= 1, "the freeze it armed");
+        assert!(pump.timer_armed(false, &driver));
+        shared.ask_rfi(4, 5);
+        assert_eq!(wakes.load(Ordering::Relaxed), after_lost + 1, "an RFI ask");
     }
 
     /// Without format epochs nothing waits.

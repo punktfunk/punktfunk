@@ -143,6 +143,18 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 		return (Array.isArray(body) ? body : []) as ReadonlyArray<LibraryEntry>;
 	});
 
+	/** One entry by id, through the page route, which has taken `id` since host 0.41. */
+	const findEntry = (id: string) =>
+		Effect.gen(function* () {
+			const body = yield* (yield* HostClient).request(
+				"GET",
+				`/library/page?id=${encodeURIComponent(id)}&limit=1`,
+			);
+			const items = (body as { items?: ReadonlyArray<LibraryEntry> } | null)
+				?.items;
+			return Array.isArray(items) ? items.find((e) => e.id === id) : undefined;
+		});
+
 	/** The operator's "Use for every game" switch for this source. */
 	const readReplace = Effect.gen(function* () {
 		const body = yield* (yield* HostClient).request("GET", "/library/metadata");
@@ -186,6 +198,18 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 			empty: {},
 			fileName: "verdicts.json",
 		});
+		// True from a verdicts write until it lands: after a failed write the Ref is ahead of the file.
+		let unsaved = false;
+		const saveVerdicts = (f: Parameters<typeof verdicts.update>[0]) => {
+			unsaved = true;
+			return verdicts.update(f).pipe(
+				Effect.tap(() =>
+					Effect.sync(() => {
+						unsaved = false;
+					}),
+				),
+			);
+		};
 		const pins = yield* makeCacheStore({
 			schema: Pins,
 			empty: {},
@@ -271,7 +295,12 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 					),
 				{ concurrency, discard: true },
 			);
-			yield* verdicts.update(() => next);
+			// A round that looked nothing up and dropped nothing leaves the file alone, unless the
+			// last write failed.
+			const unchanged =
+				Object.keys(next).length === Object.keys(cached).length &&
+				Object.entries(next).every(([id, v]) => cached[id] === v);
+			if (!unchanged || unsaved) yield* saveVerdicts(() => next);
 			const entries = want
 				.flatMap((e) => {
 					const found = next[e.id]?.found;
@@ -345,7 +374,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 		/** The entry, the config, and the verdict or a live match for it. */
 		const context = (entryId: string) =>
 			Effect.gen(function* () {
-				const entry = (yield* listLibrary).find((e) => e.id === entryId);
+				const entry = yield* findEntry(entryId);
 				if (!entry) return undefined;
 				const cfg = yield* cfgService.load;
 				const pin = (yield* pins.get)[entryId];
@@ -426,7 +455,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 					const v = await run(
 						resolve(entry, cfg, key ?? undefined, Date.now()),
 					);
-					await run(verdicts.update((all) => ({ ...all, [entryId]: v })));
+					await run(saveVerdicts((all) => ({ ...all, [entryId]: v })));
 					await run(resync("manual"));
 					return json({ match: v.match, pinned: key !== null });
 				}
@@ -539,7 +568,7 @@ export const defineMetadataPlugin = <S extends Schema.Top>(
 			run: (argv) =>
 				Effect.gen(function* () {
 					const id = argv[0];
-					const entry = (yield* listLibrary).find((e) => e.id === id);
+					const entry = id === undefined ? undefined : yield* findEntry(id);
 					if (!entry) {
 						console.error(`no library entry ${id ?? "(none given)"}`);
 						process.exitCode = 2;

@@ -2054,6 +2054,8 @@ export type SetSessionPlayer401 = ApiError
 export const SetSessionPlayer401 = ApiError
 export type SetSessionPlayer404 = ApiError
 export const SetSessionPlayer404 = ApiError
+export type StatsCaptureLiveParams = { readonly "tail"?: number }
+export const StatsCaptureLiveParams = Schema.Struct({ "tail": Schema.optionalKey(Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" }))) })
 export type StatsCaptureLive200 = Capture
 export const StatsCaptureLive200 = Capture
 export type StatsCaptureLive401 = ApiError
@@ -4156,6 +4158,7 @@ export const make = (
     ))
   ),
     "statsCaptureLive": (options: Parameters<Punktfunk["statsCaptureLive"]>[0]) => HttpClientRequest.get("/api/v1/stats/capture/live").pipe(
+      HttpClientRequest.setUrlParams({ "tail": options?.params?.["tail"] as any }),
       withResponse(options?.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(StatsCaptureLive200),
       "401": decodeError("StatsCaptureLive401", StatsCaptureLive401),
@@ -5968,8 +5971,8 @@ readonly "setSessionPlayer": {
     <Config extends OperationConfig | undefined = undefined>(id: string, options: { readonly payload: typeof SetSessionPlayerRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<typeof SetSessionPlayer200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetSessionPlayer400", typeof SetSessionPlayer400.Type> | PunktfunkError<"SetSessionPlayer401", typeof SetSessionPlayer401.Type> | PunktfunkError<"SetSessionPlayer404", typeof SetSessionPlayer404.Type>>;
   }
   readonly "statsCaptureLive": {
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof StatsCaptureLive200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StatsCaptureLive401", typeof StatsCaptureLive401.Type> | PunktfunkError<"StatsCaptureLive404", typeof StatsCaptureLive404.Type>>;
-    <Config extends OperationConfig | undefined = undefined>(options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<typeof StatsCaptureLive200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StatsCaptureLive401", typeof StatsCaptureLive401.Type> | PunktfunkError<"StatsCaptureLive404", typeof StatsCaptureLive404.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof StatsCaptureLiveParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof StatsCaptureLive200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StatsCaptureLive401", typeof StatsCaptureLive401.Type> | PunktfunkError<"StatsCaptureLive404", typeof StatsCaptureLive404.Type>>;
+    <Config extends OperationConfig | undefined = undefined>(options: { readonly params?: typeof StatsCaptureLiveParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<typeof StatsCaptureLive200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"StatsCaptureLive401", typeof StatsCaptureLive401.Type> | PunktfunkError<"StatsCaptureLive404", typeof StatsCaptureLive404.Type>>;
   }
   /**
 * Streaming loops emit aggregated samples every 1–2 s into the in-progress

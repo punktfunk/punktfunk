@@ -135,9 +135,9 @@ pub(crate) struct Shared {
     /// request-access Cancel kill it. A FRESH handle is installed per spawn, so a stale
     /// handle never kills a newer session.
     pub(crate) session: Mutex<pf_client_core::orchestrate::CancelHandle>,
-    /// Latest stats window from the session child (spawn mode); mirrored into the HUD
-    /// sample for the session status page.
-    pub(crate) stats: Mutex<Option<punktfunk_core::hud::StatsSnapshot>>,
+    /// Posts the session child's latest stats window to the session status page. Installed
+    /// by root ([`Shared::show_stats`]).
+    pub(crate) set_hud: Mutex<Option<AsyncSetState<stream::HudSample>>>,
     /// Cancel flag for the in-flight "request access" connect. A FRESH flag is installed per
     /// request: the waiting screen's Cancel button reads it back from here and sets it, and that
     /// request's event loop (which captured the same `Arc` at spawn) then tears down silently when
@@ -391,6 +391,9 @@ pub(crate) struct Shell {
     hide: library::HideUi,
     /// The shelf's titles as they stand: the catalog with what `hide` took and gave back.
     shelf_games: Arc<Vec<pf_client_core::library::GameEntry>>,
+    /// What the Library page last read from the stores, and the rows it last built.
+    library_stores: std::cell::RefCell<library::Stores>,
+    library_rows: std::cell::RefCell<library::RowsMemo>,
     /// The shelf picked this run; empty rests on the remembered one.
     library_shelf: String,
     library_search: String,
@@ -491,6 +494,8 @@ impl Component for Shell {
             end_game: library::EndGameUi::default(),
             hide: library::HideUi::default(),
             shelf_games: Arc::default(),
+            library_stores: Default::default(),
+            library_rows: Default::default(),
             library_shelf: String::new(),
             library_search: String::new(),
             library_group: None,
@@ -534,13 +539,15 @@ impl Component for Shell {
         *ctx.shared.set_seat.lock().unwrap() = Some(shell.set(Msg::Seat));
         *ctx.shared.set_unlock.lock().unwrap() = Some(shell.set(Msg::Unlock));
         *ctx.shared.set_devices.lock().unwrap() = Some(shell.set(|()| Msg::Devices));
+        *ctx.shared.set_hud.lock().unwrap() = Some(shell.set(|h| Msg::Hud(Box::new(h))));
         settings::probe_devices(&ctx);
-        // Before the link poll starts: a link queued at startup is explicit intent and wins.
+        // Before the link thread starts: a link queued at startup is explicit intent and wins.
         open_start_screen(&shell.svc());
-        poll_links(shell.set(Msg::Link));
+        forward_links(shell.set(Msg::Link));
         browse_hosts(&ctx, shell.set(Msg::Hosts), shell.set(|()| Msg::HostsBump));
-        poll_pads(ctx.gamepad.clone(), shell.set(Msg::Pads));
-        poll_hud(ctx.shared.clone(), shell.set(|h| Msg::Hud(Box::new(h))));
+        let set_pads = shell.set(Msg::Pads);
+        ctx.gamepad
+            .on_pads_changed(Some(Box::new(move |n| set_pads.call(n))));
         probe_saved_hosts(
             ctx.shared.clone(),
             shell.set(Msg::Probed),
@@ -636,7 +643,7 @@ impl Component for Shell {
                 self.update(Msg::Shelf(key), cx);
             }
             Msg::Reload => self.sync_library(true),
-            Msg::LibraryBump => {}
+            Msg::LibraryBump => self.library_stores.get_mut().forget(),
             Msg::LibrarySlow => self.library_slow = true,
             Msg::Details(d) => self.details = d,
             Msg::FocusSearch => {
@@ -695,6 +702,7 @@ impl Component for Shell {
             Msg::ShowAdd(open) => self.show_add = open,
             Msg::HostsBump => {
                 self.hosts_rev += 1;
+                self.library_stores.get_mut().forget();
                 // A host paired, renamed or removed changes the shelves there are.
                 self.sync_library(false);
             }
@@ -712,7 +720,10 @@ impl Component for Shell {
             Msg::SettingsEdit(e) => self.settings_edit = e,
             Msg::CustomRes(c) => self.custom_res = c,
             Msg::CustomScale(c) => self.custom_scale = c,
-            Msg::SettingsRev(r) => self.settings_rev = r,
+            Msg::SettingsRev(r) => {
+                self.settings_rev = r;
+                self.library_stores.get_mut().forget();
+            }
             Msg::Picker(p) => self.picker = p,
             Msg::Seat(s) => self.seat = s,
             Msg::Unlock(u) => self.unlock = u,
@@ -1078,56 +1089,26 @@ fn entrance(body: View, screen: &Screen, progress: f64) -> View {
 }
 
 /// `punktfunk://` links: the receiver thread queues them (from this launch's argv, or from a
-/// later instance over WM_COPYDATA), and this poll posts each one to the shell.
-fn poll_links(set_link: AsyncSetState<String>) {
+/// later instance over WM_COPYDATA), and this thread posts each one to the shell as it lands.
+fn forward_links(set_link: AsyncSetState<String>) {
     std::thread::Builder::new()
-        .name("pf-deeplink-poll".into())
+        .name("pf-deeplinks".into())
         .spawn(move || loop {
-            for url in crate::deeplink::drain() {
+            for url in crate::deeplink::wait() {
                 set_link.call(url);
             }
-            std::thread::sleep(std::time::Duration::from_millis(150));
         })
         .ok();
 }
 
-/// The connected-controller count, mirrored from the gamepad service on each change.
-fn poll_pads(gamepad: GamepadService, set_pads: AsyncSetState<usize>) {
-    std::thread::Builder::new()
-        .name("pf-pads".into())
-        .spawn(move || {
-            let mut last = 0;
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let n = gamepad.pads().len();
-                if n != last {
-                    last = n;
-                    set_pads.call(n);
-                }
-            }
-        })
-        .ok();
-}
-
-/// The spawned session child's latest stats window, mirrored for the stream status page on
-/// each change.
-fn poll_hud(shared: Arc<Shared>, set_hud: AsyncSetState<stream::HudSample>) {
-    std::thread::Builder::new()
-        .name("pf-hud".into())
-        .spawn(move || {
-            let mut last = stream::HudSample::default();
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(400));
-                let now = stream::HudSample {
-                    stats: shared.stats.lock().unwrap().clone(),
-                };
-                if now != last {
-                    last = now.clone();
-                    set_hud.call(now);
-                }
-            }
-        })
-        .ok();
+impl Shared {
+    /// The session child's stats window, or `None` as a session starts: the status page shows
+    /// it. The child reports once a second.
+    pub(crate) fn show_stats(&self, stats: Option<punktfunk_core::hud::StatsSnapshot>) {
+        if let Some(set) = self.set_hud.lock().unwrap().as_ref() {
+            set.call(stream::HudSample { stats });
+        }
+    }
 }
 
 /// Controller-optimized UI: the first controller opens the console unless `busy` holds the

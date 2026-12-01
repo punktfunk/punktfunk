@@ -459,7 +459,7 @@ impl Shell {
             None => {
                 #[cfg(any(target_os = "linux", windows))]
                 {
-                    Arc::new(crate::store::FileSettingsStore)
+                    Arc::new(crate::store::FileSettingsStore::new())
                 }
                 #[cfg(not(any(target_os = "linux", windows)))]
                 {
@@ -598,10 +598,21 @@ impl Shell {
         self.touch = touch;
     }
 
-    /// Host session edge. `Connecting` is a no-op: the shell already showed
-    /// the takeover when it raised Launch.
+    /// A session's phase. A stream plays from its first frame until it ends or fails; the end
+    /// nudges the binary. `Connecting` needs nothing: the shell showed the takeover when it
+    /// raised Launch.
     pub(crate) fn session_phase(&mut self, phase: pf_client_core::console::SessionPhase) {
         use pf_client_core::console::SessionPhase;
+        match phase {
+            SessionPhase::Streaming | SessionPhase::Reconnecting(_) => {
+                self.console.set_streaming(true)
+            }
+            SessionPhase::Ended(_) | SessionPhase::Failed(_) => {
+                self.console.set_streaming(false);
+                self.bus.nudge();
+            }
+            SessionPhase::Connecting | SessionPhase::AwaitingApproval => {}
+        }
         match phase {
             SessionPhase::Connecting => {}
             SessionPhase::AwaitingApproval => self.session_awaiting_approval(),
@@ -784,22 +795,19 @@ impl Shell {
         });
     }
 
-    /// The row's order is a setting too: re-arrange when either the list or it moves.
+    /// The row's order is a setting too: re-arrange when either the list or it moves. The
+    /// stored order is copied only when it moved.
     fn sync_hosts(&mut self) {
+        let extra = &self.settings.extra;
         let order = (
-            self.settings
-                .extra
-                .get(crate::screens::home::HOST_SORT_KEY)
-                .cloned(),
-            self.settings
-                .extra
-                .get(crate::screens::home::HOST_GROUPING_KEY)
-                .cloned(),
+            extra.get(crate::screens::home::HOST_SORT_KEY),
+            extra.get(crate::screens::home::HOST_GROUPING_KEY),
         );
-        if self.console.hosts_gen() != self.hosts_gen || order != self.hosts_order {
+        let moved = order != (self.hosts_order.0.as_ref(), self.hosts_order.1.as_ref());
+        if self.console.hosts_gen() != self.hosts_gen || moved {
+            self.hosts_order = (order.0.cloned(), order.1.cloned());
             (self.hosts, self.hosts_gen) = self.console.hosts_snapshot();
             crate::screens::home::arrange(&mut self.hosts, &self.settings);
-            self.hosts_order = order;
         }
     }
 
@@ -1127,7 +1135,7 @@ impl Shell {
                 Screen::Settings(crate::screens::settings::SettingsScreen::new(&*self.store))
             })),
             Tab::Games => {
-                let Some(host) = self.games_host() else {
+                let Some(host) = self.games_host().cloned() else {
                     self.parked[tab.index()] = parked;
                     return None;
                 };
@@ -1218,7 +1226,7 @@ impl Shell {
 
     /// The host Games shows: the one focused on Hosts when it is paired, else the first
     /// paired one.
-    fn games_host(&self) -> Option<HostRow> {
+    fn games_host(&self) -> Option<&HostRow> {
         let home = self
             .stack
             .first()
@@ -1233,7 +1241,6 @@ impl Shell {
             .and_then(|k| self.hosts.iter().find(|h| h.key == k))
             .filter(usable)
             .or_else(|| self.hosts.iter().find(usable))
-            .cloned()
     }
 
     /// A fresh shelf for `host`, its fetch sent.

@@ -34,8 +34,8 @@ import android.view.InputDevice
  * Feedback: implements [GamepadFeedback.PadFeedbackSink] — rumble / trigger / lightbar / player
  * LED events addressed to this pad's wire index become USB output reports on the physical pad
  * ([DsDevice] builders). Rendering runs on the feedback poll threads; [HidUsbLink.writeRaw] is
- * thread-safe (bounded queue, rumble coalesced to its newest level, submitted by the reader
- * thread). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
+ * thread-safe (bounded queue, rumble coalesced to its newest level, sent at once while the
+ * endpoint is idle). A USB pad holds its rumble level until written zero, so a backstop timer re-arms per
  * command and writes the stop itself if the poll thread stalls — the engine's explicit zeros
  * remain the real stop mechanism.
  */

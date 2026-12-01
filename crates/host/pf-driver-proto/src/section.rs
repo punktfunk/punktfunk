@@ -154,6 +154,23 @@ impl<'a> SectionView<'a> {
         // SAFETY: as `copy_from_slice`, copying the other way; `dst` is an exclusive Rust slice.
         unsafe { core::ptr::copy_nonoverlapping(self.base.add(off), dst.as_mut_ptr(), dst.len()) }
     }
+
+    /// [`Self::copy_to_slice`] of `len` bytes into `into`'s spare capacity, replacing its contents.
+    /// No byte is zero-filled first, so a fresh or grown buffer costs only the copy.
+    pub fn copy_to_uninit(&self, off: usize, len: usize, into: &mut alloc::vec::Vec<u8>) {
+        self.check(off, len, 1);
+        into.clear();
+        into.reserve(len);
+        // SAFETY: `check` proved `off..off + len` inside the live mapping, and `reserve` left
+        // `into` a buffer of at least `len` bytes. That buffer is a Rust allocation, which cannot
+        // overlap the mapping. The copy initialises bytes `0..len`, so `set_len(len)` exposes only
+        // initialised bytes. The caller's protocol keeps writers off the range, as for
+        // `copy_to_slice`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.base.add(off), into.as_mut_ptr(), len);
+            into.set_len(len);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +266,31 @@ mod tests {
         view.write_bytes(0, &[3, 2, 1]);
         view.copy_to_slice(0, &mut plain);
         assert_eq!(plain, [3, 2, 1]);
+    }
+
+    /// The copy replaces whatever the buffer held, whether it grows, shrinks or stays.
+    #[test]
+    fn a_copy_into_spare_capacity_replaces_the_buffer() {
+        let mut buf = [0u64; WORDS];
+        let view = SectionView::over(&mut buf);
+        view.write_bytes(4, &[1, 2, 3, 4, 5, 6]);
+        let mut into = alloc::vec::Vec::new();
+        view.copy_to_uninit(4, 6, &mut into);
+        assert_eq!(into, [1, 2, 3, 4, 5, 6]);
+        view.copy_to_uninit(6, 2, &mut into);
+        assert_eq!(into, [3, 4]);
+        let mut big = alloc::vec![9u8; 64];
+        view.copy_to_uninit(LEN - 1, 1, &mut big);
+        assert_eq!(big, [0]);
+        view.copy_to_uninit(LEN, 0, &mut big);
+        assert!(big.is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds")]
+    fn a_copy_into_spare_capacity_past_the_end_is_out_of_bounds() {
+        let mut buf = [0u64; WORDS];
+        SectionView::over(&mut buf).copy_to_uninit(LEN - 1, 2, &mut alloc::vec::Vec::new());
     }
 
     #[test]

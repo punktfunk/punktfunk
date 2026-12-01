@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "@unom/ui/toast";
 import { LayoutGrid, Rows3, Search, SquareCheck, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { type FC, useEffect, useRef, useState } from "react";
+import { type FC, useCallback, useEffect, useRef, useState } from "react";
 import { useDownloads } from "@/api/downloads";
 import {
 	deleteCustomGame,
@@ -521,16 +521,30 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 }) => {
 	const shown = games.data ?? [];
 	const selecting = selection?.active === true;
+	// The cards are memoised, and a download's poll re-renders this grid every second. Each
+	// handler reaches the latest props through a ref, so its identity never changes.
+	const latest = useRef({ onDelete, onToggleHidden, selection });
+	latest.current = { onDelete, onToggleHidden, selection };
+	const deleteGame = useCallback(
+		(game: OperatorGameEntry) => latest.current.onDelete?.(game),
+		[],
+	);
+	const toggleHidden = useCallback(
+		(game: OperatorGameEntry) => latest.current.onToggleHidden(game),
+		[],
+	);
+	const selectGame = useCallback(
+		(game: OperatorGameEntry) => latest.current.selection?.onToggle(game.id),
+		[],
+	);
 	const props = (game: OperatorGameEntry) => {
 		const download = downloadOf?.(game.id);
 		return {
 			game,
-			...(onDelete && (!who || game.own)
-				? { onDelete: () => onDelete(game) }
-				: {}),
+			...(onDelete && (!who || game.own) ? { onDelete: deleteGame } : {}),
 			...(who ? { who } : {}),
 			deleting: deletingId === customId(game),
-			onToggleHidden: () => onToggleHidden(game),
+			onToggleHidden: toggleHidden,
 			hiding: hidingId === game.id,
 			nameOf,
 			...(download ? { download } : {}),
@@ -538,7 +552,7 @@ export const LibraryGrid: FC<LibraryGridProps> = ({
 				? {
 						selecting,
 						selected: selection.ids.has(game.id),
-						onSelect: () => selection.onToggle(game.id),
+						onSelect: selectGame,
 					}
 				: {}),
 		};

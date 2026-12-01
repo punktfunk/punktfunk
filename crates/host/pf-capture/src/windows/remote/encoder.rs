@@ -77,7 +77,7 @@ fn hdr_meta_bytes(meta: Option<pf_frame::HdrMeta>) -> [u8; 28] {
 }
 
 /// Confirmations as a ctl's `(arg0, arg1)`: the newest wire index, then the sixteen before it
-/// shifted over a present bit. `None` is `(0, 0)`.
+/// shifted over a present bit. `None` is `(0, 0)`. [`au::ack_cell`] packs the same pair.
 fn acked_args(acked: Option<pf_encode_core::Acked>) -> (u32, u32) {
     acked.map_or((0, 0), |a| (a.last as u32, u32::from(a.mask) << 1 | 1))
 }
@@ -134,13 +134,13 @@ fn au_dump(_target_id: u32) -> Option<AuDump> {
 }
 
 /// NVIDIA's clocks, held up while the proxy lives. Opt-in: without it the card sits in its
-/// idle clocks under a stream.
+/// idle clocks under a stream. The knob is read first, so an open with it off enumerates no
+/// adapter.
 #[cfg(target_os = "windows")]
 fn clock_hold(backend_opened: u32) -> Option<super::clock_boost::ClockBoost> {
-    (backend_opened == encode::backend::NVENC)
+    (backend_opened == encode::backend::NVENC && crate::knobs::Knobs::from_env().nvenc_clock_boost)
         .then(pf_gpu::selected_gpu)
         .flatten()
-        .filter(|_| crate::knobs::Knobs::from_env().nvenc_clock_boost)
         .and_then(|gpu| super::clock_boost::ClockBoost::hold(gpu.info.luid()))
 }
 
@@ -303,6 +303,7 @@ pub(crate) fn open(
         confirmed: None,
         wave_heals: Some(true),
         confirmed_refused: false,
+        ack_cells: false,
         wire_chunk: params.wire_chunk_bytes as usize,
         wire_chunk_warned: false,
         opened_at: (clocks.now)(),
@@ -319,8 +320,9 @@ const HDR_META_RETRY: Duration = Duration::from_secs(1);
 /// The stream loop's [`Encoder`] for a driver-encoded session. Nothing is submitted: the
 /// driver encodes what DWM composes, and [`Encoder::ready_aus`] tells the loop how many
 /// access units it owes wire indexes for. Every control call is one synchronous
-/// `ENCODE_CTL`; `set_hdr_meta` only on a change, since the loop repeats it every tick, and
-/// after a refusal no sooner than [`HDR_META_RETRY`].
+/// `ENCODE_CTL`, except the floor and the confirmations once the far side reads them from the
+/// header; `set_hdr_meta` only on a change, since the loop repeats it every tick, and after a
+/// refusal no sooner than [`HDR_META_RETRY`].
 pub struct EncoderProxy {
     au: AuAssembly<'static>,
     section: Box<dyn AuMemory>,
@@ -350,6 +352,9 @@ pub struct EncoderProxy {
     wave_heals: Option<bool>,
     /// The driver refused the confirmations op once: it predates it and keeps no anchor.
     confirmed_refused: bool,
+    /// The far side stamped [`au::AuHeader::reads_ack_cells`]: the floor and the confirmations
+    /// go in the header, with no round trip. Read until it is seen.
+    ack_cells: bool,
     /// Decided at `SET_ENCODE`; a later `set_wire_chunking` that differs is logged once.
     wire_chunk: usize,
     wire_chunk_warned: bool,
@@ -408,6 +413,17 @@ impl EncoderProxy {
     /// `drain_heartbeat_qpc`, `source_seq`, …); [`Encoder::telemetry`] is its supervisor cut.
     pub fn snapshot(&self) -> au::AuHeader {
         self.au.reader.view().header()
+    }
+
+    /// Store `acked` in the header cell at `field` when the far side reads the cells, instead
+    /// of a synchronous ctl on the stream thread. `false` for a far side that predates them.
+    fn store_ack_cell(&mut self, field: usize, acked: Option<pf_encode_core::Acked>) -> bool {
+        let view = self.au.reader.view();
+        self.ack_cells = self.ack_cells || view.reads_ack_cells();
+        if self.ack_cells {
+            view.store_ack_cell(field, au::ack_cell(acked.map(|a| (a.last as u32, a.mask))));
+        }
+        self.ack_cells
     }
 
     /// `(wire_seq, source_seq)` of the last chunk taken: AU progress against the header's
@@ -478,6 +494,10 @@ impl Encoder for EncoderProxy {
         if self.floor_refused || acked == self.reference_floor {
             return;
         }
+        if self.store_ack_cell(offset_of!(au::AuHeader, reference_floor), acked) {
+            self.reference_floor = acked;
+            return;
+        }
         let (last, bits) = acked_args(acked);
         match self.ctl(encode::ENCODE_CTL_SET_REFERENCE_FLOOR, last, bits, [0; 28]) {
             Ok(()) => self.reference_floor = acked,
@@ -513,13 +533,18 @@ impl Encoder for EncoderProxy {
     }
 
     fn note_confirmed(&mut self, acked: Option<pf_encode_core::Acked>) {
-        // Each send is a round trip into the driver host: one per four frames of progress.
-        // The snapshot still holds the kept candidate inside its sixteen-frame window.
+        // One update per four frames of progress, so the encoder sees the same confirmations
+        // whichever way they travel. The snapshot still holds the kept candidate inside its
+        // sixteen-frame window.
         let due = match (acked, self.confirmed) {
             (Some(a), Some(b)) => !(0..4).contains(&(a.last - b.last)),
             (a, b) => a.is_some() != b.is_some(),
         };
         if self.confirmed_refused || !due {
+            return;
+        }
+        if self.store_ack_cell(offset_of!(au::AuHeader, confirmed), acked) {
+            self.confirmed = acked;
             return;
         }
         let (last, bits) = acked_args(acked);

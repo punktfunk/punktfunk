@@ -137,8 +137,41 @@ pub struct AuHeader {
     /// stamped before the `SET_ENCODE` reply. Carved from `_reserved`, which the host zeroes:
     /// `0` is a v9 driver, which opened the surface at its own size whatever was asked.
     pub frames_input: u32,
+    /// The reference floor as an [`ack_cell`], host-written each frame in place of
+    /// [`ENCODE_CTL_SET_REFERENCE_FLOOR`](super::ENCODE_CTL_SET_REFERENCE_FLOOR) once the far
+    /// side stamps [`Self::reads_ack_cells`]. Carved from `_reserved`.
+    pub reference_floor: u64,
+    /// The confirmations as an [`ack_cell`], in place of
+    /// [`ENCODE_CTL_NOTE_CONFIRMED`](super::ENCODE_CTL_NOTE_CONFIRMED), on the same terms.
+    pub confirmed: u64,
+    /// `1`: the far side's encode thread applies both cells before its ctl queue, stamped when
+    /// the session opens, before the reply. `0` is a far side that predates them, so the host
+    /// sends the ops.
+    pub reads_ack_cells: u32,
     /// Pads the header to [`AU_HEADER_SIZE`]; zero.
-    pub _reserved: [u8; 24],
+    pub _reserved: [u8; 4],
+}
+
+/// [`AuHeader::reference_floor`] or [`AuHeader::confirmed`] for `Some((last, mask))`: the
+/// matching ctl's `(arg0, arg1)` in one word, `arg1 = mask << 1 | 1` high. `None` is 0, the
+/// value a host that writes no cells leaves.
+#[must_use]
+pub const fn ack_cell(acked: Option<(u32, u16)>) -> u64 {
+    match acked {
+        Some((last, mask)) => ((mask as u64) << 1 | 1) << 32 | last as u64,
+        None => 0,
+    }
+}
+
+/// The confirmations an [`ack_cell`] holds.
+#[must_use]
+pub const fn ack_from_cell(cell: u64) -> Option<(u32, u16)> {
+    let high = (cell >> 32) as u32;
+    if high & 1 == 0 {
+        None
+    } else {
+        Some((cell as u32, (high >> 1) as u16))
+    }
 }
 
 /// One slot: where an access unit (or one chunk of one) sits in the heap, and what the host
@@ -338,7 +371,10 @@ const _: () = {
     assert!(offset_of!(AuHeader, driver_status_detail) == 92);
     assert!(offset_of!(AuHeader, applied_bitrate_kbps) == 96);
     assert!(offset_of!(AuHeader, frames_input) == 100);
-    assert!(offset_of!(AuHeader, _reserved) == 104);
+    assert!(offset_of!(AuHeader, reference_floor) == 104);
+    assert!(offset_of!(AuHeader, confirmed) == 112);
+    assert!(offset_of!(AuHeader, reads_ack_cells) == 120);
+    assert!(offset_of!(AuHeader, _reserved) == 124);
 
     assert!(size_of::<AuSlot>() == AU_SLOT_SIZE);
     assert!(offset_of!(AuSlot, offset) == 0);
@@ -398,7 +434,10 @@ mod tests {
         // Carved out of `_reserved`, which the host still zeroes: an older driver leaves it 0.
         assert_eq!(offset_of!(AuHeader, applied_bitrate_kbps), 96);
         assert_eq!(offset_of!(AuHeader, frames_input), 100);
-        assert_eq!(offset_of!(AuHeader, _reserved), 104);
+        assert_eq!(offset_of!(AuHeader, reference_floor), 104);
+        assert_eq!(offset_of!(AuHeader, confirmed), 112);
+        assert_eq!(offset_of!(AuHeader, reads_ack_cells), 120);
+        assert_eq!(offset_of!(AuHeader, _reserved), 124);
 
         assert_eq!(size_of::<AuSlot>(), 48);
         assert_eq!(offset_of!(AuSlot, offset), 0);
@@ -479,6 +518,23 @@ mod tests {
             assert!(s as usize >= HEAP_OFFSET + heap as usize);
             assert!((s as usize) < HEAP_OFFSET + heap as usize + 4096);
         }
+    }
+
+    /// A cell carries what the ctl's two words carry, and zero is no confirmation at all.
+    #[test]
+    fn an_ack_cell_round_trips_the_ctl_arguments() {
+        for acked in [
+            None,
+            Some((0, 0)),
+            Some((7, 0b101)),
+            Some((u32::MAX, u16::MAX)),
+        ] {
+            assert_eq!(ack_from_cell(ack_cell(acked)), acked, "{acked:?}");
+        }
+        assert_eq!(ack_cell(None), 0);
+        let (last, mask) = (0x1234_5678, 0x00F1);
+        let arg1 = u64::from(mask) << 1 | 1;
+        assert_eq!(ack_cell(Some((last, mask))), arg1 << 32 | u64::from(last));
     }
 
     #[test]

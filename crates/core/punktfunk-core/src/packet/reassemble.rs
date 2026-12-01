@@ -21,7 +21,7 @@ use crate::error::Result;
 use crate::fec::ErasureCoder;
 use crate::session::{Frame, FramePart};
 use crate::stats::StatsCounters;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// Incomplete-frame fuse: capture time behind the newest pts. Time, not index count —
 /// 4 frames is 66 ms at 60 fps and 33 ms at 120 fps, inside Wi-Fi retry/reorder.
@@ -82,7 +82,7 @@ struct FrameBuf {
     /// Whole data region. Shards copy to their final offset; FEC writes only the holes;
     /// a partial zeroes what never arrived. On completion it is [`Frame::data`].
     buf: AuBuf,
-    blocks: HashMap<u16, BlockState>,
+    blocks: FxHashMap<u16, BlockState>,
     /// Blocks reconstructed into `buf`. A failed block never counts; the frame ages out.
     blocks_ok: usize,
     /// A block's last shard arrived and parity could not close it. Reported once.
@@ -135,11 +135,11 @@ impl ReassemblerLimits {
 /// [`VIDEO_CAP_PROBE_SEQ`]: crate::quic::VIDEO_CAP_PROBE_SEQ
 #[derive(Default)]
 struct ReassemblyWindow {
-    frames: HashMap<u32, FrameBuf>,
+    frames: FxHashMap<u32, FrameBuf>,
     /// Terminated frame indices (emitted or abandoned) so a straggler cannot resurrect
     /// them, each with what it still lacked ([`Done`]). Pruned with `frames` to
     /// [`REORDER_WINDOW`].
-    completed: HashMap<u32, Done>,
+    completed: FxHashMap<u32, Done>,
     /// Loss-window anchor `(frame_index, capture pts)`. Incomplete frames die once they
     /// sit [`LOSS_WINDOW_NS`] behind this pts or [`HARD_LOSS_WINDOW`] indices.
     newest_frame: Option<(u32, u64)>,
@@ -331,6 +331,11 @@ impl Reassembler {
 
     pub fn take_partial(&mut self) -> Option<Frame> {
         self.pending_partial.take()
+    }
+
+    /// A partial is parked for [`Self::take_partial`].
+    pub fn partial_pending(&self) -> bool {
+        self.pending_partial.is_some()
     }
 
     /// The frame a NACK is out for: a newer frame does not hand it up, since its resend may
@@ -611,7 +616,7 @@ impl Reassembler {
                     next_part_block: 0,
                     delivered_shards: 0,
                     buf: AuBuf::take(memory, buf_len),
-                    blocks: HashMap::new(),
+                    blocks: FxHashMap::default(),
                     blocks_ok: 0,
                     short_tail: false,
                 })

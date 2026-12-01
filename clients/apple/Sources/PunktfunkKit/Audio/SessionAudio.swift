@@ -1,6 +1,6 @@
 // Session audio, both directions.
 //
-// Host → speaker: a drain thread pulls decoded audio off its plane in the core (nextAudioPcm)
+// Host → speaker: a drain thread pulls decoded audio off its plane in the core (withNextAudioPcm)
 // into a jitter ring, and an AVAudioSourceNode plays the ring. An underrun plays silence; a
 // sustained one, or one on a hollow ring, re-primes (`JitterPolicy`). The ring, the A/V sync
 // loop and the render format are built from the NEGOTIATED rate and channel count
@@ -202,7 +202,7 @@ public final class SessionAudio: @unchecked Sendable {
     /// plane; any rate on the ladder (44 100 / 48 000 / 88 200 / 96 000 / 176 400) on `0xD3`.
     /// Everything that turns samples into time — the ring's ms ⇄ sample conversion, the A/V sync
     /// loop's, and the `AVAudioFormat` the render graph is built at — is denominated in this,
-    /// because it is what `nextAudioPcm` hands back.
+    /// because it is what `withNextAudioPcm` hands back.
     private var wireRateHz: Int { Int(connection.audioFormat.rateHz) }
 
     /// How much audio one frame carries, in MICROSECONDS — `Welcome`'s resolved

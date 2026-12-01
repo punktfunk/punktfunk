@@ -195,20 +195,16 @@ impl<C, E> Shared<C, E> {
         self.events_cv.notify_one();
     }
 
-    /// Kotlin's poll: the next event, waiting up to `timeout` for one.
-    pub(crate) fn next_event(&self, timeout: Duration) -> Option<E> {
-        let mut q = self
+    /// Kotlin's poll: the next event, waiting as long as it takes for one.
+    pub(crate) fn next_event(&self) -> Option<E> {
+        let q = self
             .events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if q.is_empty() {
-            let (guard, _) = self
-                .events_cv
-                .wait_timeout(q, timeout)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            q = guard;
-        }
-        q.pop_front()
+        self.events_cv
+            .wait_while(q, |q| q.is_empty())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
     }
 
     /// The render thread's take: everything queued. With `park`, an empty queue is waited on
@@ -527,6 +523,17 @@ mod tests {
         })
     }
 
+    /// [`Shared::next_event`] with a two-second bound, so a lost event fails the test instead of
+    /// hanging it. The waiting thread is left behind on a failure.
+    fn next_event_within(shared: &Arc<Shared<u8, u8>>) -> Option<u8> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(shared.next_event());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+    }
+
     #[test]
     fn a_destroy_returns_once_the_thread_has_let_go() {
         let shared = Arc::new(Shared::new());
@@ -536,7 +543,7 @@ mod tests {
             s.ack_surface_gone();
         });
         shared.destroy_surface_blocking(DESTROY);
-        assert_eq!(shared.next_event(Duration::ZERO), Some(GONE));
+        assert_eq!(next_event_within(&shared), Some(GONE));
         t.join().unwrap();
     }
 
@@ -551,7 +558,7 @@ mod tests {
         let at = Instant::now();
         shared.destroy_surface_blocking(DESTROY);
         assert!(at.elapsed() < Duration::from_secs(1), "the bound ended it");
-        assert_eq!(shared.next_event(Duration::ZERO), Some(GONE));
+        assert_eq!(next_event_within(&shared), Some(GONE));
         t.join().unwrap();
     }
 

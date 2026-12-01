@@ -282,7 +282,7 @@ impl<D: OpenedStateless> StatelessHevc<D> {
                 .picture(picture.buffer)
                 .ok_or_else(|| anyhow!("picture buffer {} is not mapped", picture.buffer))?;
             // For the column format `stride` is the column height in rows.
-            let planar = sand::unpack(
+            let planes = sand::unpack(
                 bytes,
                 facts.display.0 as usize,
                 facts.display.1 as usize,
@@ -292,10 +292,10 @@ impl<D: OpenedStateless> StatelessHevc<D> {
             .map_err(|e| anyhow!("{e}"))?;
             // Copied out: the buffer is only a reference now.
             s.decoder.release(picture.buffer);
-            let frame = CpuPlanarFrame::from_planes(
+            let frame = CpuPlanarFrame::from_tight(
                 facts.display.0,
                 facts.display.1,
-                [planar.y, planar.cb, planar.cr],
+                planes,
                 facts.color,
                 facts.keyframe,
                 DECODER_PIN,

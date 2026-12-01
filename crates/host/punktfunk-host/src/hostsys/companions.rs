@@ -12,7 +12,7 @@
 use pf_seats::backoff::{Backoff, Curve, Reset};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The console's port, which the tray probes.
@@ -23,9 +23,13 @@ const SANDBOX_REFUSED: i32 = 78;
 const RUNNER_OFF: &str = "plugin-runner-off";
 /// One fresh start of the runner, asked from any process. The supervisor removes it.
 const RUNNER_RESTART: &str = "plugin-runner-restart";
-/// How often the supervisor looks at its children and the runner's two files.
+/// How often the supervisor looks again while a child waits for its payload or the host's files.
 const TICK: Duration = Duration::from_millis(500);
-/// How long a switch of the runner waits to see it: a start takes one tick, a stop about a second.
+/// How often the supervisor looks for the runner's two files when nothing wakes it: the `plugins`
+/// CLI writes them from another process. This process wakes it at once.
+const IDLE: Duration = Duration::from_secs(5);
+/// How long a switch of the runner waits to see it: a start follows at once, a stop takes about a
+/// second.
 const SETTLE: Duration = Duration::from_secs(5);
 /// One older generation of each log, rotated at a start. A single long run grows it until the next.
 const LOG_CAP: u64 = 10 * 1024 * 1024;
@@ -106,9 +110,19 @@ impl Payload {
 }
 
 struct Running {
-    child: Child,
+    pid: u32,
+    exit: Exit,
     /// When this host asked it to end.
     ending: Option<Instant>,
+}
+
+/// `Some` once the thread that waits for a child has reaped it ([`watch`]): its exit status, or
+/// `None` when the wait failed and nothing tells whether it still runs. The reap runs under this
+/// lock, and a signal to the child's pid goes out under it only while it is `None`.
+type Exit = Arc<Mutex<Option<Option<ExitStatus>>>>;
+
+fn lock_exit(exit: &Exit) -> MutexGuard<'_, Option<Option<ExitStatus>>> {
+    exit.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 struct Slot {
@@ -132,11 +146,19 @@ struct Supervisor {
 }
 
 static SUPERVISOR: Mutex<Option<Supervisor>> = Mutex::new(None);
+/// Signalled under [`SUPERVISOR`] when a child exits or this process changes what it wants.
+static WAKE: Condvar = Condvar::new();
 
 fn lock() -> MutexGuard<'static, Option<Supervisor>> {
     SUPERVISOR
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Wake the supervisor. Call it after the change it should see: the lock orders the two.
+fn wake() {
+    let _guard = lock();
+    WAKE.notify_all();
 }
 
 /// Supervise both children from now on. The serving host calls this once, as its management
@@ -198,17 +220,18 @@ pub(crate) fn stop() {
         let mut guard = lock();
         let Some(sup) = guard.as_mut() else { return };
         sup.stopping = true;
+        WAKE.notify_all();
         for slot in &mut sup.slots {
             pid_files.push(pid_file(&sup.config, slot.kind));
             let Some(run) = slot.child.take() else {
                 continue;
             };
             ending.push(Ending {
-                pid: run.child.id(),
+                pid: run.pid,
                 signalled: run.ending.is_some(),
                 deadline: run.ending.unwrap_or_else(Instant::now) + slot.kind.grace(),
                 bun: slot.payload.real_bun(),
-                child: Some(run.child),
+                exit: Some(run.exit),
             });
         }
     }
@@ -258,6 +281,7 @@ pub(crate) fn set_runner_enabled(on: bool) -> anyhow::Result<()> {
             _ => restart_runner()?,
         }
     }
+    wake();
     let supervised = lock().is_some();
     let until = Instant::now() + SETTLE;
     while supervised && runner_running() != on && Instant::now() < until {
@@ -266,11 +290,14 @@ pub(crate) fn set_runner_enabled(on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ask the serving host for a fresh start of its runner, which follows within a tick.
+/// Ask the serving host for a fresh start of its runner. It follows at once when this process is
+/// that host, and within [`IDLE`] from another.
 pub(crate) fn restart_runner() -> anyhow::Result<()> {
     use anyhow::Context;
     let file = pf_paths::config_dir().join(RUNNER_RESTART);
-    pf_paths::replace_file(&file, b"").with_context(|| format!("replace {}", file.display()))
+    pf_paths::replace_file(&file, b"").with_context(|| format!("replace {}", file.display()))?;
+    wake();
+    Ok(())
 }
 
 /// Whether host.env, else this process's environment, turns the per-plugin sandbox off: what
@@ -281,6 +308,8 @@ pub(crate) fn sandbox_off() -> bool {
     is_off(setting(SANDBOX_KEY, &host_env))
 }
 
+/// Tick every slot, then sleep until the earliest slot is due, [`IDLE`] at most. A child's exit
+/// and this process's own changes wake it earlier ([`wake`]).
 fn supervise() {
     let Some(config) = lock().as_ref().map(|sup| sup.config.clone()) else {
         return;
@@ -290,18 +319,64 @@ fn supervise() {
         .into_iter()
         .filter_map(|kind| left_over(&config, kind, &Payload::of(kind)?))
         .collect());
+    let mut guard = lock();
     loop {
-        {
-            let mut guard = lock();
-            let Some(sup) = guard.as_mut() else { return };
-            if sup.stopping {
-                return;
-            }
-            for slot in &mut sup.slots {
-                slot.tick(&config, Instant::now());
-            }
+        let Some(sup) = guard.as_mut() else { return };
+        if sup.stopping {
+            return;
         }
-        std::thread::sleep(TICK);
+        let now = Instant::now();
+        let mut due = now + IDLE;
+        for slot in &mut sup.slots {
+            slot.tick(&config, now);
+            due = slot.due(&config, now).map_or(due, |at| due.min(at));
+        }
+        let wait = due.saturating_duration_since(Instant::now());
+        guard = WAKE
+            .wait_timeout(guard, wait)
+            .unwrap_or_else(|poison| poison.into_inner())
+            .0;
+    }
+}
+
+/// Wait for `child` on a thread of its own, which sets the result in [`Exit`] and wakes the
+/// supervisor. `None` when no thread started: the child is then killed, unwaited.
+///
+/// `waitid` with `NOWAIT` blocks until the child exits and leaves it unreaped, so its pid stays
+/// this child's until the reap. The reap then runs under the [`Exit`] lock, which every signal to
+/// that pid is sent under.
+fn watch(kind: Kind, mut child: Child) -> Option<Exit> {
+    use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+    let pid = child.id();
+    let exit = Exit::default();
+    let set = Arc::clone(&exit);
+    let waiter = std::thread::Builder::new()
+        .name(format!("companion-{}", kind.name()))
+        .spawn(move || {
+            let exited = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+            let parked = loop {
+                match waitid(WaitId::Pid(Pid::from_child(&child)), exited) {
+                    Err(rustix::io::Errno::INTR) => continue,
+                    seen => break seen.is_ok(),
+                }
+            };
+            // A parked child is a zombie and the reap returns at once. After a failed `waitid`
+            // the reap may block, so it runs unlocked.
+            let held = parked.then(|| lock_exit(&set));
+            let status = child
+                .wait()
+                .inspect_err(|e| tracing::warn!(error = %e, pid, "{} not waited for", kind.label()))
+                .ok();
+            *held.unwrap_or_else(|| lock_exit(&set)) = Some(status);
+            wake();
+        });
+    match waiter {
+        Ok(_) => Some(exit),
+        Err(e) => {
+            tracing::error!(error = %e, pid, "{} not watched — ending it", kind.label());
+            kill_group(pid);
+            None
+        }
     }
 }
 
@@ -315,9 +390,13 @@ impl Slot {
         }
         let wanted = self.wanted(config);
         if let Some(run) = &mut self.child {
-            let pid = run.child.id();
-            match run.child.try_wait() {
-                Ok(None) => {
+            let pid = run.pid;
+            let exit = lock_exit(&run.exit);
+            match *exit {
+                // The wait failed: nothing tells whether the pid is still this child's.
+                Some(None) => return,
+                // Unreaped, and the reap waits for this lock: the signals reach this child.
+                None => {
                     if run.ending.is_some_and(|at| now >= at + self.kind.grace()) {
                         kill_group(pid);
                     } else if run.ending.is_none() && (self.restart || !wanted) {
@@ -327,16 +406,13 @@ impl Slot {
                     }
                     return;
                 }
-                Ok(Some(status)) => {
+                Some(Some(status)) => {
+                    drop(exit);
                     // What it started and left behind. A group's id is not reused while it lives.
                     kill_group(pid);
                     let asked = run.ending.is_some();
                     self.child = None;
                     self.exited(config, asked, status, now);
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, pid, "{} not waited for", self.kind.label());
-                    return;
                 }
             }
         }
@@ -358,6 +434,10 @@ impl Slot {
         match spawn(self.kind, &self.payload, config) {
             Ok(child) => {
                 let pid = child.id();
+                let Some(exit) = watch(self.kind, child) else {
+                    self.next_spawn = now + self.backoff.failed(now);
+                    return;
+                };
                 if let Err(e) = pf_paths::replace_file(
                     &pid_file(config, self.kind),
                     format!("{pid}\n").as_bytes(),
@@ -368,7 +448,8 @@ impl Slot {
                 self.backoff.started(now);
                 self.said_wait = false;
                 self.child = Some(Running {
-                    child,
+                    pid,
+                    exit,
                     ending: None,
                 });
             }
@@ -376,6 +457,24 @@ impl Slot {
                 tracing::error!(error = %e, "{} did not start", self.kind.label());
                 self.next_spawn = now + self.backoff.failed(now);
             }
+        }
+    }
+
+    /// When this slot next needs a tick that no [`wake`] brings: a backoff or a grace running out,
+    /// or a payload or the host's files still awaited. `None` leaves it to a wake. Past the grace,
+    /// a SIGKILL goes out again every [`TICK`] until the reap.
+    fn due(&self, config: &Path, now: Instant) -> Option<Instant> {
+        match &self.child {
+            Some(run) => run.ending.map(|at| at + self.kind.grace()).map(|kill| {
+                if kill > now {
+                    kill
+                } else {
+                    now + TICK
+                }
+            }),
+            None if self.held || !self.wanted(config) => None,
+            None if self.said_wait => Some(now + TICK),
+            None => Some(self.next_spawn),
         }
     }
 
@@ -597,7 +696,8 @@ fn take(path: &Path) -> bool {
 /// A child on its way out: this host's own, or one an earlier host left.
 struct Ending {
     pid: u32,
-    child: Option<Child>,
+    /// This host's own child's wait result.
+    exit: Option<Exit>,
     /// The bun it runs, as the kernel names it.
     bun: PathBuf,
     deadline: Instant,
@@ -606,9 +706,9 @@ struct Ending {
 }
 
 impl Ending {
-    fn gone(&mut self) -> bool {
-        match &mut self.child {
-            Some(child) => !matches!(child.try_wait(), Ok(None)),
+    fn gone(&self) -> bool {
+        match &self.exit {
+            Some(exit) => exit.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
             None => exe_of(self.pid).as_deref() != Some(self.bun.as_path()),
         }
     }
@@ -618,17 +718,27 @@ impl Ending {
 /// started goes with it.
 fn end(mut procs: Vec<Ending>) {
     for p in procs.iter().filter(|p| !p.signalled) {
-        term(p.pid);
+        match &p.exit {
+            // Under the lock the reap takes: an own child is signalled only while unreaped.
+            Some(exit) => {
+                let exit = lock_exit(exit);
+                if exit.is_none() {
+                    term(p.pid);
+                }
+            }
+            None => term(p.pid),
+        }
     }
     while !procs.is_empty() {
         let now = Instant::now();
-        procs.retain_mut(|p| {
+        procs.retain(|p| {
             if !p.gone() && now < p.deadline {
                 return true;
             }
             kill_group(p.pid);
-            if let Some(child) = &mut p.child {
-                let _ = child.wait();
+            // Its waiter reaps it, at once after the SIGKILL.
+            while p.exit.is_some() && !p.gone() {
+                std::thread::sleep(Duration::from_millis(10));
             }
             false
         });
@@ -649,7 +759,7 @@ fn left_over(config: &Path, kind: Kind, payload: &Payload) -> Option<Ending> {
     tracing::info!(pid, "{} left by an earlier host — ending it", kind.label());
     Some(Ending {
         pid,
-        child: None,
+        exit: None,
         bun,
         deadline: Instant::now() + kind.grace(),
         signalled: false,
@@ -764,6 +874,69 @@ mod tests {
         assert_eq!(after_exit(Kind::Runner, false, None), Next::Later);
         assert_eq!(after_exit(Kind::Web, false, Some(78)), Next::Later);
         assert_eq!(after_exit(Kind::Web, true, None), Next::Now);
+    }
+
+    /// A child's exit reaches its slot without a poll, and its pid stays reserved while a holder
+    /// of its exit lock may signal it. A slot with no child is due at its backoff's end, never
+    /// while the runner is held or off; one past its grace, a tick later.
+    #[test]
+    fn an_exit_wakes_the_slot_and_a_backoff_sets_its_tick() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 0.2; exit 3"])
+            .spawn()
+            .expect("sh starts");
+        let pid = rustix::process::Pid::from_child(&child);
+        let exit = watch(Kind::Runner, child).expect("a waiter starts");
+        {
+            let held = lock_exit(&exit);
+            std::thread::sleep(Duration::from_millis(700));
+            assert!(held.is_none(), "not reaped while the lock is held");
+            assert!(
+                rustix::process::test_kill_process(pid).is_ok(),
+                "the exited child still holds its pid"
+            );
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while exit.lock().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = exit.lock().unwrap().expect("the waiter saw the exit");
+        assert_eq!(status.expect("waited").code(), Some(3));
+
+        let config = tempfile::tempdir().expect("temp config");
+        let now = Instant::now();
+        let mut slot = Slot {
+            kind: Kind::Runner,
+            payload: Payload {
+                bun: "/nowhere/bun".into(),
+                script: "/nowhere/runner-cli.js".into(),
+            },
+            child: None,
+            backoff: BACKOFF,
+            next_spawn: now + Duration::from_secs(2),
+            held: false,
+            restart: false,
+            said_wait: false,
+        };
+        assert_eq!(slot.due(config.path(), now), Some(slot.next_spawn));
+        std::fs::write(config.path().join(RUNNER_OFF), b"").expect("switch off");
+        assert_eq!(slot.due(config.path(), now), None, "off waits for a wake");
+        slot.held = true;
+        assert_eq!(slot.due(config.path(), now), None, "held waits for a wake");
+
+        slot.child = Some(Running {
+            pid: 0,
+            exit: Exit::default(),
+            ending: Some(now),
+        });
+        let kill = now + Kind::Runner.grace();
+        assert_eq!(slot.due(config.path(), now), Some(kill), "the grace's end");
+        let late = kill + Duration::from_secs(1);
+        assert_eq!(
+            slot.due(config.path(), late),
+            Some(late + TICK),
+            "past the grace, one SIGKILL a tick"
+        );
     }
 
     /// A recorded pid is ended only while it still runs our bun.

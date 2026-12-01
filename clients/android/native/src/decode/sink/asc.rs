@@ -468,20 +468,29 @@ impl AscSink {
         self.sync_layers();
         let (src_w, src_h, dataspace, frame_rate) =
             (self.src_w, self.src_h, self.dataspace, self.frame_rate);
-        let mut targets: Vec<&mut Layer> = Vec::with_capacity(2);
-        if self.shown & PictureLayers::PRIMARY != 0 {
-            targets.push(&mut self.layer);
-        }
-        if self.shown & PictureLayers::SECOND != 0 {
-            if let Some(s) = self.second.as_mut() {
-                targets.push(s);
+        let primary = (self.shown & PictureLayers::PRIMARY != 0).then_some(&mut self.layer);
+        let second = self
+            .second
+            .as_mut()
+            .filter(|_| self.shown & PictureLayers::SECOND != 0);
+        // The layers this frame goes to, in a stack array.
+        let (mut both, mut one);
+        let targets: &mut [&mut Layer] = match (primary, second) {
+            (Some(p), Some(s)) => {
+                both = [p, s];
+                &mut both
             }
-        }
+            (Some(l), None) | (None, Some(l)) => {
+                one = [l];
+                &mut one
+            }
+            (None, None) => &mut [],
+        };
         // `setBuffer` takes the acquire fence; this duplicate is read once the frame is on glass
         // (`on_present`), for the decoder's own finish.
         let acquire = frame.fence.as_ref().and_then(|f| f.try_clone().ok());
         let applied = present(
-            &mut targets,
+            targets,
             &frame.buffer,
             src_w,
             src_h,
@@ -751,12 +760,12 @@ impl Sink for AscSink {
     fn on_outputs(
         &mut self,
         ctx: &Ctx,
-        ready: Vec<OutputReady>,
+        ready: &mut Vec<OutputReady>,
         shows: &mut dyn FnMut(u64) -> bool,
     ) -> Routed {
         let mut r = Routed::default();
         self.outputs += ready.len() as u64;
-        for o in ready {
+        for o in ready.drain(..) {
             let present = shows(o.pts_us);
             r.skipped += u64::from(!present);
             self.on_output(

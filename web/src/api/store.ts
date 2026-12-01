@@ -6,7 +6,7 @@ import {
 	useMutation,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { apiFetch } from "@/api/fetcher";
+import { ApiError, apiFetch } from "@/api/fetcher";
 import type {
 	CatalogEntry,
 	InstalledView,
@@ -172,8 +172,6 @@ export const useInstalledPlugins = () =>
 
 /** How often a running job is polled. */
 const JOB_POLL_MS = 1_000;
-/** The `fetchFailureCount` beyond which `useStoreJob` stops polling. */
-const JOB_MAX_FAILURES = 15;
 
 /**
  * The host's recent jobs, used to RE-ATTACH after a reload.
@@ -197,31 +195,38 @@ export function runningJob(jobs: Job[] | undefined): Job | undefined {
 	return undefined;
 }
 
+/** The host keeps jobs in memory, so an id it answers 404 for is gone for good. */
+const jobGone = (error: unknown): boolean =>
+	error instanceof ApiError && error.status === 404;
+
+/**
+ * The wait before the next poll of a job, or `false` once it settled or the host forgot it.
+ *
+ * It keys off "not finished yet" rather than off `state === "running"`: `data` is undefined while
+ * the first poll has not landed and after the first poll failed, and neither may stop polling.
+ */
+export const jobPollMs = (query: {
+	data: Pick<Job, "state"> | undefined;
+	error: unknown;
+}): number | false => {
+	const state = query.data?.state;
+	if (state === "done" || state === "failed" || jobGone(query.error))
+		return false;
+	return JOB_POLL_MS;
+};
+
 /**
  * A single install/uninstall job, polled while it runs and left alone once it settles. Pass `null`
  * to park the query (no job in flight).
- *
- * The interval keys off "not finished yet" rather than off `state === "running"`: `data` is
- * undefined while the first poll has not landed and after the first poll failed, and neither may
- * stop polling.
- *
- * `fetchFailureCount` restarts at 0 on every fetch and peaks at 4 with `retry: 3`, so
- * `JOB_MAX_FAILURES` never trips: a job the host forgot (jobs live in host memory; a host restart
- * makes the id 404 for good) keeps polling.
  */
 export function useStoreJob(id: string | null) {
 	return useGetPluginJob(id ?? "", {
 		query: {
 			enabled: id !== null,
-			refetchInterval: (q) => {
-				const state = q.state.data?.state;
-				if (state === "done" || state === "failed") return false;
-				if (q.state.fetchFailureCount > JOB_MAX_FAILURES) return false;
-				return JOB_POLL_MS;
-			},
-			// A job that vanished with its host is gone for good; a transient blip is not. Retry a
-			// few times per poll before the card shows an error.
-			retry: 3,
+			refetchInterval: (q) => jobPollMs(q.state),
+			// A blip is retried a few times per poll before the card shows an error; a forgotten
+			// job is not.
+			retry: (failures, error) => failures < 3 && !jobGone(error),
 		},
 	});
 }

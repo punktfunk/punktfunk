@@ -34,6 +34,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) mod art;
 pub(crate) mod bar;
@@ -144,8 +145,10 @@ pub(crate) struct LibraryScreen {
     shared: Option<LibraryShared>,
     // Snapshot of the shared model; re-pulled when `generation` bumps.
     generation: u64,
+    /// The model's `order` the view was sorted at: a bump without it keeps the view.
+    order: u64,
     phase: LibraryPhase,
-    games: Vec<LibraryGame>,
+    games: Arc<Vec<LibraryGame>>,
     /// Disk-cache titles, not an error: a sleeping host still has a working library.
     stale: Stale,
     /// Display order into `games`. Cursor indexes this; art keys on model ids, not positions.
@@ -201,6 +204,13 @@ pub(crate) struct LibraryScreen {
     /// Last-draw frame per id: eviction drops the longest unseen first, and a cover never
     /// drawn (stamp 0) before any other.
     art_seen: HashMap<String, u64>,
+    /// The `games` indices each `art_seen` stamp of the last three frames named, in slot
+    /// `frame % 3`, so [`Self::art_wanted`] reads the titles on screen without a lookup per
+    /// title. Holds only stamps from `stamps_from` on: a list in a new order restarts it.
+    stamps: [(u64, Vec<usize>); 3],
+    stamps_from: u64,
+    /// Each title's first place in `view`; `u32::MAX` for a title the view leaves out.
+    view_at: Vec<u32>,
     frame: u64,
     /// Armed after neighbourhood art or 400 ms. Unarmed, nothing draws.
     entrance: Option<Entrance>,
@@ -251,8 +261,9 @@ impl LibraryScreen {
             host: host.clone(),
             shared: None, // first render adopts from Ctx; the shell owns the handle
             generation: u64::MAX,
+            order: u64::MAX,
             phase: LibraryPhase::Loading,
-            games: Vec::new(),
+            games: Arc::default(),
             stale: Stale::No,
             view: Vec::new(),
             sort: crate::collate::SortKey::default(),
@@ -281,6 +292,9 @@ impl LibraryScreen {
             art_k: 1.0,
             art_budget: ArtBudget::DESKTOP,
             art_seen: HashMap::new(),
+            stamps: Default::default(),
+            stamps_from: 0,
+            view_at: Vec::new(),
             frame: 0,
             entrance: None,
             entrance_armed: false,
@@ -334,7 +348,8 @@ impl LibraryScreen {
     pub(crate) fn set_hidden_list(&mut self, answer: crate::model::HiddenAnswer) {
         self.phase = match answer {
             crate::model::HiddenAnswer::Listed(games) => {
-                self.games = games;
+                self.games = Arc::new(games);
+                self.restamp();
                 match self.games.is_empty() {
                     true => LibraryPhase::Empty,
                     false => LibraryPhase::Ready,
@@ -359,7 +374,8 @@ impl LibraryScreen {
         let h = self.hidden.as_mut()?;
         h.asked.retain(|a| a != id);
         let at = self.games.iter().position(|g| g.id == id)?;
-        let gone = self.games.remove(at);
+        let gone = Arc::make_mut(&mut self.games).remove(at);
+        self.restamp();
         if self.games.is_empty() {
             self.phase = LibraryPhase::Empty;
         }
@@ -505,20 +521,27 @@ impl LibraryScreen {
         }
     }
 
-    /// Rebuild display order. Clamp the cursor; identity follow is [`Self::sync`]'s job.
+    /// Rebuild display order. Clamp the cursor; identity follow is [`Self::sync`]'s job. One
+    /// sort: the Collections row groups the order the view was cut from.
     fn recollate(&mut self) {
-        let view = crate::collate::filtered(&self.games, self.sort, self.filter.as_ref());
+        let sorted = crate::collate::filtered(&self.games[..], self.sort, self.filter.as_ref());
         let fold = punktfunk_core::search::fold;
         let query = self.query.as_deref().map(fold);
-        self.view = (view.into_iter())
+        self.view = (sorted.iter().copied())
             .filter(|&i| !self.banded(&self.games[i]))
             .filter(|&i| (query.as_deref()).is_none_or(|q| fold(&self.games[i].title).contains(q)))
             .collect();
+        self.view_at.clear();
+        self.view_at.resize(self.games.len(), u32::MAX);
+        for (at, &g) in self.view.iter().enumerate().rev() {
+            self.view_at[g] = at as u32;
+        }
         self.cursor = self.cursor.clamp(0, (self.view.len() as i32 - 1).max(0));
         self.seat_grid_col();
+        // Only an unfiltered shelf has the row, so `sorted` holds every title.
         let row = self.sectioned() && self.shows(crate::library::Section::Collections);
         self.collections = match row {
-            true => super::collections::collections(&self.games, self.sort),
+            true => super::collections::collections(&self.games, &sorted),
             false => Vec::new(),
         };
     }
@@ -583,6 +606,24 @@ impl LibraryScreen {
             Some(frame) => *frame = self.frame,
             None => drop(self.art_seen.insert(id.to_string(), self.frame)),
         }
+        if let Some(g) = self.games.iter().position(|g| g.id == id) {
+            self.stamped(g);
+        }
+    }
+
+    /// `games[g]` was stamped in `art_seen` this frame.
+    fn stamped(&mut self, g: usize) {
+        let slot = &mut self.stamps[(self.frame % 3) as usize];
+        if slot.0 != self.frame {
+            *slot = (self.frame, Vec::new());
+        }
+        slot.1.push(g);
+    }
+
+    /// `games` changed order: the stamps name other titles now.
+    fn restamp(&mut self) {
+        self.stamps = Default::default();
+        self.stamps_from = self.frame.wrapping_add(1);
     }
 
     /// Where this title's tile was last drawn — what the launch hold flies its cover
@@ -642,7 +683,7 @@ impl LibraryScreen {
             let (phase, mut games, generation) = (snap.phase, snap.games, snap.generation);
             // This device's own host has no desktop to stream.
             if self.host.local {
-                games.retain(|g| g.id != crate::library::DESKTOP_ID);
+                Arc::make_mut(&mut games).retain(|g| g.id != crate::library::DESKTOP_ID);
             }
             // A title hidden or shown in place keeps the shelf: the cursor stays on its index.
             let edited = !self.games.is_empty() && snap.edits != self.edits;
@@ -662,6 +703,9 @@ impl LibraryScreen {
             self.phase = phase;
             self.games = games;
             self.generation = generation;
+            // A running badge or a download's progress keeps every title where it is.
+            let resort = fresh || edited || snap.order != self.order;
+            self.order = snap.order;
             if fresh {
                 self.cursor = 0;
                 self.anim = Spring::rest(0.0);
@@ -676,12 +720,15 @@ impl LibraryScreen {
                 self.entrance_armed = false;
                 self.ready_at = None;
             }
-            self.recollate();
-            // After recollate: the filtered view may no longer contain the anchor.
-            if let Some(id) = anchor {
-                if let Some(i) = self.view.iter().position(|&i| self.games[i].id == id) {
-                    self.cursor = i as i32;
-                    self.seat_grid_col();
+            if resort {
+                self.restamp();
+                self.recollate();
+                // After recollate: the filtered view may no longer contain the anchor.
+                if let Some(id) = anchor {
+                    if let Some(i) = self.view.iter().position(|&i| self.games[i].id == id) {
+                        self.cursor = i as i32;
+                        self.seat_grid_col();
+                    }
                 }
             }
         }
@@ -763,11 +810,31 @@ impl LibraryScreen {
                 && !self.art_failed.contains(id)
                 && !self.arriving.iter().any(|(a, _)| a == id)
         };
-        let mut out: Vec<String> = (self.games.iter().map(|g| &g.id))
-            .filter(|id| seen(id) && lacking(id))
+        // The titles seen in the window, in catalog order: from the stamps when they cover
+        // it, else from every title.
+        let shown: Vec<usize> = if self.stamps_from <= recent {
+            let mut shown: Vec<usize> = (self.stamps.iter())
+                .filter(|(f, _)| *f >= recent)
+                .flat_map(|(_, v)| v.iter().copied())
+                .filter(|&g| self.games.get(g).is_some_and(|t| seen(&t.id)))
+                .collect();
+            shown.sort_unstable();
+            shown.dedup();
+            shown
+        } else {
+            (0..self.games.len())
+                .filter(|&g| seen(&self.games[g].id))
+                .collect()
+        };
+        let mut out: Vec<String> = (shown.iter().map(|&g| &self.games[g].id))
+            .filter(|id| lacking(id))
             .cloned()
             .collect();
-        let first_seen = (self.view.iter()).position(|&g| seen(&self.games[g].id));
+        let first_seen = (shown.iter())
+            .filter_map(|&g| self.view_at.get(g).copied())
+            .filter(|&at| at != u32::MAX)
+            .min()
+            .map(|at| at as usize);
         for &g in (self.view.iter())
             .skip(first_seen.unwrap_or(0))
             .take(self.art_budget.ahead)
@@ -1036,6 +1103,9 @@ impl LibraryScreen {
 
     /// After draw: coldest = longest off screen, not longest since decode.
     fn evict_art(&mut self) {
+        if self.art.len() <= self.art_budget.held {
+            return;
+        }
         let live: Vec<String> = self.art.keys().cloned().collect();
         for id in art_to_evict(&live, &self.art_seen, self.art_budget.held) {
             self.art.remove(&id);
@@ -1488,15 +1558,11 @@ impl LibraryScreen {
                 self.geom[c.i] = c.bounds.with_offset((strip.left, strip.top));
             }
         }
-        let seen: Vec<usize> = painted
+        let mut seen: Vec<usize> = painted
             .into_iter()
             .chain(shelf_cards.into_iter().flatten().map(|c| c.i))
+            .filter_map(|i| self.view.get(i).copied())
             .collect();
-        for i in seen {
-            if let Some(id) = self.game(i).map(|g| g.id.clone()) {
-                self.art_seen.insert(id, self.frame);
-            }
-        }
         self.hits = hits;
         for (z, _) in &self.hits {
             let Zone::Band { band, item } = *z else {
@@ -1507,9 +1573,15 @@ impl LibraryScreen {
                 Some(games::Item::Collection(c)) => &self.collections[*c].fan,
                 _ => &[],
             };
-            for &g in drawn {
-                self.art_seen.insert(self.games[g].id.clone(), self.frame);
+            seen.extend_from_slice(drawn);
+        }
+        for g in seen {
+            let id = &self.games[g].id;
+            match self.art_seen.get_mut(id) {
+                Some(frame) => *frame = self.frame,
+                None => drop(self.art_seen.insert(id.clone(), self.frame)),
             }
+            self.stamped(g);
         }
     }
 
@@ -1617,7 +1689,10 @@ impl LibraryScreen {
         let cx0 = width / 2.0 + self.bump.pos * k;
         let cy = g.head + SHELF_AIR * k / 2.0 + g.h / 2.0;
         let reach = (width / 2.0 + PLATE_AIR * k) / pitch + 1.0;
-        let mut out: Vec<ShelfCard> = (0..self.len())
+        // The span in reach, one wider each side than the float bounds say; the filter decides.
+        let first = (pos - reach).floor().max(0.0) as usize;
+        let last = (((pos + reach).ceil().max(0.0) as usize).saturating_add(1)).min(self.len());
+        let mut out: Vec<ShelfCard> = (first..last)
             .filter(|&i| (i as f64 - pos).abs() <= reach)
             .map(|i| {
                 let d = i as f64 - pos;

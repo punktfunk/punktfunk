@@ -793,8 +793,7 @@ impl Retrieve {
     }
 }
 
-/// How long one `SyncOperation` may block, or the loop sleep on an empty queue, before it looks
-/// at the stop flag.
+/// How long one `SyncOperation` may block before the loop looks at the stop flag.
 const SYNC_WAIT_MS: u32 = 50;
 
 /// Sync finished frames and hand their AUs to the encode thread. The session travels as `usize`;
@@ -806,9 +805,9 @@ fn sync_loop(session: usize, q: &OutQueue, stop: &AtomicBool) {
         // The front's sync point, copied out so the lock is not held across the wait. Only this
         // thread pops, so the entry it names is still the front when the lock comes back.
         let Some(syncp) = q.lock().pending.front().map(|p| p.syncp) else {
-            // Nothing owed: park until `Retrieve::push` wakes us. A push between the check and
-            // the park leaves the wake pending, so the park returns at once.
-            std::thread::park_timeout(std::time::Duration::from_millis(SYNC_WAIT_MS.into()));
+            // Nothing owed: park until `Retrieve::push` or a stop wakes us. A wake between the
+            // check and the park leaves the token set, so the park returns at once.
+            std::thread::park();
             continue;
         };
         // SAFETY: `session` is live until this thread is joined, and `syncp` belongs to an
@@ -856,7 +855,7 @@ fn au_from(done: Pending) -> Result<(EncodedFrame, Box<BsBuf>)> {
             done.bs.buf.len()
         );
     }
-    let data = done.bs.buf[off..off + len].to_vec();
+    let data = crate::au_pool::copied(&done.bs.buf[off..off + len]);
     let key_flag =
         bs.FrameType & (vpl::MFX_FRAMETYPE_IDR as u16 | vpl::MFX_FRAMETYPE_I as u16) != 0;
     let au = EncodedFrame {

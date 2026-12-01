@@ -23,10 +23,11 @@ pub(super) struct HandshakeOut {
     pub(super) landed_at: (String, u16),
 }
 
-/// What one dial came to: a session, or the host's word that it runs elsewhere on the box.
+/// What one dial came to: a session, or the host's word that it runs elsewhere on the box,
+/// with the task that drains the redirecting connection's close.
 enum Dialed {
     Session(Box<HandshakeOut>),
-    Redirected(Redirect),
+    Redirected(Redirect, tokio::task::JoinHandle<()>),
 }
 
 /// The handshake's end: a session, or the host's `Redirect`.
@@ -48,8 +49,13 @@ pub(super) async fn connect_and_handshake(
     loop {
         match dial(args, &host, port, pin, deadline, unlock.take()).await? {
             Dialed::Session(out) => return Ok(*out),
-            Dialed::Redirected(to) => {
-                follow(&mut redirected, (&mut host, &mut port, &mut pin), &to)?
+            // A redirect refused at once ends the connect before any await: wait out the
+            // drain, or the runtime's drop takes the close with it.
+            Dialed::Redirected(to, drain) => {
+                if let Err(e) = follow(&mut redirected, (&mut host, &mut port, &mut pin), &to) {
+                    let _ = drain.await;
+                    return Err(e);
+                }
             }
         }
     }
@@ -223,6 +229,7 @@ async fn dial(
         }
     });
     *args.shared.reconnect.lock().unwrap() = Some(Box::new(reconnect));
+    *args.shared.pump_wake.lock().unwrap() = Some(Box::new(media.waker()));
     // Inner future so a failure can read `conn.close_reason()`: a typed application
     // close is `Rejected`, not the generic transport error the failed read produces.
     let handshake = async {
@@ -466,12 +473,15 @@ async fn dial(
                 landed_at: (host.to_string(), port),
             })))
         }
-        // Nothing of this connection carries over; the next dial is a fresh handshake.
+        // Nothing of this connection carries over; the next dial is a fresh handshake. A task
+        // holds the old endpoint while its close drains, so the next dial does not wait on it.
         Ok(Step::Redirected(to)) => {
             conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"redirected");
-            let _ =
-                tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle()).await;
-            Ok(Dialed::Redirected(to))
+            let drain = tokio::spawn(async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle())
+                    .await;
+            });
+            Ok(Dialed::Redirected(to, drain))
         }
         Err(e) => {
             // Typed close can land after the stream error (reset/FIN vs CONNECTION_CLOSE).

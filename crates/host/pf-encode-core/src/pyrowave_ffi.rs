@@ -44,6 +44,35 @@ pub unsafe fn packetize_into(
     wire_chunk: Option<usize>,
     pq: bool,
 ) -> Result<(Vec<(usize, usize)>, usize)> {
+    let mut out = Packets::default();
+    // SAFETY: the caller's contract.
+    unsafe { packetize_to(enc, bitstream, cap, wire_chunk, pq, &mut out) }?;
+    Ok((out.spans, out.head))
+}
+
+/// One frame's codec packets. Kept by the encoder across frames, so packetizing reuses its
+/// allocations.
+#[derive(Default)]
+pub struct Packets {
+    raw: Vec<pw::pyrowave_packet>,
+    /// `(offset, size)` per packet, into the bitstream.
+    pub spans: Vec<(usize, usize)>,
+    /// How many leading packets are the head ([`crate::pyrowave_wire::HEAD_BANDS`]).
+    pub head: usize,
+}
+
+/// [`packetize_into`], filling `out` in place.
+///
+/// # Safety
+/// `enc` is a live encoder whose last encode has completed.
+pub unsafe fn packetize_to(
+    enc: pw::pyrowave_encoder,
+    bitstream: &mut [u8],
+    cap: usize,
+    wire_chunk: Option<usize>,
+    pq: bool,
+    out: &mut Packets,
+) -> Result<()> {
     if bitstream.len() < cap {
         bail!(
             "pyrowave: {}-byte output under its {cap}-byte cap",
@@ -70,7 +99,9 @@ pub unsafe fn packetize_into(
             bail!("pyrowave: AU exceeds its {cap}-byte buffer ({whole} packets at that boundary)");
         }
     }
-    let mut packets = vec![pw::pyrowave_packet { offset: 0, size: 0 }; n];
+    let packets = &mut out.raw;
+    packets.clear();
+    packets.resize(n, pw::pyrowave_packet { offset: 0, size: 0 });
     let mut out_n: usize = 0;
     // SAFETY: the caller's contract; `packets` holds the `n` entries the encoder asked for and
     // `bitstream` the `cap` bytes it is told about.
@@ -105,10 +136,10 @@ pub unsafe fn packetize_into(
         };
         pw_check(r, "compute_num_critical_packets")?;
     }
-    Ok((
-        packets.iter().map(|p| (p.offset, p.size)).collect(),
-        head.min(packets.len()),
-    ))
+    out.head = head.min(packets.len());
+    out.spans.clear();
+    out.spans.extend(packets.iter().map(|p| (p.offset, p.size)));
+    Ok(())
 }
 
 /// Upstream's CPU decoder as a test oracle for the encoder backends' GPU tests.

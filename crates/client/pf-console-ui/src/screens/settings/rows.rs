@@ -1220,10 +1220,7 @@ pub fn row_spec(
 /// Aspect stays the device's; the override sets lines.
 fn host_override(id: RowId, ctx: &Ctx) -> Option<(String, String, String)> {
     let field = preset_field(id).filter(|_| id != RowId::Aspect)?;
-    let (fp, (title, value)) = ctx.library.find_game(|g| {
-        let value = pf_client_core::library::override_value(g.overrides.as_ref()?, field)?;
-        Some((g.title.clone(), value))
-    })?;
+    let (fp, (title, value)) = ctx.library.first_override(field)?;
     let host = ctx.hosts.iter().find(|h| h.fp_hex == fp)?;
     Some((host.name.clone(), title, value))
 }

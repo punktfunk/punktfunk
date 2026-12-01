@@ -81,8 +81,24 @@ impl<'a> AuView<'a> {
             driver_status_detail: u32_at(offset_of!(AuHeader, driver_status_detail)),
             applied_bitrate_kbps: u32_at(offset_of!(AuHeader, applied_bitrate_kbps)),
             frames_input: u32_at(offset_of!(AuHeader, frames_input)),
-            _reserved: [0; 24],
+            reference_floor: u64_at(offset_of!(AuHeader, reference_floor)),
+            confirmed: u64_at(offset_of!(AuHeader, confirmed)),
+            reads_ack_cells: u32_at(offset_of!(AuHeader, reads_ack_cells)),
+            _reserved: [0; 4],
         }
+    }
+
+    /// The far side applies [`AuHeader::reference_floor`] and [`AuHeader::confirmed`].
+    pub(crate) fn reads_ack_cells(&self) -> bool {
+        self.word32(offset_of!(AuHeader, reads_ack_cells))
+            .load(Ordering::Relaxed)
+            != 0
+    }
+
+    /// Store one of the two confirmation cells (`field` is its offset). The far side reads it
+    /// at its next ctl drain; the value stands alone, so nothing orders it with other words.
+    pub(crate) fn store_ack_cell(&self, field: usize, cell: u64) {
+        self.word64(field).store(cell, Ordering::Relaxed);
     }
 
     fn slot32(&self, i: usize, field: usize) -> &AtomicU32 {
@@ -112,8 +128,9 @@ impl<'a> AuView<'a> {
         }
     }
 
-    /// Copy `len` bytes at section offset `off` into `into`. `false` when the range is not
-    /// inside the heap the header declares — a writer's index is never trusted.
+    /// Copy `len` bytes at section offset `off` into `into`, which ends `len` long and holds
+    /// nothing else. No byte is zero-filled first. `false` when the range is not inside the heap
+    /// the header declares — a writer's index is never trusted.
     fn copy_heap(&self, off: u32, len: u32, into: &mut Vec<u8>) -> bool {
         let h = self.header();
         let (heap_off, heap_len) = (h.heap_offset as usize, h.heap_bytes as usize);
@@ -125,10 +142,8 @@ impl<'a> AuView<'a> {
         if !inside {
             return false;
         }
-        into.clear();
-        into.resize(len, 0);
         // The slot naming this range is READING, so the driver does not write it meanwhile.
-        self.mem.copy_to_slice(off, into);
+        self.mem.copy_to_uninit(off, len, into);
         true
     }
 }
@@ -318,7 +333,8 @@ impl<'a> AuReader<'a> {
     }
 
     /// The next chunk in order, or `None` while nothing of ours is published. The slot goes
-    /// PUBLISHED → READING for the copy and back to FREE (Release) before this returns.
+    /// PUBLISHED → READING for the copy and back to FREE (Release) before this returns. The
+    /// bytes land in a buffer from [`pf_encode_core::au_pool`].
     ///
     /// A pass is not a snapshot: a slot the driver published before the one a pass found is
     /// only guaranteed visible after that later slot's Acquire load. So a chunk of the open
@@ -364,7 +380,7 @@ impl<'a> AuReader<'a> {
         if !self.transition(i, au::PUBLISHED, au::READING) {
             return Ok(None);
         }
-        let mut data = Vec::new();
+        let mut data = pf_encode_core::au_pool::take();
         let inside = self.view.copy_heap(s.offset, s.len, &mut data);
         self.view
             .slot32(i, STATE)
@@ -557,6 +573,23 @@ mod tests {
     }
 
     const WHOLE: u32 = au::AU_FIRST | au::AU_LAST;
+
+    /// The cells read back as the host stored them, and the flag is the far side's word alone.
+    #[test]
+    fn the_ack_cells_land_in_the_header() {
+        let mut buf = section();
+        let mem = SectionView::over(&mut buf);
+        Producer::init(mem, 9, 100);
+        let view = AuView::new(mem);
+        assert!(!view.reads_ack_cells());
+        let floor = au::ack_cell(Some((101, 0b11)));
+        view.store_ack_cell(offset_of!(AuHeader, reference_floor), floor);
+        mem.atomic_u32(offset_of!(AuHeader, reads_ack_cells))
+            .store(1, Ordering::Relaxed);
+        let h = view.header();
+        assert_eq!((h.reference_floor, h.confirmed), (floor, 0));
+        assert!(view.reads_ack_cells());
+    }
 
     #[test]
     fn takes_access_units_in_wire_order_and_frees_the_slots() {

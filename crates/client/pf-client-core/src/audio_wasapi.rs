@@ -520,16 +520,6 @@ fn play(
             continue;
         }
         silent_waits = 0;
-        if ep.follows_default && default_checked.elapsed() >= DEFAULT_CHECK_EVERY {
-            default_checked = std::time::Instant::now();
-            let now = enumerator
-                .get_default_device(&Direction::Render)
-                .ok()
-                .and_then(|d| d.get_id().ok());
-            if now.is_some() && now != ep.id {
-                return Ok(Played::Reopen("the default output changed"));
-            }
-        }
         while let Ok(mut chunk) = pcm_rx.try_recv() {
             ring.extend(chunk.iter().copied());
             chunk.clear();
@@ -593,6 +583,17 @@ fn play(
         ep.render
             .write_to_device(avail_frames, &out, None)
             .context("write_to_device")?;
+        // After the write, so the default-device query never delays this period's buffer.
+        if ep.follows_default && default_checked.elapsed() >= DEFAULT_CHECK_EVERY {
+            default_checked = std::time::Instant::now();
+            let now = enumerator
+                .get_default_device(&Direction::Render)
+                .ok()
+                .and_then(|d| d.get_id().ok());
+            if now.is_some() && now != ep.id {
+                return Ok(Played::Reopen("the default output changed"));
+            }
+        }
     }
     Ok(Played::Stopped)
 }

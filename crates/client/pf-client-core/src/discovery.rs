@@ -1,14 +1,15 @@
 //! mDNS browse of `_punktfunk._udp` (TXT `fp`/`pair`/`id`; host crate
 //! `discovery.rs`). A worker streams [`DiscoveryEvent`]; it exits when the
-//! receiver is dropped, polled so an empty LAN still stops.
+//! receiver is dropped, which wakes it, so an empty LAN still stops.
 //!
 //! The fold those events feed and the saved-host match are [`crate::host_list`], portable
 //! and re-exported here.
 
 use crate::trust::same_pin;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 /// DNS-SD type hosts advertise. See host crate `punktfunk_host::hostsys::discovery`.
@@ -17,18 +18,77 @@ const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 pub use crate::host_list::{fold, same_host, Adverts, DiscoveryEvent};
 pub use punktfunk_core::discovery::DiscoveredHost;
 
-/// Cheap-to-clone flag: force an immediate re-query. A request after the
+/// Cheap-to-clone handle: force an immediate re-query. A request after the
 /// browse ends is never read.
 ///
 /// `mdns-sd` re-queries on a doubling backoff (1s, 2s, 4s … cap 1h), so a
 /// long-lived browse is passive. Re-querying resets that clock.
 #[derive(Clone, Debug)]
-pub struct Rescan(Arc<AtomicBool>);
+pub struct Rescan(async_channel::Sender<()>);
 
 impl Rescan {
-    /// Set the flag; the query follows within a tick. Coalesces: many requests, one query.
+    /// Wake the worker to query now. Coalesces: requests made before it wakes are one query.
     pub fn request(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        let _ = self.0.try_send(());
+    }
+
+    /// A handle and the worker's end of it.
+    fn pair() -> (Rescan, async_channel::Receiver<()>) {
+        let (tx, rx) = async_channel::bounded(1);
+        (Rescan(tx), rx)
+    }
+}
+
+/// What ended a wait of the mDNS worker.
+enum Woke<T> {
+    Event(T),
+    Rescan,
+    /// The consumer dropped its receiver.
+    Gone,
+}
+
+/// Wait on this thread for `event`, a rescan request or the consumer leaving, whichever comes
+/// first. `asking` turns false once every [`Rescan`] is gone, and is not waited on after.
+fn next<T>(
+    event: impl Future<Output = T>,
+    asked: &async_channel::Receiver<()>,
+    asking: &mut bool,
+    tx: &async_channel::Sender<DiscoveryEvent>,
+) -> Woke<T> {
+    let mut event = std::pin::pin!(event);
+    let mut rescan = std::pin::pin!(asked.recv());
+    let mut gone = std::pin::pin!(tx.closed());
+    block_on(std::future::poll_fn(|cx| {
+        if gone.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Woke::Gone);
+        }
+        if *asking {
+            match rescan.as_mut().poll(cx) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Woke::Rescan),
+                Poll::Ready(Err(_)) => *asking = false,
+                Poll::Pending => {}
+            }
+        }
+        event.as_mut().poll(cx).map(Woke::Event)
+    }))
+}
+
+/// Run `fut` to its end on this thread, parked between polls.
+fn block_on<T>(fut: impl Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
     }
 }
 
@@ -78,13 +138,28 @@ impl AdvertWatch {
 
 /// Continuous browse plus [`Rescan`]. A browse that does not start yields a closed receiver.
 pub fn browse() -> (async_channel::Receiver<DiscoveryEvent>, Rescan) {
-    try_browse().unwrap_or_else(|| (async_channel::unbounded().1, Rescan(Arc::default())))
+    browse_with(|| {})
 }
 
-/// [`browse`], or `None` when the daemon, its browse or its worker does not start. The
-/// worker exits when the receiver is dropped or the daemon dies — polled on a 250 ms tick,
-/// so an empty LAN still stops — and shuts the daemon down on its way out.
+/// [`browse`] that calls `wake` after each event it sends, for a consumer that sleeps
+/// between events instead of polling the receiver.
+pub fn browse_with(
+    wake: impl Fn() + Send + 'static,
+) -> (async_channel::Receiver<DiscoveryEvent>, Rescan) {
+    try_browse_with(wake).unwrap_or_else(|| (async_channel::unbounded().1, Rescan::pair().0))
+}
+
+/// [`browse`], or `None` when the daemon, its browse or its worker does not start.
 pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)> {
+    try_browse_with(|| {})
+}
+
+/// [`try_browse`], calling `wake` after each event it sends. The worker sleeps until an
+/// advert, a [`Rescan`] or the receiver's drop wakes it, so an empty LAN still stops. It exits
+/// when the receiver is dropped or the daemon dies, and shuts the daemon down on its way out.
+fn try_browse_with(
+    wake: impl Fn() + Send + 'static,
+) -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)> {
     let daemon = ServiceDaemon::new()
         .inspect_err(|e| tracing::warn!(error = %e, "mDNS daemon failed — discovery disabled"))
         .ok()?;
@@ -97,8 +172,7 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
         }
     };
     let (tx, rx) = async_channel::unbounded();
-    let flag = Arc::new(AtomicBool::new(false));
-    let requested = flag.clone();
+    let (rescan, asked) = Rescan::pair();
     let worker = daemon.clone();
     let spawned = std::thread::Builder::new()
         .name("punktfunk-mdns".into())
@@ -106,28 +180,24 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
             // What the last SearchStarted named: the one line in a bug report that says
             // whether the browse has any interface at all.
             let mut announced = String::new();
-            // Poll, do not `recv()`: no adverts is the empty-LAN case and
-            // ignored events never touch `tx`. A blocking recv would leak this
-            // thread, the daemon, and :5353 on every `discover_for` call.
+            let mut asking = true;
+            // The consumer's drop wakes the wait: no adverts is the empty-LAN case,
+            // and a wait for an advert alone would leak this thread, the daemon,
+            // and :5353 on every `discover_for` call.
             loop {
-                // Before the `continue` arms that never send (ignored events,
-                // no IPv4). Those would otherwise keep the thread with no consumer.
-                if tx.is_closed() {
-                    break;
-                }
-                // Same placement: every `continue` below would skip the swap.
-                if requested.swap(false, Ordering::Relaxed) {
-                    // Re-browse REPLACES the listener: replays the cache, puts a
-                    // PTR on the wire now, and resets the `Rescan` backoff.
-                    match worker.browse(SERVICE_TYPE) {
-                        Ok(r) => receiver = r,
-                        Err(e) => tracing::warn!(error = %e, "mDNS rescan failed"),
+                let event = match next(receiver.recv_async(), &asked, &mut asking, &tx) {
+                    Woke::Gone => break,
+                    Woke::Rescan => {
+                        // Re-browse REPLACES the listener: replays the cache, puts a
+                        // PTR on the wire now, and resets the `Rescan` backoff.
+                        match worker.browse(SERVICE_TYPE) {
+                            Ok(r) => receiver = r,
+                            Err(e) => tracing::warn!(error = %e, "mDNS rescan failed"),
+                        }
+                        continue;
                     }
-                }
-                let event = match receiver.recv_timeout(Duration::from_millis(250)) {
-                    Ok(event) => event,
-                    Err(_) if receiver.is_disconnected() => break,
-                    Err(_) => continue,
+                    Woke::Event(Ok(event)) => event,
+                    Woke::Event(Err(_)) => break,
                 };
                 let update = match event {
                     ServiceEvent::SearchStarted(what) => {
@@ -159,6 +229,7 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
                 if tx.send_blocking(update).is_err() {
                     break;
                 }
+                wake();
             }
             let _ = worker.shutdown();
         });
@@ -167,7 +238,7 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
         let _ = daemon.shutdown();
         return None;
     }
-    Some((rx, Rescan(flag)))
+    Some((rx, rescan))
 }
 
 /// Blocking one-shot: browse `timeout`, return deduped-by-`key`, address-sorted.
@@ -215,9 +286,10 @@ mod tests {
     #[test]
     fn a_pinned_wake_target_is_matched_by_its_pin_alone() {
         let (tx, rx) = async_channel::unbounded();
+        let (rescan, asked) = Rescan::pair();
         let mut w = AdvertWatch {
             rx,
-            rescan: Rescan(Arc::default()),
+            rescan,
             polls: 0,
         };
         let mut fp_less = host("id-1", "desk._punktfunk._udp.local.", "192.168.1.9");
@@ -240,12 +312,37 @@ mod tests {
             w.poll(Some(""), "192.168.1.9", 9777),
             Some(("192.168.1.9".into(), 9777))
         );
-        assert!(!w.rescan.0.load(Ordering::Relaxed));
+        assert!(asked.try_recv().is_err());
         (0..2).for_each(|_| drop(w.poll(None, "192.168.1.9", 9777)));
-        assert!(
-            w.rescan.0.load(Ordering::Relaxed),
-            "the fifth poll re-queries"
-        );
+        assert!(asked.try_recv().is_ok(), "the fifth poll re-queries");
+    }
+
+    /// The worker's wait ends on an advert, a rescan or the consumer leaving, and stops
+    /// waiting on rescans once no handle is left.
+    #[test]
+    fn the_worker_wakes_for_each_thing_it_waits_on() {
+        let (tx, rx) = async_channel::unbounded::<DiscoveryEvent>();
+        let (rescan, asked) = Rescan::pair();
+        let (adverts, advert) = async_channel::unbounded::<u8>();
+        let mut asking = true;
+        let poster = std::thread::spawn(move || adverts.send_blocking(7));
+        let woke = next(advert.recv(), &asked, &mut asking, &tx);
+        assert!(matches!(woke, Woke::Event(Ok(7))));
+        poster.join().unwrap().unwrap();
+        let asker = std::thread::spawn(move || {
+            rescan.request();
+            rescan.request();
+        });
+        asker.join().unwrap();
+        let woke = next(std::future::pending::<()>(), &asked, &mut asking, &tx);
+        assert!(matches!(woke, Woke::Rescan), "two requests, one query");
+        let woke = next(std::future::ready(()), &asked, &mut asking, &tx);
+        assert!(matches!(woke, Woke::Event(())));
+        assert!(!asking, "the last handle went with the asker");
+        let leaver = std::thread::spawn(move || drop(rx));
+        let woke = next(std::future::pending::<()>(), &asked, &mut asking, &tx);
+        assert!(matches!(woke, Woke::Gone));
+        leaver.join().unwrap();
     }
 
     #[test]

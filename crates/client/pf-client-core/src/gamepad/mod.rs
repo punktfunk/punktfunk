@@ -47,6 +47,9 @@ pub struct PadReading {
 
 pub type PadTestSink = Box<dyn Fn(PadReading) + Send>;
 
+/// Told the connected-pad count, on the gamepad thread ([`GamepadService::on_pads_changed`]).
+pub type PadsHook = Box<dyn Fn(usize) + Send>;
+
 // One sink per process: the console's service thread never holds the pumped service.
 static PAD_TEST: Mutex<Option<PadTestSink>> = Mutex::new(None);
 
@@ -118,6 +121,8 @@ enum Ctl {
     RingNav(bool),
     /// The pad shortcuts every forwarded slot runs ([`GamepadService::set_shortcuts`]).
     Shortcuts(Vec<Binding>),
+    /// [`GamepadService::on_pads_changed`].
+    PadsHook(Option<PadsHook>),
 }
 
 #[derive(Clone)]
@@ -317,6 +322,13 @@ impl GamepadService {
     /// default is on.
     pub fn set_rumble(&self, on: bool) {
         let _ = self.ctl.send(Ctl::Rumble(on));
+    }
+
+    /// `hook` hears the connected-pad count at once and then on every change, on the gamepad
+    /// thread. The worker owns it: it is dropped when replaced, by `None`, or when the service's
+    /// last handle goes and the worker ends.
+    pub fn on_pads_changed(&self, hook: Option<PadsHook>) {
+        let _ = self.ctl.send(Ctl::PadsHook(hook));
     }
 
     pub fn attach(&self, connector: Arc<NativeClient>) {

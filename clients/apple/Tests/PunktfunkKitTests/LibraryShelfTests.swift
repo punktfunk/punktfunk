@@ -37,6 +37,28 @@ final class LibraryShelfTests: XCTestCase {
             search: search)
     }
 
+    // MARK: - Memo
+
+    func testMemoAnswersAfreshWhenAnyInputChanges() {
+        let memo = LibraryShelf.Memo()
+        let games = [entry("a", "Alpha"), entry("b", "Bravo"), entry("c", "Charlie")]
+        func grid(_ games: [GameEntry], running: Set<String> = []) -> [String] {
+            ids(memo.grid(games, sort: .hostOrder, groupBy: nil, running: running)[0].games)
+        }
+        XCTAssertEqual(grid(games), ["a", "b", "c"])
+        XCTAssertEqual(grid(games), ["a", "b", "c"])
+        XCTAssertEqual(grid(games, running: ["c"]), ["c", "a", "b"])
+        XCTAssertEqual(grid(games + [entry("d", "Delta")]), ["a", "b", "c", "d"])
+        func rows(favorites: Set<String> = [], search: String = "") -> LibraryShelf.Rows {
+            memo.rows(
+                games, sort: .hostOrder, groupBy: nil, running: [], favorites: favorites,
+                search: search)
+        }
+        XCTAssertTrue(rows().favorites.isEmpty)
+        XCTAssertEqual(ids(rows(favorites: ["b"]).favorites), ["b"])
+        XCTAssertEqual(ids(rows(favorites: ["b"], search: "Al").games[0].games), ["a"])
+    }
+
     // MARK: - Rows
 
     func testRecentHoldsPlayedTitlesNewestFirstAtMostTwelve() {

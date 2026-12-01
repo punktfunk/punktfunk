@@ -117,7 +117,7 @@ pub fn held_back(view: &View, id: &str) -> bool {
         return hidden;
     }
     let catalog = catalog();
-    let Some(e) = catalog.entries.iter().find(|e| library_id_for(e) == id) else {
+    let Some(e) = catalog.entries.iter().find(|e| has_library_id(e, id)) else {
         return false;
     };
     hidden || source_id_for(e).is_some_and(|src| disabled_scanners(view).contains(src))

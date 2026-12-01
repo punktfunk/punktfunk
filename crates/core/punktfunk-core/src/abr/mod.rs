@@ -347,6 +347,12 @@ impl Driver {
         (self.link.kbps(), self.link.source())
     }
 
+    /// The bring-up ramp has steps left to fire or settle.
+    #[cfg(feature = "quic")]
+    pub(crate) fn ramping(&self) -> bool {
+        self.probe.ramping()
+    }
+
     /// The wake shape is on.
     pub fn wake(&self) -> bool {
         self.shape.on()

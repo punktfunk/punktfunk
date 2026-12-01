@@ -439,18 +439,19 @@ impl WlrootsInjector {
     /// letterboxed content rect, not the streamed mode. A head created since the
     /// last read takes two roundtrips, one to bind it and one for its name; they
     /// run once per aim generation, not per motion. The head and its generation
-    /// come from one read of the aim. In layout mode `bind_target` is `None`: no re-make.
+    /// come from one read of the aim, which clones the head alone. In layout mode
+    /// `bind_target` is `None`: no re-make.
     fn retarget(&mut self) {
-        let aim = crate::aim();
-        if self.globals.lacks(&aim.target) && self.lookup_gen != aim.generation {
-            self.lookup_gen = aim.generation;
+        let (generation, head) = crate::read_aim(|aim| (aim.generation, aim.target.clone()));
+        if self.globals.lacks(&head) && self.lookup_gen != generation {
+            self.lookup_gen = generation;
             for _ in 0..2 {
                 if self.queue.roundtrip(&mut self.globals).is_err() {
                     break;
                 }
             }
         }
-        let target = self.globals.bind_target(&aim.target);
+        let target = self.globals.bind_target(&head);
         let to = target.map(|o| o.global);
         if to == self.bound_output {
             return;
@@ -482,10 +483,11 @@ impl WlrootsInjector {
     }
 
     /// The pointer of further screen `screen`, bound to its output and made on first use;
-    /// `None` without the pointer manager or seat.
+    /// `None` without the pointer manager or seat. The head and its generation come from one
+    /// read of the aim.
     fn screen_pointer(&mut self, screen: u8) -> Option<&ZwlrVirtualPointerV1> {
-        let generation = crate::aim().screens_generation;
-        let target = crate::stream_target_for(screen);
+        let (generation, target) =
+            crate::read_aim(|aim| (aim.screens_generation, aim.target_for(screen)));
         let at = self.screens.iter().position(|p| p.screen == screen);
         if self.globals.lacks(&target) && at.map(|i| self.screens[i].lookup_gen) != Some(generation)
         {
@@ -605,7 +607,8 @@ impl WlrootsInjector {
                 self.active = 0;
                 self.retarget();
                 let t = self.now_ms(); // `retarget` may have consumed time releasing buttons
-                let (x, y, w, h) = self.globals.motion(|| crate::aim().target, &abs);
+                let head = || crate::read_aim(|aim| aim.target.clone());
+                let (x, y, w, h) = self.globals.motion(head, &abs);
                 self.pointer.motion_absolute(t, x, y, w, h);
                 self.pointer.frame();
             }

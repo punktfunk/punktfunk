@@ -269,12 +269,13 @@ impl SteamDeckGadget {
             let feedback = feedback.clone();
             let tid = ctrl_waker.tid.clone();
             let done = ctrl_waker.done.clone();
+            let ring = crate::pad_wake::Ring::here();
             std::thread::Builder::new()
                 .name("pf-deck-gadget-ctrl".into())
                 .spawn(move || {
                     // SAFETY: `pthread_self` is always valid on the calling thread.
                     tid.store(unsafe { libc::pthread_self() } as u64, Ordering::SeqCst);
-                    control_loop(fd, running, ctrl_ep, configured, feedback, serial);
+                    control_loop(fd, running, ctrl_ep, configured, feedback, serial, ring);
                     done.store(true, Ordering::SeqCst);
                 })
                 .context("spawn gadget control thread")?
@@ -368,6 +369,7 @@ fn control_loop(
     configured: Arc<AtomicBool>,
     feedback: Arc<Mutex<super::steam_proto::SteamFeedback>>,
     serial: String,
+    ring: Option<crate::pad_wake::Ring>,
 ) {
     let fd = file.as_fd();
     let cfg = build_config();
@@ -403,6 +405,7 @@ fn control_loop(
                     &configured,
                     &mut last_set,
                     &feedback,
+                    ring.as_ref(),
                 );
             }
             _ => {}
@@ -428,6 +431,7 @@ fn handle_control(
     configured: &AtomicBool,
     last_set: &mut Vec<u8>,
     feedback: &Mutex<super::steam_proto::SteamFeedback>,
+    ring: Option<&crate::pad_wake::Ring>,
 ) {
     let idx = (ctrl.w_index & 0xff) as u8;
     let type_class = ctrl.bm_request_type & 0x60;
@@ -494,6 +498,9 @@ fn handle_control(
                     if fb.rumble.is_some() {
                         if let Ok(mut g) = feedback.lock() {
                             *g = fb;
+                        }
+                        if let Some(ring) = ring {
+                            ring.sound();
                         }
                     }
                 }

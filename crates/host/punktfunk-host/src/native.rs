@@ -734,14 +734,19 @@ async fn stop_overdue(stop: &AtomicBool) {
 const REJECT_BUSY_CODE: u32 = punktfunk_core::reject::REJECT_BUSY_CLOSE_CODE;
 
 /// A seat host's pairing store and profiles are the box's files, edited in another process.
-/// Once a second its live sessions hear what changed in them: a grant narrowed, expired or
-/// revoked, and a profile removed.
+/// Once a second while anyone listens, its live sessions hear what changed in them: a grant
+/// narrowed, expired or revoked, and a profile removed. Idle, it looks every 10 s, and a new
+/// subscriber wakes it at once.
 fn spawn_box_watch(np: Arc<NativePairing>, profiles: Arc<crate::profiles::Profiles>) {
     tokio::spawn(async move {
         let mut known = std::collections::HashSet::new();
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
-            tick.tick().await;
+            let busy = np.watched() || crate::session_status::count() > 0;
+            let every = std::time::Duration::from_secs(if busy { 1 } else { 10 });
+            tokio::select! {
+                _ = tokio::time::sleep(every) => {}
+                _ = np.subscribed() => {}
+            }
             np.republish_watched();
             profiles.announce_removals(&mut known);
         }
@@ -1806,7 +1811,7 @@ fn session_lanes(host: &SessionHost, who: &Admitted, n: &handshake::Negotiated) 
     // consumer; pen batches amplify. Drop is correct — stale input is already worthless;
     // the injector re-syncs from the next event.
     const INPUT_QUEUE_DEPTH: usize = 1024;
-    let input = std::sync::mpsc::sync_channel::<ClientInput>(INPUT_QUEUE_DEPTH);
+    let input = input::queue(INPUT_QUEUE_DEPTH);
     // The client's feedback datagrams, datagram reader → control task. Bounded: the peer sets
     // the rate, and each datagram repeats the last closed window, so a full lane drops.
     const FEEDBACK_DEPTH: usize = 64;

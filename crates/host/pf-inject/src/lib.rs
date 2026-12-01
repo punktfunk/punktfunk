@@ -216,6 +216,20 @@ pub(crate) fn aim() -> AimState {
     AIM.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The aim's generation and first head's extent in one read, without cloning its names: the
+/// injector service reads them on every wake.
+pub(crate) fn aim_head() -> (u64, Option<(u16, u16)>) {
+    let aim = AIM.read().unwrap_or_else(|e| e.into_inner());
+    (aim.generation, aim.target.extent)
+}
+
+/// `f` on the aim under its read lock: a reader on every motion takes the fields it needs
+/// without cloning the rest.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_aim<R>(f: impl FnOnce(&AimState) -> R) -> R {
+    f(&AIM.read().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// Write the aim under its lock. A capture bring-up bumps the generation after its head is in
 /// place, in the same write, so a reader that sees the new generation sees that head.
 pub(crate) fn publish_aim(bring_up: bool, write: impl FnOnce(&mut head_pick::StreamTarget)) {
@@ -1116,6 +1130,11 @@ mod pad_shm_ring;
 /// everywhere or nowhere.
 #[path = "inject/pad_slots.rs"]
 pub mod pad_slots;
+/// Wakes a session's input thread when one of its pads has a request waiting
+/// ([`pad_wake::PadWake`]).
+#[cfg(target_os = "linux")]
+#[path = "inject/linux/pad_wake.rs"]
+pub mod pad_wake;
 /// The IMU clock virtual pads stamp into their input reports ([`sensor_clock::SensorClock`]):
 /// elapsed time in DualSense 1/3 µs, DualShock 4 5.33 µs, and µs for 8BitDo and HORIPAD.
 #[path = "inject/sensor_clock.rs"]

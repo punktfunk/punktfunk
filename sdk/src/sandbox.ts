@@ -710,15 +710,31 @@ export const pastaArgv = (pid: number, pidFile: string, ports: readonly number[]
 ];
 
 /**
+ * `plugin-run/plugin-grants.json` parsed once, for a caller that asks about several units. A
+ * missing, malformed or non-object file grants nothing: it reads as empty.
+ */
+export const readGrants = (configDir: string): Record<string, unknown> => {
+	try {
+		const map: unknown = JSON.parse(
+			fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"),
+		);
+		return typeof map === "object" && map !== null ? (map as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
+};
+
+/**
  * The TCP ports on this computer the operator granted `id`, from `plugin-run/plugin-grants.json`.
  * Anything that is no port, and every port of Punktfunk's own (47980–48010, which trust a
  * loopback caller), is dropped: the host refuses those too.
  */
-export const grantedPorts = (configDir: string, id: string): number[] => {
+export const grantedPorts = (
+	configDir: string,
+	id: string,
+	map: Record<string, unknown> = readGrants(configDir),
+): number[] => {
 	try {
-		const map = JSON.parse(
-			fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"),
-		) as Record<string, unknown>;
 		const ports = (map[id] as { ports?: unknown } | null)?.ports;
 		if (!Array.isArray(ports)) return [];
 		return ports.filter(
@@ -736,16 +752,11 @@ export const grantedPorts = (configDir: string, id: string): number[] => {
  * link joins the grant its target is in. Anything else — malformed JSON, a missing entry, grants
  * that do not parse strictly — grants nothing, and a malformed link is dropped alone.
  */
-export const grantedRoots = (configDir: string, id: string): GrantedRoot[] => {
-	try {
-		return rootsOf(readGrants(configDir)[id]);
-	} catch {
-		return [];
-	}
-};
-
-const readGrants = (configDir: string): Record<string, unknown> =>
-	JSON.parse(fs.readFileSync(path.join(configDir, "plugin-run", "plugin-grants.json"), "utf8"));
+export const grantedRoots = (
+	configDir: string,
+	id: string,
+	map: Record<string, unknown> = readGrants(configDir),
+): GrantedRoot[] => rootsOf(map[id]);
 
 /** One plugin's entry of `plugin-grants.json`, as {@link grantedRoots} reads it. */
 const rootsOf = (entry: unknown): GrantedRoot[] => {

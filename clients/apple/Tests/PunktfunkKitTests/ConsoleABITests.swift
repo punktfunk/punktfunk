@@ -92,6 +92,16 @@ final class ConsoleABITests: XCTestCase {
             "Skia wraps a \(consoleDrawable.rawValue) drawable")
     }
 
+    /// A console that is not idle wants every frame, and an empty command bus hands over nothing.
+    func testABusyConsoleWantsFramesAndAnEmptyBusDrainsNothing() throws {
+        let texture = try offscreen(width: 320, height: 180)
+        XCTAssertTrue(punktfunk_console_wants_frame(console, 320, 180), "nothing drawn yet")
+        draw(texture, frames: 1)
+        XCTAssertTrue(punktfunk_console_wants_frame(console, 320, 180), "idle only after a minute without input")
+        XCTAssertTrue(punktfunk_console_wants_frame(console, 640, 360), "a new size draws")
+        XCTAssertNil(punktfunk_console_drain_cmds(console))
+    }
+
     private func offscreen(
         width: Int, height: Int, format: MTLPixelFormat = .bgra8Unorm
     ) throws -> MTLTexture {
