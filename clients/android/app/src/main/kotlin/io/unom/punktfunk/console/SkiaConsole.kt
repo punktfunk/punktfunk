@@ -465,13 +465,17 @@ object SkiaConsole {
         }
     }
 
-    /** The touch UI (or a link) changed settings: the console reads the new snapshot next. */
+    /**
+     * Settings changed, in the touch UI, a link or the console itself: the console reads the new
+     * snapshot next, and the rows follow Auto-wake.
+     */
     fun settingsChanged(s: Settings) {
         state.now { settings = s }
         if (handle == 0L) return
         val prefs = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val base = prefs?.getString("json", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         NativeBridge.nativeConsolePush(handle, ConsolePush.SETTINGS, ConsoleJson.settings(s, base).toString())
+        pushHosts()
     }
 
     /** The preset catalog changed (the touch settings edited it). */
@@ -653,7 +657,7 @@ object SkiaConsole {
             ConsolePush.HOSTS,
             ConsoleJson.hostRows(
                 services.store.all(), services.discovered, services.reachable, presetStore.all(),
-                services.hostActions, services.nowPlaying, appContext?.resources, services.screens,
+                state.now { settings.autoWakeEnabled }, services.hostActions, services.nowPlaying, appContext?.resources, services.screens,
             ),
         )
     }

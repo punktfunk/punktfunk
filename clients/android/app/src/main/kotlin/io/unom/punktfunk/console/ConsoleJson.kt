@@ -83,7 +83,8 @@ internal object ConsoleJson {
     /**
      * The home carousel: saved hosts in the order they were added, each followed by its pinned
      * preset cards, then discovered-but-unsaved hosts by name. The console applies the player's
-     * sort on top. The desktop and Apple producers send the same rows;
+     * sort on top. [autoWake] is the player's Auto-wake: off, a saved row says so, and OK on a
+     * sleeping card dials without a wake. The desktop and Apple producers send the same rows;
      * `clients/shared/host-row-vectors.json` holds all three to it.
      */
     fun hostRows(
@@ -91,6 +92,7 @@ internal object ConsoleJson {
         discovered: List<DiscoveredHost>,
         reachable: Set<String>,
         presets: List<StreamPreset>,
+        autoWake: Boolean,
         /** What each paired host last said this device may do TO it, by fingerprint
          *  (`design/host-actions.md` §7). Absent = no rows, which is also what an older host
          *  and an ungranted device produce. */
@@ -127,6 +129,7 @@ internal object ConsoleJson {
                 .put("online", online)
                 .put("mgmt_port", advert?.mgmtPort ?: h.mgmtPort ?: DEFAULT_MGMT_PORT)
                 .put("can_wake", !online && h.mac.isNotEmpty())
+                .put("auto_wake_off", !autoWake)
                 .put("clipboard_sync", h.clipboardSync)
                 .put("keep_addr", h.keepAddress)
                 .put("last_used", h.lastUsed ?: JSONObject.NULL)

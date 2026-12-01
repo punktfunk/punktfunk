@@ -55,7 +55,6 @@ class HostRowVectorTest {
      */
     @Test
     fun everySharedVectorAgrees() {
-        val unread = setOf("auto_wake_off")
         val cases = vectors.getJSONArray("cases")
         for (i in 0 until cases.length()) {
             val case = cases.getJSONObject(i)
@@ -108,6 +107,7 @@ class HostRowVectorTest {
                     discovered,
                     case.getJSONArray("online").strings().toSet(),
                     presets,
+                    case.getBoolean("auto_wake"),
                 ),
             )
             val want = case.getJSONArray("rows")
@@ -116,7 +116,7 @@ class HostRowVectorTest {
                 val w = want.getJSONObject(r)
                 val got = rows.getJSONObject(r)
                 val at = "$name row $r"
-                for (k in w.keys().asSequence().filter { it !in unread }) {
+                for (k in w.keys()) {
                     val written = got.field(k)
                     assertTrue("$at $k: $written, not ${w.get(k)}", same(w.get(k), written))
                 }
@@ -132,7 +132,7 @@ class HostRowVectorTest {
             "10.0.0.2", 9777, "Desk", "ab12", paired = true,
             presetId = "couch", pinnedPresetIds = listOf("couch"),
         )
-        val rows = JSONArray(ConsoleJson.hostRows(listOf(desk), emptyList(), emptySet(), listOf(couch)))
+        val rows = JSONArray(ConsoleJson.hostRows(listOf(desk), emptyList(), emptySet(), listOf(couch), true))
         assertEquals("second", rows.getJSONObject(0).getJSONObject("bound_preset").getString("host_screen"))
         assertEquals("second", rows.getJSONObject(1).getJSONObject("pin").getString("host_screen"))
     }
