@@ -739,8 +739,11 @@ impl CardMenu {
         match action {
             Action::ConnectWith | Action::PlayWith => fx.replace(self.to(Mode::ConnectWith)),
             Action::Details | Action::TitleDetails => fx.replace(self.to(Mode::Details)),
+            // What OK on the poster does: a title that is up is resumed, not launched again.
             Action::Play => {
-                fx.connect = Some(self.connect(self.host().pin.as_ref().map(|p| p.id.clone())));
+                if let Subject::Game { host, game, .. } = &self.subject {
+                    fx.connect = Some(super::library::LibraryScreen::launch_on(host, game));
+                }
                 fx.pop();
             }
             Action::Favorite => {
@@ -2105,6 +2108,39 @@ mod tests {
             "the card's preset"
         );
         assert_eq!(intent.title, "Hollow Knight \u{b7} 4K");
+    }
+
+    /// Play on a title the host has up resumes it, as OK on its poster does: a launch would
+    /// start a second copy. On this device's own host, which streams nothing, it starts it.
+    #[test]
+    fn play_resumes_a_running_title_as_its_poster_does() {
+        let up = LibraryGame {
+            running: true,
+            ..game()
+        };
+        let here = HostRow {
+            local: true,
+            ..host()
+        };
+        for (h, g, launch) in [
+            (host(), game(), Some("steam:367520")),
+            (host(), up.clone(), None),
+            (here, up, Some("steam:367520")),
+        ] {
+            let mut s = CardMenu::on(
+                Subject::Game {
+                    host: h,
+                    game: Box::new(g),
+                    cover: None,
+                },
+                Mode::Details,
+            );
+            let mut fx = Outbox::default();
+            run_action(&mut s, Action::Play, &mut fx);
+            let intent = fx.connect.expect("a connect");
+            assert_eq!(intent.launch.as_deref(), launch);
+            assert!(matches!(fx.nav, Some(Nav::Pop)));
+        }
     }
 
     #[test]

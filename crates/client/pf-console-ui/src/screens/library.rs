@@ -899,12 +899,17 @@ impl LibraryScreen {
         ConnectIntent::to_host(&self.host, None)
     }
 
-    /// Launch `g` on this shelf's host, or resume it where its badge says it is up: launching
-    /// a title that is up starts a second copy. This device's own host streams nothing, so
-    /// there `g` is always started.
+    /// Launch `g` on this shelf's host ([`Self::launch_on`]).
     fn launch_intent(&self, g: &LibraryGame) -> ConnectIntent {
-        let mut intent = ConnectIntent::to_host(&self.host, Some((&g.id, &g.title)));
-        if g.running && !self.host.local {
+        Self::launch_on(&self.host, g)
+    }
+
+    /// Launch `g` on `host`, or resume it where its badge says it is up: launching a title
+    /// that is up starts a second copy. This device's own host streams nothing, so there `g`
+    /// is always started. OK on a poster and Play in its menu both read this.
+    pub(crate) fn launch_on(host: &HostRow, g: &LibraryGame) -> ConnectIntent {
+        let mut intent = ConnectIntent::to_host(host, Some((&g.id, &g.title)));
+        if g.running && !host.local {
             intent.launch = None;
         }
         intent
