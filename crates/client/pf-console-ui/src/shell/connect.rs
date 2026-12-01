@@ -5,7 +5,7 @@ use super::{Shell, Takeover, ToastKind};
 use crate::anim::Spring;
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
-use pf_client_core::connect::ConnectOutcome;
+use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
 use pf_client_core::profiles::{seat_gate, ListedProfile, ProfilePick, SeatGate, UnlockNeed};
@@ -157,18 +157,14 @@ impl Connect {
     }
 }
 
-/// How far a connect is from asking its profiles a second time, after the box answered
-/// `profile-unknown`. A connect asks again at most once.
-#[derive(Default)]
-pub(super) enum Reask {
-    #[default]
-    None,
-    /// Dialed, and might still come back `profile-unknown`: the connect as it would ask again.
-    Armed(ConnectIntent),
-    /// [`Shell::profile_gone`] came: the failure that follows asks again instead of toasting.
-    Due(ConnectIntent),
-    /// The ask in flight is the second one.
-    Asking,
+/// The last dial the shell raised, which its end is read against.
+pub(super) struct Dialed {
+    /// The dial again: its profile named, its checks behind it.
+    intent: ConnectIntent,
+    /// What core's `exit_route` reads: the profile named, the retry, the unlock carried.
+    attempt: ConnectAttempt,
+    /// The dial streamed: an unknown profile after that is a toast.
+    streamed: bool,
 }
 
 /// A connect waiting on its box's profile list (§10.1) before it dials.
@@ -216,17 +212,6 @@ pub(super) struct Connecting {
     /// The title this card dials for while its shelf does not list it, and the catalog
     /// generation last read: once listed, the title's hold takes the card's place.
     pub(super) unlisted: Option<(LaunchHost, u64)>,
-}
-
-/// The last dial that named a profile: what a `ProfileLocked` close prompts for.
-pub(super) struct LockedDial {
-    /// The dial again: its profile named, its checks behind it.
-    intent: ConnectIntent,
-    need: UnlockNeed,
-    /// It carried an unlock and has not streamed: a `Pending` is the desktop starting.
-    sent: bool,
-    /// [`Shell::profile_locked`] came: the failure that follows prompts.
-    refused: bool,
 }
 
 /// Where the launch hold asks after its title: the shelf's host, on the
@@ -385,81 +370,76 @@ impl Shell {
         }
     }
 
-    /// The session is gone, as `outcome` reads its end. A refused profile is noted before the
-    /// failure it ends in, so the failure asks again or prompts instead of toasting.
+    /// The session is gone: the dial's takeovers go, and its end goes where core's
+    /// `exit_route` sends it for the last dial. An end that is no failure refreshes the shelf
+    /// and says the host's reason. A failure says "Couldn't connect" with its sentence, unless
+    /// the route asks the profiles again or reopens the unlock prompt.
     pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
-        use punktfunk_core::reject::RejectReason;
-        match &outcome {
-            ConnectOutcome::Ended(reason) => return self.session_over(reason.as_deref()),
-            ConnectOutcome::Cancelled => return self.session_over(None),
-            ConnectOutcome::Refused {
-                reason: RejectReason::ProfileUnknown,
-                ..
-            } => self.profile_gone(),
-            ConnectOutcome::Refused {
-                reason: RejectReason::ProfileLocked,
-                ..
-            } => self.profile_locked(),
-            _ => {}
-        }
-        self.session_failed(&outcome.console_banner(None).unwrap_or_default());
-    }
-
-    /// A due re-ask connects again; a second ask in flight stays the second. A `ProfileLocked`
-    /// close reopens the password prompt with the host's sentence, and never dials by itself.
-    fn session_failed(&mut self, msg: &str) {
         self.connect.end_dial();
         self.in_stream = false;
-        match std::mem::take(&mut self.reask) {
-            Reask::Due(intent) => {
-                self.reask = Reask::Asking;
-                return self.start_connect(intent);
-            }
-            Reask::Asking => self.reask = Reask::Asking,
-            Reask::None | Reask::Armed(_) => {}
-        }
-        if let Some(d) = self.locked.take().filter(|d| d.refused) {
-            let error = unlock::refusal_line(msg);
-            if let Gate::Prompt { error } = unlock::after_refusal(d.need, None, d.sent, error) {
-                return self.prompt_unlock(d.intent, error);
-            }
-        }
-        self.show_toast_kind(pf_l10n::client::dial_connect_failed(msg), ToastKind::Error);
-    }
-
-    /// The box no longer has the profile the last connect named: forget the card's pick and
-    /// ask its list once more. A second miss fails as any other refusal does.
-    fn profile_gone(&mut self) {
-        if !matches!(self.reask, Reask::Armed(_)) {
-            return;
-        }
-        let Reask::Armed(intent) = std::mem::take(&mut self.reask) else {
-            return;
+        let (intent, mut attempt, streamed) = match self.dialed.take() {
+            Some(d) => (Some(d.intent), d.attempt, d.streamed),
+            None => (None, ConnectAttempt::default(), false),
         };
-        if let Some(ask) = &intent.ask {
-            self.send_cmd(ConsoleCmd::SetProfile {
-                key: ask.key.clone(),
-                profile: None,
-            });
+        // The console wakes a host before it dials and arms no wake, so no target is read.
+        let route = attempt.on_exit(&HostTarget::default(), &outcome, None);
+        let said = outcome.console_banner(None);
+        if matches!(
+            outcome,
+            ConnectOutcome::Ended(_) | ConnectOutcome::Cancelled
+        ) {
+            return self.session_over(said.as_deref());
         }
-        self.reask = Reask::Due(intent);
+        let line = pf_l10n::client::dial_connect_failed(said.unwrap_or_default());
+        match (route, intent) {
+            (ExitRoute::RedialProfile { .. }, Some(intent)) if !streamed => {
+                if let Some(ask) = self.ask_of(&intent) {
+                    let key = ask.key.clone();
+                    self.send_cmd(ConsoleCmd::SetProfile { key, profile: None });
+                    return self.ask_again(ConnectIntent {
+                        profile: None,
+                        seat: None,
+                        ask: Some(ProfileAsk { saved: None, ..ask }),
+                        ..intent
+                    });
+                }
+            }
+            (ExitRoute::Unlock { error, sent, .. }, Some(intent)) if self.prompts_unlock => {
+                let need = (self.listed_row(&intent)).map_or(UnlockNeed::Password, |p| p.unlock);
+                if let Gate::Prompt { error } = unlock::after_refusal(need, None, sent, error) {
+                    return self.prompt_unlock(intent, error);
+                }
+            }
+            (ExitRoute::Repair(_), _) => return self.repair(line),
+            _ => {}
+        }
+        self.show_toast_kind(line, ToastKind::Error);
     }
 
-    /// The host closed the last dial with `profile-locked`. A console that prompts reopens the
-    /// password prompt on the failure that follows; one that doesn't toasts it.
-    fn profile_locked(&mut self) {
-        if let Some(d) = &mut self.locked {
-            d.refused = true;
-        }
+    /// A dial the host refused under the pin this console holds for it.
+    fn repair(&mut self, line: String) {
+        self.show_toast_kind(line, ToastKind::Error);
+    }
+
+    /// The profile check a connect to `intent`'s host makes, as its card stands now. `None`: a
+    /// connect there does not ask.
+    fn ask_of(&self, intent: &ConnectIntent) -> Option<ProfileAsk> {
+        let row = (self.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == intent.fp_hex);
+        row.and_then(ProfileAsk::of)
+            .filter(|_| self.profiles.asks())
+    }
+
+    /// Ask `intent`'s profiles once more. The dial that follows is the one retry.
+    fn ask_again(&mut self, intent: ConnectIntent) {
+        self.start_connect(intent);
+        self.retry = true;
     }
 
     pub(crate) fn session_streaming(&mut self) {
         self.connect.drop_card();
-        if let Some(d) = &mut self.locked {
-            d.sent = false;
-        }
-        if matches!(self.reask, Reask::Armed(_)) {
-            self.reask = Reask::None;
+        if let Some(d) = &mut self.dialed {
+            d.attempt.on_ready();
+            d.streamed = true;
         }
         let t = self.t();
         let reads = self.library.status_gen();
@@ -814,14 +794,15 @@ impl Shell {
     /// The host holds the dial with `Pending`: the card says "Waiting for approval", or, for a
     /// dial that carries an unlock, that the profile's desktop is starting.
     pub(crate) fn session_awaiting_approval(&mut self) {
-        let unlocking =
-            (self.locked.as_ref().filter(|d| d.sent)).map(|d| self.host_name(&d.intent));
+        let starting = (self.dialed.as_ref())
+            .filter(|d| d.attempt.on_pending() == Pending::Starting)
+            .map(|d| unlock::starting_line(&self.host_name(&d.intent)));
         let Some(c) = self.connect.card_mut() else {
             return;
         };
-        match unlock::pending(unlocking.is_some()) {
-            Pending::Starting => c.starting = unlocking.map(|host| unlock::starting_line(&host)),
-            Pending::Approval => c.approval = true,
+        match starting {
+            Some(line) => c.starting = Some(line),
+            None => c.approval = true,
         }
     }
 
@@ -855,11 +836,13 @@ impl Shell {
 
     /// Every connect starts here. One that asks first waits for the box's profile list
     /// ([`Self::tick_asking`]), under any connect card already up; the rest dial now. After
-    /// another takeover the ask's card is up at once.
+    /// another takeover the ask's card is up at once. An ask starts a connect whose dial is no
+    /// retry, unless [`Self::ask_again`] says so.
     pub(crate) fn start_connect(&mut self, mut intent: ConnectIntent) {
         let Some(ask) = intent.ask.take().filter(|_| self.profiles.asks()) else {
             return self.dial_when_seated(intent);
         };
+        self.retry = false;
         if self.field_up > 0.0 && self.connect.card().is_none() {
             self.set_connecting(Some(intent.title.clone()));
         }
@@ -907,19 +890,6 @@ impl Shell {
         if let Some(answer) = &answer {
             self.profiles.learn(&intent.fp_hex, answer);
         }
-        // A first ask may come back `profile-unknown` and ask again; the second may not.
-        self.reask = match self.reask {
-            Reask::Asking => Reask::None,
-            _ => Reask::Armed(ConnectIntent {
-                profile: None,
-                seat: None,
-                ask: Some(ProfileAsk {
-                    saved: None,
-                    ..ask.clone()
-                }),
-                ..intent.clone()
-            }),
-        };
         let listed = match answer {
             Some(ProfilesAnswer::Listed(l)) if !l.is_empty() => Some(l),
             Some(ProfilesAnswer::Listed(_) | ProfilesAnswer::NoProfiles) => None,
@@ -1146,8 +1116,8 @@ impl Shell {
     }
 
     /// The `Launch`, with `unlock` held for the host to take. Only the first dial carries one.
-    /// A dial that names a profile is kept for the prompt a `ProfileLocked` close reopens.
-    /// This device's own host is never dialed: its title starts there ([`Self::launch_here`]).
+    /// The dial is kept as [`Dialed`], which its end is read against. This device's own host
+    /// is never dialed: its title starts there ([`Self::launch_here`]).
     pub(super) fn dial(&mut self, intent: ConnectIntent, unlock: Option<ProfileUnlock>) {
         if intent.local {
             return self.launch_here(intent);
@@ -1155,11 +1125,13 @@ impl Shell {
         if let Some(id) = &intent.profile {
             self.profiles.note_pick(&intent.fp_hex, id);
         }
-        self.locked = (self.prompts_unlock && intent.profile.is_some()).then(|| LockedDial {
-            need: (self.listed_row(&intent)).map_or(UnlockNeed::Password, |p| p.unlock),
+        let mut attempt = ConnectAttempt::default();
+        let (profile, retry) = (intent.profile.as_deref(), std::mem::take(&mut self.retry));
+        attempt.dial(false, profile, retry, unlock.is_some());
+        self.dialed = Some(Dialed {
             intent: intent.clone(),
-            sent: unlock.is_some(),
-            refused: false,
+            attempt,
+            streamed: false,
         });
         if self.prompts_unlock {
             self.console.put_unlock(unlock);

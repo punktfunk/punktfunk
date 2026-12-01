@@ -37,7 +37,7 @@ mod overlays;
 mod render;
 
 use backdrop::Backdrop;
-use connect::{Connect, Launching, Reask};
+use connect::{Connect, Launching};
 
 /// Reduced-motion nav: 0.22 s, critically damped. `render.rs` draws it as a
 /// crossfade (no slide, no scale). Instant swap would drop the only spatial cue.
@@ -378,12 +378,12 @@ pub(crate) struct Shell {
     /// Where the connect is, from the press to the stream. Input waits while it raises a
     /// takeover.
     connect: Connect,
-    /// How far a connect is from asking its profiles a second time.
-    reask: Reask,
+    /// The next dial is the one retry after an unknown-profile refusal.
+    retry: bool,
     /// [`ConsoleOptions::prompts_unlock`].
     prompts_unlock: bool,
-    /// The last dial that named a profile, for the prompt a `ProfileLocked` close reopens.
-    locked: Option<connect::LockedDial>,
+    /// The last dial, which its end is read against.
+    dialed: Option<connect::Dialed>,
     /// What each paired host listed of its profiles this run, and this run's picks.
     profiles: crate::screens::profiles::ProfileBook,
     /// Host title of the last connect. [`Self::session_reconnecting`] has no
@@ -515,9 +515,9 @@ impl Shell {
             pad_testing: false,
             in_stream: false,
             connect: Connect::Idle,
-            reask: Reask::None,
+            retry: false,
             prompts_unlock: opts.prompts_unlock,
-            locked: None,
+            dialed: None,
             profiles: crate::screens::profiles::ProfileBook::new(opts.profiles),
             last_connect_title: None,
             field_up: 0.0,
@@ -1412,13 +1412,13 @@ impl Shell {
             // never sends one. Hosts handle a dial that lands after the cancel.
             (Takeover::Launching | Takeover::Connecting, MenuEvent::Back) => {
                 self.connect = Connect::Idle;
-                self.reask = Reask::None;
+                (self.dialed, self.retry) = (None, false);
                 self.actions.push_back(OverlayAction::CancelConnect);
             }
             // Nothing has dialed yet: no cancel to send.
             (Takeover::Asking | Takeover::SeatWait, MenuEvent::Back) => {
                 self.connect = Connect::Idle;
-                self.reask = Reask::None;
+                (self.dialed, self.retry) = (None, false);
             }
             (Takeover::Wake, MenuEvent::Back) => {
                 self.bus.send(ConsoleCmd::CancelWake);
