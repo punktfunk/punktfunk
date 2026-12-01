@@ -431,7 +431,7 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
         (
-            "a profile the list drops during its seat wait dials as it stands",
+            "a profile the list drops during its seat wait ends it, the pick kept",
             {
                 let (mut s, console) = asked(seated(SeatState::Starting), false);
                 assert!(s.take_action().is_none());
@@ -441,9 +441,24 @@ fn a_dials_end_routes_by_its_kind() {
                 seen(&mut s)
             },
             Seen {
-                dialed: Some(Some("kid".into())),
+                toast: error("Kid is gone from this host."),
                 top: home(),
-                takeover: Some(Takeover::Connecting),
+                ..Seen::default()
+            },
+        ),
+        (
+            "a host that lists no profiles during a seat wait ends it, the pick kept",
+            {
+                let (mut s, console) = asked(seated(SeatState::Starting), false);
+                assert!(s.take_action().is_none());
+                s.bus.drain();
+                console.set_profiles("aa11", ProfilesAnswer::NoProfiles);
+                s.sync();
+                seen(&mut s)
+            },
+            Seen {
+                toast: error("Kid is gone from this host."),
+                top: home(),
                 ..Seen::default()
             },
         ),

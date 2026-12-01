@@ -1086,8 +1086,9 @@ impl Shell {
     }
 
     /// While a seat comes up: read the profile list every [`SEAT_POLL`] seconds. `ready` or
-    /// `occupied` dials; `unavailable` or a wake that did not start the seat says why and stops.
-    /// A failed read waits for the next.
+    /// `occupied` dials. `unavailable`, a wake that did not start the seat, or a list without
+    /// the profile says why and stops, as core's seat watch does; the card's pick stays. A failed
+    /// read waits for the next.
     pub(super) fn tick_seat_wait(&mut self) {
         if self.connect.seat_wait().is_none() {
             return;
@@ -1108,16 +1109,21 @@ impl Shell {
         if let Some(answer) = &answer {
             self.profiles.learn(&w.intent.fp_hex, answer);
         }
-        if let Some(ProfilesAnswer::Listed(listed)) = answer {
-            // A profile the box no longer lists dials as it stands: the host answers for it.
-            let row = listed.iter().find(|p| p.id == w.id);
-            match row.map(seat_gate) {
-                None | Some(SeatGate::Dial) => return self.dial_or_prompt(w.intent, row),
-                Some(SeatGate::Refuse(line)) => {
-                    return self.show_toast_kind(line, ToastKind::Error);
-                }
-                Some(SeatGate::Wait { detail }) => w.detail = detail,
-                Some(SeatGate::Wake) => {}
+        let listed = match answer {
+            Some(ProfilesAnswer::Listed(listed)) => Some(listed),
+            Some(ProfilesAnswer::NoProfiles) => Some(Vec::new()),
+            Some(ProfilesAnswer::Failed(_)) | None => None,
+        };
+        if let Some(listed) = listed {
+            let Some(row) = listed.iter().find(|p| p.id == w.id) else {
+                let line = pf_l10n::client::profile_gone(&w.name);
+                return self.show_toast_kind(line, ToastKind::Error);
+            };
+            match seat_gate(row) {
+                SeatGate::Dial => return self.dial_or_prompt(w.intent, Some(row)),
+                SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
+                SeatGate::Wait { detail } => w.detail = detail,
+                SeatGate::Wake => {}
             }
         }
         let now = self.t();
