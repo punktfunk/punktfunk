@@ -59,27 +59,9 @@ fn seen(s: &mut Shell) -> Seen {
     }
 }
 
-/// The end as the desktop reports it.
+/// The end as a host reports it.
 fn end(s: &mut Shell, o: O) {
-    match &o {
-        O::Refused {
-            reason: RejectReason::ProfileUnknown,
-            ..
-        } => s.profile_gone(),
-        O::Refused {
-            reason: RejectReason::ProfileLocked,
-            ..
-        } => s.profile_locked(),
-        _ => {}
-    }
-    match &o {
-        O::Ended(r) => s.session_phase(SessionPhase::Ended(r.as_deref())),
-        O::Cancelled => s.session_phase(SessionPhase::Ended(None)),
-        O::ConnectFailed(m) | O::TrustRejected(m) | O::Refused { msg: m, .. } => {
-            s.session_phase(SessionPhase::Failed(m))
-        }
-        O::RendererFailed { .. } => unreachable!("no console host reports it"),
-    }
+    s.session_phase(SessionPhase::Ended(o));
 }
 
 /// A host refuses the seat wake the shell sent: today nobody tells the shell.

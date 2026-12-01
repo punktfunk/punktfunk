@@ -290,7 +290,7 @@ fn the_hold_waits_for_the_window_where_the_host_reports_one() {
     s.sync();
     assert!(s.in_stream && !s.holds_stream(), "the window is up");
 
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(intent("steam:570"));
     s.session_streaming();
     library.set_running(&loading("running"));
@@ -367,7 +367,7 @@ fn launcher_tiles_skip_the_hold_and_a_press_ends_it() {
         "the host never tracks a launcher"
     );
 
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(intent("steam:570"));
     s.session_streaming();
     assert!(s.holds_stream());
@@ -386,7 +386,7 @@ fn only_a_game_launched_off_the_shelf_holds() {
     s.session_streaming();
     assert!(!s.holds_stream() && s.in_stream);
 
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     let mut desktop = intent("steam:570");
     desktop.launch = None;
     s.start_connect(desktop);
@@ -396,7 +396,7 @@ fn only_a_game_launched_off_the_shelf_holds() {
         "a desktop connect has no title to wait for"
     );
 
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(intent("steam:unlisted"));
     s.session_streaming();
     assert!(
@@ -404,7 +404,7 @@ fn only_a_game_launched_off_the_shelf_holds() {
         "a title the shelf does not list is not held"
     );
 
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(intent("steam:570"));
     assert!(s.holds_stream(), "a listed game off the shelf is");
 }

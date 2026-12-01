@@ -463,26 +463,36 @@ pub fn key_code(code: u8) -> Option<Key> {
     })
 }
 
-/// A failed connect the host refused as `profile-unknown`: the host calls
-/// [`crate::console::Console::profile_gone`] before the phase.
+/// A failed connect the host refused as `profile-unknown`.
 pub const PHASE_PROFILE_GONE: u8 = 5;
 
 /// A failed connect the host closed with `profile-locked`, `message` its sentence verbatim
-/// (empty when it said none): the host calls [`crate::console::Console::profile_locked`]
-/// before the phase.
+/// (empty when it said none).
 pub const PHASE_PROFILE_LOCKED: u8 = 7;
 
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
 /// 4 reconnecting, [`PHASE_PROFILE_GONE`] failed as `profile-unknown`, 6 awaiting the host
 /// operator's approval, [`PHASE_PROFILE_LOCKED`] failed as `profile-locked`.
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
+    use pf_client_core::connect::ConnectOutcome;
+    use punktfunk_core::reject::RejectReason;
+    let refused = |reason| {
+        SessionPhase::Ended(ConnectOutcome::Refused {
+            msg: message.into(),
+            reason,
+        })
+    };
     Some(match code {
         0 => SessionPhase::Connecting,
         1 => SessionPhase::Streaming,
-        2 | PHASE_PROFILE_GONE | PHASE_PROFILE_LOCKED => SessionPhase::Failed(message),
-        3 => SessionPhase::Ended((!message.is_empty()).then_some(message)),
+        2 => SessionPhase::Ended(ConnectOutcome::ConnectFailed(message.into())),
+        3 => SessionPhase::Ended(ConnectOutcome::Ended(
+            (!message.is_empty()).then(|| message.into()),
+        )),
         4 => SessionPhase::Reconnecting(message),
+        PHASE_PROFILE_GONE => refused(RejectReason::ProfileUnknown),
         6 => SessionPhase::AwaitingApproval,
+        PHASE_PROFILE_LOCKED => refused(RejectReason::ProfileLocked),
         _ => return None,
     })
 }
@@ -886,27 +896,36 @@ mod tests {
         }
         let phase = table("phase");
         for (code, name) in phase.iter().enumerate() {
+            use pf_client_core::connect::ConnectOutcome as O;
+            use punktfunk_core::reject::RejectReason;
+            let m = || "m".to_string();
+            let refused = |reason| O::Refused { msg: m(), reason };
             let p = phase_code(code as u8, "m");
-            let decoded = match name.as_str() {
-                "connecting" => matches!(p, Some(SessionPhase::Connecting)),
-                "streaming" => matches!(p, Some(SessionPhase::Streaming)),
-                "failed" => matches!(p, Some(SessionPhase::Failed("m"))),
-                "ended" => matches!(p, Some(SessionPhase::Ended(Some("m")))),
-                "reconnecting" => matches!(p, Some(SessionPhase::Reconnecting("m"))),
-                "awaiting_approval" => matches!(p, Some(SessionPhase::AwaitingApproval)),
-                "profile_gone" => {
+            let decoded = match (name.as_str(), p) {
+                ("connecting", Some(SessionPhase::Connecting)) => true,
+                ("streaming", Some(SessionPhase::Streaming)) => true,
+                ("failed", Some(SessionPhase::Ended(o))) => o == O::ConnectFailed(m()),
+                ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
+                ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
+                ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
+                ("profile_gone", Some(SessionPhase::Ended(o))) => {
                     code == usize::from(PHASE_PROFILE_GONE)
-                        && matches!(p, Some(SessionPhase::Failed("m")))
+                        && o == refused(RejectReason::ProfileUnknown)
                 }
-                "profile_locked" => {
+                ("profile_locked", Some(SessionPhase::Ended(o))) => {
                     code == usize::from(PHASE_PROFILE_LOCKED)
-                        && matches!(p, Some(SessionPhase::Failed("m")))
+                        && o == refused(RejectReason::ProfileLocked)
                 }
                 _ => panic!("phase code {code} names {name}"),
             };
             assert!(decoded, "phase {code} is {name}");
         }
-        assert!(matches!(phase_code(3, ""), Some(SessionPhase::Ended(None))));
+        assert!(matches!(
+            phase_code(3, ""),
+            Some(SessionPhase::Ended(
+                pf_client_core::connect::ConnectOutcome::Ended(None)
+            ))
+        ));
         let stale = table("stale");
         for (code, name) in stale.iter().enumerate() {
             let want = match name.as_str() {

@@ -464,7 +464,7 @@ fn connect_flow_raises_launch_and_cancel() {
         s.connect.card().is_none(),
         "cancel drops the takeover itself"
     );
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     assert!(s.connect.card().is_none());
 }
 

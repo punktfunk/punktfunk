@@ -377,7 +377,9 @@ fn dump_console_screens() {
     s.set_connecting(Some("Elden Ring".into()));
     dump(&mut s, 10, 8, "09-connecting", true);
     s.set_connecting(None);
-    s.session_failed("Connection timed out");
+    s.session_ended(pf_client_core::connect::ConnectOutcome::ConnectFailed(
+        "Connection timed out".into(),
+    ));
     dump(&mut s, 10, 8, "10-toast", true);
 
     // Android + keys: OK/↩ badges, section pointer, hidden Y/X, remote chip. Platform

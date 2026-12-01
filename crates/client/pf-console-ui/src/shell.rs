@@ -598,16 +598,15 @@ impl Shell {
         self.touch = touch;
     }
 
-    /// A session's phase. A stream plays from its first frame until it ends or fails; the end
-    /// nudges the binary. `Connecting` needs nothing: the shell showed the takeover when it
-    /// raised Launch.
+    /// A session's phase. A stream plays from its first frame until its end, which nudges the
+    /// binary. `Connecting` needs nothing: the shell showed the takeover when it raised Launch.
     pub(crate) fn session_phase(&mut self, phase: pf_client_core::console::SessionPhase) {
         use pf_client_core::console::SessionPhase;
         match phase {
             SessionPhase::Streaming | SessionPhase::Reconnecting(_) => {
                 self.console.set_streaming(true)
             }
-            SessionPhase::Ended(_) | SessionPhase::Failed(_) => {
+            SessionPhase::Ended(_) => {
                 self.console.set_streaming(false);
                 self.bus.nudge();
             }
@@ -617,8 +616,7 @@ impl Shell {
             SessionPhase::Connecting => {}
             SessionPhase::AwaitingApproval => self.session_awaiting_approval(),
             SessionPhase::Streaming => self.session_streaming(),
-            SessionPhase::Failed(msg) => self.session_failed(msg),
-            SessionPhase::Ended(reason) => self.session_ended(reason),
+            SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
         }
     }

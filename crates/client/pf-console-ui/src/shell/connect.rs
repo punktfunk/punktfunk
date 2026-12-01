@@ -5,6 +5,7 @@ use super::{Shell, Takeover, ToastKind};
 use crate::anim::Spring;
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
+use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
 use pf_client_core::profiles::{seat_gate, ListedProfile, ProfilePick, SeatGate, UnlockNeed};
@@ -384,9 +385,29 @@ impl Shell {
         }
     }
 
+    /// The session is gone, as `outcome` reads its end. A refused profile is noted before the
+    /// failure it ends in, so the failure asks again or prompts instead of toasting.
+    pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
+        use punktfunk_core::reject::RejectReason;
+        match &outcome {
+            ConnectOutcome::Ended(reason) => return self.session_over(reason.as_deref()),
+            ConnectOutcome::Cancelled => return self.session_over(None),
+            ConnectOutcome::Refused {
+                reason: RejectReason::ProfileUnknown,
+                ..
+            } => self.profile_gone(),
+            ConnectOutcome::Refused {
+                reason: RejectReason::ProfileLocked,
+                ..
+            } => self.profile_locked(),
+            _ => {}
+        }
+        self.session_failed(&outcome.console_banner(None).unwrap_or_default());
+    }
+
     /// A due re-ask connects again; a second ask in flight stays the second. A `ProfileLocked`
     /// close reopens the password prompt with the host's sentence, and never dials by itself.
-    pub(crate) fn session_failed(&mut self, msg: &str) {
+    fn session_failed(&mut self, msg: &str) {
         self.connect.end_dial();
         self.in_stream = false;
         match std::mem::take(&mut self.reask) {
@@ -408,7 +429,7 @@ impl Shell {
 
     /// The box no longer has the profile the last connect named: forget the card's pick and
     /// ask its list once more. A second miss fails as any other refusal does.
-    pub(crate) fn profile_gone(&mut self) {
+    fn profile_gone(&mut self) {
         if !matches!(self.reask, Reask::Armed(_)) {
             return;
         }
@@ -426,7 +447,7 @@ impl Shell {
 
     /// The host closed the last dial with `profile-locked`. A console that prompts reopens the
     /// password prompt on the failure that follows; one that doesn't toasts it.
-    pub(crate) fn profile_locked(&mut self) {
+    fn profile_locked(&mut self) {
         if let Some(d) = &mut self.locked {
             d.refused = true;
         }
@@ -772,7 +793,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn session_ended(&mut self, reason: Option<&str>) {
+    fn session_over(&mut self, reason: Option<&str>) {
         self.connect.end_dial();
         self.in_stream = false;
         // Stack survives a stream, so nothing else refreshes the running set:

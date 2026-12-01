@@ -4,6 +4,7 @@ use super::events::touch_devices;
 use super::pace::{bump_stats_tier, frame_interval_ns};
 use super::restart::{restart_for, Dial, Restart, RestartFacts};
 use super::*;
+use pf_client_core::connect::ConnectOutcome;
 
 impl StreamState {
     /// `wake` pushes a [`FrameWake`] when a frame lands in the empty queue ([`FrameQueue`]),
@@ -566,15 +567,17 @@ impl Shell {
                         return ControlFlow::Break(Outcome::Ended(reason));
                     }
                     self.window.set_title(&self.opts.window_title).ok();
-                    let phase =
-                        SessionPhase::Ended(if st.canceled { None } else { reason.as_deref() });
-                    self.end_stream(stream, phase);
+                    let end = match st.canceled {
+                        true => ConnectOutcome::Cancelled,
+                        false => ConnectOutcome::Ended(reason),
+                    };
+                    self.end_stream(stream, SessionPhase::Ended(end));
                     break;
                 }
                 // A restart the model declined: the player cancelled the dial.
                 SessionEvent::HostNotReady(_) | SessionEvent::CodecFallback { .. } => {
                     self.release_stream(st);
-                    self.end_stream(stream, SessionPhase::Ended(None));
+                    self.end_stream(stream, SessionPhase::Ended(ConnectOutcome::Cancelled));
                     break;
                 }
             }
@@ -659,9 +662,8 @@ impl Shell {
         }
     }
 
-    /// A dial that is not dialled again. Single mode ends on it; browse shows it on the
-    /// console, or nothing when the player cancelled the dial. The console hears a profile
-    /// refusal first, so the failure asks again or prompts instead of toasting.
+    /// A dial that is not dialled again. Single mode ends on it; browse hands the console its
+    /// typed end, which routes a refusal by its reason. A dial the player cancelled ends silent.
     fn on_failed(
         &mut self,
         stream: &mut Option<StreamState>,
@@ -677,21 +679,15 @@ impl Shell {
             });
         }
         tracing::warn!(%msg, "connect failed — back to the console");
-        if let Some(o) = self.overlay.as_mut() {
-            use punktfunk_core::reject::RejectReason;
-            match refused {
-                Some(RejectReason::ProfileUnknown) => o.profile_gone(),
-                Some(RejectReason::ProfileLocked) => o.profile_locked(),
-                _ => {}
-            }
-        }
-        let phase = if stream.as_ref().is_some_and(|st| st.canceled) {
-            SessionPhase::Ended(None)
-        } else {
-            SessionPhase::Failed(&msg)
+        let canceled = stream.as_ref().is_some_and(|st| st.canceled);
+        let end = match (canceled, trust_rejected, refused) {
+            (true, ..) => ConnectOutcome::Cancelled,
+            (_, true, _) => ConnectOutcome::TrustRejected(msg),
+            (_, _, Some(reason)) => ConnectOutcome::Refused { msg, reason },
+            _ => ConnectOutcome::ConnectFailed(msg),
         };
         self.capture_off();
-        self.end_stream(stream, phase);
+        self.end_stream(stream, SessionPhase::Ended(end));
         ControlFlow::Continue(())
     }
 
@@ -960,7 +956,7 @@ impl Shell {
                         ActionOutcome::Handled => {}
                         ActionOutcome::Refused => {
                             if let Some(o) = self.overlay.as_mut() {
-                                o.session_phase(SessionPhase::Ended(None));
+                                o.session_phase(SessionPhase::Ended(ConnectOutcome::Ended(None)));
                             }
                         }
                         ActionOutcome::Start(params) => {

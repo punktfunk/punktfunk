@@ -98,12 +98,10 @@ pub enum SessionPhase<'a> {
     /// The host is asking its operator about this device; the connect waits on that.
     AwaitingApproval,
     Streaming,
-    /// Browse returns to the library with this message.
-    Failed(&'a str),
-    /// `Some` is an abnormal reason for the status strip.
-    Ended(Option<&'a str>),
-    /// Auto-redial after the negotiated codec ran out of decode rungs. Distinct
-    /// from [`Self::Ended`] and [`Self::Failed`]: those invite a manual reconnect
-    /// that is already in flight.
+    /// The session is gone, as core reads a session's end: browse returns to the library and
+    /// routes it as [`crate::connect::exit_route`] says.
+    Ended(crate::connect::ConnectOutcome),
+    /// Auto-redial after the negotiated codec ran out of decode rungs. Distinct from
+    /// [`Self::Ended`]: that invites a manual reconnect that is already in flight.
     Reconnecting(&'a str),
 }

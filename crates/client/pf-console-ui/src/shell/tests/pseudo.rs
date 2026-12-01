@@ -507,7 +507,9 @@ fn home(g: &mut Gate) {
     s.set_connecting(Some("Elden Ring".into()));
     g.look(&mut s, "connecting", true);
     s.set_connecting(None);
-    s.session_failed("Connection timed out");
+    s.session_ended(pf_client_core::connect::ConnectOutcome::ConnectFailed(
+        "Connection timed out".into(),
+    ));
     g.look(&mut s, "toast", true);
 
     use crate::model::{SpeedPhase, SpeedStatus};

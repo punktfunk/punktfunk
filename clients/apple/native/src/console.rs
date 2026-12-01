@@ -655,15 +655,12 @@ pub unsafe extern "C" fn punktfunk_console_phase(
         let (Some(c), msg) = (unsafe { c.as_ref() }, unsafe { str_arg(message) }) else {
             return;
         };
-        let (code, Some(phase)) = (phase, bridge::phase_code(phase, msg.unwrap_or(""))) else {
+        let Some(phase) = bridge::phase_code(phase, msg.unwrap_or("")) else {
             return;
         };
         let Some(mut shell) = c.shell() else {
             return;
         };
-        if code == bridge::PHASE_PROFILE_LOCKED {
-            shell.console.profile_locked();
-        }
         shell.console.session_phase(phase);
         c.publish(&mut shell);
     })

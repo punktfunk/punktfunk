@@ -63,6 +63,14 @@ fn asking(saved: Option<ProfilePick>) -> (Shell, ConsoleShared, ConsoleBus, Host
     (s, console, bus, rows[0].clone())
 }
 
+/// The host refused the dial's profile as unknown.
+fn gone(msg: &str) -> pf_client_core::connect::ConnectOutcome {
+    pf_client_core::connect::ConnectOutcome::Refused {
+        msg: msg.into(),
+        reason: punktfunk_core::reject::RejectReason::ProfileUnknown,
+    }
+}
+
 fn launched_as(s: &mut Shell) -> Option<Option<String>> {
     match s.take_action() {
         Some(OverlayAction::Launch { profile, .. }) => Some(profile),
@@ -114,7 +122,7 @@ fn two_profiles_and_no_pick_raise_the_picker() {
     assert_eq!(s.profiles.last_pick("aa11"), Some("kid"));
 
     finish_motion(&mut s);
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
     s.sync();
@@ -179,8 +187,9 @@ fn a_profile_gone_at_the_dial_forgets_the_pick_and_asks_once_more() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
-    s.profile_gone();
-    s.session_failed("That profile is gone from this host. Pick another one.");
+    s.session_ended(gone(
+        "That profile is gone from this host. Pick another one.",
+    ));
     let sent = bus.drain();
     assert!(sent.contains(&ConsoleCmd::SetProfile {
         key: "aa11".into(),
@@ -193,8 +202,7 @@ fn a_profile_gone_at_the_dial_forgets_the_pick_and_asks_once_more() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
     bus.drain();
-    s.profile_gone();
-    s.session_failed("gone again");
+    s.session_ended(gone("gone again"));
     assert!(
         !bus.drain()
             .iter()
@@ -212,8 +220,7 @@ fn a_cancelled_second_ask_leaves_the_next_connect_armed() {
     console.set_profiles("aa11", both());
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
-    s.profile_gone();
-    s.session_failed("gone");
+    s.session_ended(gone("gone"));
     assert!(s.connect.asking().is_some(), "the second ask");
     s.handle_menu(MenuEvent::Back);
     s.start_connect(ConnectIntent::to_host(&row, None));
@@ -221,7 +228,7 @@ fn a_cancelled_second_ask_leaves_the_next_connect_armed() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
-    s.profile_gone();
+    s.session_ended(gone("gone"));
     assert!(
         sets_profile(&bus.drain()),
         "the next connect asks once more"
