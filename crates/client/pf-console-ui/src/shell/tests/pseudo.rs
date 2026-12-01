@@ -841,8 +841,8 @@ fn pushed(g: &mut Gate) {
             )),
         ),
         (
-            "shortcut editor",
-            Screen::ShortcutEditor(crate::screens::shortcut_editor::ShortcutEditorScreen::new(
+            "key combination editor",
+            Screen::KeyComboEditor(crate::screens::key_combo_editor::KeyComboEditorScreen::new(
                 &ctx,
                 None,
                 Default::default(),

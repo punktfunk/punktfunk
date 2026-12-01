@@ -11,6 +11,7 @@ pub(crate) mod collections;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
+pub(crate) mod key_combo_editor;
 pub(crate) mod library;
 pub(crate) mod licenses;
 
@@ -25,7 +26,6 @@ pub(crate) mod prompt;
 pub(crate) mod ring_editor;
 pub(crate) mod search;
 pub(crate) mod settings;
-pub(crate) mod shortcut_editor;
 pub(crate) mod shortcuts;
 pub(crate) mod unlock;
 
@@ -588,7 +588,7 @@ pub(crate) enum Screen {
     Players(players::PlayersScreen),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
-    ShortcutEditor(shortcut_editor::ShortcutEditorScreen),
+    KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
     CardMenu(card_menu::CardMenu),
     /// The Games tab's sections: order and switches.
     Customize(library::CustomizeScreen),
@@ -732,7 +732,7 @@ impl Screen {
             Screen::BindPreset(s) => s,
             Screen::Players(s) => s,
             Screen::RingEditor(s) => &**s,
-            Screen::ShortcutEditor(s) => s,
+            Screen::KeyComboEditor(s) => s,
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,
@@ -764,7 +764,7 @@ impl Screen {
             Screen::BindPreset(s) => s,
             Screen::Players(s) => s,
             Screen::RingEditor(s) => &mut **s,
-            Screen::ShortcutEditor(s) => s,
+            Screen::KeyComboEditor(s) => s,
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,

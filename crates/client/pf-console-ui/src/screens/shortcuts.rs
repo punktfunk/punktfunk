@@ -12,9 +12,9 @@
 //! ([`super::players::can_test`]); elsewhere a grid of buttons stands in. The console's key
 //! events carry no letters or modifiers, so a key is always chosen on the key grid.
 
+use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
 use super::ring_editor::{ring_platform, Picked, Picker};
-use super::shortcut_editor::{KeyTray, TrayMsg};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;

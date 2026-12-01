@@ -2,7 +2,7 @@
 //!
 //! Same type as the overlay, in editing mode. Stick or D-pad to a slot; A opens
 //! the catalogue [`Picker`]; Y lifts a disc and A on another swaps. Key-combination rows
-//! under the ring open [`super::shortcut_editor::ShortcutEditorScreen`].
+//! under the ring open [`super::key_combo_editor::KeyComboEditorScreen`].
 //!
 //! Writes go through a [`Scope`]: load-then-save on the device's settings, so another
 //! writer's edits are never reverted, or a preset's overlay. Design:
@@ -355,12 +355,12 @@ impl RingEditorScreen {
     }
 
     fn activate_row(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        use super::shortcut_editor::ShortcutEditorScreen;
+        use super::key_combo_editor::KeyComboEditorScreen;
         let n = self.cfg.shortcuts.len();
         if i <= n {
             let existing = self.cfg.shortcuts.get(i);
-            let editor = ShortcutEditorScreen::new(ctx, existing, self.scope.clone());
-            fx.push(Screen::ShortcutEditor(editor));
+            let editor = KeyComboEditorScreen::new(ctx, existing, self.scope.clone());
+            fx.push(Screen::KeyComboEditor(editor));
             self.reset_armed = false;
             return Some(MenuPulse::Confirm);
         }

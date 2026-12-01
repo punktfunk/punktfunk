@@ -1,10 +1,12 @@
-//! One ring shortcut on the console: name, key, four modifiers, Save, Remove.
+//! One key combination of the ring on the console: name, key, four modifiers, Save, Remove.
+//! A key combination is typed keys a ring slot sends; a shortcut is a binding
+//! ([`super::shortcuts`]).
 //!
 //! The disc preview is the same keycap the in-stream ring draws. The name is
 //! typed on the keyboard tray (Steam's on a Deck); the key is picked on a
 //! keyboard-shaped tray of the `KEY_GRID` names ([`KeyTray`], which the Shortcuts
-//! page also draws). A new shortcut takes the first empty ring slot. Writes go through the
-//! ring editor's [`Scope`], so a preset's ring edits the preset.
+//! page also draws). A new key combination takes the first empty ring slot. Writes go
+//! through the ring editor's [`Scope`], so a preset's ring edits the preset.
 //!
 //! Pad form: design/touch-client-overlay.md.
 
@@ -311,7 +313,7 @@ impl KeyTray {
     }
 }
 
-pub(crate) struct ShortcutEditorScreen {
+pub(crate) struct KeyComboEditorScreen {
     draft: ShortcutDraft,
     scope: Scope,
     list: MenuList,
@@ -322,12 +324,12 @@ pub(crate) struct ShortcutEditorScreen {
     picking_key: bool,
 }
 
-impl ShortcutEditorScreen {
+impl KeyComboEditorScreen {
     pub(crate) fn new(
         _ctx: &Ctx,
         existing: Option<&Shortcut>,
         scope: Scope,
-    ) -> ShortcutEditorScreen {
+    ) -> KeyComboEditorScreen {
         let draft = existing.map_or_else(ShortcutDraft::default, ShortcutDraft::of);
         let mut list = MenuList::new();
         list.jump_to(if draft.chord.keys().is_empty() {
@@ -335,7 +337,7 @@ impl ShortcutEditorScreen {
         } else {
             ROW_NAME
         });
-        ShortcutEditorScreen {
+        KeyComboEditorScreen {
             draft,
             scope,
             list,
@@ -427,7 +429,7 @@ impl ShortcutEditorScreen {
     }
 }
 
-impl ScreenView for ShortcutEditorScreen {
+impl ScreenView for KeyComboEditorScreen {
     fn title(&self) -> String {
         if self.draft.id.is_some() {
             c::ring_shortcut_title().into()

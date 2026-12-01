@@ -2521,7 +2521,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::BindPreset(_) => "BindPreset",
         Screen::Players(_) => "Players",
         Screen::RingEditor(_) => "RingEditor",
-        Screen::ShortcutEditor(_) => "ShortcutEditor",
+        Screen::KeyComboEditor(_) => "KeyComboEditor",
         Screen::CardMenu(_) => "CardMenu",
         Screen::Customize(_) => "Customize",
         Screen::Palette(_) => "Palette",
@@ -2620,7 +2620,7 @@ fn every_screen_speaks_its_focus() {
             &ctx,
             Default::default(),
         ))),
-        Screen::ShortcutEditor(sc::shortcut_editor::ShortcutEditorScreen::new(
+        Screen::KeyComboEditor(sc::key_combo_editor::KeyComboEditorScreen::new(
             &ctx,
             None,
             Default::default(),
