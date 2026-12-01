@@ -29,7 +29,10 @@ fn locked_list() -> ProfilesAnswer {
 
 /// A shell that checks profiles, its first card remembering `pick`; `prompts` is the host's
 /// [`ConsoleOptions::prompts_unlock`].
-fn shell_for(pick: Option<&str>, prompts: bool) -> (Shell, ConsoleShared, ConsoleBus, HostRow) {
+pub(super) fn shell_for(
+    pick: Option<&str>,
+    prompts: bool,
+) -> (Shell, ConsoleShared, ConsoleBus, HostRow) {
     fake_home();
     let console = ConsoleShared::default();
     let mut rows = hosts();
@@ -59,7 +62,7 @@ fn shell_for(pick: Option<&str>, prompts: bool) -> (Shell, ConsoleShared, Consol
 }
 
 /// Connect to the card, its list answering with Kid locked.
-fn connect_locked(s: &mut Shell, console: &ConsoleShared, row: &HostRow) {
+pub(super) fn connect_locked(s: &mut Shell, console: &ConsoleShared, row: &HostRow) {
     s.start_connect(ConnectIntent::to_host(row, None));
     console.set_profiles("aa11", locked_list());
     s.sync();
@@ -80,7 +83,7 @@ fn launched(s: &mut Shell) -> Option<Option<String>> {
 }
 
 /// Type `pw` into the prompt's field and press Done.
-fn sign_in(s: &mut Shell, pw: &str) {
+pub(super) fn sign_in(s: &mut Shell, pw: &str) {
     finish_motion(s);
     s.handle_menu(MenuEvent::Confirm);
     s.text_input(pw);

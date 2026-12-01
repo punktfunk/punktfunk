@@ -30,6 +30,7 @@ use punktfunk_core::config::GamepadPref;
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
 
+mod dial_end;
 mod launch_hold;
 mod profile_gate;
 mod pseudo;

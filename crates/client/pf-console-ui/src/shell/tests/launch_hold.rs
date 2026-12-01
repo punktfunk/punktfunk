@@ -39,7 +39,7 @@ fn running(id: &str, state: &str) -> Vec<RunningGame> {
     }]
 }
 
-fn intent(id: &str) -> ConnectIntent {
+pub(super) fn intent(id: &str) -> ConnectIntent {
     ConnectIntent {
         addr: "10.0.0.1".into(),
         port: 47989,
@@ -55,7 +55,7 @@ fn intent(id: &str) -> ConnectIntent {
 }
 
 /// A shell standing on a shelf, with the bus kept so the poll can be witnessed.
-fn on_shelf() -> (Shell, LibraryShared, ConsoleBus) {
+pub(super) fn on_shelf() -> (Shell, LibraryShared, ConsoleBus) {
     fake_home();
     let console = ConsoleShared::default();
     console.set_hosts(hosts());

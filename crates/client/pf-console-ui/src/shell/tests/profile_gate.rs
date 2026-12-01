@@ -5,7 +5,7 @@ use crate::model::ProfilesAnswer;
 use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT, SEAT_POLL};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, Seat, SeatState};
 
-fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
+pub(super) fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
     ProfilesAnswer::Listed(
         ids.iter()
             .map(|(id, name)| ListedProfile {
@@ -322,7 +322,7 @@ fn a_host_without_profile_support_dials_at_once() {
         .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })));
 }
 
-fn seated(state: SeatState, detail: Option<&str>) -> ProfilesAnswer {
+pub(super) fn seated(state: SeatState, detail: Option<&str>) -> ProfilesAnswer {
     let ProfilesAnswer::Listed(mut l) = listed(&[("own", "Ben"), ("kid", "Kid")]) else {
         unreachable!()
     };
