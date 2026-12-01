@@ -1,6 +1,5 @@
 //! The settings rows' engine: ids, sections, platform gate, spec and step. The Settings
-//! screen ([`super::SettingsScreen`]) and the preset editor lay these rows out;
-//! [`crate::settings_rows`] re-exports them for a shell that lays them out its own way.
+//! screen ([`super::SettingsScreen`]) and the preset editor lay these rows out.
 
 use super::Page;
 use crate::platform::Platform;

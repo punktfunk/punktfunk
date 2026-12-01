@@ -110,15 +110,6 @@ impl SettingsStore for FileSettingsStore {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
-pub static FILE_STORE: FileSettingsStore = FileSettingsStore::new();
-
-/// Default store when the host provides none.
-#[cfg(all(not(test), any(target_os = "linux", windows)))]
-pub fn file_store() -> &'static dyn SettingsStore {
-    &FILE_STORE
-}
-
 /// The screen tests all build their screen around `file_store()`, so this is what they get:
 /// one in-memory store per test thread. Never the file — a whole-file writer loses another
 /// test's save between its own load and save, and libtest runs them in parallel.
