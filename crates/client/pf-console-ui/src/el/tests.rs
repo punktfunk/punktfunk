@@ -222,7 +222,7 @@ fn the_plate_glides_between_trees() {
             let paint = |t: &mut Tree, el: El<'_>, s: &mut skia_safe::Surface| {
                 let root = El::column().child(el);
                 let f = t.layout(root, Rect::from_xywh(0.0, 0.0, 1280.0, 800.0));
-                t.paint_focus(s.canvas(), ui, f, 1.0, 1.0 / 120.0, false);
+                t.paint_focus(s.canvas(), ui, f, 1.0, 1.0 / 120.0);
             };
             if upper_first {
                 paint(upper, target("up", 0, card(0)), s);
@@ -328,7 +328,7 @@ fn the_plate_travels_lands_and_settles() {
     let draw_in = |tree: &mut Tree, surface: &mut skia_safe::Surface, ui: &Ui| {
         let root = El::column().children((0..3).map(|i| target("card", i, card(i))));
         let frame = tree.layout(root, Rect::from_xywh(0.0, 0.0, 600.0, 600.0));
-        tree.paint_focus(surface.canvas(), ui, frame, 1.0, 1.0 / 120.0, false);
+        tree.paint_focus(surface.canvas(), ui, frame, 1.0, 1.0 / 120.0);
     };
     let draw = |tree: &mut Tree, surface: &mut skia_safe::Surface| draw_in(tree, surface, ui);
     tree.set_focus(Some(Id::new("card", 0)));
@@ -383,7 +383,7 @@ fn cards(tree: &mut Tree, shown: &[usize]) {
 fn cards_in(tree: &mut Tree, shown: &[usize], ui: &Ui) {
     let root = El::column().children(shown.iter().map(|&i| target("card", i, card(i))));
     let frame = tree.layout(root, Rect::from_xywh(0.0, 0.0, 600.0, 600.0));
-    tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0, false);
+    tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0);
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn a_tree_with_no_targets_counts_none_and_focus_waits() {
     // Nothing focusable: the census says so, focus waits and the plate fades.
     let empty = |tree: &mut Tree| {
         let frame = tree.layout(El::column(), Rect::from_xywh(0.0, 0.0, 600.0, 600.0));
-        tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0, false);
+        tree.paint_focus(canvas().canvas(), ui, frame, 1.0, 1.0 / 60.0);
     };
     assert_eq!(el.census(|| empty(&mut tree)), 0);
     for _ in 0..60 {

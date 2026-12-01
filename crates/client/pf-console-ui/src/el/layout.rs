@@ -215,18 +215,10 @@ impl Tree {
 
     /// [`Self::paint`], with the focus plate advanced `dt` seconds toward this frame's
     /// rect of the focused node and drawn behind its whole focus group; with no focused
-    /// node it glides on and fades. `k` scales the plate's outset; `cheap` drops its
-    /// blurred shadow.
-    pub fn paint_focus(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Ui,
-        frame: Frame<'_>,
-        k: f32,
-        dt: f64,
-        cheap: bool,
-    ) {
-        self.paint_inner(canvas, ui, frame, Some((k, dt, cheap)));
+    /// node it glides on and fades. `k` scales the plate's outset; the reduced interface
+    /// (`ui.reduced_ui`) drops its blurred shadow.
+    pub fn paint_focus(&mut self, canvas: &Canvas, ui: &Ui, frame: Frame<'_>, k: f32, dt: f64) {
+        self.paint_inner(canvas, ui, frame, Some((k, dt, ui.reduced_ui)));
     }
 
     /// A focus the caller did not hold and this frame lacks reseats on the target nearest

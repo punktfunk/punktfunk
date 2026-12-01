@@ -921,8 +921,7 @@ impl ScreenView for HomeScreen {
         };
         self.tree.set_focus(focused);
         // The plate is the focus mark: it lifts the card, so the card draws no halo.
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, ui.reduced_ui);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
 
         self.shelf_rect = Rect::new_empty();
         let games_top = top + block + GAMES_AIR * k;

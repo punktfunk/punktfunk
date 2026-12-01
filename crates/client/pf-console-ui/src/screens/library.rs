@@ -1402,13 +1402,12 @@ impl LibraryScreen {
             None => grid_cell(this.cursor.max(0) as usize),
         };
         tree.set_focus((!this.quiet).then(|| games::zone_id(this.zone, field)));
-        let cheap = ui.reduced_ui;
         if bleed {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
         } else {
             let scrolled = (tree.offset(grid), frame.scroll(grid).map_or(0.0, |s| s.1));
             crate::widgets::soft_scroll(canvas, ui, viewport, viewport, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
             });
         }
         drop(tree);

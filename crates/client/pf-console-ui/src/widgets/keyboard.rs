@@ -467,8 +467,7 @@ impl Keyboard {
         // Closing hands the plate back to the field's row.
         self.tree
             .set_focus(self.shown.then(|| key_id(self.row, self.col)));
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, self.dt, false);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, self.dt);
         canvas.restore();
     }
 }

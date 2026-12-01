@@ -176,8 +176,7 @@ impl TabStrip {
         }
         let frame = self.tree.layout(row, rect);
         self.tree.set_focus(focused.then(|| tab_id(sel)));
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, false);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
     }
 }
 

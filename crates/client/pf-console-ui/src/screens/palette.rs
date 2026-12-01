@@ -214,14 +214,13 @@ impl ScreenView for PaletteScreen {
             .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
         tree.follow(grid, target, ui.reduce_motion);
         tree.set_focus(Some(card_id(self.cursor)));
-        let cheap = ui.reduced_ui;
         if view == rect {
             let scrolled = (tree.offset(grid), max);
             crate::widgets::soft_scroll(canvas, ui, rect, rect, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
             });
         } else {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
         }
         self.geom = (0..PALETTES.len())
             .map(|i| tree.rect(card_id(i)).unwrap_or_else(Rect::new_empty))

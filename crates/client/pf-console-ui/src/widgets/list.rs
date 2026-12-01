@@ -1097,11 +1097,11 @@ impl MenuList {
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
         if bleed {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt, false);
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
         } else {
             let scrolled = (tree.offset(list), max);
             soft_scroll(canvas, ui, view, rect, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt, false);
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
             });
         }
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
@@ -1633,6 +1633,49 @@ fn chevron(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, r: f64, left: bool, alp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
+    /// none, as it draws none under any other plate.
+    #[test]
+    fn the_reduced_interface_drops_the_plates_shadow() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (900, 400);
+        let rect = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+        let lit_under_row = |reduced_ui: bool| {
+            let ui = &crate::theme::Frame {
+                reduced_ui,
+                ..Default::default()
+            };
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let mut list = MenuList::new();
+            let rows = value_row("HEVC");
+            for _ in 0..60 {
+                surface
+                    .canvas()
+                    .clear(skia_safe::Color4f::new(0.0, 0.0, 0.0, 0.0));
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let r = list.row_rect(0).expect("the row is on screen");
+            let px = read_back(&mut surface, w, h);
+            // Past the plate's 7 px outset, where only its shadow reaches.
+            let top = r.bottom as i32 + 9;
+            (top..top + 16)
+                .flat_map(|y| (r.left as i32..r.right as i32).map(move |x| (y * w + x) * 4 + 3))
+                .filter(|&i| px[i as usize] > 0)
+                .count()
+        };
+        assert!(lit_under_row(false) > 0, "the probe sees the shadow");
+        assert_eq!(lit_under_row(true), 0);
+    }
 
     /// A detail line over bleeding rows starts well into its tray's blur, on a screen
     /// with no inset under it: the shallowest tray there is.

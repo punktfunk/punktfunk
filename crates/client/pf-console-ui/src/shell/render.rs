@@ -687,14 +687,8 @@ impl LayerEnv<'_> {
         // in from the content rather than showing on the pill at once.
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
-        self.strip.paint_focus(
-            canvas,
-            self.ui,
-            frame,
-            k as f32,
-            self.dt,
-            self.ui.reduced_ui,
-        );
+        self.strip
+            .paint_focus(canvas, self.ui, frame, k as f32, self.dt);
     }
 }
 
