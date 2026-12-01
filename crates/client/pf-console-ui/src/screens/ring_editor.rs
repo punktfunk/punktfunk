@@ -38,21 +38,7 @@ const RING_W: f64 = 2.0 * RING_ABOVE + 24.0;
 
 /// The default ring a console platform starts from: touch or desktop.
 pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform {
-    match platform {
-        crate::platform::Platform::Desktop
-        | crate::platform::Platform::Web
-        | crate::platform::Platform::Tizen => RingPlatform::Desktop,
-        // Glass either way: a phone or iPad's screen, and the Siri Remote's trackpad.
-        crate::platform::Platform::Android | crate::platform::Platform::Apple => {
-            RingPlatform::Touch
-        }
-        // Not `Touch`: the TV's ring is driven by a pad or the remote's D-pad, so it wants the
-        // keyboard/pad default blob. The Magic Remote is a pointer, but it never makes the
-        // ring a touch surface.
-        crate::platform::Platform::WebOS
-        | crate::platform::Platform::Ps5
-        | crate::platform::Platform::Switch => RingPlatform::Desktop,
-    }
+    platform.facts().ring
 }
 
 /// The action catalogue as a modal list over the screen: a ring slot's pick, and a
@@ -266,9 +252,8 @@ impl RingEditorScreen {
             mic_available: true,
             pad_mouse_target: 0b1,
             pointer_granted: true,
-            // The desktop's stream sits in a window and captures the pointer.
-            windowed: matches!(platform, crate::platform::Platform::Desktop),
-            pointer_capture: matches!(platform, crate::platform::Platform::Desktop),
+            windowed: platform.facts().windowed,
+            pointer_capture: platform.facts().captures_pointer,
             mode: (1920, 1080, 60),
             native_mode: (1920, 1080, 60),
             ..RingFacts::default()

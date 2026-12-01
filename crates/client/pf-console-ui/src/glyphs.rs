@@ -51,18 +51,9 @@ impl GlyphStyle {
         }
     }
 
-    /// The platform's key device. TV platforms get a remote, and so does Apple,
-    /// where this shell's key device is the Siri Remote.
+    /// The platform's key device: a remote, or a keyboard where one drives the shell.
     pub fn keys(platform: Platform) -> GlyphStyle {
-        match platform {
-            Platform::Android
-            | Platform::WebOS
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => GlyphStyle::Remote,
-            Platform::Desktop | Platform::Web => GlyphStyle::Keyboard,
-        }
+        platform.facts().keys
     }
 }
 

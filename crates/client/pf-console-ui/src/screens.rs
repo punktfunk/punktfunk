@@ -390,8 +390,7 @@ impl TextEntry {
             Hint::new(HintKey::Confirm, done),
             Hint::new(HintKey::Back, pf_l10n::common::common_done()),
         ];
-        // The one desktop session whose own keyboard types is a Steam Deck's.
-        if device.platform == crate::platform::Platform::Desktop {
+        if device.platform.facts().steam_keyboard {
             hints.insert(
                 0,
                 Hint::new(HintKey::Key("STEAM + X"), pf_l10n::client::ring_keyboard()),

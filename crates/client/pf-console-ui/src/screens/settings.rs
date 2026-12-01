@@ -120,7 +120,7 @@ impl SettingsScreen {
                     let s = &mut *c.settings;
                     (s.width, s.height) = punktfunk_core::resolutions::custom(w, n, &s.codec);
                     s.match_window = false;
-                    if c.device.platform == crate::platform::Platform::Android {
+                    if c.device.platform.facts().safe_area {
                         set_extra_bool(s, device_keys::SAFE_AREA_MODE, false);
                     }
                     true

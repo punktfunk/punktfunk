@@ -1,7 +1,18 @@
 //! Which platform the shell fronts. Screens are the same everywhere; which
 //! settings rows mean something is not.
 //! Ask this enum so the row tables stay one union and no screen carries a `cfg`.
+//! What follows from the platform alone is one [`PlatformFacts`] literal per variant.
 //! See `design/android-skia-console-port.md`.
+
+use crate::glyphs::GlyphStyle;
+use crate::screens::settings::rows::{
+    device_keys, set_extra_bool, webos_keys, CODECS, CODECS_PS5, CODECS_TIZEN, CODECS_WEBOS,
+    CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
+};
+use pf_client_core::overlay_actions::RingPlatform;
+use pf_client_core::settings::Label;
+use pf_client_core::shortcuts::Client;
+use pf_client_core::trust::{HudCorner, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -48,10 +59,394 @@ impl Platform {
         Platform::Switch,
     ];
 
-    /// Whether the app may close itself. An Apple app and a browser page cannot; a packaged TV
-    /// page must, because Back at its root is how a Samsung app exits. A Mac is Apple and
-    /// quits, which only the device knows: ask [`crate::screens::Device::can_quit`].
+    /// Whether the app may close itself. A Mac is Apple and quits, which only the device
+    /// knows: ask [`crate::screens::Device::can_quit`].
     pub fn can_quit(self) -> bool {
-        !matches!(self, Platform::Apple | Platform::Web)
+        self.facts().can_quit
+    }
+
+    /// Every answer that follows from the platform alone.
+    pub(crate) const fn facts(self) -> &'static PlatformFacts {
+        match self {
+            Platform::Desktop => &DESKTOP,
+            Platform::Android => &ANDROID,
+            Platform::WebOS => &WEBOS,
+            Platform::Web => &WEB,
+            Platform::Apple => &APPLE,
+            Platform::Tizen => &TIZEN,
+            Platform::Ps5 => &PS5,
+            Platform::Switch => &SWITCH,
+        }
     }
 }
+
+/// A yes or no that one flag of the device decides: `off` where the flag is clear, `on`
+/// where it is set. Each field names its flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ByFlag {
+    pub off: bool,
+    pub on: bool,
+}
+
+impl ByFlag {
+    const fn both(answer: bool) -> ByFlag {
+        ByFlag {
+            off: answer,
+            on: answer,
+        }
+    }
+
+    pub(crate) const fn given(self, flag: bool) -> bool {
+        if flag {
+            self.on
+        } else {
+            self.off
+        }
+    }
+}
+
+/// What a platform offers. A capability a host must report is a field of
+/// [`crate::screens::Device`] instead.
+pub(crate) struct PlatformFacts {
+    /// The app may close itself.
+    pub can_quit: bool,
+    /// The key device the legend draws when no pad drives.
+    pub keys: GlyphStyle,
+    /// The shortcuts' bindings family.
+    pub client: Client,
+    /// The ring's default and its catalogue's notes.
+    pub ring: RingPlatform,
+    /// The ring editor's preview: the stream sits in a desktop window (Fullscreen, Minimize).
+    pub windowed: bool,
+    /// The ring editor's preview: the client captures the mouse and keyboard.
+    pub captures_pointer: bool,
+    /// A window the stream can follow (Match window), by [`crate::screens::Device::tv`].
+    pub has_window: ByFlag,
+    /// A Native (safe area) resolution that clears the cutout.
+    pub safe_area: bool,
+    /// The highest fixed bitrate, in kbps.
+    pub bitrate_ceiling_kbps: u32,
+    /// The codecs this platform decodes.
+    pub codecs: &'static [(&'static str, Label)],
+    /// The pad types this platform can ask a host for.
+    pub pad_types: &'static [(&'static str, Label)],
+    /// The corner the stats overlay sits in until the player picks one.
+    pub stats_corner: HudCorner,
+    /// The `extra` key the reduced interface is stored under.
+    pub reduce_ui_key: &'static str,
+    /// The reduced interface's default, by [`crate::screens::Device::fallback_ui`].
+    pub reduce_ui: ByFlag,
+    /// The reduced interface draws the backdrop smaller and leaves the surface alone.
+    pub reduce_ui_backdrop_only: bool,
+    /// The interface the console falls back to is a cursor shell, not a touch home.
+    pub cursor_shell: bool,
+    /// The session binds the console's own chords (`Ctrl+Alt+Shift+…`).
+    pub chords: bool,
+    /// What a fresh install stores other than the shared defaults.
+    pub fresh: fn(&mut Settings),
+    /// A system keyboard here is Steam's, raised by `STEAM + X`.
+    pub steam_keyboard: bool,
+    /// A Back button to press, by [`crate::screens::Device::tv`].
+    pub back_button: ByFlag,
+    /// The host sends a pad's readings for the input test.
+    pub pad_test: bool,
+    /// The host holds a pad's handle and can pulse its motor.
+    pub pad_rumble: bool,
+    /// The Controllers row ends in the grants and tests card.
+    pub pad_grants: bool,
+    /// A title's link goes to the home screen or a launcher file, by
+    /// [`crate::screens::Device::tv`].
+    pub launcher_files: ByFlag,
+    /// A session shares the clipboard, by [`crate::screens::Device::tv`].
+    pub clipboard: ByFlag,
+    /// A host card can keep its address.
+    pub keep_address: bool,
+    /// The card menu runs the whole network check, not the speed test alone.
+    pub network_check: bool,
+}
+
+/// The console is built for the device it runs on, so a Mac's build is what tells it from
+/// an iPad.
+const MAC: bool = cfg!(target_os = "macos");
+
+/// A session off a TV shares the clipboard; on a TV, only Android TV's does.
+const CLIPBOARD_OFF_TV: ByFlag = ByFlag {
+    off: true,
+    on: false,
+};
+
+const DESKTOP: PlatformFacts = PlatformFacts {
+    can_quit: true,
+    keys: GlyphStyle::Keyboard,
+    client: Client::Desktop,
+    ring: RingPlatform::Desktop,
+    windowed: true,
+    captures_pointer: true,
+    has_window: ByFlag::both(true),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS,
+    pad_types: &PAD_TYPES,
+    stats_corner: HudCorner::TopLeft,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(false),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: true,
+    fresh: |_| {},
+    // The one desktop session whose own keyboard types is a Steam Deck's.
+    steam_keyboard: true,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: true,
+    network_check: true,
+};
+
+const ANDROID: PlatformFacts = PlatformFacts {
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::Android,
+    // Glass: a phone's screen.
+    ring: RingPlatform::Touch,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(false),
+    safe_area: true,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS,
+    pad_types: &PAD_TYPES,
+    stats_corner: HudCorner::TopLeft,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    // A host without the touch fallback is a box plugged into a panel far faster than its GPU.
+    reduce_ui: ByFlag {
+        off: true,
+        on: false,
+    },
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |s| {
+        s.pad_speaker = "off".into();
+        s.mouse_mode = "desktop".into();
+    },
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: true,
+    pad_grants: true,
+    launcher_files: ByFlag {
+        off: true,
+        on: false,
+    },
+    // Android TV's sessions share one too.
+    clipboard: ByFlag::both(true),
+    keep_address: true,
+    network_check: false,
+};
+
+const WEBOS: PlatformFacts = PlatformFacts {
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::WebOS,
+    // A pad or the remote's D-pad drives the ring. The Magic Remote is a pointer, but it never
+    // makes the ring a touch surface.
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(false),
+    safe_area: false,
+    // The TV client bounds its own slider at 200 Mbps and clamps the document to it.
+    bitrate_ceiling_kbps: 200_000,
+    codecs: CODECS_WEBOS,
+    pad_types: &PAD_TYPES_KEPT,
+    stats_corner: HudCorner::TopRight,
+    reduce_ui_key: webos_keys::REDUCE_UI_RES,
+    // A TV set always is the weak GPU behind a large panel.
+    reduce_ui: ByFlag::both(true),
+    // The compositor already hands a 1080p buffer.
+    reduce_ui_backdrop_only: true,
+    cursor_shell: true,
+    chords: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+};
+
+const WEB: PlatformFacts = PlatformFacts {
+    can_quit: false,
+    keys: GlyphStyle::Keyboard,
+    client: Client::Web,
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(true),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS,
+    pad_types: &PAD_TYPES,
+    stats_corner: HudCorner::TopRight,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(false),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    // The page has its own recorder, so its console never gets a pad's readings.
+    pad_test: false,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+};
+
+const APPLE: PlatformFacts = PlatformFacts {
+    can_quit: false,
+    // This shell's key device is the Siri Remote.
+    keys: GlyphStyle::Remote,
+    client: if MAC { Client::Mac } else { Client::Apple },
+    // Glass either way: a phone or iPad's screen, and the Siri Remote's trackpad.
+    ring: RingPlatform::Touch,
+    windowed: false,
+    captures_pointer: false,
+    // Every Apple device but the TV.
+    has_window: ByFlag {
+        off: true,
+        on: false,
+    },
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS,
+    pad_types: &PAD_TYPES,
+    stats_corner: HudCorner::TopRight,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(false),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |s| {
+        s.vsync = false;
+        set_extra_bool(s, device_keys::SC2, false);
+    },
+    steam_keyboard: false,
+    // Only a TV has the Siri Remote: a Vision Pro, a phone or a Mac with no pad has nothing
+    // to press for Back.
+    back_button: ByFlag {
+        off: false,
+        on: true,
+    },
+    pad_test: true,
+    pad_rumble: true,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: true,
+    network_check: false,
+};
+
+const TIZEN: PlatformFacts = PlatformFacts {
+    // Back at the root is how a Samsung app exits.
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::Tizen,
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(true),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: CODECS_TIZEN,
+    pad_types: &PAD_TYPES,
+    stats_corner: HudCorner::TopRight,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    // A TV set always is the weak GPU behind a large panel.
+    reduce_ui: ByFlag::both(true),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    // The page has its own recorder, so its console never gets a pad's readings.
+    pad_test: false,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+};
+
+const PS5: PlatformFacts = PlatformFacts {
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::Ps5,
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(false),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS_PS5,
+    pad_types: &PAD_TYPES_KEPT,
+    stats_corner: HudCorner::TopLeft,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(false),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+};
+
+const SWITCH: PlatformFacts = PlatformFacts {
+    can_quit: true,
+    keys: GlyphStyle::Remote,
+    client: Client::Switch,
+    ring: RingPlatform::Desktop,
+    windowed: false,
+    captures_pointer: false,
+    has_window: ByFlag::both(false),
+    safe_area: false,
+    bitrate_ceiling_kbps: CUSTOM_MAX_MBPS * 1_000,
+    codecs: &CODECS_PS5,
+    pad_types: &PAD_TYPES_KEPT,
+    stats_corner: HudCorner::TopLeft,
+    reduce_ui_key: device_keys::REDUCE_UI_RES,
+    reduce_ui: ByFlag::both(false),
+    reduce_ui_backdrop_only: false,
+    cursor_shell: false,
+    chords: false,
+    fresh: |_| {},
+    steam_keyboard: false,
+    back_button: ByFlag::both(true),
+    pad_test: true,
+    pad_rumble: false,
+    pad_grants: false,
+    launcher_files: ByFlag::both(false),
+    clipboard: CLIPBOARD_OFF_TV,
+    keep_address: false,
+    network_check: false,
+};

@@ -430,10 +430,9 @@ fn shortcuts(hints: Vec<Hint>, glyphs: GlyphStyle, root: bool, no_back_button: b
     kept
 }
 
-/// Apple keys as the Siri Remote, but only a TV has one: a Vision Pro, a phone or a Mac with
-/// no pad has nothing to press for Back.
+/// The device is keyed as a remote, but has no Back button to press.
 fn no_back_button(device: &crate::screens::Device) -> bool {
-    device.platform == crate::platform::Platform::Apple && !device.tv
+    !device.platform.facts().back_button.given(device.tv)
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.

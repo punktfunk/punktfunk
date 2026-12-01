@@ -36,20 +36,9 @@ use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// This build's bindings family. The console is built for the device it runs on, so a Mac's
-/// build is what tells it from an iPad.
+/// This build's bindings family.
 pub(crate) fn client(platform: Platform) -> Client {
-    match platform {
-        Platform::Desktop => Client::Desktop,
-        Platform::Android => Client::Android,
-        Platform::Apple if cfg!(target_os = "macos") => Client::Mac,
-        Platform::Apple => Client::Apple,
-        Platform::WebOS => Client::WebOS,
-        Platform::Web => Client::Web,
-        Platform::Tizen => Client::Tizen,
-        Platform::Ps5 => Client::Ps5,
-        Platform::Switch => Client::Switch,
-    }
+    platform.facts().client
 }
 
 /// The desktop session shares this process, so its gamescope is ours to see. No other

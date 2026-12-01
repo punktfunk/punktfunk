@@ -205,7 +205,7 @@ pub fn advanced(id: RowId) -> bool {
 /// `Settings::extra` keys for the rows about the device in your hand, not the host. The
 /// `android.` prefix is where they were first written and stays for the stores that hold it;
 /// the Apple client reads the same keys from its own document.
-pub(super) mod device_keys {
+pub(crate) mod device_keys {
     pub const LOW_LATENCY: &str = "android.low_latency";
     pub const SECOND_SCREEN: &str = "android.second_screen";
     pub const PHONE_RUMBLE: &str = "android.rumble_on_phone";
@@ -225,7 +225,7 @@ pub(super) mod device_keys {
 
 /// The `Settings::extra` keys the webOS rows share with that client (`services::store::shared`),
 /// which namespaces everything only it models.
-mod webos_keys {
+pub(crate) mod webos_keys {
     pub const AUDIO_ROUTE: &str = "webos.audio_route";
     pub const CURSOR_GESTURES: &str = "webos.cursor_gestures";
     pub const GAME_PICTURE: &str = "webos.game_picture";
@@ -288,13 +288,7 @@ const BACKGROUND_TIMEOUT_DEFAULT: u64 = 10;
 
 /// The corner each platform's stats overlay sits in until the player picks one.
 pub(crate) fn own_stats_corner(platform: crate::platform::Platform) -> HudCorner {
-    use crate::platform::Platform;
-    match platform {
-        Platform::Desktop | Platform::Android | Platform::Ps5 | Platform::Switch => {
-            HudCorner::TopLeft
-        }
-        Platform::Apple | Platform::WebOS | Platform::Web | Platform::Tizen => HudCorner::TopRight,
-    }
+    platform.facts().stats_corner
 }
 
 /// `"pad"` is the only live value; `"mix"` renders as off. Local copy because
@@ -310,7 +304,7 @@ pub(super) fn extra_bool(s: &pf_client_core::trust::Settings, key: &str, default
         .unwrap_or(default)
 }
 
-pub(super) fn set_extra_bool(s: &mut pf_client_core::trust::Settings, key: &str, value: bool) {
+pub(crate) fn set_extra_bool(s: &mut pf_client_core::trust::Settings, key: &str, value: bool) {
     s.extra
         .insert(key.to_string(), serde_json::Value::Bool(value));
 }
@@ -476,21 +470,13 @@ impl RowId {
 /// The `extra` key behind [`RowId::ReduceUiResolution`] on this platform. Each TV client
 /// persists its own — the names are what Kotlin (`ConsoleJson`) and the webOS store share.
 fn reduce_ui_key(platform: crate::platform::Platform) -> &'static str {
-    use crate::platform::Platform;
-    match platform {
-        Platform::WebOS => webos_keys::REDUCE_UI_RES,
-        _ => device_keys::REDUCE_UI_RES,
-    }
+    platform.facts().reduce_ui_key
 }
 
-/// The value an unwritten [`reduce_ui_key`] resolves to: on for the TV shells. A webOS or
-/// Samsung set always is one, and an Android host without the touch fallback is the box
-/// plugged into a panel far faster than its GPU. Off elsewhere, where the GPU is not the
-/// bottleneck.
+/// The value an unwritten [`reduce_ui_key`] resolves to: on for the TV shells, off where
+/// the GPU is not the bottleneck.
 fn reduce_ui_default(platform: crate::platform::Platform, fallback_ui: bool) -> bool {
-    use crate::platform::Platform;
-    matches!(platform, Platform::WebOS | Platform::Tizen)
-        || (platform == Platform::Android && !fallback_ui)
+    platform.facts().reduce_ui.given(fallback_ui)
 }
 
 /// The resolved "Reduce interface resolution" flag. The settings rows read it; the shell's
@@ -738,12 +724,7 @@ fn local_link() -> punktfunk_core::transport::LinkFacts {
 /// A window the stream can follow (Match window): the desktops, the browser, and every Apple
 /// device but the TV.
 pub(super) fn has_window(device: &crate::screens::Device) -> bool {
-    use crate::platform::Platform;
-    match device.platform {
-        Platform::Desktop | Platform::Web | Platform::Tizen => true,
-        Platform::Apple => !device.tv,
-        Platform::Android | Platform::WebOS | Platform::Ps5 | Platform::Switch => false,
-    }
+    device.platform.facts().has_window.given(device.tv)
 }
 
 /// A stored size the Resolution row's list does not hold: typed here or on another client.
@@ -759,12 +740,13 @@ fn custom_size(
             .contains(&(s.width, s.height))
 }
 
-/// Android's Native (safe area) resolution. The flag only counts on a native size.
+/// The Native (safe area) resolution, where the platform has one. The flag only counts on a
+/// native size.
 pub(super) fn safe_area(
     s: &pf_client_core::trust::Settings,
     platform: crate::platform::Platform,
 ) -> bool {
-    platform == crate::platform::Platform::Android
+    platform.facts().safe_area
         && s.width == 0
         && !s.match_window
         && extra_bool(s, device_keys::SAFE_AREA_MODE, false)
@@ -789,27 +771,16 @@ pub(super) const BITRATES: [u32; 34] = [
 ];
 /// Typed-field ceiling in Mbps — the ladder's top. The host's own range is
 /// `MIN_BITRATE_KBPS` to `MAX_BITRATE_KBPS` (`native/bitrate.rs`).
-const CUSTOM_MAX_MBPS: u32 = 2_000;
+pub(crate) const CUSTOM_MAX_MBPS: u32 = 2_000;
 /// PyroWave quality's rungs, hundredths of a bit per pixel: `BPP_FLOOR` to `BPP_MAX` by 0.1.
 const PYROWAVE_BPP_X100: [u16; 16] = [
     50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
 ];
 
-/// The highest fixed bitrate this client may be set to, in kbps.
-///
-/// webOS is the one platform with a real ceiling: the TV client bounds its own slider at
-/// 200 Mbps and clamps the document to it. Everywhere else the ladder's own top stands.
+/// The highest fixed bitrate this client may be set to, in kbps: the ladder's own top
+/// unless the platform bounds it lower.
 pub(crate) fn bitrate_ceiling_kbps(platform: crate::platform::Platform) -> u32 {
-    match platform {
-        crate::platform::Platform::WebOS => 200_000,
-        crate::platform::Platform::Desktop
-        | crate::platform::Platform::Android
-        | crate::platform::Platform::Web
-        | crate::platform::Platform::Apple
-        | crate::platform::Platform::Tizen
-        | crate::platform::Platform::Ps5
-        | crate::platform::Platform::Switch => CUSTOM_MAX_MBPS * 1_000,
-    }
+    platform.facts().bitrate_ceiling_kbps
 }
 
 /// How many ladder rungs this platform may reach — everything up to its ceiling.
@@ -830,7 +801,7 @@ const COMPOSITORS: [(&str, Label); 8] = [
     ("wlroots", || "wlroots (Sway, River)"),
     ("gamescope", || "gamescope"),
 ];
-const CODECS: [(&str, Label); 5] = [
+pub(crate) const CODECS: [(&str, Label); 5] = [
     ("auto", m::player_codec_auto),
     ("hevc", || "HEVC"),
     ("h264", || "H.264"),
@@ -841,18 +812,19 @@ const CODECS: [(&str, Label); 5] = [
 
 /// The console titles': the PS5's Videodec2 and the Switch's NVDEC decode H.264 and HEVC, the
 /// GPU PyroWave, and nothing decodes AV1.
-const CODECS_PS5: [(&str, Label); 4] = [CODECS[0], CODECS[1], CODECS[2], CODECS[4]];
+pub(crate) const CODECS_PS5: [(&str, Label); 4] = [CODECS[0], CODECS[1], CODECS[2], CODECS[4]];
 
-/// The codecs this platform decodes. The TV's NDL pipeline takes H.264, HEVC and AV1, but no
-/// PyroWave (no Vulkan presentation). A Samsung set takes H.264 and HEVC: its WebCodecs says
-/// yes to AV1 without ever having been measured on one.
+/// The LG TV's NDL pipeline takes H.264, HEVC and AV1, but no PyroWave (no Vulkan
+/// presentation).
+pub(crate) const CODECS_WEBOS: &[(&str, Label)] = CODECS.split_at(4).0;
+
+/// A Samsung set takes H.264 and HEVC: its WebCodecs says yes to AV1 without ever having been
+/// measured on one.
+pub(crate) const CODECS_TIZEN: &[(&str, Label)] = CODECS.split_at(3).0;
+
+/// The codecs this platform decodes.
 pub(super) fn codecs(platform: crate::platform::Platform) -> &'static [(&'static str, Label)] {
-    match platform {
-        crate::platform::Platform::WebOS => &CODECS[..4],
-        crate::platform::Platform::Tizen => &CODECS[..3],
-        crate::platform::Platform::Ps5 | crate::platform::Platform::Switch => &CODECS_PS5,
-        _ => &CODECS,
-    }
+    platform.facts().codecs
 }
 // Per-OS hardware rungs. Windows has no VAAPI (`Decoder::new` has no branch).
 // Stored values are `native-*`; `migrate_decoder_pref` maps a legacy pin onto them
@@ -894,7 +866,7 @@ const PRESENT_PRIORITIES: [(&str, Label); 2] = [
 ];
 /// Depth in frames. `0` = Automatic, which resolves to 2.
 const SMOOTH_BUFFERS: [u8; 4] = [0, 1, 2, 3];
-pub(super) const PAD_TYPES: [(&str, Label); 7] = [
+pub(crate) const PAD_TYPES: [(&str, Label); 7] = [
     ("auto", m::player_gamepad_auto),
     ("xbox360", || "Xbox 360"),
     ("xboxone", || "Xbox One"),
@@ -903,18 +875,13 @@ pub(super) const PAD_TYPES: [(&str, Label); 7] = [
     ("steamdeck", || "Steam Deck"),
     ("steamcontroller2", || "Steam Controller 2"),
 ];
-/// The pad types `platform` can ask a host for. The TV, PS5 and Switch clients map Xbox 360,
-/// Steam Deck and Steam Controller 2 to Automatic, so their rows do not offer them.
+/// The pad types left to a client that maps Xbox 360, Steam Deck and Steam Controller 2 to
+/// Automatic: the LG TV's, the PS5's and the Switch's.
+pub(crate) const PAD_TYPES_KEPT: [(&str, Label); 4] =
+    [PAD_TYPES[0], PAD_TYPES[2], PAD_TYPES[3], PAD_TYPES[4]];
+/// The pad types `platform` can ask a host for.
 pub(super) fn pad_types(platform: crate::platform::Platform) -> Vec<(&'static str, Label)> {
-    use crate::platform::Platform;
-    PAD_TYPES
-        .iter()
-        .copied()
-        .filter(|(v, _)| {
-            !matches!(platform, Platform::WebOS | Platform::Ps5 | Platform::Switch)
-                || !matches!(*v, "xbox360" | "steamdeck" | "steamcontroller2")
-        })
-        .collect()
+    platform.facts().pad_types.to_vec()
 }
 /// Shared `system_buttons` key. Auto sends to the host except in Gaming Mode,
 /// where Steam on this device would open a second overlay on the same press.
@@ -1106,24 +1073,8 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
 /// The settings a fresh install starts with on this platform: the shared defaults, and the
 /// few this platform's own app starts elsewhere.
 pub(super) fn fresh_settings(device: &crate::screens::Device) -> pf_client_core::trust::Settings {
-    use crate::platform::Platform;
     let mut s = pf_client_core::trust::Settings::default();
-    match device.platform {
-        Platform::Android => {
-            s.pad_speaker = "off".into();
-            s.mouse_mode = "desktop".into();
-        }
-        Platform::Apple => {
-            s.vsync = false;
-            set_extra_bool(&mut s, device_keys::SC2, false);
-        }
-        Platform::Desktop
-        | Platform::WebOS
-        | Platform::Web
-        | Platform::Tizen
-        | Platform::Ps5
-        | Platform::Switch => {}
-    }
+    (device.platform.facts().fresh)(&mut s);
     s
 }
 
@@ -1789,8 +1740,7 @@ fn row_enabled(id: RowId, s: &pf_client_core::trust::Settings) -> bool {
 /// One-line explainer. Platform so Android is not taught desktop-only chords. A button or
 /// chord is data filled into its own sentence, after the hint.
 pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
-    use crate::platform::Platform;
-    let platform = ctx.device.platform;
+    let facts = ctx.device.platform.facts();
     let two = |hint: &str, more: String| -> Cow<'static, str> { format!("{hint} {more}").into() };
     match id {
         RowId::Resolution | RowId::CustomSize => m::player_resolution_hint().into(),
@@ -1852,20 +1802,11 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::PadHaptics => m::player_pad_haptics_hint().into(),
         RowId::PadSpeaker => m::player_pad_speaker_hint().into(),
         RowId::Touch => m::player_touch_mode_hint().into(),
-        RowId::Mouse => match platform {
-            Platform::Desktop => two(
-                m::player_mouse_mode_hint(),
-                m::player_mouse_mode_keys_hint("Ctrl+Alt+Shift+M"),
-            ),
-            // No live chord to name: none of these hosts binds one.
-            Platform::Android
-            | Platform::WebOS
-            | Platform::Web
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => m::player_mouse_mode_hint().into(),
-        },
+        RowId::Mouse if facts.chords => two(
+            m::player_mouse_mode_hint(),
+            m::player_mouse_mode_keys_hint("Ctrl+Alt+Shift+M"),
+        ),
+        RowId::Mouse => m::player_mouse_mode_hint().into(),
         RowId::InvertScroll => m::player_invert_scroll_hint().into(),
         RowId::QuickActions => console::console_player_overlay_actions_hint("Select+A").into(),
         RowId::ShortcutsPage => m::player_shortcuts_hint().into(),
@@ -1875,25 +1816,17 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::FollowOsTheme => m::player_follow_os_theme_hint().into(),
         RowId::Palette => m::player_ui_palette_hint().into(),
         RowId::ReduceMotion => m::player_reduce_motion_hint().into(),
-        RowId::ReduceUiResolution => match platform {
-            Platform::WebOS => console::console_reduce_ui_resolution_webos_hint().into(),
-            _ => m::player_reduce_ui_resolution_hint().into(),
-        },
+        RowId::ReduceUiResolution if facts.reduce_ui_backdrop_only => {
+            console::console_reduce_ui_resolution_webos_hint().into()
+        }
+        RowId::ReduceUiResolution => m::player_reduce_ui_resolution_hint().into(),
         RowId::LibraryView => m::player_library_view_hint().into(),
         RowId::StartIn => m::player_start_in_hint().into(),
-        RowId::Stats => match platform {
-            Platform::Desktop => two(
-                m::player_stats_verbosity_hint(),
-                m::player_stats_verbosity_cycle_hint("Ctrl+Alt+Shift+S"),
-            ),
-            Platform::Android
-            | Platform::WebOS
-            | Platform::Web
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => m::player_stats_verbosity_hint().into(),
-        },
+        RowId::Stats if facts.chords => two(
+            m::player_stats_verbosity_hint(),
+            m::player_stats_verbosity_cycle_hint("Ctrl+Alt+Shift+S"),
+        ),
+        RowId::Stats => m::player_stats_verbosity_hint().into(),
         RowId::AdvancedStats => two(
             m::player_advanced_stats_hint(),
             m::player_advanced_stats_docs_hint("docs.punktfunk.unom.io/docs/stats"),
@@ -1929,28 +1862,14 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::GamePicture => m::player_game_picture_hint().into(),
         // The other UI is named, not called "the other UI": the sentence has to tell
         // the reader where "off" lands, and that is a different place per client.
-        RowId::GamepadUi => match platform {
-            // `row_on` offers this to Android, webOS and Apple; Desktop, Web, Tizen, PS5 and
-            // Switch are here for exhaustiveness, never to be read.
-            Platform::Desktop
-            | Platform::Android
-            | Platform::Web
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => console::console_gamepad_ui_enabled_hint().into(),
-            Platform::WebOS => console::console_gamepad_ui_enabled_webos_hint().into(),
-        },
-        RowId::GamepadUiMode => match platform {
-            Platform::Desktop
-            | Platform::Android
-            | Platform::Web
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => console::console_gamepad_ui_mode_hint().into(),
-            Platform::WebOS => console::console_gamepad_ui_mode_webos_hint().into(),
-        },
+        RowId::GamepadUi if facts.cursor_shell => {
+            console::console_gamepad_ui_enabled_webos_hint().into()
+        }
+        RowId::GamepadUi => console::console_gamepad_ui_enabled_hint().into(),
+        RowId::GamepadUiMode if facts.cursor_shell => {
+            console::console_gamepad_ui_mode_webos_hint().into()
+        }
+        RowId::GamepadUiMode => console::console_gamepad_ui_mode_hint().into(),
         RowId::Controllers => console::console_prefs_controllers_hint().into(),
         RowId::Licenses => m::about_licenses_hint().into(),
         RowId::ResetSettings => m::prefs_reset_all_hint().into(),

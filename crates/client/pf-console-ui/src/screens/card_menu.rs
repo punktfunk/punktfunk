@@ -12,7 +12,6 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::library::LibraryGame;
 use crate::model::{ConsoleCmd, HostRow};
-use crate::platform::Platform;
 use crate::pointer::Pointer;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
@@ -255,18 +254,17 @@ impl CardMenu {
         device: &Device,
     ) -> Vec<Action> {
         let mut rows = self.all_actions(store, book);
-        let handheld = device.platform == Platform::Android && !device.tv;
+        let facts = device.platform.facts();
         let local = self.host().local;
         rows.retain(|a| match a {
             _ if local && Self::streams(*a) => false,
             Action::Hide => device.hides,
             Action::CopyLink => !device.tv,
-            Action::Clipboard => !device.tv || device.platform == Platform::Android,
-            Action::KeepAddress => matches!(
-                device.platform,
-                Platform::Desktop | Platform::Android | Platform::Apple
-            ),
-            Action::HomeScreen | Action::LauncherFile | Action::LauncherFiles => handheld,
+            Action::Clipboard => facts.clipboard.given(device.tv),
+            Action::KeepAddress => facts.keep_address,
+            Action::HomeScreen | Action::LauncherFile | Action::LauncherFiles => {
+                facts.launcher_files.given(device.tv)
+            }
             _ => true,
         });
         rows
@@ -570,12 +568,10 @@ impl CardMenu {
                 }
             }
             // The session binary runs the whole check; the other shells measure speed.
-            Action::SpeedTest => match ctx.device.platform {
-                crate::platform::Platform::Desktop => {
-                    pf_l10n::console::console_card_check_network().into()
-                }
-                _ => pf_l10n::client::hostcard_speed_test().into(),
-            },
+            Action::SpeedTest if ctx.device.platform.facts().network_check => {
+                pf_l10n::console::console_card_check_network().into()
+            }
+            Action::SpeedTest => pf_l10n::client::hostcard_speed_test().into(),
             Action::Clipboard if self.host().clipboard_sync => {
                 pf_l10n::console::console_card_clipboard_on().into()
             }
@@ -1285,6 +1281,7 @@ fn title_card(
 mod tests {
     use super::*;
     use crate::model::PresetChip;
+    use crate::platform::Platform;
     use crate::screens::settings::tests::fake_home;
     use crate::screens::Nav;
     use pf_client_core::display_targets::{DisplayTarget, Role, RoleInfo, Target, Targets};

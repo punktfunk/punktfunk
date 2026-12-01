@@ -105,10 +105,9 @@ pub(super) enum Target {
     Grants,
 }
 
-/// The hosts that send a pad's readings for the input test. The browser page has its own
-/// recorder, so its console never gets them.
+/// The hosts that send a pad's readings for the input test.
 pub(super) fn can_test(platform: Platform) -> bool {
-    !matches!(platform, Platform::Web | Platform::Tizen)
+    platform.facts().pad_test
 }
 
 pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
@@ -120,7 +119,7 @@ pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     if !others.is_empty() {
         all.push(Target::Others);
     }
-    if ctx.device.platform == Platform::Android {
+    if ctx.device.platform.facts().pad_grants {
         all.push(Target::Grants);
     }
     all
@@ -138,7 +137,7 @@ fn target_id(t: Target, pads: &[PadInfo]) -> Id {
 
 /// Only a host with a device handle can pulse a motor.
 pub(super) fn can_rumble(pad: &PadInfo, platform: Platform) -> bool {
-    pad.rumble && matches!(platform, Platform::Android | Platform::Apple)
+    pad.rumble && platform.facts().pad_rumble
 }
 
 /// The card row's scroll.
