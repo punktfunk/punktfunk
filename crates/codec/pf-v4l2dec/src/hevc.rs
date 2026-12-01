@@ -78,11 +78,6 @@ pub enum FillError {
         slice: usize,
         bits: u32,
     },
-    /// More entry points than the parser keeps.
-    TooManyEntryPoints {
-        slice: usize,
-        count: u32,
-    },
     /// `num_delta_pocs_of_ref_rps_idx` is not derivable from this plan.
     RefRpsIdx(RefRpsIdxError),
     /// The inline `st_ref_pic_set()` bit count exceeds the control's `u16`;
@@ -109,12 +104,6 @@ impl std::fmt::Display for FillError {
             }
             FillError::UnalignedSliceHeader { slice, bits } => {
                 write!(f, "slice {slice}: a {bits}-bit header is not byte-aligned")
-            }
-            FillError::TooManyEntryPoints { slice, count } => {
-                write!(
-                    f,
-                    "slice {slice}: {count} entry points exceed the parser's 32"
-                )
             }
             FillError::RefRpsIdx(err) => write!(f, "{err}"),
             FillError::StRpsBitsOverflow(bits) => {
@@ -275,14 +264,7 @@ pub fn fill(
             out.chroma_offset_l1 = narrow_offsets(&pwt.delta_chroma_offset_l1);
         }
 
-        let count = hdr.num_entry_point_offsets;
-        let kept = hdr.entry_point_offset_minus1.get(..count as usize).ok_or(
-            FillError::TooManyEntryPoints {
-                slice: index,
-                count,
-            },
-        )?;
-        entry_points.extend_from_slice(kept);
+        entry_points.extend_from_slice(&hdr.entry_point_offset_minus1);
 
         rec.flags = flags(&[
             (
@@ -794,6 +776,20 @@ mod tests {
             fill(&inter.1, inter.0, |_| None, false),
             Err(FillError::UnresolvedReference(_))
         ));
+    }
+
+    /// A WPP slice past 32 entry points hands the control every one.
+    #[test]
+    fn every_entry_point_reaches_the_control() {
+        let aus = split_h265_aus(H265_25FPS);
+        let mut plan = H265Planner::new().plan_au(aus[0]).expect("plans");
+        let offsets: Vec<u32> = (1..=44).collect();
+        let hdr = &mut plan.slices[0].header;
+        hdr.num_entry_point_offsets = 44;
+        hdr.entry_point_offset_minus1 = offsets.clone();
+        let req = fill(&plan, aus[0], Some, false).expect("fills");
+        assert_eq!(req.slices[0].num_entry_point_offsets, 44);
+        assert_eq!(req.entry_points[..44], offsets[..]);
     }
 
     /// What the other rungs refuse is refused here too: an inline RPS that

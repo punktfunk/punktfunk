@@ -318,7 +318,9 @@ pub(super) fn escape(rbsp: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{opening_idr_au, trail_p, SpsOpts};
+    use super::super::tests::{
+        opening_idr_au, synth_slice, trail_p, wpp_idr_au, wpp_offsets, SliceOpts, SpsOpts,
+    };
     use super::super::H265Planner;
     use super::*;
     use crate::testing::split_h265_aus;
@@ -376,6 +378,35 @@ mod tests {
             .map(|r| r.pic_order_cnt)
             .collect();
         assert_eq!(current, vec![0]);
+    }
+
+    /// A WPP slice moves the same two flags, and its entry points come through untouched.
+    #[test]
+    fn a_wpp_slice_keeps_its_entry_points() {
+        let mut c = H265Concealer::new();
+        c.conceal(&wpp_idr_au());
+        // POC 1 never arrived; POC 2 names it current and retains the IDR.
+        let au = synth_slice(&SliceOpts {
+            poc_lsb: 2,
+            neg: vec![(0, true), (0, false)],
+            entry_points: Some(wpp_offsets()),
+            ..Default::default()
+        });
+        let Concealment::Rewritten(out) = c.conceal(&au) else {
+            panic!("a missing current reference is rewritten");
+        };
+        assert_eq!(out.len(), au.len());
+        let moved = (0..au.len() * 8)
+            .filter(|&b| read_bit(&au, b) != read_bit(&out, b))
+            .count();
+        assert_eq!(moved, 2, "exactly the two used_by_curr_pic flags move");
+        let mut fresh = H265Planner::new();
+        fresh.plan_au(&wpp_idr_au()).expect("plans");
+        let plan = fresh.plan_au(&out).expect("plans");
+        assert_eq!(
+            plan.slices[0].header.entry_point_offset_minus1[..],
+            wpp_offsets()[..]
+        );
     }
 
     #[test]

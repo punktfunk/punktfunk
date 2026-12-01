@@ -164,16 +164,19 @@ in the future."
       branch two lines down;
     - `num_entry_point_offsets` was then bounded by that maximum while
       `entry_point_offset_minus1` is `[u32; 32]`, so a slice claiming 35 entry points
-      indexed past it. Clamped to the array, the same way deviation 7 handles the
-      long-term arrays. 7.4.7.1 puts no 32-entry cap on the element, so this refuses a
-      conformant stream with more than 32 entry points — notably 4K wavefront
-      (`entropy_coding_sync_enabled_flag`) streams, which carry one offset per CTB row.
-      An error beats a panic, but the real fix is upstream sizing that array from the
-      stream.
+      indexed past it. The field is now a `Vec<u32>` filled as each offset is read, and
+      the count is bounded by the 7.4.7.1 maximum alone. Memory stays bounded: under
+      this parser's SPS bounds that maximum is at most 20 × 2111 − 1 = 42219, and each
+      offset takes at least one bit, so the Vec never holds more entries than the NAL
+      has bits. Conformant wavefront (`entropy_coding_sync_enabled_flag`) streams
+      with more than 32 CTB rows parse, such as VideoToolbox's 32-sample CTBs at 1088
+      rows and up.
 
     Regression-tested in `pf-bitstream`
     (`a_pps_with_more_tiles_than_any_level_allows_is_a_parse_error_not_a_panic`,
-    `a_slice_claiming_more_entry_points_than_the_header_holds_is_a_parse_error_not_a_panic`).
+    `a_slice_claiming_more_entry_points_than_its_tiles_allow_is_a_parse_error_not_a_panic`,
+    `a_wpp_slice_with_more_than_32_entry_points_plans`,
+    `a_wpp_slice_with_an_entry_point_per_ctb_row_is_a_parse_error`).
     **Report upstream — not yet filed.**
 
 12. `src/codec/av1/parser.rs` — `parse_tile_info`: the two non-uniform tile loops

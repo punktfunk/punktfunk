@@ -2044,6 +2044,9 @@ mod tests {
         pub(super) pps_lists_modification: bool,
         pub(super) list_entry_l0: Option<u32>,
         pub(super) no_output_of_prior_pics: bool,
+        /// `entry_point_offset_minus1`, 16 bits each, for a PPS with WPP or tiles on
+        /// ([`wpp_idr_au`]). `None` codes no entry-point block.
+        pub(super) entry_points: Option<Vec<u32>>,
     }
 
     impl Default for SliceOpts {
@@ -2065,6 +2068,7 @@ mod tests {
                 pps_lists_modification: false,
                 list_entry_l0: None,
                 no_output_of_prior_pics: false,
+                entry_points: None,
             }
         }
     }
@@ -2149,6 +2153,15 @@ mod tests {
             }
             s.se(0); // slice_qp_delta
         }
+        if let Some(offsets) = &o.entry_points {
+            s.ue(offsets.len() as u32); // num_entry_point_offsets
+            if !offsets.is_empty() {
+                s.ue(15); // offset_len_minus1
+                for &offset in offsets {
+                    s.bits(16, offset);
+                }
+            }
+        }
         h265_nalu_with_layer(o.nalu_type, o.layer_id, &s.finish())
     }
 
@@ -2186,6 +2199,36 @@ mod tests {
         let mut au = param_sets(sps);
         au.extend(idr_slice());
         au
+    }
+
+    /// A 64×2880 SPS (45 rows of 64-sample CTBs), a PPS with WPP on, and an IDR slice with
+    /// the 44 entry points that allows. VideoToolbox's 32-sample CTBs code 44 at 1440 rows.
+    pub(super) fn wpp_idr_au() -> Vec<u8> {
+        wpp_idr_au_carrying(wpp_offsets())
+    }
+
+    /// A [`wpp_idr_au`] whose slice carries `offsets` as its entry points.
+    fn wpp_idr_au_carrying(offsets: Vec<u32>) -> Vec<u8> {
+        let mut au = synth_sps(&SpsOpts {
+            height: 2880,
+            ..Default::default()
+        });
+        let mut s = pps_prefix();
+        s.bit(0); // tiles_enabled_flag
+        s.bit(1); // entropy_coding_sync_enabled_flag
+        au.extend(h265_nalu(PPS_NUT, &pps_tail(s)));
+        au.extend(synth_slice(&SliceOpts {
+            nalu_type: IDR_W_RADL,
+            slice_type: 2,
+            entry_points: Some(offsets),
+            ..Default::default()
+        }));
+        au
+    }
+
+    /// The entry points every slice of a [`wpp_idr_au`] stream carries, each distinct.
+    pub(super) fn wpp_offsets() -> Vec<u32> {
+        (1..=44).map(|i| i * 1021).collect()
     }
 
     #[test]
@@ -3693,10 +3736,10 @@ mod tests {
         }
     }
 
-    /// The entry-point maximum must not multiply tile counts in u8 (20 × 22 overflows);
-    /// `entry_point_offset_minus1` is 32 deep however large that maximum is.
+    /// The entry-point maximum must not multiply tile counts in u8 (20 × 22 overflows),
+    /// and a count past that maximum is refused before any offset is read.
     #[test]
-    fn a_slice_claiming_more_entry_points_than_the_header_holds_is_a_parse_error_not_a_panic() {
+    fn a_slice_claiming_more_entry_points_than_its_tiles_allow_is_a_parse_error_not_a_panic() {
         let sps = SpsOpts {
             width: 2048,
             height: 2048,
@@ -3718,9 +3761,33 @@ mod tests {
         s.ue(0); // slice_pic_parameter_set_id
         s.ue(2); // slice_type: I
         s.se(0); // slice_qp_delta
-        s.ue(35); // num_entry_point_offsets — 440 tiles would allow it, 32 slots do not
+        s.ue(440); // num_entry_point_offsets — 440 tiles allow 439
         au.extend(h265_nalu(IDR_W_RADL, &padded(s)));
 
+        assert!(matches!(
+            H265Planner::new().plan_au(&au),
+            Err(PlanError::Parse(_))
+        ));
+    }
+
+    /// 7.4.7.1 bounds a WPP slice's entry points by the picture's CTB rows alone: a slice
+    /// with one per row past the first plans, every offset kept.
+    #[test]
+    fn a_wpp_slice_with_more_than_32_entry_points_plans() {
+        let plan = H265Planner::new()
+            .plan_au(&wpp_idr_au())
+            .expect("a WPP slice plans");
+        assert_eq!(
+            plan.slices[0].header.entry_point_offset_minus1[..],
+            wpp_offsets()[..]
+        );
+    }
+
+    /// A WPP slice with one entry point per CTB row, the first row included, is one past
+    /// 7.4.7.1's maximum and is refused.
+    #[test]
+    fn a_wpp_slice_with_an_entry_point_per_ctb_row_is_a_parse_error() {
+        let au = wpp_idr_au_carrying((1..=45).map(|i| i * 1021).collect());
         assert!(matches!(
             H265Planner::new().plan_au(&au),
             Err(PlanError::Parse(_))
