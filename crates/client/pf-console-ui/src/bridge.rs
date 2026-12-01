@@ -6,7 +6,7 @@
 use crate::screens::EditField;
 use crate::store::PresetEntry;
 use crate::{
-    Console, ConsoleEntry, ConsoleOptions, DeviceScreen, HostRow, Key, LibraryGame, LibraryPhase,
+    Console, ConsoleEntry, ConsoleOptions, Device, HostRow, Key, LibraryGame, LibraryPhase,
     Platform, RequestKey, SnapshotStore, Stale,
 };
 use pf_client_core::connect::ConnectOutcome;
@@ -20,41 +20,12 @@ use std::sync::Arc;
 /// What the host hands the console at create.
 #[derive(serde::Deserialize)]
 pub struct CreateOptions {
-    pub device_name: String,
-    /// This device's code ([`ConsoleOptions::device_code`]). Absent shows none.
-    #[serde(default)]
-    pub device_code: Option<String>,
+    /// This device, each of its facts a key of this object. A key no field names, such as the
+    /// `tizen` a browser host on a Samsung TV sends, is read into nothing.
+    #[serde(flatten)]
+    pub device: Device,
     /// Skia's resource budget, bytes (the host sizes it from the device's memory class).
     pub gpu_cache_bytes: usize,
-    /// Whether the touch shell exists as a fallback (phones/tablets; false on a TV) —
-    /// gates the console-off settings row. Absent means don't offer it.
-    #[serde(default)]
-    pub fallback_ui: bool,
-    /// A TV. Absent means a handheld or a desktop.
-    #[serde(default)]
-    pub tv: bool,
-    /// The browser host runs as a Samsung TV app, and fronts the shell as [`Platform::Tizen`]
-    /// rather than [`Platform::Web`]. Only that host sets it; the native hosts name their
-    /// platform in code.
-    #[serde(default)]
-    pub tizen: bool,
-    /// The host's own keyboard types into every field (`edit_text` tells it which), so the
-    /// console never draws its tray: an Apple TV's, where iPhone typing works.
-    #[serde(default)]
-    pub system_keyboard: bool,
-    /// A Vision Pro: windows in a room ([`ConsoleOptions::spatial`]).
-    #[serde(default)]
-    pub spatial: bool,
-    /// Whether a real AV1 decoder exists, as the host's codec list answers it. Absent means
-    /// don't claim the device lacks it, so the codec row stays unmarked.
-    #[serde(default = "yes")]
-    pub av1_ok: bool,
-    /// Whether this device decodes PyroWave. A host that probes it in Rust overwrites it.
-    #[serde(default)]
-    pub pyrowave_ok: bool,
-    /// The display lists HDR10 and has no headroom for it ([`ConsoleOptions::hdr_no_headroom`]).
-    #[serde(default)]
-    pub hdr_no_headroom: bool,
     /// The host answers `FetchProfiles`. Absent means it doesn't, and a connect sends the
     /// card's remembered pick unchecked.
     #[serde(default)]
@@ -64,10 +35,6 @@ pub struct CreateOptions {
     /// means a locked profile dials as it stands.
     #[serde(default)]
     pub prompts_unlock: bool,
-    /// The host answers `SetHidden` and `FetchHidden`. Absent means it doesn't, and no title
-    /// offers Hide for me.
-    #[serde(default)]
-    pub hides: bool,
     /// The settings snapshot the shell starts from.
     pub settings: Settings,
     /// The preset catalog as `[{id, name, overrides}, …]`.
@@ -79,12 +46,6 @@ pub struct CreateOptions {
     /// Where to start: `{}` is Home, `{"library": <HostRow>}` a shelf.
     #[serde(default)]
     pub entry: EntryJson,
-    /// This device's screen and its safe area as landscape `[w, h]`, for the Aspect row.
-    /// Absent on a TV.
-    #[serde(default)]
-    pub screen: Option<(u32, u32)>,
-    #[serde(default)]
-    pub safe_area: Option<(u32, u32)>,
     /// The OS's preferred languages as BCP-47 tags, most preferred first: `["de-AT", "en"]`.
     /// The console's text follows the first one Punktfunk ships. Absent or empty leaves the
     /// language as it is, English unless something set it.
@@ -92,13 +53,9 @@ pub struct CreateOptions {
     pub languages: Vec<String>,
 }
 
-/// `#[serde(default)]` for a bool an older caller may omit and that must read `true`.
-fn yes() -> bool {
-    true
-}
-
 impl CreateOptions {
-    /// The console's options, where it starts, and the settings store host and shell share.
+    /// The console's options on `platform`, where it starts, and the settings store host and
+    /// shell share.
     pub fn into_console(
         self,
         platform: Platform,
@@ -109,26 +66,14 @@ impl CreateOptions {
         ));
         store.set_known_hosts(self.known_hosts);
         let opts = ConsoleOptions {
-            device_name: self.device_name,
-            device_code: self.device_code,
-            version: None,
-            system_keyboard: self.system_keyboard,
-            tv: self.tv,
-            spatial: self.spatial,
-            fallback_ui: self.fallback_ui,
-            pyrowave_ok: self.pyrowave_ok,
-            av1_ok: self.av1_ok,
-            hdr_no_headroom: self.hdr_no_headroom,
+            device: Device {
+                platform,
+                ..self.device
+            },
             store: Some(store.clone()),
-            platform,
             gpu_cache_bytes: self.gpu_cache_bytes.max(16 << 20),
-            screen: self.screen.map(|full| DeviceScreen {
-                full,
-                safe: self.safe_area.unwrap_or(full),
-            }),
             profiles: self.profiles,
             prompts_unlock: self.prompts_unlock,
-            hides: self.hides,
             languages: self.languages,
         };
         (opts, self.entry.into_entry(), store)
@@ -772,13 +717,16 @@ pub fn slots_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DeviceScreen;
 
+    /// A key no field reads, such as `tizen`, parses into nothing.
     #[test]
     fn a_bare_create_starts_home_with_the_defaults() {
         let o: CreateOptions =
             serde_json::from_str(r#"{"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}}"#)
                 .unwrap();
-        assert!(o.av1_ok && !o.fallback_ui && !o.pyrowave_ok && !o.profiles);
+        let d = &o.device;
+        assert!(d.av1_ok && !d.fallback_ui && !d.pyrowave_ok && !o.profiles);
         let (opts, entry, _) = o.into_console(Platform::Android);
         assert!(matches!(entry, ConsoleEntry::Home));
         assert_eq!(opts.gpu_cache_bytes, 16 << 20);
@@ -789,7 +737,7 @@ mod tests {
         assert!(opts.languages.is_empty(), "a host that never said so");
         let o: CreateOptions = serde_json::from_str(
             r#"{"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}, "prompts_unlock": true,
-                "languages": ["de-AT", "en"]}"#,
+                "languages": ["de-AT", "en"], "tizen": true}"#,
         )
         .unwrap();
         let opts = o.into_console(Platform::Android).0;

@@ -159,7 +159,7 @@ impl Console {
         }
         let stream = stream_intent(&entry);
         let fetch = entry_fetch(&entry);
-        let stack = entry_stack(entry, &opts.device_name);
+        let stack = entry_stack(entry, &opts.device.name);
         let mut shell = Shell::new(
             handles.console.clone(),
             handles.library.clone(),

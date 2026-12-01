@@ -19,7 +19,7 @@ use crate::platform::Platform;
 use crate::pointer::DRAG_TICK_DP;
 use crate::pointer::{Pointer, PointerKind, Touch};
 use crate::screens::home::HomeScreen;
-use crate::screens::{Bg, ConnectIntent, Ctx, Nav, Outbox, Screen};
+use crate::screens::{Bg, ConnectIntent, Ctx, Device, Nav, Outbox, Screen};
 use crate::store::SettingsStore;
 use anyhow::Result;
 use pf_client_core::console::OverlayAction;
@@ -201,49 +201,15 @@ const DOWNLOADS_POLL: f64 = 2.0;
 
 /// Host-supplied construction options.
 pub struct ConsoleOptions {
-    /// Hostname registered as the default pairing device name.
-    pub device_name: String,
-    /// This device's code, as [`punktfunk_core::fp::device_code`] spells it. The host's web
-    /// console shows the same one beside a request for access. `None` shows no code.
-    pub device_code: Option<String>,
-    /// The About row's version, verbatim. `None` shows this kit's version: right where the
-    /// app ships from this workspace.
-    pub version: Option<String>,
-    /// The device's own keyboard types into an open field: Steam's on a Steam Deck, tvOS's
-    /// on an Apple TV. This shell never raises its keyboard tray.
-    pub system_keyboard: bool,
-    /// A TV (Apple TV, Android TV): rows for a phone's sensors do nothing, nor do a clipboard's,
-    /// bar Android TV's shared clipboard.
-    pub tv: bool,
-    /// A headset whose windows stand in a room (Apple Vision Pro): its audio can be placed
-    /// there and its picture shown on more than a flat window.
-    pub spatial: bool,
-    /// Host has another UI when the console is off (phone/tablet touch shell).
-    /// False on desktop and Android TV — offering "off" would strand the user.
-    pub fallback_ui: bool,
-    /// This device's GPU decodes PyroWave. Answer from the same probe that gates the
-    /// client's `CODEC_PYROWAVE` advertisement: a row that offers what the Hello never
-    /// asks for is a setting that silently does nothing.
-    pub pyrowave_ok: bool,
-    /// This device decodes AV1 in hardware — the same answer that gates the client's
-    /// `CODEC_AV1` advertisement (`pf_client_core::video::av1_advertised`). A host
-    /// that learns it only once its GPU exists starts `true` and corrects it.
-    pub av1_ok: bool,
-    /// The display lists HDR10, and the OS lights nothing above SDR white: an HDR stream
-    /// comes out darker than SDR. The HDR row then asks once before it turns on.
-    pub hdr_no_headroom: bool,
+    /// This device, as the host describes it.
+    pub device: Device,
     /// Settings and preset catalog. `None` uses the desktop file store
     /// (`pf_client_core::trust`); every other host must supply one.
     pub store: Option<Arc<dyn SettingsStore>>,
-    /// Which settings rows exist.
-    pub platform: Platform,
     /// Skia GPU resource-cache budget, bytes. Desktop default is
     /// [`DEFAULT_GPU_CACHE_BYTES`]; a memory-tight box may go down to
     /// [`MIN_GPU_CACHE_BYTES`] and should not go below it.
     pub gpu_cache_bytes: usize,
-    /// This device's own screen, for the Aspect row. `None` where streams go to a window or a
-    /// TV: only a panel of an unusual shape (a phone) changes what the row offers.
-    pub screen: Option<DeviceScreen>,
     /// The host answers [`ConsoleCmd::FetchProfiles`], so a connect checks the box's profiles
     /// first. False connects with the card's remembered pick, unchecked, and offers no pick.
     pub profiles: bool,
@@ -251,9 +217,6 @@ pub struct ConsoleOptions {
     /// `ProfileLocked` close before its failure, so the console asks for a locked profile's
     /// password. False dials a locked profile as it stands.
     pub prompts_unlock: bool,
-    /// The host answers [`ConsoleCmd::SetHidden`] and [`ConsoleCmd::FetchHidden`], so a title
-    /// offers Hide for me where the box says this device may. False offers it nowhere.
-    pub hides: bool,
     /// The OS's preferred languages, BCP-47, most preferred first. A non-empty list sets the
     /// process's language ([`pf_l10n::set_languages`]) when the console is built; empty leaves it.
     pub languages: Vec<String>,
@@ -269,27 +232,23 @@ pub struct DeviceScreen {
 impl ConsoleOptions {
     pub fn desktop(device_name: String, system_keyboard: bool) -> ConsoleOptions {
         ConsoleOptions {
-            device_name,
-            device_code: None,
-            version: None,
-            system_keyboard,
-            tv: false,
-            spatial: false,
-            fallback_ui: false,
-            // The desktop probe reads the session's Vulkan device, which the console does
-            // not own yet. A GPU that runs this shell is a Vulkan 1.3 one, so it is yes.
-            pyrowave_ok: true,
-            // AV1 is not that safe an assumption, so the overlay corrects this from the
-            // presenter's device (`SkiaOverlay::init`) before the first frame.
-            av1_ok: true,
-            hdr_no_headroom: false,
+            device: Device {
+                platform: Platform::Desktop,
+                name: device_name,
+                system_keyboard,
+                // The desktop probe reads the session's Vulkan device, which the console does
+                // not own yet. A GPU that runs this shell is a Vulkan 1.3 one, so it is yes.
+                pyrowave_ok: true,
+                // AV1 is not that safe an assumption, so the overlay corrects this from the
+                // presenter's device (`SkiaOverlay::init`) before the first frame.
+                av1_ok: true,
+                hides: true,
+                ..Device::default()
+            },
             store: None,
-            platform: Platform::Desktop,
             gpu_cache_bytes: DEFAULT_GPU_CACHE_BYTES,
-            screen: None,
             profiles: true,
             prompts_unlock: true,
-            hides: true,
             languages: Vec::new(),
         }
     }
@@ -493,22 +452,7 @@ impl Shell {
             actions: VecDeque::new(),
             settings,
             store,
-            device: crate::screens::Device {
-                platform: opts.platform,
-                screen: opts.screen,
-                native_mode: None,
-                system_keyboard: opts.system_keyboard,
-                tv: opts.tv,
-                spatial: opts.spatial,
-                fallback_ui: opts.fallback_ui,
-                hides: opts.hides,
-                pyrowave_ok: opts.pyrowave_ok,
-                av1_ok: opts.av1_ok,
-                hdr_no_headroom: opts.hdr_no_headroom,
-                name: opts.device_name,
-                code: opts.device_code,
-                version: opts.version.unwrap_or_else(|| crate::VERSION.into()),
-            },
+            device: opts.device,
             hosts: Vec::new(),
             hosts_gen: u64::MAX,
             hosts_order: (None, None),

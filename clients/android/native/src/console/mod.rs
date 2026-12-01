@@ -58,7 +58,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleCrea
         };
         // The same probe that gates the `CODEC_PYROWAVE` advertisement, so the codec
         // row cannot offer a picture this GPU would never decode. Cached per process.
-        opts.pyrowave_ok = crate::pyro::available();
+        opts.device.pyrowave_ok = crate::pyro::available();
         let (console_opts, entry, store) = opts.into_console(Platform::Android);
         let host = match ConsoleHost::start(console_opts, entry, store) {
             Ok(host) => host,

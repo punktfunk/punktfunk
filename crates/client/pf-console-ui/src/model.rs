@@ -648,7 +648,7 @@ impl ConsoleShared {
         self.0.lock().unwrap().local_launch.take()
     }
 
-    /// This device's code ([`crate::shell::ConsoleOptions::device_code`]), for a host that
+    /// This device's code ([`crate::Device::code`]), for a host that
     /// learns it after the console is built.
     pub fn set_device_code(&self, code: String) {
         self.0.lock().unwrap().device_code = Some(code);
@@ -926,8 +926,8 @@ pub enum ConsoleCmd {
     },
     /// Hide (`hidden`) or show title `app_id` for `profile`, this device being its person
     /// ([`pf_client_core::hide::set_hidden`]). Answered as [`ConsoleShared::set_hide_answer`],
-    /// whose notice names `title` and the profile's `name`. Only a host whose options say
-    /// [`crate::ConsoleOptions::hides`] receives one.
+    /// whose notice names `title` and the profile's `name`. Only a host whose device says
+    /// [`crate::Device::hides`] receives one.
     SetHidden {
         addr: String,
         mgmt: u16,

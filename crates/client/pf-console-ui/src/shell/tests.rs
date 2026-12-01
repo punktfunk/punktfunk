@@ -311,8 +311,8 @@ fn back_climbs_from_settings_rows_to_the_exit_question() {
 
     let apple = |tv| {
         let mut opts = test_options();
-        opts.platform = Platform::Apple;
-        opts.tv = tv;
+        opts.device.platform = Platform::Apple;
+        opts.device.tv = tv;
         let (console, library) = (ConsoleShared::default(), LibraryShared::default());
         let home = vec![Screen::Home(HomeScreen::new())];
         let mut s = Shell::new(console, library, ConsoleBus::default(), opts, home).unwrap();

@@ -183,7 +183,9 @@ mod scene {
     use pf_client_core::menu_nav::{PadBattery, PadInfo};
     use pf_client_core::trust::Settings;
     use pf_console_ui::bridge::{self, CreateOptions};
-    use pf_console_ui::{Console, ConsoleHandles, HostRow, Key, OtherDevice, Platform, Viewport};
+    use pf_console_ui::{
+        Console, ConsoleHandles, Device, HostRow, Key, OtherDevice, Platform, Viewport,
+    };
     use punktfunk_core::config::GamepadPref;
     use sdl3::event::{Event, WindowEvent};
     use sdl3::keyboard::{Keycode, Mod};
@@ -308,26 +310,19 @@ mod scene {
             _ => Platform::Apple,
         };
         let create = CreateOptions {
-            device_name: "Mac".into(),
-            device_code: None,
+            device: Device {
+                name: "Mac".into(),
+                tv: !matches!(platform, Platform::Desktop),
+                pyrowave_ok: true,
+                ..Device::default()
+            },
             gpu_cache_bytes: 64 << 20,
-            fallback_ui: false,
-            tv: !matches!(platform, Platform::Desktop),
-            tizen: false,
-            system_keyboard: false,
-            spatial: false,
-            av1_ok: true,
-            pyrowave_ok: true,
-            hdr_no_headroom: false,
             profiles: false,
             prompts_unlock: false,
-            hides: false,
             settings: Settings::default(),
             presets: Vec::new(),
             known_hosts: Default::default(),
             entry: Default::default(),
-            screen: None,
-            safe_area: None,
             languages: Vec::new(),
         };
         let (opts, entry, _store) = create.into_console(platform);
