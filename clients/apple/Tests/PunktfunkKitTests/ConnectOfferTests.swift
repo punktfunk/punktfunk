@@ -7,6 +7,8 @@ import XCTest
 
 final class ConnectOfferTests: XCTestCase {
     private let mode: (width: UInt32, height: UInt32, hz: UInt32) = (2560, 1440, 120)
+    /// Set on every offer: VideoToolbox takes multi-slice pictures.
+    private let slices = PunktfunkConnection.videoCapMultiSlice
 
     private func offer(
         _ settings: EffectiveSettings, displayHDR: Bool = false, pyroWave: Bool = false,
@@ -37,7 +39,7 @@ final class ConnectOfferTests: XCTestCase {
         XCTAssertEqual(o.audioChannels, 6)
         XCTAssertEqual(o.audioRateHz, 48_000)
         XCTAssertEqual(o.audioBits, 16)
-        XCTAssertEqual(o.videoCaps, 0)
+        XCTAssertEqual(o.videoCaps, slices)
         XCTAssertEqual(o.videoCodecs, PunktfunkConnection.codecH264 | PunktfunkConnection.codecHEVC)
         XCTAssertEqual(o.preferredCodec, 0)
         XCTAssertEqual(o.videoFit, VideoFit.fit.wire)
@@ -51,17 +53,19 @@ final class ConnectOfferTests: XCTestCase {
         let sdrPanel = offer(s, displayHDR: false)
         XCTAssertFalse(sdrPanel.hdr)
         XCTAssertFalse(sdrPanel.tenBit)
-        XCTAssertEqual(sdrPanel.videoCaps, 0)
+        XCTAssertEqual(sdrPanel.videoCaps, slices)
 
         let hdrPanel = offer(s, displayHDR: true)
         XCTAssertTrue(hdrPanel.hdr)
         XCTAssertTrue(hdrPanel.tenBit)
         XCTAssertEqual(
-            hdrPanel.videoCaps, PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR)
+            hdrPanel.videoCaps,
+            slices | PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCapHDR)
 
         s.hdrEnabled = false
         s.tenBitSdr = true
-        XCTAssertEqual(offer(s, displayHDR: true).videoCaps, PunktfunkConnection.videoCap10Bit)
+        XCTAssertEqual(
+            offer(s, displayHDR: true).videoCaps, slices | PunktfunkConnection.videoCap10Bit)
     }
 
     /// 4:4:4 needs hardware at every depth the host may send, and the 10-bit probe only runs for
@@ -72,19 +76,20 @@ final class ConnectOfferTests: XCTestCase {
         s.enable444 = true
         var probed: [String] = []
         let eightBit = offer(s, hw444: (true, false), probed: { probed.append($0) })
-        XCTAssertEqual(eightBit.videoCaps, PunktfunkConnection.videoCap444)
+        XCTAssertEqual(eightBit.videoCaps, slices | PunktfunkConnection.videoCap444)
         XCTAssertFalse(probed.contains("444-10"), "an 8-bit offer never asks the 10-bit probe")
 
         s.tenBitSdr = true
         XCTAssertEqual(
-            offer(s, hw444: (true, false)).videoCaps, PunktfunkConnection.videoCap10Bit,
+            offer(s, hw444: (true, false)).videoCaps, slices | PunktfunkConnection.videoCap10Bit,
             "8-bit hardware alone can't take a 10-bit 4:4:4 stream")
         XCTAssertEqual(
             offer(s, hw444: (true, true)).videoCaps,
-            PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCap444)
+            slices | PunktfunkConnection.videoCap10Bit | PunktfunkConnection.videoCap444)
 
         s.enable444 = false
-        XCTAssertEqual(offer(s, hw444: (true, true)).videoCaps, PunktfunkConnection.videoCap10Bit)
+        XCTAssertEqual(
+            offer(s, hw444: (true, true)).videoCaps, slices | PunktfunkConnection.videoCap10Bit)
         XCTAssertFalse(offer(s, hw444: (true, true)).want444)
     }
 
@@ -117,12 +122,12 @@ final class ConnectOfferTests: XCTestCase {
         XCTAssertEqual(passed.preferredCodec, PunktfunkConnection.codecPyroWave)
         XCTAssertEqual(
             passed.videoCodecs & PunktfunkConnection.codecPyroWave, PunktfunkConnection.codecPyroWave)
-        XCTAssertEqual(passed.videoCaps, PunktfunkConnection.videoCap444)
+        XCTAssertEqual(passed.videoCaps, slices | PunktfunkConnection.videoCap444)
 
         let failed = offer(s, pyroWave: false)
         XCTAssertEqual(failed.bitrateKbps, 500_000)
         XCTAssertEqual(failed.videoCodecs & PunktfunkConnection.codecPyroWave, 0)
-        XCTAssertEqual(failed.videoCaps, 0)
+        XCTAssertEqual(failed.videoCaps, slices)
     }
 
     /// Only the Mac draws the host cursor, and only in the desktop mouse model. Keeping host audio
