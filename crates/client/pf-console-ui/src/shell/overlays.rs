@@ -62,7 +62,7 @@ pub(crate) struct Card {
     /// Under the title; on the launch hold, the word beside its spinner.
     pub(crate) body: String,
     pub(crate) keys: Vec<Hint>,
-    /// The words go over the speed test's chart.
+    /// The speed test's own card, over its chart.
     pub(crate) chart: bool,
     /// What a press on the card away from its legend sends.
     pub(crate) tap: Option<MenuEvent>,
@@ -75,9 +75,6 @@ impl Shell {
     pub(crate) fn card(&self) -> Option<(Takeover, Card)> {
         let owner = self.takeover()?;
         let cancel = || Hint::new(HintKey::Back, pf_l10n::common::common_cancel());
-        // A test measuring beside a wait or the playing-here card draws its chart in that
-        // card's words, unless the wake's card is up.
-        let charted = self.wake.is_none() && self.speed.as_ref().is_some_and(charts);
         let own = match &self.connect {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
                 let (title, body) = if let Some(line) = &c.starting {
@@ -116,7 +113,7 @@ impl Shell {
                 title: pf_client_core::profiles::waking_line(&sw.name),
                 body: sw.detail.clone().unwrap_or_default(),
                 keys: vec![cancel()],
-                chart: charted,
+                chart: false,
                 tap: None,
             }),
             Connect::PlayingHere(p) if p.card => Some(Card {
@@ -125,7 +122,7 @@ impl Shell {
                 title: pf_l10n::client::lib_hold_playing_here().into(),
                 body: p.hold.title.clone(),
                 keys: vec![Hint::new(HintKey::Confirm, pf_l10n::client::lib_end_game())],
-                chart: charted,
+                chart: false,
                 tap: None,
             }),
             Connect::Launching(l) => Some(hold_card(l)),

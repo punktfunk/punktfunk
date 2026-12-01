@@ -576,8 +576,8 @@ fn rows() -> Vec<Row> {
             "A idle waking speed +Wake | B idle speed +CancelWake | Y - | tap [Confirm idle waking speed +Wake, Back idle speed +CancelWake] | elsewhere - | right idle speed +CancelWake"),
         row("parked + speed failed", &[parked, speed_failed], Some(T::Wake), Draws::Like(&["parked"]),
             "A idle waking speed +Wake | B idle speed +CancelWake | Y - | tap [Confirm idle waking speed +Wake, Back idle speed +CancelWake] | elsewhere - | right idle speed +CancelWake"),
-        // An ask with no card of its own: the wake's or the speed test's card is up, and its
-        // keys are the ask's.
+        // An ask with no card of its own: the wake's or the speed test's card is up, and the
+        // legend drawn is not the keys taken. They are the ask's.
         row("asking + parked", &[asking, parked], Some(T::Asking), Draws::Like(&["parked"]),
             "A - | B idle parked | Y - | tap [Confirm -, Back idle parked] | elsewhere - | right idle parked"),
         row("asking + parked + measuring", &[asking, parked, measuring], Some(T::Asking), Draws::Like(&["parked"]),
@@ -604,10 +604,8 @@ fn rows() -> Vec<Row> {
             "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
         row("seat + parked + speed failed", &[seat, parked, speed_failed], Some(T::SeatWait), Draws::Like(&["seat"]),
             "A - | B idle parked speed | Y - | tap [Back idle parked speed] | elsewhere - | right idle parked speed"),
-        // A test measuring under the seat wait draws its chart in the wait's words.
-        row("seat + measuring", &[seat, measuring], Some(T::SeatWait),
-            Draws::Own(vec![Shape::Chart], [&kid as &str].into_iter().chain(chart)
-                .chain([ESC, cancel]).map(String::from).collect()),
+        // A test measuring under the wait keeps its chart for its own card.
+        row("seat + measuring", &[seat, measuring], Some(T::SeatWait), Draws::Like(&["seat"]),
             "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
         row("seat + speed failed", &[seat, speed_failed], Some(T::SeatWait), Draws::Like(&["seat"]),
             "A - | B idle speed | Y - | tap [Back idle speed] | elsewhere - | right idle speed"),
@@ -642,8 +640,8 @@ fn rows() -> Vec<Row> {
             "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
         row("watching + speed failed", &[watching, speed_failed], Some(T::Speed), Draws::Like(&["speed failed"]),
             "A - | B watching | Y - | tap [Back watching] | elsewhere - | right watching"),
-        // A title playing here with the console let go: a card raised beside it is drawn,
-        // and no key acts.
+        // A title playing here with the console let go: a card raised beside it is drawn, and
+        // the legend drawn is not the keys taken. No key acts.
         row("here + parked", &[here, parked], Some(T::PlayingHere), Draws::Like(&["parked"]),
             "A - | B - | Y - | tap [Confirm -, Back -] | elsewhere - | right -"),
         row("here + parked + measuring", &[here, parked, measuring], Some(T::PlayingHere), Draws::Like(&["parked"]),
@@ -660,10 +658,8 @@ fn rows() -> Vec<Row> {
             "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
         row("here+card + parked + speed failed", &[here_card, parked, speed_failed], Some(T::PlayingHere), Draws::Like(&["here+card"]),
             "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
-        // A test measuring under the card draws its chart in the card's words.
-        row("here+card + measuring", &[here_card, measuring], Some(T::PlayingHere),
-            Draws::Own(vec![Shape::Chart], [l::lib_hold_playing_here()].into_iter().chain(chart)
-                .chain([GAME, ENTER, l::lib_end_game()]).map(String::from).collect()),
+        // A test measuring under the card keeps its chart for its own card.
+        row("here+card + measuring", &[here_card, measuring], Some(T::PlayingHere), Draws::Like(&["here+card"]),
             "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
         row("here+card + speed failed", &[here_card, speed_failed], Some(T::PlayingHere), Draws::Like(&["here+card"]),
             "A - +EndGame | B - | Y - | tap [Confirm - +EndGame] | elsewhere - | right -"),
