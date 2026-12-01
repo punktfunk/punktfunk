@@ -250,7 +250,7 @@ fn each_card_offers_what_its_row_says() {
     for row in table {
         let h = card(row.card);
         let what = format!("{:?} ({})", row.card, row.note);
-        let home = verbs(&Slot::Host(&h), ctx.profiles);
+        let home = verbs(&Slot::Host(&h), &ctx);
         assert_eq!(home, row.home, "Home's buttons on {what}");
         let hold = CardMenu::for_host(&h).actions(ctx.store, ctx.profiles, ctx.device);
         assert_eq!(hold, row.hold, "the hold's rows on {what}");
@@ -267,7 +267,7 @@ fn each_card_offers_what_its_row_says() {
         (1, Does::Add, pf_l10n::client::hosts_add()),
         (2, Does::Rescan, pf_l10n::client::hosts_rescan()),
     ] {
-        assert!(verbs(&slot_at(i, &hosts), ctx.profiles).is_empty());
+        assert!(verbs(&slot_at(i, &hosts), &ctx).is_empty());
         assert_eq!(ok(&hosts, i as i32), (does, word.to_string()));
     }
 }

@@ -22,9 +22,9 @@ use crate::glyphs::{Hint, HintKey};
 use crate::grid::{step_cursor, StepResult};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
-use crate::screens::card_menu::CardMenu;
+use crate::screens::card_menu::{Action, CardMenu};
 use crate::screens::library::LibraryScreen;
-use crate::screens::profiles::{ProfileBook, ProfilesScreen};
+use crate::screens::profiles::ProfilesScreen;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use crate::widgets::{button, button_w, BUTTON_H};
@@ -116,8 +116,9 @@ fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
     }
 }
 
-/// What a card offers besides OK, each one press away under it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a card offers besides OK, each one press away under it, declared in the order the
+/// buttons stand.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Verb {
     Pair,
     Games,
@@ -142,30 +143,46 @@ impl Verb {
             Verb::Details => pf_l10n::console::console_verb_details().into(),
         }
     }
+
+    /// The button a row of the card's hold menu stands for. The hold's Browse games is
+    /// Games here, which opens the Games tab, not the games under the row. The rest of the
+    /// hold has no button.
+    fn of(a: Action) -> Option<Verb> {
+        Some(match a {
+            Action::Pair => Verb::Pair,
+            Action::Browse => Verb::Games,
+            Action::ConnectWith => Verb::ConnectWith,
+            Action::SwitchProfile => Verb::Profile,
+            Action::Wake => Verb::Wake,
+            Action::Details => Verb::Details,
+            _ => return None,
+        })
+    }
 }
 
-/// The verbs under a card. The action tiles have none: OK is all they do. The card's whole
-/// menu is the hold's; a More… here only repeated these. Profile shows where who plays is
-/// a choice ([`ProfileBook::choice`]). This device's own host is never streamed or woken.
-fn verbs(slot: &Slot<'_>, book: &ProfileBook) -> Vec<Verb> {
+/// The verbs under a card: the rows of its hold menu that have a button. The action tiles
+/// have none: OK is all they do. Home keeps apart from the hold where the filter below
+/// says, and reads a pinned card as its host's own card and a found host as a saved one.
+fn verbs(slot: &Slot<'_>, ctx: &Ctx) -> Vec<Verb> {
     let Slot::Host(h) = slot else {
         return Vec::new();
     };
-    let mut v = Vec::new();
-    if !h.paired {
-        v.push(Verb::Pair);
-    } else if h.online {
-        v.push(Verb::Games);
-        if !h.local {
-            v.push(Verb::ConnectWith);
-        }
-        if book.choice(h) {
-            v.push(Verb::Profile);
-        }
-    } else if h.can_wake && !h.local {
-        v.push(Verb::Wake);
-    }
-    v.push(Verb::Details);
+    let own = HostRow {
+        pin: None,
+        saved: true,
+        ..(*h).clone()
+    };
+    let hold = CardMenu::for_host(&own).actions(ctx.store, ctx.profiles, ctx.device);
+    let mut v: Vec<Verb> = (hold.into_iter().filter_map(Verb::of))
+        // A host that does not answer has no games or stream to offer here; one that is
+        // not paired has no Wake.
+        .filter(|v| match v {
+            Verb::Games | Verb::ConnectWith | Verb::Profile => h.online,
+            Verb::Wake => h.paired,
+            Verb::Pair | Verb::Details => true,
+        })
+        .collect();
+    v.sort();
     v
 }
 
@@ -188,6 +205,7 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
                 fx.push(screen);
             }
         }
+        // The button stays on screen, so it says the host is waking; the hold's Wake closes.
         Verb::Wake => {
             fx.cmds.push(ConsoleCmd::wake(&h.key, false));
             fx.toast = Some(pf_l10n::client::dial_waking(&h.name));
@@ -443,7 +461,7 @@ impl ScreenView for HomeScreen {
         }
         let len = Self::len(ctx.hosts);
         let slot = self.slot(ctx.hosts);
-        let on = verbs(&slot, ctx.profiles);
+        let on = verbs(&slot, ctx);
         if let Some(i) = self.verb {
             match ev {
                 MenuEvent::Move(MenuDir::Left) if i > 0 => {
@@ -576,8 +594,7 @@ impl ScreenView for HomeScreen {
             self.scrolled_up = false;
         }
         let hit = self.tree.hit(p.x as f32, p.y as f32);
-        let verb = (0..verbs(&self.slot(ctx.hosts), ctx.profiles).len())
-            .find(|&i| hit == Some(verb_id(i)));
+        let verb = (0..verbs(&self.slot(ctx.hosts), ctx).len()).find(|&i| hit == Some(verb_id(i)));
         if let Some(i) = verb {
             let moved = self.verb != Some(i);
             self.verb = Some(i);
@@ -633,7 +650,7 @@ impl ScreenView for HomeScreen {
         let hosts = ctx.hosts;
         let verb = self
             .verb
-            .and_then(|i| verbs(&self.slot(hosts), ctx.profiles).get(i).copied());
+            .and_then(|i| verbs(&self.slot(hosts), ctx).get(i).copied());
         if let (Some(v), Slot::Host(h)) = (verb, self.slot(hosts)) {
             return Some(v.label(h).trim_end_matches('\u{2026}').to_string());
         }
@@ -756,7 +773,7 @@ impl ScreenView for HomeScreen {
         let pitch = tile_w + TILE_GAP * k;
         let len = Self::len(ctx.hosts);
         let slot = self.slot(ctx.hosts);
-        let verbs = verbs(&slot, ctx.profiles);
+        let verbs = verbs(&slot, ctx);
         if self.verb.is_some_and(|i| i >= verbs.len()) {
             self.verb = None;
         }
@@ -1884,8 +1901,10 @@ mod tests {
             ..asleep
         };
         assert_eq!(host_status(&off), Status::Offline);
-        let book = ProfileBook::default();
-        assert!(verbs(&Slot::Host(&off), &book).contains(&Verb::Wake));
+        let mut settings = ctx_settings();
+        let library = crate::library::LibraryShared::default();
+        let ctx = Ctx::test(&mut settings, &library);
+        assert!(verbs(&Slot::Host(&off), &ctx).contains(&Verb::Wake));
     }
 
     /// What a saved card reads for each set of flags its row carries. A card that is not
