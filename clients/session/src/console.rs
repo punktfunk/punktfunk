@@ -372,9 +372,9 @@ fn host_display_name(name: &str, addr: &str) -> String {
 }
 
 /// A carousel row for the host the console is opening on: a store record when we have one,
-/// else a bare `addr:port` nobody has reached yet. Offline and action-less by construction —
-/// the refresh tick fills both in once the host answers. This device's own host is so from
-/// the first verdict this process has.
+/// else a bare `addr:port` nobody has reached yet. Every field it does not derive keeps
+/// `HostRow`'s default, so it starts offline and action-less until the refresh tick fills both
+/// in. This device's own host is so from the first verdict this process has.
 fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
     let typed = || {
         CardKey::of_target(&orchestrate::HostTarget::typed(
@@ -397,7 +397,6 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
         fp_hex: k.map(|h| h.fp_hex.clone()).unwrap_or_default(),
         paired: k.is_some_and(|h| h.paired),
         saved: k.is_some(),
-        online: false,
         // Explicit --mgmt wins; else the port this host's advert taught us and we saved;
         // else `DEFAULT_MGMT_PORT`. The middle rung is what survives mDNS being unavailable
         // later.
@@ -405,20 +404,13 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
             .and_then(|p| p.parse().ok())
             .or_else(|| k.and_then(|h| h.mgmt_port))
             .unwrap_or(library::DEFAULT_MGMT_PORT),
-        can_wake: false,
-        auto_wake_off: false,
         clipboard_sync: k.is_some_and(|h| h.clipboard_sync),
         keep_addr: k.is_some_and(|h| h.keep_addr),
         last_used: k.and_then(|h| h.last_used),
         os: k.map(|h| h.os.clone()).unwrap_or_default(),
-        actions: Vec::new(),
-        pin: None,
-        bound_preset: None,
-        running: String::new(),
-        game_presets: Default::default(),
         profile: k.and_then(|h| h.profile.clone()),
-        screens: None,
         local: k.is_some_and(|h| trust::local::is_this_device(&h.fp_hex)),
+        ..HostRow::default()
     }
 }
 
