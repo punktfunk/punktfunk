@@ -1150,7 +1150,6 @@ impl Shell {
                 self.set_connecting(Some(intent.title.clone()));
                 let read = self.library.generation();
                 if let Some(c) = self.connect.card_mut() {
-                    c.request_access = intent.request_access;
                     c.unlisted = at.map(|(host, _)| (host, read));
                 }
             }
@@ -1161,7 +1160,6 @@ impl Shell {
             fp_hex: intent.fp_hex,
             launch: intent.launch,
             title: intent.title,
-            request_access: intent.request_access,
             preset: intent.preset,
             profile: intent.profile,
         });

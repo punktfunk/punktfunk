@@ -37,15 +37,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A request-access connect awaiting the operator's approval on the host: stamped by the
-/// launch handler and consumed by `on_connected`, which persists the host as paired.
-struct PendingApproval {
-    name: String,
-    addr: String,
-    port: u16,
-    fp_hex: String,
-}
-
 /// Where the console opens, and what it seeds.
 struct Entry {
     entry: ConsoleEntry,
@@ -107,30 +98,19 @@ fn console_entry(
     }
 }
 
-/// The session let us in. A request-access connect that just succeeded means the operator
-/// approved us: the host is saved as paired, keyed to the fingerprint we pinned. The host's
-/// library port from its Welcome is recorded after that persist, so a host saved by this very
-/// connect gets it too (`0` = none advertised, a no-op). A normal launch touches last-used only.
-fn note_connected(pending: &Mutex<Option<PendingApproval>>, fingerprint: [u8; 32], mgmt_port: u16) {
+/// The session let us in: the host's last-used stamp moves, and its library port from the
+/// Welcome is recorded (`0` = none advertised, a no-op).
+fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
     let fp_hex = trust::hex(&fingerprint);
     trust::touch_last_used(&fp_hex);
-    if let Some(p) = pending.lock().unwrap().take() {
-        if p.fp_hex == fp_hex {
-            if let Err(e) = trust::persist_host(&p.name, &p.addr, p.port, &fp_hex, true, &[]) {
-                tracing::warn!(error = %format!("{e:#}"), "saving the approved host");
-            }
-        }
-    }
     trust::learn_mgmt_port_by_fp(&fp_hex, mgmt_port);
 }
 
 /// What the launch handler holds across actions: the console's identity for the session,
-/// `--all-screens`, the request-access hand-off slot [`note_connected`] reads, and the
-/// console's model, which holds a launch's profile unlock.
+/// `--all-screens`, and the console's model, which holds a launch's profile unlock.
 struct Launcher {
     identity: (String, String),
     all_screens: bool,
-    pending_approval: Arc<Mutex<Option<PendingApproval>>>,
     console: ConsoleShared,
 }
 
@@ -158,15 +138,14 @@ impl Launcher {
                 fp_hex,
                 launch,
                 title,
-                request_access,
                 preset,
                 profile,
             } => {
                 // Taken first, so a refused launch drops and wipes it.
                 let unlock = self.console.take_unlock();
                 let Some(pin) = trust::parse_hex32(&fp_hex) else {
-                    // Connect (and request-access) pin the host's advertised fingerprint;
-                    // a pinless launch is a logic slip, never a silent TOFU.
+                    // A connect pins the host's advertised fingerprint; a pinless launch is a
+                    // logic slip, never a silent TOFU.
                     tracing::warn!(%addr, "launch without a stored pin — refusing");
                     return ActionOutcome::Handled;
                 };
@@ -178,7 +157,7 @@ impl Launcher {
                     self.console.set_notice(line.into());
                     return ActionOutcome::Refused;
                 }
-                tracing::info!(%addr, %title, request_access,
+                tracing::info!(%addr, %title,
                     launch = launch.as_deref().unwrap_or("desktop"),
                     "launching from the console");
                 // Re-resolved per launch, not latched: the settings screen may have moved
@@ -216,19 +195,6 @@ impl Launcher {
                 // host refuses it: the presenter reports that refusal to it.
                 params.prompts_unlock = true;
                 params.unlock = Arc::new(Mutex::new(unlock));
-                if request_access {
-                    // The host PARKS the connect until the operator approves — outlast its
-                    // approval window (host `PENDING_APPROVAL_WAIT`), as the desktop shells'
-                    // `trust::REQUEST_ACCESS_TIMEOUT` does. On success `note_connected`
-                    // persists the host as paired.
-                    params.connect_timeout = Duration::from_secs(185);
-                    *self.pending_approval.lock().unwrap() = Some(PendingApproval {
-                        name: title.clone(),
-                        addr,
-                        port,
-                        fp_hex: fp_hex.clone(),
-                    });
-                }
                 ActionOutcome::Start(Box::new(params))
             }
             OverlayAction::CancelConnect => ActionOutcome::Handled, // run-loop-side
@@ -334,13 +300,6 @@ pub fn run(target: Option<&str>) -> u8 {
     // presenter adopts that launch's `SessionParams`: no setting waits for a console restart.
     let settings_at_start = trust::Settings::load();
 
-    // Request-access hand-off: the launch handler stamps this when it starts a delegated-approval
-    // connect; `on_connected` reads it once the host lets us in and persists the host as PAIRED,
-    // so the next connect is an ordinary one. `None` for every normal launch, so `on_connected`
-    // then only touches last-used.
-    let pending_approval: Arc<Mutex<Option<PendingApproval>>> = Arc::new(Mutex::new(None));
-    let pending_cb = pending_approval.clone();
-
     let opts = pf_presenter::SessionOpts {
         window_title: window_label.map_or_else(
             || "Punktfunk".to_string(),
@@ -358,9 +317,7 @@ pub fn run(target: Option<&str>) -> u8 {
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
         json_status,
-        on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16| {
-            note_connected(&pending_cb, fingerprint, mgmt_port)
-        })),
+        on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),
         match_window: settings_at_start.match_window,
@@ -377,7 +334,6 @@ pub fn run(target: Option<&str>) -> u8 {
     let launcher = Launcher {
         identity,
         all_screens: arg_flag("--all-screens"),
-        pending_approval,
         console: console.clone(),
     };
     let result = pf_presenter::run_browse(

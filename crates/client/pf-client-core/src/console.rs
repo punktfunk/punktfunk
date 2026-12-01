@@ -17,9 +17,6 @@ pub enum OverlayAction {
         /// A dangling id falls back through `trust::effective_settings`;
         /// it never blocks the connect.
         preset: Option<String>,
-        /// Pin the advertised fingerprint and park the connect until the
-        /// operator approves this device. `false` is an ordinary paired connect.
-        request_access: bool,
         /// The profile id to play as; `None` names none and the host picks.
         #[serde(default)]
         profile: Option<String>,

@@ -483,7 +483,6 @@ mod tests {
         assert_eq!(intent.addr, "10.0.0.5");
         assert_eq!(intent.launch, None);
         assert_eq!(intent.preset, None);
-        assert!(!intent.request_access);
         assert_eq!(intent.title, "Desk");
         let here = HostRow {
             local: true,

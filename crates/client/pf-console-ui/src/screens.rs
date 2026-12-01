@@ -348,9 +348,6 @@ pub(crate) struct ConnectIntent {
     /// Library title id; `None` streams the desktop.
     pub launch: Option<String>,
     pub title: String,
-    /// No-PIN delegated approval. The shell shows "waiting for approval" instead of
-    /// "connecting" and parks on a long budget until the host lets this client in.
-    pub request_access: bool,
     /// One-off preset for this launch; `None` keeps the host's default binding.
     pub preset: Option<String>,
     /// The profile id to play as: the host's remembered pick, or the picker's. `None` names
@@ -414,7 +411,6 @@ impl ConnectIntent {
                 Some(p) => format!("{subject} \u{b7} {}", p.name),
                 None => subject.to_string(),
             },
-            request_access: false,
             preset: h.pin.as_ref().map(|p| p.id.clone()),
             profile: h.remembered().map(|p| p.id.clone()),
             ask: ProfileAsk::of(h),

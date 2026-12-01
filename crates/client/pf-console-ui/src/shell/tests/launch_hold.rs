@@ -46,7 +46,6 @@ fn intent(id: &str) -> ConnectIntent {
         fp_hex: "aa11".into(),
         launch: Some(id.into()),
         title: "Deck".into(),
-        request_access: false,
         preset: None,
         profile: None,
         ask: None,
