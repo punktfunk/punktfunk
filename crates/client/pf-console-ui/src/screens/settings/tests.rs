@@ -2532,6 +2532,26 @@ fn every_extra_row_steps_the_value_it_shows() {
     }
 }
 
+/// A row that keeps its own value steps in its own arm of `adjust`: one missing it panics here.
+#[test]
+fn every_own_row_has_its_step() {
+    let ids = (TABS.iter().flat_map(|(_, rows)| rows.iter().copied()))
+        .chain([RowId::HostScreen])
+        .filter(|id| matches!(id.facts().store, Store::Own));
+    for id in ids {
+        // The switches that dim a row are on, so every row reaches its arm.
+        let mut settings = Settings {
+            mic_enabled: true,
+            gamepad_forwarding: true,
+            ..Settings::default()
+        };
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        adjust(id, 1, true, &mut ctx);
+        adjust(id, -1, false, &mut ctx);
+    }
+}
+
 /// The TV maps Xbox 360, Steam Deck and Steam Controller 2 to Automatic, so its pad-type row
 /// steps past them.
 #[test]

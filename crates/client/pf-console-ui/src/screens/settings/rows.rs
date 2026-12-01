@@ -2,6 +2,7 @@
 //! screen ([`super::SettingsScreen`]) and the preset editor lay these rows out;
 //! [`crate::settings_rows`] re-exports them for a shell that lays them out its own way.
 
+use crate::platform::Platform;
 use crate::screens::{home, Ctx};
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
@@ -48,8 +49,8 @@ pub enum RowId {
     Decoder,
     Hdr,
     Chroma444,
-    /// `VIDEO_CAP_10BIT` without HDR. It asks nothing of the panel; [`row_on`] lists where it
-    /// is offered.
+    /// `VIDEO_CAP_10BIT` without HDR. It asks nothing of the panel; [`RowId::facts`] lists
+    /// where it is offered.
     TenBitSdr,
     PresentPriority,
     SmoothBuffer,
@@ -58,7 +59,7 @@ pub enum RowId {
     Audio,
     /// Cross-client `audio_format` key.
     AudioFormat,
-    /// `CLIENT_CAP_KEEP_HOST_AUDIO`. [`row_on`] lists the clients that offer it, Android
+    /// `CLIENT_CAP_KEEP_HOST_AUDIO`. [`RowId::facts`] lists the clients that offer it, Android
     /// included.
     KeepHostAudio,
     Mic,
@@ -108,7 +109,7 @@ pub enum RowId {
     /// `trust::Settings::start_in`. The value line names where a launch will land.
     StartIn,
     // Where the typed struct has no field, a row's value lives in `trust::Settings::extra`
-    // (see `Extra`); `row_on` names the platforms that offer each.
+    // (see `Extra`); `RowId::facts` names the platforms that offer each.
     /// The fast pipeline: low-latency decoder and audio, slice parts, DSCP, ALLM. Android-only.
     LowLatency,
     /// `trust::Settings::keep_awake`. Off, the stream holds the screen awake only while the
@@ -167,39 +168,477 @@ pub enum RowId {
     ResetSettings,
 }
 
+/// A settings row's facts other than its words, one [`RowId::facts`] arm per row.
+#[derive(Clone, Copy)]
+pub(super) struct RowFacts {
+    /// The row's Lucide mark.
+    pub icon: &'static str,
+    /// Listed only under Show advanced ([`advanced`]).
+    pub advanced: bool,
+    /// The platforms that offer the row, as `PlatformFacts::rows_like` names them. A list names
+    /// who offers, never "all but": a platform added later inherits no row nobody weighed.
+    pub on: &'static [Platform],
+    /// Where the row's value lives.
+    pub store: Store,
+    /// The setting the row edits, by its `settings-catalog.json` key.
+    pub key: Option<&'static str>,
+    /// A preset holds the setting, under [`RowFacts::key`] in its overlay.
+    pub preset: bool,
+}
+
+/// Where a row's value lives.
+#[derive(Clone, Copy)]
+pub(super) enum Store {
+    /// One stored entry is the whole value, read and stepped through it.
+    Extra(Extra),
+    /// Read in `row_spec_base` and stepped in `adjust`, each in the row's own arm.
+    Own,
+    /// No value to step: choosing the row acts in `SettingsScreen::apply_row`.
+    Action,
+}
+
+/// What [`RowId::facts`] starts from: offered everywhere, not advanced, its value its own.
+fn row(icon: &'static str) -> RowFacts {
+    RowFacts {
+        icon,
+        advanced: false,
+        on: &Platform::ALL,
+        store: Store::Own,
+        key: None,
+        preset: false,
+    }
+}
+
+/// A row that edits the setting `key`, which no preset holds.
+fn setting(icon: &'static str, key: &'static str) -> RowFacts {
+    RowFacts {
+        key: Some(key),
+        ..row(icon)
+    }
+}
+
+/// A row that edits the setting `key`, which a preset may hold.
+fn preset(icon: &'static str, key: &'static str) -> RowFacts {
+    RowFacts {
+        preset: true,
+        ..setting(icon, key)
+    }
+}
+
+/// A typed bool of `Settings`, read through `get` and stepped through `set`.
+fn flag(get: fn(&Settings) -> bool, set: fn(&mut Settings) -> &mut bool) -> Store {
+    Store::Extra(Extra::Flag(get, set))
+}
+
+impl RowId {
+    /// The row's facts other than its words. One arm per row and no catch-all, so a new row
+    /// states each one.
+    pub(super) fn facts(self) -> RowFacts {
+        use Platform::{Android, Apple, Desktop, Ps5, Web, WebOS};
+        // Phone sensors: hardware a TV does not have. Apple keeps them for the iPhone and iPad
+        // (`rumbleOnDevice`, `gyroFromDevice`); an Apple TV has no sensor to report.
+        const PHONE: &[Platform] = &[Android, Apple];
+        // A room to place the sound and the picture in: the Vision Pro alone (`row_applies`).
+        const HEADSET: &[Platform] = &[Apple];
+        // Offered wherever there is a second UI to fall back to: Android's touch home, webOS's
+        // cursor shell. `row_applies` still needs `fallback_ui` from the host.
+        const FALLBACK_UI: &[Platform] = &[Android, WebOS, Apple];
+        // Apps a phone or TV can put in the background; `row_applies` drops the Mac.
+        const BACKGROUND: &[Platform] = &[Android, Apple];
+        // The clients whose overlays place and size the statistics by these keys, and draw the
+        // exit hint.
+        const OVERLAY: &[Platform] = &[Desktop, Android, Apple, WebOS];
+        // The webOS session never reads these; its TV builds its own session from a few keys.
+        const SESSION: &[Platform] = &[Desktop, Android, Apple, Web];
+        // DualSense voice coils and speaker: no Apple or browser client plays them.
+        const DUALSENSE: &[Platform] = &[Desktop, Android, WebOS];
+        // The webOS client's own audio plane, its remote's missing second button, and the
+        // panel's own picture mode.
+        const TV_OWN: &[Platform] = &[WebOS];
+        // The PS5 and Switch titles read no mouse.
+        const POINTER: &[Platform] = &[Desktop, Android, WebOS, Web, Apple];
+        // Chroma and the window-manager knobs: the TV has no window manager and the browser
+        // binds no system chord, while Android pins a fixed mode on purpose (`allow_vrr`).
+        const WINDOWED: &[Platform] = &[Desktop, Apple];
+        let action = |icon| RowFacts {
+            store: Store::Action,
+            ..row(icon)
+        };
+        match self {
+            RowId::Preset(_) => action("settings"),
+            RowId::NewPreset => action("settings"),
+            RowId::Resolution => preset("monitor", "resolution"),
+            RowId::CustomSize => action("monitor"),
+            // Steps the resolution through one shape's sizes; Resolution is the catalogue's row.
+            RowId::Aspect => preset("maximize", "resolution"),
+            RowId::Refresh => preset("refresh-cw", "refresh_hz"),
+            RowId::RenderScale => RowFacts {
+                advanced: true,
+                on: SESSION,
+                ..preset("maximize", "render_scale")
+            },
+            RowId::VideoFit => RowFacts {
+                // The clients whose presenters place the picture through `video_fit`.
+                on: &[Desktop, Android, Apple],
+                ..preset("square", "video_fit")
+            },
+            RowId::Screens => RowFacts {
+                // The clients that open a window per monitor; Apple's is the Mac (`row_applies`).
+                on: &[Desktop, Apple],
+                ..preset("monitor", "screens")
+            },
+            RowId::HostScreen => RowFacts {
+                // Every client's dial sends a preset's screen wish.
+                on: &Platform::ALL,
+                ..preset("monitor", "host_screen")
+            },
+            RowId::Screen => RowFacts {
+                on: HEADSET,
+                store: Store::Extra(Extra::Choice(device_keys::SCREEN, "flat", &SCREENS)),
+                ..setting("monitor", "screen")
+            },
+            RowId::Bitrate => preset("activity", "bitrate_kbps"),
+            RowId::PyroWaveQuality => RowFacts {
+                // The clients whose dial sends `pyrowave_bpp`.
+                on: &[Desktop, Android, Apple, Ps5],
+                ..preset("activity", "pyrowave_bpp")
+            },
+            RowId::Compositor => RowFacts {
+                advanced: true,
+                ..preset("panel-right", "compositor")
+            },
+            RowId::Codec => preset("film", "codec"),
+            RowId::Decoder => RowFacts {
+                advanced: true,
+                // VideoToolbox and the Metal wavelet path follow the codec, so Apple picks no
+                // decoder either. The TV decodes through NDL and the browser through WebCodecs.
+                on: &[Desktop],
+                ..setting("cpu", "decoder")
+            },
+            RowId::Hdr => RowFacts {
+                store: flag(|s| s.hdr_enabled, |s| &mut s.hdr_enabled),
+                ..preset("sun", "hdr_enabled")
+            },
+            RowId::Chroma444 => RowFacts {
+                advanced: true,
+                on: WINDOWED,
+                store: flag(|s| s.enable_444, |s| &mut s.enable_444),
+                ..preset("eye", "enable_444")
+            },
+            RowId::TenBitSdr => RowFacts {
+                advanced: true,
+                // Main10 at BT.709 asks nothing of the panel, and MediaCodec and NDL both decode
+                // it from the SPS.
+                on: &[Desktop, Android, WebOS, Apple, Ps5],
+                store: flag(|s| s.ten_bit_sdr, |s| &mut s.ten_bit_sdr),
+                ..preset("eye", "ten_bit_sdr")
+            },
+            RowId::PresentPriority => preset("clock", "present_priority"),
+            RowId::SmoothBuffer => RowFacts {
+                advanced: true,
+                ..preset("clock", "smooth_buffer")
+            },
+            RowId::Vsync => RowFacts {
+                advanced: true,
+                on: WINDOWED,
+                store: flag(|s| s.vsync, |s| &mut s.vsync),
+                ..preset("refresh-cw", "vsync")
+            },
+            RowId::AllowVrr => RowFacts {
+                advanced: true,
+                on: WINDOWED,
+                store: flag(|s| s.allow_vrr, |s| &mut s.allow_vrr),
+                ..preset("refresh-cw", "allow_vrr")
+            },
+            RowId::Audio => preset("volume-2", "audio_channels"),
+            RowId::AudioFormat => RowFacts {
+                advanced: true,
+                on: SESSION,
+                ..preset("volume-2", "audio_format")
+            },
+            RowId::KeepHostAudio => RowFacts {
+                advanced: true,
+                on: SESSION,
+                store: flag(|s| s.keep_host_audio, |s| &mut s.keep_host_audio),
+                ..preset("volume-2", "keep_host_audio")
+            },
+            RowId::Mic => RowFacts {
+                on: SESSION,
+                store: flag(|s| s.mic_enabled, |s| &mut s.mic_enabled),
+                ..preset("mic", "mic_enabled")
+            },
+            RowId::EchoCancel => RowFacts {
+                advanced: true,
+                on: SESSION,
+                store: flag(|s| s.echo_cancel, |s| &mut s.echo_cancel),
+                ..preset("mic-off", "echo_cancel")
+            },
+            RowId::SpatialAudio => RowFacts {
+                on: HEADSET,
+                store: Store::Extra(Extra::Bool(device_keys::SPATIAL_AUDIO, true)),
+                ..setting("volume-2", "spatial_audio")
+            },
+            RowId::PadForward => RowFacts {
+                advanced: true,
+                on: SESSION,
+                store: flag(|s| s.gamepad_forwarding, |s| &mut s.gamepad_forwarding),
+                ..preset("gamepad-2", "gamepad_forwarding")
+            },
+            RowId::Pad => RowFacts {
+                advanced: true,
+                // Which pad is player 1: a question only a client that can narrow forwarding to
+                // one pad has to answer. Android's router, webOS's slot table and the browser's
+                // Gamepad API give every controller its own wire slot.
+                on: &[Desktop],
+                ..setting("gamepad-2", "forward_pad")
+            },
+            RowId::PadType => preset("gamepad-2", "gamepad"),
+            RowId::PadRumble => RowFacts {
+                // The clients whose rumble paths read the switch.
+                on: &[Desktop, Android, Apple],
+                store: flag(|s| s.pad_rumble, |s| &mut s.pad_rumble),
+                ..setting("activity", "pad_rumble")
+            },
+            RowId::SystemButtons => RowFacts {
+                advanced: true,
+                on: SESSION,
+                ..preset("house", "system_buttons")
+            },
+            RowId::PadHaptics => RowFacts {
+                advanced: true,
+                on: DUALSENSE,
+                store: flag(|s| s.pad_haptics, |s| &mut s.pad_haptics),
+                ..setting("activity", "pad_haptics")
+            },
+            RowId::PadSpeaker => RowFacts {
+                advanced: true,
+                on: DUALSENSE,
+                ..setting("volume-2", "pad_speaker")
+            },
+            RowId::Touch => RowFacts {
+                on: SESSION,
+                ..preset("pointer", "touch_mode")
+            },
+            RowId::Mouse => RowFacts {
+                on: POINTER,
+                ..preset("mouse", "mouse_mode")
+            },
+            RowId::InvertScroll => RowFacts {
+                on: POINTER,
+                store: flag(|s| s.invert_scroll, |s| &mut s.invert_scroll),
+                ..preset("undo-2", "invert_scroll")
+            },
+            RowId::InhibitShortcuts => RowFacts {
+                on: WINDOWED,
+                store: flag(|s| s.inhibit_shortcuts, |s| &mut s.inhibit_shortcuts),
+                ..preset("keyboard", "inhibit_shortcuts")
+            },
+            RowId::QuickActions => RowFacts {
+                store: Store::Action,
+                ..preset("ellipsis", "overlay_actions")
+            },
+            RowId::ShortcutsPage => RowFacts {
+                // Every client binds something mid-stream: keys, chords, or a remote's colour
+                // buttons.
+                on: &Platform::ALL,
+                store: Store::Action,
+                ..preset("keyboard", "shortcuts")
+            },
+            RowId::Stats => preset("chart-column", "stats_verbosity"),
+            RowId::AdvancedStats => RowFacts {
+                advanced: true,
+                store: flag(|s| s.advanced_stats, |s| &mut s.advanced_stats),
+                ..setting("chart-column", "advanced_stats")
+            },
+            RowId::Fullscreen => RowFacts {
+                on: WINDOWED,
+                store: flag(|s| s.fullscreen_on_stream, |s| &mut s.fullscreen_on_stream),
+                ..preset("maximize", "fullscreen_on_stream")
+            },
+            // The Mac's own three-way Fullscreen, over the shared switch and a key of its own.
+            RowId::FullscreenMode => RowFacts {
+                on: &[Apple],
+                ..row("maximize")
+            },
+            RowId::AutoWake => RowFacts {
+                store: flag(|s| s.auto_wake, |s| &mut s.auto_wake),
+                ..setting("power", "auto_wake")
+            },
+            RowId::FollowOsTheme => RowFacts {
+                store: flag(|s| s.follow_os_theme, |s| &mut s.follow_os_theme),
+                ..setting("moon", "follow_os_theme")
+            },
+            RowId::Palette => RowFacts {
+                store: Store::Action,
+                ..setting("palette", "ui_palette")
+            },
+            RowId::ReduceMotion => RowFacts {
+                // Apple reads `UIAccessibility.isReduceMotionEnabled` and follows it, so the
+                // shell has nothing to ask. The others carry a row because they cannot see the
+                // OS switch.
+                on: &[Desktop, Android, WebOS, Web, Ps5],
+                store: flag(|s| s.reduce_motion, |s| &mut s.reduce_motion),
+                ..setting("eye", "reduce_motion")
+            },
+            RowId::ReduceUiResolution => RowFacts {
+                advanced: true,
+                // The weak-GPU row. On Android it also shrinks the surface; webOS's compositor
+                // already hands a 1080p buffer, so there it is the cheaper backdrop alone.
+                on: &[Android, WebOS],
+                ..setting("monitor", "reduce_ui_resolution")
+            },
+            RowId::LibraryView => setting("menu", "library_view"),
+            RowId::StartIn => setting("play", "start_in"),
+            RowId::LowLatency => RowFacts {
+                advanced: true,
+                // A MediaCodec decoder flag; nothing else has the knob.
+                on: &[Android],
+                store: Store::Extra(Extra::Bool(device_keys::LOW_LATENCY, true)),
+                ..setting("clock", "low_latency")
+            },
+            RowId::KeepAwake => RowFacts {
+                advanced: true,
+                // The clients whose streams read the switch before holding the screen awake.
+                on: &[Desktop, Android, Apple],
+                store: flag(|s| s.keep_awake, |s| &mut s.keep_awake),
+                ..setting("sun", "keep_awake")
+            },
+            RowId::SecondScreen => RowFacts {
+                // Only Android has a second screen to use (a handheld's lower panel, a
+                // half-open fold).
+                on: &[Android],
+                store: Store::Extra(Extra::Bool(device_keys::SECOND_SCREEN, true)),
+                ..setting("monitor", "second_screen")
+            },
+            RowId::PhoneRumble => RowFacts {
+                on: PHONE,
+                store: Store::Extra(Extra::Bool(device_keys::PHONE_RUMBLE, false)),
+                ..setting("activity", "rumble_on_phone")
+            },
+            RowId::PhoneGyro => RowFacts {
+                on: PHONE,
+                store: Store::Extra(Extra::Bool(device_keys::PHONE_GYRO, false)),
+                ..setting("rotate-cw", "gyro_on_phone")
+            },
+            RowId::Sc2Passthrough => RowFacts {
+                advanced: true,
+                // Apple asks before it captures a Steam Controller 2 (`sc2Capture`); Android
+                // captures one whenever it is present.
+                on: &[Apple],
+                store: Store::Extra(Extra::Bool(device_keys::SC2, true)),
+                ..setting("gamepad-2", "sc2_capture")
+            },
+            RowId::DsCapture => RowFacts {
+                advanced: true,
+                // DualSense capture: the pad reaches webOS over Bluetooth HID, not hidraw, so the
+                // concept is real there too (punktfunk-webos docs/NOTES.md).
+                on: &[Android, WebOS],
+                store: Store::Extra(Extra::Bool(device_keys::DS_CAPTURE, true)),
+                ..setting("gamepad-2", "ds_capture")
+            },
+            RowId::GamepadUi => RowFacts {
+                on: FALLBACK_UI,
+                store: Store::Extra(Extra::Bool(GAMEPAD_UI_KEY, true)),
+                ..setting("tv", "gamepad_ui_enabled")
+            },
+            RowId::GamepadUiMode => RowFacts {
+                on: FALLBACK_UI,
+                store: Store::Extra(Extra::Choice(
+                    GAMEPAD_UI_MODE_KEY,
+                    "connected",
+                    &GAMEPAD_UI_MODES,
+                )),
+                ..setting("tv", "gamepad_ui_mode")
+            },
+            RowId::BackgroundKeepAlive => RowFacts {
+                on: BACKGROUND,
+                store: Store::Extra(Extra::Bool(BACKGROUND_KEEP_ALIVE_KEY, false)),
+                ..setting("moon", "background_keep_alive")
+            },
+            RowId::BackgroundTimeout => RowFacts {
+                on: BACKGROUND,
+                ..setting("clock", "background_timeout_minutes")
+            },
+            RowId::StatsPosition => RowFacts {
+                advanced: true,
+                on: OVERLAY,
+                ..setting("panel-right", "hud_placement")
+            },
+            RowId::HostSort => RowFacts {
+                store: Store::Extra(Extra::Choice(
+                    home::HOST_SORT_KEY,
+                    "added",
+                    &home::HOST_SORTS,
+                )),
+                ..setting("grip-vertical", "host_sort")
+            },
+            RowId::HostGrouping => setting("square", "host_grouping"),
+            RowId::AudioRoute => RowFacts {
+                advanced: true,
+                on: TV_OWN,
+                store: Store::Extra(Extra::Choice(
+                    webos_keys::AUDIO_ROUTE,
+                    "software",
+                    &WEBOS_AUDIO_ROUTES,
+                )),
+                ..setting("cpu", "audio_route")
+            },
+            RowId::CursorGestures => RowFacts {
+                on: TV_OWN,
+                store: Store::Extra(Extra::Bool(webos_keys::CURSOR_GESTURES, false)),
+                ..setting("pointer", "cursor_gestures")
+            },
+            RowId::GamePicture => RowFacts {
+                advanced: true,
+                on: TV_OWN,
+                store: Store::Extra(Extra::Bool(webos_keys::GAME_PICTURE, true)),
+                ..setting("tv", "game_picture")
+            },
+            RowId::Controllers => RowFacts {
+                // A pad list: real on a TV, and on Apple its Controllers screen.
+                on: &[Android, WebOS, Apple],
+                ..action("gamepad-2")
+            },
+            RowId::Licenses => RowFacts {
+                // Every client ships third-party code. The browser build has no bundle to list.
+                on: &[Desktop, Android, WebOS, Apple, Ps5],
+                ..action("info")
+            },
+            RowId::LibrarySections => RowFacts {
+                store: Store::Action,
+                ..setting("grip-vertical", "library_sections")
+            },
+            RowId::Version => action("info"),
+            RowId::ShowAdvanced => RowFacts {
+                store: flag(|s| s.show_advanced, |s| &mut s.show_advanced),
+                ..setting("wrench", "show_advanced")
+            },
+            RowId::StatsSize => RowFacts {
+                advanced: true,
+                on: OVERLAY,
+                ..setting("chart-column", "stats_scale_pct")
+            },
+            RowId::ExitHint => RowFacts {
+                advanced: true,
+                on: OVERLAY,
+                store: flag(|s| s.exit_hint, |s| &mut s.exit_hint),
+                ..setting("log-out", "exit_hint")
+            },
+            RowId::AdvancedChanged => action("wrench"),
+            RowId::ResetSettings => RowFacts {
+                // Where the console owns the settings file. A host app keeps its own store and
+                // reset.
+                on: &[Desktop],
+                ..action("undo-2")
+            },
+        }
+    }
+}
+
 /// Rows the tabs list only under Show advanced: their default is right for nearly everyone,
 /// picking a value takes knowing how streaming works, and no first stream needs them.
 pub fn advanced(id: RowId) -> bool {
-    matches!(
-        id,
-        RowId::SmoothBuffer
-            | RowId::RenderScale
-            | RowId::Chroma444
-            | RowId::TenBitSdr
-            | RowId::Vsync
-            | RowId::AllowVrr
-            | RowId::Compositor
-            | RowId::Decoder
-            | RowId::LowLatency
-            | RowId::KeepAwake
-            | RowId::AudioFormat
-            | RowId::KeepHostAudio
-            | RowId::EchoCancel
-            | RowId::AudioRoute
-            | RowId::PadForward
-            | RowId::Pad
-            | RowId::SystemButtons
-            | RowId::PadHaptics
-            | RowId::PadSpeaker
-            | RowId::Sc2Passthrough
-            | RowId::DsCapture
-            | RowId::AdvancedStats
-            | RowId::StatsPosition
-            | RowId::StatsSize
-            | RowId::ExitHint
-            | RowId::ReduceUiResolution
-            | RowId::GamePicture
-    )
+    id.facts().advanced
 }
 
 /// `Settings::extra` keys for the rows about the device in your hand, not the host. The
@@ -410,55 +849,10 @@ impl Extra {
 impl RowId {
     /// The one stored entry behind this row, when that entry is the row's whole value.
     pub(super) fn extra(self) -> Option<Extra> {
-        Some(match self {
-            RowId::Hdr => Extra::Flag(|s| s.hdr_enabled, |s| &mut s.hdr_enabled),
-            RowId::Chroma444 => Extra::Flag(|s| s.enable_444, |s| &mut s.enable_444),
-            RowId::TenBitSdr => Extra::Flag(|s| s.ten_bit_sdr, |s| &mut s.ten_bit_sdr),
-            RowId::Vsync => Extra::Flag(|s| s.vsync, |s| &mut s.vsync),
-            RowId::AllowVrr => Extra::Flag(|s| s.allow_vrr, |s| &mut s.allow_vrr),
-            RowId::KeepHostAudio => Extra::Flag(|s| s.keep_host_audio, |s| &mut s.keep_host_audio),
-            RowId::Mic => Extra::Flag(|s| s.mic_enabled, |s| &mut s.mic_enabled),
-            RowId::EchoCancel => Extra::Flag(|s| s.echo_cancel, |s| &mut s.echo_cancel),
-            RowId::PadForward => {
-                Extra::Flag(|s| s.gamepad_forwarding, |s| &mut s.gamepad_forwarding)
-            }
-            RowId::PadRumble => Extra::Flag(|s| s.pad_rumble, |s| &mut s.pad_rumble),
-            RowId::PadHaptics => Extra::Flag(|s| s.pad_haptics, |s| &mut s.pad_haptics),
-            RowId::InvertScroll => Extra::Flag(|s| s.invert_scroll, |s| &mut s.invert_scroll),
-            RowId::InhibitShortcuts => {
-                Extra::Flag(|s| s.inhibit_shortcuts, |s| &mut s.inhibit_shortcuts)
-            }
-            RowId::AdvancedStats => Extra::Flag(|s| s.advanced_stats, |s| &mut s.advanced_stats),
-            RowId::FollowOsTheme => Extra::Flag(|s| s.follow_os_theme, |s| &mut s.follow_os_theme),
-            RowId::ReduceMotion => Extra::Flag(|s| s.reduce_motion, |s| &mut s.reduce_motion),
-            RowId::Fullscreen => {
-                Extra::Flag(|s| s.fullscreen_on_stream, |s| &mut s.fullscreen_on_stream)
-            }
-            RowId::AutoWake => Extra::Flag(|s| s.auto_wake, |s| &mut s.auto_wake),
-            RowId::ExitHint => Extra::Flag(|s| s.exit_hint, |s| &mut s.exit_hint),
-            RowId::KeepAwake => Extra::Flag(|s| s.keep_awake, |s| &mut s.keep_awake),
-            RowId::ShowAdvanced => Extra::Flag(|s| s.show_advanced, |s| &mut s.show_advanced),
-            RowId::LowLatency => Extra::Bool(device_keys::LOW_LATENCY, true),
-            RowId::SecondScreen => Extra::Bool(device_keys::SECOND_SCREEN, true),
-            RowId::PhoneRumble => Extra::Bool(device_keys::PHONE_RUMBLE, false),
-            RowId::PhoneGyro => Extra::Bool(device_keys::PHONE_GYRO, false),
-            RowId::Sc2Passthrough => Extra::Bool(device_keys::SC2, true),
-            RowId::DsCapture => Extra::Bool(device_keys::DS_CAPTURE, true),
-            RowId::SpatialAudio => Extra::Bool(device_keys::SPATIAL_AUDIO, true),
-            RowId::CursorGestures => Extra::Bool(webos_keys::CURSOR_GESTURES, false),
-            RowId::GamePicture => Extra::Bool(webos_keys::GAME_PICTURE, true),
-            RowId::GamepadUi => Extra::Bool(GAMEPAD_UI_KEY, true),
-            RowId::BackgroundKeepAlive => Extra::Bool(BACKGROUND_KEEP_ALIVE_KEY, false),
-            RowId::AudioRoute => {
-                Extra::Choice(webos_keys::AUDIO_ROUTE, "software", &WEBOS_AUDIO_ROUTES)
-            }
-            RowId::HostSort => Extra::Choice(home::HOST_SORT_KEY, "added", &home::HOST_SORTS),
-            RowId::Screen => Extra::Choice(device_keys::SCREEN, "flat", &SCREENS),
-            RowId::GamepadUiMode => {
-                Extra::Choice(GAMEPAD_UI_MODE_KEY, "connected", &GAMEPAD_UI_MODES)
-            }
-            _ => return None,
-        })
+        match self.facts().store {
+            Store::Extra(extra) => Some(extra),
+            _ => None,
+        }
     }
 
     /// A switch row's stored value, its default when unwritten.
@@ -895,102 +1289,8 @@ const SYSTEM_BUTTONS: [(&str, Label); 3] = [
 ///
 /// [`TABS`] is the union so a setting sits under the same word on every client.
 /// A concept the platform does not have is absent, never a no-op control.
-pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
-    use crate::platform::Platform;
-    // Rows name the platforms that OFFER them. "Everything except the other one's rows" is
-    // well defined for two platforms and ambiguous for three: a new host would inherit every
-    // row nobody weighed it against. Unlisted here means universal. A platform that runs
-    // another's page or title reads that one's lists (`PlatformFacts::rows_like`).
-    use Platform::{Android, Apple, Desktop, Ps5, WebOS};
-    let on: &[Platform] = match id {
-        // Phone sensors: hardware a TV does not have. Apple keeps them for the iPhone and
-        // iPad (`rumbleOnDevice`, `gyroFromDevice`); an Apple TV has no sensor to report.
-        RowId::PhoneRumble | RowId::PhoneGyro => &[Android, Apple],
-        // Apple asks before it captures a Steam Controller 2 (`sc2Capture`); Android captures
-        // one whenever it is present.
-        RowId::Sc2Passthrough => &[Apple],
-        // A room to place the sound and the picture in: the Vision Pro alone (`row_applies`).
-        RowId::SpatialAudio | RowId::Screen => &[Apple],
-        // The weak-GPU row. On Android it also shrinks the surface; webOS's compositor
-        // already hands a 1080p buffer, so there it is the cheaper backdrop alone.
-        RowId::ReduceUiResolution => &[Android, WebOS],
-        // A MediaCodec decoder flag; nothing else has the knob.
-        RowId::LowLatency => &[Android],
-        // The clients whose streams read the switch before holding the screen awake.
-        RowId::KeepAwake => &[Desktop, Android, Apple],
-        // Only Android has a second screen to use (a handheld's lower panel, a half-open fold).
-        RowId::SecondScreen => &[Android],
-        // The clients whose presenters place the picture through `video_fit`.
-        RowId::VideoFit => &[Desktop, Android, Apple],
-        // The clients that open a window per monitor; Apple's is the Mac (`row_applies`).
-        RowId::Screens => &[Desktop, Apple],
-        // Every client's dial sends a preset's screen wish.
-        RowId::HostScreen => &Platform::ALL,
-        // The clients whose dial sends `pyrowave_bpp`.
-        RowId::PyroWaveQuality => &[Desktop, Android, Apple, Ps5],
-        // Offered wherever there is a second UI to fall back to: Android's touch home,
-        // webOS's cursor shell. `row_applies` still needs `fallback_ui` from the host.
-        RowId::GamepadUi | RowId::GamepadUiMode => &[Android, WebOS, Apple],
-        // A pad list: real on a TV, and on Apple its Controllers screen.
-        RowId::Controllers => &[Android, WebOS, Apple],
-        // Apps a phone or TV can put in the background; `row_applies` drops the Mac.
-        RowId::BackgroundKeepAlive | RowId::BackgroundTimeout => &[Android, Apple],
-        // The clients whose overlays place and size the statistics by these keys, and draw the
-        // exit hint.
-        RowId::StatsPosition | RowId::StatsSize | RowId::ExitHint => {
-            &[Desktop, Android, Apple, WebOS]
-        }
-        // The webOS session never reads these; its TV builds its own session from a few keys.
-        RowId::RenderScale
-        | RowId::AudioFormat
-        | RowId::KeepHostAudio
-        | RowId::Mic
-        | RowId::EchoCancel
-        | RowId::PadForward
-        | RowId::SystemButtons
-        | RowId::Touch => &[Desktop, Android, Apple, Platform::Web],
-        // DualSense voice coils and speaker: no Apple or browser client plays them.
-        RowId::PadHaptics | RowId::PadSpeaker => &[Desktop, Android, WebOS],
-        // The clients whose rumble paths read the switch.
-        RowId::PadRumble => &[Desktop, Android, Apple],
-        // Every client binds something mid-stream: keys, chords, or a remote's colour buttons.
-        RowId::ShortcutsPage => &Platform::ALL,
-        // Every client ships third-party code. The browser build has no bundle to list.
-        RowId::Licenses => &[Desktop, Android, WebOS, Apple, Ps5],
-        // DualSense capture — the pad reaches webOS over Bluetooth HID, not hidraw, so the
-        // concept is real there too (punktfunk-webos docs/NOTES.md).
-        RowId::DsCapture => &[Android, WebOS],
-        // Apple reads `UIAccessibility.isReduceMotionEnabled` and follows it, so the shell has
-        // nothing to ask. The others carry a row because they cannot see the OS switch.
-        RowId::ReduceMotion => &[Desktop, Android, WebOS, Platform::Web, Ps5],
-        // Which pad is player 1 — a question only a client that can narrow forwarding to one pad
-        // has to answer. Android's router, webOS's slot table and the browser's Gamepad API give
-        // every controller its own wire slot, so there is nothing to pick.
-        RowId::Pad => &[Desktop],
-        // That client's own audio plane, its remote's missing second button, and the panel's
-        // own picture mode.
-        RowId::AudioRoute | RowId::CursorGestures | RowId::GamePicture => &[WebOS],
-        RowId::FullscreenMode => &[Apple],
-        // Where the console owns the settings file. A host app keeps its own store and reset.
-        RowId::ResetSettings => &[Desktop],
-        // Main10 at BT.709 asks nothing of the panel, and MediaCodec and NDL both decode it from
-        // the SPS.
-        RowId::TenBitSdr => &[Desktop, Android, WebOS, Apple, Ps5],
-        // The PS5 and Switch titles read no mouse.
-        RowId::Mouse | RowId::InvertScroll => &[Desktop, Android, WebOS, Platform::Web, Apple],
-        // VideoToolbox and the Metal wavelet path follow the codec, so Apple picks no decoder
-        // either. The TV decodes through NDL and the browser through WebCodecs.
-        RowId::Decoder => &[Desktop],
-        // Chroma and the window-manager knobs: the TV has no window manager and the browser
-        // binds no system chord, while Android pins a fixed mode on purpose (`allow_vrr`).
-        RowId::Chroma444
-        | RowId::Vsync
-        | RowId::AllowVrr
-        | RowId::Fullscreen
-        | RowId::InhibitShortcuts => &[Desktop, Apple],
-        _ => &Platform::ALL,
-    };
-    on.contains(&platform.facts().rows_like)
+pub fn row_on(id: RowId, platform: Platform) -> bool {
+    id.facts().on.contains(&platform.facts().rows_like)
 }
 
 /// The codec setting is PyroWave on a device that decodes it and dials its quality: the
@@ -1171,67 +1471,7 @@ fn host_override(id: RowId, ctx: &Ctx) -> Option<(String, String, String)> {
 
 /// The row's Lucide mark.
 pub(super) fn row_icon(id: RowId) -> &'static str {
-    match id {
-        RowId::Aspect | RowId::RenderScale | RowId::Fullscreen | RowId::FullscreenMode => {
-            "maximize"
-        }
-        RowId::Resolution | RowId::CustomSize | RowId::ReduceUiResolution => "monitor",
-        RowId::Refresh | RowId::Vsync | RowId::AllowVrr => "refresh-cw",
-        RowId::Bitrate
-        | RowId::PyroWaveQuality
-        | RowId::PadRumble
-        | RowId::PadHaptics
-        | RowId::PhoneRumble => "activity",
-        RowId::VideoFit => "square",
-        RowId::Compositor => "panel-right",
-        RowId::Codec => "film",
-        RowId::Hdr | RowId::KeepAwake => "sun",
-        RowId::GamePicture => "tv",
-        RowId::PresentPriority | RowId::SmoothBuffer | RowId::LowLatency => "clock",
-        RowId::Decoder | RowId::AudioRoute => "cpu",
-        RowId::Chroma444 | RowId::TenBitSdr => "eye",
-        RowId::Audio
-        | RowId::AudioFormat
-        | RowId::KeepHostAudio
-        | RowId::PadSpeaker
-        | RowId::SpatialAudio => "volume-2",
-        RowId::Mic => "mic",
-        RowId::EchoCancel => "mic-off",
-        RowId::PadForward
-        | RowId::Pad
-        | RowId::PadType
-        | RowId::Sc2Passthrough
-        | RowId::DsCapture
-        | RowId::Controllers => "gamepad-2",
-        RowId::SystemButtons => "house",
-        RowId::PhoneGyro => "rotate-cw",
-        RowId::SecondScreen | RowId::Screen | RowId::Screens | RowId::HostScreen => "monitor",
-        RowId::Touch | RowId::CursorGestures => "pointer",
-        RowId::Mouse => "mouse",
-        RowId::QuickActions => "ellipsis",
-        RowId::InvertScroll => "undo-2",
-        RowId::InhibitShortcuts | RowId::ShortcutsPage => "keyboard",
-        RowId::FollowOsTheme => "moon",
-        RowId::Palette => "palette",
-        RowId::LibrarySections => "grip-vertical",
-        RowId::LibraryView => "menu",
-        RowId::StartIn => "play",
-        RowId::GamepadUi | RowId::GamepadUiMode => "tv",
-        RowId::Stats | RowId::AdvancedStats => "chart-column",
-        RowId::StatsPosition => "panel-right",
-        RowId::HostSort => "grip-vertical",
-        RowId::HostGrouping => "square",
-        RowId::BackgroundKeepAlive => "moon",
-        RowId::BackgroundTimeout => "clock",
-        RowId::ReduceMotion => "eye",
-        RowId::AutoWake => "power",
-        RowId::Version | RowId::Licenses => "info",
-        RowId::ShowAdvanced | RowId::AdvancedChanged => "wrench",
-        RowId::StatsSize => "chart-column",
-        RowId::ExitHint => "log-out",
-        RowId::ResetSettings => "undo-2",
-        RowId::Preset(_) | RowId::NewPreset => "settings",
-    }
+    id.facts().icon
 }
 
 /// The first known host whose bound preset, or one bound to a title, overrides `id`:
@@ -1259,42 +1499,8 @@ fn preset_override<'a>(
 /// The overlay field a preset stores for this row, by its serialised name
 /// ([`SettingsOverlay::clear`]); `None` for a row no preset carries.
 pub(crate) fn preset_field(id: RowId) -> Option<&'static str> {
-    Some(match id {
-        RowId::Resolution | RowId::Aspect => "resolution",
-        RowId::Refresh => "refresh_hz",
-        RowId::RenderScale => "render_scale",
-        RowId::VideoFit => "video_fit",
-        RowId::Screens => "screens",
-        RowId::HostScreen => "host_screen",
-        RowId::Bitrate => "bitrate_kbps",
-        RowId::PyroWaveQuality => "pyrowave_bpp",
-        RowId::Compositor => "compositor",
-        RowId::Codec => "codec",
-        RowId::Hdr => "hdr_enabled",
-        RowId::Chroma444 => "enable_444",
-        RowId::TenBitSdr => "ten_bit_sdr",
-        RowId::PresentPriority => "present_priority",
-        RowId::SmoothBuffer => "smooth_buffer",
-        RowId::Vsync => "vsync",
-        RowId::AllowVrr => "allow_vrr",
-        RowId::Audio => "audio_channels",
-        RowId::AudioFormat => "audio_format",
-        RowId::KeepHostAudio => "keep_host_audio",
-        RowId::Mic => "mic_enabled",
-        RowId::EchoCancel => "echo_cancel",
-        RowId::PadForward => "gamepad_forwarding",
-        RowId::PadType => "gamepad",
-        RowId::SystemButtons => "system_buttons",
-        RowId::Touch => "touch_mode",
-        RowId::Mouse => "mouse_mode",
-        RowId::InvertScroll => "invert_scroll",
-        RowId::InhibitShortcuts => "inhibit_shortcuts",
-        RowId::QuickActions => "overlay_actions",
-        RowId::ShortcutsPage => "shortcuts",
-        RowId::Stats => "stats_verbosity",
-        RowId::Fullscreen => "fullscreen_on_stream",
-        _ => return None,
-    })
+    let facts = id.facts();
+    facts.key.filter(|_| facts.preset)
 }
 
 /// The Host screen row's choices at `s`'s value, over each host the console shows that has
@@ -1911,21 +2117,25 @@ fn audio_format_label(value: &str) -> &'static str {
 }
 
 /// Step (`wrap=false`, clamp; `None` = boundary) or cycle (`wrap=true`).
-/// Toggles: left = off, right = on. A no-op is a boundary.
+/// Toggles: left = off, right = on. A no-op is a boundary. An action row acts in
+/// `SettingsScreen::apply_row`, so here it is a boundary too.
 pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
-    if !row_enabled(id, ctx.settings) {
+    // The HDR yes comes through the question, never a step: `allow_hdr_without_headroom`.
+    if !row_enabled(id, ctx.settings) || (id == RowId::Hdr && hdr_asks_first(ctx)) {
         return false;
+    }
+    match id.facts().store {
+        Store::Extra(extra) => return extra.step(ctx.settings, delta, wrap).is_some(),
+        Store::Action => return false,
+        Store::Own => {}
     }
     let platform = ctx.device.platform;
     let fams = families(ctx.device.screen);
     let window = has_window(ctx.device);
     let pyrowave = pyrowave_rate(ctx);
-    let hdr_asks = hdr_asks_first(ctx);
     let hosts = ctx.hosts;
     let s = &mut *ctx.settings;
     match id {
-        // The yes comes through the question, never a step: `allow_hdr_without_headroom`.
-        RowId::Hdr if hdr_asks => None,
         RowId::Resolution => {
             // Native, Native (safe area) on Android, Match window where there is a window, the
             // current family's sizes, then a typed size while one is stored. The policies before
@@ -2123,42 +2333,6 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
                 s.fullscreen_on_stream = i == 1;
             }
         }),
-        RowId::LowLatency
-        | RowId::KeepAwake
-        | RowId::Hdr
-        | RowId::Chroma444
-        | RowId::TenBitSdr
-        | RowId::Vsync
-        | RowId::AllowVrr
-        | RowId::KeepHostAudio
-        | RowId::Mic
-        | RowId::EchoCancel
-        | RowId::SpatialAudio
-        | RowId::PadForward
-        | RowId::PadRumble
-        | RowId::PadHaptics
-        | RowId::InvertScroll
-        | RowId::InhibitShortcuts
-        | RowId::AdvancedStats
-        | RowId::FollowOsTheme
-        | RowId::ReduceMotion
-        | RowId::Fullscreen
-        | RowId::AutoWake
-        | RowId::ExitHint
-        | RowId::ShowAdvanced
-        | RowId::SecondScreen
-        | RowId::PhoneRumble
-        | RowId::PhoneGyro
-        | RowId::Sc2Passthrough
-        | RowId::DsCapture
-        | RowId::CursorGestures
-        | RowId::GamePicture
-        | RowId::AudioRoute
-        | RowId::GamepadUi
-        | RowId::BackgroundKeepAlive
-        | RowId::HostSort
-        | RowId::Screen
-        | RowId::GamepadUiMode => id.extra().and_then(|e| e.step(s, delta, wrap)),
         RowId::StatsPosition => {
             let at = HudCorner::ALL
                 .iter()
@@ -2192,19 +2366,9 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
                 );
             })
         }
-        // Navigation rows: handled in `apply_row` before the settings path.
-        RowId::Preset(_)
-        | RowId::NewPreset
-        | RowId::Controllers
-        | RowId::AdvancedChanged
-        | RowId::ShortcutsPage
-        | RowId::Licenses
-        | RowId::CustomSize
-        | RowId::ResetSettings
-        | RowId::QuickActions
-        | RowId::LibrarySections
-        | RowId::Palette
-        | RowId::Version => None,
+        // Extra and action rows returned above. `every_own_row_has_its_step` steps every other
+        // row, so one missing its arm fails there.
+        _ => unreachable!("{id:?} has no step"),
     }
     .is_some()
 }
