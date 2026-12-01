@@ -464,6 +464,7 @@ impl Service {
                     wake_cancel: None,
                     woken: WokenSlot::default(),
                     pair_gen: Arc::new(AtomicU64::new(0)),
+                    pair_cancel: None,
                     rescan: None,
                     stores: Stores::default(),
                     learn_due: true,
@@ -509,6 +510,8 @@ struct ServiceState {
     /// Bumped per pairing. A ceremony the player left still persists, but only the
     /// newest one writes the shared phase.
     pair_gen: Arc<AtomicU64>,
+    /// The newest pairing's request and the flag that withdraws it.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Forces the mDNS browse to re-query. Installed by `run`; `None` before it starts.
     rescan: Option<discovery::Rescan>,
     stores: Stores,
@@ -802,7 +805,7 @@ impl ServiceState {
                 req,
             } => {
                 let at = self.listed_at(&addr, port);
-                self.run_pairing(req, trust::pair_error_message, move |id| {
+                self.run_pairing(req, trust::pair_error_message, move |id, _| {
                     trust::pair_and_save(&at, id, &pin, &device_name)
                 })
             }
@@ -819,9 +822,16 @@ impl ServiceState {
                 else {
                     return;
                 };
-                self.run_pairing(req, trust::access_error_message, move |id| {
-                    trust::request_access_and_save(&host, id, &device_name, None)
+                self.run_pairing(req, trust::access_error_message, move |id, cancel| {
+                    trust::request_access_and_save(&host, id, &device_name, Some(cancel))
                 })
+            }
+            // The Pair screen closed as it sent this, so the failure the withdrawal ends in
+            // lands on no screen.
+            ConsoleCmd::CancelPair { req } => {
+                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
             }
             ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
             ConsoleCmd::UpdateHost {
@@ -1366,15 +1376,20 @@ impl ServiceState {
 
     /// Run one pairing (`ask`: the PIN ceremony or a request access, each with its save) on
     /// its own thread and report it under `req` as Busy, then Paired or Failed. A later
-    /// pairing makes this answer stale.
+    /// pairing makes this answer stale. `ask` gets the flag a `CancelPair` under `req` sets.
     fn run_pairing(
         &mut self,
         req: RequestKey,
         wording: fn(&punktfunk_core::PunktfunkError) -> String,
-        ask: impl FnOnce(&(String, String)) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
+        ask: impl FnOnce(
+                &(String, String),
+                Arc<AtomicBool>,
+            ) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
             + Send
             + 'static,
     ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pair_cancel = Some((req.clone(), cancel.clone()));
         let console = self.console.clone();
         let say = move |phase| {
             console.set_pair(PairStatus {
@@ -1390,7 +1405,7 @@ impl ServiceState {
             .name("punktfunk-pair".into())
             .spawn(move || {
                 let current = || pair_gen.load(Ordering::SeqCst) == generation;
-                match ask(&identity) {
+                match ask(&identity, cancel) {
                     Ok(paired) => {
                         if !current() {
                             return;

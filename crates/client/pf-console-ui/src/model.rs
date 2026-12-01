@@ -709,6 +709,12 @@ pub enum ConsoleCmd {
         device_name: String,
         req: RequestKey,
     },
+    /// Withdraw the [`Self::RequestAccess`] sent under `req`, which still waits. A host that
+    /// can closes it: the host's operator is no longer asked, and an approval that still comes
+    /// is not saved. A host that can't lets it run on. The Pair screen has closed already.
+    CancelPair {
+        req: RequestKey,
+    },
     /// Upload the log ring to this paired host's management API. Same transport as
     /// [`Self::FetchLibrary`]; the result is a notice toast. For platforms whose own
     /// logs are unreachable.

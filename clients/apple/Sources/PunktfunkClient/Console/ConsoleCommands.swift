@@ -49,6 +49,9 @@ extension ConsoleModel {
                 addr: a["addr"] as? String ?? "", port: port(a["port"]),
                 fpHex: a["fp_hex"] as? String ?? "",
                 deviceName: a["device_name"] as? String ?? "", req: a["req"] ?? ConsoleJSON.unasked)
+        case .cancelPair:
+            // The native request takes no cancel flag: it runs on, and its answer still pins.
+            break
         case .sendLogs:
             sendLogs(fp: a["fp_hex"] as? String ?? "", addr: a["addr"] as? String ?? "")
         case .saveHost:

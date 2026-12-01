@@ -83,7 +83,8 @@ public final class ConsoleBridge {
     /// so a case here is a case it handles; a test holds this list to the shared vectors.
     public enum Command: String, CaseIterable {
         case fetchLibrary = "FetchLibrary", refreshRunning = "RefreshRunning"
-        case pair = "Pair", requestAccess = "RequestAccess", sendLogs = "SendLogs"
+        case pair = "Pair", requestAccess = "RequestAccess", cancelPair = "CancelPair"
+        case sendLogs = "SendLogs"
         case speedTest = "SpeedTest", saveHost = "SaveHost", updateHost = "UpdateHost"
         case forgetHost = "ForgetHost", wake = "Wake", cancelWake = "CancelWake"
         case probe = "Probe", setPin = "SetPin", fetchProfiles = "FetchProfiles"

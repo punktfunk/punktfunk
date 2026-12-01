@@ -487,6 +487,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         wake_cancel: None,
         woken: WokenSlot::default(),
         pair_gen: Arc::default(),
+        pair_cancel: None,
         rescan: None,
         stores: Stores::default(),
         learn_due: false,
@@ -640,6 +641,36 @@ fn a_library_fetch_a_newer_fetch_outlived_writes_nothing() {
             a.clone(),
         )
     });
+}
+
+/// A `CancelPair` sets the withdraw flag of the pairing sent under its key, and no other's.
+#[test]
+fn a_cancel_withdraws_only_its_own_pairing() {
+    let library = LibraryShared::default();
+    let mut svc = service(&library);
+    let at = |epoch| RequestKey {
+        host: fp('a'),
+        epoch,
+    };
+    let (withdrawn, heard) = std::sync::mpsc::channel();
+    svc.run_pairing(at(1), trust::access_error_message, move |_, cancel| {
+        while !cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        withdrawn.send(()).unwrap();
+        Err(punktfunk_core::PunktfunkError::Timeout)
+    });
+    svc.handle(ConsoleCmd::CancelPair { req: at(2) });
+    let wait = Duration::from_millis(200);
+    assert!(
+        heard.recv_timeout(wait).is_err(),
+        "another request's cancel"
+    );
+    svc.handle(ConsoleCmd::CancelPair { req: at(1) });
+    let wait = Duration::from_secs(10);
+    heard
+        .recv_timeout(wait)
+        .expect("its own cancel withdraws it");
 }
 
 /// Where the console opens: an explicit target opens its library when paired and Home seeded

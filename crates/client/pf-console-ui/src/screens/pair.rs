@@ -321,7 +321,11 @@ impl ScreenView for PairScreen {
         }
 
         if ev == MenuEvent::Back {
-            // Leave is fine mid-ceremony: success still pins and toasts globally.
+            // Back withdraws a request that waits on the host's operator. A PIN ceremony runs
+            // on: the host ends it on its own, and a success still pins and toasts globally.
+            if let Some(req) = self.req.clone().filter(|_| self.busy && self.requesting) {
+                fx.cmds.push(ConsoleCmd::CancelPair { req });
+            }
             fx.pop();
             return None;
         }
@@ -584,6 +588,48 @@ mod tests {
             s.apply_phase(&PairPhase::Failed("Wrong PIN".into()));
             assert!(s.roles() == before, "{offer:?}");
         }
+    }
+
+    /// Back on a request that waits on the host's operator takes it back, once, under the
+    /// request's own key. Back on an idle screen or over a PIN ceremony sends nothing. Each
+    /// Back closes the screen.
+    #[test]
+    fn back_takes_a_waiting_request_back() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut back = |cursor: Option<usize>| {
+            let mut s = PairScreen::new(&host, "deck", Offer::Any);
+            s.pin = "1234".into();
+            let mut sent = Vec::new();
+            if let Some(cursor) = cursor {
+                s.list.cursor = cursor;
+                let mut fx = Outbox::default();
+                s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+                sent = fx.cmds;
+                assert!(s.busy);
+            }
+            let mut fx = Outbox::default();
+            s.menu(MenuEvent::Back, &mut ctx, &mut fx);
+            assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
+            (sent, fx.cmds)
+        };
+
+        let (sent, cmds) = back(Some(0));
+        let Some(ConsoleCmd::RequestAccess { req, .. }) = sent.first() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(cmds, [ConsoleCmd::CancelPair { req: req.clone() }]);
+
+        assert_eq!(back(None).1, [], "an idle screen");
+        let (sent, cmds) = back(Some(3));
+        assert!(
+            matches!(sent.first(), Some(ConsoleCmd::Pair { .. })),
+            "{sent:?}"
+        );
+        assert_eq!(cmds, [], "a PIN ceremony");
     }
 
     #[test]

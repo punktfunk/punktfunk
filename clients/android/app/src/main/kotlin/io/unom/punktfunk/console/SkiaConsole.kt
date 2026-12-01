@@ -1063,8 +1063,11 @@ object SkiaConsole {
         "PadAction" to { c -> state.now { onPadAction }?.invoke(c.optString("action"), c.optString("pad_key")) },
     )
 
-    /** `ConsoleCmd`s this shell drops: it raises no prompt, so no `PromptAnswer` comes back. */
-    internal val ignoredCommands = setOf("PromptAnswer")
+    /**
+     * `ConsoleCmd`s this shell drops. It raises no prompt, so no `PromptAnswer` comes back. The
+     * native request takes no cancel flag, so a `CancelPair`'s request runs on and still pins.
+     */
+    internal val ignoredCommands = setOf("PromptAnswer", "CancelPair")
 
     /**
      * The stream port of the saved host [fp] pins, where its management API answers without TCP.
