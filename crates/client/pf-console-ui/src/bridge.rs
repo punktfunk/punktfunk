@@ -797,6 +797,48 @@ mod tests {
         assert_eq!(opts.languages, ["de-AT", "en"]);
     }
 
+    /// The device the shell holds after a host's create JSON.
+    fn device_of(create: serde_json::Value) -> crate::screens::Device {
+        let o: CreateOptions = serde_json::from_value(create).unwrap();
+        let opts = o.into_console(Platform::Android).0;
+        let (console, library) = (
+            crate::ConsoleShared::default(),
+            crate::LibraryShared::default(),
+        );
+        let home = vec![crate::screens::Screen::Home(
+            crate::screens::home::HomeScreen::new(),
+        )];
+        let bus = crate::ConsoleBus::default();
+        (crate::shell::Shell::new(console, library, bus, opts, home).unwrap()).device
+    }
+
+    /// The vectors' create sample lands on the shell's device whole. A key left out claims
+    /// nothing but AV1, and a screen sent without its safe area is safe whole.
+    #[test]
+    fn a_create_request_describes_the_device() {
+        let d = device_of(vectors()["create"].clone());
+        assert_eq!(d.platform, Platform::Android);
+        assert_eq!(
+            (d.name.as_str(), d.code.as_deref()),
+            ("Pixel", Some("K7Q-4M2"))
+        );
+        assert_eq!(d.version, crate::VERSION);
+        let screen = |full, safe| Some(DeviceScreen { full, safe });
+        assert_eq!(d.screen, screen((2400, 1080), (2320, 1080)));
+        assert!(d.native_mode.is_none());
+        assert!(d.tv && d.spatial && d.fallback_ui && d.system_keyboard && d.hides);
+        assert!(d.pyrowave_ok && !d.av1_ok && d.hdr_no_headroom);
+
+        let mut bare =
+            serde_json::json!({"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}});
+        let d = device_of(bare.clone());
+        assert!(d.av1_ok && d.code.is_none() && d.screen.is_none());
+        assert!(!(d.tv || d.spatial || d.fallback_ui || d.system_keyboard || d.hides));
+        assert!(!(d.pyrowave_ok || d.hdr_no_headroom));
+        bare["screen"] = serde_json::json!([2400, 1080]);
+        assert_eq!(device_of(bare).screen, screen((2400, 1080), (2400, 1080)));
+    }
+
     #[test]
     fn a_pair_key_enters_on_the_pair_screen() {
         let row = r#"{"key": "aa", "name": "Desk", "addr": "10.0.0.5", "port": 47989,

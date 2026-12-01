@@ -1,5 +1,7 @@
 {
   "$comment": "The console bridge's JSON (pf-console-ui bridge.rs), pinned by pf-console-ui bridge::tests, the Kotlin ConsoleBridgeVectorTest and the Swift ConsoleJSONTests and ConsoleCommandTests. Hand-written: this file is the contract, not what serde emits today. A new ConsoleCmd variant or pushed shape adds a sample here.",
+  "create": {"device_name": "Pixel", "device_code": "K7Q-4M2", "gpu_cache_bytes": 100663296, "fallback_ui": true, "tv": true, "system_keyboard": true, "spatial": true, "av1_ok": false, "pyrowave_ok": true, "hdr_no_headroom": true, "hides": true, "profiles": true, "prompts_unlock": true, "settings": {}, "screen": [2400, 1080], "safe_area": [2320, 1080], "languages": ["de-AT", "en"]},
+  "$create": "What a host hands at create (bridge::CreateOptions), every device key off its default. screen and safe_area are landscape [w, h]; a host on a TV sends neither.",
   "commands": [
     {"FetchLibrary": {"addr": "10.0.0.2", "port": 9777, "mgmt": 47990, "fp_hex": "ab12", "req": {"host": "ab12", "epoch": 3}}},
     {"RefreshRunning": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12"}},
