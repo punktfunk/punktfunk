@@ -737,7 +737,7 @@ fn local_link() -> punktfunk_core::transport::LinkFacts {
 
 /// A window the stream can follow (Match window): the desktops, the browser, and every Apple
 /// device but the TV.
-fn has_window(device: &crate::screens::Device) -> bool {
+pub(super) fn has_window(device: &crate::screens::Device) -> bool {
     use crate::platform::Platform;
     match device.platform {
         Platform::Desktop | Platform::Web | Platform::Tizen => true,
@@ -760,7 +760,10 @@ fn custom_size(
 }
 
 /// Android's Native (safe area) resolution. The flag only counts on a native size.
-fn safe_area(s: &pf_client_core::trust::Settings, platform: crate::platform::Platform) -> bool {
+pub(super) fn safe_area(
+    s: &pf_client_core::trust::Settings,
+    platform: crate::platform::Platform,
+) -> bool {
     platform == crate::platform::Platform::Android
         && s.width == 0
         && !s.match_window
@@ -902,7 +905,7 @@ pub(super) const PAD_TYPES: [(&str, Label); 7] = [
 ];
 /// The pad types `platform` can ask a host for. The TV, PS5 and Switch clients map Xbox 360,
 /// Steam Deck and Steam Controller 2 to Automatic, so their rows do not offer them.
-fn pad_types(platform: crate::platform::Platform) -> Vec<(&'static str, Label)> {
+pub(super) fn pad_types(platform: crate::platform::Platform) -> Vec<(&'static str, Label)> {
     use crate::platform::Platform;
     PAD_TYPES
         .iter()
@@ -1102,7 +1105,7 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
 
 /// The settings a fresh install starts with on this platform: the shared defaults, and the
 /// few this platform's own app starts elsewhere.
-fn fresh_settings(device: &crate::screens::Device) -> pf_client_core::trust::Settings {
+pub(super) fn fresh_settings(device: &crate::screens::Device) -> pf_client_core::trust::Settings {
     use crate::platform::Platform;
     let mut s = pf_client_core::trust::Settings::default();
     match device.platform {

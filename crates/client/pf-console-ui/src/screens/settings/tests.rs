@@ -2683,3 +2683,5 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
         [crate::model::ConsoleCmd::SavePreset { .. }]
     ));
 }
+
+mod platforms;

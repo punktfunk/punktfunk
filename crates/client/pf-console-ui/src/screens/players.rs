@@ -94,7 +94,7 @@ pub(crate) const PASSTHROUGH: [(PadAction, Text, Text); 4] = {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Target {
+pub(super) enum Target {
     Pad(usize),
     /// The inert card that stands in for no pads, so the row is never empty.
     NoPads,
@@ -111,7 +111,7 @@ pub(super) fn can_test(platform: Platform) -> bool {
     !matches!(platform, Platform::Web | Platform::Tizen)
 }
 
-fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
+pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     let mut all: Vec<Target> = if ctx.pads.is_empty() {
         vec![Target::NoPads]
     } else {
@@ -137,7 +137,7 @@ fn target_id(t: Target, pads: &[PadInfo]) -> Id {
 }
 
 /// Only a host with a device handle can pulse a motor.
-fn can_rumble(pad: &PadInfo, platform: Platform) -> bool {
+pub(super) fn can_rumble(pad: &PadInfo, platform: Platform) -> bool {
     pad.rumble && matches!(platform, Platform::Android | Platform::Apple)
 }
 

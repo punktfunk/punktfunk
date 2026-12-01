@@ -731,6 +731,29 @@ mod glyph_style_tests {
         );
     }
 
+    /// Which platforms' devices have a Back button, in [`Platform::ALL`]'s order.
+    #[test]
+    fn each_platform_has_a_back_button_or_not() {
+        let back = |tv| {
+            Platform::ALL
+                .map(|platform| {
+                    let device = crate::screens::Device {
+                        platform,
+                        tv,
+                        ..crate::screens::Device::test()
+                    };
+                    if no_back_button(&device) {
+                        "no"
+                    } else {
+                        "yes"
+                    }
+                })
+                .join(" ")
+        };
+        assert_eq!(back(false), "yes yes yes yes no yes yes yes");
+        assert_eq!(back(true), "yes yes yes yes yes yes yes yes", "on a TV");
+    }
+
     /// Last input source wins; an unplugged pad falls back to the platform key device.
     #[test]
     fn the_legend_follows_what_drives() {

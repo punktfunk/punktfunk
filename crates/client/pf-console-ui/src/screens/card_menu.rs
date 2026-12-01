@@ -2235,6 +2235,88 @@ mod tests {
         assert!(!offers(true, Platform::Switch));
     }
 
+    /// Each platform's answer at the menu's gates, a column per platform in
+    /// [`Platform::ALL`]'s order.
+    #[test]
+    fn each_platform_answers_at_the_menus_gates() {
+        let game_card = || {
+            CardMenu::on(
+                CardMenu::for_game(&host(), &game(), None).subject,
+                Mode::Details,
+            )
+        };
+        let offers = |a: Action, tv: bool| {
+            let cells: Vec<&str> = Platform::ALL
+                .into_iter()
+                .map(|platform| {
+                    let device = Device {
+                        tv,
+                        platform,
+                        ..Device::test()
+                    };
+                    let tabs = details(&host()).sections(crate::store::file_store()).len();
+                    let mut all: Vec<Action> = (0..tabs)
+                        .flat_map(|tab| {
+                            let menu = CardMenu {
+                                tab,
+                                ..details(&host())
+                            };
+                            rows_on(&menu, &device)
+                        })
+                        .collect();
+                    all.extend(rows_on(&game_card(), &device));
+                    if all.contains(&a) {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                })
+                .collect();
+            cells.join(" ")
+        };
+        let check = Platform::ALL.map(|platform| {
+            fake_home();
+            let device = Device {
+                platform,
+                ..Device::test()
+            };
+            let mut settings = crate::store::file_store().load();
+            let library = crate::library::LibraryShared::default();
+            let ctx = Ctx {
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            let label = details(&host()).label(Action::SpeedTest, &ctx);
+            if label == pf_l10n::console::console_card_check_network() {
+                "check"
+            } else {
+                "speed"
+            }
+        });
+        let got = [
+            format!("clipboard: {}", offers(Action::Clipboard, false)),
+            format!("clipboard on a TV: {}", offers(Action::Clipboard, true)),
+            format!("keep address: {}", offers(Action::KeepAddress, false)),
+            format!(
+                "keep address on a TV: {}",
+                offers(Action::KeepAddress, true)
+            ),
+            format!("home screen: {}", offers(Action::HomeScreen, false)),
+            format!("home screen on a TV: {}", offers(Action::HomeScreen, true)),
+            format!("network check: {}", check.join(" ")),
+        ];
+        let want = [
+            "clipboard: yes yes yes yes yes yes yes yes",
+            "clipboard on a TV: no yes no no no no no no",
+            "keep address: yes yes no no yes no no no",
+            "keep address on a TV: yes yes no no yes no no no",
+            "home screen: no yes no no no no no no",
+            "home screen on a TV: no no no no no no no no",
+            "network check: check speed speed speed speed speed speed speed",
+        ];
+        assert_eq!(got.join("\n"), want.join("\n"));
+    }
+
     /// An Android handheld's title card offers a home-screen shortcut and a launcher file; a
     /// TV, the desktop and the four-row poster menu do not. Each hands the OS the title's link.
     #[test]
