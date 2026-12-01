@@ -826,18 +826,19 @@ impl Shell {
 }
 
 /// The launch hold's card: the word beside its spinner, and its one key. Before the dial
-/// lands B cancels it, as it does on the connect card; after, the only thing left to ask for
-/// is the picture. On this device B only leaves.
+/// lands B cancels it, as it does on the connect card, even once the launch failed; after,
+/// the only thing left to ask for is the picture. On this device B only leaves.
 fn hold_card(l: &Launching) -> Card {
     let key = if l.local {
         match l.failed {
             Some(_) => Hint::new(HintKey::Back, pf_l10n::common::common_close()),
             None => Hint::new(HintKey::Back, pf_l10n::common::common_back()),
         }
-    } else if l.failed.is_some() {
-        Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_desktop())
     } else if l.connected {
-        Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_stream())
+        match l.failed {
+            Some(_) => Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_desktop()),
+            None => Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_stream()),
+        }
     } else {
         Hint::new(HintKey::Back, pf_l10n::common::common_cancel())
     };

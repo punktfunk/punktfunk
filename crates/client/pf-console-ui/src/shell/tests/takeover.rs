@@ -522,10 +522,10 @@ fn rows() -> Vec<Row> {
         row("hold, download", &[hold_download], Some(T::Launching),
             own(&[Shape::Hold], &[GAME, FACTS, &downloading, l::lib_hold_leaving(), ESC, cancel]),
             "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
-        // Before the dial lands its legend offers the desktop, which A does not show yet.
+        // Refused while the dial is out: no desktop to show yet, so B cancels.
         row("hold, refused", &[hold_refused], Some(T::Launching),
-            own(&[Shape::Hold], &[GAME, FACTS, "refusal", ENTER, l::lib_hold_show_desktop()]),
-            "A - | B idle +CancelConnect | Y - | tap [Confirm -] | elsewhere - | right idle +CancelConnect"),
+            own(&[Shape::Hold], &[GAME, FACTS, "refusal", ESC, cancel]),
+            "A - | B idle +CancelConnect | Y - | tap [Back idle +CancelConnect] | elsewhere - | right idle +CancelConnect"),
         row("hold, connected, refused", &[hold_up_refused], Some(T::Launching),
             own(&[Shape::Hold], &[GAME, FACTS, "refusal", ENTER, l::lib_hold_show_desktop()]),
             "A idle stream +ShowStream | B idle stream +ShowStream | Y - | tap [Confirm idle stream +ShowStream] | elsewhere idle stream +ShowStream | right idle stream +ShowStream"),
