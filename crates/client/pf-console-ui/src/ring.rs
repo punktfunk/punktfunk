@@ -24,7 +24,6 @@ use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_l10n::client as c;
 use pf_l10n::console as con;
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::input::gamepad as wire;
 use punktfunk_core::input::PadMouseMode;
 use skia_safe::{Canvas, Color4f, Point, RRect, Rect};
 use std::collections::VecDeque;
@@ -674,8 +673,8 @@ impl Ring {
         }
     }
 
-    /// Dim: say why. Destructive: arm, fire on the second press. Toggles stay
-    /// open; commands close.
+    /// Dim: say why. Destructive: arm, fire on the second press. A toggle stays open so its
+    /// new state shows; any other command closes, since it changes what sits under the ring.
     fn fire(&mut self, slot: &SlotId) {
         self.touch();
         let s = self.spec(slot);
@@ -691,11 +690,13 @@ impl Ring {
         }
         self.armed = None;
         self.hint = None;
-        match slot {
-            SlotId::EndStream => {
+        if let Some(cmd) = RingCommand::for_slot(slot) {
+            if !s.toggle {
                 self.close();
-                self.pending.push_back(RingCommand::EndStream);
             }
+            self.pending.push_back(cmd);
+        }
+        match slot {
             SlotId::EndGame => {
                 let Some((app_id, title)) = self.facts.streamed_game.clone() else {
                     return;
@@ -703,48 +704,6 @@ impl Ring {
                 self.close();
                 self.pending
                     .push_back(RingCommand::EndGame { app_id, title });
-            }
-            SlotId::DisconnectLinger => {
-                self.close();
-                self.pending.push_back(RingCommand::DisconnectLinger);
-            }
-            SlotId::TouchMode => self.pending.push_back(RingCommand::CycleTouchMode),
-            SlotId::Keyboard => {
-                self.close();
-                self.pending.push_back(RingCommand::Keyboard);
-            }
-            SlotId::Stats => self.pending.push_back(RingCommand::CycleStats),
-            SlotId::Mic => self.pending.push_back(RingCommand::ToggleMic),
-            SlotId::PadMouse => self.pending.push_back(RingCommand::CyclePadMouse),
-            SlotId::PadType => self.pending.push_back(RingCommand::CyclePadType),
-            SlotId::StreamMute => self.pending.push_back(RingCommand::ToggleStreamMute),
-            SlotId::Pad | SlotId::SendText | SlotId::SwapScreens | SlotId::Clipboard => {}
-            // These change the window or the capture under the ring, so it closes first.
-            SlotId::ReleaseInput => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleCapture);
-            }
-            SlotId::MouseMode => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleMouseMode);
-            }
-            SlotId::Fullscreen => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleFullscreen);
-            }
-            SlotId::Minimize => {
-                self.close();
-                self.pending.push_back(RingCommand::Minimize);
-            }
-            // The host's own overlay is about to take the screen: close first, like End stream.
-            SlotId::Guide | SlotId::Qam => {
-                let bit = if *slot == SlotId::Guide {
-                    wire::BTN_GUIDE
-                } else {
-                    wire::BTN_MISC1
-                };
-                self.close();
-                self.pending.push_back(RingCommand::TapButton(bit));
             }
             SlotId::Host(id) => {
                 let f = &self.facts;
@@ -765,6 +724,8 @@ impl Ring {
                     self.pending.push_back(RingCommand::Shortcut(keys));
                 }
             }
+            // Core's plain command above, or a slot that is never enabled here.
+            _ => {}
         }
         if s.toggle {
             // Label is the state before the command; next frame's facts correct it.
@@ -1701,6 +1662,7 @@ pub(crate) fn draw_keycap_disc(
 mod tests {
     use super::*;
     use pf_client_core::overlay_actions::GroupId;
+    use punktfunk_core::input::gamepad as wire;
 
     fn facts() -> RingFacts {
         RingFacts {
