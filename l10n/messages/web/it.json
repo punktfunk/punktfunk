@@ -1529,6 +1529,8 @@
 	"setting_steam_prewarm_hint": "Le postazioni dei giocatori più recenti si avviano con l’host, così si connettono senza attese.",
 	"setting_seat_idle_stop": "Ferma una postazione inattiva dopo",
 	"setting_seat_idle_stop_hint": "Una postazione inattiva occupa uno schermo e un contesto GPU. 0 non ne ferma mai una.",
+	"setting_seat_limit": "Limite di postazioni",
+	"setting_seat_limit_hint": "Il numero massimo di profili con un desktop tutto loro. Abbassarlo non ne rimuove nessuno.",
 	"setting_seat_end_on_game_exit": "Termina lo streaming di una postazione alla chiusura del suo gioco",
 	"setting_seat_end_on_game_exit_hint": "Con Disattivo continua a trasmettere il desktop della postazione.",
 	"setting_seat_max_mode": "Modalità massima per postazione",

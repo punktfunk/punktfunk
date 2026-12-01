@@ -1342,6 +1342,8 @@
 	"setting_steam_prewarm_hint": "Under 'Seats kept warm'. A seat is a separate player session on this host; the most recent players are the last people who played.",
 	"setting_seat_idle_stop": "Setting label, Seats tab; a lead-in to the number field and the unit 'min' that follow it.",
 	"setting_seat_idle_stop_hint": "Under 'Stop an idle seat after'. A seat is a separate player session; 0 is the value typed in the field.",
+	"setting_seat_limit": "Setting label, Seats tab; number field followed by 'seats'.",
+	"setting_seat_limit_hint": "Under 'Seat limit'. A seat is a separate player session with a desktop of its own; a lower number removes no seat that exists.",
 	"setting_seat_end_on_game_exit": "Setting label, Seats tab; Off/On buttons. A seat is a separate player session on this host.",
 	"setting_seat_end_on_game_exit_hint": "Under 'End a seat's stream when its game exits'. 'Off' is that setting's Off button.",
 	"setting_seat_max_mode": "Setting label, Seats tab; text field. A mode is resolution plus refresh rate.",

@@ -13,7 +13,8 @@ words are defined in [`CONTEXT.md`](../../../CONTEXT.md#seats).
 
 A **seat** is a second desktop on the same machine: its own OS account, its own session, and an
 ordinary `punktfunk-host serve` of its own (the **seat host**). The **supervisor** starts and
-stops seat hosts, up to four. It keeps one saved record per seat, a **row**, in its **ledger**.
+stops seat hosts, as many as the box's seat limit allows. It keeps one saved record per seat, a
+**row**, in its **ledger**.
 
 A seat here is not logind's seat. Where the code means logind's, it says so.
 

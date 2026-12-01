@@ -298,6 +298,10 @@ pub struct HostConfig {
     /// (`design/gamescope-multiuser.md`). **Default ON**; `=0` restores shared
     /// host-lifetime planes. Shared-desktop and managed/attach routes are untouched.
     pub gamescope_isolate: bool,
+    /// Row `seat_limit` — the most seats the box holds, 1–8. **Default 6.** The supervisor
+    /// refuses a seat past it, and the Windows console host keeps the display connectors it
+    /// leaves ([`pf_paths::seat::seat_slots`]).
+    pub seat_limit: usize,
     /// `PUNKTFUNK_STEAM_PREWARM` — how many of the most recent players' seats start with the
     /// host, so a connect skips a first logon. **Default 1**; `0` is off.
     pub steam_prewarm: u32,
@@ -502,6 +506,9 @@ impl HostConfig {
             .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
         self.vdisplay_resolutions = parse_resolutions(&sizes);
+        self.seat_limit = get("seat_limit")
+            .as_u64()
+            .map_or(pf_paths::seat::DEFAULT_SEAT_LIMIT, |n| n as usize);
     }
 }
 

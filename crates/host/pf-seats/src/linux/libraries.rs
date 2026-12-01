@@ -1837,6 +1837,7 @@ mod tests {
                 background_input: false,
                 ipv6: false,
                 ipv6_public: false,
+                seat_limit: 6,
             };
             std::fs::write(&path, defaults.to_json().to_string()).unwrap();
             assert_eq!(writable(temp.path()), library_writable);

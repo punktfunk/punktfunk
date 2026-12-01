@@ -8065,7 +8065,7 @@
             }
           },
           "422": {
-            "description": "The box already has eight profiles, or four seats",
+            "description": "The box already has eight profiles, or as many seats as its seat limit allows",
             "content": {
               "application/json": {
                 "schema": {

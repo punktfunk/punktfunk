@@ -967,12 +967,13 @@ mod tests {
     /// Creating a seat takes the names the door and the CLI send and no other, even a valid one.
     #[test]
     fn a_seat_account_is_named_pf_seat_and_its_number() {
-        for good in ["pf-seat-1", "pf-seat-2", "pf-seat-3", "pf-seat-4"] {
-            assert!(check_seat_name(good).is_ok(), "{good}");
+        for n in 1..=MAX_SEATS {
+            let good = format!("pf-seat-{n}");
+            assert!(check_seat_name(&good).is_ok(), "{good}");
         }
         for bad in [
             "pf-seat-0",
-            "pf-seat-5",
+            "pf-seat-9",
             "pf-seat-01",
             "pf-seat-+1",
             "pf-seat-",

@@ -7,7 +7,9 @@
 
 use crate::backend::BackendError;
 use crate::ipc::{Diagnostic, DiagnosticLevel};
-use crate::model::{RuntimeState, RuntimeStatus, Seat, DEFAULT_MGMT_PORTS, DEFAULT_NATIVE_PORTS};
+use crate::model::{
+    RuntimeState, RuntimeStatus, Seat, DEFAULT_MGMT_PORTS, DEFAULT_NATIVE_PORTS, DISPLAY_SLOTS,
+};
 use std::path::{Path, PathBuf};
 
 /// Where the seats display package stands against the one staged beside the host.
@@ -359,10 +361,13 @@ pub(crate) fn seat_rows(seat: &Seat, facts: &SeatFacts) -> Vec<Diagnostic> {
 
 /// The seat's display slot and ports are the ones its place in the pool gets.
 fn resources_row(seat: &Seat) -> Option<Diagnostic> {
-    let index = usize::from(seat.display_slot.saturating_sub(12));
-    (DEFAULT_NATIVE_PORTS.get(index) != Some(&seat.native_port)
-        || DEFAULT_MGMT_PORTS.get(index) != Some(&seat.mgmt_port))
-    .then(|| {
+    let index = DISPLAY_SLOTS
+        .iter()
+        .position(|slot| *slot == seat.display_slot);
+    let matches = index.is_some_and(|at| {
+        DEFAULT_NATIVE_PORTS[at] == seat.native_port && DEFAULT_MGMT_PORTS[at] == seat.mgmt_port
+    });
+    (!matches).then(|| {
         seat_diagnostic(
             DiagnosticLevel::Error,
             "seat_resources",
@@ -1046,8 +1051,26 @@ mod tests {
         );
     }
 
+    /// A seat's ports are the ones at its slot's place in the pools, whichever slot it holds.
+    #[test]
+    fn a_seat_s_ports_are_the_ones_at_its_slot_s_place() {
+        for slot in DISPLAY_SLOTS {
+            assert!(resources_row(&seat(slot)).is_none(), "slot {slot}");
+        }
+        let other_port = Seat {
+            native_port: DEFAULT_NATIVE_PORTS[0],
+            ..seat(11)
+        };
+        assert!(resources_row(&other_port).is_some());
+        let no_slot = Seat {
+            display_slot: 7,
+            ..seat(12)
+        };
+        assert!(resources_row(&no_slot).is_some());
+    }
+
     fn seat(slot: u8) -> Seat {
-        let at = usize::from(slot - 12);
+        let at = DISPLAY_SLOTS.iter().position(|s| *s == slot).unwrap();
         Seat {
             id: SeatId::random(),
             name: "one".into(),

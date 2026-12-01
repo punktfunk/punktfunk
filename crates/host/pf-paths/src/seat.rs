@@ -354,9 +354,41 @@ pub fn uinput_devname(account: &str) -> String {
     format!("punktfunk/uinput-{account}")
 }
 
+/// The display slot of each seat a box can hold, in the order the supervisor hands them out.
+/// On Windows a slot is the seat's display connector, of the driver's 16.
+pub const SEAT_SLOTS: [u8; 8] = [12, 13, 14, 15, 11, 10, 9, 8];
+
+/// The box's seat limit while nothing sets one (`pf_host_config`'s row `seat_limit`).
+pub const DEFAULT_SEAT_LIMIT: usize = 6;
+
+/// The slots a box whose seat limit is `limit` gives its seats: the first `limit` of
+/// [`SEAT_SLOTS`]. The first four are seats' under every limit, so a lower one takes no slot
+/// from a seat. The Windows console host keeps every connector below the lowest of them.
+pub fn seat_slots(limit: usize) -> &'static [u8] {
+    &SEAT_SLOTS[..limit.clamp(4, SEAT_SLOTS.len())]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every limit's slots are the connectors from some number up to 15, so the Windows console
+    /// host's share is the unbroken range below them.
+    #[test]
+    fn a_seat_limit_takes_connectors_from_the_top_down() {
+        assert_eq!(seat_slots(DEFAULT_SEAT_LIMIT), [12, 13, 14, 15, 11, 10]);
+        for limit in 0..=4 {
+            assert_eq!(seat_slots(limit), [12, 13, 14, 15], "limit {limit}");
+        }
+        assert_eq!(seat_slots(usize::MAX), SEAT_SLOTS);
+        for limit in 0..=SEAT_SLOTS.len() {
+            let slots = seat_slots(limit);
+            let lowest = *slots.iter().min().unwrap();
+            let mut sorted = slots.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (lowest..=15).collect::<Vec<_>>(), "limit {limit}");
+        }
+    }
 
     /// A mark excuses a drop only between the connection's start and 30 s after it was written.
     #[test]

@@ -41,6 +41,12 @@ pub trait PlatformBackend: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// The box's seat limit as it stands now: a new seat is refused once the ledger holds that
+    /// many rows ([`Ledger::room`]).
+    fn seat_limit(&self) -> usize {
+        pf_paths::seat::DEFAULT_SEAT_LIMIT
+    }
+
     /// The config dir `seat`'s host runs with, where it keeps its own identity.
     fn host_config_dir(&self, _seat: &Seat) -> Option<std::path::PathBuf> {
         None

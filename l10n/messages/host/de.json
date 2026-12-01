@@ -235,8 +235,24 @@
 	"apierr_seat_gone": "Den Seat dieses Profils gibt es nicht mehr.",
 	"apierr_seat_host_no_answer": "Dieser Host hat nicht geantwortet. Versuch es gleich noch einmal.",
 	"apierr_seat_library_read_only": "Dieser Seat nutzt die Bibliothek des Hosts, deshalb lässt sie sich hier nicht ändern. Ändere sie am Host.",
+	"apierr_seat_limit_reached": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Dieser Host bedient schon {count} Seat, mehr erlaubt sein Seat-Limit nicht.",
+				"n=other": "Dieser Host bedient schon {count} Seats, mehr erlaubt sein Seat-Limit nicht."
+			}
+		}
+	],
 	"apierr_seat_no_answer_start": "Der Seat hat nicht geantwortet. Starte ihn und versuch es dann erneut.",
 	"apierr_seat_no_answer_stop": "Der Seat hat nicht geantwortet. Stoppe ihn stattdessen, um die Person dort zu trennen.",
+	"apierr_seat_over_limit": "Dieser Seat liegt über dem Seat-Limit des Hosts. Erhöhe das Limit und starte ihn dann erneut.",
 	"apierr_seat_pairing_on_box": "Das ist ein Seat. Kopple Geräte in der Web-Konsole des Hosts selbst.",
 	"apierr_seat_part_is_box": "Dieser Teil eines Seats gehört zum Host. Ändere ihn auf dieser Seite, nicht über einen Seat.",
 	"apierr_seat_session_settings_read_only": "Die Sitzungseinstellungen eines Seats lassen sich hier nicht ändern. Ändere die Seat-Standards am Host.",
@@ -244,7 +260,6 @@
 	"apierr_seat_supervisor_unexpected": "Der Seat-Dienst hat etwas Unerwartetes geantwortet.",
 	"apierr_seat_supervisor_unreachable": "Der Seat-Dienst war nicht erreichbar. Versuch es gleich noch einmal.",
 	"apierr_seat_supervisor_unreachable_restart": "Der Seat-Dienst war nicht erreichbar. Starte den Punktfunk-Dienst neu und versuch es dann erneut.",
-	"apierr_seats_full": "Dieser Host bedient schon vier Seats, mehr geht nicht.",
 	"apierr_seats_key_off": "Seats ließen sich nicht ausschalten.",
 	"apierr_seats_key_on": "Seats ließen sich nicht einschalten.",
 	"apierr_seats_need_windows_server": "Seats brauchen Windows Server.",

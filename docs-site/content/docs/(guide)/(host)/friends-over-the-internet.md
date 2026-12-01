@@ -18,8 +18,9 @@ may do; this page only gets them to the host. To share your screen with them onc
 | A browser, with nothing to install | [The browser client from outside your network](/docs/browser-client#from-outside-your-network) |
 
 The paths on this page open one port: UDP `9777` carries the stream, video and audio included. With
-[seats](/docs/profiles#what-a-seat-can-do) on, open UDP `9779`–`9782` too: a host that places
-your friend on a seat sends them to that seat's port.
+[seats](/docs/profiles#what-a-seat-can-do) on, open UDP `9779`–`9782` too, and `9787`–`9790`
+with more than four seats: a host that places your friend on a seat sends them to that seat's
+port.
 
 ## Porthole
 
@@ -75,7 +76,7 @@ reaches the host as a local one, so its row under **Waiting for approval** offer
 Prefer [Porthole](#porthole) or [Tailscale](#tailscale): both keep the host unreachable from the
 internet, and this doesn't.
 
-Forward UDP `9777` to the host, and `9779`–`9782` with seats on. **Never forward `47990`, `47992`
+Forward UDP `9777` to the host, and the seats' ports above with seats on. **Never forward `47990`, `47992`
 or `9778`**: the management API, the web console and browser streaming.
 
 Send your friend a [link](/docs/presets-and-links), not a bare address, so their first connect

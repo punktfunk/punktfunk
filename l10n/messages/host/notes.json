@@ -56,6 +56,8 @@
 	"apierr_plugin_needs_platform": "Store refusal. {platforms} is a list of OS names joined by the app (e.g. \"linux, windows\").",
 	"apierr_plugin_seat_unreviewed": "Store refusal to a person installing a plugin inside their own seat on a Windows PC. \"Your own Punktfunk\" is the console they opened from their desktop.",
 	"apierr_profile_limit": "Refusal to add a profile. {count} is PROFILES_MAX.",
+	"apierr_seat_limit_reached": "Refusal to add a profile with a desktop of its own. {count} is the host's seat limit, 1 to 8. 'Seat limit' is the name of a host setting.",
+	"apierr_seat_over_limit": "Refusal to start a seat after the host's seat limit was lowered. 'Seat limit' is the name of a host setting.",
 	"apierr_profile_lock_shared": "Refusal to lock a profile that plays the owner's desktop. {owner} is the owner profile's name (data). \"That profile\" is the owner's.",
 	"apierr_screen_choice_not_granted": "Refusal when a device picks which host screen it streams, or how it uses the host's monitors, without the access 'Choose its screen'. The operator decides for it.",
 	"apierr_title_in_use": "Refusal to uninstall a game that is running. {title} is the game's title (data).",

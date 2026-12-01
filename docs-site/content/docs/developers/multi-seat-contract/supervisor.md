@@ -51,7 +51,7 @@ them together. The host logs a warning at startup for each one that is set and i
 |---|---|---|
 | `PUNKTFUNK_SEAT_SESSION` | `1` | Marks a seat host. Unset or any other value is the console host. A seat host is never the door: `--door` is ignored on it. |
 | `PUNKTFUNK_SEAT_ID` | 32 lowercase hexadecimal characters | Required with `PUNKTFUNK_SEAT_SESSION=1`. Missing or any other form: a seat host with `PUNKTFUNK_TRUST_DIR` doesn't start, and none mints audio devices. Ignored without `PUNKTFUNK_SEAT_SESSION=1`. |
-| `PUNKTFUNK_SEAT_DISPLAY_SLOT` | Windows: `12`–`15` | The seat's connector. Not a number, out of range, or the marker absent: the host refuses every virtual-display session. |
+| `PUNKTFUNK_SEAT_DISPLAY_SLOT` | Windows: `8`–`15` | The seat's connector. Not a number, out of range, or the marker absent: the host refuses every virtual-display session. |
 | `PUNKTFUNK_TRUST_DIR` | Windows: the box's config directory. Linux: the seat's [trust copy](/docs/developers/multi-seat-contract/linux#the-trust-copy) | The seat reads the box's pairing store, `profiles.json`, per-device display overlays and `seat-defaults.json` from here, read only, and follows their changes. A relative path is ignored. |
 | `PUNKTFUNK_PAIRING` | `refused` | Devices pair with the box. A knock is refused and no PIN window opens. A seat host refuses pairing with or without it. |
 | `PUNKTFUNK_LIBRARY_DIR` | Windows: the box's config directory. Linux: the seat's trust copy, on every seat but the owner's | The seat reads the box's library from here, read only: `library*.json`, `library-metadata/`, the plugin grants and the firmware plugins staged; on Windows also the plugin manifests its entries launch through and the managed emulators. Play stats stay in the seat's own directory. A relative path is ignored. |
@@ -72,7 +72,7 @@ presents its own certificate and honours the box's pairings and grants.
 | `PUNKTFUNK_MDNS` | `0` |
 | `PUNKTFUNK_AUDIO_OUTPUT_MODE` | Windows: `follow_default` |
 | `PUNKTFUNK_WEBTRANSPORT` | Linux: `1` while the box's Seat defaults stream to browsers (`browser`), else `0` |
-| `PUNKTFUNK_WEBTRANSPORT_PORT`, `PUNKTFUNK_WEBTRANSPORT_ORIGINS` | Linux, with `PUNKTFUNK_WEBTRANSPORT=1`: the seat's browser port, UDP 9783–9786, and the box's `browser_origins` |
+| `PUNKTFUNK_WEBTRANSPORT_PORT`, `PUNKTFUNK_WEBTRANSPORT_ORIGINS` | Linux, with `PUNKTFUNK_WEBTRANSPORT=1`: the seat's browser port, UDP 9783–9786 or 9791–9794, and the box's `browser_origins` |
 | `PUNKTFUNK_MGMT_TOKEN` | Linux: fresh at each start, and written to `seats/hosts/<id>/mgmt-token` so the box host reaches the seat's loopback API |
 
 The supervisor must keep each seat's RDP session active. A seat host runs outside the console
