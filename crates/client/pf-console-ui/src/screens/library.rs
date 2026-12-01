@@ -525,11 +525,10 @@ impl LibraryScreen {
     /// sort: the Collections row groups the order the view was cut from.
     fn recollate(&mut self) {
         let sorted = crate::collate::filtered(&self.games[..], self.sort, self.filter.as_ref());
-        let fold = punktfunk_core::search::fold;
-        let query = self.query.as_deref().map(fold);
+        let finds = (self.query.as_deref()).map(pf_client_core::library_rows::finder);
         self.view = (sorted.iter().copied())
             .filter(|&i| !self.banded(&self.games[i]))
-            .filter(|&i| (query.as_deref()).is_none_or(|q| fold(&self.games[i].title).contains(q)))
+            .filter(|&i| finds.as_ref().is_none_or(|f| f(&self.games[i].title)))
             .collect();
         self.view_at.clear();
         self.view_at.resize(self.games.len(), u32::MAX);

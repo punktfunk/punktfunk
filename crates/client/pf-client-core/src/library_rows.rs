@@ -102,15 +102,12 @@ pub struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    /// Which titles show, by index: every one the search finds, never the desktop entry.
-    /// One pass, so each title is lowercased once however many sections ask.
+    /// Which titles show, by index: every one the search finds ([`finder`]), never the
+    /// desktop entry. One pass, so each title is folded once however many sections ask.
     fn listed(&self) -> Vec<bool> {
-        let needle = self.search.trim().to_lowercase();
+        let finds = finder(self.search);
         (self.games.iter())
-            .map(|g| {
-                g.id != DESKTOP_ID
-                    && (self.search.is_empty() || g.title.to_lowercase().contains(&needle))
-            })
+            .map(|g| g.id != DESKTOP_ID && (self.search.is_empty() || finds(&g.title)))
             .collect()
     }
 
@@ -290,6 +287,14 @@ fn games(
             caption,
         });
     }
+}
+
+/// What a library search finds, on every front-end: a title whose fold contains the fold of
+/// `query`, trimmed. [`punktfunk_core::search::fold`] folds case, width and kana, so ゼルダ,
+/// ぜるだ and ｾﾞﾙﾀﾞ find one title. The query folds once.
+pub fn finder(query: &str) -> impl Fn(&str) -> bool + use<> {
+    let needle = punktfunk_core::search::fold(query.trim());
+    move |title: &str| punktfunk_core::search::fold(title).contains(&needle)
 }
 
 /// Recently played, for any front-end's model: the titles `shown` keeps that were launched,
@@ -571,8 +576,13 @@ mod tests {
                 Ask::Band(Section::Favorites),
                 &["Steam", "Heroic", "Zed", "Alpha"],
             ),
-            (SortKey::HostOrder, true, Ask::Search("ぜるだ"), &[]),
-            (SortKey::HostOrder, true, Ask::Search("ｚｅｄ"), &[]),
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Search("ぜるだ"),
+                &["ゼルダの伝説"],
+            ),
+            (SortKey::HostOrder, true, Ask::Search("ｚｅｄ"), &["Zed"]),
             (SortKey::HostOrder, true, Ask::Search("ZED"), &["Zed"]),
         ];
         for (sort, games_on, ask, want) in table {
