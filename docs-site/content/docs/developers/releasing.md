@@ -58,7 +58,8 @@ reports; the Windows packer stamps it into the finished binary.
    diff open, check that every user-facing change updated its docs page; if `packaging/platforms.json`
    changed, run `bun run sync-platforms` in the website repo too.
 2. **Merge it once `main` is green.** Before merging, sweep what landed on `main` since you drafted
-   the notes; a late C ABI or API change moves the card.
+   the notes; a late C ABI or API change moves the card. The latest `audit` run on `main` is green
+   too: a release never ships a dependency with a known advisory.
 3. **Tag the merge commit** with an annotated tag (a headline, a user paragraph, an embedder
    paragraph) and push it:
 

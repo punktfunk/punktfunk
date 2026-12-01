@@ -2,8 +2,9 @@
 
 Due-diligence record for every third-party component that ships with Punktfunk but is
 **not** tracked by a package manager's advisory feed (CRA Art. 13(5); Annex I Part II §1).
-Everything resolved through Cargo/bun/pnpm lockfiles is already scanned weekly by
-`.gitea/workflows/audit.yml` (cargo-audit against RustSec, bun/pnpm audit) — this file
+Everything resolved through a lockfile is already scanned weekly by
+`.gitea/workflows/audit.yml` (cargo-audit against RustSec, bun/pnpm audit, osv-scanner for the
+Android and Apple apps) — this file
 covers what those scanners cannot see: vendored source trees, git-rev pins, and binaries
 staged into installers. The component inventory itself lives in
 `compliance/sbom/manual-components.cdx.json` and is merged into every release SBOM;
