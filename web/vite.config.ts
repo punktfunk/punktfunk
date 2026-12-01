@@ -211,6 +211,8 @@ export default defineConfig({
 		paraglideVitePlugin({
 			project: "./project.inlang",
 			outdir: "./src/paraglide",
+			// Message files on disk: tools/check-i18n.mjs, the tests and tsc read them.
+			outputStructure: "message-modules",
 			strategy: ["localStorage", "preferredLanguage", "baseLocale"],
 		}),
 		// Full SSR on the TanStack Start runtime (the management console's data queries run
