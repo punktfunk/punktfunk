@@ -16,6 +16,10 @@ Security fixes are **free of charge**, ship **without undue delay**, and are **s
 feature updates where feasible**: on the stable track they arrive as patch releases (`vX.Y.Z+1`)
 that carry the fix rather than waiting on the next feature release.
 
+Every stable release is covered for **at least five years**, through the releases that follow it.
+The dates are in
+[Security Updates & Support](https://docs.punktfunk.unom.io/docs/security-updates).
+
 ## Reporting a vulnerability
 
 **Please report security issues privately by email to security@punktfunk.com.**
