@@ -899,8 +899,9 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
     use crate::platform::Platform;
     // Rows name the platforms that OFFER them. "Everything except the other one's rows" is
     // well defined for two platforms and ambiguous for three: a new host would inherit every
-    // row nobody weighed it against. Unlisted here means universal.
-    use Platform::{Android, Apple, Desktop, Ps5, Switch, WebOS};
+    // row nobody weighed it against. Unlisted here means universal. A platform that runs
+    // another's page or title reads that one's lists (`PlatformFacts::rows_like`).
+    use Platform::{Android, Apple, Desktop, Ps5, WebOS};
     let on: &[Platform] = match id {
         // Phone sensors: hardware a TV does not have. Apple keeps them for the iPhone and
         // iPad (`rumbleOnDevice`, `gyroFromDevice`); an Apple TV has no sensor to report.
@@ -926,7 +927,7 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
         // Every client's dial sends a preset's screen wish.
         RowId::HostScreen => &Platform::ALL,
         // The clients whose dial sends `pyrowave_bpp`.
-        RowId::PyroWaveQuality => &[Desktop, Android, Apple, Ps5, Switch],
+        RowId::PyroWaveQuality => &[Desktop, Android, Apple, Ps5],
         // Offered wherever there is a second UI to fall back to: Android's touch home,
         // webOS's cursor shell. `row_applies` still needs `fallback_ui` from the host.
         RowId::GamepadUi | RowId::GamepadUiMode => &[Android, WebOS, Apple],
@@ -947,7 +948,7 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
         | RowId::EchoCancel
         | RowId::PadForward
         | RowId::SystemButtons
-        | RowId::Touch => &[Desktop, Android, Apple, Platform::Web, Platform::Tizen],
+        | RowId::Touch => &[Desktop, Android, Apple, Platform::Web],
         // DualSense voice coils and speaker: no Apple or browser client plays them.
         RowId::PadHaptics | RowId::PadSpeaker => &[Desktop, Android, WebOS],
         // The clients whose rumble paths read the switch.
@@ -955,21 +956,13 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
         // Every client binds something mid-stream: keys, chords, or a remote's colour buttons.
         RowId::ShortcutsPage => &Platform::ALL,
         // Every client ships third-party code. The browser build has no bundle to list.
-        RowId::Licenses => &[Desktop, Android, WebOS, Apple, Ps5, Switch],
+        RowId::Licenses => &[Desktop, Android, WebOS, Apple, Ps5],
         // DualSense capture — the pad reaches webOS over Bluetooth HID, not hidraw, so the
         // concept is real there too (punktfunk-webos docs/NOTES.md).
         RowId::DsCapture => &[Android, WebOS],
         // Apple reads `UIAccessibility.isReduceMotionEnabled` and follows it, so the shell has
         // nothing to ask. The others carry a row because they cannot see the OS switch.
-        RowId::ReduceMotion => &[
-            Desktop,
-            Android,
-            WebOS,
-            Platform::Web,
-            Platform::Tizen,
-            Ps5,
-            Switch,
-        ],
+        RowId::ReduceMotion => &[Desktop, Android, WebOS, Platform::Web, Ps5],
         // Which pad is player 1 — a question only a client that can narrow forwarding to one pad
         // has to answer. Android's router, webOS's slot table and the browser's Gamepad API give
         // every controller its own wire slot, so there is nothing to pick.
@@ -982,16 +975,9 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
         RowId::ResetSettings => &[Desktop],
         // Main10 at BT.709 asks nothing of the panel, and MediaCodec and NDL both decode it from
         // the SPS.
-        RowId::TenBitSdr => &[Desktop, Android, WebOS, Apple, Ps5, Switch],
+        RowId::TenBitSdr => &[Desktop, Android, WebOS, Apple, Ps5],
         // The PS5 and Switch titles read no mouse.
-        RowId::Mouse | RowId::InvertScroll => &[
-            Desktop,
-            Android,
-            WebOS,
-            Platform::Web,
-            Apple,
-            Platform::Tizen,
-        ],
+        RowId::Mouse | RowId::InvertScroll => &[Desktop, Android, WebOS, Platform::Web, Apple],
         // VideoToolbox and the Metal wavelet path follow the codec, so Apple picks no decoder
         // either. The TV decodes through NDL and the browser through WebCodecs.
         RowId::Decoder => &[Desktop],
@@ -1004,7 +990,7 @@ pub fn row_on(id: RowId, platform: crate::platform::Platform) -> bool {
         | RowId::InhibitShortcuts => &[Desktop, Apple],
         _ => &Platform::ALL,
     };
-    on.contains(&platform)
+    on.contains(&platform.facts().rows_like)
 }
 
 /// The codec setting is PyroWave on a device that decodes it and dials its quality: the

@@ -108,6 +108,9 @@ impl ByFlag {
 /// What a platform offers. A capability a host must report is a field of
 /// [`crate::screens::Device`] instead.
 pub(crate) struct PlatformFacts {
+    /// Whose settings row lists this platform reads: its own, or those of the platform whose
+    /// page or title it runs.
+    pub rows_like: Platform,
     /// The app may close itself.
     pub can_quit: bool,
     /// The key device the legend draws when no pad drives.
@@ -176,6 +179,7 @@ const CLIPBOARD_OFF_TV: ByFlag = ByFlag {
 };
 
 const DESKTOP: PlatformFacts = PlatformFacts {
+    rows_like: Platform::Desktop,
     can_quit: true,
     keys: GlyphStyle::Keyboard,
     client: Client::Desktop,
@@ -207,6 +211,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
 };
 
 const ANDROID: PlatformFacts = PlatformFacts {
+    rows_like: Platform::Android,
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Android,
@@ -249,6 +254,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
 };
 
 const WEBOS: PlatformFacts = PlatformFacts {
+    rows_like: Platform::WebOS,
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::WebOS,
@@ -284,6 +290,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
 };
 
 const WEB: PlatformFacts = PlatformFacts {
+    rows_like: Platform::Web,
     can_quit: false,
     keys: GlyphStyle::Keyboard,
     client: Client::Web,
@@ -315,6 +322,7 @@ const WEB: PlatformFacts = PlatformFacts {
 };
 
 const APPLE: PlatformFacts = PlatformFacts {
+    rows_like: Platform::Apple,
     can_quit: false,
     // This shell's key device is the Siri Remote.
     keys: GlyphStyle::Remote,
@@ -359,6 +367,8 @@ const APPLE: PlatformFacts = PlatformFacts {
 };
 
 const TIZEN: PlatformFacts = PlatformFacts {
+    // The browser's page, so the browser's rows.
+    rows_like: Platform::Web,
     // Back at the root is how a Samsung app exits.
     can_quit: true,
     keys: GlyphStyle::Remote,
@@ -392,6 +402,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
 };
 
 const PS5: PlatformFacts = PlatformFacts {
+    rows_like: Platform::Ps5,
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Ps5,
@@ -422,6 +433,8 @@ const PS5: PlatformFacts = PlatformFacts {
 };
 
 const SWITCH: PlatformFacts = PlatformFacts {
+    // A console title like the PS5's, reading the same settings.
+    rows_like: Platform::Ps5,
     can_quit: true,
     keys: GlyphStyle::Remote,
     client: Client::Switch,
