@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import PunktfunkCore
 import XCTest
 @testable import PunktfunkKit
 
@@ -91,6 +92,22 @@ final class ScreenPlanTests: XCTestCase {
                     matchWindow: matchWindow),
                 [0, 0])
         }
+    }
+
+    /// A plan made again from unchanged displays equals the last, so its windows stay. A display
+    /// that moved or changed its frame makes a new plan.
+    func testAnUnchangedPlanEqualsTheLast() {
+        func screen(
+            x: Int32 = 1920, frame: CGRect = CGRect(x: 1920, y: 0, width: 1920, height: 1080)
+        ) -> DisplayScreen {
+            var r = PunktfunkScreen()
+            (r.index, r.width, r.height, r.refresh_hz, r.x) = (1, 3840, 2160, 60, x)
+            return DisplayScreen(record: r, view: PunktfunkScreenView(), display: 7, frame: frame)
+        }
+        XCTAssertEqual([screen()], [screen()])
+        XCTAssertNotEqual(screen(), screen(x: -3840))
+        XCTAssertNotEqual(
+            screen(), screen(frame: CGRect(x: 1920, y: 0, width: 2560, height: 1440)))
     }
 }
 #endif
