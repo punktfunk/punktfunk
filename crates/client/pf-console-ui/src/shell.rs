@@ -1393,8 +1393,8 @@ impl Shell {
 
     /// Mouse and touch, device pixels. `true` = consumed.
     ///
-    /// Same modal/motion precedence as [`Self::handle_menu`]. The hint bar
-    /// sits above the screens: a pointer has no face buttons.
+    /// Same modal/motion precedence as [`Self::handle_menu`]. The hint bar, a screen's or a
+    /// takeover card's, sits above the screens: a pointer has no face buttons.
     pub(crate) fn pointer(&mut self, p: Pointer) -> bool {
         self.sync();
         // Surface pixels → last frame's safe-area space.
@@ -1404,53 +1404,19 @@ impl Shell {
             kind: p.kind,
         };
         // A takeover swallows every pointer event: clicking through a connect card onto
-        // the library would start a second session. Right button is its B.
-        let here = self.connect.launching().is_some_and(|l| l.local);
-        match self.takeover() {
-            // A hold on this device: the right button is its B, a press its A.
-            Some(Takeover::Launching) if here => {
-                if p.kind == PointerKind::Back {
-                    self.takeover_menu(Takeover::Launching, MenuEvent::Back);
-                } else if p.press() {
-                    self.takeover_menu(Takeover::Launching, MenuEvent::Confirm);
-                }
-                return true;
-            }
-            // The card's End game takes a click on its hint, never one anywhere.
-            Some(Takeover::PlayingHere) => {
-                let on_end = (self.hint_rects.iter())
-                    .any(|(key, r)| *key == crate::glyphs::HintKey::Confirm && p.hits(*r));
-                if p.press() && on_end {
-                    self.handle_menu(MenuEvent::Confirm);
-                }
-                return true;
-            }
-            Some(Takeover::Launching) => {
-                let connected = self.connect.launching().is_some_and(|l| l.connected);
-                if connected && (p.press() || p.kind == PointerKind::Back) {
-                    self.reveal_stream();
-                } else if !connected && p.kind == PointerKind::Back {
-                    self.takeover_menu(Takeover::Launching, MenuEvent::Back);
-                }
-                return true;
-            }
-            Some(_) if p.kind == PointerKind::Back => {
+        // the library would start a second session. The right button is its B; a press sends
+        // the legend entry under it, else what the card takes anywhere.
+        if self.takeover().is_some() {
+            if p.kind == PointerKind::Back {
                 self.handle_menu(MenuEvent::Back);
-                return true;
-            }
-            // Cancel is the one button on the seat wait; the rest of it is not clickable.
-            Some(Takeover::SeatWait) => {
-                let on_cancel = self
-                    .hint_rects
-                    .iter()
-                    .any(|(key, r)| *key == crate::glyphs::HintKey::Back && p.hits(*r));
-                if p.press() && on_cancel {
-                    self.handle_menu(MenuEvent::Back);
+            } else if p.press() {
+                let entry = self.hint_rects.iter().find(|(_, r)| p.hits(*r));
+                let ev = entry.and_then(|(key, _)| hint_event(*key));
+                if let Some(ev) = ev.or_else(|| self.card().and_then(|(_, c)| c.tap)) {
+                    self.handle_menu(ev);
                 }
-                return true;
             }
-            Some(_) => return true,
-            None => {}
+            return true;
         }
         // Right button is B, but not on a root: a right-click there is too easy to fire
         // by accident.
@@ -1481,16 +1447,7 @@ impl Shell {
         }
         if p.press() {
             if let Some((key, _)) = self.hint_rects.iter().find(|(_, r)| p.hits(*r)) {
-                // Click only hints that name an action. Shoulders/Adjust name
-                // a direction already under the pointer.
-                let ev = match key {
-                    crate::glyphs::HintKey::Confirm => Some(MenuEvent::Confirm),
-                    crate::glyphs::HintKey::Back => Some(MenuEvent::Back),
-                    crate::glyphs::HintKey::Secondary => Some(MenuEvent::Secondary),
-                    crate::glyphs::HintKey::Tertiary => Some(MenuEvent::Tertiary),
-                    _ => None,
-                };
-                if let Some(ev) = ev {
+                if let Some(ev) = hint_event(*key) {
                     self.handle_menu(ev);
                 }
                 return true;
@@ -1909,6 +1866,19 @@ impl Shell {
         let t = self.field_clock(t);
         self.backdrop
             .draw(canvas, w, h, t, calm, self.ui.reduced_ui);
+    }
+}
+
+/// What a press on a legend entry sends: the entries that name an action. Shoulders and
+/// Adjust name a direction already under the pointer.
+fn hint_event(key: crate::glyphs::HintKey) -> Option<MenuEvent> {
+    use crate::glyphs::HintKey;
+    match key {
+        HintKey::Confirm => Some(MenuEvent::Confirm),
+        HintKey::Back => Some(MenuEvent::Back),
+        HintKey::Secondary => Some(MenuEvent::Secondary),
+        HintKey::Tertiary => Some(MenuEvent::Tertiary),
+        _ => None,
     }
 }
 

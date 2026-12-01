@@ -8,6 +8,7 @@ use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rec
 
 use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
 use crate::model::{SpeedPhase, SpeedStatus};
+use pf_client_core::menu_nav::MenuEvent;
 
 /// Kind mark in a 13 dp box.
 fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
@@ -63,6 +64,8 @@ pub(crate) struct Card {
     pub(crate) keys: Vec<Hint>,
     /// The words go over the speed test's chart.
     pub(crate) chart: bool,
+    /// What a press on the card away from its legend sends.
+    pub(crate) tap: Option<MenuEvent>,
 }
 
 impl Shell {
@@ -104,6 +107,7 @@ impl Shell {
                     body,
                     keys: vec![cancel()],
                     chart: false,
+                    tap: None,
                 })
             }
             Connect::SeatWait(sw) => Some(Card {
@@ -113,6 +117,7 @@ impl Shell {
                 body: sw.detail.clone().unwrap_or_default(),
                 keys: vec![cancel()],
                 chart: charted,
+                tap: None,
             }),
             Connect::PlayingHere(p) if p.card => Some(Card {
                 appear: 1.0,
@@ -121,6 +126,7 @@ impl Shell {
                 body: p.hold.title.clone(),
                 keys: vec![Hint::new(HintKey::Confirm, pf_l10n::client::lib_end_game())],
                 chart: charted,
+                tap: None,
             }),
             Connect::Launching(l) => Some(hold_card(l)),
             _ => None,
@@ -139,6 +145,7 @@ impl Shell {
             body,
             keys,
             chart: false,
+            tap: None,
         };
         if let Some(wk) = &self.wake {
             return Some(if wk.timed_out {
@@ -262,8 +269,9 @@ impl Shell {
             card => (card.map(|(_, c)| c), None),
         };
         let charted = front.as_ref().filter(|c| c.chart).and(self.speed.as_ref());
+        let carded = front.is_some() || hold.is_some();
         self.field_up = front.as_ref().map_or(0.0, |c| c.appear);
-        match (front, charted) {
+        let rects = match (front, charted) {
             (Some(c), Some(sp)) => {
                 let (done, rec) = measured(&sp.phase);
                 self.speed_view.step(sp, done, rec, dt);
@@ -276,27 +284,27 @@ impl Shell {
                     sp,
                     (&c.title, &c.body),
                     &c.keys,
-                );
+                )
             }
-            (Some(c), None) => {
-                let rects = self.draw_takeover(
-                    canvas, w, h, k, c.appear, t, fonts, c.spinner, &c.title, &c.body, &c.keys,
-                );
-                // The seat wait's Cancel and the playing-here card's End game take a click; the
-                // other takeovers' legends do not.
-                if self.connect.seat_wait().is_some() || self.connect.playing_here().is_some() {
-                    self.hint_rects = rects;
-                }
+            (Some(c), None) => self.draw_takeover(
+                canvas, w, h, k, c.appear, t, fonts, c.spinner, &c.title, &c.body, &c.keys,
+            ),
+            (None, _) => Vec::new(),
+        };
+        let rects = match (&hold, self.connect.launching()) {
+            (Some(hold), Some(l)) => {
+                self.field_up = hold.appear;
+                // The shelf under the hold holds its decoded poster.
+                let poster = (self.stack.last())
+                    .and_then(crate::screens::Screen::shelf)
+                    .and_then(|lib| lib.poster(&l.host.id));
+                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, hold)
             }
-            (None, _) => {}
-        }
-        if let (Some(hold), Some(l)) = (&hold, self.connect.launching()) {
-            self.field_up = hold.appear;
-            // The shelf under the hold holds its decoded poster.
-            let poster = (self.stack.last())
-                .and_then(crate::screens::Screen::shelf)
-                .and_then(|lib| lib.poster(&l.host.id));
-            self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, hold);
+            _ => rects,
+        };
+        // The legend in front is the card's button bar, as a screen's is.
+        if carded {
+            self.hint_rects = rects;
         }
 
         let ui = &self.ui;
@@ -437,7 +445,7 @@ impl Shell {
         sp: &SpeedStatus,
         (title, body): (&str, &str),
         hints: &[Hint],
-    ) {
+    ) -> Vec<(HintKey, Rect)> {
         #[cfg(test)]
         cardprobe::shape(cardprobe::Shape::Chart);
         let ui = &self.ui;
@@ -511,8 +519,9 @@ impl Shell {
             body_top,
             cw,
         );
-        self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
+        let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
+        rects
     }
 
     /// The takeover's ground: an opaque aurora — the home field, so this reads as the
@@ -603,7 +612,7 @@ impl Shell {
         l: &Launching,
         poster: Option<&Image>,
         hold: &Card,
-    ) {
+    ) -> Vec<(HintKey, Rect)> {
         #[cfg(test)]
         cardprobe::shape(cardprobe::Shape::Hold);
         let ui = &self.ui;
@@ -816,7 +825,7 @@ impl Shell {
                 );
             }
         }
-        self.draw_takeover_hints(canvas, w, h, k, fonts, &hold.keys);
+        self.draw_takeover_hints(canvas, w, h, k, fonts, &hold.keys)
     }
 }
 
@@ -850,6 +859,9 @@ fn hold_card(l: &Launching) -> Card {
         body: word.into(),
         keys: vec![key],
         chart: false,
+        // A press anywhere is A: it shows the stream once the dial lands, and on this device it
+        // closes a hold that gave up.
+        tap: (l.local || l.connected).then_some(MenuEvent::Confirm),
     }
 }
 
@@ -1430,6 +1442,7 @@ impl Shell {
                 body: word.into(),
                 keys: vec![hint],
                 chart: false,
+                tap: None,
             };
             self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, &hold);
         }
