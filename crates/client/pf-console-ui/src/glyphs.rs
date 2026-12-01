@@ -902,6 +902,36 @@ mod tests {
         assert_eq!(device_icon(None, Platform::Android).0, icons::REMOTE.0);
     }
 
+    /// Every pad family's confirm and back buttons carry the name a sentence gives them on its
+    /// drawing, at the same wire id; a PlayStation drawing marks them with shapes, no letter.
+    #[test]
+    fn every_pads_letters_match_its_drawing() {
+        use crate::pad_art::Part;
+        // Its legend swaps the letters and its drawing does not: which is right needs the pad.
+        const UNDECIDED: [GamepadPref; 1] = [GamepadPref::Switch2GameCube];
+        let families = std::iter::once(GamepadPref::Auto).chain(
+            (1..=u8::MAX)
+                .map(GamepadPref::from_u8)
+                .take_while(|p| *p != GamepadPref::Auto),
+        );
+        let mut differ = Vec::new();
+        for pref in families {
+            let art = crate::screens::input_test::art_for(Some(pref));
+            let style = GlyphStyle::from_pref(Some(pref));
+            for (key, wire) in [(HintKey::Confirm, "A"), (HintKey::Back, "B")] {
+                let drawn = art.parts.iter().find_map(|part| match part {
+                    Part::Label { on, text, .. } if *on == wire => Some(*text),
+                    _ => None,
+                });
+                let named = (style != GlyphStyle::Shapes).then(|| button_name(key, style));
+                if drawn != named && !differ.contains(&pref) {
+                    differ.push(pref);
+                }
+            }
+        }
+        assert_eq!(differ, UNDECIDED);
+    }
+
     #[test]
     fn nintendo_badges_read_the_pads_own_letters() {
         assert_eq!(face_letter(Face::A, GlyphStyle::Nintendo), "B");
