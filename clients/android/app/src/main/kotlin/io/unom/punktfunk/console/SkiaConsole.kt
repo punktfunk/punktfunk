@@ -987,8 +987,7 @@ object SkiaConsole {
                     HostRecords.savePick(services.store, kh, null)
                     pushHosts(); pushKnownHosts()
                 }
-                val (phase, message) = failedPhase(token, dialed.said, false, app.resources)
-                NativeBridge.nativeConsoleSessionPhase(handle, phase, message)
+                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(token, dialed.said, false, app.resources))
                 resumeDiscovery()
             }
         }
@@ -1421,16 +1420,18 @@ object SkiaConsole {
 }
 
 /**
- * The console's phase code and message for a dial refused with [token]: 5 forgets the pick and
- * asks the box's list again, 7 reopens the password prompt under the host's own sentence ([said],
- * empty for none), and 2 shows any other failure.
+ * The console's `dial_end` push for a dial that failed with [token]: the host's own sentence
+ * ([said], empty for none), else this app's words for the token. A `profile-locked` close keeps
+ * the host's sentence as it is, so the prompt reopens under it or bare. The console reads a token
+ * that names no refusal as a plain failure, and `crypto` as a pin that no longer matches.
  */
-internal fun failedPhase(token: String, said: String, requestAccess: Boolean, res: Resources): Pair<Int, String> =
-    when (token) {
-        PROFILE_LOCKED -> 7 to said
-        else -> (if (token == "profile-unknown") 5 else 2) to
-            said.ifEmpty { res.getString(ConnectErrors.connectMessage(token, requestAccess)) }
+internal fun dialEnd(token: String, said: String, requestAccess: Boolean, res: Resources): String {
+    val msg = when (token) {
+        PROFILE_LOCKED -> said
+        else -> said.ifEmpty { res.getString(ConnectErrors.connectMessage(token, requestAccess)) }
     }
+    return JSONObject().put("msg", msg).put("refused", token).put("trust_rejected", token == "crypto").toString()
+}
 
 /** One pad's held buttons and axes, by the names the console's `PadTestState` reads. */
 internal class PadTestReading {
