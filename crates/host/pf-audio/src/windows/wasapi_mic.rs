@@ -409,7 +409,7 @@ fn render_thread(
         let desired = WaveFormat::new(
             32,
             32,
-            &SampleType::Float,
+            SampleType::Float,
             SAMPLE_RATE as usize,
             CHANNELS as usize,
             None,
@@ -420,7 +420,7 @@ fn render_thread(
             buffer_duration_hns: default_period,
         };
         audio_client
-            .initialize_client(&desired, &Direction::Render, &mode)
+            .initialize_client(&desired, Direction::Render, mode, None)
             .context("initialize render client")?;
         let h_event = audio_client.set_get_eventhandle().context("event handle")?;
         let render_client = audio_client
@@ -428,7 +428,7 @@ fn render_thread(
             .context("IAudioRenderClient")?;
         // Silence-fill so the stream starts without a glitch.
         let buf_frames = audio_client.get_buffer_size().context("buffer size")? as usize;
-        let _ = render_client.write_to_device(buf_frames, &vec![0u8; buf_frames * BLOCK_ALIGN], None);
+        let _ = render_client.write_to_device(&vec![0u8; buf_frames * BLOCK_ALIGN], None);
         audio_client.start_stream().context("start render stream")?;
         Ok((audio_client, render_client, h_event, default_period, name, minted))
     })();
@@ -546,7 +546,7 @@ fn render_thread(
             }
         }
         render_client
-            .write_to_device(space, &buf[..need], None)
+            .write_to_device(&buf[..need], None)
             .context("write_to_device")?;
     }
     audio_client.stop_stream().ok();

@@ -118,7 +118,7 @@ x11rb = { version = "0.14", default-features = false, optional = true }
 socket2 = { version = "0.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-wasapi = { version = "0.25", optional = true }
+wasapi = { version = "0.28", optional = true }
 # Pad-audio correlation (pad_audio/wasapi.rs): the HID devnode's ContainerID and a render
 # endpoint's stamped PKEY_Device_ContainerId both live in the registry — read-only, which
 # sidesteps COM property stores entirely (the same version the host pins).
