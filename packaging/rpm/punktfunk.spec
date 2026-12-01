@@ -544,7 +544,6 @@ printf '%{pf_install_kind} %{?pf_channel}%{!?pf_channel:stable}\n' > %{buildroot
 # Headless session helpers + example config + OpenAPI doc (reference material).
 install -d %{buildroot}%{_datadir}/%{name}/headless
 install -Dm0755 scripts/headless/run-headless-kde.sh   %{buildroot}%{_datadir}/%{name}/headless/run-headless-kde.sh
-install -Dm0755 scripts/headless/run-headless-sway.sh  %{buildroot}%{_datadir}/%{name}/headless/run-headless-sway.sh
 # RemoteDesktop grant pre-seed for headless libei input (run-headless-kde.sh copies it in).
 install -Dm0644 scripts/headless/kde-authorized        %{buildroot}%{_datadir}/%{name}/headless/kde-authorized
 # Virtual "Punktfunk" speaker (null sink the host captures/streams; run-headless-kde.sh installs it).

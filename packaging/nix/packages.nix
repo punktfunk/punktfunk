@@ -229,7 +229,6 @@ in
 
         # Reference material: headless session helpers, example env files, the OpenAPI doc.
         install -Dm0755 scripts/headless/run-headless-kde.sh  "$out/share/punktfunk-host/headless/run-headless-kde.sh"
-        install -Dm0755 scripts/headless/run-headless-sway.sh "$out/share/punktfunk-host/headless/run-headless-sway.sh"
         install -Dm0644 scripts/headless/kde-authorized       "$out/share/punktfunk-host/headless/kde-authorized"
         install -Dm0644 scripts/headless/punktfunk-sink.conf  "$out/share/punktfunk-host/headless/punktfunk-sink.conf"
         install -Dm0644 scripts/host.env.example              "$out/share/punktfunk-host/host.env.example"
