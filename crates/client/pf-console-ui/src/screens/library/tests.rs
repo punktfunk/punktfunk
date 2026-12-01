@@ -1392,6 +1392,53 @@ fn the_desktop_tile_says_resume_when_the_host_has_a_game_up() {
     assert_eq!(idle.desktop_intent().title, "Desk");
 }
 
+/// OK where a title reads Resume connects to it and launches nothing: a second launch of a
+/// title that is up starts a second copy. Where it reads Play, OK launches it. This device's
+/// own host streams nothing, so OK starts the title there either way.
+#[test]
+fn ok_on_a_title_that_is_up_resumes_it_without_a_launch() {
+    for local in [false, true] {
+        let (mut s, library) = plain_shelf();
+        let mut settings = shelf_settings();
+        s.host.local = local;
+        library.set_running(&[pf_client_core::library::RunningGame {
+            app_id: Some("g2".into()),
+            title: String::new(),
+            state: "running".into(),
+            awaiting_window: false,
+            session_id: None,
+            endable: false,
+            plane: String::new(),
+            outcome: None,
+        }]);
+        s.sync(&library);
+        let mut ok_on = |id: &str| {
+            let at = s.view.iter().position(|&i| s.games[i].id == id);
+            s.cursor = at.expect("the title is listed") as i32;
+            let label = (s.hints(&Ctx::test(&mut settings, &library)).into_iter())
+                .find(|h| h.key == HintKey::Confirm)
+                .map(|h| h.label);
+            let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+            let intent = fx.connect.expect("a connect");
+            (label.unwrap_or_default(), intent.launch, intent.title)
+        };
+        let up = ok_on("g2");
+        let idle = ok_on("g1");
+        let launch = local.then(|| "g2".to_string());
+        assert_eq!(
+            up,
+            ("Resume".into(), launch, "Nimbus".into()),
+            "local {local}"
+        );
+        let launch = Some("g1".to_string());
+        assert_eq!(
+            idle,
+            ("Play".into(), launch, "Alpha".into()),
+            "local {local}"
+        );
+    }
+}
+
 /// A cover one screen took off the decoded queue still reaches a second screen: its bytes
 /// stay in the model, and the second screen decodes them for itself.
 #[test]

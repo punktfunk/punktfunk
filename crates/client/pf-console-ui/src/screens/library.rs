@@ -899,10 +899,15 @@ impl LibraryScreen {
         ConnectIntent::to_host(&self.host, None)
     }
 
-    /// Launch `g` on this shelf's host. Pinned card: that preset as a one-off; primary
-    /// tile: the host's default.
+    /// Launch `g` on this shelf's host, or resume it where its badge says it is up: launching
+    /// a title that is up starts a second copy. This device's own host streams nothing, so
+    /// there `g` is always started.
     fn launch_intent(&self, g: &LibraryGame) -> ConnectIntent {
-        ConnectIntent::to_host(&self.host, Some((&g.id, &g.title)))
+        let mut intent = ConnectIntent::to_host(&self.host, Some((&g.id, &g.title)));
+        if g.running && !self.host.local {
+            intent.launch = None;
+        }
+        intent
     }
 
     /// A search that found nothing: the shelf says so instead of standing empty.
