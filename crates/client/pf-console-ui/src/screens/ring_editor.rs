@@ -165,7 +165,7 @@ impl Picker {
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
         canvas.draw_rrect(
             RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &fill(Color4f::new(0.06, 0.055, 0.1, 0.96)),
+            &fill(crate::theme::SHEET_FILL),
         );
         canvas.draw_rrect(
             RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),

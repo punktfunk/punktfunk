@@ -254,7 +254,7 @@ impl KeyTray {
             ui,
             rect,
             22.0,
-            Some(Color4f::new(0.05, 0.045, 0.09, 0.55)),
+            Some(crate::theme::TRAY_FILL),
             PanelStroke::Plain(0.12),
             kf,
         );

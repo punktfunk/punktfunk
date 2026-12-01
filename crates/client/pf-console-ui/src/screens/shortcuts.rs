@@ -878,7 +878,7 @@ impl ShortcutRowScreen {
         let h = 170.0 * kf;
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
         let rr = RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf);
-        canvas.draw_rrect(rr, &fill(Color4f::new(0.06, 0.055, 0.1, 0.96)));
+        canvas.draw_rrect(rr, &fill(crate::theme::SHEET_FILL));
         canvas.draw_rrect(rr, &stroke(ui.fg(0.18), kf));
         let prompt = c::shortcuts_record_prompt();
         let size = 18.0 * k;

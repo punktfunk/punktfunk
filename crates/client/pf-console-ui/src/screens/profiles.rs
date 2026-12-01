@@ -995,23 +995,6 @@ fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, 
     );
 }
 
-/// `#RRGGBB`, else the palette's accent.
-fn accent_of(ui: &Frame, hex: Option<&str>) -> Color4f {
-    let v = hex
-        .and_then(|a| a.strip_prefix('#'))
-        .filter(|h| h.len() == 6)
-        .and_then(|h| u32::from_str_radix(h, 16).ok());
-    match v {
-        Some(v) => Color4f::new(
-            ((v >> 16) & 0xff) as f32 / 255.0,
-            ((v >> 8) & 0xff) as f32 / 255.0,
-            (v & 0xff) as f32 / 255.0,
-            1.0,
-        ),
-        None => ui.accent(1.0),
-    }
-}
-
 /// The picture at `url` filling a circle, cropped about its centre. `false` while there is none.
 fn draw_picture(canvas: &Canvas, url: &str, cx: f32, cy: f32, r: f32) -> bool {
     PICTURES.with_borrow(|p| {
@@ -1051,7 +1034,7 @@ pub(crate) fn draw_face(
     if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
         return;
     }
-    let bg = accent_of(ui, accent);
+    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
     canvas.draw_circle((cx, cy), r as f32, &fill(bg));
     let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
     let ink = if luma > 0.6 {

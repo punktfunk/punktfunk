@@ -459,7 +459,7 @@ impl Keyboard {
             ui,
             seated,
             22.0,
-            Some(skia_safe::Color4f::new(0.05, 0.045, 0.09, 0.55)),
+            Some(crate::theme::TRAY_FILL),
             PanelStroke::Plain(0.12),
             k as f32,
         );

@@ -182,7 +182,7 @@ impl ToastKind {
             ToastKind::Success => (ui.accent(1.0), ToastMark::Check),
             // Fixed RGB: the `emerald` accent is green, `copper` is orange — either
             // would paint a failure in the "this is fine" colour.
-            ToastKind::Error => (Color4f::new(0.93, 0.31, 0.28, 1.0), ToastMark::Bang),
+            ToastKind::Error => (crate::theme::FAILURE_RED, ToastMark::Bang),
         }
     }
 }

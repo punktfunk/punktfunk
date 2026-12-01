@@ -140,7 +140,7 @@ pub fn battery_pip(
     let ink = if b.charging {
         ui.accent(1.0)
     } else if b.percent < 20 {
-        skia_safe::Color4f::new(0.93, 0.31, 0.28, 1.0)
+        crate::theme::FAILURE_RED
     } else {
         ui.fg(0.7)
     };

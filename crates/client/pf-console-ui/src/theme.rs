@@ -142,6 +142,22 @@ pub fn art_sampling() -> skia_safe::SamplingOptions {
 /// Status red. A warning must not follow the wallpaper.
 pub const ERROR: Color4f = Color4f::new(1.0, 0.576, 0.541, 1.0);
 pub const ONLINE_GREEN: Color4f = Color4f::new(0.20, 0.84, 0.29, 1.0);
+/// A failure toast's mark and a low battery's cell, darker than [`ERROR`]'s text red.
+pub(crate) const FAILURE_RED: Color4f = Color4f::new(0.93, 0.31, 0.28, 1.0);
+/// A modal card's plate over its scrim: the ring editor's picker, the shortcut recorder.
+pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 0.96);
+/// A key tray's plate: the on-screen keyboard's and the key combination editor's.
+pub(crate) const TRAY_FILL: Color4f = Color4f::new(0.05, 0.045, 0.09, 0.55);
+
+/// A stored `#RRGGBB` accent, opaque; `None` for any other text, so the caller picks the
+/// fallback its surface needs.
+pub(crate) fn hex_rgb(hex: &str) -> Option<Color4f> {
+    let v = (hex.strip_prefix('#'))
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok())?;
+    let channel = |shift: u32| ((v >> shift) & 0xff) as f32 / 255.0;
+    Some(Color4f::new(channel(16), channel(8), channel(0), 1.0))
+}
 
 /// Glyph stroke, dp: every Lucide mark and device silhouette, whatever its box, so a 44 dp
 /// mark and a 20 dp chevron on one screen share a weight. `icons::draw_icon` and
@@ -1253,6 +1269,15 @@ pub(crate) fn contrast(a: Color4f, b: Color4f) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_accent_is_six_hex_digits_after_a_hash() {
+        let c = hex_rgb("#ff8000").expect("well formed");
+        assert_eq!((c.r, c.g, c.b, c.a), (1.0, 128.0 / 255.0, 0.0, 1.0));
+        for bad in ["ff8000", "#ff80", "#ff800000", "#gg8000", ""] {
+            assert_eq!(hex_rgb(bad), None, "{bad}");
+        }
+    }
 
     /// `cargo test -p pf-console-ui --lib dump_theme_lab -- --ignored` refreshes
     /// `tools/theme-lab/lab-data.json`: the palette table, the inks [`Ink::of`] picks from, and

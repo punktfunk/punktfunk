@@ -1140,7 +1140,10 @@ fn draw_chip(
     most: f64,
     k: f64,
 ) -> f64 {
-    let tint = accent_color(ui, p.accent.as_deref());
+    // A malformed accent falls back to the card's ink.
+    let tint = (p.accent.as_deref())
+        .and_then(crate::theme::hex_rgb)
+        .unwrap_or_else(|| ui.fg(0.85));
     let weight = if prominent { W::Bold } else { W::SemiBold };
     let size = CHIP_SIZE * k;
     let (pad, dot) = (7.0 * k, size * 0.55);
@@ -1252,25 +1255,6 @@ fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
         _ => quiet,
     };
     (line, ink)
-}
-
-/// `#RRGGBB` accent, or the card's ink. A malformed value falls back.
-fn accent_color(ui: &Frame, hex: Option<&str>) -> skia_safe::Color4f {
-    let Some(hex) = hex
-        .and_then(|a| a.strip_prefix('#'))
-        .filter(|h| h.len() == 6)
-    else {
-        return ui.fg(0.85);
-    };
-    let Ok(v) = u32::from_str_radix(hex, 16) else {
-        return ui.fg(0.85);
-    };
-    skia_safe::Color4f::new(
-        ((v >> 16) & 0xff) as f32 / 255.0,
-        ((v >> 8) & 0xff) as f32 / 255.0,
-        (v & 0xff) as f32 / 255.0,
-        1.0,
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
