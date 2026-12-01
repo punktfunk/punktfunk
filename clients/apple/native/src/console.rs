@@ -7,7 +7,8 @@
 //! `push`, `art`, `avatar`, `take_unlock`, `next_event` and `drain_cmds` are safe from any
 //! thread. The JSON is `pf_console_ui::bridge`'s, which Android speaks too.
 
-use pf_client_core::console::OverlayAction;
+use pf_client_core::connect::ConnectOutcome;
+use pf_client_core::console::{OverlayAction, SessionPhase};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
@@ -105,6 +106,9 @@ pub const PUNKTFUNK_CONSOLE_PUSH_HIDE: u8 = 22;
 pub const PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED: u8 = 23;
 /// A JSON string: this device's code, once its identity has loaded.
 pub const PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE: u8 = 24;
+/// `{"msg": "…", "refused": "<reject token>" | null, "trust_rejected": bool}` — the dial the
+/// console raised failed.
+pub const PUNKTFUNK_CONSOLE_PUSH_DIAL_END: u8 = 25;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -133,7 +137,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_HIDE == Push::Hide as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED == Push::LaunchRefused as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE == Push::DeviceCode as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_DIAL_END as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -151,6 +156,7 @@ pub struct PunktfunkConsole {
     pads: Mutex<Pads>,
     navigate: Mutex<Option<ConsoleEntry>>,
     prompt: Mutex<Option<Prompt>>,
+    ended: Mutex<Option<ConnectOutcome>>,
 }
 
 struct Shell {
@@ -330,6 +336,7 @@ pub unsafe extern "C" fn punktfunk_console_new(
             pads: Mutex::new((None, None, Vec::new())),
             navigate: Mutex::new(None),
             prompt: Mutex::new(None),
+            ended: Mutex::new(None),
         }))
     })
 }
@@ -386,6 +393,9 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         }
         if let Some(prompt) = lock(&c.prompt).take() {
             shell.console.prompt(prompt);
+        }
+        if let Some(outcome) = lock(&c.ended).take() {
+            shell.console.session_phase(SessionPhase::Ended(outcome));
         }
         let now = shell.clock.tick(Instant::now());
         if shell.clock.holds(shell.console.idle(), now, width, height) {
@@ -463,7 +473,7 @@ pub unsafe extern "C" fn punktfunk_console_frame(
 
 /// Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
 /// drawable: a tick an idle console holds then takes none, and the frame that follows judges
-/// by this call's instant. A pushed navigate or prompt draws.
+/// by this call's instant. A pushed navigate, prompt or dial's end draws.
 ///
 /// # Safety
 /// `c` is live.
@@ -483,7 +493,8 @@ pub unsafe extern "C" fn punktfunk_console_wants_frame(
         };
         let idle = shell.console.idle();
         let draws = shell.clock.ask(idle, Instant::now(), width, height);
-        draws || lock(&c.navigate).is_some() || lock(&c.prompt).is_some()
+        let pushed = lock(&c.navigate).is_some() || lock(&c.prompt).is_some();
+        draws || pushed || lock(&c.ended).is_some()
     })
 }
 
@@ -730,6 +741,7 @@ pub unsafe extern "C" fn punktfunk_console_push(
             Some(Routed::Navigate(entry)) => *lock(&c.navigate) = Some(entry),
             Some(Routed::Pads(pads)) => *lock(&c.pads) = pads,
             Some(Routed::Prompt(prompt)) => *lock(&c.prompt) = Some(prompt),
+            Some(Routed::Ended(outcome)) => *lock(&c.ended) = Some(outcome),
             Some(Routed::Done) | None => {}
         }
     })
@@ -983,9 +995,10 @@ mod tests {
             slots.insert("pads", pads);
             slots.insert("navigate", lock(&c.navigate).is_some().to_string());
             slots.insert("prompt", format!("{:?}", *lock(&c.prompt)));
+            slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 23] = [
+        let rows: [(u8, &str, &[&str]); 24] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1050,6 +1063,7 @@ mod tests {
             (PUNKTFUNK_CONSOLE_PUSH_PROFILES, "profiles", &["profiles"]),
             (PUNKTFUNK_CONSOLE_PUSH_HIDDEN, "hidden", &["hidden"]),
             (PUNKTFUNK_CONSOLE_PUSH_HIDE, "hide", &["hide_answers"]),
+            (PUNKTFUNK_CONSOLE_PUSH_DIAL_END, "dial_end", &["ended"]),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];

@@ -96,6 +96,10 @@
 // A JSON string: this device's code, once its identity has loaded.
 #define PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE 24
 
+// `{"msg": "…", "refused": "<reject token>" | null, "trust_rejected": bool}` — the dial the
+// console raised failed.
+#define PUNKTFUNK_CONSOLE_PUSH_DIAL_END 25
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 
@@ -147,7 +151,7 @@ bool punktfunk_console_frame(const PunktfunkConsole *c,
 
 // Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
 // drawable: a tick an idle console holds then takes none, and the frame that follows judges
-// by this call's instant. A pushed navigate or prompt draws.
+// by this call's instant. A pushed navigate, prompt or dial's end draws.
 //
 // # Safety
 // `c` is live.

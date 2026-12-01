@@ -9,10 +9,12 @@ use crate::{
     Console, ConsoleEntry, ConsoleOptions, DeviceScreen, HostRow, Key, LibraryGame, LibraryPhase,
     Platform, RequestKey, SnapshotStore, Stale,
 };
+use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::reject::RejectReason;
 use std::sync::Arc;
 
 /// What the host hands the console at create.
@@ -474,8 +476,6 @@ pub const PHASE_PROFILE_LOCKED: u8 = 7;
 /// 4 reconnecting, [`PHASE_PROFILE_GONE`] failed as `profile-unknown`, 6 awaiting the host
 /// operator's approval, [`PHASE_PROFILE_LOCKED`] failed as `profile-locked`.
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
-    use pf_client_core::connect::ConnectOutcome;
-    use punktfunk_core::reject::RejectReason;
     let refused = |reason| {
         SessionPhase::Ended(ConnectOutcome::Refused {
             msg: message.into(),
@@ -562,6 +562,8 @@ pub enum Push {
     LaunchRefused = 23,
     /// A JSON string: this device's code, once its identity has loaded.
     DeviceCode = 24,
+    /// `{"msg", "refused": token | null, "trust_rejected"}`: the dial the console raised failed.
+    DialEnd = 25,
 }
 
 impl Push {
@@ -592,6 +594,7 @@ impl Push {
         Push::Hide,
         Push::LaunchRefused,
         Push::DeviceCode,
+        Push::DialEnd,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -607,6 +610,34 @@ pub enum Routed {
     Navigate(ConsoleEntry),
     Pads(Pads),
     Prompt(crate::Prompt),
+    /// The session's end, for `Console::session_phase`.
+    Ended(ConnectOutcome),
+}
+
+/// A dial that failed, as a host without core's session reports it: the sentence, the host's
+/// refusal as its token, and whether the host's pin no longer matched. A token this build does
+/// not know reads as an untyped failure.
+#[derive(serde::Deserialize)]
+struct DialEndJson {
+    msg: String,
+    #[serde(default)]
+    refused: Option<String>,
+    #[serde(default)]
+    trust_rejected: bool,
+}
+
+impl DialEndJson {
+    fn outcome(self) -> ConnectOutcome {
+        let reason = (self.refused.as_deref()).and_then(RejectReason::from_token);
+        match (self.trust_rejected, reason) {
+            (true, _) => ConnectOutcome::TrustRejected(self.msg),
+            (_, Some(reason)) => ConnectOutcome::Refused {
+                msg: self.msg,
+                reason,
+            },
+            _ => ConnectOutcome::ConnectFailed(self.msg),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -643,6 +674,7 @@ pub fn apply_push(
             return parse::<EntryJson>(json).map(|e| Routed::Navigate(e.into_entry()))
         }
         Push::Prompt => return parse(json).map(Routed::Prompt),
+        Push::DialEnd => return parse::<DialEndJson>(json).map(|e| Routed::Ended(e.outcome())),
         Push::Pads => {
             return parse::<PadsJson>(json).map(|mut p| {
                 console.set_other_devices(p.take_others());
@@ -1113,6 +1145,34 @@ mod tests {
         assert_eq!(Push::from_code(names.len() as u8), None);
         let (h, store) = model();
         assert!(apply_push(&h, &store, Push::Hosts, "not json").is_none());
+    }
+
+    /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build
+    /// does not know as an untyped failure, and a pin that no longer matches as such.
+    #[test]
+    fn a_failed_dial_reads_as_its_kind() {
+        let store = SnapshotStore::new(Settings::default(), Vec::new());
+        let h = crate::ConsoleHandles::new();
+        let end = |json: &str| match apply_push(&h, &store, Push::DialEnd, json) {
+            Some(Routed::Ended(o)) => o,
+            _ => panic!("{json} is a dial's end"),
+        };
+        let sample = vectors()["pushes"]["dial_end"].to_string();
+        assert_eq!(
+            end(&sample),
+            ConnectOutcome::Refused {
+                msg: "Wrong password.".into(),
+                reason: RejectReason::ProfileLocked,
+            }
+        );
+        assert_eq!(
+            end(r#"{"msg": "No answer.", "refused": "timeout"}"#),
+            ConnectOutcome::ConnectFailed("No answer.".into())
+        );
+        assert_eq!(
+            end(r#"{"msg": "Changed.", "refused": "crypto", "trust_rejected": true}"#),
+            ConnectOutcome::TrustRejected("Changed.".into())
+        );
     }
 
     /// A hidden list reads every `HiddenAnswer` sample under its host and profile.

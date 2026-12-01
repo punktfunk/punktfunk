@@ -359,8 +359,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsoleTake
 
 /// `NativeBridge.nativeConsolePush(handle, kind, json)` — one model update: `kind` a
 /// `bridge::Push` code, `json` the JSON that kind takes, which `bridge::apply_push` maps as it
-/// does for every host. The navigate entry, the pads and the prompt go to the render thread. A
-/// bad handle, kind or JSON is a logged no-op.
+/// does for every host. The navigate entry, the pads, the prompt and a dial's end go to the
+/// render thread. A bad handle, kind or JSON is a logged no-op.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush(
     mut env: EnvUnowned,
@@ -386,6 +386,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeConsolePush
                 h.shared.send(Cmd::Pads { label, pref, pads })
             }
             Some(Routed::Prompt(prompt)) => h.shared.send(Cmd::Prompt(prompt)),
+            Some(Routed::Ended(outcome)) => h.shared.send(Cmd::Ended(outcome)),
             Some(Routed::Done) | None => {}
         }
         Ok(())

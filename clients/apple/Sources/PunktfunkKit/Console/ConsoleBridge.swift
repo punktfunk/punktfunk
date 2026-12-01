@@ -41,6 +41,7 @@ public final class ConsoleBridge {
         case hide = 22
         case launchRefused = 23
         case deviceCode = 24
+        case dialEnd = 25
     }
 
     /// A discrete menu event, as the shell numbers them.

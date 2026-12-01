@@ -1231,6 +1231,7 @@ object NativeBridge {
         const val HIDE = 22
         const val LAUNCH_REFUSED = 23
         const val DEVICE_CODE = 24
+        const val DIAL_END = 25
     }
 
     /**
