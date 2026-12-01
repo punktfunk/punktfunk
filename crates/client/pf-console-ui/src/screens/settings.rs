@@ -15,11 +15,10 @@
 use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, Screen, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
 use crate::theme::Fonts;
 use crate::widgets::{
-    column, field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec, TabStrip,
-    TAB_STRIP_H,
+    column, permits, Charset, Entry, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H,
 };
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::presets::SettingsOverlay;
@@ -488,11 +487,6 @@ impl SettingsScreen {
 }
 
 impl ScreenView for SettingsScreen {
-    /// True while the typed field is open; the run loop keeps SDL text input started.
-    fn editing(&self) -> bool {
-        self.typing.is_some()
-    }
-
     fn edit_field(&self) -> Option<crate::screens::EditField> {
         let (typing, text) = self.typing.as_ref()?;
         let label = match typing {
@@ -504,25 +498,14 @@ impl ScreenView for SettingsScreen {
         crate::screens::EditField::new(label, text, true)
     }
 
-    /// SDL text into the open field.
-    fn text_input(&mut self, typed: &str) {
-        if let Some((_, text)) = self.typing.as_mut() {
-            type_text(text, typed, Self::admits);
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        let (_, text) = self.typing.as_mut()?;
+        Some((text, Self::admits))
     }
 
     /// Every way out of the field commits it: the typed number is the setting.
-    fn edit_key(&mut self, key: crate::input::Key, ctx: &mut Ctx) -> bool {
-        let Some((_, text)) = self.typing.as_mut() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.commit_field(ctx);
-        }
-        true
+    fn closed(&mut self, ctx: &mut Ctx) {
+        self.commit_field(ctx);
     }
 
     /// OK went down on the focused row: it dips before the release acts.

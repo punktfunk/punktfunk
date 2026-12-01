@@ -34,7 +34,7 @@ use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::theme::{Fonts, Frame};
-use crate::widgets::{Entry, Keyboard, MenuList, ROW_H};
+use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
@@ -275,6 +275,9 @@ impl EditField {
         })
     }
 }
+
+/// Whether a text field takes a character after the text it holds.
+pub(crate) type Admits = fn(&str, char) -> bool;
 
 /// The keyboard of a screen's text field. Where the device's own keyboard types
 /// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes;
@@ -664,21 +667,42 @@ pub(crate) trait ScreenView {
         self.list().is_some_and(|list| list.pan(p))
     }
 
-    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
-    fn text_input(&mut self, _text: &str) {}
+    /// The open text field's text, and which character it takes after the text so far.
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        None
+    }
 
-    /// Raw key while a field is editing (Backspace repeats, Return = done).
-    /// Takes `ctx` because the settings screen commits the typed bitrate on close.
-    fn edit_key(&mut self, _key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        false
+    /// A hardware key closed the open field: what closing means here, from committing it to
+    /// moving on to the row that acts. Takes `ctx` because settings commits a typed bitrate.
+    fn closed(&mut self, _ctx: &mut Ctx) {}
+
+    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
+    fn text_input(&mut self, typed: &str) {
+        if let Some((text, admits)) = self.field() {
+            type_text(text, typed, admits);
+        }
+    }
+
+    /// Raw key while a field is open: Backspace deletes, Return and Escape close it.
+    fn edit_key(&mut self, key: crate::input::Key, ctx: &mut Ctx) -> bool {
+        let Some((text, _)) = self.field() else {
+            return false;
+        };
+        let Some(entry) = field_key(key, text) else {
+            return false;
+        };
+        if entry != Entry::Stay {
+            self.closed(ctx);
+        }
+        true
     }
 
     /// A text field is open — the run loop keeps SDL text input started.
     fn editing(&self) -> bool {
-        false
+        self.edit_field().is_some()
     }
 
-    /// The field [`Self::editing`] has open.
+    /// The text field open on this screen, as a host's own keyboard sees it.
     fn edit_field(&self) -> Option<EditField> {
         None
     }

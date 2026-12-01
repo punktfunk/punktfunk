@@ -9,11 +9,9 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, PairPhase, RequestKey};
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{Fonts, ERROR, W};
-use crate::widgets::{
-    blurb, field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec,
-};
+use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 
@@ -149,17 +147,13 @@ impl PairScreen {
         Some((f, &mut self.keyboard, text))
     }
 
-    fn charset(f: Field) -> Charset {
+    /// Whether field `f` takes a character after its text. PINs are 4 digits today; 8 is
+    /// headroom, not a passphrase.
+    fn admits(f: Field) -> Admits {
         match f {
-            Field::Pin => Charset::Digits,
-            Field::Device => Charset::Free,
+            Field::Pin => |text, ch| permits(Charset::Digits, ch) && text.chars().count() < 8,
+            Field::Device => |_, ch| permits(Charset::Free, ch),
         }
-    }
-
-    /// Whether field `f` takes `ch` after `text`. PINs are 4 digits today; 8 is headroom,
-    /// not a passphrase.
-    fn admits(f: Field, text: &str, ch: char) -> bool {
-        permits(Self::charset(f), ch) && !(f == Field::Pin && text.chars().count() >= 8)
     }
 
     fn activate(
@@ -275,10 +269,6 @@ impl PairScreen {
 }
 
 impl ScreenView for PairScreen {
-    fn editing(&self) -> bool {
-        self.editing.is_some()
-    }
-
     fn edit_field(&self) -> Option<crate::screens::EditField> {
         match self.editing? {
             Field::Pin => {
@@ -292,28 +282,18 @@ impl ScreenView for PairScreen {
         }
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if let Some((f, _, text)) = self.open() {
-            type_text(text, typed, |t, c| Self::admits(f, t, c));
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        let (f, _, text) = self.open()?;
+        Some((text, Self::admits(f)))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        let Some((_, _, text)) = self.open() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = None;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = None;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if let Some((f, keyboard, text)) = self.open() {
-            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, |t, c| Self::admits(f, t, c));
+            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, Self::admits(f));
             if entry != Entry::Stay {
                 self.editing = None;
             }
@@ -337,9 +317,8 @@ impl ScreenView for PairScreen {
     /// Raised keyboard is modal: hits on it stay here; a press outside closes it rather
     /// than reaching the row underneath.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self.open().and_then(|(f, keyboard, text)| {
-            keyboard.pointer(p, ctx.device, text, |t, c| Self::admits(f, t, c))
-        });
+        let tray = (self.open())
+            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing = None;

@@ -14,9 +14,9 @@ use super::settings::rows::{
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, EditField, Outbox, Screen, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{blurb, field_key, type_text, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, type_text, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::trust::Settings;
@@ -432,10 +432,6 @@ impl ScreenView for PresetName {
         }
     }
 
-    fn editing(&self) -> bool {
-        self.editing
-    }
-
     fn edit_field(&self) -> Option<EditField> {
         let field = EditField {
             label: client::preset_name().into(),
@@ -446,27 +442,23 @@ impl ScreenView for PresetName {
         self.editing.then_some(field)
     }
 
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        self.editing.then_some((&mut self.name, Self::admits))
+    }
+
+    /// Typing clears a taken-name error.
     fn text_input(&mut self, typed: &str) {
-        if self.editing {
-            let before = self.name.len();
-            type_text(&mut self.name, typed, Self::admits);
+        if let Some((name, admits)) = self.field() {
+            let before = name.len();
+            type_text(name, typed, admits);
             self.typed(before);
         }
     }
 
     /// Return closes the keyboard onto Save; the next Return saves.
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.name) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = false;
-            self.list.cursor = 1;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = false;
+        self.list.cursor = 1;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {

@@ -12,11 +12,9 @@ use crate::anim::{approach, Spring, TRAY_C, TRAY_K};
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::ring::draw_keycap_disc;
-use crate::screens::{Ctx, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
-use crate::widgets::{
-    field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W,
-};
+use crate::widgets::{permits, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
     chord_chip, key_legend, Chord, OverlayConfig, Shortcut, CHORD_MODIFIERS, KEY_GRID,
@@ -454,10 +452,6 @@ impl ScreenView for ShortcutEditorScreen {
         }
     }
 
-    fn editing(&self) -> bool {
-        self.editing_name
-    }
-
     fn edit_field(&self) -> Option<crate::screens::EditField> {
         let name = self.draft.label.as_str();
         self.editing_name
@@ -465,23 +459,13 @@ impl ScreenView for ShortcutEditorScreen {
             .flatten()
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if self.editing_name {
-            type_text(&mut self.draft.label, typed, Self::admits);
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        self.editing_name
+            .then_some((&mut self.draft.label, Self::admits))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing_name {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.draft.label) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing_name = false;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing_name = false;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
