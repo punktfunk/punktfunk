@@ -213,6 +213,11 @@ impl ScreenView for PlayersScreen {
         true
     }
 
+    /// OK went down: the plate dips under the focused card.
+    fn press(&mut self) {
+        self.tree.press();
+    }
+
     /// A finger swipe on the row.
     fn pan(&mut self, p: Pointer) -> bool {
         self.tree.drag(strip(), p)
@@ -667,6 +672,22 @@ mod tests {
         let landed = s.tree.offset(strip());
         assert!(landed > early, "and keeps going: {early} → {landed}");
         assert!(!s.tree.following(strip()), "then rests");
+    }
+
+    /// OK going down on a remote dips the plate under the focused card before the release
+    /// opens it, as on every other screen.
+    #[test]
+    fn ok_down_dips_the_focused_card() {
+        let pads = [pad("DualSense", true)];
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut s = PlayersScreen::new();
+        for _ in 0..90 {
+            step(&mut s, Platform::Apple, &pads, &fonts, 1.0 / 60.0, &[]);
+        }
+        let (rest, _) = s.tree.plate_rect().expect("a plate under the card");
+        s.press();
+        let (dipped, _) = s.tree.plate_rect().expect("still under it");
+        assert!(dipped.width() < rest.width(), "{rest:?} → {dipped:?}");
     }
 
     fn other(name: &str, kind: &str) -> OtherDevice {
