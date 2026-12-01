@@ -592,10 +592,11 @@ impl Shell {
             .or(self.speed.as_ref().map(|_| Takeover::Speed))
     }
 
+    /// A field is open on the screen in front and takes the keys and the typing. Under a
+    /// takeover the field waits: the card owns the input.
     pub(crate) fn editing(&self) -> bool {
         !self.in_stream
-            && self.connect.card().is_none()
-            && !self.holds_stream()
+            && self.takeover().is_none()
             && self.stack.last().is_some_and(|s| s.view().editing())
     }
 
@@ -1537,10 +1538,14 @@ impl Shell {
         true
     }
 
-    /// Committed text for the open field. It replaces any text in progress.
+    /// Committed text for the open field. It replaces any text in progress, and goes nowhere
+    /// while no field is [`Self::editing`].
     pub(crate) fn text_input(&mut self, text: &str) {
         self.last_input = Instant::now();
         self.preedit.clear();
+        if !self.editing() {
+            return;
+        }
         if let Some(top) = self.stack.last_mut() {
             top.view_mut().text_input(text);
         }

@@ -757,3 +757,28 @@ fn the_card_draws_what_the_chain_drew() {
     }
     assert_eq!(compared, (72, 720), "states and frames compared");
 }
+
+/// A field open on the screen under a takeover takes nothing typed and no key: the takeover
+/// owns the input, and a host stops the text input it keeps up for an open field.
+#[test]
+fn a_field_under_a_takeover_takes_nothing_typed() {
+    let host = hosts().remove(0);
+    let search = crate::screens::search::SearchScreen::new(&host, &Default::default());
+    let (mut s, _console, _library) = shell(vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::Search(search),
+    ]);
+    let typed = |s: &Shell| {
+        let field = s.stack.last().and_then(|top| top.view().edit_field());
+        field.map(|f| f.text).unwrap_or_default()
+    };
+    s.text_input("ab");
+    parked(&mut s);
+    s.text_input("c");
+    assert_eq!(typed(&s), "ab", "the typing stays off the field");
+    assert!(!s.editing() && s.edit_field().is_none());
+    s.key(crate::input::Key::Backspace, false, false);
+    assert_eq!(typed(&s), "ab", "and so does the key");
+    assert!(s.wake.is_none(), "Backspace is the card's B");
+    assert!(s.editing(), "the field is back once the card is gone");
+}
