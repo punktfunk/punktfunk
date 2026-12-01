@@ -20,10 +20,6 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         /// The trailing choice is the profile the console's picker chose, and what opens it.
         var connect: (StoredHost, PresetSelection, ConnectFlow.ProfileChoice) -> Void
         var connectDiscovered: (DiscoveredHost) -> Void
-        /// The Pair screen's "Request access": the long approval dial. A discovered host is
-        /// saved first.
-        var requestAccess: (StoredHost) -> Void
-        var requestAccessDiscovered: (DiscoveredHost) -> Void
         var launchTitle: (LibraryTarget, String, ConnectFlow.ProfileChoice) -> Void
         var connectShelf: (LibraryTarget) -> Void
         var wakeOnly: (StoredHost) -> Void

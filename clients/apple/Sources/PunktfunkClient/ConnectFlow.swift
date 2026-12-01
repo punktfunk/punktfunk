@@ -603,22 +603,6 @@ struct ConnectFlow {
         return host
     }
 
-    /// The console Pair screen's "Request access" on a saved host: keep its pin, else take
-    /// the one its advert carries.
-    func consoleRequestAccess(_ host: StoredHost) {
-        requestAccess(
-            ApprovalRequest(
-                host: host,
-                advertisedFingerprint: host.pinnedSHA256 ?? advertisedFingerprint(for: host)))
-    }
-
-    /// The same on a host the console only saw advertised: saved first, as a tap on it would.
-    func requestAccessDiscovered(_ d: DiscoveredHost) {
-        guard !model.isBusy else { return }
-        requestAccess(
-            ApprovalRequest(host: save(d), advertisedFingerprint: pinFingerprint(d.fingerprintHex)))
-    }
-
     /// The certificate fingerprint a live mDNS advert carries for this saved host (advisory — see
     /// `HostDiscovery`), to pin during a delegated-approval wait. nil if the host isn't currently
     /// advertising or advertised no/invalid `fp`.
