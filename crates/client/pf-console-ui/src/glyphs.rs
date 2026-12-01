@@ -3,7 +3,8 @@
 //! Style is the last driver (`glyph_style` in `shell/render.rs`): PlayStation shapes, Nintendo
 //! engravings, ABXY letters, desktop keycaps, or Android TV-remote marks. A
 //! remote has no Y/X/shoulders; those hints resolve to `None` and take no layout.
-//! Apple draws SF Symbols via `sfSymbolsName`; this crate draws the shapes.
+//! Apple draws SF Symbols via `sfSymbolsName`; this crate draws the shapes. The style rides on
+//! the frame (`Frame::glyphs`), and [`button_name`] is what a sentence calls a button in it.
 //!
 //! Pin pads with [`GlyphStyle::from_pref`]. Keyboard vs Remote is the shell
 //! (platform). Tests in this file cover the Nintendo swap and the remote hide-set.
@@ -31,23 +32,33 @@ pub enum GlyphStyle {
 }
 
 impl GlyphStyle {
-    /// Pad family from [`PadInfo::pref`](pf_client_core::menu_nav::PadInfo).
-    /// `None` is Keyboard. Keyboard vs Remote is the shell (platform).
+    /// Pad family from [`PadInfo::pref`](pf_client_core::menu_nav::PadInfo), every family
+    /// named so a new one picks its letters. `None` is Keyboard. Keyboard vs Remote is the
+    /// shell (platform).
     pub fn from_pref(pref: Option<GamepadPref>) -> GlyphStyle {
+        let Some(pref) = pref else {
+            return GlyphStyle::Keyboard;
+        };
         match pref {
-            Some(GamepadPref::DualSense | GamepadPref::DualSenseEdge | GamepadPref::DualShock4) => {
+            GamepadPref::DualSense | GamepadPref::DualSenseEdge | GamepadPref::DualShock4 => {
                 GlyphStyle::Shapes
             }
-            Some(
-                GamepadPref::SwitchPro
-                | GamepadPref::EightBitDoPro2
-                | GamepadPref::EightBitDoPro3
-                | GamepadPref::JoyConPair
-                | GamepadPref::Switch2Pro
-                | GamepadPref::Switch2GameCube,
-            ) => GlyphStyle::Nintendo,
-            Some(_) => GlyphStyle::Letters,
-            None => GlyphStyle::Keyboard,
+            GamepadPref::SwitchPro
+            | GamepadPref::EightBitDoPro2
+            | GamepadPref::EightBitDoPro3
+            | GamepadPref::JoyConPair
+            | GamepadPref::Switch2Pro
+            | GamepadPref::Switch2GameCube => GlyphStyle::Nintendo,
+            GamepadPref::Auto
+            | GamepadPref::Xbox360
+            | GamepadPref::XboxOne
+            | GamepadPref::XboxElite
+            | GamepadPref::SteamController
+            | GamepadPref::SteamController2
+            | GamepadPref::SteamController2Puck
+            | GamepadPref::SteamDeck
+            | GamepadPref::EightBitDoUltimate2
+            | GamepadPref::HoripadSteam => GlyphStyle::Letters,
         }
     }
 
@@ -406,6 +417,25 @@ fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
         (_, Face::B) => "B",
         (_, Face::X) => "X",
         (_, Face::Y) => "Y",
+    }
+}
+
+/// What a sentence calls `key` in `style`: the letter or shape on a pad, the keycap or the
+/// remote key the hint bar draws. A remote has no X or Y, so those keep the pad's letter.
+/// A direction or the shoulder pair is no one button and names none.
+pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
+    match resolved(key, style).or_else(|| resolved(key, GlyphStyle::Letters)) {
+        Some(Resolved::Badge(face)) if style == GlyphStyle::Shapes => match face {
+            Face::A => "Cross",
+            Face::B => "Circle",
+            Face::X => "Square",
+            Face::Y => "Triangle",
+        },
+        Some(Resolved::Badge(face)) => face_letter(face, style),
+        Some(Resolved::Ok) => "OK",
+        Some(Resolved::BackArrow) => "Back",
+        Some(Resolved::Key(text)) => text,
+        Some(Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down) | None => "",
     }
 }
 

@@ -281,12 +281,15 @@ impl Ink {
 }
 
 /// What one frame draws with: the palette's ink, whether motion and the interface are reduced,
-/// the safe area's left inset, the element layer's focus ledger, and the text an input method
-/// is composing. The shell builds one a frame with [`Frame::next`] and hands it down in
-/// [`crate::screens::Ctx`]; whatever draws takes it as `ui`. A host drawing the kit on its own
-/// makes one with [`Frame::new`].
+/// the safe area's left inset, the legend, the element layer's focus ledger, and the text an
+/// input method is composing. The shell builds one a frame with [`Frame::next`] and hands it
+/// down in [`crate::screens::Ctx`]; whatever draws takes it as `ui`. A host drawing the kit on
+/// its own makes one with [`Frame::new`].
 pub struct Frame {
     pub ink: Ink,
+    /// The legend of the device in hand: what the hint bar draws and what a sentence calls a
+    /// button ([`crate::glyphs::button_name`]). [`Frame::new`] starts at Xbox letters.
+    pub glyphs: crate::glyphs::GlyphStyle,
     /// Travel suppressed this frame. Callers keep the state change and drop the glide.
     /// Never used to skip a haptic: the pulse replaces the motion.
     pub reduce_motion: bool,
@@ -318,6 +321,7 @@ impl Frame {
     pub fn new(ink: Ink, reduce_motion: bool, reduced_ui: bool, side_inset: f64) -> Frame {
         Frame {
             ink,
+            glyphs: crate::glyphs::GlyphStyle::Letters,
             reduce_motion,
             reduced_ui,
             side_inset,
