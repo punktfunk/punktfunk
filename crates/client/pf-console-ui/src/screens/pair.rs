@@ -4,7 +4,7 @@
 //! SPAKE2 runs on the binary's service thread; success pins the host and the
 //! shell pops Home. A discovered host with an advertised fingerprint also
 //! offers Request access (connect and wait for operator approval). A typed
-//! host with no advert is PIN-only.
+//! host with no advert, and a host whose identity changed, are PIN-only.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, PairPhase, RequestKey};
@@ -31,12 +31,23 @@ enum Role {
     Pair,
 }
 
+/// The ways to pair a screen offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// The PIN, and Request access where the host advertised a fingerprint.
+    Any,
+    /// The PIN alone: the host's identity changed. A request would pin the old identity, and
+    /// the person at the host could not tell which device asks.
+    PinOnly,
+}
+
 pub(crate) struct PairScreen {
     host_name: String,
     addr: String,
     port: u16,
     /// Empty = typed host with no advert, so no Request access row.
     fp_hex: String,
+    offer: Offer,
     list: MenuList,
     keyboard: TextEntry,
     pin: String,
@@ -52,12 +63,13 @@ pub(crate) struct PairScreen {
 }
 
 impl PairScreen {
-    pub(crate) fn new(host: &HostRow, device_name: &str) -> PairScreen {
+    pub(crate) fn new(host: &HostRow, device_name: &str, offer: Offer) -> PairScreen {
         PairScreen {
             host_name: host.name.clone(),
             addr: host.addr.clone(),
             port: host.port,
             fp_hex: host.fp_hex.clone(),
+            offer,
             list: MenuList::new(),
             keyboard: TextEntry::default(),
             pin: String::new(),
@@ -70,9 +82,9 @@ impl PairScreen {
         }
     }
 
-    /// Stable across `busy` so the row list never reshuffles mid-ceremony.
-    fn can_request(&self) -> bool {
-        !self.fp_hex.is_empty()
+    /// Fixed when the screen opens, so the row list never reshuffles mid-ceremony.
+    pub(crate) fn can_request(&self) -> bool {
+        self.offer == Offer::Any && !self.fp_hex.is_empty()
     }
 
     /// Shared by `rows` and `activate` so the cursor cannot fire a stale row.
@@ -468,7 +480,7 @@ mod tests {
             device: &device,
             ..Ctx::test(&mut settings, &library)
         };
-        let mut s = PairScreen::new(&host(), "living-room-deck");
+        let mut s = PairScreen::new(&host(), "living-room-deck", Offer::Any);
         s.device.clear(); // empty field falls back to `&ctx.device.name`
         s.editing = Some(Field::Pin);
         s.text_input("1234");
@@ -501,7 +513,7 @@ mod tests {
             device: &device,
             ..Ctx::test(&mut settings, &library)
         };
-        let mut s = PairScreen::new(&host, "deck");
+        let mut s = PairScreen::new(&host, "deck", Offer::Any);
         assert_eq!(s.roles().len(), 4, "Request Access + PIN + Device + Pair");
         s.list.cursor = 0;
         let mut fx = Outbox::default();
@@ -523,14 +535,60 @@ mod tests {
 
     #[test]
     fn no_request_access_without_an_advert() {
-        let s = PairScreen::new(&host(), "deck");
+        let s = PairScreen::new(&host(), "deck", Offer::Any);
         assert!(!s.can_request());
         assert_eq!(s.roles().len(), 3, "PIN + Device + Pair only");
     }
 
+    /// An advertised host offers both ways, unless its identity changed: then the PIN alone,
+    /// and OK on the first row opens the PIN field rather than sending a request.
+    #[test]
+    fn a_changed_identity_offers_the_pin_alone() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let roles = |offer| PairScreen::new(&host, "deck", offer).roles();
+        assert!(roles(Offer::Any) == [Role::RequestAccess, Role::Pin, Role::Device, Role::Pair]);
+        assert!(roles(Offer::PinOnly) == [Role::Pin, Role::Device, Role::Pair]);
+
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut s = PairScreen::new(&host, "deck", Offer::PinOnly);
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(fx.cmds.is_empty(), "{:?}", fx.cmds);
+        assert!(s.editing == Some(Field::Pin));
+        assert!(
+            s.rows(None).iter().all(|r| r.header.is_none()),
+            "no 'or' header"
+        );
+    }
+
+    /// The rows a screen opens with are the rows it keeps through its ceremony, whichever it
+    /// offers: the cursor never lands on another row than the one pressed.
+    #[test]
+    fn the_rows_hold_still_through_a_ceremony() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        for (offer, cursor) in [(Offer::Any, 0), (Offer::PinOnly, 2)] {
+            let mut s = PairScreen::new(&host, "deck", offer);
+            s.pin = "1234".into();
+            let before = s.roles();
+            s.list.cursor = cursor;
+            s.menu(MenuEvent::Confirm, &mut ctx, &mut Outbox::default());
+            assert!(s.busy, "{offer:?}");
+            assert!(s.roles() == before, "{offer:?}");
+            s.apply_phase(&PairPhase::Failed("Wrong PIN".into()));
+            assert!(s.roles() == before, "{offer:?}");
+        }
+    }
+
     #[test]
     fn pin_is_digits_only() {
-        let mut s = PairScreen::new(&host(), "d");
+        let mut s = PairScreen::new(&host(), "d", Offer::Any);
         s.editing = Some(Field::Pin);
         s.text_input("12ab34");
         assert_eq!(s.pin, "1234");
@@ -538,7 +596,7 @@ mod tests {
 
     #[test]
     fn failure_lands_in_the_error_line() {
-        let mut s = PairScreen::new(&host(), "d");
+        let mut s = PairScreen::new(&host(), "d", Offer::Any);
         s.busy = true;
         s.apply_phase(&PairPhase::Failed("Wrong PIN".into()));
         assert!(!s.busy);
@@ -550,7 +608,7 @@ mod tests {
     fn the_pair_screen_reads_the_pseudo_language() {
         let mut host = host();
         host.fp_hex = "abcd".into();
-        let s = PairScreen::new(&host, "deck");
+        let s = PairScreen::new(&host, "deck", Offer::Any);
         let pseudo = |t: &str| t.starts_with('[') && t.ends_with(']');
         pf_l10n::with_language("en-XA", || {
             for row in s.rows(None) {

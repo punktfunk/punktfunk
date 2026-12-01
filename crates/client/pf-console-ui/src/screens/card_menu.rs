@@ -748,6 +748,7 @@ impl CardMenu {
             Action::Pair => fx.replace(Screen::Pair(super::pair::PairScreen::new(
                 self.host(),
                 &ctx.device.name,
+                super::pair::Offer::Any,
             ))),
             Action::AddHost => {
                 let host = self.host();

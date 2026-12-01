@@ -391,7 +391,11 @@ fn entry_stack(entry: ConsoleEntry, device_name: &str) -> Vec<Screen> {
         ConsoleEntry::Home => vec![Screen::Home(crate::screens::home::HomeScreen::new())],
         ConsoleEntry::Pair(host) => vec![
             Screen::Home(crate::screens::home::HomeScreen::new()),
-            Screen::Pair(crate::screens::pair::PairScreen::new(&host, device_name)),
+            Screen::Pair(crate::screens::pair::PairScreen::new(
+                &host,
+                device_name,
+                crate::screens::pair::Offer::Any,
+            )),
         ],
         // The Games tab's root.
         ConsoleEntry::Library(host)

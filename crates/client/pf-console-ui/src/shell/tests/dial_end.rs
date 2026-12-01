@@ -40,6 +40,10 @@ fn seen(s: &mut Shell) -> Seen {
     });
     let top = match s.stack.last() {
         Some(Screen::Unlock(u)) => format!("prompt: {}", u.error().unwrap_or("")),
+        Some(Screen::Pair(p)) => match p.can_request() {
+            true => format!("pair {}", p.host_name()),
+            false => format!("pair {}: PIN alone", p.host_name()),
+        },
         Some(Screen::Profiles(_)) => "picker".into(),
         Some(Screen::Library(_)) => "shelf".into(),
         _ => "home".into(),
@@ -204,9 +208,34 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
         (
-            "a changed identity is a toast",
+            "a changed identity says so and opens Pair with the PIN alone",
             {
                 let mut s = bare();
+                s.sync();
+                end(
+                    &mut s,
+                    O::TrustRejected("The host's identity changed.".into()),
+                );
+                seen(&mut s)
+            },
+            Seen {
+                toast: failed("The host's identity changed."),
+                top: "pair Living Room PC: PIN alone".into(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "a changed identity of a host the rows don't list is a toast",
+            {
+                let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+                let link = ConnectIntent {
+                    fp_hex: "ee55".into(),
+                    ..ConnectIntent::to_host(&hosts()[0], None)
+                };
+                s.start_connect(link);
+                assert_eq!(dialed(&mut s), Some(None));
+                s.sync();
+                s.bus.drain();
                 end(
                     &mut s,
                     O::TrustRejected("The host's identity changed.".into()),

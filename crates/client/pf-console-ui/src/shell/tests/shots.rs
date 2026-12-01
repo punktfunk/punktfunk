@@ -992,6 +992,7 @@ fn store_shots_in_language() {
             Screen::Pair(crate::screens::pair::PairScreen::new(
                 &studio,
                 "Living Room TV",
+                crate::screens::pair::Offer::Any,
             )),
         ],
         LibraryShared::default(),

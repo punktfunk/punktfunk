@@ -178,6 +178,7 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
         Verb::Pair => fx.push(Screen::Pair(super::pair::PairScreen::new(
             h,
             &ctx.device.name,
+            super::pair::Offer::Any,
         ))),
         Verb::Games => fx.tab = Some(crate::shell::Tab::Games),
         Verb::ConnectWith => fx.push(Screen::CardMenu(CardMenu::connect_with(h))),
@@ -485,7 +486,7 @@ impl ScreenView for HomeScreen {
                         fx.toast = Some(pf_l10n::client::hosts_scanning().into());
                     }
                     Slot::Host(h) if !h.paired => fx.push(Screen::Pair(
-                        super::pair::PairScreen::new(h, &ctx.device.name),
+                        super::pair::PairScreen::new(h, &ctx.device.name, super::pair::Offer::Any),
                     )),
                     // This device's own host has nothing to stream: OK opens its games.
                     Slot::Host(h) if h.local => fx.tab = Some(crate::shell::Tab::Games),

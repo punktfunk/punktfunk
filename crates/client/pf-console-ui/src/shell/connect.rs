@@ -423,15 +423,25 @@ impl Shell {
                     return self.prompt_unlock(intent, error);
                 }
             }
-            (ExitRoute::Repair(_), _) => return self.repair(line),
+            (ExitRoute::Repair(_), intent) => return self.repair(line, intent.as_ref()),
             _ => {}
         }
         self.show_toast_kind(line, ToastKind::Error);
     }
 
-    /// A dial the host refused under the pin this console holds for it.
-    fn repair(&mut self, line: String) {
+    /// A dial the host refused under the pin this console holds for it: `line` toasts, and
+    /// the host's card, when the rows list it, opens Pair with the PIN alone. A host the rows
+    /// don't list (a link, a typed address) keeps the toast alone.
+    fn repair(&mut self, line: String, intent: Option<&ConnectIntent>) {
         self.show_toast_kind(line, ToastKind::Error);
+        let row = intent.and_then(|i| {
+            (self.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == i.fp_hex)
+        });
+        if let Some(row) = row {
+            use crate::screens::pair::{Offer, PairScreen};
+            let screen = PairScreen::new(row, &self.device.name, Offer::PinOnly);
+            self.apply_nav(Nav::Push(Box::new(Screen::Pair(screen))));
+        }
     }
 
     /// The profile check a connect to `intent`'s host makes, as its card stands now. `None`: a

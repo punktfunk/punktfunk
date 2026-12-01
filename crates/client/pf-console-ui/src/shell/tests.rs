@@ -642,7 +642,11 @@ fn a_pairing_result_stays_with_its_own_host() {
     let (a, b) = (rows[0].clone(), rows[1].clone());
     let (mut s, console, _library) = shell(vec![
         Screen::Home(HomeScreen::new()),
-        Screen::Pair(crate::screens::pair::PairScreen::new(&b, "deck")),
+        Screen::Pair(crate::screens::pair::PairScreen::new(
+            &b,
+            "deck",
+            crate::screens::pair::Offer::Any,
+        )),
     ]);
     let paired = |req, key: &str| PairStatus {
         req,
