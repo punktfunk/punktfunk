@@ -7,7 +7,7 @@
 //! host desk tile, the section heading and the focused-title band sit here too.
 
 use super::art::draw_poster_placeholder;
-use crate::library::{badge_label, LibraryGame, DESKTOP_ID};
+use crate::library::{LibraryGame, DESKTOP_ID};
 use crate::model::HostRow;
 use crate::theme::{art_sampling, fill, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
@@ -32,21 +32,12 @@ pub(super) const fn text_h() -> f64 {
     TEXT_GAP + TITLE_LINE + LINE_GAP + META_LINE
 }
 
-/// The meta line under `g`'s title: "Launcher" or the badge's word, then `stat` after a dot
-/// where the sort or the row has one. The desktop tile's is its `host`'s name. The rule of
-/// `pf_client_core::library_rows::tile_meta`, which takes a wire `GameEntry`; this crate
-/// holds the shells' own `LibraryGame`. Borrowed unless there is a stat to join.
+/// The meta line under `g`'s title, as every front-end writes it
+/// ([`pf_client_core::library_rows::tile_meta`]). The desktop tile's is its `host`'s name.
 pub(super) fn meta<'a>(g: &'a LibraryGame, host: &'a str, stat: Option<&str>) -> Cow<'a, str> {
-    let origin = if g.id == DESKTOP_ID {
-        host
-    } else if g.launcher {
-        pf_l10n::client::lib_launcher()
-    } else {
-        badge_label(&g.store, g.platform.as_deref())
-    };
-    match stat.filter(|s| !s.is_empty()) {
-        Some(stat) => Cow::Owned(format!("{origin} \u{b7} {stat}")),
-        None => Cow::Borrowed(origin),
+    match g.id == DESKTOP_ID {
+        true => Cow::Borrowed(host),
+        false => pf_client_core::library_rows::tile_meta(g, stat),
     }
 }
 
