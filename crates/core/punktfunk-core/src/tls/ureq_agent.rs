@@ -65,7 +65,7 @@ impl<In: Transport> Connector<In> for PinnedTlsConnector {
         let conn = rustls::ClientConnection::new(self.config.clone(), name.to_owned())?;
         let stream = rustls::StreamOwned {
             conn,
-            sock: TransportAdapter::new(transport.boxed()),
+            sock: TransportAdapter::new(transport.boxed(), details.current_time.clone()),
         };
         let buffers = LazyBuffers::new(
             details.config.input_buffer_size(),
@@ -112,5 +112,64 @@ impl Transport for PinnedTlsTransport {
 
     fn is_tls(&self) -> bool {
         true
+    }
+}
+
+#[cfg(all(test, feature = "quic"))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Answers `n` loopback connections with "ok" and returns the port.
+    fn serve(server: Arc<rustls::ServerConfig>, n: usize) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                let (tcp, _) = listener.accept().unwrap();
+                let conn = rustls::ServerConnection::new(server.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, tcp);
+                // A client that rejects the certificate ends the handshake, and this read fails.
+                if tls.read(&mut [0u8; 1024]).is_ok() {
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    );
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_get_reads_the_pinned_host_and_no_other() {
+        crate::tls::install_default_provider();
+        let id = rcgen::generate_simple_self_signed(vec!["punktfunk".into()]).unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(id.cert);
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(id.signing_key.serialize_der());
+        let server = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key.into())
+            .unwrap();
+        let port = serve(Arc::new(server), 2);
+        let get = |pin: [u8; 32]| {
+            let verify = crate::tls::PinVerify::new(Some(pin));
+            let tls = crate::tls::pinned_builder(verify)
+                .unwrap()
+                .with_no_client_auth();
+            let config = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build();
+            agent(Arc::new(tls), config)
+                .get(format!("https://127.0.0.1:{port}/"))
+                .call()
+                .and_then(|mut r| r.body_mut().read_to_string())
+        };
+        let pin = crate::tls::cert_fingerprint(&cert);
+        assert_eq!(get(pin).unwrap(), "ok");
+        let mut wrong = pin;
+        wrong[0] ^= 0xff;
+        assert!(get(wrong).is_err(), "another certificate must not be read");
     }
 }

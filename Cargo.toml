@@ -124,7 +124,7 @@ quinn = { version = "0.11", default-features = false, features = [
 ] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 # microsoft/windows-rs at verified commits: crates.io's windows-reactor (0.100.0) lacks the
 # ComponentCompletion and ComponentTimer the Windows client uses. Reactor has no headless
