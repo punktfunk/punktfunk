@@ -307,13 +307,8 @@ impl ScreenView for PlayersScreen {
             ));
         let root = El::column().child(row);
         let frame = self.tree.layout(root, rect);
-        let cheap = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+            .paint_focus(canvas, ui, frame, k as f32, dt, ui.reduced_ui);
     }
 
     /// Why the no-pads and grants cards exist; a pad's card says all it has.

@@ -722,11 +722,6 @@ impl ScreenView for HomeScreen {
     ) {
         let ui = ctx.ui;
         self.reconcile(ctx.hosts);
-        let reduced = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         self.anim
             .step(f64::from(self.cursor), SPRING_K, SPRING_C, dt);
         self.anim.settle(f64::from(self.cursor), 0.001, 0.01);
@@ -927,7 +922,7 @@ impl ScreenView for HomeScreen {
         self.tree.set_focus(focused);
         // The plate is the focus mark: it lifts the card, so the card draws no halo.
         self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, reduced);
+            .paint_focus(canvas, ui, frame, k as f32, dt, ui.reduced_ui);
 
         self.shelf_rect = Rect::new_empty();
         let games_top = top + block + GAMES_AIR * k;

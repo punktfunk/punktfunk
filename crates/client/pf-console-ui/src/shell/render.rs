@@ -197,7 +197,6 @@ impl Shell {
             ui: &self.ui,
             glyphs: self.glyphs,
             show_hints,
-            cheap: false,
             root_targets: None,
         };
         self.hint_rects.clear();
@@ -463,8 +462,6 @@ struct LayerEnv<'a> {
     ui: &'a Frame,
     glyphs: GlyphStyle,
     show_hints: bool,
-    /// Reduced UI resolution, as the last painted screen's settings say.
-    cheap: bool,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
 }
@@ -566,11 +563,6 @@ impl LayerEnv<'_> {
         if band == Band::Strip {
             self.root_targets = Some(targets);
         }
-        self.cheap = crate::screens::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         let title = (band == Band::Title).then(|| screen.view().title());
         let hints = if self.show_hints {
             shortcuts(
@@ -695,8 +687,14 @@ impl LayerEnv<'_> {
         // in from the content rather than showing on the pill at once.
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
-        self.strip
-            .paint_focus(canvas, self.ui, frame, k as f32, self.dt, self.cheap);
+        self.strip.paint_focus(
+            canvas,
+            self.ui,
+            frame,
+            k as f32,
+            self.dt,
+            self.ui.reduced_ui,
+        );
     }
 }
 

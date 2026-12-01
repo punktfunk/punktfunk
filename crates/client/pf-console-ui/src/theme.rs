@@ -290,8 +290,8 @@ pub struct Frame {
     /// Travel suppressed this frame. Callers keep the state change and drop the glide.
     /// Never used to skip a haptic: the pulse replaces the motion.
     pub reduce_motion: bool,
-    /// The reduced interface: a TV-class GPU. It is `reduce_ui_res`'s answer; the shell's
-    /// backdrop reads the same one and takes a smaller buffer.
+    /// The reduced interface: a TV-class GPU, as the setting resolves for this frame
+    /// (`reduce_ui_res`). What draws cheaper there reads this, never the setting.
     pub reduced_ui: bool,
     /// The safe area's left inset, px ([`Frame::edge`]).
     pub side_inset: f64,

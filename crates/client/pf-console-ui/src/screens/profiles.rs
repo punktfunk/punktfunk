@@ -876,12 +876,7 @@ impl ScreenView for ProfilesScreen {
             }
         }
         tree.set_focus(Some(self.id_of(self.focus)));
-        let cheap = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
-        tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+        tree.paint_focus(canvas, ui, frame, k as f32, dt, ui.reduced_ui);
         let targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))

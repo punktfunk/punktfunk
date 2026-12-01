@@ -1907,12 +1907,8 @@ impl Shell {
     fn draw_aurora(&self, canvas: &Canvas, w: f64, h: f64, t: f64, calm: f64) {
         // One clock read: the takeover's `draw_aurora` inherits it.
         let t = self.field_clock(t);
-        let reduced = crate::screens::settings::rows::reduce_ui_res(
-            &self.settings,
-            self.device.platform,
-            self.device.fallback_ui,
-        );
-        self.backdrop.draw(canvas, w, h, t, calm, reduced);
+        self.backdrop
+            .draw(canvas, w, h, t, calm, self.ui.reduced_ui);
     }
 }
 
