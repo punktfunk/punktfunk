@@ -14,7 +14,7 @@
 
 use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
-use super::ring_editor::{ring_platform, Picked, Picker};
+use super::ring_editor::{ring_config, ring_platform, Picked, Picker};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;
@@ -55,8 +55,8 @@ pub(crate) fn bindings(s: &Settings, client: Client, platform: Platform) -> Shor
 /// What a shortcut can do: the dial's catalogue with `s`'s key combinations, Quick actions
 /// itself first under Input, and no empty slot.
 fn actions(s: &Settings, platform: Platform) -> Vec<CatalogueGroup> {
-    let ring = ring_platform(platform);
-    let mut groups = catalogue(&OverlayConfig::parse(&s.overlay_actions, ring), ring);
+    let cfg = ring_config(&s.overlay_actions, platform);
+    let mut groups = catalogue(&cfg, ring_platform(platform));
     groups.retain(|g| g.id != GroupId::Empty);
     if let Some(input) = groups.iter_mut().find(|g| g.id == GroupId::Input) {
         let open = CatalogueEntry {
@@ -175,7 +175,7 @@ impl ShortcutsScreen {
         let s = self.scope.settings(ctx);
         let platform = ctx.device.platform;
         let list = bindings(&s, self.client, platform);
-        let cfg = OverlayConfig::parse(&s.overlay_actions, ring_platform(platform));
+        let cfg = ring_config(&s.overlay_actions, platform);
         let touchscreen = !ctx.device.tv;
         let keys_shown = !self.keys_need_keyboard || self.keyboard;
         let add = |device| (Line::Add(device), RowSpec::action(c::shortcuts_add(), true));
@@ -533,8 +533,7 @@ impl ShortcutRowScreen {
         match field {
             Field::Does => {
                 let s = self.scope.settings(ctx);
-                let cfg =
-                    OverlayConfig::parse(&s.overlay_actions, ring_platform(ctx.device.platform));
+                let cfg = ring_config(&s.overlay_actions, ctx.device.platform);
                 let mut r = RowSpec::field(
                     c::shortcuts_does(),
                     self.action_name(ctx),

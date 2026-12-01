@@ -41,6 +41,11 @@ pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform
     platform.facts().ring
 }
 
+/// The ring a settings blob describes on `platform`; an empty blob is that platform's default.
+pub(crate) fn ring_config(blob: &str, platform: crate::platform::Platform) -> OverlayConfig {
+    OverlayConfig::parse(blob, ring_platform(platform))
+}
+
 /// The action catalogue as a modal list over the screen: a ring slot's pick, and a
 /// shortcut's action ([`super::shortcuts`]).
 pub(crate) struct Picker {
@@ -239,7 +244,7 @@ impl RingEditorScreen {
     fn adopt(&mut self, blob: &str, platform: crate::platform::Platform) {
         self.platform = platform;
         self.blob = blob.to_string();
-        self.cfg = OverlayConfig::parse(blob, ring_platform(platform));
+        self.cfg = ring_config(blob, platform);
         let effective = if blob.trim().is_empty() {
             self.cfg.to_json()
         } else {

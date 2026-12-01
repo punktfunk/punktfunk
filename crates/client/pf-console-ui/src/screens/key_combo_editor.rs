@@ -26,7 +26,7 @@ use pf_l10n::console as con;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 use super::preset::Scope;
-use super::ring_editor::ring_platform;
+use super::ring_editor::ring_config;
 
 const ROW_NAME: usize = 0;
 const ROW_KEY: usize = 1;
@@ -350,9 +350,9 @@ impl KeyComboEditorScreen {
 
     /// Edits the ring blob of the editor's scope through `f`.
     fn write(&self, ctx: &mut Ctx, fx: &mut Outbox, f: impl FnOnce(&mut OverlayConfig)) {
-        let platform = ring_platform(ctx.device.platform);
+        let platform = ctx.device.platform;
         self.scope.write("overlay_actions", ctx, fx, |s| {
-            let mut cfg = OverlayConfig::parse(&s.overlay_actions, platform);
+            let mut cfg = ring_config(&s.overlay_actions, platform);
             f(&mut cfg);
             s.overlay_actions = cfg.to_json();
         });
