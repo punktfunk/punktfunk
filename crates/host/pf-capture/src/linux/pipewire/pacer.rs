@@ -9,9 +9,9 @@ use pw::spa;
 pub(super) const HEARTBEAT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The least spacing between two paints: one wire interval, at `stream_hz` when the host
-/// named it. Otherwise the configured multiplier is undone from the output's refresh — a
-/// driven monitor never ticks on its own, so a multiplied refresh only inflates the mode
-/// its clients see.
+/// named it. Otherwise the configured multiplier is undone from the output's refresh: a
+/// driven monitor never ticks on its own, and a refresh above the wire rate only makes
+/// room for [`grid_slack`].
 pub(super) fn wire_interval(
     preferred: Option<(u32, u32, u32)>,
     stream_hz: u32,
@@ -23,6 +23,26 @@ pub(super) fn wire_interval(
         (hz / pf_host_config::config().vdisplay_hz_mult.max(1)).max(1)
     };
     std::time::Duration::from_nanos(1_000_000_000 / u64::from(hz))
+}
+
+/// How late a trigger may run and keep its place on the wire grid ([`anchor`]): an eighth
+/// of `interval` on an output that refreshes fast enough for two paints that close, else
+/// none. Mutter records no frame sooner than one refresh of its monitor after the last
+/// and answers a cycle that comes sooner with another request, so on an output at the
+/// wire rate a grid would only spin cycles.
+pub(super) fn grid_slack(
+    preferred: Option<(u32, u32, u32)>,
+    interval: std::time::Duration,
+) -> std::time::Duration {
+    let slack = interval / 8;
+    let room = preferred.is_some_and(|(_, _, hz)| {
+        hz > 0 && std::time::Duration::from_nanos(1_000_000_000 / u64::from(hz)) + slack <= interval
+    });
+    if room {
+        slack
+    } else {
+        std::time::Duration::ZERO
+    }
 }
 
 /// A loop timer by its raw pointers, re-armed from the loop thread: the pacer's one-shot cap
@@ -76,11 +96,13 @@ impl RawTimer {
 /// cycles: a cycle that only serves a frame callback or the cursor delivers no frame, and a
 /// commit right behind it must not wait an interval for it. The producer's node is sync in
 /// the graph, so its paint runs inside the cycle and this stream wakes with the frame the
-/// same cycle. Every field but `interval` is a `Cell`: `trigger_done` can land inside
-/// `schedule` when a trigger has to close a cycle the producer never finished.
+/// same cycle. Every field but `interval` and `slack` is a `Cell`: `trigger_done` can land
+/// inside `schedule` when a trigger has to close a cycle the producer never finished.
 pub(super) struct Pacer {
     pub(super) stream: std::cell::Cell<*mut pw::sys::pw_stream>,
     interval: std::time::Duration,
+    /// [`grid_slack`] of this output.
+    slack: std::time::Duration,
     /// Streaming and driving: the only state a trigger starts a cycle in.
     live: std::cell::Cell<bool>,
     pub(super) timer: std::cell::Cell<Option<RawTimer>>,
@@ -89,7 +111,7 @@ pub(super) struct Pacer {
     /// The cycle out now, if any: its trigger time.
     in_flight: std::cell::Cell<Option<std::time::Instant>>,
     last_trigger: std::cell::Cell<Option<std::time::Instant>>,
-    /// Trigger time of the last cycle that delivered a frame: the cap's anchor.
+    /// The cap's anchor: [`anchor`] of the last cycle that delivered a frame.
     last_paint: std::cell::Cell<Option<std::time::Instant>>,
     requests: std::cell::Cell<u64>,
     triggers: std::cell::Cell<u64>,
@@ -101,11 +123,39 @@ pub(super) struct Pacer {
 /// A cycle out longer than this is lost (the producer stalled or the stream re-linked).
 const LOST_CYCLE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The cap's anchor for a paint triggered at `trigger`, `prev` being the anchor before it.
+///
+/// The cap timer wakes late, every time. An anchor on the trigger adds that wake to each
+/// period, and a producer that always has a frame ready then paints below the wire rate.
+/// So within `slack` the anchor is the moment the paint was due, one interval after
+/// `prev`, and the next paint is due an interval after that whenever this trigger ran.
+///
+/// A trigger more than `slack` late was waiting on the producer, not on the timer. Its
+/// anchor is the trigger less the slack: two paints are never closer than an interval
+/// less the slack, and the rate never passes one paint an interval. No slack anchors
+/// every paint on its trigger.
+fn anchor(
+    prev: Option<std::time::Instant>,
+    trigger: std::time::Instant,
+    interval: std::time::Duration,
+    slack: std::time::Duration,
+) -> std::time::Instant {
+    let Some(due) = prev.map(|t| t + interval) else {
+        return trigger;
+    };
+    let floor = trigger.checked_sub(slack).unwrap_or(trigger);
+    due.max(floor).min(trigger)
+}
+
 impl Pacer {
-    pub(super) fn new(interval: std::time::Duration) -> std::rc::Rc<Pacer> {
+    pub(super) fn new(
+        interval: std::time::Duration,
+        slack: std::time::Duration,
+    ) -> std::rc::Rc<Pacer> {
         std::rc::Rc::new(Pacer {
             stream: std::cell::Cell::new(std::ptr::null_mut()),
             interval,
+            slack,
             live: std::cell::Cell::new(false),
             timer: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(false),
@@ -142,13 +192,17 @@ impl Pacer {
         self.schedule();
     }
 
-    /// A cycle delivered a frame (called from `.process`, before it is consumed). The
-    /// anchor is that cycle's trigger, not the arrival: the next trigger then lands one
-    /// interval after it and the paint period is the interval, not interval plus cycle.
+    /// A cycle delivered a frame (called from `.process`, before it is consumed). The cap
+    /// moves to that cycle's [`anchor`], never to the arrival: the cycle's own length is
+    /// not part of the paint period.
     pub(super) fn on_paint(&self) {
-        self.last_paint.set(Some(
-            self.in_flight.get().unwrap_or_else(std::time::Instant::now),
-        ));
+        let trigger = self.in_flight.get().unwrap_or_else(std::time::Instant::now);
+        self.last_paint.set(Some(anchor(
+            self.last_paint.get(),
+            trigger,
+            self.interval,
+            self.slack,
+        )));
     }
 
     /// Start a cycle if one is wanted and allowed; else arm the cap timer for the moment
@@ -275,5 +329,62 @@ impl Drop for RequestListener {
     fn drop(&mut self) {
         // SAFETY: the hook was added by `attach` and not removed since.
         unsafe { spa::sys::spa_hook_remove(&mut *self.hook) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{anchor, grid_slack};
+    use std::time::{Duration, Instant};
+
+    const INTERVAL: Duration = Duration::from_micros(16_667);
+    const SLACK: Duration = Duration::from_micros(2_083);
+
+    /// Every trigger 200 us late, as the cap timer delivers it: the period stays the
+    /// interval. Anchored on the trigger, sixty paints would take 12 ms more.
+    #[test]
+    fn a_late_timer_does_not_stretch_the_period() {
+        let late = Duration::from_micros(200);
+        let start = Instant::now();
+        let mut at = anchor(None, start, INTERVAL, SLACK);
+        for _ in 0..60 {
+            at = anchor(Some(at), at + INTERVAL + late, INTERVAL, SLACK);
+        }
+        assert_eq!(at, start + INTERVAL * 60);
+    }
+
+    /// A paint the producer was late for restarts the cap the slack before its trigger:
+    /// the next paint keeps an interval less the slack.
+    #[test]
+    fn a_late_producer_does_not_bunch_paints() {
+        let start = Instant::now();
+        let trigger = start + INTERVAL * 5 / 2;
+        let at = anchor(Some(start), trigger, INTERVAL, SLACK);
+        assert_eq!(at, trigger - SLACK);
+        assert!(at + INTERVAL - trigger >= INTERVAL - SLACK);
+    }
+
+    /// A trigger ahead of its due time (a restart cleared the gate) anchors on itself.
+    #[test]
+    fn an_anchor_never_passes_its_trigger() {
+        let start = Instant::now();
+        assert_eq!(anchor(None, start, INTERVAL, SLACK), start);
+        let early = start + INTERVAL / 2;
+        assert_eq!(anchor(Some(start), early, INTERVAL, SLACK), early);
+    }
+
+    /// An output at the wire rate gets no grid: every paint anchors on its trigger.
+    #[test]
+    fn an_output_at_the_wire_rate_anchors_on_the_trigger() {
+        let wire = Duration::from_nanos(1_000_000_000 / 60);
+        assert_eq!(grid_slack(Some((1920, 1080, 60)), wire), Duration::ZERO);
+        assert_eq!(grid_slack(None, wire), Duration::ZERO);
+        assert_eq!(grid_slack(Some((1920, 1080, 120)), wire), wire / 8);
+        let start = Instant::now();
+        let trigger = start + INTERVAL + Duration::from_micros(200);
+        assert_eq!(
+            anchor(Some(start), trigger, INTERVAL, Duration::ZERO),
+            trigger
+        );
     }
 }
