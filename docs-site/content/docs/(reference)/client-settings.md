@@ -175,7 +175,7 @@ Touch and mouse modes are explained on [Mouse, touch and pen](/docs/input), the 
 | **Mouse input** | Capture (games) (Android: Desktop) | **Capture** locks the pointer for games; **Desktop** points absolutely. | Linux, Windows, Mac, Android |
 | **Capture pointer for games** | On | Locks a hardware mouse for mouse-look in fullscreen. | iPad |
 | **Capture system shortcuts** | On | While input is captured, Alt+Tab and the Windows key (⌘ shortcuts on a Mac) go to the host. The release shortcut (**Ctrl+Alt+Shift+Q** by default) or ⌘⎋ still releases capture. On Linux it needs KDE Plasma, GNOME or a wlroots compositor. | Linux, Windows, Mac |
-| **Modifier keys** | Mac (⌥ Alt · ⌘ Super) | **Windows (⌘ Alt · ⌥ Super)** makes the key beside the space bar send Alt, like a PC keyboard. | Mac, iPhone, iPad |
+| **Modifier keys** | Mac (⌥ Alt · ⌘ Super) | **Windows (⌘ Alt · ⌥ Super)** makes the key beside the space bar send Alt, like a PC keyboard. **Mac shortcuts (⌘ Ctrl · ⌃ Super)** makes ⌘ send Control, so copy and paste stay on ⌘. | Mac, iPhone, iPad |
 | **Invert scroll direction** | Off | Reverses the scrolling sent to the host. | All but Apple TV |
 
 ### Quick actions
