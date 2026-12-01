@@ -30,7 +30,6 @@ import io.unom.punktfunk.ProfilesAnswer
 import io.unom.punktfunk.PENDING_POLL_MS
 import io.unom.punktfunk.PROFILE_LOCKED
 import io.unom.punktfunk.PresetStore
-import io.unom.punktfunk.REQUEST_ACCESS_TIMEOUT_MS
 import io.unom.punktfunk.Settings
 import io.unom.punktfunk.SettingsStore
 import io.unom.punktfunk.SpeedTestPhase
@@ -886,10 +885,9 @@ object SkiaConsole {
      * `OverlayAction::Launch` — the console asked for a session. The trust decision was the
      * console's (an unpaired host went to its Pair screen first), so this is the dial itself
      * ([HostServices.dial]): pinned by the row's fingerprint, with the host's bound preset or the
-     * pinned card's one-off, the host's overrides for a cached title, and — for the pair screen's
-     * "Request access" — the long approval budget. The password the console's prompt typed rides
-     * the first dial and is wiped once it returns; a `profile-locked` close reopens that prompt.
-     * The result lands on main, beside `CancelConnect`.
+     * pinned card's one-off and the host's overrides for a cached title. The password the
+     * console's prompt typed rides the first dial and is wiped once it returns; a `profile-locked`
+     * close reopens that prompt. The result lands on main, beside `CancelConnect`.
      */
     private fun ConsoleState.onLaunch(a: JSONObject) {
         // Taken first, so a launch that dials nothing still wipes it.
@@ -909,7 +907,6 @@ object SkiaConsole {
         val launchId = a.optString("launch").takeIf { a.has("launch") && !a.isNull("launch") && it.isNotEmpty() }
         val presetId = a.optString("preset").takeIf { a.has("preset") && !a.isNull("preset") && it.isNotEmpty() }
         val profile = a.optString("profile").takeIf { a.has("profile") && !a.isNull("profile") && it.isNotEmpty() }
-        val requestAccess = a.optBoolean("request_access", false)
         val id = identity
         if (id == null) {
             unlock?.wipe()
@@ -930,7 +927,7 @@ object SkiaConsole {
         val spec = DialSpec(
             effective, id, addr, port, fp, launchId,
             dialer = if (launchId != null) "console/library" else "console/desktop",
-            timeoutMs = if (requestAccess) REQUEST_ACCESS_TIMEOUT_MS else CONNECT_TIMEOUT_MS,
+            timeoutMs = CONNECT_TIMEOUT_MS,
             preset = preset,
             profile = profile,
             promptsUnlock = true,
@@ -945,7 +942,7 @@ object SkiaConsole {
         }
         state.launch {
             val dialed = try {
-                services.dial(spec, kh, name, requestAccess, ticket, unlock)
+                services.dial(spec, kh, name, ticket = ticket, unlock = unlock)
             } finally {
                 unlock?.wipe()
             }
@@ -953,8 +950,8 @@ object SkiaConsole {
             if (dialed is HostServices.Cancelled) return@launch
             dial = null
             if (dialed is HostServices.Connected) {
-                // A request-access approval, or a first dial to a host not saved yet, saved what
-                // the host presented, so the next connect is silent.
+                // A first dial to a host not saved yet saved what the host presented, so the next
+                // connect is silent.
                 if (dialed.pinned) {
                     pushHosts(); pushKnownHosts()
                 }
@@ -982,7 +979,7 @@ object SkiaConsole {
                     HostRecords.savePick(services.store, kh, null)
                     pushHosts(); pushKnownHosts()
                 }
-                val (phase, message) = failedPhase(token, dialed.said, requestAccess, app.resources)
+                val (phase, message) = failedPhase(token, dialed.said, false, app.resources)
                 NativeBridge.nativeConsoleSessionPhase(handle, phase, message)
                 resumeDiscovery()
             }
