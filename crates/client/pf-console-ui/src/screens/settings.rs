@@ -97,11 +97,11 @@ pub(crate) struct SettingsScreen {
     tab: usize,
     /// Per-tab cursor so a detour does not reset the one you left.
     tab_cursors: [usize; TABS.len()],
-    /// `(id, name)`, re-read at most twice a second while the Presets tab is up: a preset
-    /// saved from its own screens lands through the host.
+    /// `(id, name)`, re-read at most twice a second: a preset saved from its own screens
+    /// lands through the host.
     presets: Vec<(String, String)>,
     presets_at: f64,
-    /// Each preset's overrides by id, loaded with `presets`: the rows say when a
+    /// Each preset's overrides by id, re-read with `presets`: the rows say when a
     /// host's bound preset outranks the global value they show.
     overrides: std::collections::HashMap<String, SettingsOverlay>,
     /// D-pad focus on the section strip. TV remotes have no shoulders and no Tab key.
@@ -186,17 +186,20 @@ impl SettingsScreen {
         pulse
     }
 
-    /// The catalog as the store has it now, on the Presets tab.
+    /// The catalog and its overrides as the store has them now, on every tab: an edit on a
+    /// preset's own screens changes what the other tabs' rows mark.
     fn sync_presets(&mut self, ctx: &Ctx) {
-        if self.tab != PRESETS_TAB || (ctx.t - self.presets_at).abs() < 0.5 {
+        if (ctx.t - self.presets_at).abs() < 0.5 {
             return;
         }
         self.presets_at = ctx.t;
+        self.overrides = ctx.store.preset_overrides();
         let presets = ctx.store.presets();
         if presets != self.presets {
             self.presets = presets;
-            self.overrides = ctx.store.preset_overrides();
-            self.list.cursor = self.list.cursor.min(self.presets.len());
+            if self.tab == PRESETS_TAB {
+                self.list.cursor = self.list.cursor.min(self.presets.len());
+            }
         }
     }
 

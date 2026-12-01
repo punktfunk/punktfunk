@@ -53,6 +53,53 @@ fn a_bound_preset_marks_the_row_it_overrides() {
     );
 }
 
+/// A preset edited on its own screens marks the rows of every tab once Settings shows again,
+/// not only after Settings reopens.
+#[test]
+fn a_preset_edit_reaches_the_marks_on_the_other_tabs() {
+    let entry = |gamepad: Option<&str>| crate::store::PresetEntry {
+        id: "p1".into(),
+        name: "Living room".into(),
+        overrides: SettingsOverlay {
+            gamepad: gamepad.map(Into::into),
+            ..Default::default()
+        },
+    };
+    let store = crate::store::SnapshotStore::new(Settings::default(), vec![entry(None)]);
+    let mut settings = Settings::default();
+    let library = crate::library::LibraryShared::default();
+    let hosts = [crate::model::HostRow {
+        bound_preset: Some(crate::model::PresetChip {
+            id: "p1".into(),
+            name: "Living room".into(),
+            accent: None,
+            bitrate_kbps: None,
+            host_screen: None,
+        }),
+        ..crate::model::HostRow::fixture("bb", "Desk")
+    }];
+    let mut ctx = Ctx {
+        hosts: &hosts,
+        store: &store,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let mut screen = SettingsScreen::new(&store);
+    screen.tab = TABS
+        .iter()
+        .position(|(_, rows)| rows.contains(&RowId::PadType))
+        .unwrap();
+    let marked =
+        |s: &SettingsScreen, ctx: &Ctx| row_spec(RowId::PadType, ctx, &s.presets, &s.overrides).dot;
+    assert!(!marked(&screen, &ctx));
+    store.set_presets(vec![entry(Some("dualsense"))]);
+    ctx.t = 1.0;
+    screen.sync_presets(&ctx);
+    assert!(
+        marked(&screen, &ctx),
+        "the edited preset now overrides the row"
+    );
+}
+
 /// A row a game in the open library has its host set carries the same dot, naming host,
 /// game and value; a row the host leaves alone carries none.
 #[test]
