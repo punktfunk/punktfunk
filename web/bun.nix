@@ -1741,10 +1741,10 @@
     url = "https://registry.npmjs.org/@typescript/typescript-win32-x64/-/typescript-win32-x64-7.0.2.tgz";
     hash = "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g==";
   };
-  "@unom/style@0.4.4" = fetchurl {
-    url = "https://git.unom.io/api/packages/unom/npm/%40unom%2Fstyle/-/0.4.4/style-0.4.4.tgz";
-    hash = "sha512-M45nihK+LGyxwy2mmHYRKggaocTt+EKNVFNaMpTvTaIUpozi7bmKIkbM2/enMYS0/UYTaZrBSZs/a0nPXqkAKw==";
-    name = "style-0.4.4.tgz";
+  "@unom/style@0.5.0" = fetchurl {
+    url = "https://git.unom.io/api/packages/unom/npm/@unom/style/-/style-0.5.0.tgz";
+    hash = "sha512-nuLprPzwPAKZ98a2ZiAfkjFKJ02L8DkGu7JNe7Wo8AhpZN6a15ei1t61HEV+gfp7NWY0oyYG1I4EhbizxvMc4A==";
+    name = "style-0.5.0.tgz";
   };
   "@unom/ui@0.11.1" = fetchurl {
     url = "https://git.unom.io/api/packages/unom/npm/@unom/ui/-/ui-0.11.1.tgz";
