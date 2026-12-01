@@ -69,7 +69,7 @@
 		}
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.5.15",
+		"@biomejs/biome": "^2.6.9",
 		"@punktfunk/host": "file:../sdk",
 		"@types/bun": "^1.4.5",
 		"@types/react": "^19.3.3",
