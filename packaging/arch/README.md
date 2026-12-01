@@ -138,7 +138,7 @@ the common case**: it ships `ufw` enabled, so the host is unreachable until you 
 The package ships openers for both — a ufw application profile and firewalld service definitions,
 neither auto-enabled. The commands are on the
 [Arch docs page](https://docs.punktfunk.unom.io/docs/arch) and the port breakdown in
-[`data/platforms.json`](../../data/platforms.json).
+[`packaging/platforms.json`](../platforms.json).
 
 ## Files
 - `PKGBUILD` — split package: `punktfunk-host` + `punktfunk-client` + `punktfunk-seats` (builds the

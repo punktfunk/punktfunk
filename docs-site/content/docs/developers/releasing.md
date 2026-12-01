@@ -55,7 +55,7 @@ reports; the Windows packer stamps it into the finished binary.
    ```
 
    If the lockfile moved a dependency, also run `bash scripts/gen-third-party-notices.sh`. With the
-   diff open, check that every user-facing change updated its docs page; if `data/platforms.json`
+   diff open, check that every user-facing change updated its docs page; if `packaging/platforms.json`
    changed, run `bun run sync-platforms` in the website repo too.
 2. **Merge it once `main` is green.** Before merging, sweep what landed on `main` since you drafted
    the notes; a late C ABI or API change moves the card.

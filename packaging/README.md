@@ -2,9 +2,8 @@
 
 How each shipped artifact is built and published. **Installing** Punktfunk is
 [the docs site](https://docs.punktfunk.unom.io/docs/install)'s job — it generates every install
-command from the canonical [`data/platforms.json`](../data/platforms.json), so a fourth copy
-here would be the one that
-drifts. These files are the maintainer's half: what CI runs, how each package is signed, and the
+command from the canonical [`platforms.json`](platforms.json), so a fourth copy here would be the one
+that drifts. These files are the maintainer's half: what CI runs, how each package is signed, and the
 traps in each ecosystem.
 
 | Directory | Ships | Built by |
@@ -16,6 +15,7 @@ traps in each ecosystem.
 | [`bazzite/`](bazzite/) | the systemd-sysext image and `host.env` for an appliance | `rpm.yml` |
 | [`bootc/`](bootc/) | `Containerfile` to bake the host into an atomic image | — |
 | [`flatpak/`](flatpak/) | the client Flatpak and its hosted repo | `flatpak.yml` |
+| [`flathub/`](flathub/) | the client manifest for Flathub: a release tag as source, Skia built from source | — |
 | [`nix/`](nix/) | the flake's packages and the `services.punktfunk` module | `nix.yml` |
 | [`windows/`](windows/) | the host installer, `pf-vdisplay` and the gamepad drivers | `windows-host.yml`, `windows-drivers.yml` |
 | [`winget/`](winget/) | winget manifests and the REST source | `windows-host.yml` |

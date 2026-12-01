@@ -2,7 +2,7 @@
 //!
 //! Regenerate with `UPDATE_GOLDEN=1 cargo test -p punktfunk-setup`.
 //!
-//! Goldens embed `data/platforms.json` install lines. An edit there must fail this suite
+//! Goldens embed `packaging/platforms.json` install lines. An edit there must fail this suite
 //! until the golden is accepted — that is the drift alarm.
 //!
 //! Named `trap_*` tests assert on the command list, not the rendering, so they stay

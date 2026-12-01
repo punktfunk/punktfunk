@@ -3,7 +3,7 @@
 //! A winget backend produces the same `Step`s and every UI renders them unchanged
 //! (`design/installer-v2.md` D3). Nothing above this module knows apt or pacman.
 //!
-//! Install commands are generated from the embedded `data/platforms.json`, so the D6
+//! Install commands are generated from the embedded `packaging/platforms.json`, so the D6
 //! "verbatim" promise holds by construction. What can still drift is the split — which
 //! entry is the repo block and which is the install — so `shape` tests pin every family.
 
@@ -17,7 +17,7 @@ use crate::plan::{switch_pkgs, Level, Step, StepAction};
 use crate::seam::{BasePaths, CommandRunner};
 
 /// The single source for every install line (`design/installer-v2.md` D6).
-const PLATFORMS_JSON: &str = include_str!("../../../../../data/platforms.json");
+const PLATFORMS_JSON: &str = include_str!("../../../../../packaging/platforms.json");
 
 /// Removes the stable section, the canary section, or both.
 const PACMAN_RM_REPO: &str =
@@ -26,7 +26,7 @@ const PACMAN_RM_REPO: &str =
 fn platforms() -> &'static serde_json::Value {
     static PARSED: OnceLock<serde_json::Value> = OnceLock::new();
     PARSED.get_or_init(|| {
-        serde_json::from_str(PLATFORMS_JSON).expect("data/platforms.json is not valid JSON")
+        serde_json::from_str(PLATFORMS_JSON).expect("packaging/platforms.json is not valid JSON")
     })
 }
 

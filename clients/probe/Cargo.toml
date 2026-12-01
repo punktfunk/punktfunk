@@ -1,6 +1,6 @@
 [package]
 name = "punktfunk-probe"
-description = "punktfunk reference/probe client: headless punktfunk/1 client for testing + latency measurement"
+description = "punktfunk reference/probe client: headless punktfunk/2 client for testing + latency measurement"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

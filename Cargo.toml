@@ -86,9 +86,6 @@ exclude = [
     # what they can see. Neither belongs in `cargo build --workspace` or on a CI leg with no pad.
     "tools/hid-descriptor-dump",
     "tools/win-input-matrix",
-    # A Windows-only design spike: its ring states are the design it tested, not the shipped au
-    # ring's, so it builds on its own and no CI leg compiles it.
-    "tools/fence-ring-spike",
     # libFuzzer targets: nightly and `cargo fuzz` only, run weekly by audit.yml.
     "fuzz",
 ]
