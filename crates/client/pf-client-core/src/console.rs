@@ -104,4 +104,7 @@ pub enum SessionPhase<'a> {
     /// Auto-redial after the negotiated codec ran out of decode rungs. Distinct from
     /// [`Self::Ended`]: that invites a manual reconnect that is already in flight.
     Reconnecting(&'a str),
+    /// The host did not start the game this session launched, and said this: a launch hold
+    /// ends with it.
+    LaunchRefused(&'a str),
 }

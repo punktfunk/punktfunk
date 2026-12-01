@@ -610,7 +610,9 @@ impl Shell {
                 self.console.set_streaming(false);
                 self.bus.nudge();
             }
-            SessionPhase::Connecting | SessionPhase::AwaitingApproval => {}
+            SessionPhase::Connecting
+            | SessionPhase::AwaitingApproval
+            | SessionPhase::LaunchRefused(_) => {}
         }
         match phase {
             SessionPhase::Connecting => {}
@@ -618,6 +620,7 @@ impl Shell {
             SessionPhase::Streaming => self.session_streaming(),
             SessionPhase::Ended(outcome) => self.session_ended(outcome),
             SessionPhase::Reconnecting(msg) => self.session_reconnecting(msg),
+            SessionPhase::LaunchRefused(line) => self.console.set_launch_refused(line.into()),
         }
     }
 

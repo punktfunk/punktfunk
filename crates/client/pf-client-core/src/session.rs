@@ -1967,6 +1967,18 @@ fn launch_notice(outcome: &punktfunk_core::quic::LaunchOutcome) -> Option<String
     (!said.is_empty()).then_some(said)
 }
 
+/// The line a launch hold ends with: the verdict's ([`launch_notice`]) when the host started
+/// nothing, refused or closed again at once. `None` for a game the player got, and for a host
+/// that said nothing, which leaves the hold to its own clock.
+pub fn launch_refusal(outcome: &punktfunk_core::quic::LaunchOutcome) -> Option<String> {
+    use punktfunk_core::quic::LaunchOutcomeKind;
+    let started_nothing = matches!(
+        outcome.kind,
+        LaunchOutcomeKind::Refused | LaunchOutcomeKind::Failed
+    );
+    launch_notice(outcome).filter(|_| started_nothing)
+}
+
 /// The terminal event when `e` says the negotiated codec ran out of decode rungs;
 /// `None` for any other error. Every refusal site goes through here, so all produce
 /// the same retry.
@@ -2709,6 +2721,36 @@ mod tests {
         );
         let spawned = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "Started.");
         assert_eq!(launch_notice(&spawned), None);
+    }
+
+    /// A launch the host did not start ends the hold with its worded line; any other verdict,
+    /// or a refusal that says nothing, leaves the hold alone.
+    #[test]
+    fn only_a_launch_that_started_nothing_ends_the_hold() {
+        use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind as Kind};
+        let closed = LaunchOutcome::new(Kind::Failed, "The host's English.").worded(
+            "launch_closed_at_once",
+            &[("title", "Quail"), ("seconds", "4")],
+        );
+        assert_eq!(
+            launch_refusal(&closed).as_deref(),
+            Some("Couldn't start Quail \u{2014} it closed again after 4 s.")
+        );
+        let refused = LaunchOutcome::new(Kind::Refused, "Dota 2 is already running elsewhere.");
+        assert_eq!(
+            launch_refusal(&refused).as_deref(),
+            Some("Dota 2 is already running elsewhere.")
+        );
+        assert_eq!(launch_refusal(&LaunchOutcome::new(Kind::Refused, "")), None);
+        for kind in [
+            Kind::Spawned,
+            Kind::Adopted,
+            Kind::AdoptedUnknown,
+            Kind::SignInNeeded,
+        ] {
+            let said = LaunchOutcome::new(kind, "Quail was started a moment ago.");
+            assert_eq!(launch_refusal(&said), None, "{kind:?} is no refusal");
+        }
     }
 
     /// HEVC reconnect as the terminal event both refusal sites produce. Pins that

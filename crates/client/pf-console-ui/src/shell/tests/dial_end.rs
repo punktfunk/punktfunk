@@ -482,6 +482,26 @@ fn a_dials_end_routes_by_its_kind() {
                 ..Seen::default()
             },
         ),
+        (
+            "a refused launch the desktop reports ends the hold the same way",
+            {
+                let mut s = super::launch_hold::on_shelf().0;
+                s.start_connect(super::launch_hold::intent("steam:570"));
+                s.session_phase(SessionPhase::Streaming);
+                let said = "Dota 2 is already running elsewhere.";
+                s.session_phase(SessionPhase::LaunchRefused(said));
+                s.sync();
+                s.bus.drain();
+                seen(&mut s)
+            },
+            Seen {
+                dialed: Some(None),
+                top: "shelf".into(),
+                takeover: Some(Takeover::Launching),
+                hold: Some("Dota 2 is already running elsewhere.".into()),
+                ..Seen::default()
+            },
+        ),
     ];
     let wrong: Vec<String> = (rows.into_iter())
         .filter(|(_, got, want)| got != want)

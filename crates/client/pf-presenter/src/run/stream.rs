@@ -5,6 +5,7 @@ use super::pace::{bump_stats_tier, frame_interval_ns};
 use super::restart::{restart_for, Dial, Restart, RestartFacts};
 use super::*;
 use pf_client_core::connect::ConnectOutcome;
+use pf_client_core::session::launch_refusal;
 
 impl StreamState {
     /// `wake` pushes a [`FrameWake`] when a frame lands in the empty queue ([`FrameQueue`]),
@@ -554,7 +555,15 @@ impl Shell {
                     self.on_connected(st, connector, mode, fingerprint)
                 }
                 SessionEvent::DecodeFacts(f) => st.facts = f,
-                SessionEvent::Notice(n) => st.session_notice = Some((n, Instant::now())),
+                SessionEvent::Notice(n) => {
+                    // The launch verdict's notice: a launch the host did not start ends the hold.
+                    let verdict = (st.connector.as_ref()).and_then(|c| c.launch_outcome());
+                    let refused = verdict.as_ref().and_then(launch_refusal);
+                    if let (true, Some(o)) = (refused.as_ref() == Some(&n), self.overlay.as_mut()) {
+                        o.session_phase(SessionPhase::LaunchRefused(&n));
+                    }
+                    st.session_notice = Some((n, Instant::now()));
+                }
                 SessionEvent::Access { access, notice } => self.on_access(st, access, notice),
                 SessionEvent::Failed {
                     msg,
