@@ -26,7 +26,7 @@ use pf_client_core::start;
 use skia_safe::{Canvas, Image, Rect};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Action {
+pub(super) enum Action {
     /// The presets, for one connect.
     ConnectWith,
     /// The Games tab on this card's shelf.
@@ -247,7 +247,7 @@ impl CardMenu {
     /// shortcuts and launcher files are Android's, off TV. Only Android TV's sessions share a
     /// clipboard, and this row is what turns that off there. This device's own host offers
     /// no stream verb ([`Self::streams`]).
-    fn actions(
+    pub(super) fn actions(
         &self,
         store: &dyn SettingsStore,
         book: &ProfileBook,
