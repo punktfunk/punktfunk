@@ -68,17 +68,25 @@ final class ConsoleJSONTests: XCTestCase {
     }
 
     /// `clients/shared/host-row-vectors.json`: the rows the Kotlin and desktop producers send
-    /// too, so a player moving between devices finds one carousel.
+    /// too, so a player moving between devices finds one carousel. Every field a row builder
+    /// derives is compared; a key this client leaves out reads as the Rust model's default. A case
+    /// that names this device's own host is the desktop's: this client never runs one.
     func testHostRowsMatchTheSharedVectors() throws {
         let doc = try sharedVectors("host-row-vectors.json")
-        for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) {
+        let defaults: [String: Any] = [
+            "id": NSNull(), "clipboard_sync": false, "keep_addr": false, "auto_wake_off": false,
+            "game_presets": [String: String](), "profile": NSNull(), "local": false,
+        ]
+        let unread: Set<String> = ["auto_wake_off"]
+        for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) where c["here"] is NSNull {
             let name = c["name"] as? String ?? "?"
             var ids: [String: UUID] = [:]
             let saved = try XCTUnwrap(c["saved"] as? [[String: Any]], name).map { h in
                 let id = UUID()
                 ids[h["id"] as? String ?? ""] = id
+                // A pin is the pairing here: the vectors pair exactly the records with one.
                 let fp = h["fp"] as? String ?? ""
-                return StoredHost(
+                var host = StoredHost(
                     id: id, name: h["name"] as? String ?? "", address: h["addr"] as? String ?? "",
                     port: UInt16(h["port"] as? Int ?? 0),
                     pinnedSHA256: fp.isEmpty ? nil : Data(hex: fp),
@@ -86,9 +94,17 @@ final class ConsoleJSONTests: XCTestCase {
                         Date(timeIntervalSince1970: TimeInterval($0))
                     },
                     mgmtPort: (h["mgmt_port"] as? Int).map { UInt16($0) },
-                    macAddresses: h["mac"] as? [String], pinnedPresetIDs: h["pins"] as? [String],
+                    macAddresses: h["mac"] as? [String], clipboardSync: h["clipboard"] as? Bool,
+                    presetID: h["preset"] as? String, pinnedPresetIDs: h["pins"] as? [String],
                     addedAt: (h["added"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                    osChain: h["os"] as? String)
+                    osChain: h["os"] as? String, gamePresets: h["game_presets"] as? [String: String],
+                    keepAddress: h["keep_addr"] as? Bool)
+                host.pickedProfile = (h["profile"] as? [String: Any]).map {
+                    ProfilePick(
+                        id: $0["id"] as? String ?? "", displayName: $0["display_name"] as? String ?? "",
+                        remember: $0["remember"] as? Bool ?? false)
+                }
+                return host
             }
             let discovered = try XCTUnwrap(c["discovered"] as? [[String: Any]], name).map { d in
                 DiscoveredHost(
@@ -107,15 +123,22 @@ final class ConsoleJSONTests: XCTestCase {
             XCTAssertEqual(got.count, want.count, "\(name) row count")
             for (i, (w, g)) in zip(want, got).enumerated() {
                 let at = "\(name) row \(i)"
-                XCTAssertEqual(g["key"] as? String, w["key"] as? String, "\(at) key")
-                for k in ["saved", "online", "can_wake"] {
-                    XCTAssertEqual(g[k] as? Bool, w[k] as? Bool, "\(at) \(k)")
+                for (k, expected) in w where !unread.contains(k) {
+                    var expected = expected
+                    let written: Any
+                    switch k {
+                    case "pin", "bound_preset":
+                        written = (g[k] as? [String: Any])?["id"] ?? NSNull()
+                    case "id":
+                        // This client mints its own record ids; the vector's name each one.
+                        expected = (expected as? String).flatMap { ids[$0]?.uuidString } ?? NSNull()
+                        written = g[k] ?? NSNull()
+                    default:
+                        written = g[k] ?? defaults[k] ?? NSNull()
+                    }
+                    XCTAssertTrue(
+                        (written as AnyObject).isEqual(expected), "\(at) \(k): \(written) ≠ \(expected)")
                 }
-                XCTAssertEqual(g["mgmt_port"] as? Int, w["mgmt_port"] as? Int, "\(at) mgmt_port")
-                XCTAssertEqual(g["os"] as? String, w["os"] as? String, "\(at) os")
-                XCTAssertEqual(g["last_used"] as? Int, w["last_used"] as? Int, "\(at) last_used")
-                XCTAssertEqual(
-                    (g["pin"] as? [String: Any])?["id"] as? String, w["pin"] as? String, "\(at) pin")
             }
         }
     }

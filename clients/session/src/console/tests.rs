@@ -350,13 +350,20 @@ fn a_seed_stays_until_the_store_or_an_advert_covers_it() {
 
 /// The rows every client builds from its saved and discovered hosts, from the vector file the
 /// Apple and Android producers replay: store order, pins, advert fallbacks, a dual-boot
-/// neighbour.
+/// neighbour, Auto-wake off, this device's own host. Each expected row names every field a row
+/// builder derives; a field a host's later answer fills is not one.
 #[test]
 fn the_shared_host_row_vectors_agree() {
     let raw = include_str!("../../../shared/host-row-vectors.json");
     let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
     let cases = file["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());
+    let answered = ["running", "actions", "screens"];
+    let row = serde_json::to_value(HostRow::default()).unwrap();
+    let derived: std::collections::BTreeSet<&str> = (row.as_object().unwrap().keys())
+        .map(String::as_str)
+        .filter(|k| !answered.contains(k))
+        .collect();
     let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap().to_string();
     let texts = |v: &serde_json::Value| -> Vec<String> {
         v.as_array()
@@ -383,15 +390,21 @@ fn the_shared_host_row_vectors_agree() {
             .iter()
             .map(|h| trust::KnownHost {
                 id: Some(text(h, "id")),
+                paired: h["paired"].as_bool().unwrap(),
                 mac: texts(&h["mac"]),
                 os: text(h, "os"),
                 mgmt_port: h["mgmt_port"].as_u64().map(|p| p as u16),
                 last_used: h["last_used"].as_u64(),
                 pinned_presets: texts(&h["pins"]),
+                clipboard_sync: h["clipboard"].as_bool().unwrap(),
+                keep_addr: h["keep_addr"].as_bool().unwrap(),
+                preset_id: h["preset"].as_str().map(String::from),
+                game_presets: serde_json::from_value(h["game_presets"].clone()).unwrap(),
+                profile: serde_json::from_value(h["profile"].clone()).unwrap(),
                 ..saved(&text(h, "name"), &text(h, "addr"), &text(h, "fp"))
             })
             .collect();
-        let adverts = case["discovered"]
+        let found = case["discovered"]
             .as_array()
             .unwrap()
             .iter()
@@ -426,30 +439,33 @@ fn the_shared_host_row_vectors_agree() {
                 .iter()
                 .map(|d| key_of(&text(d, "fp"), &text(d, "addr"))),
         );
-        let up: Vec<&str> = up.iter().map(String::as_str).collect();
-        let got = rows_of(hosts, &catalog, adverts, &up, None);
+        let here = case["here"].as_str();
+        let got = build_rows(
+            &trust::KnownHosts { hosts },
+            &catalog,
+            &adverts(found),
+            |key| up.iter().any(|u| u == key.as_str()),
+            None,
+            |fp| here == Some(fp),
+            case["auto_wake"].as_bool().unwrap(),
+        );
 
         let want = case["rows"].as_array().unwrap();
         assert_eq!(got.len(), want.len(), "{name} row count");
         for (i, (got, want)) in got.iter().zip(want).enumerate() {
             let at = format!("{name} row {i}");
-            assert_eq!(got.key, want["key"].as_str().unwrap(), "{at} key");
-            assert_eq!(got.saved, want["saved"].as_bool().unwrap(), "{at} saved");
-            assert_eq!(got.online, want["online"].as_bool().unwrap(), "{at} online");
-            assert_eq!(
-                got.can_wake,
-                want["can_wake"].as_bool().unwrap(),
-                "{at} can_wake"
-            );
-            assert_eq!(
-                u64::from(got.mgmt_port),
-                want["mgmt_port"].as_u64().unwrap(),
-                "{at} mgmt"
-            );
-            assert_eq!(got.os, want["os"].as_str().unwrap(), "{at} os");
-            assert_eq!(got.last_used, want["last_used"].as_u64(), "{at} last_used");
-            let pin = got.pin.as_ref().map(|p| p.id.as_str());
-            assert_eq!(pin, want["pin"].as_str(), "{at} pin");
+            let want = want.as_object().unwrap();
+            let named: std::collections::BTreeSet<&str> = want.keys().map(String::as_str).collect();
+            assert_eq!(named, derived, "{at} names every derived field");
+            let got = serde_json::to_value(got).unwrap();
+            for (k, w) in want {
+                // A preset chip is named by its id.
+                let g = match k.as_str() {
+                    "pin" | "bound_preset" => got[k].get("id").cloned().unwrap_or_default(),
+                    _ => got[k].clone(),
+                };
+                assert_eq!(&g, w, "{at} {k}");
+            }
         }
     }
 }

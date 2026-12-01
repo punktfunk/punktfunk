@@ -1,6 +1,7 @@
 package io.unom.punktfunk
 
 import io.unom.punktfunk.console.ConsoleJson
+import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.nameOrder
 import io.unom.punktfunk.kit.security.KnownHost
@@ -27,27 +28,62 @@ class HostRowVectorTest {
     private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else getInt(k)
     private fun JSONObject.optLongOrNull(k: String) = if (isNull(k)) null else getLong(k)
 
+    /** The fields a row may leave out, as the Rust model reads the gap. */
+    private val defaults = mapOf<String, Any>(
+        "id" to JSONObject.NULL, "clipboard_sync" to false, "keep_addr" to false,
+        "auto_wake_off" to false, "game_presets" to JSONObject(), "profile" to JSONObject.NULL,
+        "local" to false,
+    )
+
+    /** [k] of a written row as the vector spells it: a preset chip by its id. */
+    private fun JSONObject.field(k: String): Any = when (k) {
+        "pin", "bound_preset" -> optJSONObject(k)?.getString("id") ?: JSONObject.NULL
+        else -> if (has(k)) get(k) else defaults.getValue(k)
+    }
+
+    /** One JSON value, whatever the key order or number spelling. */
+    private fun same(a: Any?, b: Any?): Boolean = when {
+        a is JSONObject && b is JSONObject -> a.length() == b.length() &&
+            a.keys().asSequence().all { b.has(it) && same(a.get(it), b.get(it)) }
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        else -> a == b
+    }
+
+    /**
+     * Every field a row builder derives is compared. A case that names this device's own host is
+     * the desktop's: this client never runs one.
+     */
     @Test
     fun everySharedVectorAgrees() {
+        val unread = setOf("auto_wake_off")
         val cases = vectors.getJSONArray("cases")
         for (i in 0 until cases.length()) {
             val case = cases.getJSONObject(i)
+            if (!case.isNull("here")) continue
             val name = case.getString("name")
             val saved = case.getJSONArray("saved").let { a ->
                 List(a.length()) { a.getJSONObject(it) }.map {
+                    val picks = it.getJSONObject("game_presets")
                     KnownHost(
                         address = it.getString("addr"),
                         port = it.getInt("port"),
                         name = it.getString("name"),
                         fpHex = it.getString("fp"),
-                        paired = it.getString("fp").isNotEmpty(),
+                        paired = it.getBoolean("paired"),
                         mac = it.getJSONArray("mac").strings(),
                         os = it.getString("os"),
                         mgmtPort = it.optIntOrNull("mgmt_port"),
                         id = it.getString("id"),
+                        clipboardSync = it.getBoolean("clipboard"),
+                        presetId = if (it.isNull("preset")) null else it.getString("preset"),
                         pinnedPresetIds = it.getJSONArray("pins").strings(),
+                        gamePresets = picks.keys().asSequence().associateWith(picks::getString),
                         addedAt = it.optLongOrNull("added"),
                         lastUsed = it.optLongOrNull("last_used"),
+                        asProfile = it.optJSONObject("profile")?.let { p ->
+                            ProfilePick(p.getString("id"), p.optString("display_name"), p.optBoolean("remember"))
+                        },
+                        keepAddress = it.getBoolean("keep_addr"),
                     )
                 }
             }
@@ -80,15 +116,10 @@ class HostRowVectorTest {
                 val w = want.getJSONObject(r)
                 val got = rows.getJSONObject(r)
                 val at = "$name row $r"
-                assertEquals("$at key", w.getString("key"), got.getString("key"))
-                for (k in listOf("saved", "online", "can_wake")) {
-                    assertEquals("$at $k", w.getBoolean(k), got.getBoolean(k))
+                for (k in w.keys().asSequence().filter { it !in unread }) {
+                    val written = got.field(k)
+                    assertTrue("$at $k: $written, not ${w.get(k)}", same(w.get(k), written))
                 }
-                assertEquals("$at mgmt_port", w.getInt("mgmt_port"), got.getInt("mgmt_port"))
-                assertEquals("$at os", w.getString("os"), got.getString("os"))
-                assertEquals("$at last_used", w.optLongOrNull("last_used"), got.optLongOrNull("last_used"))
-                val pin = got.optJSONObject("pin")?.getString("id")
-                assertEquals("$at pin", if (w.isNull("pin")) null else w.getString("pin"), pin)
             }
         }
     }

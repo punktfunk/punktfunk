@@ -1147,6 +1147,7 @@ mod tests {
                     "DownloadsPush" => read_back::<crate::DownloadsPush>(s),
                     "PadsJson" => read_back::<PadsJson>(s),
                     "Settings" => read_back::<Settings>(s),
+                    "HostRow" => read_back::<HostRow>(s),
                     _ => panic!("no type reads {model}"),
                 };
                 assert!(keeps(s, &got), "{model}: {s} reads back as {got}");

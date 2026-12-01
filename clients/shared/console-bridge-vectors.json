@@ -100,7 +100,10 @@
         {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "audio": true, "battery": {"percent": 42, "charging": false}}
       ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]}
     ],
-    "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}]
+    "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}],
+    "HostRow": [
+      {"key": "ab12\u0000couch", "id": "alpha", "name": "Desk", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": true, "auto_wake_off": true, "clipboard_sync": true, "keep_addr": true, "last_used": 1700000000, "os": "linux/arch", "actions": [{"id": "power.sleep", "label": "Sleep", "danger": false, "available": true, "unavailable_reason": ""}], "pin": {"id": "couch", "name": "Couch", "accent": "#3366ff", "bitrate_kbps": 50000, "host_screen": "second"}, "bound_preset": null, "running": "Dota 2", "game_presets": {"steam:570": "couch"}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "screens": null, "local": false}
+    ]
   },
   "$models": "What a host pushes, by the Rust type that reads it. Each sample parses, and every key in it comes back out of the type: a key the type drops is a row that silently stays at its default. A producer may omit a key the type defaults. A push that answers a command carries that command's req verbatim: PairStatus the Pair's, WakeStatus the Wake's, PhasePush and GamesPush the FetchLibrary's. HiddenAnswer answers FetchHidden, handed over beside that command's fp_hex and profile; HideAnswer answers SetHidden and echoes its fp_hex, profile, app_id and hidden.",
   "settings_extra_keys": ["gamepad_ui_enabled", "android.low_latency"],

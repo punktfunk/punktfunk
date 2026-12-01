@@ -1,13 +1,15 @@
 {
-  "$comment": "Console home rows (pf-console-ui HostRow) each client builds from its saved and discovered hosts, replayed by the Kotlin ConsoleJson and Swift ConsoleJSON tests; clients/session/src/console.rs rows() follows the same rules. `saved` is store order, the order the hosts were added (an undated record predates the stamp and comes first). The console applies the player's sort on top, so producers never sort saved hosts. A saved host matches an advert by fingerprint when both carry one, else by addr:port. `rows` lists only the fields every producer derives the same way; `pin` is the pinned preset's id.",
+  "$comment": "Console home rows (pf-console-ui HostRow) each client builds from its saved and discovered hosts, replayed by the Kotlin ConsoleJson and Swift ConsoleJSON tests; clients/session/src/console.rs build_rows follows the same rules. `saved` is store order, the order the hosts were added (an undated record predates the stamp and comes first). The console applies the player's sort on top, so producers never sort saved hosts. A saved host matches an advert by fingerprint when both carry one, else by addr:port. Each row in `rows` names every field a row builder derives from the record, the advert, the presets and the settings; `pin` and `bound_preset` are preset ids. A producer may leave out a field the Rust model defaults. What a host answers later (`running`, `actions`, `screens`) is not a row builder's and stays out. `auto_wake` is the Auto-wake setting; `here` is the fingerprint of this device's own host, which only the desktop knows, so only its test replays a case that names one.",
   "cases": [
     {
       "name": "store order, pins, advert fallbacks, dual-boot neighbour",
       "presets": ["couch", "travel"],
+      "auto_wake": true,
+      "here": null,
       "saved": [
-        {"id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp": "", "mac": ["aa:bb:cc:dd:ee:01"], "os": "windows", "mgmt_port": null, "last_used": 1700000100, "added": null, "pins": ["couch", "gone", "couch"]},
-        {"id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp": "ab12", "mac": ["aa:bb:cc:dd:ee:02"], "os": "linux", "mgmt_port": 48000, "last_used": null, "added": 1700000000, "pins": []},
-        {"id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp": "cd34", "mac": [], "os": "linux/arch", "mgmt_port": 48000, "last_used": 1600000000, "added": 1700000050, "pins": ["travel"]}
+        {"id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp": "", "paired": false, "mac": ["aa:bb:cc:dd:ee:01"], "os": "windows", "mgmt_port": null, "last_used": 1700000100, "added": null, "pins": ["couch", "gone", "couch"], "clipboard": true, "keep_addr": false, "preset": "gone", "game_presets": {}, "profile": null},
+        {"id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp": "ab12", "paired": true, "mac": ["aa:bb:cc:dd:ee:02"], "os": "linux", "mgmt_port": 48000, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null},
+        {"id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp": "cd34", "paired": true, "mac": [], "os": "linux/arch", "mgmt_port": 48000, "last_used": 1600000000, "added": 1700000050, "pins": ["travel"], "clipboard": false, "keep_addr": true, "preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}}
       ],
       "discovered": [
         {"name": "bravo windows", "addr": "10.0.0.3", "port": 9777, "fp": "ef56", "os": "windows", "mgmt_port": 47000},
@@ -17,18 +19,51 @@
       ],
       "online": ["alpha"],
       "rows": [
-        {"key": "10.0.0.9:9777", "saved": true, "online": false, "can_wake": true, "mgmt_port": 48200, "os": "windows", "last_used": 1700000100, "pin": null},
-        {"key": "10.0.0.9:9777\u0000couch", "saved": true, "online": false, "can_wake": true, "mgmt_port": 48200, "os": "windows", "last_used": 1700000100, "pin": "couch"},
-        {"key": "ab12", "saved": true, "online": true, "can_wake": false, "mgmt_port": 48100, "os": "linux/fedora", "last_used": null, "pin": null},
-        {"key": "cd34", "saved": true, "online": false, "can_wake": false, "mgmt_port": 48000, "os": "linux/arch", "last_used": 1600000000, "pin": null},
-        {"key": "cd34\u0000travel", "saved": true, "online": false, "can_wake": false, "mgmt_port": 48000, "os": "linux/arch", "last_used": 1600000000, "pin": "travel"},
-        {"key": "10.0.0.7:9777", "saved": false, "online": true, "can_wake": false, "mgmt_port": 47990, "os": "", "last_used": null, "pin": null},
-        {"key": "ef56", "saved": false, "online": true, "can_wake": false, "mgmt_port": 47000, "os": "windows", "last_used": null, "pin": null}
+        {"key": "10.0.0.9:9777", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "last_used": 1700000100, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "10.0.0.9:9777\u0000couch", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "last_used": 1700000100, "os": "windows", "pin": "couch", "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "ab12", "id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": true, "mgmt_port": 48100, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux/fedora", "pin": null, "bound_preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null, "local": false},
+        {"key": "cd34", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "last_used": 1600000000, "os": "linux/arch", "pin": null, "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
+        {"key": "cd34\u0000travel", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "last_used": 1600000000, "os": "linux/arch", "pin": "travel", "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
+        {"key": "10.0.0.7:9777", "id": null, "name": "attic", "addr": "10.0.0.7", "port": 9777, "fp_hex": "", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "ef56", "id": null, "name": "bravo windows", "addr": "10.0.0.3", "port": 9777, "fp_hex": "ef56", "paired": false, "saved": false, "online": true, "mgmt_port": 47000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
+      ]
+    },
+    {
+      "name": "auto-wake off",
+      "presets": [],
+      "auto_wake": false,
+      "here": null,
+      "saved": [
+        {"id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp": "ef01", "paired": true, "mac": ["aa:bb:cc:dd:ee:04"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": null, "game_presets": {}, "profile": null}
+      ],
+      "discovered": [
+        {"name": "Loft", "addr": "10.0.0.8", "port": 9777, "fp": "aa77", "os": "", "mgmt_port": null}
+      ],
+      "online": [],
+      "rows": [
+        {"key": "ef01", "id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp_hex": "ef01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": true, "auto_wake_off": true, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "aa77", "id": null, "name": "Loft", "addr": "10.0.0.8", "port": 9777, "fp_hex": "aa77", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
+      ]
+    },
+    {
+      "name": "this device's own host",
+      "presets": [],
+      "auto_wake": true,
+      "here": "bb01",
+      "saved": [
+        {"id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp": "bb01", "paired": true, "mac": ["aa:bb:cc:dd:ee:05"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": null, "game_presets": {}, "profile": null}
+      ],
+      "discovered": [],
+      "online": [],
+      "rows": [
+        {"key": "bb01", "id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp_hex": "bb01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": true}
       ]
     },
     {
       "name": "nothing saved, nothing seen",
       "presets": [],
+      "auto_wake": true,
+      "here": null,
       "saved": [],
       "discovered": [],
       "online": [],
