@@ -13,4 +13,7 @@
 # metal, so dropping utoipa-axum alone would not clear it.
 
 [advisories]
-ignore = []
+# RUSTSEC-2026-0620: curve25519-dalek 4.1.3 and 5.0.0-rc.1 compile the AVX-512 backend only under
+# a nightly rustc. Every shipped binary builds on the stable pin in rust-toolchain.toml. spake2 0.4
+# holds 4.x and the keeper's picky holds `=5.0.0-rc.1`. Drop this when both reach 5.1.0.
+ignore = ["RUSTSEC-2026-0620"]
