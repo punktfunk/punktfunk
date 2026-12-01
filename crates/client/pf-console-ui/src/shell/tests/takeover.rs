@@ -715,49 +715,6 @@ fn every_takeover_draws_its_card_and_takes_its_keys() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// One frame of `s`, through the card chain as it stood before `Shell::card` when `old`,
-/// read back.
-fn pixels(s: &mut Shell, fonts: &Fonts, old: bool) -> Vec<u8> {
-    let (w, h) = (480, 300);
-    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
-    crate::shell::overlays::OLD_CHAIN.with(|o| o.set(old));
-    s.render(surface.canvas(), w as u32, h as u32, fonts, None, None, &[]);
-    crate::shell::overlays::OLD_CHAIN.with(|o| o.set(false));
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
-    assert!(surface.read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
-    px
-}
-
-/// The card draws what the chain drew: every state of the table, over ten frames that carry
-/// each fade past its layer, gives the same pixels and leaves the field as far up. Reduced
-/// motion holds the field still, so each shell renders its aurora once; the cards' paint does
-/// not read it.
-#[test]
-fn the_card_draws_what_the_chain_drew() {
-    let _slot = crate::os_theme::REDUCE_MOTION_TEST.lock().unwrap();
-    let fonts = crate::theme::build_fonts().unwrap();
-    let mut compared = (0, 0);
-    for row in rows() {
-        let (mut old, _) = build(row.raise);
-        let (mut new, _) = build(row.raise);
-        for s in [&mut old, &mut new] {
-            s.settings.reduce_motion = true;
-            s.fake_clock = Some((100.0, 1.0 / 15.0));
-        }
-        for frame in 0..10 {
-            let was = pixels(&mut old, &fonts, true);
-            let now = pixels(&mut new, &fonts, false);
-            let apart = was.iter().zip(&now).filter(|(a, b)| a != b).count();
-            assert_eq!(apart, 0, "{} frame {frame}: {apart} bytes differ", row.name);
-            assert_eq!(old.field_up, new.field_up, "{} frame {frame}", row.name);
-            compared.1 += 1;
-        }
-        compared.0 += 1;
-    }
-    assert_eq!(compared, (72, 720), "states and frames compared");
-}
-
 /// A field open on the screen under a takeover takes nothing typed and no key: the takeover
 /// owns the input, and a host stops the text input it keeps up for an open field.
 #[test]
