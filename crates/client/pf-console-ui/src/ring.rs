@@ -164,6 +164,8 @@ pub struct Ring {
     sheet_rect: Rect,
     list: MenuList,
     facts: RingFacts,
+    /// Counts changes of `facts`, so `damage` redraws on any fact the paint reads.
+    facts_gen: u64,
     cfg: OverlayConfig,
     pending: VecDeque<RingCommand>,
     cmds: Vec<ConsoleCmd>,
@@ -202,6 +204,7 @@ impl Ring {
             sheet_rect: Rect::new_empty(),
             list: MenuList::new(),
             facts: RingFacts::default(),
+            facts_gen: 0,
             cfg: OverlayConfig::platform_default(RingPlatform::Desktop),
             pending: VecDeque::new(),
             cmds: Vec::new(),
@@ -261,7 +264,8 @@ impl Ring {
         self.edits.pop_front()
     }
 
-    /// Copied only when they changed; the overlay config is re-parsed only when its blob did.
+    /// Copied, and counted for `damage`, only when they changed; the overlay config is
+    /// re-parsed only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
         if *facts == self.facts {
             return;
@@ -270,6 +274,7 @@ impl Ring {
             self.cfg = OverlayConfig::parse(&facts.overlay_actions, RingPlatform::Desktop);
         }
         self.facts = facts.clone();
+        self.facts_gen = self.facts_gen.wrapping_add(1);
     }
 
     pub fn input(&mut self, input: RingInput) {
@@ -379,17 +384,7 @@ impl Ring {
         self.hint.hash(&mut h);
         self.highlight.hash(&mut h);
         self.list.cursor.hash(&mut h);
-        self.facts.touch_mode.hash(&mut h);
-        self.facts.invert_scroll.hash(&mut h);
-        self.facts.stats_tier.hash(&mut h);
-        self.facts.mic_muted.hash(&mut h);
-        self.facts.pad_mouse.hash(&mut h);
-        self.facts.audio_mute.hash(&mut h);
-        self.facts.pad_mouse_target.hash(&mut h);
-        self.facts.pointer_granted.hash(&mut h);
-        self.facts.mode.hash(&mut h);
-        // End game's slot is enabled by this.
-        self.facts.streamed_game.is_some().hash(&mut h);
+        self.facts_gen.hash(&mut h);
         // Hash `frame` while animating so the overlay keeps drawing until springs land.
         if self.animating() {
             self.frame.hash(&mut h);
@@ -2189,6 +2184,23 @@ mod tests {
         let before = r.damage();
         r.set_facts(&RingFacts {
             streamed_game: Some(("steam:570".into(), "Dota 2".into())),
+            ..facts()
+        });
+        assert_ne!(r.damage(), before);
+    }
+
+    /// The Controller type slot draws the picked pad's silhouette.
+    #[test]
+    fn a_settled_ring_redraws_when_the_controller_type_changes() {
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
+        r.spring = Spring::rest(1.0);
+        r.shown = 1.0;
+        assert!(!r.animating(), "settled");
+        let before = r.damage();
+        r.set_facts(&RingFacts {
+            pad_type: GamepadPref::DualSense,
             ..facts()
         });
         assert_ne!(r.damage(), before);
