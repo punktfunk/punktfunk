@@ -248,20 +248,27 @@ fn a_listed_pick_or_a_lone_profile_dials_at_once() {
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
 }
 
-/// A gone pick raises the picker with its line; a box without profiles sends none.
+/// A gone pick raises the picker with its line and stays saved until a pick replaces it. A
+/// box without profiles, or with an empty list, sends none and keeps the pick.
 #[test]
 fn a_gone_pick_asks_again_and_no_profiles_sends_none() {
-    let (mut s, console, _bus, row) = asking(pick("theo", "Theo"));
+    let (mut s, console, bus, row) = asking(pick("theo", "Theo"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
+    bus.drain();
     s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::Profiles(_))));
+    assert!(!sets_profile(&bus.drain()), "the picker forgets nothing");
 
-    let (mut s, console, _bus, row) = asking(pick("theo", "Theo"));
-    s.start_connect(ConnectIntent::to_host(&row, None));
-    console.set_profiles("aa11", ProfilesAnswer::NoProfiles);
-    s.sync();
-    assert_eq!(launched_as(&mut s), Some(None));
+    for answer in [ProfilesAnswer::NoProfiles, listed(&[])] {
+        let (mut s, console, bus, row) = asking(pick("theo", "Theo"));
+        s.start_connect(ConnectIntent::to_host(&row, None));
+        console.set_profiles("aa11", answer);
+        bus.drain();
+        s.sync();
+        assert_eq!(launched_as(&mut s), Some(None));
+        assert!(!sets_profile(&bus.drain()), "the pick stays");
+    }
 }
 
 /// The legacy seat is preselected and saved without a picker.
@@ -283,7 +290,8 @@ fn a_legacy_seat_is_picked_and_saved() {
     }));
 }
 
-/// No answer in time, or a failed one, dials with the card's pick: never a dead end.
+/// No answer in time, or a failed one, dials with the card's pick and keeps it: never a dead
+/// end.
 #[test]
 fn a_silent_or_failed_host_dials_with_the_cards_pick() {
     let (mut s, _console, _bus, row) = asking(pick("kid", "Kid"));
@@ -295,14 +303,16 @@ fn a_silent_or_failed_host_dials_with_the_cards_pick() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
 
-    let (mut s, console, _bus, row) = asking(pick("kid", "Kid"));
+    let (mut s, console, bus, row) = asking(pick("kid", "Kid"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles(
         "aa11",
         ProfilesAnswer::Failed("couldn't reach the host".into()),
     );
+    bus.drain();
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
+    assert!(!sets_profile(&bus.drain()), "the pick stays");
 
     // A pick never remembered is not the card's to send.
     let (mut s, console, _bus, row) = asking(old_pick("kid", "Kid"));
