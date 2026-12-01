@@ -4,7 +4,8 @@
 //! the frame is encoded, and reads the layout and range off the buffer itself. A CPU frame
 //! (packed RGB or NV12) is copied into a pixel buffer first. VideoToolbox writes NAL units
 //! behind lengths and keeps the parameter sets aside; `vt_au` turns that into the Annex-B the
-//! wire carries, parameter sets in-band on each keyframe.
+//! wire carries, parameter sets in-band on each keyframe. VideoToolbox's H.264 SPS states no
+//! reorder bound; `vt_au` restates it with reorder 0, true because the session never reorders.
 //!
 //! The session asks for speed: no frame reordering, no periodic keyframe (one comes only on
 //! request), and `RealTime` off, which on the media engine encodes each frame as fast as it can
@@ -17,7 +18,7 @@
 
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::stall::poll_budget_ms;
-use crate::vt_au::annex_b;
+use crate::vt_au::{annex_b, no_reorder_unit};
 use crate::{
     AuWake, ChromaFormat, Codec, CodecSupport, EncodedFrame, Encoder, EncoderCaps, OpenParams,
 };
@@ -67,6 +68,9 @@ use std::time::Duration;
 /// list reports.
 const HEVC_MAIN_444: &str = "HEVC_Main444_AutoLevel";
 const HEVC_MAIN_444_10: &str = "HEVC_Main44410_AutoLevel";
+
+/// The session's `AllowFrameReordering`. The H.264 SPS states reorder 0 only while it is false.
+const ALLOW_FRAME_REORDERING: bool = false;
 
 /// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair.
 fn profile(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Result<CFRetained<CFString>> {
@@ -279,17 +283,18 @@ impl Session {
             };
             let yes: CFRetained<CFType> = CFBoolean::new(true).into();
             let no: CFRetained<CFType> = CFBoolean::new(false).into();
+            let reorder: CFRetained<CFType> = CFBoolean::new(ALLOW_FRAME_REORDERING).into();
             vec![
                 (
                     kVTCompressionPropertyKey_ProfileLevel,
                     profile.retain().into(),
                 ),
-                (kVTCompressionPropertyKey_RealTime, no.clone()),
+                (kVTCompressionPropertyKey_RealTime, no),
                 (
                     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
                     yes,
                 ),
-                (kVTCompressionPropertyKey_AllowFrameReordering, no),
+                (kVTCompressionPropertyKey_AllowFrameReordering, reorder),
                 // The longest interval VideoToolbox takes: zero would let it pick its own.
                 (
                     kVTCompressionPropertyKey_MaxKeyFrameInterval,
@@ -484,7 +489,8 @@ impl VtEncoder {
         Ok(buffer)
     }
 
-    /// The oldest output turned into the AU the wire carries.
+    /// The oldest output turned into the AU the wire carries, its H.264 SPS stating reorder 0
+    /// while the session reorders nothing.
     fn assemble(&mut self, meta: Pending, out: Output) -> Result<EncodedFrame> {
         ensure!(
             out.seq == meta.seq,
@@ -517,11 +523,16 @@ impl VtEncoder {
             (is_sync(&sample), format)
         };
         let mut head: Vec<Vec<u8>> = Vec::new();
+        let restate = self.cfg.codec == Codec::H264 && !ALLOW_FRAME_REORDERING;
         // SAFETY: `format` stays retained while its units are copied out.
         let len_size = unsafe {
             parameter_sets(self.cfg.codec, &format, &mut |nal| {
                 if keyframe {
-                    head.push(nal.to_vec());
+                    head.push(if restate {
+                        no_reorder_unit(nal)
+                    } else {
+                        nal.to_vec()
+                    });
                 }
             })?
         };

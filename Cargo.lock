@@ -3801,6 +3801,7 @@ version = "0.48.0"
 dependencies = [
  "anyhow",
  "ash",
+ "cros-codecs",
  "libc",
  "libloading 0.9.0",
  "nvidia-video-codec-sdk",

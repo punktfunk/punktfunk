@@ -243,7 +243,7 @@ mod test_dmabuf;
 #[cfg(target_os = "macos")]
 #[path = "enc/macos/videotoolbox.rs"]
 mod videotoolbox;
-// The access unit VideoToolbox returns, as Annex-B. Pure, so its table runs on every target.
+// The access unit VideoToolbox returns, as Annex-B. Pure, so its tests run on every target.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[path = "enc/macos/vt_au.rs"]
 mod vt_au;

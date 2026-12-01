@@ -476,6 +476,60 @@ fn a_larger_picture_is_scaled_to_the_session_size() {
     );
 }
 
+/// H.264 through the client's planner: one AU in, one picture out. At 1440p and 200 fps the
+/// level's DPB holds 12 or more pictures, which a decoder fills before output when the SPS states
+/// no reorder bound. The POC grows in decode order, so the stated bound of 0 is true.
+#[test]
+#[ignore = "needs the media engine"]
+fn h264_at_1440p_200_fps_shows_each_picture_in_its_own_au() {
+    let (w, h) = (2560, 1440);
+    let p = OpenParams {
+        fps: 200,
+        ..params(Codec::H264, w, h, 40_000_000)
+    };
+    let mut enc = VtEncoder::open(&p).unwrap();
+    let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    let aus = run(
+        &mut enc,
+        (0..40).map(|n| pixel_frame(w, h, n, format)),
+        |_, _| {},
+    );
+    assert_eq!(aus.len(), 40);
+    let mut planner = H264Planner::default();
+    let (mut stored, mut lags, mut last_poc) = (Vec::new(), Vec::new(), None);
+    let mut unstated = 0;
+    for au in &aus {
+        let plan = planner.plan_au(&au.data).expect("H.264 AU plans");
+        let vui = &plan.sps.vui_parameters;
+        if stored.is_empty() {
+            println!(
+                "sps: level={:?} poc_type={} refs={} restriction={} reorder={} dpb={}",
+                plan.sps.level_idc,
+                plan.sps.pic_order_cnt_type,
+                plan.sps.max_num_ref_frames,
+                vui.bitstream_restriction_flag,
+                vui.max_num_reorder_frames,
+                vui.max_dec_frame_buffering,
+            );
+        }
+        unstated +=
+            usize::from(!(vui.bitstream_restriction_flag && vui.max_num_reorder_frames == 0));
+        let poc = plan.picture.pic_order_cnt;
+        assert!(
+            plan.picture.is_idr || last_poc < Some(poc),
+            "POC {poc} after {last_poc:?}"
+        );
+        last_poc = Some(poc);
+        stored.push(plan.dpb.stored.expect("stored"));
+        for shown in &plan.dpb.outputs {
+            let decoded_at = stored.iter().position(|id| id == shown).expect("known");
+            lags.push(stored.len() - 1 - decoded_at);
+        }
+    }
+    assert_eq!(lags, vec![0; aus.len()]);
+    assert_eq!(unstated, 0, "AUs whose SPS states no zero reorder bound");
+}
+
 /// With a wake, `poll` does not wait for a lone frame and its output rings the wake, through a
 /// reset too. Wound back, `poll` waits for the frame again.
 #[test]
