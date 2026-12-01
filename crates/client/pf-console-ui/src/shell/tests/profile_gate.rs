@@ -177,10 +177,14 @@ fn an_unremembered_pick_asks_and_leads() {
     }));
 }
 
-/// A pick the box drops between its list and the dial: the card forgets it and asks the
-/// list once more. A second miss fails as any refusal does.
+fn asks_list(sent: &[ConsoleCmd]) -> bool {
+    (sent.iter()).any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. }))
+}
+
+/// A pick the box drops between its list and the dial: the list is read again, and the
+/// card forgets the pick once the list no longer has it. A second miss asks no more.
 #[test]
-fn a_profile_gone_at_the_dial_forgets_the_pick_and_asks_once_more() {
+fn a_profile_gone_at_the_dial_is_forgotten_once_the_list_drops_it() {
     let (mut s, console, bus, row) = asking(pick("kid", "Kid"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
@@ -191,22 +195,18 @@ fn a_profile_gone_at_the_dial_forgets_the_pick_and_asks_once_more() {
         "That profile is gone from this host. Pick another one.",
     ));
     let sent = bus.drain();
-    assert!(sent.contains(&ConsoleCmd::SetProfile {
+    assert!(!sets_profile(&sent), "the list settles it first");
+    assert!(asks_list(&sent));
+    console.set_profiles("aa11", listed(&[("own", "Ben")]));
+    s.sync();
+    assert!(bus.drain().contains(&ConsoleCmd::SetProfile {
         key: "aa11".into(),
         profile: None,
     }));
-    assert!(sent
-        .iter()
-        .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })));
-    console.set_profiles("aa11", listed(&[("own", "Ben")]));
-    s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
-    bus.drain();
     s.session_ended(gone("gone again"));
     assert!(
-        !bus.drain()
-            .iter()
-            .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })),
+        !asks_list(&bus.drain()),
         "the second miss does not ask again"
     );
 }
@@ -229,10 +229,7 @@ fn a_cancelled_second_ask_leaves_the_next_connect_armed() {
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
     s.session_ended(gone("gone"));
-    assert!(
-        sets_profile(&bus.drain()),
-        "the next connect asks once more"
-    );
+    assert!(asks_list(&bus.drain()), "the next connect asks once more");
 }
 
 /// A saved pick still listed dials as it; a single profile dials as that one.

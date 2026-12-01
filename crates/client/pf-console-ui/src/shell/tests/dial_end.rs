@@ -218,33 +218,82 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
         (
-            "462f73469: an unknown pick is forgotten and the list asked again, listed or not",
+            "462f73469: an unknown pick asks the list again before it forgets anything",
             {
                 let (mut s, _console) = picked(false);
                 end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
                 seen(&mut s)
             },
             Seen {
-                asked: vec!["forget", "list"],
+                asked: vec!["list"],
                 top: home(),
                 takeover: Some(Takeover::Asking),
                 ..Seen::default()
             },
         ),
         (
-            "462f73469: the second ask's miss is a toast, and no third ask",
+            "an unknown pick the host still lists dials once more and stays picked",
             {
                 let (mut s, console) = picked(false);
                 end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
-                console.set_profiles("aa11", listed(&[("own", "Ben")]));
+                console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
                 s.sync();
-                assert_eq!(dialed(&mut s), Some(Some("own".into())));
+                seen(&mut s)
+            },
+            Seen {
+                asked: vec!["list"],
+                dialed: Some(Some("kid".into())),
+                top: home(),
+                takeover: Some(Takeover::Connecting),
+                ..Seen::default()
+            },
+        ),
+        (
+            "an unknown pick the host no longer lists is forgotten, and the list decides again",
+            {
+                let (mut s, console) = picked(false);
+                end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
+                console.set_profiles("aa11", listed(&[("own", "Ben"), ("new", "Ann")]));
+                s.sync();
+                seen(&mut s)
+            },
+            Seen {
+                asked: vec!["list", "forget"],
+                top: "picker".into(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "an unknown pick the list can't confirm is a toast, and stays picked",
+            {
+                let (mut s, console) = picked(false);
+                end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
+                console.set_profiles("aa11", ProfilesAnswer::Failed("offline".into()));
+                s.sync();
+                seen(&mut s)
+            },
+            Seen {
+                toast: failed(GONE),
+                asked: vec!["list"],
+                top: home(),
+                ..Seen::default()
+            },
+        ),
+        (
+            "462f73469: the second dial's miss forgets the pick, says so, and asks no more",
+            {
+                let (mut s, console) = picked(false);
+                end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
+                console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
+                s.sync();
+                assert_eq!(dialed(&mut s), Some(Some("kid".into())));
                 s.bus.drain();
                 end(&mut s, refused(GONE, RejectReason::ProfileUnknown));
                 seen(&mut s)
             },
             Seen {
                 toast: failed(GONE),
+                asked: vec!["forget"],
                 top: home(),
                 ..Seen::default()
             },
@@ -401,7 +450,9 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
     ];
-    for (name, got, want) in rows {
-        assert_eq!(got, want, "{name}");
-    }
+    let wrong: Vec<String> = (rows.into_iter())
+        .filter(|(_, got, want)| got != want)
+        .map(|(name, got, want)| format!("{name}\n  got  {got:?}\n  want {want:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

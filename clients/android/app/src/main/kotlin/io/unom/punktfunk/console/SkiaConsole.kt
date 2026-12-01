@@ -982,12 +982,8 @@ object SkiaConsole {
                     else -> ioPool.execute { NativeBridge.nativeClose(h) }
                 }
             } else if (dialed is HostServices.Failed) {
-                val token = dialed.token
-                if (token == "profile-unknown" && kh != null) {
-                    HostRecords.savePick(services.store, kh, null)
-                    pushHosts(); pushKnownHosts()
-                }
-                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(token, dialed.said, false, app.resources))
+                // The console decides whether the pick goes: it reads the host's list first.
+                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(dialed.token, dialed.said, false, app.resources))
                 resumeDiscovery()
             }
         }
