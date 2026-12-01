@@ -255,10 +255,9 @@ impl ScreenView for UnlockScreen {
                 return entry.is_some();
             }
         }
-        let (msg, pulse) = self.list.pointer(p, SIGN_IN + 1);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, SIGN_IN + 1) else {
             return false;
-        }
+        };
         self.activate(msg, pulse, fx);
         true
     }
@@ -332,12 +331,8 @@ impl ScreenView for UnlockScreen {
         pf_l10n::client::unlock_title(&self.name)
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

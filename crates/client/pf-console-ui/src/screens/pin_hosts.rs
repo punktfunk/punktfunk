@@ -96,10 +96,9 @@ impl ScreenView for PinHostsScreen {
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let indices = host_indices(ctx);
-        let (msg, pulse) = self.list.pointer(p, indices.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, indices.len()) else {
             return false;
-        }
+        };
         self.toggle(msg, pulse, &indices, ctx, fx);
         true
     }
@@ -180,12 +179,8 @@ impl ScreenView for PinHostsScreen {
         pf_l10n::console::console_preset_pin_title(self.preset_name())
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

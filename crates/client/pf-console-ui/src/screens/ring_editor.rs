@@ -92,8 +92,8 @@ impl Picker {
         }
     }
 
-    pub(crate) fn list(&mut self) -> &mut MenuList {
-        &mut self.list
+    pub(crate) fn list(&self) -> &MenuList {
+        &self.list
     }
 
     fn chosen(&self) -> Picked {
@@ -288,14 +288,6 @@ impl RingEditorScreen {
     fn reset(&mut self, ctx: &mut Ctx, fx: &mut Outbox) {
         self.write(String::new(), ctx, fx);
         fx.toast = Some(pf_l10n::console::console_ring_reset_toast().into());
-    }
-
-    /// The picker's list while it is open, else the slot list.
-    pub(super) fn pan_list(&mut self) -> &mut MenuList {
-        match &mut self.picker {
-            Some((_, pk)) => pk.list(),
-            None => &mut self.list,
-        }
     }
 
     fn open_picker(&mut self, slot: usize) {
@@ -634,12 +626,12 @@ impl ScreenView for RingEditorScreen {
         }
     }
 
-    fn press(&mut self) {
-        self.pan_list().dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.pan_list().pan(p)
+    /// The picker's list while it is open, else the slot list.
+    fn list(&self) -> Option<&MenuList> {
+        Some(match &self.picker {
+            Some((_, pk)) => pk.list(),
+            None => &self.list,
+        })
     }
 }
 

@@ -186,10 +186,9 @@ impl ScreenView for AddHostScreen {
             }
             return entry.is_some();
         }
-        let (msg, pulse) = self.list.pointer(p, FIELDS.len() + 1);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, FIELDS.len() + 1) else {
             return false;
-        }
+        };
         self.activate(msg, fx);
         true
     }
@@ -303,12 +302,8 @@ impl ScreenView for AddHostScreen {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

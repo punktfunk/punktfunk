@@ -374,11 +374,6 @@ impl ShortcutEditorScreen {
         });
     }
 
-    /// The field list, while neither tray covers it.
-    pub(super) fn pan_list(&mut self) -> Option<&mut MenuList> {
-        (!self.editing_name && !self.picking_key).then_some(&mut self.list)
-    }
-
     fn open_keys(&mut self) {
         self.keys.seat_on(self.draft.chord.key.as_deref());
         self.picking_key = true;
@@ -673,14 +668,9 @@ impl ScreenView for ShortcutEditorScreen {
         }
     }
 
-    fn press(&mut self) {
-        if let Some(l) = self.pan_list() {
-            l.dip()
-        }
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.pan_list().is_some_and(|l| l.pan(p))
+    /// The field list, while neither tray covers it.
+    fn list(&self) -> Option<&MenuList> {
+        (!self.editing_name && !self.picking_key).then_some(&self.list)
     }
 }
 

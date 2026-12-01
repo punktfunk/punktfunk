@@ -167,10 +167,9 @@ impl ScreenView for PadMenuScreen {
                 return true;
             }
         }
-        let (msg, pulse) = self.list.pointer(p, self.rows.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, self.rows.len()) else {
             return false;
-        }
+        };
         self.run(msg, pulse, ctx, fx);
         true
     }
@@ -233,12 +232,8 @@ impl ScreenView for PadMenuScreen {
         self.name.clone()
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

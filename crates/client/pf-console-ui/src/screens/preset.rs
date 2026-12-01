@@ -192,10 +192,9 @@ impl ScreenView for PresetMenu {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, ITEMS.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, ITEMS.len()) else {
             return false;
-        }
+        };
         self.dispatch(msg, pulse, ctx, fx);
         true
     }
@@ -248,12 +247,8 @@ impl ScreenView for PresetMenu {
             .render(canvas, ui, rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -312,10 +307,9 @@ impl ScreenView for PresetStarter {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, STARTERS);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, STARTERS) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             self.run(ctx, fx);
         }
@@ -347,12 +341,8 @@ impl ScreenView for PresetStarter {
             .render(canvas, ctx.ui, rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -525,10 +515,9 @@ impl ScreenView for PresetName {
             }
             return true;
         }
-        let (msg, pulse) = self.list.pointer(p, 2);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, 2) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             if self.list.cursor == 0 {
                 self.editing = true;
@@ -587,12 +576,8 @@ impl ScreenView for PresetName {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -737,10 +722,9 @@ impl ScreenView for PresetEdit {
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let rows = self.rows(ctx);
-        let (msg, pulse) = self.list.pointer(p, rows.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, rows.len()) else {
             return false;
-        }
+        };
         if let (ListMsg::Activate, Some((_, id))) = (msg, rows.get(self.list.cursor)) {
             if !self.open(*id, ctx, fx) {
                 self.step(*id, 1, true, ctx, fx);
@@ -791,12 +775,8 @@ impl ScreenView for PresetEdit {
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

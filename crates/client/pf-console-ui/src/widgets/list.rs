@@ -11,7 +11,7 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, PathBuilder, RRect, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// What a consumed menu event means for the owning screen.
 #[derive(Debug, PartialEq, Eq)]
@@ -634,10 +634,10 @@ pub struct MenuList {
     pub cursor: usize,
     bump: Spring,
     /// Layout, scroll and hit rects. A cell: the row painters borrow the list while
-    /// the tree lays them out.
+    /// the tree lays them out, and a screen's shared borrow dips and pans it.
     tree: RefCell<Tree>,
     /// The scroll centres the focused row. A finger pan lets go until focus moves.
-    follow: bool,
+    follow: Cell<bool>,
     /// Each row's state as of the last frame, in that frame's row order.
     state: Vec<(RowKey, RowState)>,
     /// Stepped-value displacement, chasing 0 from ±[`SLIP_DP`]. Not reset on a
@@ -688,7 +688,7 @@ impl MenuList {
             cursor: 0,
             bump: Spring::rest(0.0),
             tree: RefCell::new(Tree::new()),
-            follow: true,
+            follow: Cell::new(true),
             state: Vec::new(),
             slip: Spring::rest(0.0),
             slip_prev: None,
@@ -723,7 +723,7 @@ impl MenuList {
     pub fn jump_to(&mut self, cursor: usize) {
         self.cursor = cursor;
         self.snap = true;
-        self.follow = true;
+        self.follow.set(true);
     }
 
     /// Up/down move focus (Boundary = recoil). Left/right → [`ListMsg::Adjust`],
@@ -753,8 +753,8 @@ impl MenuList {
 
     /// Confirm dip; also OK going down on a remote. Separate from [`Self::armed`]: an
     /// action row still presses.
-    pub fn dip(&mut self) {
-        self.tree.get_mut().press();
+    pub fn dip(&self) {
+        self.tree.borrow_mut().press();
     }
 
     /// The trailing button under the pointer, as `(row, button)`. The screen decides what
@@ -825,18 +825,25 @@ impl MenuList {
         }
     }
 
+    /// [`Self::pointer`] where it took the pointer; `None` where it neither moved, stepped
+    /// nor activated anything, so the event falls through to the screen's backdrop.
+    pub fn taken(&mut self, p: Pointer, len: usize) -> Option<(ListMsg, Option<MenuPulse>)> {
+        let (msg, pulse) = self.pointer(p, len);
+        (msg != ListMsg::None || pulse.is_some()).then_some((msg, pulse))
+    }
+
     /// A finger drag: the rows follow it and a lift flings them. `false` when the drag
     /// did not start on the list, so it scrolls by ticks instead.
-    pub fn pan(&mut self, p: Pointer) -> bool {
-        let taken = self.tree.get_mut().drag(Id::new(LIST, 0), p);
+    pub fn pan(&self, p: Pointer) -> bool {
+        let taken = self.tree.borrow_mut().drag(Id::new(LIST, 0), p);
         if taken && matches!(p.kind, PointerKind::PanStart { .. }) {
-            self.follow = false;
+            self.follow.set(false);
         }
         taken
     }
 
     fn step(&mut self, delta: i32, len: usize) -> Option<MenuPulse> {
-        self.follow = true;
+        self.follow.set(true);
         // Rows can shrink under the cursor (another writer forgot a host): step from the last.
         self.cursor = self.cursor.min(len.saturating_sub(1));
         let target = self.cursor as i32 + delta;
@@ -1091,7 +1098,7 @@ impl MenuList {
         let target = frame
             .rect(row_id(this.cursor))
             .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
-        if this.follow {
+        if this.follow.get() {
             tree.follow(list, target, snap || ui.reduce_motion);
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
@@ -1843,7 +1850,7 @@ mod tests {
         let rows = value_rows(&["x"; 20]);
         let mut list = MenuList::new();
         list.jump_to(10);
-        list.follow = false;
+        list.follow.set(false);
         // Row 3 straddles the viewport's top edge; rows 0 to 2 lie wholly above it.
         let pitch = ROW_H + ROW_GAP;
         let offset = 3.0 * pitch + PLATE_AIR + ROW_H / 2.0;

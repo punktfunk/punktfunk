@@ -34,7 +34,7 @@ use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::theme::{Fonts, Frame};
-use crate::widgets::{Entry, Keyboard, ROW_H};
+use crate::widgets::{Entry, Keyboard, MenuList, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
@@ -646,13 +646,22 @@ pub(crate) trait ScreenView {
 
     fn title(&self) -> String;
 
+    /// The menu list this screen steps through now, when it has one.
+    fn list(&self) -> Option<&MenuList> {
+        None
+    }
+
     /// OK went down on a remote: what has focus dips now, before the release acts on it.
-    fn press(&mut self) {}
+    fn press(&mut self) {
+        if let Some(list) = self.list() {
+            list.dip();
+        }
+    }
 
     /// A finger drag, offered to what the screen scrolls: its menu list, or the library
     /// grid. `false` scrolls it by ticks, as on the carousels or over a keyboard tray.
-    fn pan(&mut self, _p: Pointer) -> bool {
-        false
+    fn pan(&mut self, p: Pointer) -> bool {
+        self.list().is_some_and(|list| list.pan(p))
     }
 
     /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).

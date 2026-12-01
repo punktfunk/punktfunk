@@ -1142,10 +1142,9 @@ impl ScreenView for CardMenu {
             }
         }
         let actions = self.actions(ctx.store, ctx.profiles, ctx.device);
-        let (msg, pulse) = self.list.pointer(p, actions.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, actions.len()) else {
             return false;
-        }
+        };
         self.dispatch(msg, pulse, &actions, ctx, fx);
         true
     }
@@ -1200,8 +1199,8 @@ impl ScreenView for CardMenu {
         }
     }
 
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

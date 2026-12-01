@@ -556,10 +556,9 @@ impl ScreenView for SettingsScreen {
         }
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());
-        let (msg, pulse) = self.list.pointer(p, ids.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, ids.len()) else {
             return false;
-        }
+        };
         self.apply_row(msg, pulse, &ids, ctx, fx);
         true
     }
@@ -763,8 +762,8 @@ impl ScreenView for SettingsScreen {
         client::prefs_title().into()
     }
 
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

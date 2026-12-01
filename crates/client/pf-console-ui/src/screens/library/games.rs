@@ -1146,12 +1146,8 @@ impl ScreenView for CustomizeScreen {
         pf_l10n::client::player_library_sections().into()
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

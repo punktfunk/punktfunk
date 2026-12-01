@@ -57,10 +57,9 @@ impl ScreenView for GrantsScreen {
     }
 
     fn pointer(&mut self, p: Pointer, _ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, PASSTHROUGH.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, PASSTHROUGH.len()) else {
             return false;
-        }
+        };
         self.run(msg, pulse, fx);
         true
     }
@@ -108,12 +107,8 @@ impl ScreenView for GrantsScreen {
         pf_l10n::console::console_pad_access_title().into()
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

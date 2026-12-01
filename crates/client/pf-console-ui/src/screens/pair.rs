@@ -347,10 +347,9 @@ impl ScreenView for PairScreen {
             return entry.is_some();
         }
         let roles = self.roles();
-        let (msg, pulse) = self.list.pointer(p, roles.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, roles.len()) else {
             return false;
-        }
+        };
         self.activate(msg, pulse, &roles, ctx, fx);
         true
     }
@@ -449,12 +448,8 @@ impl ScreenView for PairScreen {
         pf_l10n::client::pair_title(self.host_name())
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

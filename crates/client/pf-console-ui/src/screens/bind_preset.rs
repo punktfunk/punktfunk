@@ -135,10 +135,9 @@ impl ScreenView for BindPresetScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, self.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, self.len()) else {
             return false;
-        }
+        };
         self.choose(msg, pulse, ctx, fx);
         true
     }
@@ -239,12 +238,8 @@ impl ScreenView for BindPresetScreen {
         }
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

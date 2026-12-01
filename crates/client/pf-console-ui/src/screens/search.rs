@@ -145,10 +145,9 @@ impl ScreenView for SearchScreen {
             }
             return true;
         }
-        let (msg, pulse) = self.list.pointer(p, ROWS);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, ROWS) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             self.activate(fx);
         }
@@ -210,12 +209,8 @@ impl ScreenView for SearchScreen {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

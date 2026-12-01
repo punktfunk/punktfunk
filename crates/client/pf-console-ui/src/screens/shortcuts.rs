@@ -316,12 +316,8 @@ impl ScreenView for ShortcutsScreen {
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -1120,19 +1116,14 @@ impl ScreenView for ShortcutRowScreen {
         }
     }
 
-    fn press(&mut self) {
-        match self.picker.as_mut() {
-            Some(p) => p.list().dip(),
-            None => self.list.dip(),
-        }
+    /// The action picker's list while it is open, else the binding's rows.
+    fn list(&self) -> Option<&MenuList> {
+        Some(self.picker.as_ref().map_or(&self.list, Picker::list))
     }
 
+    /// A drag over a key tray with no picker on it scrolls by ticks.
     fn pan(&mut self, p: Pointer) -> bool {
-        match self.picker.as_mut() {
-            Some(pk) => pk.list().pan(p),
-            None if self.tray.is_none() => self.list.pan(p),
-            None => false,
-        }
+        (self.picker.is_some() || self.tray.is_none()) && self.list().is_some_and(|l| l.pan(p))
     }
 }
 
