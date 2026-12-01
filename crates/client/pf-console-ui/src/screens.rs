@@ -688,10 +688,11 @@ pub(crate) trait ScreenView {
         None
     }
 
-    /// What a screen reader should speak for whatever this screen has focused.
-    /// `None` where a screen does not answer: silence beats naming the wrong row.
+    /// What a screen reader should speak for whatever this screen has focused: by default its
+    /// list's focused row. `None` where a screen does not answer: silence beats naming the
+    /// wrong row.
     fn announcement(&self, _ctx: &Ctx) -> Option<String> {
-        None
+        self.list()?.spoken().map(str::to_owned)
     }
 }
 

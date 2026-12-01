@@ -674,6 +674,9 @@ pub struct MenuList {
     pub lift: Option<(f32, f64)>,
     /// The row [`Self::lift`] carries; held while the tray drops after the field closes.
     lifted: Option<usize>,
+    /// The focused row as the last frame drew it, for a screen reader: its label, then its
+    /// value. `None` while the list rests behind a tray or a strip and has no focus.
+    spoken: Option<String>,
 }
 
 impl Default for MenuList {
@@ -704,7 +707,14 @@ impl MenuList {
             bleed: false,
             lift: None,
             lifted: None,
+            spoken: None,
         }
+    }
+
+    /// The focused row as a screen reader speaks it: "label, value", or the label alone on
+    /// an action row. Read from the last frame's rows.
+    pub fn spoken(&self) -> Option<&str> {
+        self.spoken.as_deref()
     }
 
     /// True while an entrance, ease, or spring is still moving. The damage-gated
@@ -859,8 +869,9 @@ impl MenuList {
         Some(MenuPulse::Move)
     }
 
-    /// Draw the rows in `rect`. `active` is false when a keyboard tray parks
-    /// focus: rows keep their look, the focus ring rests. The steps run in this order:
+    /// Draw the rows in `rect` and keep the focused one's [`Self::spoken`] line. `active` is
+    /// false when a keyboard tray parks focus: rows keep their look, the focus ring rests and
+    /// nothing is spoken. The steps run in this order:
     /// [`Self::advance`] reads the pending snap and step before [`Self::paint_rows`]
     /// takes the snap for the layout.
     #[allow(clippy::too_many_arguments)]
@@ -876,6 +887,10 @@ impl MenuList {
         active: bool,
     ) {
         self.advance(ui, rows, dt, active);
+        self.spoken = (rows.get(self.cursor).filter(|_| active)).map(|r| match &r.value {
+            Some(value) => format!("{}, {value}", r.label),
+            None => r.label.clone(),
+        });
         self.lifted = self
             .lift
             .and(rows.iter().position(|r| r.caret).or(self.lifted))

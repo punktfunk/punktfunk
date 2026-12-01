@@ -2481,8 +2481,8 @@ fn the_announcement_carries_a_settings_value() {
     assert_eq!(s.focus_announcement().as_deref(), Some("General section"));
 }
 
-/// Silence, not the wrong row: a screen this driver does not describe, and a takeover that
-/// owns the input, both say nothing.
+/// Silence, not the wrong row: a list not drawn yet, and a takeover that owns the input, both
+/// say nothing. Drawn, Add host names its focused field and the value in it.
 #[test]
 fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
     let (mut s, _console, _library) = shell(vec![Screen::AddHost(
@@ -2490,6 +2490,12 @@ fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
     )]);
     s.sync();
     assert!(s.focus_announcement().is_none());
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    let name = pf_l10n::client::hosts_field_name();
+    let empty = pf_l10n::client::hosts_field_name_placeholder();
+    assert_eq!(s.focus_announcement(), Some(format!("{name}, {empty}")));
 
     let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
     s.sync();
@@ -2499,6 +2505,193 @@ fn the_announcement_stays_quiet_where_it_cannot_name_the_focus() {
         s.focus_announcement().is_none(),
         "a takeover owns the input"
     );
+}
+
+/// A `Screen` variant's name. No arm is a wildcard, so a new variant fails to build until
+/// [`every_screen_speaks_its_focus`] lists it.
+fn variant(s: &Screen) -> &'static str {
+    match s {
+        Screen::Home(_) => "Home",
+        Screen::Library(_) => "Library",
+        Screen::Settings(_) => "Settings",
+        Screen::AddHost(_) => "AddHost",
+        Screen::Pair(_) => "Pair",
+        Screen::PinHosts(_) => "PinHosts",
+        Screen::BindPreset(_) => "BindPreset",
+        Screen::Players(_) => "Players",
+        Screen::RingEditor(_) => "RingEditor",
+        Screen::ShortcutEditor(_) => "ShortcutEditor",
+        Screen::CardMenu(_) => "CardMenu",
+        Screen::Customize(_) => "Customize",
+        Screen::Palette(_) => "Palette",
+        Screen::Grants(_) => "Grants",
+        Screen::PadMenu(_) => "PadMenu",
+        Screen::Prompt(_) => "Prompt",
+        Screen::Shortcuts(_) => "Shortcuts",
+        Screen::ShortcutRow(_) => "ShortcutRow",
+        Screen::Licenses(_) => "Licenses",
+        Screen::Search(_) => "Search",
+        Screen::PresetMenu(_) => "PresetMenu",
+        Screen::PresetStarter(_) => "PresetStarter",
+        Screen::PresetName(_) => "PresetName",
+        Screen::PresetEdit(_) => "PresetEdit",
+        Screen::InputTest(_) => "InputTest",
+        Screen::Profiles(_) => "Profiles",
+        Screen::Unlock(_) => "Unlock",
+    }
+}
+
+/// Every screen, drawn once, speaks what it has focused to a screen reader, unless it is one
+/// of the few with no row or card to name.
+#[test]
+fn every_screen_speaks_its_focus() {
+    use crate::screens as sc;
+    let quiet = [
+        (
+            "InputTest",
+            "a live drawing of the pad in hand, with nothing to step through",
+        ),
+        (
+            "Licenses",
+            "one page of text that scrolls, with nothing to step through",
+        ),
+    ];
+    let host = hosts()[0].clone();
+    let mut settings = pf_client_core::trust::Settings::default();
+    let library = LibraryShared::default();
+    let ctx = sc::Ctx::test(&mut settings, &library);
+    let mut fx = sc::Outbox::default();
+    let pad = PadInfo {
+        name: "Xbox Wireless Controller".into(),
+        key: "045e:0b13:xbox".into(),
+        pref: GamepadPref::XboxOne,
+        steam_virtual: false,
+        battery: None,
+        detail: String::new(),
+        forwarded: true,
+        rumble: true,
+        audio: false,
+    };
+    let game = crate::library::LibraryGame {
+        id: "steam:570".into(),
+        title: "Dota 2".into(),
+        store: "steam".into(),
+        launcher: false,
+        icon: String::new(),
+        platform: None,
+        developer: None,
+        year: None,
+        genres: Vec::new(),
+        stats: None,
+        running: false,
+        endable: false,
+        install: None,
+        overrides: None,
+    };
+    let prompt = crate::Prompt {
+        id: "q".into(),
+        title: "Delete preset".into(),
+        message: "This cannot be undone.".into(),
+        choices: vec!["Remove it".into(), "Keep".into()],
+    };
+    let unlock = sc::ConnectIntent::to_host(&host, None);
+    let screens = vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::Library(LibraryScreen::new(&host)),
+        Screen::Settings(sc::settings::SettingsScreen::new(ctx.store)),
+        Screen::AddHost(sc::add_host::AddHostScreen::new()),
+        Screen::Pair(sc::pair::PairScreen::new(
+            &hosts()[2],
+            "deck",
+            sc::pair::Offer::Any,
+        )),
+        Screen::PinHosts(sc::pin_hosts::PinHostsScreen::new(
+            "p1".into(),
+            "Couch".into(),
+        )),
+        Screen::BindPreset(sc::bind_preset::BindPresetScreen::new(
+            host.key.clone(),
+            host.name.clone(),
+            vec![("p1".into(), "Couch".into())],
+        )),
+        Screen::Players(sc::players::PlayersScreen::new()),
+        Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
+            &ctx,
+            Default::default(),
+        ))),
+        Screen::ShortcutEditor(sc::shortcut_editor::ShortcutEditorScreen::new(
+            &ctx,
+            None,
+            Default::default(),
+        )),
+        Screen::CardMenu(sc::card_menu::CardMenu::connect_with(&host)),
+        Screen::Customize(sc::library::CustomizeScreen::new()),
+        Screen::Palette(sc::palette::PaletteScreen::new("violet")),
+        Screen::Grants(sc::grants::GrantsScreen::new()),
+        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(&pad, true, true, true)),
+        Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
+        Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
+            &ctx,
+            Default::default(),
+        )),
+        Screen::ShortcutRow(Box::new(sc::shortcuts::ShortcutRowScreen::edit(
+            &ctx,
+            Default::default(),
+            sc::shortcuts::client(ctx.device.platform),
+            0,
+        ))),
+        Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
+        Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
+        Screen::PresetMenu(sc::preset::PresetMenu::new("p1".into(), "Couch".into())),
+        Screen::PresetStarter(sc::preset::PresetStarter::new()),
+        Screen::PresetName(sc::preset::PresetName::new()),
+        Screen::PresetEdit(sc::preset::PresetEdit::new(
+            "p1".into(),
+            "Couch".into(),
+            Default::default(),
+        )),
+        Screen::InputTest(sc::input_test::InputTestScreen::new()),
+        Screen::Profiles(sc::profiles::ProfilesScreen::games(
+            &host,
+            &hosts(),
+            &sc::profiles::NO_PROFILES,
+        )),
+        Screen::Unlock(sc::unlock::UnlockScreen::new(
+            unlock,
+            ("Ben".into(), host.name.clone()),
+            false,
+            None,
+        )),
+    ];
+    let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
+    assert_eq!(names.len(), 27, "one of each variant");
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    for screen in screens {
+        let name = variant(&screen);
+        let (mut s, _console, shelf) = shell(vec![Screen::Home(HomeScreen::new()), screen]);
+        shelf.set_games(&shelf.req(), vec![game.clone()]);
+        s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+        // A screen that opens on something other than its list is walked onto the list: the
+        // ring editor's ring, Down to six o'clock and on down; a keyboard tray, put away.
+        let down = MenuEvent::Move(MenuDir::Down);
+        let onto_list: &[MenuEvent] = match name {
+            "RingEditor" => &[down, down],
+            "Search" | "PresetName" => &[MenuEvent::Back],
+            _ => &[],
+        };
+        if !onto_list.is_empty() {
+            for ev in onto_list {
+                s.handle_menu(*ev);
+            }
+            s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+        }
+        let said = s.focus_announcement();
+        match quiet.iter().find(|(q, _)| *q == name) {
+            Some((_, why)) => assert_eq!(said, None, "{name}: {why}"),
+            None => assert!(said.is_some_and(|t| !t.is_empty()), "{name} says nothing"),
+        }
+    }
 }
 
 /// Mean red of each column over the top `rows`, where the takeover draws its field and
