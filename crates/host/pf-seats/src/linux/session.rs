@@ -382,6 +382,24 @@ pub(super) fn browser(box_dir: &Path) -> Browser {
     read().ok().flatten().unwrap_or_default()
 }
 
+/// The box's seat limit from its Seat defaults in `box_dir`. The default when the box wrote
+/// none, none that names the limit, or one that can't be read. [`crate::Ledger::room`] bounds it.
+pub(super) fn seat_limit(box_dir: &Path) -> usize {
+    let read = || -> std::io::Result<Option<u64>> {
+        let path = box_dir.join("seat-defaults.json");
+        let Some((bytes, _)) = super::safe_open::read(&path, super::trust_copy::MAX_TRUST_BYTES)?
+        else {
+            return Ok(None);
+        };
+        let v: serde_json::Value = serde_json::from_slice(&bytes)?;
+        Ok(v["seat_limit"].as_u64())
+    };
+    read()
+        .ok()
+        .flatten()
+        .map_or(pf_paths::seat::DEFAULT_SEAT_LIMIT, |limit| limit as usize)
+}
+
 /// Writes the environment file for `seat`, a row of `kind` on `passwd`'s account, root's `0600`:
 /// it holds a secret, and the unit's root commands take their environment from it. The owner's
 /// own user unit reads theirs too, through [`acl::reader_acl`] for their uid. `true` when the
@@ -895,11 +913,13 @@ mod tests {
         assert_eq!(token_in("PUNKTFUNK_SEAT_ID=\"x\"\n"), None);
     }
 
-    /// The box's Seat defaults name its browser plane; a box that wrote none streams to none.
+    /// The box's Seat defaults name its browser plane and its seat limit. A box that wrote none,
+    /// or none that names the limit, streams to no browser and keeps the default limit.
     #[test]
-    fn the_box_s_browser_plane_reads_from_its_seat_defaults() {
+    fn the_box_s_browser_plane_and_seat_limit_read_from_its_seat_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(browser(dir.path()), Browser::default());
+        assert_eq!(seat_limit(dir.path()), pf_paths::seat::DEFAULT_SEAT_LIMIT);
         let defaults = pf_host_config::seat_defaults::SeatDefaults {
             end_on_game_exit: true,
             max_mode: None,
@@ -910,12 +930,10 @@ mod tests {
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            seat_limit: 7,
         };
-        std::fs::write(
-            dir.path().join(pf_host_config::seat_defaults::FILE),
-            defaults.to_json().to_string(),
-        )
-        .unwrap();
+        let file = dir.path().join(pf_host_config::seat_defaults::FILE);
+        std::fs::write(&file, defaults.to_json().to_string()).unwrap();
         assert_eq!(
             browser(dir.path()),
             Browser {
@@ -923,6 +941,9 @@ mod tests {
                 origins: vec!["https://box:47992".into()],
             }
         );
+        assert_eq!(seat_limit(dir.path()), 7);
+        std::fs::write(&file, "{}").unwrap();
+        assert_eq!(seat_limit(dir.path()), pf_paths::seat::DEFAULT_SEAT_LIMIT);
     }
 
     /// A seat name is free text: quotes and backslashes are escaped so it can't end the value or

@@ -171,7 +171,10 @@ mod tests {
     fn console_and_seat_owners_have_disjoint_mutex_scopes() {
         let console = r"Global\punktfunk-vdisplay-manager";
         assert_eq!(instance_name_for(WindowsSlotPlan::Unreserved), console);
-        assert_eq!(instance_name_for(WindowsSlotPlan::ReservedConsole), console);
+        assert_eq!(
+            instance_name_for(WindowsSlotPlan::ReservedConsole(11)),
+            console
+        );
         assert_eq!(
             instance_name_for(WindowsSlotPlan::Seat(12)),
             r"Global\punktfunk-vdisplay-manager-seat-12"

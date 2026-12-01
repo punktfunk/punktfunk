@@ -444,7 +444,8 @@ def restart_errors(table, sites, callers):
                      for path, text in callers.items() for u in sorted(restarted(text) & every)]
 
 
-RUST_PORTS = re.compile(r"^pub const (\w+): (?:u16|\[u16; \w+\]) = \[?([\d,\s]+)\]?;", re.M)
+# rustfmt puts a long array on the line after the `=`.
+RUST_PORTS = re.compile(r"^pub const (\w+): (?:u16|\[u16; \w+\]) =\s*\[?([\d,\s]+)\]?;", re.M)
 
 
 def rust_ports(text):
@@ -906,7 +907,7 @@ sudo setcap cap_sys_nice=ep ${WORKER}
         "pub const MGMT_PORT: u16 = 47990;\npub const BROWSER_PORT: u16 = 9778;\n"
         "const PRIVATE_PORT: u16 = 1;\npub const MAX_SEATS: usize = 4;\n"
         "pub const RESERVED_PORTS: [u16; 2] = [CONSOLE_NATIVE_PORT, CONSOLE_MGMT_PORT];\n"
-        "pub const DEFAULT_NATIVE_PORTS: [u16; MAX_SEATS] = [9779, 9780];\n"
+        "pub const DEFAULT_NATIVE_PORTS: [u16; MAX_SEATS] =\n    [9779, 9780];\n"
         "pub const DEFAULT_BROWSER_PORTS: [u16; MAX_SEATS] = [\n    9781,\n    9782,\n];\n"
         "pub const HTTP_PORT: u16 = 47989;\npub const HTTPS_PORT: u16 = 47984;\n"
         "pub const RTSP_PORT: u16 = 48010;\npub const VIDEO_PORT: u16 = 47998;\n"

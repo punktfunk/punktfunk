@@ -686,6 +686,7 @@ fn backend_status(code: Option<&str>) -> StatusCode {
             | "account_is_owner"
             | "account_taken"
             | "unlock_required"
+            | "seat_over_limit"
             | "pad_not_present"
             | "pad_not_a_controller"
             | "pads_full"
@@ -721,19 +722,14 @@ fn seats_of(st: &MgmtState) -> Arc<dyn Seats> {
 }
 
 /// A seat of its own for a new profile, on an account made for it that no row in `ledger` holds.
+/// The supervisor refuses one past the box's seat limit. Every account name taken is a ledger
+/// of made seats at the largest limit, and reads as that refusal.
 fn new_seat(sup: &dyn Seats, ledger: &[pf_seats::Seat], name: &str) -> Result<String, Refusal> {
-    let account = (1..=4)
+    use pf_seats::model::{ValidationError, MAX_SEATS};
+    let account = (1..=MAX_SEATS)
         .map(seat_account)
         .find(|a| !ledger.iter().any(|s| s.account == *a))
-        .ok_or_else(|| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ApiError::coded(
-                    "seats_full",
-                    "This host already serves four seats, the most it can.",
-                ),
-            )
-        })?;
+        .ok_or_else(|| seat_error(ValidationError::SeatLimit(MAX_SEATS).into()))?;
     created(sup.ask(Command::Create(pf_seats::CreateSeat {
         name: name.trim().to_string(),
         account,
@@ -1300,7 +1296,7 @@ pub(crate) async fn list_profiles(
         (status = BAD_REQUEST, description = "No name, an accent that is not #RRGGBB, an unknown account, or a password missing or refused", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
         (status = CONFLICT, description = "Another profile has that name or account, seats are off (Windows), the door is off (Linux), or an account a seat can't use (an administrator, a system account, the box owner)", body = ApiError),
-        (status = UNPROCESSABLE_ENTITY, description = "The box already has eight profiles, or four seats", body = ApiError),
+        (status = UNPROCESSABLE_ENTITY, description = "The box already has eight profiles, or as many seats as its seat limit allows", body = ApiError),
         (status = TOO_MANY_REQUESTS, description = "Too many wrong passwords for that account; the sentence says when to try again", body = ApiError),
         (status = SERVICE_UNAVAILABLE, description = "The seat supervisor didn't answer", body = ApiError),
     )

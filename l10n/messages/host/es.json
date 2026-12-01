@@ -229,8 +229,18 @@
 	"apierr_seat_gone": "El puesto de este perfil ya no existe.",
 	"apierr_seat_host_no_answer": "Ese host no respondió. Inténtalo de nuevo en un momento.",
 	"apierr_seat_library_read_only": "Este puesto juega con la biblioteca del host, así que no se puede cambiar aquí. Cámbiala en el host.",
+	"apierr_seat_limit_reached": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "Este host ya atiende {count} puesto, el máximo que permite su límite de puestos.",
+			"n=many": "Este host ya atiende {count} puestos, el máximo que permite su límite de puestos.",
+			"n=other": "Este host ya atiende {count} puestos, el máximo que permite su límite de puestos."
+		}
+	}],
 	"apierr_seat_no_answer_start": "El puesto no respondió. Inícialo y vuelve a intentarlo.",
 	"apierr_seat_no_answer_stop": "El puesto no respondió. Deténlo en su lugar para desconectar a quien juegue ahí.",
+	"apierr_seat_over_limit": "Este puesto supera el límite de puestos del host. Sube el límite y vuelve a iniciarlo.",
 	"apierr_seat_pairing_on_box": "Esto es un puesto. Empareja los dispositivos en la consola web del propio host.",
 	"apierr_seat_part_is_box": "Esa parte de un puesto pertenece al host. Cámbiala en esta página, no a través de un puesto.",
 	"apierr_seat_session_settings_read_only": "Los ajustes de sesión de un puesto no se pueden cambiar aquí. Cambia los valores predeterminados de los puestos en el host.",
@@ -238,7 +248,6 @@
 	"apierr_seat_supervisor_unexpected": "El servicio de puestos respondió algo inesperado.",
 	"apierr_seat_supervisor_unreachable": "No se pudo contactar con el servicio de puestos. Inténtalo de nuevo en un momento.",
 	"apierr_seat_supervisor_unreachable_restart": "No se pudo contactar con el servicio de puestos. Reinicia el servicio de Punktfunk y vuelve a intentarlo.",
-	"apierr_seats_full": "Este host ya atiende cuatro puestos, el máximo posible.",
 	"apierr_seats_key_off": "No se pudieron desactivar los puestos.",
 	"apierr_seats_key_on": "No se pudieron activar los puestos.",
 	"apierr_seats_need_windows_server": "Los puestos necesitan Windows Server.",

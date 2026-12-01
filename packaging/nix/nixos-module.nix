@@ -265,7 +265,7 @@ in
           Open the host's inbound ports. Native punktfunk always: UDP 9777 (QUIC control and
           media), 9778 (browser streaming) + 5353 (mDNS), TCP 47990 (mgmt API). With
           `gamestream = true` also TCP 47984/47989/48010 and UDP 47998/47999/48000. With
-          `services.punktfunk.seats.enable` also UDP 9779-9786, the seats a door redirects to and
+          `services.punktfunk.seats.enable` also UDP 9779-9794, the seats a door redirects to and
           their browser streaming.
         '';
       };
@@ -917,7 +917,7 @@ in
       networking.firewall.allowedUDPPortRanges = mkIf cfg.host.openFirewall [
         {
           from = 9779;
-          to = 9786;
+          to = 9794;
         }
       ];
     })

@@ -19,6 +19,8 @@ struct FakeState {
     config_dir: Mutex<Option<std::path::PathBuf>>,
     /// The uid of the owner the fake last adopted.
     owner: Mutex<Option<u32>>,
+    /// The box's seat limit, when a test sets one.
+    limit: Mutex<Option<usize>>,
 }
 
 impl FakeBackend {
@@ -103,6 +105,11 @@ impl PlatformBackend for FakeBackend {
 
     fn doctor(&self, _ledger: &Ledger) -> Result<Vec<Diagnostic>, BackendError> {
         Ok(vec![Diagnostic::info("fake", "fake backend is healthy")])
+    }
+
+    fn seat_limit(&self) -> usize {
+        let limit = *self.state.limit.lock().unwrap();
+        limit.unwrap_or(pf_paths::seat::DEFAULT_SEAT_LIMIT)
     }
 
     fn adopt(&self, seat: &Seat) -> Result<(), BackendError> {
@@ -202,6 +209,39 @@ fn create(name: &str, account: &str, autostart: bool) -> Command {
         account: account.into(),
         autostart,
     })
+}
+
+/// A box at its seat limit refuses a new seat with the console's sentence and its count, before
+/// the backend makes an account. The owner's row counts as a seat, and a raised limit admits
+/// the next.
+#[test]
+fn a_new_seat_past_the_seat_limit_is_refused_before_the_backend() {
+    let temp = tempfile::tempdir().unwrap();
+    let backend = FakeBackend::default();
+    *backend.state.limit.lock().unwrap() = Some(2);
+    let service = SeatService::open(temp.path(), backend.clone()).unwrap();
+    service.dispatch(create("One", "pf-one", false)).unwrap();
+    service.dispatch(adopt("alice")).unwrap();
+    backend.clear_calls();
+
+    let refused = service
+        .dispatch(create("Three", "pf-three", false))
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Capacity);
+    assert_eq!(refused.said.as_deref(), Some("seat_limit_reached"));
+    assert_eq!(refused.params.get("count").map(String::as_str), Some("2"));
+    assert_eq!(
+        refused.message,
+        "This host already serves 2 seats, the most its seat limit allows."
+    );
+    assert!(backend.calls().is_empty(), "no account was made");
+    assert_eq!(service.ledger().seats.len(), 2);
+
+    *backend.state.limit.lock().unwrap() = Some(3);
+    service
+        .dispatch(create("Three", "pf-three", false))
+        .unwrap();
+    assert_eq!(service.ledger().seats.len(), 3);
 }
 
 /// Off Windows seats can't be turned off: a disable is refused and every seat keeps running.

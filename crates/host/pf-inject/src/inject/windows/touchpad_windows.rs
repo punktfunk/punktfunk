@@ -63,7 +63,6 @@ const TOUCHPAD_ENV: &str = "PUNKTFUNK_TOUCHPAD";
 /// Set on a seat host, whose HID input would land in the console session. Same reading as
 /// `mouse_windows::mouse_index_for_slot`: only a reserved connector is a seat.
 const SEAT_SLOT_ENV: &str = "PUNKTFUNK_SEAT_DISPLAY_SLOT";
-const SEAT_SLOTS: std::ops::RangeInclusive<u8> = 12..=15;
 /// The session user's touchpad settings, under `HKEY_USERS\<sid>`.
 const SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
 /// Touchpads at once in this process, one per session.
@@ -94,7 +93,7 @@ pub fn taps() -> bool {
 
 fn is_seat(slot: Option<&str>) -> bool {
     slot.and_then(|s| s.parse::<u8>().ok())
-        .is_some_and(|s| SEAT_SLOTS.contains(&s))
+        .is_some_and(|s| pf_paths::seat::SEAT_SLOTS.contains(&s))
 }
 
 /// A `pf_touchpad.inf_*` package in the driver store.
@@ -733,9 +732,9 @@ mod tests {
     #[test]
     fn only_a_reserved_connector_is_a_seat() {
         assert!(!is_seat(None));
-        for console in ["", "0", "11", "16", "12.0", " 12"] {
+        for console in ["", "0", "7", "16", "12.0", " 12"] {
             assert!(!is_seat(Some(console)), "{console}");
         }
-        assert!(is_seat(Some("12")) && is_seat(Some("15")));
+        assert!(is_seat(Some("8")) && is_seat(Some("15")));
     }
 }

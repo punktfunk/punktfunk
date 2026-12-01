@@ -61,7 +61,7 @@ time: a second meanwhile answers `conflict`.
 ## The user
 
 Its comment is `punktfunk-seat=<id>`, and the daemon touches or deletes only an
-account whose comment matches exactly. The name is `pf-seat-1` to `pf-seat-4`; a create for
+account whose comment matches exactly. The name is `pf-seat-1` to `pf-seat-8`; a create for
 any other is refused. The home is `seats/<id>/home`, mode `0700`. It joins `render` and
 `punktfunk-games`, the shared games folder's group, which the owner joins too. Never `punktfunk`,
 which may power the box off, nor `input`, which reads every input device on the box.

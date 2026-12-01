@@ -29,8 +29,9 @@ seat's next session. Its keys: `end_on_game_exit` (a seat's stream ends when its
 daemon reads it from the box's copy when a seat starts), `dualsense_usbip` (the box's own
 **DualSense over USB/IP** switch: a seat's DualSense is a USB/IP pad with a sound card exactly
 when the box's is), `browser` and `browser_origins` (each seat runs a browser plane of its own,
-under those origins) and `background_input` (Windows: every app a seat starts reads GameInput
-in the background). Session settings the seat's profile holds in its own layer (below) come
+under those origins), `background_input` (Windows: every app a seat starts reads GameInput
+in the background) and `seat_limit` (the box's seat limit, which no seat applies: the Linux
+daemon reads it from the box's copy before it adds a seat). Session settings the seat's profile holds in its own layer (below) come
 first; `end_on_game_exit` applies where it holds none. On a person's own Linux account a game's
 exit always returns to the desktop. The box itself applies **Seats kept warm** and **Stop idle
 seats**.

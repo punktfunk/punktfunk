@@ -309,10 +309,13 @@ mod firewall_tests {
     #[test]
     fn the_udp_rule_opens_every_seat_port() {
         let rule = |host_env: &str| udp_ports(ListenPlan::from_host_env(host_env).native_port);
-        assert_eq!(rule(""), "9777,9779,9780,9781,9782,5353");
+        assert_eq!(
+            rule(""),
+            "9777,9779,9780,9781,9782,9787,9788,9789,9790,5353"
+        );
         assert_eq!(
             rule("PUNKTFUNK_NATIVE_PORT=9800\n"),
-            "9800,9779,9780,9781,9782,5353"
+            "9800,9779,9780,9781,9782,9787,9788,9789,9790,5353"
         );
     }
 
@@ -329,7 +332,7 @@ mod firewall_tests {
         assert_eq!(names(true), [FW_GAMESTREAM_RULE, FW_GAMESTREAM_RULE]);
         assert_eq!(
             plane_rules(Some(9778), false)[0].2,
-            "9778,9783,9784,9785,9786"
+            "9778,9783,9784,9785,9786,9791,9792,9793,9794"
         );
     }
 

@@ -61,6 +61,7 @@ impl SeatsSlot {
         let opened = WindowsBackend::open(&root, exe.to_path_buf())
             .map_err(anyhow::Error::from)
             .and_then(|backend| {
+                let backend = backend.with_seat_limit(pf_host_config::config().seat_limit);
                 let service = SeatService::open(&root, backend.clone())?;
                 Ok((backend, Arc::new(service)))
             });

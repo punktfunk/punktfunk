@@ -11,7 +11,8 @@ Setup and what players see: [Seats on Windows](/docs/windows-seats),
 ## The idea
 
 A seat is a second desktop on the same machine: its own OS account, its own session, and an
-ordinary `punktfunk-host serve` of its own. A supervisor starts and stops those hosts, up to four.
+ordinary `punktfunk-host serve` of its own. A supervisor starts and stops those hosts, as many as
+the box's seat limit allows and eight at most.
 The box's own host stays the one address clients know. It pairs devices, and it sends a player
 whose profile has a seat on to that seat's host.
 

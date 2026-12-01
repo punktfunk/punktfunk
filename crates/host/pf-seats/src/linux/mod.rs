@@ -814,6 +814,10 @@ impl PlatformBackend for LinuxBackend {
         Some(dir)
     }
 
+    fn seat_limit(&self) -> usize {
+        session::seat_limit(&self.inner.box_dir)
+    }
+
     fn doctor(&self, ledger: &Ledger) -> Result<Vec<Diagnostic>, BackendError> {
         let mut out = self.recheck();
         out.extend(node_owner::diagnostics());

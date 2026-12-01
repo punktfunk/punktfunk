@@ -283,6 +283,10 @@ export const SETTING_COPY: Record<string, Copy> = {
 		label: m.setting_update_apply,
 		hint: m.setting_update_apply_hint,
 	},
+	seat_limit: {
+		label: m.setting_seat_limit,
+		hint: m.setting_seat_limit_hint,
+	},
 	steam_prewarm: {
 		label: m.setting_steam_prewarm,
 		hint: m.setting_steam_prewarm_hint,

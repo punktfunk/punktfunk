@@ -67,8 +67,6 @@ const HID_INPUT_ENV: &str = "PUNKTFUNK_HID_INPUT";
 /// The reserved display connector a seat host owns; unset on the console.
 /// `docs-site/content/docs/developers/multi-seat-contract/` is the contract of record.
 const SEAT_SLOT_ENV: &str = "PUNKTFUNK_SEAT_DISPLAY_SLOT";
-const FIRST_SEAT_SLOT: u8 = 12;
-const LAST_SEAT_SLOT: u8 = 15;
 
 /// This host's mouse index, from [`SEAT_SLOT_ENV`]. Every OS name the mouse needs — the
 /// `Global\pfmouse-boot-<i>` mailbox, the `pf_mouse_<i>` devnode, its container id — is
@@ -78,7 +76,7 @@ const LAST_SEAT_SLOT: u8 = 15;
 fn mouse_index_for_slot(raw: Option<&std::ffi::OsStr>) -> u8 {
     raw.and_then(std::ffi::OsStr::to_str)
         .and_then(|slot| slot.parse::<u8>().ok())
-        .filter(|slot| (FIRST_SEAT_SLOT..=LAST_SEAT_SLOT).contains(slot))
+        .filter(|slot| pf_paths::seat::SEAT_SLOTS.contains(slot))
         .unwrap_or(0)
 }
 
@@ -738,9 +736,7 @@ mod tests {
     #[test]
     fn only_a_reserved_seat_connector_moves_the_mouse_off_index_zero() {
         assert_eq!(mouse_index_for_slot(None), 0);
-        for refused in [
-            "", "0", "11", "16", "255", "999", "12.0", "-1", " 12", "12 ",
-        ] {
+        for refused in ["", "0", "7", "16", "255", "999", "12.0", "-1", " 12", "12 "] {
             assert_eq!(
                 mouse_index_for_slot(Some(OsStr::new(refused))),
                 0,
@@ -748,7 +744,7 @@ mod tests {
             );
         }
         let mut seen = Vec::new();
-        for slot in FIRST_SEAT_SLOT..=LAST_SEAT_SLOT {
+        for slot in pf_paths::seat::SEAT_SLOTS {
             let index = mouse_index_for_slot(Some(OsStr::new(&slot.to_string())));
             assert_eq!(index, slot);
             assert!(

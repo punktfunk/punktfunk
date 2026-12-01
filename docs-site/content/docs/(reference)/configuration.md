@@ -79,6 +79,7 @@ restart*.
 | Local discovery | `PUNKTFUNK_MDNS` | `on` · `off` | `on` | after a restart |
 | IPv6 | `PUNKTFUNK_IPV6` | `on` · `off` | `off` | after a restart |
 | Disconnect timeout | `PUNKTFUNK_IDLE_TIMEOUT_MS` | 1000–120000 ms | `8000` | after a restart |
+| Seat limit (Linux, Windows) | `PUNKTFUNK_SEAT_LIMIT` | 1–8 seats | `6` | after a restart |
 | Seats kept warm (Linux, Windows) | `PUNKTFUNK_STEAM_PREWARM` | 0–8 seats | `1` | after a restart |
 | Stop idle seats (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
 | Seat game exit (Linux, Windows) | `PUNKTFUNK_SEAT_END_ON_GAME_EXIT` | `on` · `off` | `on` | next session |
@@ -102,6 +103,7 @@ The table shows the Linux values. On Windows, **Encoder** takes `auto` · `nvenc
 |---|---|
 | **GameStream encryption** | **Offer** offers video, audio and control encryption and lets Moonlight choose; **Video only** encrypts video; `off` offers none; **Require** refuses a client that can't encrypt. |
 | **ChaCha20 cipher** | Used only by clients without AES hardware that ask for it (older ARM TVs); the rest stay on AES-GCM. Both are full strength. |
+| **Seat limit** | The most seats the host holds. On Windows a higher limit leaves fewer displays for devices that stream your own desktop: [How many seats](/docs/profiles#how-many-seats). |
 | **Encoder** | `software` is Linux-only, and `auto` never picks it. How `auto` chooses: [Support matrix](/docs/support-matrix#how-the-host-picks-a-backend). |
 | **Full color 4:4:4** | A host-side allow; each client's **Full chroma** setting asks for it. Native clients only — Moonlight stays 4:2:0. |
 | **Game frame limit** | gamescope only. Games also see the display as that many Hz; the stream still runs at the client's rate. |

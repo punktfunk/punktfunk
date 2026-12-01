@@ -9,7 +9,7 @@
 //! - **Runtime state**: what the backend observes, failures included, is saved too.
 //! - **At startup**: seats marked autostart are started and the state of the others is read.
 //!
-//! Two locks. `ops` lets one lifecycle call run at a time: four seats need nothing finer. The
+//! Two locks. `ops` lets one lifecycle call run at a time: a few seats need nothing finer. The
 //! ledger's own lock is held only for an edit and its save, never across a slow backend call
 //! (create, start, stop, delete, Enable), so `List` still answers while a seat takes tens of
 //! seconds to start.
@@ -334,11 +334,9 @@ impl<B: PlatformBackend> SeatService<B> {
     fn create(&self, request: CreateSeat) -> Result<CommandResult, ApiError> {
         let _op = self.op();
         // Allocated on a copy: provisioning takes minutes, and the ledger answers meanwhile.
-        let seat = self
-            .lock()
-            .clone()
-            .allocate(request)
-            .map_err(ApiError::from)?;
+        let mut next = self.lock().clone();
+        self.room(&next)?;
+        let seat = next.allocate(request).map_err(ApiError::from)?;
         if let Err(error) = self.backend.provision(&seat) {
             // A name the backend refused, or an account that is not the seat's, made nothing of
             // ours. Any other failure may have made the account, and no ledger row will name it.
@@ -348,6 +346,14 @@ impl<B: PlatformBackend> SeatService<B> {
             return Err(ApiError::from(error));
         }
         self.land(seat)
+    }
+
+    /// Refuses a new row on a box whose ledger holds its seat limit already. The backend may
+    /// read a file for the limit, so no caller holds the ledger lock.
+    fn room(&self, ledger: &Ledger) -> Result<(), ApiError> {
+        ledger
+            .room(self.backend.seat_limit())
+            .map_err(ApiError::from)
     }
 
     /// Puts `seat`, whose account the backend has readied, in the ledger. A row that no longer
@@ -367,6 +373,7 @@ impl<B: PlatformBackend> SeatService<B> {
     /// prepared it for, so a person's row on that uid under another name refuses it.
     fn adopt_owner(&self, account: &str) -> Result<CommandResult, ApiError> {
         let _op = self.op();
+        let limit = self.backend.seat_limit();
         let (stale, mut seat) = {
             let current = self.lock();
             let stale = current.owner().cloned();
@@ -379,6 +386,7 @@ impl<B: PlatformBackend> SeatService<B> {
             if let Some(owner) = &stale {
                 next.remove(&owner.id);
             }
+            next.room(limit).map_err(ApiError::from)?;
             let seat = next.allocate_owner(account).map_err(ApiError::from)?;
             (stale, seat)
         };
@@ -426,9 +434,9 @@ impl<B: PlatformBackend> SeatService<B> {
     ) -> Result<CommandResult, ApiError> {
         let account = format!("sid:{sid}");
         let _op = self.op();
-        let mut seat = self
-            .lock()
-            .clone()
+        let mut next = self.lock().clone();
+        self.room(&next)?;
+        let mut seat = next
             .allocate_adopted(request, sid)
             .map_err(ApiError::from)?;
         let target = Target {
@@ -477,6 +485,7 @@ impl<B: PlatformBackend> SeatService<B> {
     /// the account doesn't resolve, is the owner's or is another row's.
     fn person_row(&self, request: &CreateSeat) -> Result<Seat, ApiError> {
         let mut current = self.lock().clone();
+        self.room(&current)?;
         let uid = self
             .backend
             .account_uid(request.account.trim(), &current)
@@ -854,8 +863,19 @@ fn unproven(code: &str) -> bool {
 }
 
 impl From<crate::model::ValidationError> for ApiError {
+    /// A seat limit refusal is a sentence for the console, the English of the host message
+    /// `apierr_seat_limit_reached`.
     fn from(error: crate::model::ValidationError) -> Self {
-        use crate::model::ValidationError::{Duplicate, NoAllocation, TooManySeats};
+        use crate::model::ValidationError::{Duplicate, NoAllocation, SeatLimit, TooManySeats};
+        if let SeatLimit(limit) = error {
+            let seats = if limit == 1 { "seat" } else { "seats" };
+            let english = format!(
+                "This host already serves {limit} {seats}, the most its seat limit allows."
+            );
+            let mut refusal = Self::new(ErrorCode::Capacity, english).said("seat_limit_reached");
+            refusal.params.insert("count".into(), limit.to_string());
+            return refusal;
+        }
         let code = match &error {
             TooManySeats(_) | NoAllocation(_) => ErrorCode::Capacity,
             Duplicate { .. } => ErrorCode::Conflict,

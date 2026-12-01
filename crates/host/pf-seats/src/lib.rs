@@ -1,4 +1,5 @@
-//! The seat supervisor: it creates, starts and stops the seats of one machine, up to four.
+//! The seat supervisor: it creates, starts and stops the seats of one machine, as many as the
+//! box's seat limit allows.
 //!
 //! A seat is one player's own desktop: an OS account, a session and a `punktfunk-host serve` of
 //! its own. `README.md` beside this crate's `Cargo.toml` maps who runs as whom. `CONTEXT.md` at

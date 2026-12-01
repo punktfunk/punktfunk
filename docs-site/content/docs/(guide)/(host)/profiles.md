@@ -61,8 +61,8 @@ an existing account as a seat, and Steam on a seat.
 **Reachable without logging in** makes the box answer clients from boot, with the lock screen still
 on your monitor. A paired device that picks your profile starts a session of yours in the
 background, and the monitor is never touched. It is also what gives a profile a desktop of its
-own: **Own desktop** is a user of its own with its own Steam, and up to four seats share the box,
-yours included.
+own: **Own desktop** is a user of its own with its own Steam. Your seat counts toward the box's
+[seat limit](#how-many-seats).
 
 1. Add your user to the group that may start the switch, then restart the computer. The host
    keeps the groups it started with, so logging out is not enough:
@@ -192,6 +192,8 @@ seat. With **Browser streaming** on, a browser plays on its profile's seat too, 
 
 Every seat shares one set of **Seats** settings on **Host**, shown while seats are on:
 
+- **Seat limit**: the most seats the box holds. [How many seats](#how-many-seats) has what a
+  higher limit costs.
 - **Seats kept warm**: the seats of the most recent players start with the host.
 - **Stop an idle seat after**: 240 minutes by default; 0 never stops one. Your own seat never
   stops for this. A seat on [someone's own account](/docs/own-account) neither stops for this nor
@@ -201,6 +203,36 @@ Every seat shares one set of **Seats** settings on **Host**, shown while seats a
 - **Highest mode per seat**, such as `2560x1440@120`: a device's own cap outranks it.
 - **Seats update your games** (Linux): off, seats play the games you installed but can't update
   them or install into your libraries. A seat picks up a change when it next starts.
+
+## How many seats
+
+**Seat limit** is the most seats the box holds: 6 until you change it, 8 at most. At the limit,
+**Add profile** refuses another **Own desktop**. **Restart Punktfunk** applies a change.
+
+Every seat that plays shares the one graphics card, so the limit says how many seats can exist,
+not how many play well at once. Seats five to eight use [ports](/docs/ports) of their own.
+
+| | Linux | Windows Server |
+|---|---|---|
+| Where to set it | **Host** only: a `host.env` line doesn't reach the seats | **Host**, or `PUNKTFUNK_SEAT_LIMIT` in [`host.env`](/docs/configuration#hostenv) |
+| What counts | Every seat, yours included | Every seat |
+| A higher limit | Costs nothing until the seats exist | Sets displays aside for seats at once: the table below |
+| A lower limit | Removes no seat, and every seat keeps starting | Removes no seat. One added as the fifth or later may not start until you raise it again |
+
+On Windows the host keeps a display for each device that streams your own desktop, so Windows
+remembers its scale and its place among your monitors. With seats on, the limit decides how many
+of those displays are left:
+
+| Seat limit | Displays for your own desktop |
+|---|---|
+| 1 to 4 | 11 |
+| 5 | 10 |
+| 6 | 9 |
+| 7 | 8 |
+| 8 | 7 |
+
+With more devices than displays, the device that streamed longest ago gives its display to the
+next one, and Windows sets that display up afresh.
 
 ## Each profile's own library
 

@@ -1484,6 +1484,8 @@
 	"setting_steam_prewarm_hint": "Die Seats der zuletzt aktiven Personen starten mit dem Host, damit diese sich ohne Wartezeit verbinden.",
 	"setting_seat_idle_stop": "Ungenutzten Seat stoppen nach",
 	"setting_seat_idle_stop_hint": "Ein ungenutzter Seat belegt einen Bildschirm und einen GPU-Kontext. Bei 0 wird er nie gestoppt.",
+	"setting_seat_limit": "Seat-Limit",
+	"setting_seat_limit_hint": "Höchstens so viele Profile bekommen einen eigenen Desktop. Ein niedrigerer Wert entfernt keinen Seat.",
 	"setting_seat_end_on_game_exit": "Stream eines Seats beenden, wenn sein Spiel endet",
 	"setting_seat_end_on_game_exit_hint": "Bei „Aus“ wird der Desktop des Seats weitergestreamt.",
 	"setting_seat_max_mode": "Höchster Modus je Seat",

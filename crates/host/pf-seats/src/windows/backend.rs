@@ -39,8 +39,8 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_64KEY};
 use winreg::RegKey;
 
-/// Whose existence reserves display slots 12 through 15, and turns seats on unless it holds
-/// [`ENABLING`].
+/// Whose existence reserves the display slots the seat limit gives seats
+/// (`pf_paths::seat::seat_slots`), and turns seats on unless it holds [`ENABLING`].
 pub(super) const SEATS_KEY: &str = r"SOFTWARE\Punktfunk\Seats";
 /// How long the boot warm-up waits for TermService, and how often it looks.
 const TERMSERVICE_WAIT: Duration = Duration::from_secs(600);
@@ -60,6 +60,8 @@ pub struct WindowsBackend {
     stopped: Arc<Mutex<HashSet<String>>>,
     /// The desk pads lent to rows. Without [`Self::equip_pads`] lending is unsupported.
     lent: Arc<Lent>,
+    /// The box's seat limit, which this service's console host split the connectors by.
+    seat_limit: usize,
 }
 
 /// The profile folder of the local account `account`, where its own emulator data lives. `None`
@@ -163,7 +165,15 @@ impl WindowsBackend {
             supervisor,
             stopped: Arc::default(),
             lent,
+            seat_limit: pf_paths::seat::DEFAULT_SEAT_LIMIT,
         })
+    }
+
+    /// Sets the box's seat limit as the service read it at its start. The console host in the
+    /// same process keeps the connectors that limit leaves, so both read it once.
+    pub fn with_seat_limit(mut self, limit: usize) -> Self {
+        self.seat_limit = limit;
+        self
     }
 
     /// Gives lending the box's USB devices and their fence, and parks the pads `ledger` lends.
@@ -246,6 +256,14 @@ impl PlatformBackend for WindowsBackend {
 
     fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError> {
         self.stopped().remove(seat.id.as_str());
+        // A slot past a lowered seat limit is a connector the console host uses.
+        if !pf_paths::seat::seat_slots(self.seat_limit).contains(&seat.display_slot) {
+            return Err(backend_error(
+                "seat_over_limit",
+                "This seat is past the host's seat limit. Raise the limit, then start it again.",
+            )
+            .said("seat_over_limit"));
+        }
         self.ensure_runtime_prerequisites()?;
         // An uninstall deletes the seat display driver and an upgrade only stages the new one:
         // without it the seat logs on to Microsoft's adapter and never streams.
@@ -320,6 +338,10 @@ impl PlatformBackend for WindowsBackend {
 
     fn doctor(&self, ledger: &Ledger) -> Result<Vec<Diagnostic>, BackendError> {
         Ok(self.doctor_report(ledger))
+    }
+
+    fn seat_limit(&self) -> usize {
+        self.seat_limit
     }
 
     /// `<root>\hosts\<id>`, the `PUNKTFUNK_CONFIG_DIR` the supervisor starts the host with.
