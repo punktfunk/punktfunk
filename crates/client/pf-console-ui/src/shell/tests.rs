@@ -2244,6 +2244,41 @@ fn fonts_are_built_by_the_theme() {
     );
 }
 
+/// What a platform offers is one `PlatformFacts` literal in `platform.rs`, so a new platform
+/// weighs every answer there. Elsewhere no code matches on a `Platform`: a pattern of one, an
+/// arm or a `matches!`. A `row_on` list names platforms as data, and tests walk them freely.
+#[test]
+fn platforms_are_matched_only_in_their_table() {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    // A `Platform::` path that is an alternative, an arm or a guarded arm, or any in a
+    // `matches!` line. `RingPlatform::` is another enum; `||` is not a pattern.
+    let matches_one = |hit: &String| {
+        let code = hit.split_once(": ").map_or("", |(_, code)| code);
+        let code = code.replace("crate::platform::Platform::", "Platform::");
+        code.match_indices("Platform::").any(|(i, path)| {
+            let before = code[..i].trim_end();
+            let after = code[i + path.len()..]
+                .trim_start_matches(ident)
+                .trim_start();
+            !code[..i].ends_with(ident)
+                && (code.contains("matches!(")
+                    || (before.ends_with('|') && !before.ends_with("||"))
+                    || (after.starts_with('|') && !after.starts_with("||"))
+                    || after.starts_with("=>")
+                    || after.starts_with("if "))
+        })
+    };
+    let offenders: Vec<String> = source_offenders(&["Platform::"], &["platform.rs", "tests.rs"])
+        .into_iter()
+        .filter(matches_one)
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "these decide by a platform — give `PlatformFacts` the field and read it:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
 /// The console writes the GLOBAL bitrate and has no preset editor, so a measurement is only
 /// applicable when the tested host actually resolves bitrate from that layer. A preset that
 /// PINS one makes the answer read-only; a preset that inherits does not.
