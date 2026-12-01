@@ -1943,8 +1943,10 @@ fn row_enabled(id: RowId, s: &pf_client_core::trust::Settings) -> bool {
 }
 
 /// One-line explainer. Platform so Android is not taught desktop-only chords. A button or
-/// chord is data filled into its own sentence, after the hint.
+/// chord is data filled into its own sentence, after the hint; a button is named as the
+/// frame's legend draws it.
 pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
+    use crate::glyphs::{button_name, GlyphStyle, HintKey};
     let facts = ctx.device.platform.facts();
     let two = |hint: &str, more: String| -> Cow<'static, str> { format!("{hint} {more}").into() };
     match id {
@@ -2046,7 +2048,11 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::StatsSize => m::player_stats_scale_pct_hint().into(),
         RowId::ExitHint => m::player_exit_hint_hint().into(),
         RowId::ShowAdvanced => m::player_show_advanced_hint().into(),
-        RowId::AdvancedChanged => console::console_prefs_advanced_changed_hint("A").into(),
+        RowId::AdvancedChanged => console::console_prefs_advanced_changed_hint(button_name(
+            HintKey::Confirm,
+            ctx.ui.glyphs,
+        ))
+        .into(),
         RowId::HostSort => m::player_host_sort_hint().into(),
         RowId::HostGrouping => m::player_host_grouping_hint().into(),
         RowId::BackgroundKeepAlive => m::player_background_keep_alive_hint().into(),
@@ -2063,7 +2069,10 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Sc2Passthrough => m::player_sc2_capture_hint().into(),
         RowId::DsCapture => m::player_ds_capture_hint().into(),
         RowId::AudioRoute => m::player_audio_route_hint().into(),
-        RowId::CursorGestures => m::player_cursor_gestures_hint("OK").into(),
+        // The sentence is about the remote, whatever drives the page.
+        RowId::CursorGestures => {
+            m::player_cursor_gestures_hint(button_name(HintKey::Confirm, GlyphStyle::Remote)).into()
+        }
         RowId::GamePicture => m::player_game_picture_hint().into(),
         // The other UI is named, not called "the other UI": the sentence has to tell
         // the reader where "off" lands, and that is a different place per client.

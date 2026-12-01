@@ -543,12 +543,16 @@ impl ScreenView for RingEditorScreen {
         }
         self.ring.tick();
         let kf = k as f32;
-        // A and Y name the buttons as the ring's own hints do, in every pad style.
+        // Confirm and Secondary in the frame's legend, as the ring's own hints name them.
+        let name = |key| crate::glyphs::button_name(key, ui.glyphs);
         crate::widgets::blurb(
             canvas,
             ui,
             fonts,
-            &pf_l10n::console::console_ring_editor_hint("A", "Y"),
+            &pf_l10n::console::console_ring_editor_hint(
+                name(HintKey::Confirm),
+                name(HintKey::Secondary),
+            ),
             rect,
             k,
         );

@@ -32,6 +32,7 @@ mod shots;
 
 mod dial_end;
 mod launch_hold;
+mod legend;
 mod profile_gate;
 mod pseudo;
 mod takeover;

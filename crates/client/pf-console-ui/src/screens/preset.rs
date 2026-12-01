@@ -744,8 +744,11 @@ impl ScreenView for PresetEdit {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        // The Tertiary button's name is data, never part of the message.
-        let hint = console::console_preset_editor_hint("X");
+        // The Tertiary button's name is data, in the frame's legend, never part of the message.
+        let hint = console::console_preset_editor_hint(crate::glyphs::button_name(
+            HintKey::Tertiary,
+            ui.glyphs,
+        ));
         let below = blurb(canvas, ui, fonts, &hint, rect, k);
         let overlay = self.overlay();
         let listed = self.rows(ctx);

@@ -1410,9 +1410,10 @@ impl Ring {
         } else {
             self.geom[6] = Rect::new_empty();
         }
-        // "A" names the confirm button as the editor's hint does, in every pad style.
+        // The confirm button as the frame's legend names it, as the editor's hint does.
+        let confirm = crate::glyphs::button_name(crate::glyphs::HintKey::Confirm, ui.glyphs);
         let label = self.hint.clone().or_else(|| match self.highlight {
-            _ if lifted.is_some() => Some(con::console_ring_edit_swap("A")),
+            _ if lifted.is_some() => Some(con::console_ring_edit_swap(confirm)),
             Some(6) => Some(c::ring_more().into()),
             Some(k) => Some(
                 self.cfg.ring[k]
@@ -1420,7 +1421,7 @@ impl Ring {
                     .map(|s| self.spec(s).label)
                     .unwrap_or_else(|| {
                         if editing {
-                            con::console_ring_slot_empty_edit("A")
+                            con::console_ring_slot_empty_edit(confirm)
                         } else {
                             c::ring_slot_empty().into()
                         }

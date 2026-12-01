@@ -128,11 +128,15 @@ fn binding_row(b: &Binding, label: String, cfg: &OverlayConfig, client: Client) 
     r
 }
 
-/// The pad family's style: the first pad's, else Xbox letters.
+/// The pad family whose buttons the page names: the frame's, where a pad drives it. A chord
+/// here is a pad's even while keys drive, so then the first pad's, else Xbox letters.
 fn pad_style(ctx: &Ctx) -> GlyphStyle {
-    ctx.pads
-        .first()
-        .map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p.pref)))
+    match ctx.ui.glyphs {
+        GlyphStyle::Keyboard | GlyphStyle::Remote => {
+            (ctx.pads.first()).map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p.pref)))
+        }
+        pad => pad,
+    }
 }
 
 // --- the page --------------------------------------------------------------------------------

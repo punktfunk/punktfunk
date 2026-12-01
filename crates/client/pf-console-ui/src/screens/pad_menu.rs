@@ -3,7 +3,7 @@
 //! device, and the speaker volume where this client plays the pad's audio. One row each;
 //! Back leaves. The seats board grows its rows here (`htpc-experience.md` §3.5).
 
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
 use crate::screens::players::PadAction;
@@ -44,14 +44,14 @@ impl Row {
         }
     }
 
-    /// What the row does. The test ends on a held B, the back button.
-    fn detail(self) -> String {
+    /// What the row does. The test ends on a held back button, named in the pad's `style`.
+    fn detail(self, style: GlyphStyle) -> String {
         use pf_l10n::console as c;
         match self {
             Row::Test => format!(
                 "{} {}",
                 c::console_pad_test_controller_detail(),
-                c::console_pad_test_finish_hold("B")
+                c::console_pad_test_finish_hold(button_name(HintKey::Back, style))
             ),
             Row::Rumble => c::console_pad_rumble_detail().into(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume_hint().into(),
@@ -62,6 +62,8 @@ impl Row {
 pub(crate) struct PadMenuScreen {
     name: String,
     key: String,
+    /// The pad's own letters, whatever drives the menu.
+    style: GlyphStyle,
     rows: Vec<Row>,
     list: MenuList,
 }
@@ -83,6 +85,7 @@ impl PadMenuScreen {
         PadMenuScreen {
             name: pad.name.clone(),
             key: pad.key.clone(),
+            style: GlyphStyle::from_pref(Some(pad.pref)),
             rows,
             list: MenuList::new(),
         }
@@ -225,7 +228,7 @@ impl ScreenView for PadMenuScreen {
 
     /// What the focused row does.
     fn foot(&self, _ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        Some(self.row().detail().into())
+        Some(self.row().detail(self.style).into())
     }
 
     fn title(&self) -> String {

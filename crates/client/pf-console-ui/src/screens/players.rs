@@ -15,7 +15,7 @@
 
 use super::input_test::{art_for, draw_pad, Drawing};
 use crate::el::{Axis, El, Group, Id, Tree};
-use crate::glyphs::{device_icon, Hint};
+use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
 use crate::model::{OtherDevice, PadTestState};
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
@@ -316,7 +316,7 @@ impl ScreenView for PlayersScreen {
 
     /// Why the no-pads and grants cards exist; a pad's card says all it has.
     fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        detail(self.focused(ctx))
+        detail(self.focused(ctx), ctx.ui.glyphs)
     }
 
     fn title(&self) -> String {
@@ -552,17 +552,17 @@ fn streams_as(pad: &PadInfo) -> &'static str {
     }
 }
 
-fn detail(t: Target) -> Option<std::borrow::Cow<'static, str>> {
+/// `t`'s line under the cards; a button in it is named in `style`, the device in hand's.
+fn detail(t: Target, style: GlyphStyle) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
     match t {
         Target::Pad(_) | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
-        // The card is Android's, where OK confirms.
         Target::Grants => Some(
             format!(
                 "{} {}",
                 c::console_pad_grants_detail(),
-                c::console_pad_grants_detail_open("OK")
+                c::console_pad_grants_detail_open(button_name(HintKey::Confirm, style))
             )
             .into(),
         ),
