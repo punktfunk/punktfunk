@@ -90,6 +90,12 @@
 // `HideAnswer` — the answer to the `SetHidden` command, echoing its host, profile and title.
 #define PUNKTFUNK_CONSOLE_PUSH_HIDE 22
 
+// A JSON string: the host's sentence for the held launch it did not start.
+#define PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED 23
+
+// A JSON string: this device's code, once its identity has loaded.
+#define PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE 24
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 
@@ -210,8 +216,8 @@ uintptr_t punktfunk_console_take_unlock(const PunktfunkConsole *c,
                                         uintptr_t cap,
                                         bool *stay);
 
-// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`. A bad kind or bad
-// JSON is a logged no-op.
+// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`, which
+// `bridge::apply_push` maps for every host. A bad kind or bad JSON is a logged no-op.
 //
 // # Safety
 // `c` is live; `json_text` is a NUL-terminated string.

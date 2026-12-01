@@ -335,8 +335,8 @@ final class ConsoleJSONTests: XCTestCase {
     }
 
     /// `clients/shared/console-bridge-vectors.json`: the models this client writes match its
-    /// samples, each answer under its command sample's `req`, and the menu and phase codes
-    /// match its table. `Phase` has no `profile_gone`: this client never reports it.
+    /// samples, each answer under its command sample's `req`, and the menu, phase and push
+    /// codes match its table. `Phase` has no `profile_gone`: this client never reports it.
     func testBridgeShapesMatchTheSharedVectors() throws {
         let doc = try sharedVectors("console-bridge-vectors.json")
         let models = try XCTUnwrap(doc["models"] as? [String: [Any]])
@@ -416,6 +416,11 @@ final class ConsoleJSONTests: XCTestCase {
             XCTAssertEqual(menu.map { "\($0)" }, camel(name), "menu \(code)")
         }
         XCTAssertNil(ConsoleBridge.Menu(rawValue: UInt8(codes["menu"]?.count ?? 0)))
+        for (code, name) in try XCTUnwrap(codes["push"]).enumerated() {
+            let push = ConsoleBridge.Push(rawValue: UInt8(code))
+            XCTAssertEqual(push.map { "\($0)" }, camel(name), "push \(code)")
+        }
+        XCTAssertNil(ConsoleBridge.Push(rawValue: UInt8(codes["push"]?.count ?? 0)))
         for (code, name) in try XCTUnwrap(codes["phase"]).enumerated() {
             let phase = ConsoleBridge.Phase(rawValue: UInt8(code))
             XCTAssertEqual(
