@@ -65,8 +65,9 @@
 		"vite-tsconfig-paths": "^6.1.1"
 	},
 	"overrides": {
+		"cross-spawn": "^7.1.0",
 		"fast-uri": "^3.1.9",
-		"glob": "^14.0.2",
+		"glob": "^14.0.6",
 		"minimatch": "^11.0.1",
 		"node-forge": "^1.4.3",
 		"serialize-javascript": "^7.1.3",
