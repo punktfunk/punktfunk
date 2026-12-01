@@ -8,6 +8,7 @@ use crate::library::{badge_label, GameEntry, DESKTOP_ID};
 use crate::library_layout::Section;
 use pf_l10n::client;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// Recently played shows at most this many titles (design D6).
 pub const RECENT_MAX: usize = 12;
@@ -159,9 +160,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                 );
             }
             Section::Favorites => {
-                let tiles = (groups.iter())
-                    .flat_map(|g| g.games.iter().copied())
-                    .filter(|&i| shown(i) && l.favorites.contains(&l.games[i].id))
+                let tiles = (favorites(l.games, l.sort, l.favorites, shown).into_iter())
                     .map(Tile::Game)
                     .collect();
                 band(
@@ -308,6 +307,31 @@ pub fn recent<T: Collatable>(games: &[T], shown: impl Fn(usize) -> bool) -> Vec<
     }
     played.sort_unstable();
     played.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Favorites, for any front-end's model: the titles `shown` keeps that `favorites` names, in
+/// `sort` with the launchers leading, as [`collate::collate`] orders the shelf. Never the
+/// desktop.
+pub fn favorites<T: Collatable>(
+    games: &[T],
+    sort: SortKey,
+    favorites: &[String],
+    shown: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    if favorites.is_empty() {
+        return Vec::new();
+    }
+    let ids: HashSet<&str> = favorites.iter().map(String::as_str).collect();
+    let marked: Vec<usize> = (0..games.len())
+        .filter(|&i| shown(i) && ids.contains(games[i].id()))
+        .collect();
+    // Each sort is a total order, a tie in host order, so the marked titles alone come out
+    // in the order the whole shelf gives them.
+    let picked: Vec<&T> = marked.iter().map(|&i| &games[i]).collect();
+    (collate::collate(&picked, sort, None).into_iter())
+        .flat_map(|g| g.games)
+        .map(|j| marked[j])
+        .collect()
 }
 
 #[cfg(test)]
@@ -574,6 +598,44 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got, want, "{sort:?}, Games row {games_on}, {ask:?}");
+        }
+    }
+
+    /// Favorites collates only the marked titles, and each sort orders them as it orders the
+    /// whole shelf.
+    #[test]
+    fn favorites_keep_the_shelfs_order_in_every_sort() {
+        let spec = [
+            ("a", "The Zed", "steam", Some("PC"), 5, 9),
+            ("b", "aaa", "custom", Some("PS2"), 0, 0),
+            ("c", "Mmm", "epic", None, 7, 9),
+            ("d", "Aaa", "custom", Some("PS2"), 7, 1),
+            ("e", "Beta", "steam", None, 2, 3),
+        ];
+        let mut shelf: Vec<GameEntry> = (spec.iter())
+            .map(|&(id, title, store, platform, played, hours)| {
+                let mut g = game(id, title, played);
+                g.store = store.into();
+                g.platform = platform.map(Into::into);
+                if let Some(s) = g.stats.as_mut() {
+                    s.play_time_ms = hours * 3_600_000;
+                }
+                g
+            })
+            .collect();
+        shelf.insert(2, launcher("Heroic"));
+        shelf.insert(0, launcher("Steam"));
+        let marked = ["Steam", "Heroic", "a", "b", "c", "d"].map(String::from);
+        for sort in SortKey::ALL {
+            let whole: Vec<usize> = (collate::collate(&shelf, sort, None).into_iter())
+                .flat_map(|g| g.games)
+                .filter(|&i| marked.contains(&shelf[i].id))
+                .collect();
+            assert_eq!(
+                favorites(&shelf, sort, &marked, |_| true),
+                whole,
+                "{sort:?}"
+            );
         }
     }
 

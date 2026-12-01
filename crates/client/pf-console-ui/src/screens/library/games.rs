@@ -28,7 +28,6 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Rect};
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 // Design units. A band is its heading, its row, then air.
 const HEADING_H: f64 = 30.0;
@@ -193,8 +192,9 @@ impl LibraryScreen {
     }
 
     /// The bands with something in them, in order; `.1` of them sit above the field. Until
-    /// the list is ready only Desktops, which needs no list, shows. Runs at least once a
-    /// frame, so each band is one pass over the titles.
+    /// the list is ready only Desktops, which needs no list, shows. What Recently played and
+    /// Favorites hold is `pf_client_core::library_rows`'s rule. Runs at least once a frame,
+    /// so each band is one pass over the titles.
     pub(super) fn bands(&self, ctx: &Ctx) -> (Vec<Band>, usize) {
         let mut out = Vec::new();
         let mut before = None;
@@ -228,23 +228,15 @@ impl LibraryScreen {
                     .into_iter()
                     .map(Item::Game)
                     .collect(),
-                Section::Favorites if favorites.is_empty() => Vec::new(),
-                Section::Favorites => {
-                    // The shelf's sort, then what a band keeps out of the grid, in catalog
-                    // order.
-                    let ids: HashSet<&str> = favorites.iter().map(String::as_str).collect();
-                    let mut marked: Vec<bool> = (self.games.iter())
-                        .map(|g| ids.contains(g.id.as_str()))
-                        .collect();
-                    let mut items = Vec::new();
-                    for &i in &self.view {
-                        if std::mem::take(&mut marked[i]) {
-                            items.push(Item::Game(i));
-                        }
-                    }
-                    items.extend((0..marked.len()).filter(|&i| marked[i]).map(Item::Game));
-                    items
-                }
+                Section::Favorites => pf_client_core::library_rows::favorites(
+                    &self.games[..],
+                    self.sort,
+                    &favorites,
+                    |_| true,
+                )
+                .into_iter()
+                .map(Item::Game)
+                .collect(),
                 Section::Launchers => (0..self.games.len())
                     .filter(|&i| self.games[i].launcher)
                     .map(Item::Game)
