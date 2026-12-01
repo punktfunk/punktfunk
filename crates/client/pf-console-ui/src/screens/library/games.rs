@@ -30,8 +30,6 @@ use skia_safe::{Canvas, Rect};
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-/// Recently played shows at most this many.
-const RECENT_MAX: usize = 12;
 // Design units. A band is its heading, its row, then air.
 const HEADING_H: f64 = 30.0;
 const BAND_AIR: f64 = 22.0;
@@ -226,22 +224,10 @@ impl LibraryScreen {
                         .map(|h| Item::Desktop(Box::new(h.clone())))
                         .collect()
                 }
-                Section::Recent => {
-                    // Newest first, a tie in catalog order.
-                    let mut played: Vec<(std::cmp::Reverse<u64>, usize)> =
-                        (self.games.iter().enumerate())
-                            .filter(|(_, g)| !g.leads())
-                            .filter_map(|(i, g)| Some((g.stats.as_ref()?.last_played_unix_ms, i)))
-                            .filter(|&(at, _)| at > 0)
-                            .map(|(at, i)| (std::cmp::Reverse(at), i))
-                            .collect();
-                    if played.len() > RECENT_MAX {
-                        played.select_nth_unstable(RECENT_MAX);
-                        played.truncate(RECENT_MAX);
-                    }
-                    played.sort_unstable();
-                    played.into_iter().map(|(_, i)| Item::Game(i)).collect()
-                }
+                Section::Recent => pf_client_core::library_rows::recent(&self.games[..], |_| true)
+                    .into_iter()
+                    .map(Item::Game)
+                    .collect(),
                 Section::Favorites if favorites.is_empty() => Vec::new(),
                 Section::Favorites => {
                     // The shelf's sort, then what a band keeps out of the grid, in catalog

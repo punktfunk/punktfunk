@@ -150,12 +150,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                 out.push(Row::Desktops(l.desktops.clone()));
             }
             Section::Recent => {
-                let mut played: Vec<usize> = (0..l.games.len())
-                    .filter(|&i| shown(i) && last_played(&l.games[i]) > 0)
-                    .collect();
-                played.sort_by_key(|&i| std::cmp::Reverse(last_played(&l.games[i])));
-                played.truncate(RECENT_MAX);
-                let tiles = played.into_iter().map(Tile::Game).collect();
+                let tiles = recent(l.games, shown).into_iter().map(Tile::Game).collect();
                 band(
                     tiles,
                     Caption::LastPlayed,
@@ -298,8 +293,21 @@ fn games(
     }
 }
 
-fn last_played(g: &GameEntry) -> u64 {
-    g.stats.as_ref().map_or(0, |s| s.last_played_unix_ms)
+/// Recently played, for any front-end's model: the titles `shown` keeps that were launched,
+/// newest first, a tie in host order, at most [`RECENT_MAX`]. Games only: a launcher keeps
+/// its own row.
+pub fn recent<T: Collatable>(games: &[T], shown: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut played: Vec<(std::cmp::Reverse<u64>, usize)> = (games.iter().enumerate())
+        .filter(|&(i, g)| shown(i) && !g.is_launcher() && g.id() != DESKTOP_ID)
+        .map(|(i, g)| (std::cmp::Reverse(g.last_played_ms()), i))
+        .filter(|&(at, _)| at.0 > 0)
+        .collect();
+    if played.len() > RECENT_MAX {
+        played.select_nth_unstable(RECENT_MAX);
+        played.truncate(RECENT_MAX);
+    }
+    played.sort_unstable();
+    played.into_iter().map(|(_, i)| i).collect()
 }
 
 #[cfg(test)]
@@ -519,7 +527,7 @@ mod tests {
                 SortKey::HostOrder,
                 true,
                 Ask::Band(Section::Recent),
-                &["Steam", "Mid", "Alpha", "ゼルダの伝説"],
+                &["Mid", "Alpha", "ゼルダの伝説"],
             ),
             (
                 SortKey::Title,
