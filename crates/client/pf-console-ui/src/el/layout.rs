@@ -495,6 +495,13 @@ impl Tree {
         self.placed.iter().find(|p| p.id == id).map(|p| p.rect)
     }
 
+    /// What [`Self::hit`] can reach of `id`: its rect last frame inside every scroll viewport
+    /// around it. `None` where none of it shows.
+    pub fn visible(&self, id: Id) -> Option<Rect> {
+        let p = self.placed.iter().find(|p| p.id == id)?;
+        (!p.visible.is_empty()).then_some(p.visible)
+    }
+
     /// The innermost scroll on `axis` painted under `(x, y)` last frame.
     pub fn scroll_at(&self, x: f32, y: f32, axis: Axis) -> Option<Id> {
         self.placed

@@ -960,6 +960,51 @@ fn a_long_grid_draws_only_the_rows_in_view() {
     assert!(drawn.len() < 40, "{drawn:?}");
 }
 
+/// With no band to run under, the grid stops at its rect: a card cut by the rect's top takes
+/// the pointer on its drawn part alone.
+#[test]
+fn a_card_cut_by_the_grid_top_takes_no_pointer_above_it() {
+    crate::blur::set_style_override(Some(crate::blur::Style::Off));
+    let (mut s, library, mut settings) = long_grid();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 1000)).unwrap();
+    let rect = Rect::from_xywh(0.0, 300.0, 1280.0, 600.0);
+    let mut frame = |s: &mut LibraryScreen, frames: usize| {
+        for _ in 0..frames {
+            let mut ctx = Ctx::test(&mut settings, &library);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+    };
+    s.cursor = 57;
+    s.seat_grid_col();
+    frame(&mut s, 90);
+    // Scroll the top row of whole cards half out over the rect's top.
+    let whole = (0..s.geom.len())
+        .filter(|&i| !s.geom[i].is_empty() && s.geom[i].top >= rect.top)
+        .min_by(|&a, &b| s.geom[a].top.total_cmp(&s.geom[b].top))
+        .expect("a whole card");
+    let grid = Id::new(GRID, 0);
+    let shift = s.geom[whole].top - rect.top + s.geom[whole].height() / 2.0;
+    let offset = s.grid.get_mut().offset(grid) + shift;
+    s.follow = false;
+    s.grid.get_mut().set_offset(grid, offset);
+    frame(&mut s, 1);
+    crate::blur::set_style_override(None);
+    let cut = s.geom[whole];
+    assert!(cut.top < rect.top && cut.bottom > rect.top, "{cut:?}");
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut fx = Outbox::default();
+    for kind in [PointerKind::Move, PointerKind::Press] {
+        let p = Pointer {
+            x: f64::from(cut.center_x()),
+            y: f64::from(rect.top - 4.0),
+            kind,
+        };
+        assert!(!s.pointer(p, &mut ctx, &mut fx), "{kind:?}");
+    }
+    assert_eq!(s.cursor, 57);
+}
+
 /// The covers asked for from the frames' stamps are the ones a look at every title finds.
 #[test]
 fn the_stamps_ask_for_what_every_title_would() {

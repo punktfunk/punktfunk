@@ -241,7 +241,8 @@ pub(crate) struct ProfilesScreen {
     focus: Focus,
     /// Boxed: the screen is a variant of one enum.
     tree: Box<Tree>,
-    geom: Vec<(Focus, Rect)>,
+    /// What could take focus last frame: [`Self::id_of`] names each one in `tree`.
+    targets: Vec<Focus>,
 }
 
 impl ProfilesScreen {
@@ -303,7 +304,7 @@ impl ProfilesScreen {
             remember: false,
             focus: Focus::Face(0),
             tree: Box::default(),
-            geom: Vec::new(),
+            targets: Vec::new(),
         }
     }
 
@@ -510,9 +511,14 @@ impl ProfilesScreen {
 
     fn step(&mut self, dir: MenuDir, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let to = self.tree.move_focus(dir)?;
-        let (to, _) = *self.geom.iter().find(|(f, _)| self.id_of(*f) == to)?;
+        let to = self.target(to)?;
         self.focus_on(to, ctx, fx);
         Some(MenuPulse::Move)
+    }
+
+    /// The target `id` names in the tree.
+    fn target(&self, id: Id) -> Option<Focus> {
+        self.targets.iter().copied().find(|f| self.id_of(*f) == id)
     }
 
     fn id_of(&self, f: Focus) -> Id {
@@ -614,7 +620,7 @@ impl ScreenView for ProfilesScreen {
 
     /// Hover focuses; a press on what has focus acts. The switch acts on the first press.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let hit = self.geom.iter().find(|(_, r)| p.hits(*r)).map(|(f, _)| *f);
+        let hit = (self.tree.hit(p.x as f32, p.y as f32)).and_then(|id| self.target(id));
         match p.kind {
             PointerKind::Scroll { up } => {
                 self.tree
@@ -877,12 +883,10 @@ impl ScreenView for ProfilesScreen {
         }
         tree.set_focus(Some(self.id_of(self.focus)));
         tree.paint_focus(canvas, ui, frame, k as f32, dt);
-        let targets = (0..hosts.len())
+        self.targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
-            .chain(switch.then_some(Focus::Remember));
-        self.geom = targets
-            .filter_map(|f| Some((f, tree.rect(self.id_of(f))?)))
+            .chain(switch.then_some(Focus::Remember))
             .collect();
         self.tree = tree;
     }

@@ -655,8 +655,8 @@ pub struct MenuList {
     age: f64,
     /// Next render seats scroll and focus instantly; see [`MenuList::jump_to`].
     snap: bool,
-    /// Last-drawn row cells, device px. Empty for rows scrolled out of view, so
-    /// an index here is an index into `rows`.
+    /// Last-drawn row cells, device px, cut to the viewport. Empty for rows scrolled out of
+    /// view, so an index here is an index into `rows`.
     geom: Vec<Rect>,
     /// Last-drawn trailing button rects per row, same indexing.
     buttons_geom: Vec<Vec<Rect>>,
@@ -791,10 +791,10 @@ impl MenuList {
         ))
     }
 
-    /// Last-drawn row rect; tests assert what a press can reach.
+    /// Row `i`'s cell as laid out last frame, shown or scrolled out of view.
     #[cfg(test)]
     pub fn row_rect(&self, i: usize) -> Option<Rect> {
-        self.geom.get(i).copied().filter(|r| !r.is_empty())
+        self.tree.borrow().rect(row_id(i))
     }
 
     /// Press focuses and activates the row under it (click = move + A). A press
@@ -1115,27 +1115,34 @@ impl MenuList {
         scroll_settled
     }
 
-    /// What a pointer hits: the cells as laid out, not the drawing's ease, with their
-    /// trailing buttons and slider tracks. A row scrolled out of view has none.
+    /// What a pointer hits: each cell as laid out, not the drawing's ease, cut to the part the
+    /// viewport shows, with its trailing buttons and slider track. A row scrolled out of view
+    /// has none.
     fn record_geometry(&mut self, rows: &[RowSpec], k: f64, dot_gutter: f64) {
         let tree = self.tree.get_mut();
-        self.geom = (0..rows.len())
-            .map(|i| tree.rect(row_id(i)).unwrap_or_else(Rect::new_empty))
+        let cells: Vec<Option<(Rect, Rect)>> = (0..rows.len())
+            .map(|i| Some((tree.rect(row_id(i))?, tree.visible(row_id(i))?)))
             .collect();
-        self.buttons_geom = rows
-            .iter()
-            .zip(&self.geom)
-            .map(|(row, cell)| match cell.is_empty() {
-                true => Vec::new(),
-                false => button_rects(*cell, row, k).collect(),
+        self.geom = (cells.iter())
+            .map(|c| c.map_or_else(Rect::new_empty, |(_, shown)| shown))
+            .collect();
+        let cut = |mut r: Rect, shown: Rect| {
+            if r.intersect(shown) {
+                r
+            } else {
+                Rect::new_empty()
+            }
+        };
+        self.buttons_geom = (rows.iter().zip(&cells))
+            .map(|(row, c)| match *c {
+                Some((cell, shown)) => button_rects(cell, row, k).map(|b| cut(b, shown)).collect(),
+                None => Vec::new(),
             })
             .collect();
-        self.tracks_geom = rows
-            .iter()
-            .zip(&self.geom)
-            .map(|(row, cell)| match cell.is_empty() {
-                true => Rect::new_empty(),
-                false => track_rect(*cell, row, k, dot_gutter),
+        self.tracks_geom = (rows.iter().zip(&cells))
+            .map(|(row, c)| match *c {
+                Some((cell, _)) => track_rect(cell, row, k, dot_gutter),
+                None => Rect::new_empty(),
             })
             .collect();
     }
@@ -1822,6 +1829,57 @@ mod tests {
         assert_eq!(list.state[1].1.focus, 1.0, "C stays focused");
         assert_eq!(list.state[1].1.knob, 1.0, "and on");
         assert_eq!(list.state[0].1.focus, 0.0, "B stays unfocused");
+    }
+
+    /// A pointer reaches a row only where the row is drawn. Scrolled down, the list keeps its
+    /// first rows laid out above its viewport: a hover or a press there moves nothing, and a
+    /// row cut by the viewport's edge takes the pointer on its drawn part alone.
+    #[test]
+    fn a_row_scrolled_out_of_view_takes_no_pointer() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 900)).unwrap();
+        let rect = Rect::from_xywh(0.0, 400.0, 900.0, 300.0);
+        let rows = value_rows(&["x"; 20]);
+        let mut list = MenuList::new();
+        list.jump_to(10);
+        list.follow = false;
+        // Row 3 straddles the viewport's top edge; rows 0 to 2 lie wholly above it.
+        let pitch = ROW_H + ROW_GAP;
+        let offset = 3.0 * pitch + PLATE_AIR + ROW_H / 2.0;
+        for _ in 0..3 {
+            list.tree
+                .get_mut()
+                .set_offset(Id::new(LIST, 0), offset as f32);
+            list.render(surface.canvas(), ui, rect, &rows, &fonts, 1.0, 0.0, true);
+        }
+        let view_top = rect.top - PLATE_AIR as f32;
+        let laid = |i| {
+            list.tree
+                .borrow()
+                .rect(row_id(i))
+                .expect("a target stays placed")
+        };
+        let (hidden, cut) = (laid(1), laid(3));
+        assert!(hidden.bottom < view_top && cut.top < view_top && cut.bottom > view_top);
+        let at = |x: f32, y: f32, kind| Pointer {
+            x: f64::from(x),
+            y: f64::from(y),
+            kind,
+        };
+        let (x, len) = (hidden.center_x(), rows.len());
+        for kind in [PointerKind::Move, PointerKind::Press] {
+            let (msg, pulse) = list.pointer(at(x, hidden.center_y(), kind), len);
+            assert!(msg == ListMsg::None && pulse.is_none(), "row 1, {kind:?}");
+            let (msg, pulse) = list.pointer(at(x, view_top - 4.0, kind), len);
+            assert!(
+                msg == ListMsg::None && pulse.is_none(),
+                "row 3 above the edge"
+            );
+        }
+        assert_eq!(list.cursor, 10);
+        list.pointer(at(x, view_top + 4.0, PointerKind::Move), len);
+        assert_eq!(list.cursor, 3, "row 3 below the edge");
     }
 
     /// The field being typed leaves its cell for the slot over the keyboard, below the

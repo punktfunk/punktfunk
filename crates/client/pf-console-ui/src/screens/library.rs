@@ -1019,9 +1019,12 @@ impl LibraryScreen {
     }
 
     /// The card under `p`, nearest the cursor first — shelf covers can overlap, and
-    /// first-by-index would pick a buried one. Geometry is a frame old, so a refresh that
-    /// shortened the shelf cannot produce an index past its end.
+    /// first-by-index would pick a buried one. Only inside the field's viewport, where a card
+    /// is drawn. Geometry is a frame old, so a refresh that shortened the shelf cannot produce
+    /// an index past its end.
     fn card_under(&self, p: Pointer) -> Option<usize> {
+        let view = self.grid.borrow().visible(Id::new(GRID, 0));
+        view.filter(|v| p.hits(*v))?;
         self.geom
             .iter()
             .enumerate()

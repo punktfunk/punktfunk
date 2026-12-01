@@ -27,9 +27,9 @@ fn card_id(i: usize) -> Id {
 
 pub(crate) struct PaletteScreen {
     cursor: usize,
-    /// Cards as focus targets in a vertical scroll. Boxed: the screen is a variant of one enum.
+    /// Cards as focus targets in a vertical scroll, and what a pointer hits of them. Boxed: the
+    /// screen is a variant of one enum.
     tree: Box<Tree>,
-    geom: Vec<Rect>,
 }
 
 impl PaletteScreen {
@@ -38,8 +38,13 @@ impl PaletteScreen {
         PaletteScreen {
             cursor: PALETTES.iter().position(|p| p.id == current).unwrap_or(0),
             tree: Box::default(),
-            geom: Vec::new(),
         }
+    }
+
+    /// The card drawn under `p`, as last painted.
+    fn card_at(&self, p: Pointer) -> Option<usize> {
+        let id = self.tree.hit(p.x as f32, p.y as f32)?;
+        (0..PALETTES.len()).find(|&i| card_id(i) == id)
     }
 
     fn apply(&mut self, ctx: &mut Ctx) -> Option<MenuPulse> {
@@ -100,14 +105,14 @@ impl ScreenView for PaletteScreen {
             }
             // Hover focuses, so the press that follows applies. A touchscreen sends Press
             // with no Move before it: the first press focuses, the second applies.
-            PointerKind::Move => match p.pick(&self.geom) {
+            PointerKind::Move => match self.card_at(p) {
                 Some(i) if i != self.cursor => {
                     self.cursor = i;
                     true
                 }
                 _ => false,
             },
-            PointerKind::Press => match p.pick(&self.geom) {
+            PointerKind::Press => match self.card_at(p) {
                 Some(i) if i == self.cursor => {
                     self.apply(ctx);
                     true
@@ -222,9 +227,6 @@ impl ScreenView for PaletteScreen {
         } else {
             tree.paint_focus(canvas, ui, frame, k as f32, dt);
         }
-        self.geom = (0..PALETTES.len())
-            .map(|i| tree.rect(card_id(i)).unwrap_or_else(Rect::new_empty))
-            .collect();
         self.tree = tree;
     }
 
@@ -335,5 +337,38 @@ mod tests {
             0,
             "unknown opens on the default"
         );
+    }
+
+    /// With no band to run under, the grid stops at its rect: a card scrolled up past it is
+    /// not drawn, and a hover or a press where it was laid out moves nothing.
+    #[test]
+    fn a_card_scrolled_out_of_view_takes_no_pointer() {
+        crate::blur::set_style_override(Some(crate::blur::Style::Off));
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 900)).unwrap();
+        let rect = Rect::from_xywh(0.0, 500.0, 900.0, 300.0);
+        let last = PALETTES.len() - 1;
+        let mut s = PaletteScreen::new(PALETTES[last].id);
+        for _ in 0..120 {
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+        crate::blur::set_style_override(None);
+        let hidden = (0..last)
+            .filter_map(|i| s.tree.rect(card_id(i)))
+            .find(|r| r.top >= 0.0 && r.bottom < rect.top)
+            .expect("a card laid out above the grid");
+        let mut fx = Outbox::default();
+        for kind in [PointerKind::Move, PointerKind::Press] {
+            let p = Pointer {
+                x: f64::from(hidden.center_x()),
+                y: f64::from(hidden.center_y()),
+                kind,
+            };
+            assert!(!s.pointer(p, &mut ctx, &mut fx), "{kind:?}");
+        }
+        assert_eq!(s.cursor, last);
     }
 }
