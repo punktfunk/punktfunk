@@ -113,7 +113,7 @@ serde_json = "1"
 # `config::GamepadPref` keys the button-glyph style (PlayStation shapes vs ABXY).
 punktfunk-core = { path = "../../core/punktfunk-core" }
 # Flexbox for the element layer (`el/`). Pure Rust; flexbox and the content-size pass only.
-taffy = { version = "0.14", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
 # Every word the shell draws: the shared client messages, the controller interface's own, and
 # the host's power actions by name.
 pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }

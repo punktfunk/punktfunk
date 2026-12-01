@@ -1062,7 +1062,7 @@ impl MenuList {
         let root = El::scroll(list, Axis::Vertical)
             .gap((ROW_GAP * k) as f32)
             .style(|s| {
-                s.align_items = Some(taffy::AlignItems::START);
+                s.align_items = taffy::AlignItems::START;
                 s.padding.left = taffy::LengthPercentage::length(air + col.left - rect.left);
                 s.padding.top = taffy::LengthPercentage::length(pad_top);
                 s.padding.bottom = taffy::LengthPercentage::length(pad_bottom);

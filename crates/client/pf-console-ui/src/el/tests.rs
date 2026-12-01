@@ -16,7 +16,7 @@ fn a_menu_column_lays_out_the_list_rhythm() {
     let list = Id::new("list", 0);
     let root = El::scroll(list, Axis::Vertical)
         .gap(gap)
-        .style(|s| s.align_items = Some(taffy::AlignItems::CENTER))
+        .style(|s| s.align_items = taffy::AlignItems::CENTER)
         .children(headed.iter().enumerate().map(|(i, &h)| {
             let row = El::paint(|_, _| {})
                 .id(Id::new("row", i))
