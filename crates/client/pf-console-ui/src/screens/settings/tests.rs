@@ -1446,6 +1446,42 @@ fn a_typed_size_is_stored_through_the_shared_rule() {
     );
 }
 
+/// The Custom size row sits under Resolution on every platform. Confirm on it, a remote's OK,
+/// types a width and a height, and the row then reads the stored size.
+#[test]
+fn confirm_on_custom_size_types_a_size() {
+    let mut settings = Settings::default();
+    let library = crate::library::LibraryShared::default();
+    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
+    let mut ctx = Ctx {
+        store: &store,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = tab_of(RowId::CustomSize);
+    let mut fx = Outbox::default();
+    let ids = s.row_ids(&ctx);
+    let at = |id| ids.iter().position(|r| *r == id).expect("the row");
+    assert_eq!(at(RowId::CustomSize), at(RowId::Resolution) + 1);
+    for p in crate::platform::Platform::ALL {
+        assert!(row_on(RowId::CustomSize, p), "{p:?}");
+    }
+    let spec = row_spec(RowId::CustomSize, &ctx, &[], &Default::default());
+    assert_eq!((spec.label.as_str(), spec.value), ("Custom size", None));
+
+    s.list.cursor = at(RowId::CustomSize);
+    s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+    assert_eq!(s.edit_field().expect("open").label, "Width in pixels");
+    s.text_input("800");
+    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
+    s.text_input("602");
+    assert!(s.edit_key(crate::input::Key::Return, &mut ctx));
+    assert!(!s.editing());
+    assert_eq!((ctx.settings.width, ctx.settings.height), (800, 602));
+    let spec = row_spec(RowId::CustomSize, &ctx, &[], &Default::default());
+    assert_eq!(spec.value.as_deref(), Some("800 × 602"));
+}
+
 /// Advanced rows stay out of a tab until Show advanced; the codec is not one. A changed one
 /// surfaces as a count at the tab's end, which shows them and lands on it; the first advanced
 /// row carries the heading.
@@ -2072,7 +2108,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 74, "{seen:?}");
+    assert_eq!(seen.len(), 75, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
