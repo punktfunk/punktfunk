@@ -898,7 +898,7 @@ object Resolutions {
         Aspect("21:9", 21.0 / 9, listOf(2560 to 1080, 3440 to 1440, 3840 to 1600, 5120 to 2160)),
         Aspect("32:9", 32.0 / 9, listOf(3840 to 1080, 5120 to 1440, 7680 to 2160)),
         Aspect("3:2", 3.0 / 2, listOf(2160 to 1440, 2256 to 1504, 2880 to 1920, 3000 to 2000)),
-        Aspect("4:3", 4.0 / 3, listOf(1024 to 768, 1600 to 1200, 2048 to 1536)),
+        Aspect("4:3", 4.0 / 3, listOf(640 to 480, 800 to 600, 1024 to 768, 1600 to 1200, 2048 to 1536)),
     )
 
     /** Shape tolerance for [aspectOf]: "21:9" panels are really 2.37–2.40, so 4 % keeps them in
