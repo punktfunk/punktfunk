@@ -334,6 +334,8 @@ impl Shell {
         body: &str,
         hints: &[Hint],
     ) -> Vec<(HintKey, Rect)> {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Plain { spinner });
         let ui = &self.ui;
         let cx = w / 2.0;
         // Only while it is arriving: an unbounded layer is a full-screen offscreen per frame,
@@ -390,6 +392,8 @@ impl Shell {
         (title, body): (&str, &str),
         hints: &[Hint],
     ) {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Chart);
         let ui = &self.ui;
         canvas.save();
         self.draw_takeover_field(canvas, w, h, t);
@@ -521,7 +525,7 @@ impl Shell {
             -10_000.0,
             k,
         );
-        hint_bar(
+        let rects = hint_bar(
             canvas,
             &self.ui,
             fonts,
@@ -531,7 +535,10 @@ impl Shell {
             h - 34.0 * k,
             k,
         )
-        .rects
+        .rects;
+        #[cfg(test)]
+        cardprobe::legend(&rects);
+        rects
     }
 
     /// The launch hold: the title's poster on the takeover field, its name, store and what
@@ -550,6 +557,8 @@ impl Shell {
         l: &Launching,
         poster: Option<&Image>,
     ) {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Hold);
         let ui = &self.ui;
         // Fades in rather than replacing the shelf outright: the cover has to be seen
         // LEAVING its tile, which means the tile has to still be there when it does.
@@ -1118,6 +1127,52 @@ fn speed_chart(
             canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
             canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(1.0)));
         }
+    }
+}
+
+/// What the takeover drew, recorded between [`cardprobe::begin`] and [`cardprobe::end`] on
+/// this thread: each drawing's shape and the legend it put down, with each entry's box.
+#[cfg(test)]
+pub(super) mod cardprobe {
+    use crate::glyphs::HintKey;
+    use skia_safe::Rect;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Shape {
+        Plain { spinner: bool },
+        Chart,
+        Hold,
+    }
+
+    pub(crate) type Drawn = Vec<(Shape, Vec<(HintKey, Rect)>)>;
+
+    thread_local! {
+        static DRAWN: RefCell<Option<Drawn>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn begin() {
+        DRAWN.with(|d| *d.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn end() -> Drawn {
+        DRAWN.with(|d| d.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(super) fn shape(shape: Shape) {
+        DRAWN.with(|d| {
+            if let Some(drawn) = d.borrow_mut().as_mut() {
+                drawn.push((shape, Vec::new()));
+            }
+        });
+    }
+
+    pub(super) fn legend(rects: &[(HintKey, Rect)]) {
+        DRAWN.with(|d| {
+            if let Some((_, legend)) = d.borrow_mut().as_mut().and_then(|d| d.last_mut()) {
+                legend.extend_from_slice(rects);
+            }
+        });
     }
 }
 

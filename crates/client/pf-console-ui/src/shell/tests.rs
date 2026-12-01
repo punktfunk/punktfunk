@@ -34,6 +34,7 @@ mod dial_end;
 mod launch_hold;
 mod profile_gate;
 mod pseudo;
+mod takeover;
 mod unlock_gate;
 
 /// The redesign's motion table against `motion_springs` in `console-vectors.json`: each
