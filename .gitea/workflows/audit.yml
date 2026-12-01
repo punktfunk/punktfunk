@@ -7,12 +7,11 @@
 #   * cargo-deny  → where each crate comes from, over the same seven Rust workspaces (deny.toml): a
 #                   registry or git repository outside the allowlist fails. Duplicate versions
 #                   print as warnings.
-#   * bun audit   → each Bun-managed tree that ships or publishes: web (the mgmt console BFF —
-#                   login gate, session sealing, mgmt bearer token), sdk (@punktfunk/host),
-#                   plugin-kit (@punktfunk/plugin-kit).
+#   * bun audit   → each Bun-managed tree that ships, publishes or is deployed: web (the mgmt
+#                   console BFF — login gate, session sealing, mgmt bearer token), sdk
+#                   (@punktfunk/host), plugin-kit (@punktfunk/plugin-kit), docs-site (its
+#                   `overrides` lift the chains fumadocs and @unom/ui pull in, as web's do).
 #   * pnpm audit  → clients/decky (the Steam Deck plugin).
-#   * docs-site   → scanned NON-blocking. Its `overrides` lift the chains fumadocs and @unom/ui
-#                   pull in (@ai-sdk/provider-utils, dompurify, undici), as web's do.
 #   * vendored-inventory → every `vendor/` tree has a CVE-watch row in
 #                   compliance/vendored-components.md.
 #   * cargo-about → license-allowlist gate over the host, driver and seat-keeper workspaces (about.toml `accepted`);
@@ -140,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [web, sdk, plugin-kit]
+        tree: [web, sdk, plugin-kit, docs-site]
     runs-on: ubuntu-24.04
     container:
       image: oven/bun:1.4.4
@@ -163,28 +162,6 @@ jobs:
       - name: bun audit
         run: bun audit
 
-  # Kept OUT of the bun-audit matrix so this tree's known-advisory state can't normalize failure
-  # in a shipping tree. Non-blocking via a step-level `||` (NOT job-level continue-on-error, which
-  # act_runner does not reliably honor — a red job here would take the whole run red). The full
-  # advisory list still lands in the log; the warning marks it wasn't clean.
-  docs-site-audit:
-    runs-on: ubuntu-24.04
-    container:
-      image: oven/bun:1.4.4
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: docs-site
-    steps:
-      - name: Install git + CA certs
-        working-directory: /
-        run: sed -i 's|http://deb.debian.org/|http://192.168.1.58:8090/deb.debian.org/|' /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends ca-certificates git
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: bun audit (non-blocking)
-        run: |
-          bun audit \
-            || echo "::warning::docs-site has a new advisory — lift it with an override, as web does"
-
   pnpm-audit:
     runs-on: ubuntu-24.04
     container:
@@ -199,7 +176,7 @@ jobs:
       # `pnpm audit` needs no install/build — lockfile + registry advisory DB only.
       # --prod: rollup bundles only the prod deps into the shipped plugin; devDependencies are
       # build tooling that never leaves CI (auditing them fails on toolchain advisories that
-      # can't reach a user — the docs-site problem in miniature).
+      # can't reach a user).
       - name: pnpm audit
         run: |
           corepack enable
