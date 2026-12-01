@@ -181,7 +181,8 @@ pub(super) struct RowFacts {
     pub on: &'static [Platform],
     /// Where the row's value lives.
     pub store: Store,
-    /// The setting the row edits, by its `settings-catalog.json` key.
+    /// The setting the row edits, by its shared name: a preset overlay's field, and a tab row's
+    /// key in `settings-catalog.json`.
     pub key: Option<&'static str>,
     /// A preset holds the setting, under [`RowFacts::key`] in its overlay.
     pub preset: bool,

@@ -174,81 +174,10 @@ fn sections_match_the_shared_vectors() {
     assert_eq!(got, want, "the sections' names and order");
 }
 
-/// The shared setting a row edits, by its `settings-catalog.json` key. `None` for a row that
-/// only arranges others (Aspect ratio), navigates, or is one platform's variant (the Mac's
-/// three-way Fullscreen).
+/// The shared setting a row edits, by its `settings-catalog.json` key. Aspect ratio steps the
+/// resolution through one shape's sizes, and Resolution is that setting's row.
 fn catalog_key(id: RowId) -> Option<&'static str> {
-    Some(match id {
-        RowId::StartIn => "start_in",
-        RowId::AutoWake => "auto_wake",
-        RowId::Fullscreen => "fullscreen_on_stream",
-        RowId::BackgroundKeepAlive => "background_keep_alive",
-        RowId::BackgroundTimeout => "background_timeout_minutes",
-        RowId::Stats => "stats_verbosity",
-        RowId::GamepadUi => "gamepad_ui_enabled",
-        RowId::GamepadUiMode => "gamepad_ui_mode",
-        RowId::FollowOsTheme => "follow_os_theme",
-        RowId::Palette => "ui_palette",
-        RowId::ReduceMotion => "reduce_motion",
-        RowId::LibraryView => "library_view",
-        RowId::LibrarySections => "library_sections",
-        RowId::HostSort => "host_sort",
-        RowId::HostGrouping => "host_grouping",
-        RowId::ShowAdvanced => "show_advanced",
-        RowId::AdvancedStats => "advanced_stats",
-        RowId::StatsPosition => "hud_placement",
-        RowId::StatsSize => "stats_scale_pct",
-        RowId::ExitHint => "exit_hint",
-        RowId::ReduceUiResolution => "reduce_ui_resolution",
-        RowId::Resolution => "resolution",
-        RowId::Refresh => "refresh_hz",
-        RowId::Bitrate => "bitrate_kbps",
-        RowId::PyroWaveQuality => "pyrowave_bpp",
-        RowId::VideoFit => "video_fit",
-        RowId::Screens => "screens",
-        RowId::Hdr => "hdr_enabled",
-        RowId::PresentPriority => "present_priority",
-        RowId::SmoothBuffer => "smooth_buffer",
-        RowId::RenderScale => "render_scale",
-        RowId::Codec => "codec",
-        RowId::Chroma444 => "enable_444",
-        RowId::TenBitSdr => "ten_bit_sdr",
-        RowId::Vsync => "vsync",
-        RowId::AllowVrr => "allow_vrr",
-        RowId::Compositor => "compositor",
-        RowId::Decoder => "decoder",
-        RowId::LowLatency => "low_latency",
-        RowId::KeepAwake => "keep_awake",
-        RowId::SecondScreen => "second_screen",
-        RowId::Audio => "audio_channels",
-        RowId::Mic => "mic_enabled",
-        RowId::AudioFormat => "audio_format",
-        RowId::KeepHostAudio => "keep_host_audio",
-        RowId::EchoCancel => "echo_cancel",
-        RowId::AudioRoute => "audio_route",
-        RowId::Touch => "touch_mode",
-        RowId::Mouse => "mouse_mode",
-        RowId::InvertScroll => "invert_scroll",
-        RowId::InhibitShortcuts => "inhibit_shortcuts",
-        RowId::QuickActions => "overlay_actions",
-        RowId::ShortcutsPage => "shortcuts",
-        RowId::CursorGestures => "cursor_gestures",
-        RowId::GamePicture => "game_picture",
-        RowId::PadType => "gamepad",
-        RowId::PadRumble => "pad_rumble",
-        RowId::PhoneRumble => "rumble_on_phone",
-        RowId::SpatialAudio => "spatial_audio",
-        RowId::Screen => "screen",
-        RowId::PhoneGyro => "gyro_on_phone",
-        RowId::PadForward => "gamepad_forwarding",
-        RowId::Pad => "forward_pad",
-        RowId::SystemButtons => "system_buttons",
-        RowId::PadHaptics => "pad_haptics",
-        RowId::PadSpeaker => "pad_speaker",
-        RowId::Sc2Passthrough => "sc2_capture",
-        RowId::DsCapture => "ds_capture",
-        _ => return None,
-    })
+    id.facts().key.filter(|_| id != RowId::Aspect)
 }
 
 /// The catalogue's name for a platform, as `on` spells it.
@@ -1727,6 +1656,8 @@ fn the_quick_actions_row_opens_the_editor_and_steps_nothing() {
         .any(|(tab, rows)| *tab == Section::Input && rows.contains(&RowId::QuickActions)));
 }
 
+/// Where the catalogue leaves a row's platforms to the console: a row it does not hold, or one an
+/// exception list excuses there. `rows_match_the_settings_catalog` pins every other row's.
 #[test]
 fn platform_row_split_hides_only_the_other_platforms_concepts() {
     use crate::platform::Platform;
@@ -1734,63 +1665,29 @@ fn platform_row_split_hides_only_the_other_platforms_concepts() {
         .iter()
         .flat_map(|(_, rows)| rows.iter().copied())
         .collect();
-    let off_desktop: Vec<RowId> = all
-        .iter()
-        .copied()
-        .filter(|id| !row_on(*id, Platform::Desktop))
-        .collect();
+    let off = |p: Platform| -> Vec<RowId> {
+        let excused = |key| {
+            OFFERED_NEVER_SHOWN.contains(&key) || NATIVE_ONLY.contains(&(key, platform_id(p)))
+        };
+        (all.iter().copied())
+            .filter(|id| catalog_key(*id).is_none_or(excused) && !row_on(*id, p))
+            .collect()
+    };
     assert_eq!(
-        off_desktop,
-        vec![
+        off(Platform::Desktop),
+        [
             RowId::FullscreenMode,
-            RowId::BackgroundKeepAlive,
-            RowId::BackgroundTimeout,
             RowId::GamepadUi,
             RowId::GamepadUiMode,
-            RowId::ReduceUiResolution,
-            RowId::Screen,
-            RowId::SecondScreen,
-            RowId::LowLatency,
-            RowId::GamePicture,
-            RowId::SpatialAudio,
-            RowId::AudioRoute,
-            RowId::CursorGestures,
             RowId::Controllers,
-            RowId::PhoneRumble,
-            RowId::PhoneGyro,
-            RowId::Sc2Passthrough,
-            RowId::DsCapture,
         ]
     );
-    let off_android: Vec<RowId> = all
-        .iter()
-        .copied()
-        .filter(|id| !row_on(*id, Platform::Android))
-        .collect();
     assert_eq!(
-        off_android,
-        vec![
+        off(Platform::Android),
+        [
             RowId::FullscreenMode,
-            RowId::Fullscreen,
             // The host app owns the store, and its own Settings resets it.
             RowId::ResetSettings,
-            RowId::Screens,
-            RowId::Screen,
-            RowId::Chroma444,
-            // TenBitSdr is NOT here: MediaCodec decodes Main10 from the SPS and the depth
-            // asks nothing of the panel, so Android obeys it.
-            RowId::Vsync,
-            RowId::AllowVrr,
-            RowId::Decoder,
-            RowId::GamePicture,
-            RowId::SpatialAudio,
-            RowId::AudioRoute,
-            RowId::InhibitShortcuts,
-            RowId::CursorGestures,
-            // Every controller already gets its own wire slot, so player 1 is not a choice.
-            RowId::Pad,
-            // A present Steam Controller 2 is captured; only Apple asks first.
-            RowId::Sc2Passthrough,
         ]
     );
     // Every row reaches at least one platform: a row listed in a tab and offered nowhere
