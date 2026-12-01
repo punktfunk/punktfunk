@@ -422,19 +422,23 @@ impl Host {
 
     /// Arm a speed-test burst (`stream.rs` `ProbeBurst::begin`), unless the
     /// spacing refuses it. Bring-up is exempt on a host that serves the ramp:
-    /// there is no pipeline yet, so a step costs the session nothing.
+    /// there is no pipeline yet, so a step costs the session nothing. A step
+    /// does not start the spacing either (`ProbeSpacing::admit`), so the burst
+    /// a cut-short ramp asks for two seconds later is served.
     pub(super) fn on_probe_request(&mut self, now_ms: u64, target_kbps: u32, duration_ms: u32) {
         if !self.cfg.answers_probes {
             return;
         }
         let ramping = self.cfg.ramp && now_ms < self.cfg.bringup_ms;
-        let spaced = self
-            .last_probe_ms
-            .is_none_or(|t| now_ms - t >= MIN_PROBE_INTERVAL_MS);
-        if !ramping && !spaced {
-            return;
+        if !ramping {
+            let spaced = self
+                .last_probe_ms
+                .is_none_or(|t| now_ms - t >= MIN_PROBE_INTERVAL_MS);
+            if !spaced {
+                return;
+            }
+            self.last_probe_ms = Some(now_ms);
         }
-        self.last_probe_ms = Some(now_ms);
         self.probe = Some(ProbeBurst {
             target_kbps,
             start_ms: now_ms,
