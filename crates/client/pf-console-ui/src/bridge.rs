@@ -496,6 +496,47 @@ pub fn stale_code(code: u8) -> Stale {
     }
 }
 
+/// Every model slot a push can fill, as JSON by name, for a host's push test: two reads show
+/// which slots a push moved. A read takes the take-once slots, and `fp_hex` and `profile` key
+/// the answers it looks for.
+#[doc(hidden)]
+pub fn slots_for_test(
+    h: &crate::ConsoleHandles,
+    store: &SnapshotStore,
+    fp_hex: &str,
+    profile: &str,
+) -> std::collections::BTreeMap<&'static str, String> {
+    use crate::store::SettingsStore;
+    fn json(v: impl serde::Serialize) -> String {
+        serde_json::to_string(&v).unwrap_or_default()
+    }
+    let (c, lib) = (&h.console, h.library.snapshot());
+    std::collections::BTreeMap::from([
+        ("hosts", json(c.hosts_snapshot().0)),
+        ("pair", json(c.pair())),
+        ("wake", json(c.wake())),
+        ("speed", json(c.speed().map(|s| s.phase))),
+        ("notice", json(c.take_notice())),
+        ("launch_refused", json(c.take_launch_refused())),
+        ("device_code", json(c.take_device_code())),
+        ("licenses", json(c.licenses().as_deref())),
+        ("pad_test", json(c.take_pad_test())),
+        ("other_devices", json(c.other_devices())),
+        ("profiles", json(c.take_profiles(fp_hex))),
+        ("hidden", json(c.take_hidden_list(fp_hex, profile))),
+        ("hide_answers", json(c.take_hide_answers())),
+        ("library_phase", json(lib.phase)),
+        ("library_games", json(lib.games.len())),
+        ("library_stale", json(lib.stale)),
+        ("library_generation", json(lib.generation)),
+        ("library_status", json(h.library.status_gen())),
+        ("library_downloads", json(h.library.any_live_download())),
+        ("settings", json(store.load())),
+        ("presets", json(store.presets())),
+        ("known_hosts", json(&*store.known_hosts())),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

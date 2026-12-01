@@ -996,6 +996,138 @@ mod tests {
         assert_eq!((small, stay), ([0, 0], false));
     }
 
+    /// A console on this Mac's GPU, built as Swift builds one.
+    fn metal_console() -> *mut PunktfunkConsole {
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+        let queue = device.newCommandQueue().expect("a Metal queue");
+        let options = c"{\"device_name\": \"Mac\", \"gpu_cache_bytes\": 0, \"settings\": {}}";
+        // SAFETY: a NUL-terminated literal, and a live device with a queue on it, which the
+        // console retains.
+        let c = unsafe {
+            punktfunk_console_new(
+                options.as_ptr(),
+                std::ptr::from_ref(&*device).cast::<c_void>().cast_mut(),
+                std::ptr::from_ref(&*queue).cast::<c_void>().cast_mut(),
+            )
+        };
+        assert!(!c.is_null(), "the console comes up");
+        c
+    }
+
+    /// Each kind Swift pushes, with its sample from the bridge vectors, moves its own model
+    /// slots and no others: the console's, and the ones this host keeps for the next frame.
+    #[test]
+    fn each_push_lands_in_its_slots() {
+        use pf_console_ui::{RequestKey, SpeedStatus};
+        let raw = include_str!("../../../shared/console-bridge-vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let req = RequestKey {
+            host: "ab12".into(),
+            epoch: 3,
+        };
+        let held = |c: &PunktfunkConsole| {
+            let mut slots = bridge::slots_for_test(&c.handles, &c.store, "ab12", "a1b2c3d4e5f6");
+            let pads = lock(&c.pads);
+            let pads = format!("{:?} {} {}", pads.0, pads.1.is_some(), pads.2.len());
+            slots.insert("pads", pads);
+            slots.insert("navigate", lock(&c.navigate).is_some().to_string());
+            slots.insert("prompt", format!("{:?}", *lock(&c.prompt)));
+            slots
+        };
+        let rows: [(u8, &str, &[&str]); 23] = [
+            (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
+            (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
+            (PUNKTFUNK_CONSOLE_PUSH_NOTICE, "notice", &["notice"]),
+            (PUNKTFUNK_CONSOLE_PUSH_SPEED, "speed", &["speed"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_BEGIN,
+                "library_begin",
+                &["library_generation"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_PHASE,
+                "library_phase",
+                &["library_generation", "library_phase"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_GAMES,
+                "library_games",
+                &["library_games", "library_generation", "library_phase"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_CACHED,
+                "library_cached",
+                &[
+                    "library_games",
+                    "library_generation",
+                    "library_phase",
+                    "library_stale",
+                ],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_RUNNING,
+                "library_running",
+                &["library_status"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE,
+                "library_stale",
+                &["library_generation", "library_stale"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_SETTINGS, "settings", &["settings"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PRESETS, "presets", &["presets"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_KNOWN_HOSTS,
+                "known_hosts",
+                &["known_hosts"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_PADS,
+                "pads",
+                &["other_devices", "pads"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_NAVIGATE, "navigate", &["navigate"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PROMPT, "prompt", &["prompt"]),
+            (PUNKTFUNK_CONSOLE_PUSH_LICENSES, "licenses", &["licenses"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PAD_TEST, "pad_test", &["pad_test"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_DOWNLOADS,
+                "library_downloads",
+                &["library_downloads"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_PROFILES, "profiles", &["profiles"]),
+            (PUNKTFUNK_CONSOLE_PUSH_HIDDEN, "hidden", &["hidden"]),
+            (PUNKTFUNK_CONSOLE_PUSH_HIDE, "hide", &["hide_answers"]),
+        ];
+        for (kind, name, want) in rows {
+            let sample = &doc["pushes"][name];
+            assert!(!sample.is_null(), "{name} has a sample");
+            let c = metal_console();
+            // SAFETY: from `punktfunk_console_new`, freed at the end of this pass.
+            let console = unsafe { &*c };
+            console.handles.library.begin_for_test(&req);
+            let speed = SpeedStatus::new("ab12".into(), "Desk".into());
+            console.handles.console.set_speed(Some(speed));
+            if kind == PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE {
+                console.handles.library.set_games_cached(&req, Vec::new());
+            }
+            let before = held(console);
+            let text = CString::new(sample.to_string()).unwrap();
+            // SAFETY: a live console and a NUL-terminated string.
+            unsafe { punktfunk_console_push(c, kind, text.as_ptr()) };
+            let after = held(console);
+            let moved: Vec<&str> = (after.iter())
+                .filter(|(slot, v)| before[*slot] != **v)
+                .map(|(slot, _)| *slot)
+                .collect();
+            assert_eq!(moved, want, "{name}");
+            // SAFETY: from `punktfunk_console_new` on this thread, and not used again.
+            unsafe { punktfunk_console_free(c) };
+        }
+    }
+
     /// The hide pushes read every bridge sample: a `HiddenAnswer` under its host and profile,
     /// a `HideAnswer` as it stands.
     #[test]
