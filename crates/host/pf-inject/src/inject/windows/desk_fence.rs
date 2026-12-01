@@ -189,7 +189,7 @@ pub fn clear() {
         let Ok(line) = lineage(&id) else {
             continue;
         };
-        if is_ours(&id) || line.iter().any(|id| is_ts_hub(id)) {
+        if left_alone(&line) {
             continue;
         }
         let was_lent = line.iter().any(|id| lent.contains(id));
@@ -245,15 +245,13 @@ fn fence_interface(path: &str) -> Result<()> {
 
 /// Tag the devnode behind `path` with its holder's session: a lent device's every HID and XUSB
 /// devnode with its lend's, a desk controller with the console's. A lent device's keyboard
-/// and mouse collections are removed, and tagged only when that is refused. Ours, redirected
-/// ones and other HID devices are left alone. `Ok(true)` when the devnode changed.
+/// and mouse collections are removed, and tagged only when that is refused. Devnodes under ours
+/// or under Remote Desktop's bus ([`left_alone`]) and other HID devices are left alone.
+/// `Ok(true)` when the devnode changed.
 fn fence_path(path: &str, hid: bool) -> Result<bool> {
     let id = instance_id_of(path)?;
-    if is_ours(&id) {
-        return Ok(false);
-    }
     let line = lineage(&id)?;
-    if line.iter().any(|id| is_ts_hub(id)) {
+    if left_alone(&line) {
         return Ok(false);
     }
     let session = match lent_session(&line) {
@@ -529,9 +527,18 @@ fn revive(instance: &str) {
     }
 }
 
-/// The host's own virtual devices: `SWD\PUNKTFUNK\…` and `SWD\VID_…\PF_…`, tagged at creation.
+/// Whether the devnode with lineage `line` carries its session from creation, so the fence
+/// never writes it: ours, or a child of ours, as a virtual pad's HID collection is; or one
+/// Remote Desktop redirected in.
+fn left_alone(line: &[String]) -> bool {
+    line.iter().any(|id| is_ours(id) || is_ts_hub(id))
+}
+
+/// One of the host's own virtual devices, `SWD\<enumerator>\PF_…`, tagged at creation.
 fn is_ours(instance_id: &str) -> bool {
-    instance_id.to_ascii_uppercase().starts_with("SWD\\")
+    let upper = instance_id.to_ascii_uppercase();
+    let mut parts = upper.split('\\');
+    parts.next() == Some("SWD") && parts.nth(1).is_some_and(|id| id.starts_with("PF_"))
 }
 
 /// The Remote Desktop USB redirection bus and hub, by the ids Windows gives them.
@@ -829,9 +836,31 @@ mod tests {
         assert!(is_ours("SWD\\PUNKTFUNK\\PF_MOUSE_0"));
         assert!(is_ours("swd\\VID_045E&PID_02FD\\PF_XBOX_ONES_0"));
         assert!(!is_ours("USB\\VID_054C&PID_0CE6&MI_03\\8&185D5297&4&0003"));
+        assert!(!is_ours("SWD\\MMDEVAPI\\{0.0.0.00000000}.{8D8F6E5B}"));
         assert!(is_ts_hub("ROOT\\RDPBUS\\0000"));
         assert!(is_ts_hub("USB\\TS_USB_HUB_ENUMERATOR\\0000"));
         assert!(!is_ts_hub("USB\\ROOT_HUB30\\9&2EC1B4C8&0&0"));
+    }
+
+    #[test]
+    fn a_virtual_pad_s_hid_collection_is_left_alone() {
+        let line = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        // A seat's virtual Xbox pad under xinputhid: hidclass's child of our devnode.
+        let pad = line(&[
+            "HID\\VID_045E&PID_02FD&IG_00\\1&2C6E6BB7&0&0000",
+            "SWD\\VID_045E&PID_02FD\\PF_XBOX_ONES_0",
+            "HTREE\\ROOT\\0",
+        ]);
+        assert!(left_alone(&pad));
+        let desk = line(&[
+            "HID\\VID_054C&PID_0CE6&MI_03\\9&25E0AEA4&0&0000",
+            "USB\\VID_054C&PID_0CE6&MI_03\\8&185D5297&4&0003",
+            "USB\\VID_054C&PID_0CE6\\7&3F94D01&0&2",
+            "USB\\ROOT_HUB30\\9&2EC1B4C8&0&0",
+        ]);
+        assert!(!left_alone(&desk));
+        let redirected = line(&["HID\\VID_054C&PID_0CE6\\1", "ROOT\\RDPBUS\\0000"]);
+        assert!(left_alone(&redirected));
     }
 
     #[test]
