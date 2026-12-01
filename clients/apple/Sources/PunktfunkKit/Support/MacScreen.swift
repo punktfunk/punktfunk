@@ -8,11 +8,21 @@ import PunktfunkCore
 import PunktfunkShared
 
 /// One screen of a session on this Mac: the record the host is asked for, the size it is shown at
-/// when smaller (zero for none), and the display it stands for.
-struct DisplayScreen {
+/// when smaller (zero for none), the display it stands for and that display's frame. Two equal
+/// plans ask the host for the same screens and cover the same glass.
+struct DisplayScreen: Equatable {
     let record: PunktfunkScreen
     let view: PunktfunkScreenView
     let display: CGDirectDisplayID
+    let frame: CGRect
+
+    static func == (a: DisplayScreen, b: DisplayScreen) -> Bool {
+        let (r, s) = (a.record, b.record)
+        return (r.index, r.primary, r.width, r.height, r.refresh_hz)
+            == (s.index, s.primary, s.width, s.height, s.refresh_hz)
+            && (r.x, r.y, a.view.width, a.view.height, a.display, a.frame)
+            == (s.x, s.y, b.view.width, b.view.height, b.display, b.frame)
+    }
 }
 
 extension ScreenAsk {
@@ -49,7 +59,8 @@ extension NSScreen {
         var head = PunktfunkScreen()
         (head.width, head.height, head.refresh_hz) = (mode.width, mode.height, mode.hz)
         head.primary = firstID == primary ? 1 : 0
-        var out = [DisplayScreen(record: head, view: PunktfunkScreenView(), display: firstID)]
+        var out = [DisplayScreen(
+            record: head, view: PunktfunkScreenView(), display: firstID, frame: first.frame)]
         for screen in NSScreen.screens {
             guard out.count < Int(PUNKTFUNK_SCREENS_MAX), let id = screen.displayID, id != firstID
             else { continue }
@@ -69,7 +80,7 @@ extension NSScreen {
             r.primary = id == primary ? 1 : 0
             let view = PunktfunkScreenView(
                 width: ask.view?.width ?? 0, height: ask.view?.height ?? 0)
-            out.append(DisplayScreen(record: r, view: view, display: id))
+            out.append(DisplayScreen(record: r, view: view, display: id, frame: screen.frame))
         }
         return out
     }
