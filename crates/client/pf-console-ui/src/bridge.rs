@@ -1,7 +1,7 @@
 //! The JSON a native host and the console exchange across a language boundary: what the host
-//! hands at create, the entry, pad and preset pushes, and the events it reads back. Android (JNI)
-//! and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A push that
-//! answers a command carries the command's `req` verbatim.
+//! hands at create, every model update it pushes ([`apply_push`]), and the events it reads back.
+//! Android (JNI) and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A
+//! push that answers a command carries the command's `req` verbatim.
 
 use crate::screens::EditField;
 use crate::store::PresetEntry;
@@ -496,6 +496,197 @@ pub fn stale_code(code: u8) -> Stale {
     }
 }
 
+/// What a host pushes, by the code it passes with the JSON: Apple's `PUNKTFUNK_CONSOLE_PUSH_*`,
+/// Android's `nativeConsolePush` kind. `codes.push` in the bridge vectors names each code, and
+/// `pushes` holds a sample of each kind's JSON.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Push {
+    /// `[HostRow]`: the home carousel.
+    Hosts = 0,
+    /// `PairStatus` under the `Pair` or `RequestAccess` command's `req`.
+    Pair = 1,
+    /// `WakeStatus` under the `Wake`'s `req`, or `null` when the wake ended.
+    Wake = 2,
+    /// A JSON string: a one-shot toast.
+    Notice = 3,
+    /// `{"key", "phase": SpeedPhase}`: the speed test on that host moved on.
+    Speed = 4,
+    /// Any JSON: a library fetch is starting for the shelf on screen.
+    LibraryBegin = 5,
+    /// [`PhasePush`].
+    LibraryPhase = 6,
+    /// [`GamesPush`]: the fetched catalog.
+    LibraryGames = 7,
+    /// [`GamesPush`]: the cached catalog, shown while the fetch runs.
+    LibraryCached = 8,
+    /// `[RunningGame]`: the host's running games.
+    LibraryRunning = 9,
+    /// A [`stale_code`].
+    LibraryStale = 10,
+    /// `Settings` changed elsewhere; the shell reads it on its next mutation. Not a save.
+    Settings = 11,
+    /// `[PresetJson]`: the preset catalog.
+    Presets = 12,
+    /// `KnownHosts`: the records `punktfunk://` links are built from.
+    KnownHosts = 13,
+    /// [`PadsJson`]: the connected controllers and the other input devices.
+    Pads = 14,
+    /// [`EntryJson`]: re-root the console on its next frame.
+    Navigate = 15,
+    /// `Prompt`: a question over the top screen, answered as the `PromptAnswer` command.
+    Prompt = 16,
+    /// `[LicenseSection]`: the answer to `LoadLicenses`.
+    Licenses = 17,
+    /// `PadTestState`: the pad's reading while the `PadTest` command is on.
+    PadTest = 18,
+    /// `DownloadsPush`, before the same read's [`Push::LibraryRunning`].
+    LibraryDownloads = 19,
+    /// `{"fp_hex", "answer": ProfilesAnswer}`: the answer to `FetchProfiles`.
+    Profiles = 20,
+    /// `{"fp_hex", "profile", "answer": HiddenAnswer}`: the answer to `FetchHidden`.
+    Hidden = 21,
+    /// `HideAnswer`: the answer to `SetHidden`.
+    Hide = 22,
+    /// A JSON string: the host's sentence for the held launch it did not start.
+    LaunchRefused = 23,
+    /// A JSON string: this device's code, once its identity has loaded.
+    DeviceCode = 24,
+}
+
+impl Push {
+    /// Every kind, in code order.
+    pub const ALL: &[Push] = &[
+        Push::Hosts,
+        Push::Pair,
+        Push::Wake,
+        Push::Notice,
+        Push::Speed,
+        Push::LibraryBegin,
+        Push::LibraryPhase,
+        Push::LibraryGames,
+        Push::LibraryCached,
+        Push::LibraryRunning,
+        Push::LibraryStale,
+        Push::Settings,
+        Push::Presets,
+        Push::KnownHosts,
+        Push::Pads,
+        Push::Navigate,
+        Push::Prompt,
+        Push::Licenses,
+        Push::PadTest,
+        Push::LibraryDownloads,
+        Push::Profiles,
+        Push::Hidden,
+        Push::Hide,
+        Push::LaunchRefused,
+        Push::DeviceCode,
+    ];
+
+    /// The kind a host's code names; `None` past the last.
+    pub fn from_code(code: u8) -> Option<Push> {
+        Push::ALL.get(usize::from(code)).copied()
+    }
+}
+
+/// What a push leaves for the host to hand the shell on its own thread.
+pub enum Routed {
+    /// The shared model took it.
+    Done,
+    Navigate(ConsoleEntry),
+    Pads(Pads),
+    Prompt(crate::Prompt),
+}
+
+#[derive(serde::Deserialize)]
+struct SpeedJson {
+    key: String,
+    phase: crate::SpeedPhase,
+}
+
+#[derive(serde::Deserialize)]
+struct ProfilesJson {
+    fp_hex: String,
+    answer: crate::ProfilesAnswer,
+}
+
+#[derive(serde::Deserialize)]
+struct HiddenJson {
+    fp_hex: String,
+    profile: String,
+    answer: crate::HiddenAnswer,
+}
+
+/// One push, from any host: `json` is the kind's shape ([`Push`]). The shared model takes it,
+/// except what [`Routed`] hands back for the host's shell thread. JSON that does not parse is
+/// logged and comes back `None`.
+pub fn apply_push(
+    h: &crate::ConsoleHandles,
+    store: &SnapshotStore,
+    kind: Push,
+    json: &str,
+) -> Option<Routed> {
+    let (console, library) = (&h.console, &h.library);
+    let applied = match kind {
+        Push::Navigate => {
+            return parse::<EntryJson>(json).map(|e| Routed::Navigate(e.into_entry()))
+        }
+        Push::Prompt => return parse(json).map(Routed::Prompt),
+        Push::Pads => {
+            return parse::<PadsJson>(json).map(|mut p| {
+                console.set_other_devices(p.take_others());
+                Routed::Pads(p.into_pads())
+            })
+        }
+        Push::Hosts => parse(json).map(|v| console.set_hosts(v)),
+        Push::Pair => parse(json).map(|v| console.set_pair(v)),
+        Push::Wake => parse(json).map(|v| console.set_wake(v)),
+        Push::Notice => parse(json).map(|v| console.set_notice(v)),
+        Push::Speed => parse::<SpeedJson>(json).map(|v| console.advance_speed(&v.key, v.phase)),
+        Push::LibraryBegin => {
+            library.begin_fetch();
+            Some(())
+        }
+        Push::LibraryPhase => parse::<PhasePush>(json).map(|v| library.set_phase(&v.req, v.phase)),
+        Push::LibraryGames => parse::<GamesPush>(json).map(|v| library.set_games(&v.req, v.games)),
+        Push::LibraryCached => {
+            parse::<GamesPush>(json).map(|v| library.set_games_cached(&v.req, v.games))
+        }
+        Push::LibraryRunning => parse::<Vec<pf_client_core::library::RunningGame>>(json)
+            .map(|v| library.set_running(&v)),
+        Push::LibraryStale => parse(json).map(|v| library.set_stale(stale_code(v))),
+        Push::Settings => parse(json).map(|v| store.set(v)),
+        Push::Presets => parse::<Vec<PresetJson>>(json)
+            .map(|v| store.set_presets(v.into_iter().map(Into::into).collect())),
+        Push::KnownHosts => parse(json).map(|v| store.set_known_hosts(v)),
+        Push::Licenses => parse(json).map(|v| console.set_licenses(v)),
+        Push::PadTest => parse(json).map(|v| console.set_pad_test(v)),
+        Push::LibraryDownloads => parse::<crate::DownloadsPush>(json)
+            .map(|p| library.set_downloads(&p.downloads, p.grants)),
+        Push::Profiles => {
+            parse::<ProfilesJson>(json).map(|v| console.set_profiles(&v.fp_hex, v.answer))
+        }
+        Push::Hidden => parse::<HiddenJson>(json)
+            .map(|v| console.set_hidden_list(&v.fp_hex, &v.profile, v.answer)),
+        Push::Hide => parse(json).map(|v| console.set_hide_answer(v)),
+        Push::LaunchRefused => parse(json).map(|v| console.set_launch_refused(v)),
+        Push::DeviceCode => parse(json).map(|v| console.set_device_code(v)),
+    };
+    applied.map(|()| Routed::Done)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
+    match serde_json::from_str(json) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let head: String = json.chars().take(200).collect();
+            tracing::error!(error = %e, json = %head, "console push did not parse");
+            None
+        }
+    }
+}
+
 /// Every model slot a push can fill, as JSON by name, for a host's push test: two reads show
 /// which slots a push moved. A read takes the take-once slots, and `fp_hex` and `profile` key
 /// the answers it looks for.
@@ -870,6 +1061,53 @@ mod tests {
             for s in file["models"][model].as_array().unwrap() {
                 assert_eq!(s["req"], req, "{model} answers {command}");
             }
+        }
+    }
+
+    /// Each push code names its kind as the vectors' `codes.push` does, and each kind takes its
+    /// sample from `pushes`. A code past the list and JSON that does not parse are refused.
+    #[test]
+    fn every_push_kind_takes_its_sample() {
+        let file = vectors();
+        let names: Vec<String> = serde_json::from_value(file["codes"]["push"].clone()).unwrap();
+        assert_eq!(names.len(), Push::ALL.len());
+        let pushes = file["pushes"].as_object().unwrap();
+        assert_eq!(pushes.len(), names.len(), "one sample per kind");
+        let model = || {
+            let store = SnapshotStore::new(Settings::default(), Vec::new());
+            (crate::ConsoleHandles::new(), store)
+        };
+        for (code, (kind, name)) in Push::ALL.iter().zip(&names).enumerate() {
+            assert_eq!(*kind as usize, code, "{kind:?}");
+            assert_eq!(Push::from_code(code as u8), Some(*kind));
+            let camel: String = (name.split('_'))
+                .map(|w| w[..1].to_uppercase() + &w[1..])
+                .collect();
+            assert_eq!(format!("{kind:?}"), camel, "push {code}");
+            let sample = pushes[name].to_string();
+            let (h, store) = model();
+            assert!(
+                apply_push(&h, &store, *kind, &sample).is_some(),
+                "{name} takes {sample}"
+            );
+        }
+        assert_eq!(Push::from_code(names.len() as u8), None);
+        let (h, store) = model();
+        assert!(apply_push(&h, &store, Push::Hosts, "not json").is_none());
+    }
+
+    /// A hidden list reads every `HiddenAnswer` sample under its host and profile.
+    #[test]
+    fn a_hidden_push_reads_every_answer_sample() {
+        let file = vectors();
+        for answer in file["models"]["HiddenAnswer"].as_array().unwrap() {
+            let push = serde_json::json!({"fp_hex": "ab12", "profile": "p", "answer": answer});
+            let (h, store) = (
+                crate::ConsoleHandles::new(),
+                SnapshotStore::new(Settings::default(), Vec::new()),
+            );
+            let routed = apply_push(&h, &store, Push::Hidden, &push.to_string());
+            assert!(matches!(routed, Some(Routed::Done)), "{push}");
         }
     }
 
