@@ -47,6 +47,7 @@ import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
+import io.unom.punktfunk.kit.NativeBridge.ConsolePush
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.VideoDecoders
@@ -72,6 +73,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * The Skia console (`crates/client/pf-console-ui`, drawn by native over EGL — design
@@ -400,7 +402,7 @@ object SkiaConsole {
         if (codeSent) return
         val id = identity ?: return
         codeSent = true
-        id.deviceCode()?.let { NativeBridge.nativeConsoleSetDeviceCode(handle, it) }
+        id.deviceCode()?.let { NativeBridge.nativeConsolePush(handle, ConsolePush.DEVICE_CODE, JSONObject.quote(it)) }
     }
 
     private fun startEventThread() {
@@ -442,7 +444,7 @@ object SkiaConsole {
         // The touch UI may have paired/forgotten/edited hosts or presets while we were away.
         pushHosts()
         pushKnownHosts()
-        if (handle != 0L) NativeBridge.nativeConsoleSetPresets(handle, ConsoleJson.presets(presetStore.all()))
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PRESETS, ConsoleJson.presets(presetStore.all()))
     }
 
     fun detach() {
@@ -469,13 +471,13 @@ object SkiaConsole {
         if (handle == 0L) return
         val prefs = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val base = prefs?.getString("json", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        NativeBridge.nativeConsoleSetSettings(handle, ConsoleJson.settings(s, base).toString())
+        NativeBridge.nativeConsolePush(handle, ConsolePush.SETTINGS, ConsoleJson.settings(s, base).toString())
     }
 
     /** The preset catalog changed (the touch settings edited it). */
     fun presetsChanged() {
         if (handle == 0L) return
-        NativeBridge.nativeConsoleSetPresets(handle, ConsoleJson.presets(presetStore.all()))
+        NativeBridge.nativeConsolePush(handle, ConsolePush.PRESETS, ConsoleJson.presets(presetStore.all()))
         pushHosts()
     }
 
@@ -500,7 +502,7 @@ object SkiaConsole {
         val presets = presetStore.all()
         val pin = pinId?.let { id -> presets.firstOrNull { it.id == id } }
         val entry = JSONObject().put("library", ConsoleJson.hostRow(kh, pin, presets))
-        NativeBridge.nativeConsoleNavigate(handle, entry.toString())
+        NativeBridge.nativeConsolePush(handle, ConsolePush.NAVIGATE, entry.toString())
     }
 
     /**
@@ -511,7 +513,7 @@ object SkiaConsole {
         if (handle == 0L) return
         if (state.now { entryLink.also { entryLink = null } } == url) return
         when (val ask = linkAsk(url)) {
-            is LinkAsk.Dial -> NativeBridge.nativeConsoleNavigate(handle, ask.entry.toString())
+            is LinkAsk.Dial -> NativeBridge.nativeConsolePush(handle, ConsolePush.NAVIGATE, ask.entry.toString())
             is LinkAsk.Notice -> notice(ask.text)
             null -> {}
         }
@@ -579,8 +581,9 @@ object SkiaConsole {
         if (h == 0L) return
         val app = appContext
         padPool.execute {
-            NativeBridge.nativeConsoleSetPads(
+            NativeBridge.nativeConsolePush(
                 h,
+                ConsolePush.PADS,
                 ConsoleJson.pads(
                     Gamepad.pads(),
                     driving ?: Gamepad.firstPad(),
@@ -632,12 +635,12 @@ object SkiaConsole {
     /** A captured Steam Controller's whole reading for the input test; false when none is on. */
     internal fun padTestSc2(test: ConsoleJson.PadTest): Boolean = state.now {
         if (padTest == null) return@now false
-        if (handle != 0L) NativeBridge.nativeConsoleSetPadTest(handle, test.json())
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PAD_TEST, test.json())
         true
     }
 
     private fun pushPadTest(test: PadTestReading) {
-        if (handle != 0L) NativeBridge.nativeConsoleSetPadTest(handle, test.json())
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PAD_TEST, test.json())
     }
 
     // ---- model pushers -----------------------------------------------------------------------
@@ -645,8 +648,9 @@ object SkiaConsole {
     private fun pushHosts() {
         if (handle == 0L) return
         refreshHostState()
-        NativeBridge.nativeConsoleSetHosts(
+        NativeBridge.nativeConsolePush(
             handle,
+            ConsolePush.HOSTS,
             ConsoleJson.hostRows(
                 services.store.all(), services.discovered, services.reachable, presetStore.all(),
                 services.hostActions, services.nowPlaying, appContext?.resources, services.screens,
@@ -721,11 +725,11 @@ object SkiaConsole {
 
     private fun pushKnownHosts() {
         if (handle == 0L) return
-        NativeBridge.nativeConsoleSetKnownHosts(handle, ConsoleJson.knownHosts(services.store.all()))
+        NativeBridge.nativeConsolePush(handle, ConsolePush.KNOWN_HOSTS, ConsoleJson.knownHosts(services.store.all()))
     }
 
     internal fun notice(text: String) {
-        if (handle != 0L) NativeBridge.nativeConsoleNotice(handle, text)
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.NOTICE, JSONObject.quote(text))
     }
 
     /** The held launch's refusal in the host's words, read on the hold's own poll: the hold says it. */
@@ -733,7 +737,7 @@ object SkiaConsole {
         val res = appContext?.resources ?: return
         val session = state.now { pendingSession } ?: return
         val said = HostText.launch(NativeBridge.nativeLaunchRefusal(session.handle)) ?: return
-        NativeBridge.nativeConsoleLaunchRefused(handle, said.words(res))
+        NativeBridge.nativeConsolePush(handle, ConsolePush.LAUNCH_REFUSED, JSONObject.quote(said.words(res)))
     }
 
     /** The system keyboard finished: [typed] replaces the field's text, and the field closes. */
@@ -1005,7 +1009,7 @@ object SkiaConsole {
             val json = JSONArray()
                 .put(JSONObject().put("heading", app.getString(R.string.about_third_party_heading)).put("text", notices))
                 .toString()
-            state.launch { if (handle != 0L) NativeBridge.nativeConsoleSetLicenses(handle, json) }
+            state.launch { if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.LICENSES, json) }
         }
     }
 
@@ -1126,7 +1130,7 @@ object SkiaConsole {
     }
 
     private fun pushPresets() {
-        if (handle != 0L) NativeBridge.nativeConsoleSetPresets(handle, ConsoleJson.presets(presetStore.all()))
+        if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PRESETS, ConsoleJson.presets(presetStore.all()))
     }
 
     /** `ConsoleCmd::UnpairHost` — [HostRecords.unpair]. */
@@ -1172,8 +1176,10 @@ object SkiaConsole {
             } else {
                 HostProfiles.fetch(id, addr, mgmt, fp, streamPort(fp))
             }
-            val json = ConsoleJson.profilesAnswer(answer, res)
-            state.launch { if (handle != 0L) NativeBridge.nativeConsoleSetProfiles(handle, fp, json) }
+            val json = JSONObject().put("fp_hex", fp)
+                .put("answer", JSONTokener(ConsoleJson.profilesAnswer(answer, res)).nextValue())
+                .toString()
+            state.launch { if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.PROFILES, json) }
         }
     }
 
@@ -1244,13 +1250,16 @@ object SkiaConsole {
         }
     }
 
-    private fun advanceSpeed(key: String, p: SpeedTestPhase) {
-        NativeBridge.nativeConsoleAdvanceSpeed(handle, key, ConsoleJson.speedPhase(p))
-    }
+    private fun advanceSpeed(key: String, p: SpeedTestPhase) = pushSpeed(key, ConsoleJson.speedPhase(p))
 
     /** A mid-burst figure for the console's graph. */
-    private fun advanceSpeedProgress(key: String, kbps: Int) {
-        NativeBridge.nativeConsoleAdvanceSpeed(handle, key, ConsoleJson.speedProgress(kbps))
+    private fun advanceSpeedProgress(key: String, kbps: Int) =
+        pushSpeed(key, ConsoleJson.speedProgress(kbps))
+
+    /** [phase], a `SpeedPhase`'s JSON, for the speed test on [key]. */
+    private fun pushSpeed(key: String, phase: String) {
+        val json = JSONObject().put("key", key).put("phase", JSONTokener(phase).nextValue())
+        NativeBridge.nativeConsolePush(handle, ConsolePush.SPEED, json.toString())
     }
 
     /**
@@ -1328,11 +1337,11 @@ object SkiaConsole {
         val req = c.optJSONObject("req") ?: JSONObject()
         val id = identity
         if (id == null) {
-            NativeBridge.nativeConsoleSetPair(handle, ConsoleJson.pairFailed(req, identities.blockedMessage()))
+            NativeBridge.nativeConsolePush(handle, ConsolePush.PAIR, ConsoleJson.pairFailed(req, identities.blockedMessage()))
             return
         }
         val gen = services.pairings.next()
-        NativeBridge.nativeConsoleSetPair(handle, ConsoleJson.pairBusy(req))
+        NativeBridge.nativeConsolePush(handle, ConsolePush.PAIR, ConsoleJson.pairBusy(req))
         ioPool.execute {
             val paired = ask(id, addr, port)
             state.launch {
@@ -1349,11 +1358,12 @@ object SkiaConsole {
                             ?: addr
                         services.trustPaired(addr, port, hostName, fp)
                         pushHosts(); pushKnownHosts()
-                        NativeBridge.nativeConsoleSetPair(handle, ConsoleJson.pairPaired(req, fp))
+                        NativeBridge.nativeConsolePush(handle, ConsolePush.PAIR, ConsoleJson.pairPaired(req, fp))
                     }
                     is HostServices.Paired.Failed ->
-                        NativeBridge.nativeConsoleSetPair(
+                        NativeBridge.nativeConsolePush(
                             handle,
+                            ConsolePush.PAIR,
                             ConsoleJson.pairFailed(req, (appContext ?: return@launch).getString(wording(paired.token))),
                         )
                 }
@@ -1380,8 +1390,9 @@ object SkiaConsole {
                 isOnline = { services.answers(kh, services.discovered.firstOrNull { kh.matches(it) }, 900) },
                 cancelled = { handle == 0L },
             ) { seconds, timedOut, online ->
-                NativeBridge.nativeConsoleSetWake(
+                NativeBridge.nativeConsolePush(
                     handle,
+                    ConsolePush.WAKE,
                     ConsoleJson.wakeStatus(req, key, name, seconds, timedOut, online, thenConnect),
                 )
             }

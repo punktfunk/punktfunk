@@ -22,7 +22,7 @@ use pf_console_ui::bridge::{
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
     Console, ConsoleBus, ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource,
-    Insets, Key, SnapshotStore, Viewport,
+    Insets, Key, Prompt, SnapshotStore, Viewport,
 };
 use punktfunk_core::config::GamepadPref;
 use std::sync::Arc;
@@ -47,6 +47,7 @@ pub(super) enum Cmd {
     /// message, so the render thread decodes it.
     Phase(u8, String),
     Navigate(ConsoleEntry),
+    Prompt(Prompt),
     SurfaceCreated(NativeWindow),
     SurfaceChanged,
     /// Acknowledged through `Shared::surface_gen` once the EGL surface is really gone —
@@ -545,6 +546,7 @@ impl Ui {
                 }
             }
             Cmd::Navigate(entry) => console.navigate(entry),
+            Cmd::Prompt(prompt) => console.prompt(prompt),
             Cmd::SurfaceCreated(w) => {
                 // A fresh surface is a fresh entry: the next poll snapshots the pad, so a button
                 // still held from before does not fire into the first frame, a retried one too.

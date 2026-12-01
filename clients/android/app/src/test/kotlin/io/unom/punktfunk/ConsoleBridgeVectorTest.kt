@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.console.SkiaConsole
 import io.unom.punktfunk.kit.ListedProfile
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.Seat
 import io.unom.punktfunk.kit.SeatState
 import io.unom.punktfunk.kit.library.Artwork
@@ -71,6 +72,16 @@ class ConsoleBridgeVectorTest {
         assertTrue(SkiaConsole.ignoredCommands.none { it in SkiaConsole.commands })
     }
 
+    /** Each [NativeBridge.ConsolePush] constant is the code `codes.push` gives its kind. */
+    @Test
+    fun pushKindsAreTheSharedCodes() {
+        val names = vectors.getJSONObject("codes").getJSONArray("push")
+        val consts = NativeBridge.ConsolePush::class.java.declaredFields
+            .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+            .associate { it.name to it.getInt(null) }
+        assertEquals((0 until names.length()).associateBy { names.getString(it).uppercase() }, consts)
+    }
+
     /** `SetScreen` writes the pick it carries, a role's topology included. */
     @Test
     fun setScreenWritesItsTopology() {
@@ -128,7 +139,7 @@ class ConsoleBridgeVectorTest {
         )
     }
 
-    /** The catalog and the error phase: `nativeConsoleLibraryBegin` stands in for a bare `Loading`. */
+    /** The catalog and the error phase: the library-begin push stands in for a bare `Loading`. */
     @Test
     fun libraryPushesWriteTheSamples() {
         val fetch = req("FetchLibrary")
