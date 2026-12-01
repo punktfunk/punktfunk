@@ -9,8 +9,9 @@ use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTar
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
 use pf_client_core::profiles::{
-    self, seat_gate, ListedProfile, ProfilePick, Relisted, SeatGate, UnlockNeed,
+    self, seat_gate, Ask, ListedProfile, ProfilePick, Relisted, SeatGate, UnlockNeed,
 };
+use pf_client_core::trust::KnownHost;
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use skia_safe::Rect;
@@ -883,8 +884,10 @@ impl Shell {
         self.connect = Connect::Asking { ask, card };
     }
 
-    /// The asking connect, once its list lands: §10.1 through `picker_decision`. No answer
-    /// in [`PROFILES_WAIT`], or a failed one, dials with the remembered pick, if any.
+    /// The asking connect, once its list lands or [`PROFILES_WAIT`] passes. A refused pick being
+    /// retried is read against the list first ([`profiles::relist`]). Then who plays is core's
+    /// [`profiles::ask`] over the card's remembered pick: a late or failed list dials as that
+    /// pick, and the picker opens where the list leaves the choice open.
     pub(super) fn tick_asking(&mut self) {
         let t = self.t();
         let Connect::Asking { ask: a, card } = &self.connect else {
@@ -911,15 +914,15 @@ impl Shell {
         if let Some(answer) = &answer {
             self.profiles.learn(&intent.fp_hex, answer);
         }
+        let fetched = match answer {
+            Some(ProfilesAnswer::Listed(l)) => Some(Some(l)),
+            Some(ProfilesAnswer::NoProfiles) => Some(None),
+            Some(ProfilesAnswer::Failed(_)) | None => None,
+        };
         // Core's reading of a refused pick: dial it once more while listed, forget it once gone.
         if let Some(line) = relist {
-            let fetched = match &answer {
-                Some(ProfilesAnswer::Listed(l)) => Some(Some(l.clone())),
-                Some(ProfilesAnswer::NoProfiles) => Some(None),
-                Some(ProfilesAnswer::Failed(_)) | None => None,
-            };
             let id = intent.profile.take().unwrap_or_default();
-            match profiles::relist(&id, || fetched) {
+            match profiles::relist(&id, || fetched.clone()) {
                 Relisted::Listed(row) => {
                     intent.profile = Some(row.id.clone());
                     intent.seat = Some(Seated {
@@ -938,57 +941,54 @@ impl Shell {
                 }
             }
         }
-        let listed = match answer {
-            Some(ProfilesAnswer::Listed(l)) if !l.is_empty() => Some(l),
-            Some(ProfilesAnswer::Listed(_) | ProfilesAnswer::NoProfiles) => None,
-            Some(ProfilesAnswer::Failed(_)) | None => return self.dial(intent, None),
-        };
         // The row as it stands now: a shelf's copy predates a pick made since it opened.
         let saved = self
             .hosts
             .iter()
             .find(|h| h.host_key() == ask.key)
             .map_or_else(|| ask.saved.clone(), |h| h.profile.clone());
-        let remembered = saved.clone().filter(|p| p.remember);
-        let d =
-            pf_client_core::profiles::picker_decision(listed.as_deref(), remembered.as_ref(), None);
-        let seat = d
-            .send
-            .as_deref()
-            .zip(listed.as_deref())
-            .and_then(|(id, l)| l.iter().find(|p| p.id == id))
-            .map(|row| Seated {
-                row: row.clone(),
-                mgmt: ask.mgmt,
-            });
-        if d.picker {
-            // An unremembered pick, else this run's last, leads the circles.
-            let lead = (saved.as_ref().map(|p| p.id.as_str()))
-                .or_else(|| self.profiles.last_pick(&intent.fp_hex))
-                .map(str::to_string);
-            let screen = crate::screens::profiles::ProfilesScreen::before(
-                intent,
-                ProfileAsk { saved, ..ask },
-                listed.unwrap_or_default(),
-                d.gone,
-                lead,
-            );
-            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+        // Only a remembered pick plays unasked here. An ask exists only for a paired card.
+        let record = KnownHost {
+            paired: true,
+            profile: saved.clone().filter(|p| p.remember),
+            ..KnownHost::default()
+        };
+        match profiles::ask(Some(&record), None, || fetched) {
+            // The picker writes the saved pick once the player picks.
+            (Ask::Pick { listed, gone }, _) => {
+                // An unremembered pick, else this run's last, leads the circles.
+                let lead = (saved.as_ref().map(|p| p.id.as_str()))
+                    .or_else(|| self.profiles.last_pick(&intent.fp_hex))
+                    .map(str::to_string);
+                let screen = crate::screens::profiles::ProfilesScreen::before(
+                    intent,
+                    ProfileAsk { saved, ..ask },
+                    listed,
+                    gone,
+                    lead,
+                );
+                self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+            }
+            (Ask::Dial { send, row }, after) => {
+                // The old seat's profile is the host's word for this device: it stays remembered.
+                let keep = after.map(|p| ProfilePick {
+                    remember: true,
+                    ..p
+                });
+                if keep != record.profile {
+                    self.send_cmd(ConsoleCmd::SetProfile {
+                        key: ask.key,
+                        profile: keep,
+                    });
+                }
+                intent.profile = send;
+                intent.seat = row.map(|row| Seated {
+                    row,
+                    mgmt: ask.mgmt,
+                });
+                self.dial_when_seated(intent);
+            }
         }
-        // The old seat's profile is the host's word for this device: it stays remembered.
-        let keep = d.remember.map(|p| ProfilePick {
-            remember: true,
-            ..p
-        });
-        if keep != remembered {
-            self.send_cmd(ConsoleCmd::SetProfile {
-                key: ask.key,
-                profile: keep,
-            });
-        }
-        intent.profile = d.send;
-        intent.seat = seat;
-        self.dial_when_seated(intent);
     }
 
     /// Ask `host` for its profiles on the shell's own account, so its card and its shelf can
