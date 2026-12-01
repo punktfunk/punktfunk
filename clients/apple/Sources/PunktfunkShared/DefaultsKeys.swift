@@ -205,14 +205,10 @@ public enum DefaultsKey {
     /// In-stream shortcuts: one JSON blob parsed by `Shortcuts.parse`. Empty = this platform's
     /// defaults, which read `guideGesture`. Cross-client `shortcuts`, presetable as the whole blob.
     public static let shortcuts = "punktfunk.shortcuts"
-    /// Location-based modifier mapping (a `ModifierLayout` value, default `.mac`): which Windows VK
-    /// each PHYSICAL modifier position forwards to the host. `.mac` keeps ⌥ Option → Alt and
-    /// ⌘ Command → Super/Win (the Apple positions). `.windows` swaps the Alt/Super ROLE between the
-    /// Option and Command keys — preserving side (L/R) — so the key nearest the space bar acts as
-    /// Alt and the next one as the Windows key, matching a Windows keyboard's `Ctrl / ⊞ / Alt` row.
-    /// Only what's FORWARDED changes; client-local shortcuts (⌘⎋ &co.) stay on the physical ⌘ key.
-    /// Read per key event, from the session's settings, at the wire boundary (`InputCapture`).
-    /// Control/Shift never move (same position on both keyboards).
+    /// Location-based modifier mapping (a `ModifierLayout` raw value, default `.mac`): which
+    /// Windows VK each PHYSICAL modifier key forwards to the host. Only what is FORWARDED changes;
+    /// the client's own shortcuts (⌘⎋ and the rest) stay on the physical key. Read per key event,
+    /// from the session's settings, at the wire boundary (`InputCapture`).
     public static let modifierLayout = "punktfunk.modifierLayout"
     /// Send system chords to the host while input is captured — the cross-client
     /// `inhibit_shortcuts`, ON by default. On the SDL clients it is SDL's keyboard grab (Alt+Tab,
