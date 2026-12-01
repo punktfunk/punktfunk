@@ -116,6 +116,35 @@ fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
     }
 }
 
+/// What OK does on a tile. The press and the legend's word for it both read [`ok`].
+enum Ok<'h> {
+    Add,
+    Rescan,
+    Pair(&'h HostRow),
+    /// This device's own host has nothing to stream: OK opens its games.
+    Games,
+    /// Wake first; the overlay connects once the host answers.
+    WakeConnect(&'h HostRow),
+    /// A connect to a host with a game up, which the card already names: the same press,
+    /// but one that gets back into the game.
+    Resume(&'h HostRow),
+    /// Dial even when the pips say offline: a routed or VPN host can miss mDNS and still
+    /// answer.
+    Connect(&'h HostRow),
+}
+
+fn ok<'h>(slot: &Slot<'h>) -> Ok<'h> {
+    match *slot {
+        Slot::AddHost => Ok::Add,
+        Slot::Rescan => Ok::Rescan,
+        Slot::Host(h) if !h.paired => Ok::Pair(h),
+        Slot::Host(h) if h.local => Ok::Games,
+        Slot::Host(h) if h.wakes_on_ok() => Ok::WakeConnect(h),
+        Slot::Host(h) if !h.running.is_empty() => Ok::Resume(h),
+        Slot::Host(h) => Ok::Connect(h),
+    }
+}
+
 /// What a card offers besides OK, each one press away under it, declared in the order the
 /// buttons stand.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -499,26 +528,20 @@ impl ScreenView for HomeScreen {
             MenuEvent::JumpBack => self.step(-5, len, true),
             MenuEvent::JumpForward => self.step(5, len, true),
             MenuEvent::Confirm => {
-                match self.slot(ctx.hosts) {
-                    Slot::AddHost => {
-                        fx.push(Screen::AddHost(super::add_host::AddHostScreen::new()))
-                    }
-                    Slot::Rescan => {
+                match ok(&self.slot(ctx.hosts)) {
+                    Ok::Add => fx.push(Screen::AddHost(super::add_host::AddHostScreen::new())),
+                    Ok::Rescan => {
                         fx.cmds.push(ConsoleCmd::Probe);
                         fx.toast = Some(pf_l10n::client::hosts_scanning().into());
                     }
-                    Slot::Host(h) if !h.paired => fx.push(Screen::Pair(
-                        super::pair::PairScreen::new(h, &ctx.device.name, super::pair::Offer::Any),
-                    )),
-                    // This device's own host has nothing to stream: OK opens its games.
-                    Slot::Host(h) if h.local => fx.tab = Some(crate::shell::Tab::Games),
-                    Slot::Host(h) if h.wakes_on_ok() => {
-                        // Wake first; the overlay connects once the host answers.
-                        fx.cmds.push(ConsoleCmd::wake(&h.key, true));
-                    }
-                    Slot::Host(h) => {
-                        // Dial even when the pips say offline: a routed or VPN host
-                        // can miss mDNS and still answer.
+                    Ok::Pair(h) => fx.push(Screen::Pair(super::pair::PairScreen::new(
+                        h,
+                        &ctx.device.name,
+                        super::pair::Offer::Any,
+                    ))),
+                    Ok::Games => fx.tab = Some(crate::shell::Tab::Games),
+                    Ok::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
+                    Ok::Resume(h) | Ok::Connect(h) => {
                         fx.connect = Some(ConnectIntent::to_host(h, None));
                     }
                 }
@@ -684,35 +707,16 @@ impl ScreenView for HomeScreen {
         if let Some(shelf) = self.shelf() {
             return shelf.hints(ctx);
         }
-        let mut hints = Vec::new();
-        match self.slot(ctx.hosts) {
-            Slot::AddHost => hints.push(Hint::new(HintKey::Confirm, pf_l10n::client::hosts_add())),
-            Slot::Rescan => {
-                hints.push(Hint::new(HintKey::Confirm, pf_l10n::client::hosts_rescan()))
-            }
-            Slot::Host(h) if !h.paired => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_card_pair(),
-            )),
-            Slot::Host(h) if h.local => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_verb_games(),
-            )),
-            Slot::Host(h) if h.wakes_on_ok() => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_hint_wake_connect(),
-            )),
-            // Same press, honest word: a host with a game up is one you get back INTO,
-            // and the tile is already naming the title above it.
-            Slot::Host(h) if !h.running.is_empty() => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::client::hostcard_resume(),
-            )),
-            Slot::Host(_) => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::common::common_connect(),
-            )),
-        }
+        let word = match ok(&self.slot(ctx.hosts)) {
+            Ok::Add => pf_l10n::client::hosts_add(),
+            Ok::Rescan => pf_l10n::client::hosts_rescan(),
+            Ok::Pair(_) => pf_l10n::console::console_card_pair(),
+            Ok::Games => pf_l10n::console::console_verb_games(),
+            Ok::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
+            Ok::Resume(_) => pf_l10n::client::hostcard_resume(),
+            Ok::Connect(_) => pf_l10n::common::common_connect(),
+        };
+        let mut hints = vec![Hint::new(HintKey::Confirm, word)];
         if self.focused(ctx.hosts).is_some() {
             hints.push(Hint::new(
                 HintKey::Secondary,
