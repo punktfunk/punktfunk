@@ -984,7 +984,7 @@ object SkiaConsole {
                 }
             } else if (dialed is HostServices.Failed) {
                 // The console decides whether the pick goes: it reads the host's list first.
-                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(dialed.token, dialed.said, false, app.resources))
+                NativeBridge.nativeConsolePush(handle, ConsolePush.DIAL_END, dialEnd(dialed.token, dialed.said, app.resources))
                 resumeDiscovery()
             }
         }
@@ -1447,10 +1447,10 @@ internal fun seatWake(fp: String, id: String, reply: MgmtReply, res: Resources):
  * the host's sentence as it is, so the prompt reopens under it or bare. The console reads a token
  * that names no refusal as a plain failure, and `crypto` as a pin that no longer matches.
  */
-internal fun dialEnd(token: String, said: String, requestAccess: Boolean, res: Resources): String {
+internal fun dialEnd(token: String, said: String, res: Resources): String {
     val msg = when (token) {
         PROFILE_LOCKED -> said
-        else -> said.ifEmpty { res.getString(ConnectErrors.connectMessage(token, requestAccess)) }
+        else -> said.ifEmpty { res.getString(ConnectErrors.connectMessage(token, requestAccess = false)) }
     }
     return JSONObject().put("msg", msg).put("refused", token).put("trust_rejected", token == "crypto").toString()
 }

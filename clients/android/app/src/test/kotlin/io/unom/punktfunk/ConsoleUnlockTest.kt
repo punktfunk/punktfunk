@@ -24,7 +24,7 @@ class ConsoleUnlockTest {
     private val sample = JSONObject(File("../../shared/console-bridge-vectors.json").readText())
         .getJSONObject("pushes").getJSONObject("dial_end")
 
-    private fun end(token: String, said: String) = JSONObject(dialEnd(token, said, false, res))
+    private fun end(token: String, said: String) = JSONObject(dialEnd(token, said, res))
 
     @Test
     fun a_locked_profile_reopens_the_prompt_with_the_hosts_own_sentence() {
