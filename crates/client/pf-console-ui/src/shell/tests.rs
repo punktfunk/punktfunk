@@ -2248,7 +2248,8 @@ fn fonts_are_built_by_the_theme() {
 
 /// What a platform offers is one `PlatformFacts` literal in `platform.rs`, so a new platform
 /// weighs every answer there. Elsewhere no code matches on a `Platform`: a pattern of one, an
-/// arm or a `matches!`. A `row_on` list names platforms as data, and tests walk them freely.
+/// arm or a `matches!`. A row's list in `RowId::facts` names platforms as data, and tests walk
+/// them freely.
 #[test]
 fn platforms_are_matched_only_in_their_table() {
     let ident = |c: char| c.is_alphanumeric() || c == '_';

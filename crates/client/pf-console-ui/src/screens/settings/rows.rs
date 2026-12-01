@@ -1360,7 +1360,7 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         // webOS obeys it — a Magic Remote with no pad is why its cursor UI exists.
         RowId::GamepadUiMode => ctx.device.fallback_ui && RowId::GamepadUi.extra_on(ctx.settings),
         // The phone's own motor, gyro and SC2 dongle, and its second screen: only a handheld
-        // sends its screen (`ConsoleOptions::screen`), so a TV or a Mac never offers them.
+        // sends its screen (`Device::screen`), so a TV or a Mac never offers them.
         RowId::PhoneRumble | RowId::PhoneGyro | RowId::Sc2Passthrough | RowId::SecondScreen => {
             ctx.device.screen.is_some()
         }
