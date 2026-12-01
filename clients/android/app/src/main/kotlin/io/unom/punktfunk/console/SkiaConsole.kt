@@ -61,6 +61,7 @@ import io.unom.punktfunk.kit.link.HostResolution
 import io.unom.punktfunk.kit.link.StartScreen
 import io.unom.punktfunk.kit.link.host
 import io.unom.punktfunk.kit.library.LibraryClient
+import io.unom.punktfunk.kit.library.MgmtReply
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.IdentityHolder
@@ -1182,12 +1183,20 @@ object SkiaConsole {
         }
     }
 
-    /** `ConsoleCmd::WakeProfile`: start a stopped seat. No answer: the shell polls `FetchProfiles`. */
+    /**
+     * `ConsoleCmd::WakeProfile`: start a stopped seat. A seat that does not start is pushed as
+     * `seat_wake`; one that does is not, and the shell polls `FetchProfiles`.
+     */
     private fun wakeProfile(c: JSONObject) {
         val addr = c.optString("addr"); val mgmt = c.optInt("mgmt"); val fp = c.optString("fp_hex")
         val profile = c.optString("id")
         val id = identity ?: return
-        ioPool.execute { HostProfiles.wake(id, addr, mgmt, fp, profile, streamPort(fp)) }
+        val res = appContext?.resources ?: return
+        ioPool.execute {
+            val json = seatWake(fp, profile, HostProfiles.wake(id, addr, mgmt, fp, profile, streamPort(fp)), res)
+                ?: return@execute
+            state.launch { if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.SEAT_WAKE, json) }
+        }
     }
 
     /** `ConsoleCmd::SetProfile`: save (or with no profile, clear) the pick on a host. */
@@ -1413,6 +1422,20 @@ object SkiaConsole {
     /** How long a host's screens stay fresh — `pf_client_core::display_targets::TTL`. Another
      *  device starting a stream moves `in_use_by`. */
     private const val SCREENS_TTL_MS = 20_000L
+}
+
+/**
+ * The console's `seat_wake` push for a wake of profile [id]'s seat the host answered with
+ * [reply]: a 403 is the host refusing this device the seat, anything else but a success says
+ * why in [reply]'s words. `null`: the seat is starting.
+ */
+internal fun seatWake(fp: String, id: String, reply: MgmtReply, res: Resources): String? {
+    val answer: Any = when {
+        reply is MgmtReply.Answer && reply.ok -> return null
+        reply is MgmtReply.Answer && reply.code == 403 -> "Refused"
+        else -> JSONObject().put("Failed", reply.why.words(res))
+    }
+    return JSONObject().put("fp_hex", fp).put("id", id).put("answer", answer).toString()
 }
 
 /**

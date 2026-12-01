@@ -549,6 +549,8 @@ pub enum Push {
     DeviceCode = 24,
     /// `{"msg", "refused": token | null, "trust_rejected"}`: the dial the console raised failed.
     DialEnd = 25,
+    /// `{"fp_hex", "id", "answer": SeatWake}`: a `WakeProfile` that did not start its seat.
+    SeatWake = 26,
 }
 
 impl Push {
@@ -580,6 +582,7 @@ impl Push {
         Push::LaunchRefused,
         Push::DeviceCode,
         Push::DialEnd,
+        Push::SeatWake,
     ];
 
     /// The kind a host's code names; `None` past the last.
@@ -635,6 +638,13 @@ struct SpeedJson {
 struct ProfilesJson {
     fp_hex: String,
     answer: crate::ProfilesAnswer,
+}
+
+#[derive(serde::Deserialize)]
+struct SeatWakeJson {
+    fp_hex: String,
+    id: String,
+    answer: crate::SeatWake,
 }
 
 #[derive(serde::Deserialize)]
@@ -699,6 +709,9 @@ pub fn apply_push(
         Push::Hide => parse(json).map(|v| console.set_hide_answer(v)),
         Push::LaunchRefused => parse(json).map(|v| console.set_launch_refused(v)),
         Push::DeviceCode => parse(json).map(|v| console.set_device_code(v)),
+        Push::SeatWake => {
+            parse::<SeatWakeJson>(json).map(|v| console.set_seat_wake(&v.fp_hex, &v.id, v.answer))
+        }
     };
     applied.map(|()| Routed::Done)
 }
@@ -741,6 +754,7 @@ pub fn slots_for_test(
         ("pad_test", json(c.take_pad_test())),
         ("other_devices", json(c.other_devices())),
         ("profiles", json(c.take_profiles(fp_hex))),
+        ("seat_wake", json(c.take_seat_wake())),
         ("hidden", json(c.take_hidden_list(fp_hex, profile))),
         ("hide_answers", json(c.take_hide_answers())),
         ("library_phase", json(lib.phase)),
@@ -1196,6 +1210,7 @@ mod tests {
                     "WakeStatus" => read_back::<crate::WakeStatus>(s),
                     "SpeedPhase" => read_back::<crate::SpeedPhase>(s),
                     "ProfilesAnswer" => read_back::<crate::ProfilesAnswer>(s),
+                    "SeatWake" => read_back::<crate::SeatWake>(s),
                     "HiddenAnswer" => read_back::<crate::HiddenAnswer>(s),
                     "HideAnswer" => read_back::<crate::HideAnswer>(s),
                     "PhasePush" => read_back::<PhasePush>(s),

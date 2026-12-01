@@ -1,10 +1,13 @@
 package io.unom.punktfunk
 
 import io.unom.punktfunk.console.dialEnd
+import io.unom.punktfunk.console.seatWake
+import io.unom.punktfunk.kit.library.MgmtReply
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,7 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** How a console dial's refusal reaches the console, as the `dial_end` push `clients/shared` names. */
+/** How a console dial's refusal and a seat wake's reach the console, as `clients/shared` names the pushes. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ConsoleUnlockTest {
@@ -31,6 +34,17 @@ class ConsoleUnlockTest {
         }
         // Nothing said: the prompt opens bare, never under a stand-in line.
         assertEquals("", end(PROFILE_LOCKED, "").getString("msg"))
+    }
+
+    @Test
+    fun a_seat_wake_that_did_not_start_says_why() {
+        val vectors = JSONObject(File("../../shared/console-bridge-vectors.json").readText())
+        val refused = vectors.getJSONObject("pushes").getJSONObject("seat_wake")
+        val got = JSONObject(seatWake("ab12", "a1b2c3d4e5f6", MgmtReply.Answer(403, "", null), res)!!)
+        for (key in listOf("fp_hex", "id", "answer")) assertEquals(key, refused.get(key), got.get(key))
+        assertNull(seatWake("ab12", "p", MgmtReply.Answer(202, "", null), res))
+        val failed = JSONObject(seatWake("ab12", "p", MgmtReply.Unreachable, res)!!).getJSONObject("answer")
+        assertEquals(MgmtReply.Unreachable.why.words(res), failed.getString("Failed"))
     }
 
     @Test

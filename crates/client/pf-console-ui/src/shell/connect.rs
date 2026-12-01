@@ -3,7 +3,7 @@
 
 use super::{Shell, Takeover, ToastKind};
 use crate::anim::Spring;
-use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
+use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer, SeatWake};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
 use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
@@ -1061,6 +1061,7 @@ impl Shell {
             SeatGate::Dial => return self.dial_or_prompt(intent, Some(&row)),
             SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
             SeatGate::Wake => {
+                self.console.take_seat_wake();
                 self.send_cmd(ConsoleCmd::WakeProfile {
                     addr: intent.addr.clone(),
                     mgmt,
@@ -1085,7 +1086,8 @@ impl Shell {
     }
 
     /// While a seat comes up: read the profile list every [`SEAT_POLL`] seconds. `ready` or
-    /// `occupied` dials; `unavailable` says why and stops. A failed read waits for the next.
+    /// `occupied` dials; `unavailable` or a wake that did not start the seat says why and stops.
+    /// A failed read waits for the next.
     pub(super) fn tick_seat_wait(&mut self) {
         if self.connect.seat_wait().is_none() {
             return;
@@ -1093,6 +1095,15 @@ impl Shell {
         let Connect::SeatWait(mut w) = std::mem::take(&mut self.connect) else {
             return;
         };
+        let wake = (self.console.take_seat_wake())
+            .filter(|(fp, id, _)| *fp == w.intent.fp_hex && *id == w.id);
+        if let Some((.., wake)) = wake {
+            let line = match wake {
+                SeatWake::Refused => pf_l10n::client::profile_wake_refused().into(),
+                SeatWake::Failed(why) => pf_l10n::client::profile_wake_failed(&w.name, why),
+            };
+            return self.show_toast_kind(line, ToastKind::Error);
+        }
         let answer = self.console.take_profiles(&w.intent.fp_hex);
         if let Some(answer) = &answer {
             self.profiles.learn(&w.intent.fp_hex, answer);

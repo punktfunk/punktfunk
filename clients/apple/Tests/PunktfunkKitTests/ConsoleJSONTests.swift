@@ -448,6 +448,10 @@ final class ConsoleJSONTests: XCTestCase {
         let locked = try JSONSerialization.jsonObject(
             with: Data(ConsoleJSON.profileLocked("Wrong password.").utf8))
         XCTAssertTrue((locked as AnyObject).isEqual(dialEnd), "dial_end")
+        let seatWake = try XCTUnwrap((doc["pushes"] as? [String: Any])?["seat_wake"])
+        let refused = try JSONSerialization.jsonObject(
+            with: Data(ConsoleJSON.seatWake(fp: "ab12", id: "a1b2c3d4e5f6", LibraryError.http(403)).utf8))
+        XCTAssertTrue((refused as AnyObject).isEqual(seatWake), "seat_wake")
         for (code, name) in try XCTUnwrap(codes["phase"]).enumerated() {
             let phase = ConsoleBridge.Phase(rawValue: UInt8(code))
             XCTAssertEqual(

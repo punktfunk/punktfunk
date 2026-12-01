@@ -100,7 +100,7 @@ pub use library::{
 pub use model::{
     ConsoleBus, ConsoleCmd, ConsoleShared, HiddenAnswer, HideAnswer, HostAction, HostRow,
     LicenseSection, OtherDevice, PadTestState, PairPhase, PairStatus, PresetChip, ProfilesAnswer,
-    RequestKey, SpeedPhase, SpeedStatus, WakeStatus,
+    RequestKey, SeatWake, SpeedPhase, SpeedStatus, WakeStatus,
 };
 pub use platform::Platform;
 pub use ring::Ring;

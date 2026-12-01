@@ -61,6 +61,7 @@
       "NoProfiles",
       {"Failed": "Couldn't load the profiles."}
     ],
+    "SeatWake": ["Refused", {"Failed": "the host didn't answer"}],
     "HiddenAnswer": [
       {"Listed": [
         {"id": "steam:70", "title": "Half-Life", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null}
@@ -140,14 +141,15 @@
     "hide": {"fp_hex": "ab12", "profile": "a1b2c3d4e5f6", "app_id": "steam:570", "hidden": true, "done": true, "notice": "Dota 2 is hidden for Kid"},
     "launch_refused": "Dota 2 is already running on another screen.",
     "device_code": "K7Q-4M2",
-    "dial_end": {"msg": "Wrong password.", "refused": "profile-locked", "trust_rejected": false}
+    "dial_end": {"msg": "Wrong password.", "refused": "profile-locked", "trust_rejected": false},
+    "seat_wake": {"fp_hex": "ab12", "id": "a1b2c3d4e5f6", "answer": "Refused"}
   },
   "$pushes": "One push per kind, by its name: the JSON a host hands with that kind. Each lands on a console whose shell has sent FetchLibrary under {\"host\": \"ab12\", \"epoch\": 3} and runs a speed test on ab12; library_stale lands on a cached shelf. The wake is one a host started on its own (epoch 0), so it lands with no wake card up.",
   "codes": {
     "phase": ["connecting", "streaming", "failed", "ended", "reconnecting", "retired", "awaiting_approval", "retired"],
     "stale": ["fresh", "waking", "offline"],
     "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up"],
-    "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end"]
+    "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end", "seat_wake"]
   },
   "$codes": "The integer codes a host passes, each list indexed by code (bridge::phase_code, stale_code, menu_code, Push::from_code). A phase, menu or push code past its list is refused; a stale code past it reads as fresh."
 }

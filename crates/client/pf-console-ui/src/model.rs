@@ -346,6 +346,8 @@ struct ConsoleState {
     other_devices: Vec<OtherDevice>,
     /// Answers to [`ConsoleCmd::FetchProfiles`] by fingerprint, each taken once.
     profiles: BTreeMap<String, ProfilesAnswer>,
+    /// The last [`ConsoleCmd::WakeProfile`] that did not start its seat: host, profile, why.
+    seat_wake: Option<(String, String, SeatWake)>,
     /// Answers to [`ConsoleCmd::FetchAvatar`] by URL, each taken once.
     avatars: Vec<(String, Arc<[u8]>)>,
     /// The profile unlock the last `Launch` carries, until its dial takes it.
@@ -386,6 +388,15 @@ pub enum ProfilesAnswer {
     /// The box has no profiles: a 404, or a host too old to ask.
     NoProfiles,
     /// The host didn't answer; the phrase says why.
+    Failed(String),
+}
+
+/// Why a [`ConsoleCmd::WakeProfile`] did not start its seat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SeatWake {
+    /// The host refuses this device another profile's seat.
+    Refused,
+    /// The wake failed; the phrase says why.
     Failed(String),
 }
 
@@ -565,6 +576,16 @@ impl ConsoleShared {
 
     pub(crate) fn take_profiles(&self, fp_hex: &str) -> Option<ProfilesAnswer> {
         self.0.lock().unwrap().profiles.remove(fp_hex)
+    }
+
+    /// The wake of profile `id`'s seat on the host pinned as `fp_hex` did not start it. A
+    /// started seat sends nothing: the shell's poll sees it come up.
+    pub fn set_seat_wake(&self, fp_hex: &str, id: &str, answer: SeatWake) {
+        self.0.lock().unwrap().seat_wake = Some((fp_hex.into(), id.into(), answer));
+    }
+
+    pub(crate) fn take_seat_wake(&self) -> Option<(String, String, SeatWake)> {
+        self.0.lock().unwrap().seat_wake.take()
     }
 
     /// What `profile` hides on the host pinned as `fp_hex`. A newer one replaces an untaken one.
@@ -764,8 +785,9 @@ pub enum ConsoleCmd {
         fp_hex: String,
         url: String,
     },
-    /// Start profile `id`'s stopped seat (`POST /api/v1/profiles/{id}/wake`). No answer: the
-    /// shell polls [`Self::FetchProfiles`] until the seat is `ready`.
+    /// Start profile `id`'s stopped seat (`POST /api/v1/profiles/{id}/wake`). A seat that does
+    /// not start answers as [`ConsoleShared::set_seat_wake`]; one that does answers nothing, and
+    /// the shell polls [`Self::FetchProfiles`] until it is `ready`.
     WakeProfile {
         addr: String,
         mgmt: u16,

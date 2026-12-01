@@ -100,6 +100,10 @@
 // console raised failed.
 #define PUNKTFUNK_CONSOLE_PUSH_DIAL_END 25
 
+// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
+// wake that did not start its seat.
+#define PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE 26
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 

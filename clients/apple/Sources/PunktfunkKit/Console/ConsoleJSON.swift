@@ -20,6 +20,14 @@ public enum ConsoleJSON {
         string(["msg": said ?? "", "refused": "profile-locked", "trust_rejected": false])
     }
 
+    /// The `seatWake` push for profile `id`'s wake that failed with `error`: a 403 is the host
+    /// refusing this device the seat, anything else says why as a phrase.
+    public static func seatWake(fp: String, id: String, _ error: Error) -> String {
+        var answer: Any = ["Failed": error.localizedDescription]
+        if let e = error as? LibraryError, case .http(403) = e { answer = "Refused" }
+        return string(["fp_hex": fp, "id": id, "answer": answer])
+    }
+
     // MARK: - host rows
 
     /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired.

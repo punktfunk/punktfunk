@@ -64,8 +64,10 @@ fn end(s: &mut Shell, o: O) {
     s.session_phase(SessionPhase::Ended(o));
 }
 
-/// A host refuses the seat wake the shell sent: today nobody tells the shell.
-fn refuse_seat_wake(_s: &mut Shell) {}
+/// A host refuses the seat wake the shell sent for Kid.
+fn refuse_seat_wake(s: &mut Shell, answer: crate::model::SeatWake) {
+    s.console.set_seat_wake("aa11", "kid", answer);
+}
 
 fn refused(msg: &str, reason: RejectReason) -> O {
     O::Refused {
@@ -395,20 +397,36 @@ fn a_dials_end_routes_by_its_kind() {
             },
         ),
         (
-            "a refused seat wake leaves its wait up, polling",
+            "a refused seat wake ends its wait with the host's refusal",
             {
                 let (mut s, _console) = asked(seated(SeatState::Stopped), false);
                 assert!(s.take_action().is_none());
                 s.bus.drain();
-                refuse_seat_wake(&mut s);
+                refuse_seat_wake(&mut s, crate::model::SeatWake::Refused);
                 s.fake_clock = Some((10.0 + SEAT_POLL, 0.0));
                 s.sync();
                 seen(&mut s)
             },
             Seen {
-                asked: vec!["list"],
+                toast: error("This device isn't allowed to start another profile's seat."),
                 top: home(),
-                takeover: Some(Takeover::SeatWait),
+                ..Seen::default()
+            },
+        ),
+        (
+            "a failed seat wake ends its wait under the profile's name",
+            {
+                let (mut s, _console) = asked(seated(SeatState::Stopped), false);
+                assert!(s.take_action().is_none());
+                s.bus.drain();
+                let failed = crate::model::SeatWake::Failed("the host didn't answer".into());
+                refuse_seat_wake(&mut s, failed);
+                s.sync();
+                seen(&mut s)
+            },
+            Seen {
+                toast: error("Couldn't get Kid's desktop ready \u{2014} the host didn't answer"),
+                top: home(),
                 ..Seen::default()
             },
         ),

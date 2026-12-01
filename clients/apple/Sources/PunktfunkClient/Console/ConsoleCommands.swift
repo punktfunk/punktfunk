@@ -523,10 +523,17 @@ extension ConsoleModel {
         }
     }
 
-    /// Starts a profile's stopped seat. The shell polls `FetchProfiles` for `ready` itself.
+    /// Starts a profile's stopped seat. A seat that does not start is pushed as `seatWake`; the
+    /// shell polls `FetchProfiles` for one that does.
     private func wakeProfile(addr: String, mgmt: UInt16, fp: String, id: String) {
         guard let host = host(fp: fp, addr: addr, port: 0) else { return }
-        Task { try? await ProfileFetch.wake(host, mgmt: mgmt, id: id) }
+        Task { [weak self] in
+            do {
+                try await ProfileFetch.wake(host, mgmt: mgmt, id: id)
+            } catch {
+                self?.bridge.push(.seatWake, ConsoleJSON.seatWake(fp: fp, id: id, error))
+            }
+        }
     }
 
     private func pushProfiles(_ fp: String, _ answer: Any) {

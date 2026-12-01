@@ -108,13 +108,14 @@ object HostProfiles {
         }
     }
 
-    /** Starts a stopped seat. `enumerate` says whether it came up, so a failure is only logged. */
-    fun wake(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, id: String, streamPort: Int = 0) {
+    /** Starts a stopped seat, and says what the host answered. `enumerate` says whether it came up. */
+    fun wake(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, id: String, streamPort: Int = 0): MgmtReply {
         val reply = mgmtCall(identity, addr, mgmtPort, fpHex, PROFILES_WAIT_MS, streamPort) { base ->
             Request.Builder().url("$base/api/v1/profiles/$id/wake")
                 .post(ByteArray(0).toRequestBody(null, 0, 0)).build()
         }
         if (reply is MgmtReply.Answer && !reply.ok) Log.i(TAG, "profile seat did not wake: status ${reply.code}")
+        return reply
     }
 
     /** The host's one-use challenge for this device's unlock key on profile [id], or `null`. */

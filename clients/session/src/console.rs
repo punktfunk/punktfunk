@@ -27,7 +27,7 @@ use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
-    PairStatus, ProfilesAnswer, RequestKey, SkiaOverlay, SpeedPhase, WakeStatus,
+    PairStatus, ProfilesAnswer, RequestKey, SeatWake, SkiaOverlay, SpeedPhase, WakeStatus,
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
@@ -1000,9 +1000,10 @@ impl ServiceState {
             .ok();
     }
 
-    /// Starts a profile's stopped seat. The shell polls the list for `ready` itself.
+    /// Starts a profile's stopped seat. The shell polls the list for `ready` itself; a seat
+    /// that does not start ends its wait, with why.
     fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
-        let identity = self.identity.clone();
+        let (identity, console) = (self.identity.clone(), self.console.clone());
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
             .name("punktfunk-wake-seat".into())
@@ -1010,6 +1011,11 @@ impl ServiceState {
                 let port = stream_port(&fp_hex);
                 if let Err(e) = profiles::wake(&addr, mgmt, port, &identity, pin, &id) {
                     tracing::info!(%addr, error = %e, "profile seat did not wake");
+                    let answer = match e {
+                        library::LibraryError::Http(403) => SeatWake::Refused,
+                        e => SeatWake::Failed(e.to_string()),
+                    };
+                    console.set_seat_wake(&fp_hex, &id, answer);
                 }
             })
             .ok();

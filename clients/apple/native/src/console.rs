@@ -109,6 +109,9 @@ pub const PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE: u8 = 24;
 /// `{"msg": "…", "refused": "<reject token>" | null, "trust_rejected": bool}` — the dial the
 /// console raised failed.
 pub const PUNKTFUNK_CONSOLE_PUSH_DIAL_END: u8 = 25;
+/// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
+/// wake that did not start its seat.
+pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
 
 // cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
 const _: () = {
@@ -138,7 +141,8 @@ const _: () = {
     assert!(PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED == Push::LaunchRefused as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE == Push::DeviceCode as u8);
     assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
-    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_DIAL_END as usize + 1);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE as usize + 1);
 };
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
@@ -998,7 +1002,7 @@ mod tests {
             slots.insert("ended", format!("{:?}", *lock(&c.ended)));
             slots
         };
-        let rows: [(u8, &str, &[&str]); 24] = [
+        let rows: [(u8, &str, &[&str]); 25] = [
             (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
             (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
             (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
@@ -1064,6 +1068,11 @@ mod tests {
             (PUNKTFUNK_CONSOLE_PUSH_HIDDEN, "hidden", &["hidden"]),
             (PUNKTFUNK_CONSOLE_PUSH_HIDE, "hide", &["hide_answers"]),
             (PUNKTFUNK_CONSOLE_PUSH_DIAL_END, "dial_end", &["ended"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE,
+                "seat_wake",
+                &["seat_wake"],
+            ),
         ];
         for (kind, name, want) in rows {
             let sample = &doc["pushes"][name];
