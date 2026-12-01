@@ -116,8 +116,8 @@ fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
     }
 }
 
-/// What OK does on a tile. The press and the legend's word for it both read [`ok`].
-enum Ok<'h> {
+/// What OK does on a tile. The press and the legend's word for it both read [`on_ok`].
+enum OnOk<'h> {
     Add,
     Rescan,
     Pair(&'h HostRow),
@@ -133,15 +133,15 @@ enum Ok<'h> {
     Connect(&'h HostRow),
 }
 
-fn ok<'h>(slot: &Slot<'h>) -> Ok<'h> {
+fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
     match *slot {
-        Slot::AddHost => Ok::Add,
-        Slot::Rescan => Ok::Rescan,
-        Slot::Host(h) if !h.paired => Ok::Pair(h),
-        Slot::Host(h) if h.local => Ok::Games,
-        Slot::Host(h) if h.wakes_on_ok() => Ok::WakeConnect(h),
-        Slot::Host(h) if !h.running.is_empty() => Ok::Resume(h),
-        Slot::Host(h) => Ok::Connect(h),
+        Slot::AddHost => OnOk::Add,
+        Slot::Rescan => OnOk::Rescan,
+        Slot::Host(h) if !h.paired => OnOk::Pair(h),
+        Slot::Host(h) if h.local => OnOk::Games,
+        Slot::Host(h) if h.wakes_on_ok() => OnOk::WakeConnect(h),
+        Slot::Host(h) if !h.running.is_empty() => OnOk::Resume(h),
+        Slot::Host(h) => OnOk::Connect(h),
     }
 }
 
@@ -528,20 +528,20 @@ impl ScreenView for HomeScreen {
             MenuEvent::JumpBack => self.step(-5, len, true),
             MenuEvent::JumpForward => self.step(5, len, true),
             MenuEvent::Confirm => {
-                match ok(&self.slot(ctx.hosts)) {
-                    Ok::Add => fx.push(Screen::AddHost(super::add_host::AddHostScreen::new())),
-                    Ok::Rescan => {
+                match on_ok(&self.slot(ctx.hosts)) {
+                    OnOk::Add => fx.push(Screen::AddHost(super::add_host::AddHostScreen::new())),
+                    OnOk::Rescan => {
                         fx.cmds.push(ConsoleCmd::Probe);
                         fx.toast = Some(pf_l10n::client::hosts_scanning().into());
                     }
-                    Ok::Pair(h) => fx.push(Screen::Pair(super::pair::PairScreen::new(
+                    OnOk::Pair(h) => fx.push(Screen::Pair(super::pair::PairScreen::new(
                         h,
                         &ctx.device.name,
                         super::pair::Offer::Any,
                     ))),
-                    Ok::Games => fx.tab = Some(crate::shell::Tab::Games),
-                    Ok::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
-                    Ok::Resume(h) | Ok::Connect(h) => {
+                    OnOk::Games => fx.tab = Some(crate::shell::Tab::Games),
+                    OnOk::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
+                    OnOk::Resume(h) | OnOk::Connect(h) => {
                         fx.connect = Some(ConnectIntent::to_host(h, None));
                     }
                 }
@@ -707,14 +707,14 @@ impl ScreenView for HomeScreen {
         if let Some(shelf) = self.shelf() {
             return shelf.hints(ctx);
         }
-        let word = match ok(&self.slot(ctx.hosts)) {
-            Ok::Add => pf_l10n::client::hosts_add(),
-            Ok::Rescan => pf_l10n::client::hosts_rescan(),
-            Ok::Pair(_) => pf_l10n::console::console_card_pair(),
-            Ok::Games => pf_l10n::console::console_verb_games(),
-            Ok::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
-            Ok::Resume(_) => pf_l10n::client::hostcard_resume(),
-            Ok::Connect(_) => pf_l10n::common::common_connect(),
+        let word = match on_ok(&self.slot(ctx.hosts)) {
+            OnOk::Add => pf_l10n::client::hosts_add(),
+            OnOk::Rescan => pf_l10n::client::hosts_rescan(),
+            OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
+            OnOk::Games => pf_l10n::console::console_verb_games(),
+            OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
+            OnOk::Resume(_) => pf_l10n::client::hostcard_resume(),
+            OnOk::Connect(_) => pf_l10n::common::common_connect(),
         };
         let mut hints = vec![Hint::new(HintKey::Confirm, word)];
         if self.focused(ctx.hosts).is_some() {
