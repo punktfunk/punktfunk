@@ -489,6 +489,86 @@ mod tests {
         assert_eq!(Caption::LastPlayed.text(&game("b", "B", 0), now), None);
     }
 
+    /// One band, or the grid under a search.
+    #[derive(Clone, Copy, Debug)]
+    enum Ask {
+        Band(Section),
+        Search(&'static str),
+    }
+
+    /// Recently played, Favorites and a search on one shelf, by title: a launcher played
+    /// last, one never played, favourites among games and launchers, a title in katakana.
+    /// The console's library keeps the same table.
+    #[test]
+    fn each_band_holds_what_the_table_says() {
+        let shelf = [
+            GameEntry {
+                role: Some("launcher".into()),
+                ..game("steam", "Steam", 50)
+            },
+            launcher("Heroic"),
+            game("zed", "Zed", 0),
+            game("zelda", "ゼルダの伝説", 20),
+            game("mid", "Mid", 40),
+            game("alpha", "Alpha", 30),
+        ];
+        let favorites = ["steam", "Heroic", "zed", "alpha"].map(String::from);
+        // The sort, the Games row on, what is asked, the titles it holds.
+        let table: [(SortKey, bool, Ask, &[&str]); 7] = [
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Band(Section::Recent),
+                &["Steam", "Mid", "Alpha", "ゼルダの伝説"],
+            ),
+            (
+                SortKey::Title,
+                true,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Alpha", "Zed"],
+            ),
+            (
+                SortKey::Title,
+                false,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Alpha", "Zed"],
+            ),
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Zed", "Alpha"],
+            ),
+            (SortKey::HostOrder, true, Ask::Search("ぜるだ"), &[]),
+            (SortKey::HostOrder, true, Ask::Search("ｚｅｄ"), &[]),
+            (SortKey::HostOrder, true, Ask::Search("ZED"), &["Zed"]),
+        ];
+        for (sort, games_on, ask, want) in table {
+            let (sections, search) = match ask {
+                Ask::Band(s) => (vec![(s, true), (Section::Games, games_on)], ""),
+                Ask::Search(q) => (vec![(Section::Games, true)], q),
+            };
+            let rows = rows(&Layout {
+                sort,
+                desktops: Vec::new(),
+                own_desktop: false,
+                ..layout(&shelf, &sections, &favorites, search)
+            });
+            let got: Vec<&str> = (rows.iter())
+                .flat_map(|r| match (r, ask) {
+                    (Row::Band { tiles, .. }, Ask::Band(_))
+                    | (Row::Posters { tiles, .. }, Ask::Search(_)) => tiles.clone(),
+                    _ => Vec::new(),
+                })
+                .map(|t| match t {
+                    Tile::Game(i) => shelf[i].title.as_str(),
+                    Tile::Desktop => "desktop",
+                })
+                .collect();
+            assert_eq!(got, want, "{sort:?}, Games row {games_on}, {ask:?}");
+        }
+    }
+
     #[test]
     fn recently_played_keeps_twelve() {
         let games: Vec<GameEntry> = (1..=20)

@@ -563,6 +563,101 @@ fn favorites_follow_the_grid_then_the_banded_titles() {
     assert_eq!(titles, ["Alpha", "Zed", "Steam"]);
 }
 
+/// One band, or a search's shelf.
+#[derive(Clone, Copy, Debug)]
+enum Ask {
+    Band(crate::library::Section),
+    Search(&'static str),
+}
+
+/// Recently played, Favorites and a search on one shelf, by title: a launcher played last,
+/// one never played, favourites among games and launchers, a title in katakana.
+/// `pf_client_core::library_rows` keeps the same table for the desktop shells.
+#[test]
+fn each_band_holds_what_the_table_says() {
+    use crate::library::Section;
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    let mut list = games(&[
+        ("Steam", None),
+        ("Heroic", None),
+        ("Zed", None),
+        ("ゼルダの伝説", None),
+        ("Mid", None),
+        ("Alpha", None),
+    ]);
+    list[0].launcher = true;
+    list[1].launcher = true;
+    for (i, at) in [(0, 50), (3, 20), (4, 40), (5, 30)] {
+        list[i].stats = Some(pf_client_core::library::GameStats {
+            last_played_unix_ms: at,
+            ..Default::default()
+        });
+    }
+    library.set_games(&library.req(), list);
+    // The sort, the Games row on, what is asked, the titles it holds.
+    let table: [(&str, bool, Ask, &[&str]); 7] = [
+        (
+            "host",
+            true,
+            Ask::Band(Section::Recent),
+            &["Mid", "Alpha", "ゼルダの伝説"],
+        ),
+        (
+            "title",
+            true,
+            Ask::Band(Section::Favorites),
+            &["Alpha", "Zed", "Steam", "Heroic"],
+        ),
+        (
+            "title",
+            false,
+            Ask::Band(Section::Favorites),
+            &["Steam", "Heroic", "Zed", "Alpha"],
+        ),
+        (
+            "host",
+            true,
+            Ask::Band(Section::Favorites),
+            &["Zed", "Alpha", "Steam", "Heroic"],
+        ),
+        ("host", true, Ask::Search("ぜるだ"), &["ゼルダの伝説"]),
+        ("host", true, Ask::Search("ｚｅｄ"), &["Zed"]),
+        ("host", true, Ask::Search("ZED"), &["Zed"]),
+    ];
+    for (sort, games_on, ask, want) in table {
+        let mut s = LibraryScreen::new(&host());
+        s.sync(&library);
+        let mut settings = pf_client_core::trust::Settings {
+            library_sort: sort.into(),
+            library_sections: if games_on { "" } else { "-games" }.into(),
+            ..Default::default()
+        };
+        for id in ["g0", "g1", "g2", "g5"] {
+            crate::library::toggle_favorite(&mut settings, &s.host.fp_hex, id);
+        }
+        s.adopt_settings(&Ctx::test(&mut settings, &library));
+        let held: Vec<usize> = match ask {
+            Ask::Band(section) => {
+                let (bands, _) = s.bands(&Ctx::test(&mut settings, &library));
+                (bands.into_iter().filter(|b| b.section == section))
+                    .flat_map(|b| b.items)
+                    .filter_map(|it| match it {
+                        games::Item::Game(i) => Some(i),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            Ask::Search(q) => {
+                s.set_query(q);
+                s.view.clone()
+            }
+        };
+        let got: Vec<&str> = held.iter().map(|&i| s.games[i].title.as_str()).collect();
+        assert_eq!(got, want, "{sort}, Games row {games_on}, {ask:?}");
+    }
+}
+
 /// A band holds its titles out of the grid only while it shows; Recently played is
 /// newest first and skips what was never played.
 #[test]
