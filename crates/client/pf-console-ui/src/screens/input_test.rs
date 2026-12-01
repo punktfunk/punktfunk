@@ -147,7 +147,7 @@ impl ScreenView for InputTestScreen {
         let top = f64::from(below.top) + gap;
         draw_pad(canvas, ui, fonts, drawing, &self.state, x, top, scale, k);
         let last = match &self.last {
-            Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(b),
+            Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(engraved(art, b)),
             Some(LastInput::Axis(name, v)) => {
                 pf_l10n::client::pad_test_last_input(format!("{name} {v:+.2}"))
             }
@@ -212,6 +212,16 @@ impl PadTestState {
         };
         (self.axis(x).clamp(-1.0, 1.0), self.axis(y).clamp(-1.0, 1.0))
     }
+}
+
+/// What `art` engraves on the button `id`: its label's text, or `id` where it draws none.
+fn engraved<'a>(art: &'static PadArt, id: &'a str) -> &'a str {
+    (art.parts.iter())
+        .find_map(|part| match part {
+            Part::Label { on, text, .. } if *on == id => Some(*text),
+            _ => None,
+        })
+        .unwrap_or(id)
 }
 
 /// The drawing for a pad family. Auto is the host's default build, the Xbox 360; an unknown

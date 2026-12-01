@@ -55,6 +55,31 @@ fn the_input_test_names_the_button_it_ends_on() {
     }
 }
 
+/// The last pressed button reads as the drawing labels it; one it does not label keeps its id.
+#[test]
+fn the_input_test_names_the_last_pressed_button_as_engraved() {
+    for (pref, pressed, name) in [
+        (GamepadPref::SwitchPro, "B", "A"),
+        (GamepadPref::SwitchPro, "X", "Y"),
+        (GamepadPref::SwitchPro, "LB", "LB"),
+        (GamepadPref::XboxOne, "B", "B"),
+        (GamepadPref::DualSense, "B", "B"),
+    ] {
+        let text = drawn(GlyphStyle::Letters, |canvas, page, fonts, ctx| {
+            let mut test = crate::screens::input_test::InputTestScreen::new();
+            test.pref = Some(pref);
+            let state = crate::model::PadTestState {
+                held: vec![pressed.into()],
+                ..Default::default()
+            };
+            test.set_state(state, 0.0);
+            test.render(canvas, page, 1.0, 0.0, fonts, ctx);
+        });
+        let line = c::console_pad_test_last_pressed(name);
+        assert!(text.contains(&line), "{pref:?} {pressed}: {text:?}");
+    }
+}
+
 /// A pad's menu names that pad's own back button for the test it opens.
 #[test]
 fn a_pads_menu_names_its_own_back_button() {
