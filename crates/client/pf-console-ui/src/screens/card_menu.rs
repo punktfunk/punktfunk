@@ -315,7 +315,9 @@ impl CardMenu {
         let wake = host.can_wake && !host.online;
         if self.mode == Mode::Details {
             let sections = self.sections(store);
-            let shown = sections[self.tab.min(sections.len() - 1)];
+            let Some(&shown) = sections.get(self.tab).or(sections.last()) else {
+                return Vec::new();
+            };
             let mut rows = self.details(host, store);
             rows.retain(|a| Self::section(*a) == shown);
             return rows;
@@ -366,8 +368,11 @@ impl CardMenu {
     /// Host details, section by section; the tab strip takes the sections in this order.
     /// Power leads: sleep and shut down are the rows a player reaches for nightly, the
     /// rest is set once. An empty section drops out, as does a stream row on this device's
-    /// own host.
+    /// own host. A found host has none: every row writes to a record it does not have.
     fn details(&self, host: &HostRow, store: &dyn SettingsStore) -> Vec<Action> {
+        if !host.saved {
+            return Vec::new();
+        }
         let mut a = Vec::new();
         if host.can_wake && !host.online {
             a.push(Action::Wake);
@@ -384,10 +389,7 @@ impl CardMenu {
             a.push(Action::SpeedTest);
         }
         a.push(Action::Clipboard);
-        // A record to keep the address on: a discovered row has none.
-        if host.saved {
-            a.push(Action::KeepAddress);
-        }
+        a.push(Action::KeepAddress);
         a.push(Action::Edit);
         // A record to point at: a discovered row has no id.
         if host.paired && host.id.is_some() {
@@ -747,13 +749,7 @@ impl CardMenu {
                 super::pair::Offer::Any,
             ))),
             Action::AddHost => {
-                let host = self.host();
-                fx.cmds.push(ConsoleCmd::SaveHost {
-                    name: host.name.clone(),
-                    addr: host.addr.clone(),
-                    port: host.port,
-                });
-                fx.toast = Some(pf_l10n::console::console_card_added(&host.name));
+                save_host(self.host(), fx);
                 fx.pop();
             }
             // Toggles what the row showed, not what the rebase reads.
@@ -1282,6 +1278,16 @@ fn title_card(
     )
 }
 
+/// Save the found host `host` in the store, and say so.
+pub(super) fn save_host(host: &HostRow, fx: &mut Outbox) {
+    fx.cmds.push(ConsoleCmd::SaveHost {
+        name: host.name.clone(),
+        addr: host.addr.clone(),
+        port: host.port,
+    });
+    fx.toast = Some(pf_l10n::console::console_card_added(&host.name));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1671,6 +1677,19 @@ mod tests {
                 port: 9777,
             }]
         );
+    }
+
+    /// A found host's details hold no row, whatever opens them: each row writes to a record
+    /// the host does not have.
+    #[test]
+    fn a_found_host_has_no_details() {
+        let found = HostRow {
+            saved: false,
+            paired: false,
+            ..host()
+        };
+        assert_eq!(all_rows(&found), Vec::new());
+        assert_eq!(rows(&details(&found)), Vec::new());
     }
 
     /// Details holds the rest, one section per tab: the speed test, logs and wake need what

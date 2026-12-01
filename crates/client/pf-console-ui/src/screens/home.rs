@@ -121,6 +121,8 @@ fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Verb {
     Pair,
+    /// Save a found host.
+    AddHost,
     Games,
     ConnectWith,
     /// Who plays: the remembered profile, or Who's playing? where each connect asks.
@@ -133,6 +135,7 @@ impl Verb {
     fn label(self, h: &HostRow) -> String {
         match self {
             Verb::Pair => pf_l10n::console::console_card_pair().into(),
+            Verb::AddHost => pf_l10n::console::console_card_add_host().into(),
             Verb::Games => pf_l10n::console::console_verb_games().into(),
             Verb::ConnectWith => pf_l10n::console::console_card_connect_with().into(),
             Verb::Profile => match h.remembered() {
@@ -150,6 +153,7 @@ impl Verb {
     fn of(a: Action) -> Option<Verb> {
         Some(match a {
             Action::Pair => Verb::Pair,
+            Action::AddHost => Verb::AddHost,
             Action::Browse => Verb::Games,
             Action::ConnectWith => Verb::ConnectWith,
             Action::SwitchProfile => Verb::Profile,
@@ -162,14 +166,13 @@ impl Verb {
 
 /// The verbs under a card: the rows of its hold menu that have a button. The action tiles
 /// have none: OK is all they do. Home keeps apart from the hold where the filter below
-/// says, and reads a pinned card as its host's own card and a found host as a saved one.
+/// says, and reads a pinned card as its host's own card.
 fn verbs(slot: &Slot<'_>, ctx: &Ctx) -> Vec<Verb> {
     let Slot::Host(h) = slot else {
         return Vec::new();
     };
     let own = HostRow {
         pin: None,
-        saved: true,
         ..(*h).clone()
     };
     let hold = CardMenu::for_host(&own).actions(ctx.store, ctx.profiles, ctx.device);
@@ -179,7 +182,7 @@ fn verbs(slot: &Slot<'_>, ctx: &Ctx) -> Vec<Verb> {
         .filter(|v| match v {
             Verb::Games | Verb::ConnectWith | Verb::Profile => h.online,
             Verb::Wake => h.paired,
-            Verb::Pair | Verb::Details => true,
+            Verb::Pair | Verb::AddHost | Verb::Details => true,
         })
         .collect();
     v.sort();
@@ -197,6 +200,7 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
             &ctx.device.name,
             super::pair::Offer::Any,
         ))),
+        Verb::AddHost => super::card_menu::save_host(h, fx),
         Verb::Games => fx.tab = Some(crate::shell::Tab::Games),
         Verb::ConnectWith => fx.push(Screen::CardMenu(CardMenu::connect_with(h))),
         Verb::Profile => {

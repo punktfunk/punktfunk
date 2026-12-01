@@ -197,11 +197,11 @@ fn each_card_offers_what_its_row_says() {
         },
         Row {
             card: &[Online],
-            home: &[V::Pair, V::Details],
+            home: &[V::Pair, V::AddHost],
             hold: &[A::Pair, A::AddHost],
             ok: Does::Pair,
             word: pair,
-            note: "accident: Details on a host with no record, whose service ignores its rows.",
+            note: "",
         },
         Row {
             card: &[Paired, Saved, Online, Local],
@@ -304,6 +304,18 @@ fn a_button_acts_apart_from_its_hold_row_where_kept() {
     assert!(fx.toast.is_none() && matches!(fx.nav, Some(Nav::Pop)));
     let fx = hold(1);
     assert!(fx.browse && fx.tab.is_none() && matches!(fx.nav, Some(Nav::Pop)));
+}
+
+/// A found card's Add host saves the host as its hold row does, and Home stays.
+#[test]
+fn a_found_cards_add_host_saves_it() {
+    let mut settings = pf_client_core::trust::Settings::default();
+    let library = crate::library::LibraryShared::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut fx = Outbox::default();
+    run_verb(Verb::AddHost, &card(&[Flag::Online]), &mut ctx, &mut fx);
+    assert!(matches!(fx.cmds.as_slice(), [ConsoleCmd::SaveHost { .. }]));
+    assert!(fx.toast.is_some() && fx.nav.is_none());
 }
 
 /// Back closes the card menu from anywhere in it, a details tab or its strip included: it
