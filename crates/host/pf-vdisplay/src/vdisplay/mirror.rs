@@ -177,8 +177,10 @@ impl MirrorDisplay {
 
     /// macOS: the display itself is the output, as on Windows. It carries the display's
     /// `CGDirectDisplayID`, which ScreenCaptureKit opens; the keepalive holds the claim only.
+    /// A sleeping display is woken first: it lists disabled and paints nothing to capture.
     #[cfg(target_os = "macos")]
     fn create_macos(&mut self) -> Result<VirtualOutput> {
+        crate::macos::wake_displays();
         let monitors = monitors::list(self.compositor)?;
         let target = monitors::resolve(&monitors, &self.connector)?;
         check_mirrorable(target, self.compositor)?;
