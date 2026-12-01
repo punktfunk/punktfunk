@@ -1902,6 +1902,85 @@ mod tests {
         assert!(verbs(&Slot::Host(&off), &book).contains(&Verb::Wake));
     }
 
+    /// What a saved card reads for each set of flags its row carries. A card that is not
+    /// paired reads Not paired whatever its pin: the console has no first-use trust, so OK on
+    /// it pairs.
+    #[test]
+    fn a_saved_cards_status_follows_its_row() {
+        let online = HostRow::fixture("aa", "Tower");
+        let asleep = HostRow {
+            online: false,
+            ..online.clone()
+        };
+        let wakes = HostRow {
+            can_wake: true,
+            ..asleep.clone()
+        };
+        let unpaired = HostRow {
+            paired: false,
+            ..online.clone()
+        };
+        let up = |h: &HostRow| HostRow {
+            running: "Hades".into(),
+            ..h.clone()
+        };
+        let here = |h: &HostRow| HostRow {
+            local: true,
+            ..h.clone()
+        };
+        let unpinned = |h: &HostRow| HostRow {
+            fp_hex: String::new(),
+            ..h.clone()
+        };
+        let hades = || Status::Playing("Hades".into());
+        let rows = [
+            ("asleep", asleep.clone(), Status::Offline),
+            ("asleep with a MAC", wakes.clone(), Status::OfflineWakes),
+            (
+                "asleep, Auto-wake off",
+                HostRow {
+                    auto_wake_off: true,
+                    ..wakes.clone()
+                },
+                Status::Offline,
+            ),
+            ("asleep, this device's own", here(&wakes), Status::Offline),
+            (
+                "asleep beats not paired",
+                HostRow {
+                    paired: false,
+                    ..unpinned(&up(&wakes))
+                },
+                Status::OfflineWakes,
+            ),
+            ("not paired", unpinned(&unpaired), Status::NotPaired),
+            (
+                "not paired, with a pin",
+                here(&up(&unpaired)),
+                Status::NotPaired,
+            ),
+            ("paired, without a pin", unpinned(&online), Status::Online),
+            ("a game up", up(&online), hades()),
+            (
+                "a game up on this device's own",
+                here(&up(&online)),
+                hades(),
+            ),
+            ("this device's own", here(&online), Status::Here),
+            (
+                "online with a MAC",
+                HostRow {
+                    can_wake: true,
+                    ..online.clone()
+                },
+                Status::Online,
+            ),
+        ];
+        for (why, h, want) in rows {
+            assert_eq!(host_status(&h), want, "{why}");
+        }
+    }
+
     /// Back offers Quit only where the app can close itself.
     #[test]
     fn quit_is_hinted_only_where_the_app_can_quit() {
