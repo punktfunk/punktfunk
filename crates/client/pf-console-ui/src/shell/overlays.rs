@@ -81,7 +81,7 @@ impl Shell {
                 c.appear = approach(c.appear, 1.0, dt, 0.07);
                 if let Some(line) = &c.starting {
                     Some((c.appear, true, line.clone(), String::new(), vec![cancel()]))
-                } else if c.request_access {
+                } else if c.approval {
                     let mut body = match &c.title {
                         Some(host) => pf_l10n::client::dial_approve_no_pin(host),
                         None => pf_l10n::console::console_dial_approve_no_pin_unnamed().into(),

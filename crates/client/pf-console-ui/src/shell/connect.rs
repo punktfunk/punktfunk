@@ -206,9 +206,9 @@ pub(super) struct Connecting {
     /// The host's name; `None` for a redial no connect raised, which the card words without it.
     pub(super) title: Option<String>,
     pub(super) appear: f64,
-    /// Host is parked pending operator approval. Takeover title is
-    /// "Waiting for approval", not "Connecting".
-    pub(super) request_access: bool,
+    /// The host is asking its operator about this device, and the connect waits on that
+    /// answer: the card says "Waiting for approval", not "Connecting".
+    pub(super) approval: bool,
     /// The host holds a dial that carries an unlock while the profile's desktop starts: this
     /// progress line instead of the approval wait.
     pub(super) starting: Option<String>,
@@ -375,7 +375,7 @@ impl Shell {
                 self.connect.show_card(Connecting {
                     title: Some(title),
                     appear: self.field_up,
-                    request_access: false,
+                    approval: false,
                     starting: None,
                     unlisted: None,
                 })
@@ -800,7 +800,7 @@ impl Shell {
         };
         match unlock::pending(unlocking.is_some()) {
             Pending::Starting => c.starting = unlocking.map(|host| unlock::starting_line(&host)),
-            Pending::Approval => c.request_access = true,
+            Pending::Approval => c.approval = true,
         }
     }
 
@@ -818,7 +818,7 @@ impl Shell {
             // after a launch that took the hold, which raises no card. `--connect` has no console.
             title: self.last_connect_title.clone(),
             appear: 1.0,
-            request_access: false,
+            approval: false,
             starting: None,
             unlisted: None,
         });
@@ -1244,7 +1244,7 @@ mod tests {
         let card = |title: &str| Connecting {
             title: Some(title.into()),
             appear: 0.0,
-            request_access: false,
+            approval: false,
             starting: None,
             unlisted: None,
         };

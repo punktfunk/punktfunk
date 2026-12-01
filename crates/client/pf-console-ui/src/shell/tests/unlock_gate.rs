@@ -176,7 +176,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
         card.starting.as_deref(),
         Some("Starting your desktop on Living Room PC\u{2026}")
     );
-    assert!(!card.request_access);
+    assert!(!card.approval);
 
     let (mut s, _console, _bus, row) = shell_for(None, true);
     s.start_connect(ConnectIntent::to_host(&row, None));
@@ -185,7 +185,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
     launched(&mut s);
     s.session_phase(SessionPhase::AwaitingApproval);
     let card = s.connect.card().expect("the connect card");
-    assert!(card.request_access && card.starting.is_none());
+    assert!(card.approval && card.starting.is_none());
 }
 
 /// A host that can't carry an unlock gets the plain dial: no prompt, the host answers.
