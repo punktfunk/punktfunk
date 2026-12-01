@@ -121,10 +121,10 @@ pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
 # Linux links the system SDL3; Windows builds it from source (same choice as the rest
 # of the workspace's Windows SDL consumers).
 [target.'cfg(target_os = "linux")'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash"], optional = true }
+sdl3 = { version = "0.23", features = ["hidapi", "ash"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash", "build-from-source"], optional = true }
+sdl3 = { version = "0.23", features = ["hidapi", "ash", "build-from-source"], optional = true }
 
 # The shared parity vectors (`clients/shared/console-vectors.json`, `console-bridge-vectors.json`)
 # are read by tests here: pinned keys, tab names, motion springs, the bridge codes.
@@ -139,7 +139,7 @@ pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
 # --features metal` it draws on the GPU through the window's CAMetalLayer (`metal` wraps the
 # device, queue and drawables); with the defaults it rasters on the CPU, which is slow.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
-sdl3 = { version = "0.20" }
+sdl3 = { version = "0.23" }
 metal = "0.33"
 
 [lints]
