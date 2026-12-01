@@ -573,7 +573,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             a["profile"] as? String, unlock: unlock,
             console: ConnectFlow.ConsoleDial(
                 locked: { [weak bridge = self.bridge] said in
-                    bridge?.phase(.profileLocked, message: said ?? "")
+                    bridge?.push(.dialEnd, ConsoleJSON.profileLocked(said))
                 },
                 starting: { [weak bridge = self.bridge] in bridge?.phase(.awaitingApproval) }))
         guard let host = host(fp: fp, addr: addr, port: port) else {

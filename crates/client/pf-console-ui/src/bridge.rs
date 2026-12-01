@@ -60,7 +60,7 @@ pub struct CreateOptions {
     #[serde(default)]
     pub profiles: bool,
     /// The host takes each `Launch`'s password out of the console natively, never through
-    /// this JSON, and reports a `profile-locked` close as [`PHASE_PROFILE_LOCKED`]. Absent
+    /// this JSON, and pushes a `profile-locked` close as [`Push::DialEnd`]. Absent
     /// means a locked profile dials as it stands.
     #[serde(default)]
     pub prompts_unlock: bool,
@@ -465,23 +465,10 @@ pub fn key_code(code: u8) -> Option<Key> {
     })
 }
 
-/// A failed connect the host refused as `profile-unknown`.
-pub const PHASE_PROFILE_GONE: u8 = 5;
-
-/// A failed connect the host closed with `profile-locked`, `message` its sentence verbatim
-/// (empty when it said none).
-pub const PHASE_PROFILE_LOCKED: u8 = 7;
-
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
-/// 4 reconnecting, [`PHASE_PROFILE_GONE`] failed as `profile-unknown`, 6 awaiting the host
-/// operator's approval, [`PHASE_PROFILE_LOCKED`] failed as `profile-locked`.
+/// 4 reconnecting, 6 awaiting the host operator's approval. 5 and 7 are retired: a refusal the
+/// host typed goes as [`Push::DialEnd`].
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
-    let refused = |reason| {
-        SessionPhase::Ended(ConnectOutcome::Refused {
-            msg: message.into(),
-            reason,
-        })
-    };
     Some(match code {
         0 => SessionPhase::Connecting,
         1 => SessionPhase::Streaming,
@@ -490,9 +477,7 @@ pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
             (!message.is_empty()).then(|| message.into()),
         )),
         4 => SessionPhase::Reconnecting(message),
-        PHASE_PROFILE_GONE => refused(RejectReason::ProfileUnknown),
         6 => SessionPhase::AwaitingApproval,
-        PHASE_PROFILE_LOCKED => refused(RejectReason::ProfileLocked),
         _ => return None,
     })
 }
@@ -929,9 +914,7 @@ mod tests {
         let phase = table("phase");
         for (code, name) in phase.iter().enumerate() {
             use pf_client_core::connect::ConnectOutcome as O;
-            use punktfunk_core::reject::RejectReason;
             let m = || "m".to_string();
-            let refused = |reason| O::Refused { msg: m(), reason };
             let p = phase_code(code as u8, "m");
             let decoded = match (name.as_str(), p) {
                 ("connecting", Some(SessionPhase::Connecting)) => true,
@@ -940,14 +923,7 @@ mod tests {
                 ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
                 ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
                 ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
-                ("profile_gone", Some(SessionPhase::Ended(o))) => {
-                    code == usize::from(PHASE_PROFILE_GONE)
-                        && o == refused(RejectReason::ProfileUnknown)
-                }
-                ("profile_locked", Some(SessionPhase::Ended(o))) => {
-                    code == usize::from(PHASE_PROFILE_LOCKED)
-                        && o == refused(RejectReason::ProfileLocked)
-                }
+                ("retired", None) => true,
                 _ => panic!("phase code {code} names {name}"),
             };
             assert!(decoded, "phase {code} is {name}");
@@ -972,7 +948,8 @@ mod tests {
             let known = |n: usize| usize::from(code) < n;
             assert_eq!(menu_code(code).is_some(), known(menu.len()), "menu {code}");
             let phase_known = phase_code(code, "").is_some();
-            assert_eq!(phase_known, known(phase.len()), "phase {code}");
+            let retired = phase.get(usize::from(code)).is_some_and(|n| n == "retired");
+            assert_eq!(phase_known, known(phase.len()) && !retired, "phase {code}");
             if !known(stale.len()) {
                 assert_eq!(stale_code(code), Stale::No, "stale {code}");
             }

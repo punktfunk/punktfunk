@@ -96,11 +96,11 @@ public final class ConsoleBridge {
         case setHidden = "SetHidden", fetchHidden = "FetchHidden"
     }
 
-    /// Where the session the console asked for stands. `profileLocked` is a failure the host
-    /// closed with `profile-locked`, its message the host's sentence: the console's prompt opens.
+    /// Where the session the console asked for stands. A refusal the host typed goes as the
+    /// `dialEnd` push instead of `failed`.
     public enum Phase: UInt8 {
         case connecting = 0, streaming = 1, failed = 2, ended = 3, reconnecting = 4
-        case awaitingApproval = 6, profileLocked = 7
+        case awaitingApproval = 6
     }
 
     /// `nil` when the options JSON or Skia's Metal context fails; the log says which.

@@ -359,7 +359,7 @@ final class ConsoleJSONTests: XCTestCase {
 
     /// `clients/shared/console-bridge-vectors.json`: the models this client writes match its
     /// samples, each answer under its command sample's `req`, and the menu, phase and push
-    /// codes match its table. `Phase` has no `profile_gone`: this client never reports it.
+    /// codes match its table. `Phase` has no retired code.
     func testBridgeShapesMatchTheSharedVectors() throws {
         let doc = try sharedVectors("console-bridge-vectors.json")
         let models = try XCTUnwrap(doc["models"] as? [String: [Any]])
@@ -444,10 +444,14 @@ final class ConsoleJSONTests: XCTestCase {
             XCTAssertEqual(push.map { "\($0)" }, camel(name), "push \(code)")
         }
         XCTAssertNil(ConsoleBridge.Push(rawValue: UInt8(codes["push"]?.count ?? 0)))
+        let dialEnd = try XCTUnwrap((doc["pushes"] as? [String: Any])?["dial_end"])
+        let locked = try JSONSerialization.jsonObject(
+            with: Data(ConsoleJSON.profileLocked("Wrong password.").utf8))
+        XCTAssertTrue((locked as AnyObject).isEqual(dialEnd), "dial_end")
         for (code, name) in try XCTUnwrap(codes["phase"]).enumerated() {
             let phase = ConsoleBridge.Phase(rawValue: UInt8(code))
             XCTAssertEqual(
-                phase.map { "\($0)" }, name == "profile_gone" ? nil : camel(name), "phase \(code)")
+                phase.map { "\($0)" }, name == "retired" ? nil : camel(name), "phase \(code)")
         }
     }
 

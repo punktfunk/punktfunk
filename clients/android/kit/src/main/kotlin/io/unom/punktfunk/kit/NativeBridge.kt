@@ -1178,9 +1178,8 @@ object NativeBridge {
     /**
      * Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed([message]),
      * 3 ended ([message] = the abnormal reason, or "" for a clean end), 4 reconnecting([message]),
-     * 5 failed as profile-unknown([message]), 6 awaiting the host operator's approval, 7 failed as
-     * profile-locked ([message] = the host's sentence, "" when it said none): the console's
-     * password prompt opens again.
+     * 6 awaiting the host operator's approval. A refusal the host typed goes as
+     * [ConsolePush.DIAL_END].
      */
     external fun nativeConsoleSessionPhase(handle: Long, phase: Int, message: String)
 

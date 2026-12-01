@@ -14,6 +14,12 @@ public enum ConsoleJSON {
         return String(data: data, encoding: .utf8) ?? "null"
     }
 
+    /// The `dialEnd` push for a dial the host closed with `profile-locked`, `said` its own
+    /// sentence: the console reopens its prompt under it, or bare.
+    public static func profileLocked(_ said: String?) -> String {
+        string(["msg": said ?? "", "refused": "profile-locked", "trust_rejected": false])
+    }
+
     // MARK: - host rows
 
     /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired.

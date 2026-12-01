@@ -650,8 +650,8 @@ pub unsafe extern "C" fn punktfunk_console_text(c: *const PunktfunkConsole, utf8
 }
 
 /// Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed,
-/// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval, 7 failed
-/// as `profile-locked` (`message` the host's sentence, empty when it said none).
+/// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval. A refusal
+/// the host typed goes as `PUNKTFUNK_CONSOLE_PUSH_DIAL_END`.
 ///
 /// # Safety
 /// `c` is live; `message` is NULL or a NUL-terminated string.
