@@ -25,8 +25,8 @@ pub enum Platform {
     /// its phone-sensor rows.
     WebOS,
     /// The browser client (`design/web-client.md`). Keyboard, mouse and pad like the desktop,
-    /// so it takes the desktop's glyphs and ring — but the page binds no live chords, so the
-    /// rows that name one describe the setting alone.
+    /// so it takes the desktop's glyphs and ring. The page binds core's [`Client::Web`]
+    /// shortcuts, key chords included.
     Web,
     /// The Apple clients' Metal host (`design/console-ui-element-layer.md` WP4): iPhone, iPad,
     /// Mac and Apple TV behind one shell. Touch and pads like Android, but the OS answers for
@@ -143,8 +143,8 @@ pub(crate) struct PlatformFacts {
     pub reduce_ui_backdrop_only: bool,
     /// The interface the console falls back to is a cursor shell, not a touch home.
     pub cursor_shell: bool,
-    /// The session binds the console's own chords (`Ctrl+Alt+Shift+…`).
-    pub chords: bool,
+    /// Its players have a keyboard at hand, so a settings hint may name a key chord.
+    pub keyboard_at_hand: bool,
     /// What a fresh install stores other than the shared defaults.
     pub fresh: fn(&mut Settings),
     /// A system keyboard here is Steam's, raised by `STEAM + X`.
@@ -196,7 +196,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: true,
+    keyboard_at_hand: true,
     fresh: |_| {},
     // The one desktop session whose own keyboard types is a Steam Deck's.
     steam_keyboard: true,
@@ -233,7 +233,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     },
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: false,
     fresh: |s| {
         s.pad_speaker = "off".into();
         s.mouse_mode = "desktop".into();
@@ -276,7 +276,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     // The compositor already hands a 1080p buffer.
     reduce_ui_backdrop_only: true,
     cursor_shell: true,
-    chords: false,
+    keyboard_at_hand: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -307,7 +307,7 @@ const WEB: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: true,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -345,7 +345,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: MAC,
     fresh: |s| {
         s.vsync = false;
         set_extra_bool(s, device_keys::SC2, false);
@@ -387,7 +387,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(true),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -419,7 +419,7 @@ const PS5: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),
@@ -451,7 +451,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     reduce_ui: ByFlag::both(false),
     reduce_ui_backdrop_only: false,
     cursor_shell: false,
-    chords: false,
+    keyboard_at_hand: false,
     fresh: |_| {},
     steam_keyboard: false,
     back_button: ByFlag::both(true),

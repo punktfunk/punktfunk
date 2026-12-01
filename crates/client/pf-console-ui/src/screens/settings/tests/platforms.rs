@@ -44,7 +44,10 @@ fn in_ctx(ask: impl Fn(&mut Ctx) -> String) -> impl Fn(Platform) -> String {
 }
 
 /// Which of `sentences` `id`'s explainer shows, by its name in the table.
-fn hint(id: RowId, sentences: [(&'static str, String); 2]) -> impl Fn(Platform) -> String {
+fn hint<const N: usize>(
+    id: RowId,
+    sentences: [(&'static str, String); N],
+) -> impl Fn(Platform) -> String {
     in_ctx(move |ctx| {
         let shown = detail(id, ctx);
         let named = sentences.iter().find(|(_, s)| *s == shown);
@@ -72,6 +75,19 @@ fn every_platform_answers_as_pinned() {
         }
     };
     let reduce = |fallback_ui| move |p| yes(reduce_ui_res(&Settings::default(), p, fallback_ui));
+    // A row's own sentence, then the one that names `keys`.
+    type Keyed = (&'static str, fn(&str) -> String);
+    let mouse: Keyed = (m::player_mouse_mode_hint(), |k| {
+        m::player_mouse_mode_keys_hint(k)
+    });
+    let stats: Keyed = (m::player_stats_verbosity_hint(), |k| {
+        m::player_stats_verbosity_cycle_hint(k)
+    });
+    let mic: Keyed = (m::player_mic_enabled_hint(), |k| {
+        m::player_mic_enabled_keys_hint(k)
+    });
+    let keyed = |(hint, more): Keyed, keys: &str| format!("{hint} {}", more(keys));
+    let opens = |keys: &str| console::console_player_overlay_actions_hint(keys);
     let got = [
         row("rows like", |p| {
             let own = offered(p);
@@ -178,20 +194,15 @@ fn every_platform_answers_as_pinned() {
             s.extra.remove(device_keys::SC2);
             yes(s == shared)
         }),
+        // A hint names a key chord ("key", a Mac's "mac-key"), a pad chord, or none.
         row(
             "mouse hint",
             hint(
                 RowId::Mouse,
                 [
-                    ("plain", m::player_mouse_mode_hint().into()),
-                    (
-                        "chord",
-                        format!(
-                            "{} {}",
-                            m::player_mouse_mode_hint(),
-                            m::player_mouse_mode_keys_hint("Ctrl+Alt+Shift+M")
-                        ),
-                    ),
+                    ("none", m::player_mouse_mode_hint().into()),
+                    ("key", keyed(mouse, "Ctrl+Alt+Shift+M")),
+                    ("mac-key", keyed(mouse, "Control+Option+Shift+M")),
                 ],
             ),
         ),
@@ -200,15 +211,35 @@ fn every_platform_answers_as_pinned() {
             hint(
                 RowId::Stats,
                 [
-                    ("plain", m::player_stats_verbosity_hint().into()),
-                    (
-                        "chord",
-                        format!(
-                            "{} {}",
-                            m::player_stats_verbosity_hint(),
-                            m::player_stats_verbosity_cycle_hint("Ctrl+Alt+Shift+S")
-                        ),
-                    ),
+                    ("none", m::player_stats_verbosity_hint().into()),
+                    ("key", keyed(stats, "Ctrl+Alt+Shift+S")),
+                    ("mac-key", keyed(stats, "Control+Option+Shift+S")),
+                    ("pad", keyed(stats, "Select + X")),
+                ],
+            ),
+        ),
+        row(
+            "mic hint",
+            hint(
+                RowId::Mic,
+                [
+                    ("none", m::player_mic_enabled_hint().into()),
+                    ("key", keyed(mic, "Ctrl+Alt+Shift+V")),
+                    ("mac-key", keyed(mic, "Control+Option+Shift+A")),
+                    ("pad", keyed(mic, "Select + Y")),
+                ],
+            ),
+        ),
+        row(
+            "quick actions hint",
+            hint(
+                RowId::QuickActions,
+                [
+                    ("none", m::player_overlay_actions_hint().into()),
+                    ("key", opens("Ctrl+Alt+Shift+O")),
+                    ("pad", opens("Select + A")),
+                    ("ps5-pad", opens("Touchpad + Cross")),
+                    ("switch-pad", opens("Minus + A")),
                 ],
             ),
         ),
@@ -281,10 +312,11 @@ fn every_platform_answers_as_pinned() {
             yes(hints.iter().any(|h| h.key == steam))
         }),
     ];
-    let mac = if cfg!(target_os = "macos") {
-        "Mac"
+    // A Mac has a keyboard at hand; an iPhone, iPad or Apple TV build does not.
+    let (mac, mac_mouse, mac_stats, mac_mic) = if cfg!(target_os = "macos") {
+        ("Mac", "mac-key", "mac-key", "mac-key")
     } else {
-        "Apple"
+        ("Apple", "none", "pad", "none")
     };
     let all5 = "auto/hevc/h264/av1/pyrowave";
     let pads = "auto/xbox360/xboxone/dualsense/dualshock4/steamdeck/steamcontroller2";
@@ -314,8 +346,10 @@ fn every_platform_answers_as_pinned() {
         "fresh vsync: yes yes yes yes no yes yes yes".into(),
         "fresh sc2 capture: unset unset unset unset false unset unset unset".into(),
         "fresh otherwise shared: yes yes yes yes yes yes yes yes".into(),
-        "mouse hint: chord plain plain plain plain plain plain plain".into(),
-        "stats hint: chord plain plain plain plain plain plain plain".into(),
+        format!("mouse hint: key none none key {mac_mouse} none none none"),
+        format!("stats hint: key pad none key {mac_stats} none none none"),
+        format!("mic hint: key pad none key {mac_mic} none none none"),
+        "quick actions hint: pad pad pad pad pad pad ps5-pad switch-pad".into(),
         "console off hint: touch touch cursor touch touch touch touch touch".into(),
         "console mode hint: touch touch cursor touch touch touch touch touch".into(),
         "reduce hint: resolution resolution backdrop resolution resolution resolution \

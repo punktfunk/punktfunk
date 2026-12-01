@@ -1942,13 +1942,24 @@ fn row_enabled(id: RowId, s: &pf_client_core::trust::Settings) -> bool {
     }
 }
 
-/// One-line explainer. Platform so Android is not taught desktop-only chords. A button or
-/// chord is data filled into its own sentence, after the hint; a button is named as the
-/// frame's legend draws it.
+/// One-line explainer. A button or chord is data filled into its own sentence, after the hint.
+/// A button is named as the frame's legend draws it; a chord is the one the player's bindings
+/// give the action on this platform, a key chord only where a keyboard is at hand. A hint
+/// whose action is bound on neither device has no chord.
 pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
     use crate::glyphs::{button_name, GlyphStyle, HintKey};
+    use pf_client_core::overlay_actions::SlotId;
+    use pf_client_core::shortcuts::{Action, Device};
     let facts = ctx.device.platform.facts();
     let two = |hint: &str, more: String| -> Cow<'static, str> { format!("{hint} {more}").into() };
+    // The first of `devices` the action is bound on, as this platform names its keys.
+    let chord = |action: Action, devices: [Option<Device>; 2]| {
+        let list =
+            crate::screens::shortcuts::bindings(ctx.settings, facts.client, ctx.device.platform);
+        (devices.into_iter().flatten()).find_map(|d| list.hint_for(&action, d, facts.client))
+    };
+    let keys = facts.keyboard_at_hand.then_some(Device::Keyboard);
+    let keys_first = [keys, Some(Device::Pad)];
     match id {
         RowId::Resolution | RowId::CustomSize => m::player_resolution_hint().into(),
         RowId::Aspect => m::player_resolution_aspect_hint().into(),
@@ -1994,10 +2005,13 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         }
         RowId::AudioFormat => m::player_audio_format_hint().into(),
         RowId::KeepHostAudio => m::player_keep_host_audio_hint().into(),
-        RowId::Mic => two(
-            m::player_mic_enabled_hint(),
-            m::player_mic_enabled_keys_hint("Ctrl+Alt+Shift+V"),
-        ),
+        RowId::Mic => match chord(Action::Slot(SlotId::Mic), keys_first) {
+            Some(keys) => two(
+                m::player_mic_enabled_hint(),
+                m::player_mic_enabled_keys_hint(keys),
+            ),
+            None => m::player_mic_enabled_hint().into(),
+        },
         RowId::EchoCancel => m::player_echo_cancel_hint().into(),
         RowId::Screen => m::player_screen_hint().into(),
         RowId::SpatialAudio => m::player_spatial_audio_hint().into(),
@@ -2009,13 +2023,18 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::PadHaptics => m::player_pad_haptics_hint().into(),
         RowId::PadSpeaker => m::player_pad_speaker_hint().into(),
         RowId::Touch => m::player_touch_mode_hint().into(),
-        RowId::Mouse if facts.chords => two(
-            m::player_mouse_mode_hint(),
-            m::player_mouse_mode_keys_hint("Ctrl+Alt+Shift+M"),
-        ),
-        RowId::Mouse => m::player_mouse_mode_hint().into(),
+        RowId::Mouse => match chord(Action::Slot(SlotId::MouseMode), keys_first) {
+            Some(keys) => two(
+                m::player_mouse_mode_hint(),
+                m::player_mouse_mode_keys_hint(keys),
+            ),
+            None => m::player_mouse_mode_hint().into(),
+        },
         RowId::InvertScroll => m::player_invert_scroll_hint().into(),
-        RowId::QuickActions => console::console_player_overlay_actions_hint("Select+A").into(),
+        RowId::QuickActions => match chord(Action::Ring, [Some(Device::Pad), keys]) {
+            Some(keys) => console::console_player_overlay_actions_hint(keys).into(),
+            None => m::player_overlay_actions_hint().into(),
+        },
         RowId::ShortcutsPage => m::player_shortcuts_hint().into(),
         RowId::InhibitShortcuts => {
             m::player_inhibit_shortcuts_hint("Alt+Tab, Super, \u{2026}").into()
@@ -2029,11 +2048,13 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::ReduceUiResolution => m::player_reduce_ui_resolution_hint().into(),
         RowId::LibraryView => m::player_library_view_hint().into(),
         RowId::StartIn => m::player_start_in_hint().into(),
-        RowId::Stats if facts.chords => two(
-            m::player_stats_verbosity_hint(),
-            m::player_stats_verbosity_cycle_hint("Ctrl+Alt+Shift+S"),
-        ),
-        RowId::Stats => m::player_stats_verbosity_hint().into(),
+        RowId::Stats => match chord(Action::Slot(SlotId::Stats), keys_first) {
+            Some(keys) => two(
+                m::player_stats_verbosity_hint(),
+                m::player_stats_verbosity_cycle_hint(keys),
+            ),
+            None => m::player_stats_verbosity_hint().into(),
+        },
         RowId::AdvancedStats => two(
             m::player_advanced_stats_hint(),
             m::player_advanced_stats_docs_hint("docs.punktfunk.unom.io/docs/stats"),

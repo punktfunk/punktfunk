@@ -48,7 +48,7 @@ fn game_mode(platform: Platform) -> bool {
 }
 
 /// The bindings `s` streams with: its blob, or this client's defaults.
-fn bindings(s: &Settings, client: Client, platform: Platform) -> Shortcuts {
+pub(crate) fn bindings(s: &Settings, client: Client, platform: Platform) -> Shortcuts {
     resolve(&s.shortcuts, client, game_mode(platform), &s.guide_gesture)
 }
 
