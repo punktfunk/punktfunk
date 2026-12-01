@@ -1153,23 +1153,11 @@ fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChi
     }
 }
 
-/// The shared status for a saved card ([`Status::of`], from what the row carries). Home never
-/// draws over a stream, so there is no session phase.
+/// The shared status for a saved card ([`Status::from_parts`]), from what the row carries.
+/// Home never draws over a stream, so there is no session phase. The row's `paired` stands
+/// for the pin: the console has no first-use trust, so a card that is not paired pairs on OK.
 fn host_status(h: &HostRow) -> Status {
-    if !h.online {
-        match h.wakes_on_ok() && !h.local {
-            true => Status::OfflineWakes,
-            false => Status::Offline,
-        }
-    } else if !h.paired {
-        Status::NotPaired
-    } else if !h.running.is_empty() {
-        Status::Playing(h.running.clone())
-    } else if h.local {
-        Status::Here
-    } else {
-        Status::Online
-    }
+    Status::from_parts(h.online, h.paired, h.wakes_on_ok(), &h.running, h.local)
 }
 
 /// A card's badge state: a found host's is an outline, a saved one's its status's.
