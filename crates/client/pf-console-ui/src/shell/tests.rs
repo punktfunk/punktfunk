@@ -2178,6 +2178,67 @@ fn glyphs_draw_through_the_one_weight() {
     );
 }
 
+/// Every layer takes `theme::layer_flags`. A 10-bit surface has two bits of alpha, and a
+/// layer that inherits that colour type fades in four steps.
+#[test]
+fn layers_take_the_themes_flags() {
+    let per_file = |needle: &str| {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for hit in source_offenders(&[needle], &[]) {
+            let name = hit.split(':').next().unwrap_or_default().to_string();
+            *counts.entry(name).or_default() += 1;
+        }
+        counts
+    };
+    let raw = per_file(concat!(".save_", "layer("));
+    let flagged = per_file(concat!("layer_", "flags("));
+    let bare: Vec<_> = raw
+        .iter()
+        .filter(|(file, n)| flagged.get(*file).copied().unwrap_or(0) < **n)
+        .map(|(file, n)| format!("{file}: {n} layers"))
+        .collect();
+    assert!(
+        bare.is_empty(),
+        "these open a layer without `theme::layer_flags` — use `theme::save_layer_alpha`, \
+         or pass the flags:\n  {}",
+        bare.join("\n  ")
+    );
+    let alpha = source_offenders(&[concat!("canvas.save_", "layer_alpha")], &[]);
+    assert!(
+        alpha.is_empty(),
+        "Skia's own alpha layer takes no flags — use `theme::save_layer_alpha`:\n  {}",
+        alpha.join("\n  ")
+    );
+}
+
+/// No text is tracked: the console sets every label at the face's own spacing.
+#[test]
+fn no_text_is_letter_spaced() {
+    let needles = [concat!("letter_", "spacing")];
+    let offenders = source_offenders(&needles, &[]);
+    assert!(
+        offenders.is_empty(),
+        "these space their letters — the console tracks no text:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
+/// `theme.rs` builds the one font collection, so every label is set in the same faces.
+#[test]
+fn fonts_are_built_by_the_theme() {
+    let needles = [
+        concat!("Font", "Mgr::"),
+        concat!("Font", "Collection::"),
+        concat!("Typeface", "FontProvider::"),
+    ];
+    let offenders = source_offenders(&needles, &["theme.rs"]);
+    assert!(
+        offenders.is_empty(),
+        "these build fonts of their own — take `theme::Fonts`:\n  {}",
+        offenders.join("\n  ")
+    );
+}
+
 /// The console writes the GLOBAL bitrate and has no preset editor, so a measurement is only
 /// applicable when the tested host actually resolves bitrate from that layer. A preset that
 /// PINS one makes the answer read-only; a preset that inherits does not.
