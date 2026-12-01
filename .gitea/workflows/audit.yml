@@ -12,6 +12,8 @@
 #                   (@punktfunk/host), plugin-kit (@punktfunk/plugin-kit), docs-site (its
 #                   `overrides` lift the chains fumadocs and @unom/ui pull in, as web's do).
 #   * pnpm audit  → clients/decky (the Steam Deck plugin).
+#   * osv-scanner → what the store apps ship and no job above reads: the Android release runtime
+#                   classpath and the Apple Package.resolved, against the OSV database.
 #   * vendored-inventory → every `vendor/` tree has a CVE-watch row in
 #                   compliance/vendored-components.md.
 #   * cargo-about → license-allowlist gate over the host, driver and seat-keeper workspaces (about.toml `accepted`);
@@ -65,6 +67,9 @@ on:
       - 'sdk/bun.lock'
       - 'plugin-kit/bun.lock'
       - 'clients/decky/pnpm-lock.yaml'
+      - 'clients/android/app/gradle.lockfile'
+      - 'clients/android/kit/gradle.lockfile'
+      - 'clients/apple/Punktfunk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
       - 'compliance/about.toml'
       - 'compliance/deny.toml'
       - 'compliance/vendored-components.md'
@@ -181,6 +186,32 @@ jobs:
         run: |
           corepack enable
           pnpm audit --prod
+
+  # A Gradle lockfile also pins the lint and test tooling, which never reaches an APK. Only its
+  # `releaseRuntimeClasspath` lines are scanned: the `--prod` stance of pnpm-audit above.
+  osv-audit:
+    runs-on: ubuntu-24.04
+    container:
+      image: 192.168.1.58:5010/punktfunk-rust-ci:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned osv-scanner
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors -o /usr/local/bin/osv-scanner \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          echo 'fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  /usr/local/bin/osv-scanner' | sha256sum -c -
+          chmod 0755 /usr/local/bin/osv-scanner
+      # pipefail: a lockfile pair with no release classpath fails here instead of scanning nothing.
+      - name: osv-scanner (Android release runtime, Swift packages)
+        run: |
+          set -euo pipefail
+          grep -h releaseRuntimeClasspath \
+            clients/android/app/gradle.lockfile clients/android/kit/gradle.lockfile \
+            | sort -u > /tmp/gradle.lockfile
+          osv-scanner scan -L /tmp/gradle.lockfile \
+            -L clients/apple/Punktfunk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
   # The regression guard about.toml documents: fail if any crate in a shipped Rust workspace carries
   # a license outside the `accepted` allowlist (e.g. a copyleft dep silently entering the linked
