@@ -50,5 +50,5 @@ prior art, make clear it is an independent reimplementation, not a copy. The sam
 third party's code under a license incompatible with MIT/Apache.
 
 If you add a new third-party dependency, it must be permissive (MIT / Apache-2.0 / BSD / ISC / Zlib /
-Unicode-3.0 / etc.). `about.toml` holds the accepted-license allow-list; regenerate the attribution
+Unicode-3.0 / etc.). `compliance/about.toml` holds the accepted-license allow-list; regenerate the attribution
 file with `scripts/gen-third-party-notices.sh` when the dependency tree changes.

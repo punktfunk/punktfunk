@@ -66,8 +66,8 @@ on:
       - 'sdk/bun.lock'
       - 'plugin-kit/bun.lock'
       - 'clients/decky/pnpm-lock.yaml'
-      - 'about.toml'
-      - 'deny.toml'
+      - 'compliance/about.toml'
+      - 'compliance/deny.toml'
       - 'compliance/vendored-components.md'
       - 'ci/tsan.supp'
       - '.gitea/workflows/audit.yml'
@@ -227,9 +227,9 @@ jobs:
         run: |
           git config --global --add safe.directory "$PWD"
           command -v cargo-about >/dev/null 2>&1 || cargo install --locked cargo-about --version 0.9.1 --features cli
-          cargo about generate about.hbs --fail -o /dev/null
-          cargo about generate -m packaging/windows/drivers/Cargo.toml -c about.toml about.hbs --fail -o /dev/null
-          cargo about generate -m crates/host/pf-seat-keeper/Cargo.toml -c about.toml about.hbs --fail -o /dev/null
+          cargo about generate -c compliance/about.toml compliance/about.hbs --fail -o /dev/null
+          cargo about generate -m packaging/windows/drivers/Cargo.toml -c compliance/about.toml compliance/about.hbs --fail -o /dev/null
+          cargo about generate -m crates/host/pf-seat-keeper/Cargo.toml -c compliance/about.toml compliance/about.hbs --fail -o /dev/null
 
   # Where each crate comes from, which no job above checks: a registry or git repository that
   # deny.toml does not list fails.
@@ -264,7 +264,7 @@ jobs:
                    tools/hid-descriptor-dump/Cargo.toml \
                    crates/host/pf-seat-keeper/Cargo.toml \
                    fuzz/Cargo.toml; do
-            cargo deny --manifest-path "$m" --config deny.toml check bans sources
+            cargo deny --manifest-path "$m" --config compliance/deny.toml check bans sources
           done
 
   # ── Miri ─────────────────────────────────────────────────────────────────────────────────────

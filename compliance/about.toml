@@ -1,7 +1,7 @@
 # cargo-about config — full-fidelity third-party license harvest for CI.
 #
 #   cargo install cargo-about
-#   cargo about generate about.hbs > THIRD-PARTY-NOTICES.txt   # (or use scripts/gen-third-party-notices.sh)
+#   cargo about generate -c compliance/about.toml compliance/about.hbs > THIRD-PARTY-NOTICES.txt   # (or use scripts/gen-third-party-notices.sh)
 #
 # `accepted` is the allow-list of SPDX licenses permitted in the dependency tree. CI fails if a crate
 # carries anything not listed here — the regression guard against a copyleft dependency silently
