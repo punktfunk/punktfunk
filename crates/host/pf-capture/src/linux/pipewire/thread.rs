@@ -7,7 +7,7 @@ use super::offers::{
     hdr_modifier_offers, offer_pacing, packed_modifier_offers, planar_modifier_offer,
     probe_producer, DeviceModifiers, ProducerProbe,
 };
-use super::pacer::{wire_interval, Pacer, RawTimer, RequestListener, HEARTBEAT};
+use super::pacer::{grid_slack, wire_interval, Pacer, RawTimer, RequestListener, HEARTBEAT};
 use super::plan::{
     consumer_kind, resolved_capture_arm, ImportState, NegotiationPlan, PassthroughFallbacks,
 };
@@ -156,7 +156,10 @@ pub(super) fn pipewire_thread(
     // A driven producer paints only in cycles this stream starts; the pacer starts one per
     // request, no sooner than a wire interval after the last. Every entry point runs on this
     // thread. The stream pointer lands once the stream exists.
-    let pacer = lazy.then(|| Pacer::new(wire_interval(cfg.preferred, cfg.opts.stream_hz)));
+    let pacer = lazy.then(|| {
+        let interval = wire_interval(cfg.preferred, cfg.opts.stream_hz);
+        Pacer::new(interval, grid_slack(cfg.preferred, interval))
+    });
     let importer_exit = ClearImporter::hand_over(importer, &ends.importer);
     let data = listener_state(
         &cfg,
