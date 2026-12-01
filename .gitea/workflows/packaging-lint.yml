@@ -20,7 +20,6 @@ on:
       - 'crates/host/pf-host-config/src/listen.rs'
       - 'crates/host/pf-seats/src/model.rs'
       - 'crates/host/punktfunk-host/src/gamestream/mod.rs'
-      - 'data/platforms.json'
   workflow_dispatch:
 
 jobs:

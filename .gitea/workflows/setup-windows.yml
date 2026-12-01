@@ -15,7 +15,7 @@ on:
       - "crates/host/pf-paths/**"
       - "crates/host/pf-paths-win/**"
       - "crates/host/pf-host-config/**"
-      - "data/platforms.json"
+      - "packaging/platforms.json"
       - ".gitea/workflows/setup-windows.yml"
   pull_request:
     paths:
@@ -26,7 +26,7 @@ on:
       - "crates/host/pf-paths/**"
       - "crates/host/pf-paths-win/**"
       - "crates/host/pf-host-config/**"
-      - "data/platforms.json"
+      - "packaging/platforms.json"
       - ".gitea/workflows/setup-windows.yml"
 
 env:

@@ -33,7 +33,7 @@ deb, rpm or pacman scriptlet restarts none: the helper does, once the host is un
 The ports a firewall opener opens are the ports the host binds: the constants in pf-host-config's
 listen.rs, pf-seats' model.rs and the host's gamestream/mod.rs, and the console unit's PORT with
 the plugin origin one above it. Each firewalld service, ufw profile and NixOS list opens exactly
-those, and data/platforms.json, the docs' table, states no other.
+those, and packaging/platforms.json, the docs' table, states no other.
 
 Windows PowerShell 5.1 reads a script in the box's ANSI codepage, so the scripts an installer runs
 are ASCII. windows-host.yml's gate names them and runs on a push; this holds the same list on a
@@ -134,7 +134,7 @@ UFW = "packaging/linux/punktfunk.ufw"
 # Tells an open firewall which port its stored rule lacks, by number.
 PORT_HINTS = ["packaging/linux/post-install.sh"]
 # The port table the docs and the website render.
-PLATFORMS = "data/platforms.json"
+PLATFORMS = "packaging/platforms.json"
 # Scripts that tell a moved management port from the default, by the default's number.
 MGMT_DEFAULT = ["packaging/linux/omarchy/punktfunk-omarchy", "scripts/steamdeck/lib.sh"]
 LOCALE_GATE = ".gitea/workflows/windows-host.yml"

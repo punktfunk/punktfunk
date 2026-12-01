@@ -12,7 +12,7 @@ export function getMDXComponents(components?: MDXComponents) {
     BitrateCalculator,
     // What a ```mermaid fence compiles to (source.config.ts); never written by hand.
     Diagram,
-    // Install commands / port table quoted from data/platforms.json: <Install platform="debian" />, <Ports />
+    // Install commands / port table quoted from packaging/platforms.json: <Install platform="debian" />, <Ports />
     Install,
     Installer,
     Ports,

@@ -39,7 +39,7 @@ classify() {
                 crates/*|tools/*|clients/cli/*|clients/linux/*|clients/probe/*|clients/session/*|\
                 clients/shared/*|clients/android/native/*|clients/apple/native/*|include/*|\
                 api/openapi.json|l10n/*|\
-                data/platforms.json|ci/rust-ci.Dockerfile|web/src/lib/command-execution.ts|\
+                packaging/platforms.json|ci/rust-ci.Dockerfile|web/src/lib/command-execution.ts|\
                 web/project.inlang/settings.json|\
                 scripts/ci/ensure-sccache.sh|scripts/ci/install-retrying-curl.sh|\
                 scripts/ci/check-installer-behavior.sh|scripts/ci/check-install-defaults.sh|\
@@ -214,7 +214,7 @@ self_test() {
         'rust=true rust_arm64=false web=true docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check l10n-client 'l10n/messages/client/en.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
-    check platforms 'data/platforms.json' \
+    check platforms 'packaging/platforms.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workflow '.gitea/workflows/ci.yml' \
         'rust=true rust_arm64=true web=true docs_site=true sdk_plugin_kit=true decky_typecheck=true'

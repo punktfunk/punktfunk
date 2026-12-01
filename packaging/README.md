@@ -2,9 +2,8 @@
 
 How each shipped artifact is built and published. **Installing** Punktfunk is
 [the docs site](https://docs.punktfunk.unom.io/docs/install)'s job — it generates every install
-command from the canonical [`data/platforms.json`](../data/platforms.json), so a fourth copy
-here would be the one that
-drifts. These files are the maintainer's half: what CI runs, how each package is signed, and the
+command from the canonical [`platforms.json`](platforms.json), so a fourth copy here would be the one
+that drifts. These files are the maintainer's half: what CI runs, how each package is signed, and the
 traps in each ecosystem.
 
 | Directory | Ships | Built by |
