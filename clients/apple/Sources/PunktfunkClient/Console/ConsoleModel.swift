@@ -564,7 +564,6 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         let addr = a["addr"] as? String ?? ""
         let port = UInt16(a["port"] as? Int ?? 0)
         let preset: PresetSelection = (a["preset"] as? String).map { .preset($0) } ?? .inherit
-        let requestAccess = a["request_access"] as? Bool ?? false
         let profile = ConnectFlow.ProfileChoice.send(
             a["profile"] as? String, unlock: unlock,
             console: ConnectFlow.ConsoleDial(
@@ -575,17 +574,11 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         guard let host = host(fp: fp, addr: addr, port: port) else {
             // Not saved yet: the row came from an advert, so dial it as a discovery does.
             if let found = discovery.hosts.first(where: { $0.host == addr && $0.port == port }) {
-                if requestAccess {
-                    actions.requestAccessDiscovered(found)
-                } else {
-                    actions.connectDiscovered(found)
-                }
+                actions.connectDiscovered(found)
             }
             return
         }
-        if requestAccess {
-            actions.requestAccess(host)
-        } else if let title = a["launch"] as? String {
+        if let title = a["launch"] as? String {
             actions.launchTitle(LibraryTarget(host: host, preset: preset), title, profile)
         } else {
             actions.connect(host, preset, profile)
