@@ -118,117 +118,38 @@ pub struct SettingsOverlay {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// Hands `$m` the overlay's field names: first those that `apply`, `clear`, `pin` and
+/// `overrides` treat alike, then after `;` the two that `apply` and `pin` treat by hand.
+macro_rules! overlay_fields {
+    ($m:ident) => {
+        $m! {
+            width height refresh_hz match_window bitrate_kbps pyrowave_bpp render_scale video_fit
+            screens codec hdr_enabled enable_444 ten_bit_sdr compositor audio_channels
+            audio_format keep_host_audio mic_enabled echo_cancel touch_mode mouse_mode
+            invert_scroll overlay_actions shortcuts inhibit_shortcuts gamepad gamepad_forwarding
+            system_buttons guide_gesture fullscreen_on_stream present_priority smooth_buffer vsync
+            allow_vrr; host_screen stats_verbosity
+        }
+    };
+}
+
 impl SettingsOverlay {
     pub fn apply(&self, base: &Settings) -> Settings {
         let mut s = base.clone();
-        if let Some(v) = self.width {
-            s.width = v;
+        macro_rules! copy {
+            ($($f:ident)*; $($_by_hand:ident)*) => {
+                $(if let Some(v) = &self.$f {
+                    s.$f = v.clone();
+                })*
+            };
         }
-        if let Some(v) = self.height {
-            s.height = v;
-        }
-        if let Some(v) = self.refresh_hz {
-            s.refresh_hz = v;
-        }
-        if let Some(v) = self.match_window {
-            s.match_window = v;
-        }
-        if let Some(v) = self.bitrate_kbps {
-            s.bitrate_kbps = v;
-        }
-        if let Some(v) = self.pyrowave_bpp {
-            s.pyrowave_bpp = v;
-        }
-        if let Some(v) = self.render_scale {
-            s.render_scale = v;
-        }
-        if let Some(v) = &self.video_fit {
-            s.video_fit = v.clone();
-        }
-        if let Some(v) = &self.screens {
-            s.screens = v.clone();
-        }
+        overlay_fields!(copy);
         if let Some(v) = &self.host_screen {
             s.host_screen = v.clone();
-        }
-        if let Some(v) = &self.codec {
-            s.codec = v.clone();
-        }
-        if let Some(v) = self.hdr_enabled {
-            s.hdr_enabled = v;
-        }
-        if let Some(v) = self.enable_444 {
-            s.enable_444 = v;
-        }
-        if let Some(v) = self.ten_bit_sdr {
-            s.ten_bit_sdr = v;
-        }
-        if let Some(v) = &self.compositor {
-            s.compositor = v.clone();
-        }
-        if let Some(v) = self.audio_channels {
-            s.audio_channels = v;
-        }
-        if let Some(v) = &self.audio_format {
-            s.audio_format = v.clone();
-        }
-        if let Some(v) = self.keep_host_audio {
-            s.keep_host_audio = v;
-        }
-        if let Some(v) = self.mic_enabled {
-            s.mic_enabled = v;
-        }
-        if let Some(v) = self.echo_cancel {
-            s.echo_cancel = v;
-        }
-        if let Some(v) = &self.touch_mode {
-            s.touch_mode = v.clone();
-        }
-        if let Some(v) = &self.mouse_mode {
-            s.mouse_mode = v.clone();
-        }
-        if let Some(v) = self.invert_scroll {
-            s.invert_scroll = v;
-        }
-        if let Some(v) = &self.overlay_actions {
-            s.overlay_actions = v.clone();
-        }
-        if let Some(v) = &self.shortcuts {
-            s.shortcuts = v.clone();
-        }
-        if let Some(v) = self.inhibit_shortcuts {
-            s.inhibit_shortcuts = v;
-        }
-        if let Some(v) = &self.gamepad {
-            s.gamepad = v.clone();
-        }
-        if let Some(v) = self.gamepad_forwarding {
-            s.gamepad_forwarding = v;
-        }
-        if let Some(v) = &self.system_buttons {
-            s.system_buttons = v.clone();
-        }
-        if let Some(v) = &self.guide_gesture {
-            s.guide_gesture = v.clone();
         }
         if let Some(v) = self.stats_verbosity {
             // Through the setter so the legacy `show_stats` bool stays coherent.
             s.set_stats_verbosity(v);
-        }
-        if let Some(v) = self.fullscreen_on_stream {
-            s.fullscreen_on_stream = v;
-        }
-        if let Some(v) = &self.present_priority {
-            s.present_priority = v.clone();
-        }
-        if let Some(v) = self.smooth_buffer {
-            s.smooth_buffer = v;
-        }
-        if let Some(v) = self.vsync {
-            s.vsync = v;
-        }
-        if let Some(v) = self.allow_vrr {
-            s.allow_vrr = v;
         }
         s
     }
@@ -236,50 +157,21 @@ impl SettingsOverlay {
     /// Drop one override by serialised field name. `resolution` is the alias
     /// for the width/height/match-window tri-state one control drives.
     pub fn clear(&mut self, field: &str) -> bool {
-        match field {
-            "resolution" => {
-                self.width = None;
-                self.height = None;
-                self.match_window = None;
-            }
-            "width" => self.width = None,
-            "height" => self.height = None,
-            "refresh_hz" => self.refresh_hz = None,
-            "match_window" => self.match_window = None,
-            "bitrate_kbps" => self.bitrate_kbps = None,
-            "pyrowave_bpp" => self.pyrowave_bpp = None,
-            "render_scale" => self.render_scale = None,
-            "video_fit" => self.video_fit = None,
-            "screens" => self.screens = None,
-            "host_screen" => self.host_screen = None,
-            "codec" => self.codec = None,
-            "hdr_enabled" => self.hdr_enabled = None,
-            "enable_444" => self.enable_444 = None,
-            "ten_bit_sdr" => self.ten_bit_sdr = None,
-            "compositor" => self.compositor = None,
-            "audio_channels" => self.audio_channels = None,
-            "audio_format" => self.audio_format = None,
-            "keep_host_audio" => self.keep_host_audio = None,
-            "mic_enabled" => self.mic_enabled = None,
-            "echo_cancel" => self.echo_cancel = None,
-            "touch_mode" => self.touch_mode = None,
-            "mouse_mode" => self.mouse_mode = None,
-            "invert_scroll" => self.invert_scroll = None,
-            "overlay_actions" => self.overlay_actions = None,
-            "shortcuts" => self.shortcuts = None,
-            "inhibit_shortcuts" => self.inhibit_shortcuts = None,
-            "gamepad" => self.gamepad = None,
-            "gamepad_forwarding" => self.gamepad_forwarding = None,
-            "system_buttons" => self.system_buttons = None,
-            "guide_gesture" => self.guide_gesture = None,
-            "stats_verbosity" => self.stats_verbosity = None,
-            "fullscreen_on_stream" => self.fullscreen_on_stream = None,
-            "present_priority" => self.present_priority = None,
-            "smooth_buffer" => self.smooth_buffer = None,
-            "vsync" => self.vsync = None,
-            "allow_vrr" => self.allow_vrr = None,
-            _ => return false,
+        macro_rules! clear {
+            ($($f:ident)*; $($h:ident)*) => {
+                match field {
+                    "resolution" => {
+                        self.width = None;
+                        self.height = None;
+                        self.match_window = None;
+                    }
+                    $(stringify!($f) => self.$f = None,)*
+                    $(stringify!($h) => self.$h = None,)*
+                    _ => return false,
+                }
+            };
         }
+        overlay_fields!(clear);
         true
     }
 
@@ -288,99 +180,42 @@ impl SettingsOverlay {
     /// pick, which is what no pin means. False for a name the overlay does not carry.
     pub fn pin(&mut self, field: &str, from: &Settings) -> bool {
         let s = from;
-        match field {
-            "resolution" => {
-                self.width = Some(s.width);
-                self.height = Some(s.height);
-                self.match_window = Some(s.match_window);
-            }
-            "width" => self.width = Some(s.width),
-            "height" => self.height = Some(s.height),
-            "refresh_hz" => self.refresh_hz = Some(s.refresh_hz),
-            "match_window" => self.match_window = Some(s.match_window),
-            "bitrate_kbps" => self.bitrate_kbps = Some(s.bitrate_kbps),
-            "pyrowave_bpp" => self.pyrowave_bpp = Some(s.pyrowave_bpp),
-            "render_scale" => self.render_scale = Some(s.render_scale),
-            "video_fit" => self.video_fit = Some(s.video_fit.clone()),
-            "screens" => self.screens = Some(s.screens.clone()),
-            "host_screen" => {
-                self.host_screen = Some(s.host_screen.clone()).filter(|v| !v.is_empty());
-            }
-            "codec" => self.codec = Some(s.codec.clone()),
-            "hdr_enabled" => self.hdr_enabled = Some(s.hdr_enabled),
-            "enable_444" => self.enable_444 = Some(s.enable_444),
-            "ten_bit_sdr" => self.ten_bit_sdr = Some(s.ten_bit_sdr),
-            "compositor" => self.compositor = Some(s.compositor.clone()),
-            "audio_channels" => self.audio_channels = Some(s.audio_channels),
-            "audio_format" => self.audio_format = Some(s.audio_format.clone()),
-            "keep_host_audio" => self.keep_host_audio = Some(s.keep_host_audio),
-            "mic_enabled" => self.mic_enabled = Some(s.mic_enabled),
-            "echo_cancel" => self.echo_cancel = Some(s.echo_cancel),
-            "touch_mode" => self.touch_mode = Some(s.touch_mode.clone()),
-            "mouse_mode" => self.mouse_mode = Some(s.mouse_mode.clone()),
-            "invert_scroll" => self.invert_scroll = Some(s.invert_scroll),
-            "overlay_actions" => self.overlay_actions = Some(s.overlay_actions.clone()),
-            "shortcuts" => self.shortcuts = Some(s.shortcuts.clone()),
-            "inhibit_shortcuts" => self.inhibit_shortcuts = Some(s.inhibit_shortcuts),
-            "gamepad" => self.gamepad = Some(s.gamepad.clone()),
-            "gamepad_forwarding" => self.gamepad_forwarding = Some(s.gamepad_forwarding),
-            "system_buttons" => self.system_buttons = Some(s.system_buttons.clone()),
-            "guide_gesture" => self.guide_gesture = Some(s.guide_gesture.clone()),
-            "stats_verbosity" => self.stats_verbosity = Some(s.stats_verbosity()),
-            "fullscreen_on_stream" => self.fullscreen_on_stream = Some(s.fullscreen_on_stream),
-            "present_priority" => self.present_priority = Some(s.present_priority.clone()),
-            "smooth_buffer" => self.smooth_buffer = Some(s.smooth_buffer),
-            "vsync" => self.vsync = Some(s.vsync),
-            "allow_vrr" => self.allow_vrr = Some(s.allow_vrr),
-            _ => return false,
+        macro_rules! pin {
+            ($($f:ident)*; $($_by_hand:ident)*) => {
+                match field {
+                    "resolution" => {
+                        self.width = Some(s.width);
+                        self.height = Some(s.height);
+                        self.match_window = Some(s.match_window);
+                    }
+                    "host_screen" => {
+                        self.host_screen = Some(s.host_screen.clone()).filter(|v| !v.is_empty());
+                    }
+                    "stats_verbosity" => self.stats_verbosity = Some(s.stats_verbosity()),
+                    $(stringify!($f) => self.$f = Some(s.$f.clone()),)*
+                    _ => return false,
+                }
+            };
         }
+        overlay_fields!(pin);
         true
     }
 
     /// Whether this overlay holds a value for `field`, by the names [`Self::clear`] takes.
     pub fn overrides(&self, field: &str) -> bool {
-        match field {
-            "resolution" => {
-                self.width.is_some() || self.height.is_some() || self.match_window.is_some()
-            }
-            "width" => self.width.is_some(),
-            "height" => self.height.is_some(),
-            "refresh_hz" => self.refresh_hz.is_some(),
-            "match_window" => self.match_window.is_some(),
-            "bitrate_kbps" => self.bitrate_kbps.is_some(),
-            "pyrowave_bpp" => self.pyrowave_bpp.is_some(),
-            "render_scale" => self.render_scale.is_some(),
-            "video_fit" => self.video_fit.is_some(),
-            "screens" => self.screens.is_some(),
-            "host_screen" => self.host_screen.is_some(),
-            "codec" => self.codec.is_some(),
-            "hdr_enabled" => self.hdr_enabled.is_some(),
-            "enable_444" => self.enable_444.is_some(),
-            "ten_bit_sdr" => self.ten_bit_sdr.is_some(),
-            "compositor" => self.compositor.is_some(),
-            "audio_channels" => self.audio_channels.is_some(),
-            "audio_format" => self.audio_format.is_some(),
-            "keep_host_audio" => self.keep_host_audio.is_some(),
-            "mic_enabled" => self.mic_enabled.is_some(),
-            "echo_cancel" => self.echo_cancel.is_some(),
-            "touch_mode" => self.touch_mode.is_some(),
-            "mouse_mode" => self.mouse_mode.is_some(),
-            "invert_scroll" => self.invert_scroll.is_some(),
-            "overlay_actions" => self.overlay_actions.is_some(),
-            "shortcuts" => self.shortcuts.is_some(),
-            "inhibit_shortcuts" => self.inhibit_shortcuts.is_some(),
-            "gamepad" => self.gamepad.is_some(),
-            "gamepad_forwarding" => self.gamepad_forwarding.is_some(),
-            "system_buttons" => self.system_buttons.is_some(),
-            "guide_gesture" => self.guide_gesture.is_some(),
-            "stats_verbosity" => self.stats_verbosity.is_some(),
-            "fullscreen_on_stream" => self.fullscreen_on_stream.is_some(),
-            "present_priority" => self.present_priority.is_some(),
-            "smooth_buffer" => self.smooth_buffer.is_some(),
-            "vsync" => self.vsync.is_some(),
-            "allow_vrr" => self.allow_vrr.is_some(),
-            _ => false,
+        macro_rules! overrides {
+            ($($f:ident)*; $($h:ident)*) => {
+                match field {
+                    "resolution" => {
+                        self.width.is_some() || self.height.is_some() || self.match_window.is_some()
+                    }
+                    $(stringify!($f) => self.$f.is_some(),)*
+                    $(stringify!($h) => self.$h.is_some(),)*
+                    _ => false,
+                }
+            };
         }
+        overlay_fields!(overrides)
     }
 
     /// True when nothing is overridden. Unknown-key carry-through counts:
