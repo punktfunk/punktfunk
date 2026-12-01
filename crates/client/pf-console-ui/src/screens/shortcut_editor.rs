@@ -17,7 +17,7 @@ use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use crate::widgets::{permits, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
-    chord_chip, key_legend, Chord, OverlayConfig, Shortcut, CHORD_MODIFIERS, KEY_GRID,
+    chord_chip, key_legend, OverlayConfig, Shortcut, ShortcutDraft, CHORD_MODIFIERS, KEY_GRID,
 };
 use pf_l10n::client as c;
 use pf_l10n::console as con;
@@ -32,31 +32,15 @@ const ROW_MODS: usize = 2;
 const ROW_SAVE: usize = ROW_MODS + CHORD_MODIFIERS.len();
 const ROW_REMOVE: usize = ROW_SAVE + 1;
 
-pub(crate) struct Draft {
-    pub id: Option<String>,
-    pub label: String,
-    pub chord: Chord,
-}
-
-impl Draft {
-    fn of(sc: Option<&Shortcut>) -> Draft {
-        Draft {
-            id: sc.map(|sc| sc.id.clone()),
-            label: sc.map(|sc| sc.label.clone()).unwrap_or_default(),
-            chord: sc.map(|sc| Chord::parse(&sc.keys)).unwrap_or_default(),
-        }
-    }
-
-    fn row_count(&self) -> usize {
-        if self.id.is_some() {
-            ROW_REMOVE + 1
-        } else {
-            ROW_SAVE + 1
-        }
+fn row_count(d: &ShortcutDraft) -> usize {
+    if d.id.is_some() {
+        ROW_REMOVE + 1
+    } else {
+        ROW_SAVE + 1
     }
 }
 
-fn rows(d: &Draft, typing: bool, picking: bool) -> Vec<RowSpec> {
+fn rows(d: &ShortcutDraft, typing: bool, picking: bool) -> Vec<RowSpec> {
     let mut v = Vec::with_capacity(ROW_REMOVE + 1);
     let mut name = RowSpec::field(
         c::ring_shortcut_name(),
@@ -100,7 +84,7 @@ fn rows(d: &Draft, typing: bool, picking: bool) -> Vec<RowSpec> {
 }
 
 /// Pure upsert, so tests drive the blob without a store.
-fn apply_draft(cfg: &mut OverlayConfig, d: &Draft) {
+fn apply_draft(cfg: &mut OverlayConfig, d: &ShortcutDraft) {
     cfg.upsert_shortcut(d.id.as_deref(), &d.label, d.chord.keys());
 }
 
@@ -328,7 +312,7 @@ impl KeyTray {
 }
 
 pub(crate) struct ShortcutEditorScreen {
-    draft: Draft,
+    draft: ShortcutDraft,
     scope: Scope,
     list: MenuList,
     /// The name's keyboard.
@@ -344,7 +328,7 @@ impl ShortcutEditorScreen {
         existing: Option<&Shortcut>,
         scope: Scope,
     ) -> ShortcutEditorScreen {
-        let draft = Draft::of(existing);
+        let draft = existing.map_or_else(ShortcutDraft::default, ShortcutDraft::of);
         let mut list = MenuList::new();
         list.jump_to(if draft.chord.keys().is_empty() {
             ROW_KEY
@@ -485,7 +469,7 @@ impl ScreenView for ShortcutEditorScreen {
             fx.pop();
             return None;
         }
-        let (msg, pulse) = self.list.menu(ev, self.draft.row_count());
+        let (msg, pulse) = self.list.menu(ev, row_count(&self.draft));
         match msg {
             ListMsg::Activate => self.activate(self.list.cursor, ctx, fx),
             ListMsg::Adjust(d) => self.adjust(self.list.cursor, d),
@@ -515,7 +499,7 @@ impl ScreenView for ShortcutEditorScreen {
             self.take_pick(msg);
             return true;
         }
-        let (msg, _) = self.list.pointer(p, self.draft.row_count());
+        let (msg, _) = self.list.pointer(p, row_count(&self.draft));
         match msg {
             ListMsg::Activate => {
                 self.activate(self.list.cursor, ctx, fx);
@@ -667,8 +651,10 @@ mod tests {
     #[test]
     fn a_new_shortcut_lands_in_the_blob_and_the_first_empty_slot() {
         let blob = r#"{"v":2,"ring":["end_stream",null,null,null,null,null]}"#;
-        let mut d = Draft::of(None);
-        d.label = "Task Manager".into();
+        let mut d = ShortcutDraft {
+            label: "Task Manager".into(),
+            ..ShortcutDraft::default()
+        };
         d.chord.mods[0] = true;
         d.chord.mods[2] = true;
         d.chord.key = Some("escape".into());
@@ -679,7 +665,7 @@ mod tests {
         assert_eq!(cfg.shortcuts[0].label, "Task Manager");
         assert_eq!(cfg.shortcuts[0].keys, vec!["ctrl", "shift", "escape"]);
         assert_eq!(cfg.ring[1], Some(SlotId::Shortcut("s1".into())));
-        let back = Draft::of(Some(&cfg.shortcuts[0]));
+        let back = ShortcutDraft::of(&cfg.shortcuts[0]);
         assert_eq!(back.id.as_deref(), Some("s1"));
         assert_eq!(back.chord.mods, [true, false, true, false]);
         assert_eq!(back.chord.key.as_deref(), Some("escape"));
@@ -690,7 +676,7 @@ mod tests {
 
     #[test]
     fn the_rows_follow_the_draft() {
-        let mut d = Draft::of(None);
+        let mut d = ShortcutDraft::default();
         let r = rows(&d, false, true);
         assert_eq!(r.len(), ROW_SAVE + 1);
         assert_eq!(r[ROW_NAME].header, Some("Shortcut"));
@@ -721,7 +707,7 @@ mod tests {
         assert_eq!(r[ROW_MODS + 1].value.as_deref(), Some("On"));
         assert!(r[ROW_SAVE].enabled);
         assert_eq!(r[ROW_REMOVE].label, "Remove key combination");
-        assert_eq!(d.row_count(), ROW_REMOVE + 1);
+        assert_eq!(row_count(&d), ROW_REMOVE + 1);
     }
 
     #[test]

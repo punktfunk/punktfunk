@@ -98,16 +98,6 @@ fn has_keyboard(client: Client, touchscreen: bool) -> bool {
     .any(|g| g.kind == Kind::Keyboard)
 }
 
-/// The second press an [`Press::Either`] row folds in, as `rows` pairs them: the next press of
-/// the same action on the same device.
-fn partner(list: &Shortcuts, i: usize) -> Option<usize> {
-    let b = &list.bindings[i];
-    (i + 1..list.bindings.len()).find(|&j| {
-        let o = &list.bindings[j];
-        o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
-    })
-}
-
 /// An action this device can't run: an id from a newer client, or a key combination that
 /// is gone from the dial.
 fn missing(action: &Action, cfg: &OverlayConfig) -> bool {
@@ -211,7 +201,7 @@ impl ShortcutsScreen {
                 let row = |b| binding_row(b, item.text().into_owned(), &cfg, self.client);
                 rows.push((Line::Binding(i), row(&list.bindings[i])));
                 // An Either row is two bindings; each gets its own row to open.
-                if let (Press::Either(..), Some(j)) = (item.keys, partner(&list, i)) {
+                if let (Press::Either(..), Some(j)) = (item.keys, list.partner(i)) {
                     rows.push((Line::Binding(j), row(&list.bindings[j])));
                 }
             }
