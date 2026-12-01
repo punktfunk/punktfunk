@@ -22,6 +22,9 @@ pub enum RowId {
     /// Last on the Presets tab: name a new preset, then edit it.
     NewPreset,
     Resolution,
+    /// Action row under Resolution: types a width, then a height. Shows the typed size while
+    /// one is stored.
+    CustomSize,
     /// The family of sizes the Resolution row steps through.
     Aspect,
     Refresh,
@@ -581,6 +584,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
         &[
             RowId::Aspect,
             RowId::Resolution,
+            RowId::CustomSize,
             RowId::Refresh,
             RowId::Codec,
             RowId::Bitrate,
@@ -1231,7 +1235,7 @@ pub(super) fn row_icon(id: RowId) -> &'static str {
         RowId::Aspect | RowId::RenderScale | RowId::Fullscreen | RowId::FullscreenMode => {
             "maximize"
         }
-        RowId::Resolution | RowId::ReduceUiResolution => "monitor",
+        RowId::Resolution | RowId::CustomSize | RowId::ReduceUiResolution => "monitor",
         RowId::Refresh | RowId::Vsync | RowId::AllowVrr => "refresh-cw",
         RowId::Bitrate
         | RowId::PyroWaveQuality
@@ -1412,6 +1416,14 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec 
         // The label is the tab's count; `SettingsScreen::spec` writes it in.
         RowId::AdvancedChanged => return RowSpec::action(String::new(), true),
         RowId::Licenses => return RowSpec::action(m::about_licenses(), true),
+        RowId::CustomSize => {
+            let s = &ctx.settings;
+            let typed = custom_size(s, &families(ctx.device.screen), ctx.device.platform);
+            return RowSpec {
+                value: typed.then(|| format!("{} × {}", s.width, s.height)),
+                ..RowSpec::action(m::player_resolution_custom_row(), true)
+            };
+        }
         RowId::ResetSettings => {
             return RowSpec {
                 danger: true,
@@ -1733,6 +1745,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec 
         | RowId::Controllers
         | RowId::AdvancedChanged
         | RowId::Licenses
+        | RowId::CustomSize
         | RowId::ResetSettings
         | RowId::QuickActions
         | RowId::ShortcutsPage
@@ -1777,7 +1790,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
     let platform = ctx.device.platform;
     let two = |hint: &str, more: String| -> Cow<'static, str> { format!("{hint} {more}").into() };
     match id {
-        RowId::Resolution => m::player_resolution_hint().into(),
+        RowId::Resolution | RowId::CustomSize => m::player_resolution_hint().into(),
         RowId::Aspect => m::player_resolution_aspect_hint().into(),
         RowId::Refresh => m::player_refresh_hz_hint().into(),
         RowId::RenderScale => m::player_render_scale_hint().into(),
@@ -2278,6 +2291,7 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
         | RowId::AdvancedChanged
         | RowId::ShortcutsPage
         | RowId::Licenses
+        | RowId::CustomSize
         | RowId::ResetSettings
         | RowId::QuickActions
         | RowId::LibrarySections

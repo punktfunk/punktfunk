@@ -3,7 +3,7 @@
 //! One row per setting, in the sections of [`TABS`], named in a strip of tabs over the
 //! list. Up from the first row, or B from any, reaches the sections; Left/Right there
 //! switch them, Down returns. Left/right steps the focused value (clamped); A cycles
-//! wrapping, except on Bitrate, where it types a rate; L1/R1 change section; B on the
+//! wrapping, except on Bitrate and Custom size, where it types; L1/R1 change section; B on the
 //! sections closes. Every change writes the
 //! store immediately so desktop shells round-trip the same file.
 //! Each section remembers its cursor. Presets lists the catalog and ends on New preset;
@@ -31,8 +31,8 @@ use rows::*;
 /// The explainer band under the rows, design units.
 const DETAIL_H: f64 = crate::widgets::FOOT_DETAIL_H;
 
-/// What the open typed field sets. A or Y opens it on Bitrate; Y on Resolution, for a width
-/// and then a height; Y on Render scale, for a percent.
+/// What the open typed field sets. A or Y opens it on Bitrate; A on Custom size or Y on
+/// Resolution, for a width and then a height; Y on Render scale, for a percent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Typing {
     Bitrate,
@@ -452,6 +452,16 @@ impl SettingsScreen {
                     ListMsg::None => pulse,
                 };
             }
+            RowId::CustomSize => {
+                return match msg {
+                    ListMsg::Activate => {
+                        self.typing = Some((Typing::Width, String::new()));
+                        Some(MenuPulse::Confirm)
+                    }
+                    ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
+                    ListMsg::None => pulse,
+                };
+            }
             // A remote has no Y: its OK types a rate, as a click does. PyroWave's quality is the
             // rate, so there OK flips Automatic and Fixed.
             RowId::Bitrate if matches!(msg, ListMsg::Activate) && !pyrowave_rate(ctx) => {
@@ -715,6 +725,10 @@ impl ScreenView for SettingsScreen {
                 ),
                 done(),
             ],
+            Some(RowId::CustomSize) => vec![
+                Hint::new(HintKey::Confirm, console::console_resolution_type_action()),
+                done(),
+            ],
             Some(RowId::Resolution) => vec![
                 adjust(),
                 Hint::new(
@@ -758,6 +772,11 @@ impl ScreenView for SettingsScreen {
         let mut rows: Vec<RowSpec> = ids.iter().map(|id| self.spec(*id, &ids, ctx)).collect();
         // Field-open: the row being typed shows the digits so far and the caret.
         if let Some((typing, text)) = self.typing.as_ref() {
+            // The size types into Custom size when that row opened the field.
+            let size_row = match ids.get(self.list.cursor) {
+                Some(RowId::CustomSize) => RowId::CustomSize,
+                _ => RowId::Resolution,
+            };
             let (row, value) = match typing {
                 Typing::Bitrate if text.is_empty() => {
                     (RowId::Bitrate, common::common_unit_mbits().into())
@@ -766,14 +785,13 @@ impl ScreenView for SettingsScreen {
                 Typing::Scale if text.is_empty() => (RowId::RenderScale, "%".into()),
                 Typing::Scale => (RowId::RenderScale, common::common_percent(text)),
                 Typing::Width if text.is_empty() => {
-                    (RowId::Resolution, client::player_resolution_width().into())
+                    (size_row, client::player_resolution_width().into())
                 }
-                Typing::Width => (RowId::Resolution, format!("{text} × \u{2026}")),
-                Typing::Height(w) if text.is_empty() => (
-                    RowId::Resolution,
-                    console::console_resolution_typing_height(w),
-                ),
-                Typing::Height(w) => (RowId::Resolution, format!("{w} × {text}")),
+                Typing::Width => (size_row, format!("{text} × \u{2026}")),
+                Typing::Height(w) if text.is_empty() => {
+                    (size_row, console::console_resolution_typing_height(w))
+                }
+                Typing::Height(w) => (size_row, format!("{w} × {text}")),
             };
             if let Some(i) = ids.iter().position(|id| *id == row) {
                 rows[i].value = Some(value);
