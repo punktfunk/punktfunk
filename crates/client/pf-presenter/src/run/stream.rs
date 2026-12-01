@@ -41,6 +41,7 @@ impl StreamState {
             cursor_chan: None,
             access: pf_client_core::access::SessionAccess::default(),
             session_notice: None,
+            launch_told: None,
             ending_game: None,
             host_notice: None,
             touch_mouse: crate::touch::SteamTouchMouse::new(in_gamescope()),
@@ -556,11 +557,14 @@ impl Shell {
                 }
                 SessionEvent::DecodeFacts(f) => st.facts = f,
                 SessionEvent::Notice(n) => {
-                    // The launch verdict's notice: a launch the host did not start ends the hold.
+                    // A new launch verdict the host started nothing on ends the hold, once.
                     let verdict = (st.connector.as_ref()).and_then(|c| c.launch_outcome());
-                    let refused = verdict.as_ref().and_then(launch_refusal);
-                    if let (true, Some(o)) = (refused.as_ref() == Some(&n), self.overlay.as_mut()) {
-                        o.session_phase(SessionPhase::LaunchRefused(&n));
+                    if verdict.is_some() && verdict != st.launch_told {
+                        st.launch_told = verdict;
+                        let line = st.launch_told.as_ref().and_then(launch_refusal);
+                        if let (Some(line), Some(o)) = (line, self.overlay.as_mut()) {
+                            o.session_phase(SessionPhase::LaunchRefused(&line));
+                        }
                     }
                     st.session_notice = Some((n, Instant::now()));
                 }
