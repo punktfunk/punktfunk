@@ -467,10 +467,14 @@ extension Shortcuts {
     }
 
     /// A button as the rows name it: Xbox positions with Select and Start and PlayStation
-    /// shoulders, or the DualSense's own names.
+    /// shoulders, or the DualSense's own names. Its four shapes are words, so they are
+    /// messages; a name printed on a pad stays as printed.
     public static func buttonLabel(_ bit: UInt32, dualsense: Bool = false) -> String {
         let ds: [UInt32: String] = [
-            0x1000: "Cross", 0x2000: "Circle", 0x4000: "Square", 0x8000: "Triangle",
+            0x1000: String(localized: L10n.padButtonCross),
+            0x2000: String(localized: L10n.padButtonCircle),
+            0x4000: String(localized: L10n.padButtonSquare),
+            0x8000: String(localized: L10n.padButtonTriangle),
             0x0010: "Options", 0x0020: "Create", 0x0400: "PS",
         ]
         if dualsense, let name = ds[bit] { return name }

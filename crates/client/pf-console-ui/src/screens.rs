@@ -11,6 +11,7 @@ pub(crate) mod collections;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
+pub(crate) mod key_combo_editor;
 pub(crate) mod library;
 pub(crate) mod licenses;
 
@@ -25,7 +26,6 @@ pub(crate) mod prompt;
 pub(crate) mod ring_editor;
 pub(crate) mod search;
 pub(crate) mod settings;
-pub(crate) mod shortcut_editor;
 pub(crate) mod shortcuts;
 pub(crate) mod unlock;
 
@@ -34,7 +34,7 @@ use crate::library::LibraryShared;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::theme::{Fonts, Frame};
-use crate::widgets::{Entry, Keyboard, ROW_H};
+use crate::widgets::{field_key, type_text, Entry, Keyboard, MenuList, ROW_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::{menu_nav::PadInfo, trust};
@@ -49,45 +49,122 @@ pub(crate) enum Bg {
     Form,
 }
 
-/// This device, from [`crate::shell::ConsoleOptions`]. Fixed for the shell's life but for
-/// `av1_ok` (the overlay corrects it before the first frame), `native_mode` (each frame) and
-/// `code` ([`crate::ConsoleShared::set_device_code`]).
-#[derive(Clone, Debug)]
+/// This device, as its host describes it. The bridge's create JSON carries it flattened, each
+/// field under its own key ([`crate::bridge::CreateOptions`]); a key left out reads as its
+/// field's default. Fixed for the shell's life but for `av1_ok` (the overlay corrects it
+/// before the first frame), `native_mode` (each frame) and `code`
+/// ([`crate::ConsoleShared::set_device_code`]).
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct Device {
+    /// Which settings rows exist. The host's constructor names it; the JSON never does.
+    #[serde(skip, default = "desktop")]
     pub platform: crate::platform::Platform,
-    /// This device's own screen ([`crate::shell::ConsoleOptions::screen`]).
+    /// This device's own screen, for the Aspect row: the JSON's `screen` and `safe_area`.
+    /// `None` where streams go to a window or a TV: only a panel of an unusual shape (a phone)
+    /// changes what the row offers.
+    #[serde(flatten, deserialize_with = "screen_keys")]
     pub screen: Option<crate::shell::DeviceScreen>,
     /// The mode a Native stream asks for here: the display the window is on, which the
     /// desktop overlay corrects each frame. `None` where nothing has said.
+    #[serde(skip)]
     pub native_mode: Option<punktfunk_core::Mode>,
-    /// The device's own keyboard types into an open field: Steam's on a Steam Deck, tvOS's
-    /// on an Apple TV ([`crate::shell::ConsoleOptions::system_keyboard`]).
+    /// The device's own keyboard types into every open field, so this shell never raises its
+    /// keyboard tray: Steam's on a Steam Deck, tvOS's on an Apple TV.
+    #[serde(default)]
     pub system_keyboard: bool,
-    /// A TV: no clipboard to copy to, no phone sensors ([`crate::shell::ConsoleOptions::tv`]).
+    /// A TV (Apple TV, Android TV): rows for a phone's sensors do nothing, nor do a clipboard's,
+    /// bar Android TV's shared clipboard.
+    #[serde(default)]
     pub tv: bool,
-    /// Windows in a room ([`crate::shell::ConsoleOptions::spatial`]): the spatial audio and
-    /// screen rows.
+    /// A headset whose windows stand in a room (Apple Vision Pro): its audio can be placed
+    /// there and its picture shown on more than a flat window.
+    #[serde(default)]
     pub spatial: bool,
-    /// Host has a fallback UI ([`crate::shell::ConsoleOptions::fallback_ui`]); gates the
-    /// console-off row.
+    /// The host has another interface when the console is off (a phone's touch shell), which
+    /// gates the console-off row. False on a desktop and a TV: "off" would strand the player.
+    #[serde(default)]
     pub fallback_ui: bool,
-    /// The host hides titles for this device ([`crate::shell::ConsoleOptions::hides`]).
+    /// The host answers [`ConsoleCmd::SetHidden`] and [`ConsoleCmd::FetchHidden`], so a title
+    /// offers Hide for me where the box says this device may. False offers it nowhere.
+    #[serde(default)]
     pub hides: bool,
-    /// This device decodes PyroWave ([`crate::shell::ConsoleOptions::pyrowave_ok`]).
-    /// False marks the codec row's PyroWave value unsupported.
+    /// This device decodes PyroWave, by the probe that gates the client's `CODEC_PYROWAVE`
+    /// advertisement. False marks the codec row's PyroWave value unsupported.
+    #[serde(default)]
     pub pyrowave_ok: bool,
-    /// This device decodes AV1 in hardware ([`crate::shell::ConsoleOptions::av1_ok`]).
-    /// False marks the codec row's AV1 value unsupported: the Hello never asks for it.
+    /// This device decodes AV1 in hardware, the answer that gates the client's `CODEC_AV1`
+    /// advertisement (`pf_client_core::video::av1_advertised`). False marks the codec row's AV1
+    /// value unsupported. Absent reads as true; a host that learns it late corrects it.
+    #[serde(default = "yes")]
     pub av1_ok: bool,
-    /// The display has no headroom for HDR ([`crate::shell::ConsoleOptions::hdr_no_headroom`]).
+    /// The display lists HDR10 and the OS lights nothing above SDR white, so an HDR stream
+    /// comes out darker than SDR. The HDR row then asks once before it turns on.
+    #[serde(default)]
     pub hdr_no_headroom: bool,
-    /// Name the host stores this client under when pairing.
+    /// The name the host stores this client under when pairing.
+    #[serde(rename = "device_name")]
     pub name: String,
-    /// This device's code ([`crate::shell::ConsoleOptions::device_code`]), shown while a
-    /// request waits for approval.
+    /// This device's code, as [`punktfunk_core::fp::device_code`] spells it, shown while a
+    /// request waits for approval; the host's web console shows the same one.
+    #[serde(rename = "device_code", default)]
     pub code: Option<String>,
-    /// The About row's version ([`crate::shell::ConsoleOptions::version`]).
+    /// The About row's version, verbatim. The default is this kit's own.
+    #[serde(skip, default = "kit_version")]
     pub version: String,
+}
+
+impl Default for Device {
+    /// What a host that says nothing describes, as the create JSON reads its absent keys: a
+    /// desktop that claims AV1 and nothing else.
+    fn default() -> Device {
+        Device {
+            platform: desktop(),
+            screen: None,
+            native_mode: None,
+            system_keyboard: false,
+            tv: false,
+            spatial: false,
+            fallback_ui: false,
+            hides: false,
+            pyrowave_ok: false,
+            av1_ok: yes(),
+            hdr_no_headroom: false,
+            name: String::new(),
+            code: None,
+            version: kit_version(),
+        }
+    }
+}
+
+fn desktop() -> crate::platform::Platform {
+    crate::platform::Platform::Desktop
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn kit_version() -> String {
+    crate::VERSION.into()
+}
+
+/// [`Device::screen`] from the create JSON's `screen` and `safe_area`, each a landscape
+/// `[w, h]`. A screen sent without a safe area is safe whole.
+fn screen_keys<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::shell::DeviceScreen>, D::Error> {
+    #[derive(serde::Deserialize)]
+    struct Keys {
+        #[serde(default)]
+        screen: Option<(u32, u32)>,
+        #[serde(default)]
+        safe_area: Option<(u32, u32)>,
+    }
+    let k = <Keys as serde::Deserialize>::deserialize(d)?;
+    Ok(k.screen.map(|full| crate::shell::DeviceScreen {
+        full,
+        safe: k.safe_area.unwrap_or(full),
+    }))
 }
 
 /// Per-event screen context. `settings` is mut — the settings screen persists in place.
@@ -127,24 +204,9 @@ impl Device {
 
 #[cfg(test)]
 impl Device {
-    /// A desktop that decodes everything, named `test`.
+    /// The desktop session's device ([`crate::shell::ConsoleOptions::desktop`]), named `test`.
     pub(crate) fn test() -> Device {
-        Device {
-            platform: crate::platform::Platform::Desktop,
-            screen: None,
-            native_mode: None,
-            system_keyboard: false,
-            tv: false,
-            spatial: false,
-            fallback_ui: false,
-            hides: true,
-            pyrowave_ok: true,
-            av1_ok: true,
-            hdr_no_headroom: false,
-            name: "test".into(),
-            code: None,
-            version: crate::VERSION.into(),
-        }
+        crate::shell::ConsoleOptions::desktop("test".into(), false).device
     }
 }
 
@@ -213,6 +275,9 @@ impl EditField {
         })
     }
 }
+
+/// Whether a text field takes a character after the text it holds.
+pub(crate) type Admits = fn(&str, char) -> bool;
 
 /// The keyboard of a screen's text field. Where the device's own keyboard types
 /// ([`Device::system_keyboard`]) the tray never rises and the pad only confirms or closes;
@@ -328,8 +393,7 @@ impl TextEntry {
             Hint::new(HintKey::Confirm, done),
             Hint::new(HintKey::Back, pf_l10n::common::common_done()),
         ];
-        // The one desktop session whose own keyboard types is a Steam Deck's.
-        if device.platform == crate::platform::Platform::Desktop {
+        if device.platform.facts().steam_keyboard {
             hints.insert(
                 0,
                 Hint::new(HintKey::Key("STEAM + X"), pf_l10n::client::ring_keyboard()),
@@ -348,9 +412,6 @@ pub(crate) struct ConnectIntent {
     /// Library title id; `None` streams the desktop.
     pub launch: Option<String>,
     pub title: String,
-    /// No-PIN delegated approval. The shell shows "waiting for approval" instead of
-    /// "connecting" and parks on a long budget until the host lets this client in.
-    pub request_access: bool,
     /// One-off preset for this launch; `None` keeps the host's default binding.
     pub preset: Option<String>,
     /// The profile id to play as: the host's remembered pick, or the picker's. `None` names
@@ -414,7 +475,6 @@ impl ConnectIntent {
                 Some(p) => format!("{subject} \u{b7} {}", p.name),
                 None => subject.to_string(),
             },
-            request_access: false,
             preset: h.pin.as_ref().map(|p| p.id.clone()),
             profile: h.remembered().map(|p| p.id.clone()),
             ask: ProfileAsk::of(h),
@@ -528,7 +588,7 @@ pub(crate) enum Screen {
     Players(players::PlayersScreen),
     /// In-stream ring, editing mode. Raised by the Quick actions settings row.
     RingEditor(Box<ring_editor::RingEditorScreen>),
-    ShortcutEditor(shortcut_editor::ShortcutEditorScreen),
+    KeyComboEditor(key_combo_editor::KeyComboEditorScreen),
     CardMenu(card_menu::CardMenu),
     /// The Games tab's sections: order and switches.
     Customize(library::CustomizeScreen),
@@ -589,30 +649,60 @@ pub(crate) trait ScreenView {
 
     fn title(&self) -> String;
 
+    /// The menu list this screen steps through now, when it has one.
+    fn list(&self) -> Option<&MenuList> {
+        None
+    }
+
     /// OK went down on a remote: what has focus dips now, before the release acts on it.
-    fn press(&mut self) {}
+    fn press(&mut self) {
+        if let Some(list) = self.list() {
+            list.dip();
+        }
+    }
 
     /// A finger drag, offered to what the screen scrolls: its menu list, or the library
     /// grid. `false` scrolls it by ticks, as on the carousels or over a keyboard tray.
-    fn pan(&mut self, _p: Pointer) -> bool {
-        false
+    fn pan(&mut self, p: Pointer) -> bool {
+        self.list().is_some_and(|list| list.pan(p))
     }
 
-    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
-    fn text_input(&mut self, _text: &str) {}
+    /// The open text field's text, and which character it takes after the text so far.
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        None
+    }
 
-    /// Raw key while a field is editing (Backspace repeats, Return = done).
-    /// Takes `ctx` because the settings screen commits the typed bitrate on close.
-    fn edit_key(&mut self, _key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        false
+    /// A hardware key closed the open field: what closing means here, from committing it to
+    /// moving on to the row that acts. Takes `ctx` because settings commits a typed bitrate.
+    fn closed(&mut self, _ctx: &mut Ctx) {}
+
+    /// SDL `TextInput` (hardware keyboards; Steam's keyboard under gamescope).
+    fn text_input(&mut self, typed: &str) {
+        if let Some((text, admits)) = self.field() {
+            type_text(text, typed, admits);
+        }
+    }
+
+    /// Raw key while a field is open: Backspace deletes, Return and Escape close it.
+    fn edit_key(&mut self, key: crate::input::Key, ctx: &mut Ctx) -> bool {
+        let Some((text, _)) = self.field() else {
+            return false;
+        };
+        let Some(entry) = field_key(key, text) else {
+            return false;
+        };
+        if entry != Entry::Stay {
+            self.closed(ctx);
+        }
+        true
     }
 
     /// A text field is open — the run loop keeps SDL text input started.
     fn editing(&self) -> bool {
-        false
+        self.edit_field().is_some()
     }
 
-    /// The field [`Self::editing`] has open.
+    /// The text field open on this screen, as a host's own keyboard sees it.
     fn edit_field(&self) -> Option<EditField> {
         None
     }
@@ -622,10 +712,11 @@ pub(crate) trait ScreenView {
         None
     }
 
-    /// What a screen reader should speak for whatever this screen has focused.
-    /// `None` where a screen does not answer: silence beats naming the wrong row.
+    /// What a screen reader should speak for whatever this screen has focused: by default its
+    /// list's focused row. `None` where a screen does not answer: silence beats naming the
+    /// wrong row.
     fn announcement(&self, _ctx: &Ctx) -> Option<String> {
-        None
+        self.list()?.spoken().map(str::to_owned)
     }
 }
 
@@ -641,7 +732,7 @@ impl Screen {
             Screen::BindPreset(s) => s,
             Screen::Players(s) => s,
             Screen::RingEditor(s) => &**s,
-            Screen::ShortcutEditor(s) => s,
+            Screen::KeyComboEditor(s) => s,
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,
@@ -673,7 +764,7 @@ impl Screen {
             Screen::BindPreset(s) => s,
             Screen::Players(s) => s,
             Screen::RingEditor(s) => &mut **s,
-            Screen::ShortcutEditor(s) => s,
+            Screen::KeyComboEditor(s) => s,
             Screen::CardMenu(s) => s,
             Screen::Customize(s) => s,
             Screen::Palette(s) => s,

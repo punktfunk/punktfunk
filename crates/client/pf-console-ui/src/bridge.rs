@@ -1,71 +1,43 @@
 //! The JSON a native host and the console exchange across a language boundary: what the host
-//! hands at create, the entry, pad and preset pushes, and the events it reads back. Android (JNI)
-//! and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A push that
-//! answers a command carries the command's `req` verbatim.
+//! hands at create, every model update it pushes ([`apply_push`]), and the events it reads back.
+//! Android (JNI) and Apple (C ABI) both speak it, so Kotlin and Swift encode one contract. A
+//! push that answers a command carries the command's `req` verbatim.
 
 use crate::screens::EditField;
 use crate::store::PresetEntry;
 use crate::{
-    Console, ConsoleEntry, ConsoleOptions, DeviceScreen, HostRow, Key, LibraryGame, LibraryPhase,
+    Console, ConsoleEntry, ConsoleOptions, Device, HostRow, Key, LibraryGame, LibraryPhase,
     Platform, RequestKey, SnapshotStore, Stale,
 };
+use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::reject::RejectReason;
 use std::sync::Arc;
 
 /// What the host hands the console at create.
 #[derive(serde::Deserialize)]
 pub struct CreateOptions {
-    pub device_name: String,
-    /// This device's code ([`ConsoleOptions::device_code`]). Absent shows none.
-    #[serde(default)]
-    pub device_code: Option<String>,
-    /// Skia's resource budget, bytes (the host sizes it from the device's memory class).
-    pub gpu_cache_bytes: usize,
-    /// Whether the touch shell exists as a fallback (phones/tablets; false on a TV) —
-    /// gates the console-off settings row. Absent means don't offer it.
-    #[serde(default)]
-    pub fallback_ui: bool,
-    /// A TV. Absent means a handheld or a desktop.
-    #[serde(default)]
-    pub tv: bool,
-    /// The browser host runs as a Samsung TV app, and fronts the shell as [`Platform::Tizen`]
-    /// rather than [`Platform::Web`]. Only that host sets it; the native hosts name their
-    /// platform in code.
+    /// This device, each of its facts a key of this object.
+    #[serde(flatten)]
+    pub device: Device,
+    /// The page runs as a Samsung TV app. This crate reads it nowhere: the browser host
+    /// reads it to pass [`Platform::Tizen`] or [`Platform::Web`] to [`Self::into_console`].
     #[serde(default)]
     pub tizen: bool,
-    /// The host's own keyboard types into every field (`edit_text` tells it which), so the
-    /// console never draws its tray: an Apple TV's, where iPhone typing works.
-    #[serde(default)]
-    pub system_keyboard: bool,
-    /// A Vision Pro: windows in a room ([`ConsoleOptions::spatial`]).
-    #[serde(default)]
-    pub spatial: bool,
-    /// Whether a real AV1 decoder exists, as the host's codec list answers it. Absent means
-    /// don't claim the device lacks it, so the codec row stays unmarked.
-    #[serde(default = "yes")]
-    pub av1_ok: bool,
-    /// Whether this device decodes PyroWave. A host that probes it in Rust overwrites it.
-    #[serde(default)]
-    pub pyrowave_ok: bool,
-    /// The display lists HDR10 and has no headroom for it ([`ConsoleOptions::hdr_no_headroom`]).
-    #[serde(default)]
-    pub hdr_no_headroom: bool,
+    /// Skia's resource budget, bytes (the host sizes it from the device's memory class).
+    pub gpu_cache_bytes: usize,
     /// The host answers `FetchProfiles`. Absent means it doesn't, and a connect sends the
     /// card's remembered pick unchecked.
     #[serde(default)]
     pub profiles: bool,
     /// The host takes each `Launch`'s password out of the console natively, never through
-    /// this JSON, and reports a `profile-locked` close as [`PHASE_PROFILE_LOCKED`]. Absent
+    /// this JSON, and pushes a `profile-locked` close as [`Push::DialEnd`]. Absent
     /// means a locked profile dials as it stands.
     #[serde(default)]
     pub prompts_unlock: bool,
-    /// The host answers `SetHidden` and `FetchHidden`. Absent means it doesn't, and no title
-    /// offers Hide for me.
-    #[serde(default)]
-    pub hides: bool,
     /// The settings snapshot the shell starts from.
     pub settings: Settings,
     /// The preset catalog as `[{id, name, overrides}, …]`.
@@ -77,12 +49,6 @@ pub struct CreateOptions {
     /// Where to start: `{}` is Home, `{"library": <HostRow>}` a shelf.
     #[serde(default)]
     pub entry: EntryJson,
-    /// This device's screen and its safe area as landscape `[w, h]`, for the Aspect row.
-    /// Absent on a TV.
-    #[serde(default)]
-    pub screen: Option<(u32, u32)>,
-    #[serde(default)]
-    pub safe_area: Option<(u32, u32)>,
     /// The OS's preferred languages as BCP-47 tags, most preferred first: `["de-AT", "en"]`.
     /// The console's text follows the first one Punktfunk ships. Absent or empty leaves the
     /// language as it is, English unless something set it.
@@ -90,13 +56,9 @@ pub struct CreateOptions {
     pub languages: Vec<String>,
 }
 
-/// `#[serde(default)]` for a bool an older caller may omit and that must read `true`.
-fn yes() -> bool {
-    true
-}
-
 impl CreateOptions {
-    /// The console's options, where it starts, and the settings store host and shell share.
+    /// The console's options on `platform`, where it starts, and the settings store host and
+    /// shell share.
     pub fn into_console(
         self,
         platform: Platform,
@@ -107,26 +69,14 @@ impl CreateOptions {
         ));
         store.set_known_hosts(self.known_hosts);
         let opts = ConsoleOptions {
-            device_name: self.device_name,
-            device_code: self.device_code,
-            version: None,
-            system_keyboard: self.system_keyboard,
-            tv: self.tv,
-            spatial: self.spatial,
-            fallback_ui: self.fallback_ui,
-            pyrowave_ok: self.pyrowave_ok,
-            av1_ok: self.av1_ok,
-            hdr_no_headroom: self.hdr_no_headroom,
+            device: Device {
+                platform,
+                ..self.device
+            },
             store: Some(store.clone()),
-            platform,
             gpu_cache_bytes: self.gpu_cache_bytes.max(16 << 20),
-            screen: self.screen.map(|full| DeviceScreen {
-                full,
-                safe: self.safe_area.unwrap_or(full),
-            }),
             profiles: self.profiles,
             prompts_unlock: self.prompts_unlock,
-            hides: self.hides,
             languages: self.languages,
         };
         (opts, self.entry.into_entry(), store)
@@ -463,24 +413,17 @@ pub fn key_code(code: u8) -> Option<Key> {
     })
 }
 
-/// A failed connect the host refused as `profile-unknown`: the host calls
-/// [`crate::console::Console::profile_gone`] before the phase.
-pub const PHASE_PROFILE_GONE: u8 = 5;
-
-/// A failed connect the host closed with `profile-locked`, `message` its sentence verbatim
-/// (empty when it said none): the host calls [`crate::console::Console::profile_locked`]
-/// before the phase.
-pub const PHASE_PROFILE_LOCKED: u8 = 7;
-
 /// 0 connecting, 1 streaming, 2 failed, 3 ended (an empty `message` is a clean end),
-/// 4 reconnecting, [`PHASE_PROFILE_GONE`] failed as `profile-unknown`, 6 awaiting the host
-/// operator's approval, [`PHASE_PROFILE_LOCKED`] failed as `profile-locked`.
+/// 4 reconnecting, 6 awaiting the host operator's approval. 5 and 7 are retired: a refusal the
+/// host typed goes as [`Push::DialEnd`].
 pub fn phase_code(code: u8, message: &str) -> Option<SessionPhase<'_>> {
     Some(match code {
         0 => SessionPhase::Connecting,
         1 => SessionPhase::Streaming,
-        2 | PHASE_PROFILE_GONE | PHASE_PROFILE_LOCKED => SessionPhase::Failed(message),
-        3 => SessionPhase::Ended((!message.is_empty()).then_some(message)),
+        2 => SessionPhase::Ended(ConnectOutcome::ConnectFailed(message.into())),
+        3 => SessionPhase::Ended(ConnectOutcome::Ended(
+            (!message.is_empty()).then(|| message.into()),
+        )),
         4 => SessionPhase::Reconnecting(message),
         6 => SessionPhase::AwaitingApproval,
         _ => return None,
@@ -496,16 +439,298 @@ pub fn stale_code(code: u8) -> Stale {
     }
 }
 
+/// What a host pushes, by the code it passes with the JSON: Apple's `PUNKTFUNK_CONSOLE_PUSH_*`,
+/// Android's `nativeConsolePush` kind. `codes.push` in the bridge vectors names each code, and
+/// `pushes` holds a sample of each kind's JSON.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Push {
+    /// `[HostRow]`: the home carousel.
+    Hosts = 0,
+    /// `PairStatus` under the `Pair` or `RequestAccess` command's `req`.
+    Pair = 1,
+    /// `WakeStatus` under the `Wake`'s `req`, or `null` when the wake ended.
+    Wake = 2,
+    /// A JSON string: a one-shot toast.
+    Notice = 3,
+    /// `{"key", "phase": SpeedPhase}`: the speed test on that host moved on.
+    Speed = 4,
+    /// Any JSON: a library fetch is starting for the shelf on screen.
+    LibraryBegin = 5,
+    /// [`PhasePush`].
+    LibraryPhase = 6,
+    /// [`GamesPush`]: the fetched catalog.
+    LibraryGames = 7,
+    /// [`GamesPush`]: the cached catalog, shown while the fetch runs.
+    LibraryCached = 8,
+    /// `[RunningGame]`: the host's running games.
+    LibraryRunning = 9,
+    /// A [`stale_code`].
+    LibraryStale = 10,
+    /// `Settings` changed elsewhere; the shell reads it on its next mutation. Not a save.
+    Settings = 11,
+    /// `[PresetJson]`: the preset catalog.
+    Presets = 12,
+    /// `KnownHosts`: the records `punktfunk://` links are built from.
+    KnownHosts = 13,
+    /// [`PadsJson`]: the connected controllers and the other input devices.
+    Pads = 14,
+    /// [`EntryJson`]: re-root the console on its next frame.
+    Navigate = 15,
+    /// `Prompt`: a question over the top screen, answered as the `PromptAnswer` command.
+    Prompt = 16,
+    /// `[LicenseSection]`: the answer to `LoadLicenses`.
+    Licenses = 17,
+    /// `PadTestState`: the pad's reading while the `PadTest` command is on.
+    PadTest = 18,
+    /// `DownloadsPush`, before the same read's [`Push::LibraryRunning`].
+    LibraryDownloads = 19,
+    /// `{"fp_hex", "answer": ProfilesAnswer}`: the answer to `FetchProfiles`.
+    Profiles = 20,
+    /// `{"fp_hex", "profile", "answer": HiddenAnswer}`: the answer to `FetchHidden`.
+    Hidden = 21,
+    /// `HideAnswer`: the answer to `SetHidden`.
+    Hide = 22,
+    /// A JSON string: the host's sentence for the held launch it did not start.
+    LaunchRefused = 23,
+    /// A JSON string: this device's code, once its identity has loaded.
+    DeviceCode = 24,
+    /// `{"msg", "refused": token | null, "trust_rejected"}`: the dial the console raised failed.
+    DialEnd = 25,
+    /// `{"fp_hex", "id", "answer": SeatWake}`: a `WakeProfile` that did not start its seat.
+    SeatWake = 26,
+}
+
+impl Push {
+    /// Every kind, in code order.
+    pub const ALL: &[Push] = &[
+        Push::Hosts,
+        Push::Pair,
+        Push::Wake,
+        Push::Notice,
+        Push::Speed,
+        Push::LibraryBegin,
+        Push::LibraryPhase,
+        Push::LibraryGames,
+        Push::LibraryCached,
+        Push::LibraryRunning,
+        Push::LibraryStale,
+        Push::Settings,
+        Push::Presets,
+        Push::KnownHosts,
+        Push::Pads,
+        Push::Navigate,
+        Push::Prompt,
+        Push::Licenses,
+        Push::PadTest,
+        Push::LibraryDownloads,
+        Push::Profiles,
+        Push::Hidden,
+        Push::Hide,
+        Push::LaunchRefused,
+        Push::DeviceCode,
+        Push::DialEnd,
+        Push::SeatWake,
+    ];
+
+    /// The kind a host's code names; `None` past the last.
+    pub fn from_code(code: u8) -> Option<Push> {
+        Push::ALL.get(usize::from(code)).copied()
+    }
+}
+
+/// What a push leaves for the host to hand the shell on its own thread.
+pub enum Routed {
+    /// The shared model took it.
+    Done,
+    Navigate(ConsoleEntry),
+    Pads(Pads),
+    Prompt(crate::Prompt),
+    /// The session's end, for `Console::session_phase`.
+    Ended(ConnectOutcome),
+}
+
+/// A dial that failed, as a host without core's session reports it: the sentence, the host's
+/// refusal as its token, and whether the host's pin no longer matched. A token this build does
+/// not know reads as an untyped failure.
+#[derive(serde::Deserialize)]
+struct DialEndJson {
+    msg: String,
+    #[serde(default)]
+    refused: Option<String>,
+    #[serde(default)]
+    trust_rejected: bool,
+}
+
+impl DialEndJson {
+    fn outcome(self) -> ConnectOutcome {
+        let reason = (self.refused.as_deref()).and_then(RejectReason::from_token);
+        match (self.trust_rejected, reason) {
+            (true, _) => ConnectOutcome::TrustRejected(self.msg),
+            (_, Some(reason)) => ConnectOutcome::Refused {
+                msg: self.msg,
+                reason,
+            },
+            _ => ConnectOutcome::ConnectFailed(self.msg),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SpeedJson {
+    key: String,
+    phase: crate::SpeedPhase,
+}
+
+#[derive(serde::Deserialize)]
+struct ProfilesJson {
+    fp_hex: String,
+    answer: crate::ProfilesAnswer,
+}
+
+#[derive(serde::Deserialize)]
+struct SeatWakeJson {
+    fp_hex: String,
+    id: String,
+    answer: crate::SeatWake,
+}
+
+#[derive(serde::Deserialize)]
+struct HiddenJson {
+    fp_hex: String,
+    profile: String,
+    answer: crate::HiddenAnswer,
+}
+
+/// One push, from any host: `json` is the kind's shape ([`Push`]). The shared model takes it,
+/// except what [`Routed`] hands back for the host's shell thread. JSON that does not parse is
+/// logged and comes back `None`.
+pub fn apply_push(
+    h: &crate::ConsoleHandles,
+    store: &SnapshotStore,
+    kind: Push,
+    json: &str,
+) -> Option<Routed> {
+    let (console, library) = (&h.console, &h.library);
+    let applied = match kind {
+        Push::Navigate => {
+            return parse::<EntryJson>(json).map(|e| Routed::Navigate(e.into_entry()))
+        }
+        Push::Prompt => return parse(json).map(Routed::Prompt),
+        Push::DialEnd => return parse::<DialEndJson>(json).map(|e| Routed::Ended(e.outcome())),
+        Push::Pads => {
+            return parse::<PadsJson>(json).map(|mut p| {
+                console.set_other_devices(p.take_others());
+                Routed::Pads(p.into_pads())
+            })
+        }
+        Push::Hosts => parse(json).map(|v| console.set_hosts(v)),
+        Push::Pair => parse(json).map(|v| console.set_pair(v)),
+        Push::Wake => parse(json).map(|v| console.set_wake(v)),
+        Push::Notice => parse(json).map(|v| console.set_notice(v)),
+        Push::Speed => parse::<SpeedJson>(json).map(|v| console.advance_speed(&v.key, v.phase)),
+        Push::LibraryBegin => {
+            library.begin_fetch();
+            Some(())
+        }
+        Push::LibraryPhase => parse::<PhasePush>(json).map(|v| library.set_phase(&v.req, v.phase)),
+        Push::LibraryGames => parse::<GamesPush>(json).map(|v| library.set_games(&v.req, v.games)),
+        Push::LibraryCached => {
+            parse::<GamesPush>(json).map(|v| library.set_games_cached(&v.req, v.games))
+        }
+        Push::LibraryRunning => parse::<Vec<pf_client_core::library::RunningGame>>(json)
+            .map(|v| library.set_running(&v)),
+        Push::LibraryStale => parse(json).map(|v| library.set_stale(stale_code(v))),
+        Push::Settings => parse(json).map(|v| store.set(v)),
+        Push::Presets => parse::<Vec<PresetJson>>(json)
+            .map(|v| store.set_presets(v.into_iter().map(Into::into).collect())),
+        Push::KnownHosts => parse(json).map(|v| store.set_known_hosts(v)),
+        Push::Licenses => parse(json).map(|v| console.set_licenses(v)),
+        Push::PadTest => parse(json).map(|v| console.set_pad_test(v)),
+        Push::LibraryDownloads => parse::<crate::DownloadsPush>(json)
+            .map(|p| library.set_downloads(&p.downloads, p.grants)),
+        Push::Profiles => {
+            parse::<ProfilesJson>(json).map(|v| console.set_profiles(&v.fp_hex, v.answer))
+        }
+        Push::Hidden => parse::<HiddenJson>(json)
+            .map(|v| console.set_hidden_list(&v.fp_hex, &v.profile, v.answer)),
+        Push::Hide => parse(json).map(|v| console.set_hide_answer(v)),
+        Push::LaunchRefused => parse(json).map(|v| console.set_launch_refused(v)),
+        Push::DeviceCode => parse(json).map(|v| console.set_device_code(v)),
+        Push::SeatWake => {
+            parse::<SeatWakeJson>(json).map(|v| console.set_seat_wake(&v.fp_hex, &v.id, v.answer))
+        }
+    };
+    applied.map(|()| Routed::Done)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Option<T> {
+    match serde_json::from_str(json) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            let head: String = json.chars().take(200).collect();
+            tracing::error!(error = %e, json = %head, "console push did not parse");
+            None
+        }
+    }
+}
+
+/// Every model slot a push can fill, as JSON by name, for a host's push test: two reads show
+/// which slots a push moved. A read takes the take-once slots, and `fp_hex` and `profile` key
+/// the answers it looks for.
+#[doc(hidden)]
+pub fn slots_for_test(
+    h: &crate::ConsoleHandles,
+    store: &SnapshotStore,
+    fp_hex: &str,
+    profile: &str,
+) -> std::collections::BTreeMap<&'static str, String> {
+    use crate::store::SettingsStore;
+    fn json(v: impl serde::Serialize) -> String {
+        serde_json::to_string(&v).unwrap_or_default()
+    }
+    let (c, lib) = (&h.console, h.library.snapshot());
+    std::collections::BTreeMap::from([
+        ("hosts", json(c.hosts_snapshot().0)),
+        ("pair", json(c.pair())),
+        ("wake", json(c.wake())),
+        ("speed", json(c.speed().map(|s| s.phase))),
+        ("notice", json(c.take_notice())),
+        ("launch_refused", json(c.take_launch_refused())),
+        ("device_code", json(c.take_device_code())),
+        ("licenses", json(c.licenses().as_deref())),
+        ("pad_test", json(c.take_pad_test())),
+        ("other_devices", json(c.other_devices())),
+        ("profiles", json(c.take_profiles(fp_hex))),
+        ("seat_wake", json(c.take_seat_wake())),
+        ("hidden", json(c.take_hidden_list(fp_hex, profile))),
+        ("hide_answers", json(c.take_hide_answers())),
+        ("library_phase", json(lib.phase)),
+        ("library_games", json(lib.games.len())),
+        ("library_stale", json(lib.stale)),
+        ("library_generation", json(lib.generation)),
+        ("library_status", json(h.library.status_gen())),
+        ("library_downloads", json(h.library.any_live_download())),
+        ("settings", json(store.load())),
+        ("presets", json(store.presets())),
+        ("known_hosts", json(&*store.known_hosts())),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DeviceScreen;
 
+    /// A bare create claims nothing, and the browser host can read whether its page is a
+    /// Samsung TV app.
     #[test]
     fn a_bare_create_starts_home_with_the_defaults() {
         let o: CreateOptions =
             serde_json::from_str(r#"{"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}}"#)
                 .unwrap();
-        assert!(o.av1_ok && !o.fallback_ui && !o.pyrowave_ok && !o.profiles);
+        let d = &o.device;
+        assert!(d.av1_ok && !d.fallback_ui && !d.pyrowave_ok && !o.profiles && !o.tizen);
         let (opts, entry, _) = o.into_console(Platform::Android);
         assert!(matches!(entry, ConsoleEntry::Home));
         assert_eq!(opts.gpu_cache_bytes, 16 << 20);
@@ -516,12 +741,55 @@ mod tests {
         assert!(opts.languages.is_empty(), "a host that never said so");
         let o: CreateOptions = serde_json::from_str(
             r#"{"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}, "prompts_unlock": true,
-                "languages": ["de-AT", "en"]}"#,
+                "languages": ["de-AT", "en"], "tizen": true}"#,
         )
         .unwrap();
+        assert!(o.tizen);
         let opts = o.into_console(Platform::Android).0;
         assert!(opts.prompts_unlock);
         assert_eq!(opts.languages, ["de-AT", "en"]);
+    }
+
+    /// The device the shell holds after a host's create JSON.
+    fn device_of(create: serde_json::Value) -> crate::screens::Device {
+        let o: CreateOptions = serde_json::from_value(create).unwrap();
+        let opts = o.into_console(Platform::Android).0;
+        let (console, library) = (
+            crate::ConsoleShared::default(),
+            crate::LibraryShared::default(),
+        );
+        let home = vec![crate::screens::Screen::Home(
+            crate::screens::home::HomeScreen::new(),
+        )];
+        let bus = crate::ConsoleBus::default();
+        (crate::shell::Shell::new(console, library, bus, opts, home).unwrap()).device
+    }
+
+    /// The vectors' create sample lands on the shell's device whole. A key left out claims
+    /// nothing but AV1, and a screen sent without its safe area is safe whole.
+    #[test]
+    fn a_create_request_describes_the_device() {
+        let d = device_of(vectors()["create"].clone());
+        assert_eq!(d.platform, Platform::Android);
+        assert_eq!(
+            (d.name.as_str(), d.code.as_deref()),
+            ("Pixel", Some("K7Q-4M2"))
+        );
+        assert_eq!(d.version, crate::VERSION);
+        let screen = |full, safe| Some(DeviceScreen { full, safe });
+        assert_eq!(d.screen, screen((2400, 1080), (2320, 1080)));
+        assert!(d.native_mode.is_none());
+        assert!(d.tv && d.spatial && d.fallback_ui && d.system_keyboard && d.hides);
+        assert!(d.pyrowave_ok && !d.av1_ok && d.hdr_no_headroom);
+
+        let mut bare =
+            serde_json::json!({"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}});
+        let d = device_of(bare.clone());
+        assert!(d.av1_ok && d.code.is_none() && d.screen.is_none());
+        assert!(!(d.tv || d.spatial || d.fallback_ui || d.system_keyboard || d.hides));
+        assert!(!(d.pyrowave_ok || d.hdr_no_headroom));
+        bare["screen"] = serde_json::json!([2400, 1080]);
+        assert_eq!(device_of(bare).screen, screen((2400, 1080), (2400, 1080)));
     }
 
     #[test]
@@ -654,27 +922,27 @@ mod tests {
         }
         let phase = table("phase");
         for (code, name) in phase.iter().enumerate() {
+            use pf_client_core::connect::ConnectOutcome as O;
+            let m = || "m".to_string();
             let p = phase_code(code as u8, "m");
-            let decoded = match name.as_str() {
-                "connecting" => matches!(p, Some(SessionPhase::Connecting)),
-                "streaming" => matches!(p, Some(SessionPhase::Streaming)),
-                "failed" => matches!(p, Some(SessionPhase::Failed("m"))),
-                "ended" => matches!(p, Some(SessionPhase::Ended(Some("m")))),
-                "reconnecting" => matches!(p, Some(SessionPhase::Reconnecting("m"))),
-                "awaiting_approval" => matches!(p, Some(SessionPhase::AwaitingApproval)),
-                "profile_gone" => {
-                    code == usize::from(PHASE_PROFILE_GONE)
-                        && matches!(p, Some(SessionPhase::Failed("m")))
-                }
-                "profile_locked" => {
-                    code == usize::from(PHASE_PROFILE_LOCKED)
-                        && matches!(p, Some(SessionPhase::Failed("m")))
-                }
+            let decoded = match (name.as_str(), p) {
+                ("connecting", Some(SessionPhase::Connecting)) => true,
+                ("streaming", Some(SessionPhase::Streaming)) => true,
+                ("failed", Some(SessionPhase::Ended(o))) => o == O::ConnectFailed(m()),
+                ("ended", Some(SessionPhase::Ended(o))) => o == O::Ended(Some(m())),
+                ("reconnecting", Some(SessionPhase::Reconnecting(msg))) => msg == "m",
+                ("awaiting_approval", Some(SessionPhase::AwaitingApproval)) => true,
+                ("retired", None) => true,
                 _ => panic!("phase code {code} names {name}"),
             };
             assert!(decoded, "phase {code} is {name}");
         }
-        assert!(matches!(phase_code(3, ""), Some(SessionPhase::Ended(None))));
+        assert!(matches!(
+            phase_code(3, ""),
+            Some(SessionPhase::Ended(
+                pf_client_core::connect::ConnectOutcome::Ended(None)
+            ))
+        ));
         let stale = table("stale");
         for (code, name) in stale.iter().enumerate() {
             let want = match name.as_str() {
@@ -689,7 +957,8 @@ mod tests {
             let known = |n: usize| usize::from(code) < n;
             assert_eq!(menu_code(code).is_some(), known(menu.len()), "menu {code}");
             let phase_known = phase_code(code, "").is_some();
-            assert_eq!(phase_known, known(phase.len()), "phase {code}");
+            let retired = phase.get(usize::from(code)).is_some_and(|n| n == "retired");
+            assert_eq!(phase_known, known(phase.len()) && !retired, "phase {code}");
             if !known(stale.len()) {
                 assert_eq!(stale_code(code), Stale::No, "stale {code}");
             }
@@ -832,6 +1101,81 @@ mod tests {
         }
     }
 
+    /// Each push code names its kind as the vectors' `codes.push` does, and each kind takes its
+    /// sample from `pushes`. A code past the list and JSON that does not parse are refused.
+    #[test]
+    fn every_push_kind_takes_its_sample() {
+        let file = vectors();
+        let names: Vec<String> = serde_json::from_value(file["codes"]["push"].clone()).unwrap();
+        assert_eq!(names.len(), Push::ALL.len());
+        let pushes = file["pushes"].as_object().unwrap();
+        assert_eq!(pushes.len(), names.len(), "one sample per kind");
+        let model = || {
+            let store = SnapshotStore::new(Settings::default(), Vec::new());
+            (crate::ConsoleHandles::new(), store)
+        };
+        for (code, (kind, name)) in Push::ALL.iter().zip(&names).enumerate() {
+            assert_eq!(*kind as usize, code, "{kind:?}");
+            assert_eq!(Push::from_code(code as u8), Some(*kind));
+            let camel: String = (name.split('_'))
+                .map(|w| w[..1].to_uppercase() + &w[1..])
+                .collect();
+            assert_eq!(format!("{kind:?}"), camel, "push {code}");
+            let sample = pushes[name].to_string();
+            let (h, store) = model();
+            assert!(
+                apply_push(&h, &store, *kind, &sample).is_some(),
+                "{name} takes {sample}"
+            );
+        }
+        assert_eq!(Push::from_code(names.len() as u8), None);
+        let (h, store) = model();
+        assert!(apply_push(&h, &store, Push::Hosts, "not json").is_none());
+    }
+
+    /// A failed dial reads as core's outcome: a known refusal by its reason, a token this build
+    /// does not know as an untyped failure, and a pin that no longer matches as such.
+    #[test]
+    fn a_failed_dial_reads_as_its_kind() {
+        let store = SnapshotStore::new(Settings::default(), Vec::new());
+        let h = crate::ConsoleHandles::new();
+        let end = |json: &str| match apply_push(&h, &store, Push::DialEnd, json) {
+            Some(Routed::Ended(o)) => o,
+            _ => panic!("{json} is a dial's end"),
+        };
+        let sample = vectors()["pushes"]["dial_end"].to_string();
+        assert_eq!(
+            end(&sample),
+            ConnectOutcome::Refused {
+                msg: "Wrong password.".into(),
+                reason: RejectReason::ProfileLocked,
+            }
+        );
+        assert_eq!(
+            end(r#"{"msg": "No answer.", "refused": "timeout"}"#),
+            ConnectOutcome::ConnectFailed("No answer.".into())
+        );
+        assert_eq!(
+            end(r#"{"msg": "Changed.", "refused": "crypto", "trust_rejected": true}"#),
+            ConnectOutcome::TrustRejected("Changed.".into())
+        );
+    }
+
+    /// A hidden list reads every `HiddenAnswer` sample under its host and profile.
+    #[test]
+    fn a_hidden_push_reads_every_answer_sample() {
+        let file = vectors();
+        for answer in file["models"]["HiddenAnswer"].as_array().unwrap() {
+            let push = serde_json::json!({"fp_hex": "ab12", "profile": "p", "answer": answer});
+            let (h, store) = (
+                crate::ConsoleHandles::new(),
+                SnapshotStore::new(Settings::default(), Vec::new()),
+            );
+            let routed = apply_push(&h, &store, Push::Hidden, &push.to_string());
+            assert!(matches!(routed, Some(Routed::Done)), "{push}");
+        }
+    }
+
     /// Every key of `want` comes back in `got` with its value; `got` may add defaults.
     fn keeps(want: &serde_json::Value, got: &serde_json::Value) -> bool {
         use serde_json::Value::{Array, Object};
@@ -861,6 +1205,7 @@ mod tests {
                     "WakeStatus" => read_back::<crate::WakeStatus>(s),
                     "SpeedPhase" => read_back::<crate::SpeedPhase>(s),
                     "ProfilesAnswer" => read_back::<crate::ProfilesAnswer>(s),
+                    "SeatWake" => read_back::<crate::SeatWake>(s),
                     "HiddenAnswer" => read_back::<crate::HiddenAnswer>(s),
                     "HideAnswer" => read_back::<crate::HideAnswer>(s),
                     "PhasePush" => read_back::<PhasePush>(s),
@@ -868,6 +1213,7 @@ mod tests {
                     "DownloadsPush" => read_back::<crate::DownloadsPush>(s),
                     "PadsJson" => read_back::<PadsJson>(s),
                     "Settings" => read_back::<Settings>(s),
+                    "HostRow" => read_back::<HostRow>(s),
                     _ => panic!("no type reads {model}"),
                 };
                 assert!(keeps(s, &got), "{model}: {s} reads back as {got}");

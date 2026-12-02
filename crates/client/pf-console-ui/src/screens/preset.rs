@@ -14,9 +14,9 @@ use super::settings::rows::{
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, EditField, Outbox, Screen, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, EditField, Outbox, Screen, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{blurb, field_key, type_text, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, type_text, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::trust::Settings;
@@ -122,6 +122,12 @@ impl PresetMenu {
         }
     }
 
+    /// What this preset overrides as the store has it now; nothing for one the store lost.
+    fn overlay(&self, ctx: &Ctx) -> SettingsOverlay {
+        let found = ctx.store.presets().into_iter().find(|p| p.id == self.id);
+        found.map(|p| p.overrides).unwrap_or_default()
+    }
+
     /// Shared by pad and pointer. Arming is per row: focus on any other row disarms Delete.
     fn dispatch(
         &mut self,
@@ -144,16 +150,12 @@ impl PresetMenu {
     fn run(&mut self, item: Item, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match item {
             Item::Edit => {
-                let overlay = (ctx.store.preset_overrides())
-                    .remove(&self.id)
-                    .unwrap_or_default();
+                let overlay = self.overlay(ctx);
                 let edit = PresetEdit::new(self.id.clone(), self.name.clone(), overlay);
                 fx.push(Screen::PresetEdit(edit));
             }
             Item::Rename => {
-                let overlay = (ctx.store.preset_overrides())
-                    .remove(&self.id)
-                    .unwrap_or_default();
+                let overlay = self.overlay(ctx);
                 let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay);
                 fx.push(Screen::PresetName(name));
             }
@@ -192,10 +194,9 @@ impl ScreenView for PresetMenu {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, ITEMS.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, ITEMS.len()) else {
             return false;
-        }
+        };
         self.dispatch(msg, pulse, ctx, fx);
         true
     }
@@ -219,13 +220,8 @@ impl ScreenView for PresetMenu {
         let ui = ctx.ui;
         if (ctx.t - self.read_at).abs() >= 0.5 {
             self.read_at = ctx.t;
-            if let Some((_, name)) = ctx
-                .store
-                .presets()
-                .into_iter()
-                .find(|(id, _)| *id == self.id)
-            {
-                self.name = name;
+            if let Some(p) = ctx.store.presets().into_iter().find(|p| p.id == self.id) {
+                self.name = p.name;
             }
         }
         let rows: Vec<RowSpec> = (ITEMS.iter())
@@ -248,12 +244,8 @@ impl ScreenView for PresetMenu {
             .render(canvas, ui, rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -282,7 +274,7 @@ impl PresetStarter {
         }
         let presets = ctx.store.presets();
         let p = StreamPreset::second_screen(|n| {
-            (presets.iter()).any(|(_, other)| other.eq_ignore_ascii_case(n))
+            (presets.iter()).any(|other| other.name.eq_ignore_ascii_case(n))
         });
         fx.cmds.push(save(&p.id, &p.name, &p.overrides));
         fx.replace(Screen::PresetEdit(PresetEdit::new(
@@ -312,10 +304,9 @@ impl ScreenView for PresetStarter {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, STARTERS);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, STARTERS) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             self.run(ctx, fx);
         }
@@ -347,12 +338,8 @@ impl ScreenView for PresetStarter {
             .render(canvas, ctx.ui, rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -412,7 +399,7 @@ impl PresetName {
             return Some(MenuPulse::Boundary);
         }
         let taken = (ctx.store.presets().iter())
-            .any(|(id, other)| Some(id) != self.id.as_ref() && other.eq_ignore_ascii_case(&name));
+            .any(|p| Some(&p.id) != self.id.as_ref() && p.name.eq_ignore_ascii_case(&name));
         if taken {
             self.error = Some(client::preset_name_taken(&name));
             self.editing = false;
@@ -442,10 +429,6 @@ impl ScreenView for PresetName {
         }
     }
 
-    fn editing(&self) -> bool {
-        self.editing
-    }
-
     fn edit_field(&self) -> Option<EditField> {
         let field = EditField {
             label: client::preset_name().into(),
@@ -456,27 +439,23 @@ impl ScreenView for PresetName {
         self.editing.then_some(field)
     }
 
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        self.editing.then_some((&mut self.name, Self::admits))
+    }
+
+    /// Typing clears a taken-name error.
     fn text_input(&mut self, typed: &str) {
-        if self.editing {
-            let before = self.name.len();
-            type_text(&mut self.name, typed, Self::admits);
+        if let Some((name, admits)) = self.field() {
+            let before = name.len();
+            type_text(name, typed, admits);
             self.typed(before);
         }
     }
 
     /// Return closes the keyboard onto Save; the next Return saves.
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.name) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = false;
-            self.list.cursor = 1;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = false;
+        self.list.cursor = 1;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -525,10 +504,9 @@ impl ScreenView for PresetName {
             }
             return true;
         }
-        let (msg, pulse) = self.list.pointer(p, 2);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, 2) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             if self.list.cursor == 0 {
                 self.editing = true;
@@ -587,12 +565,8 @@ impl ScreenView for PresetName {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -620,19 +594,15 @@ impl PresetEdit {
         save(&d.id, &d.name, &d.overlay)
     }
 
-    /// A row that is a page of its own opens that page over this preset.
+    /// A row that is a page of its own opens that page over this preset. The editor lists no
+    /// preset of the Presets tab, so it hands that tab's catalogue as empty.
     fn open(&self, id: super::settings::rows::RowId, ctx: &Ctx, fx: &mut Outbox) -> bool {
-        use super::settings::rows::RowId;
-        let scope = Scope::Preset(self.draft.clone());
-        match id {
-            RowId::ShortcutsPage => fx.push(Screen::Shortcuts(
-                super::shortcuts::ShortcutsScreen::new(ctx, scope),
-            )),
-            RowId::QuickActions => fx.push(Screen::RingEditor(Box::new(
-                super::ring_editor::RingEditorScreen::new(ctx, scope),
-            ))),
-            _ => return false,
-        }
+        use super::settings::rows::RowAction;
+        let Some(RowAction::Open(page)) = id.action() else {
+            return false;
+        };
+        let screen = page.screen(Scope::Preset(self.draft.clone()), &[], ctx, fx);
+        fx.push(screen);
         true
     }
 
@@ -741,10 +711,9 @@ impl ScreenView for PresetEdit {
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         let rows = self.rows(ctx);
-        let (msg, pulse) = self.list.pointer(p, rows.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, rows.len()) else {
             return false;
-        }
+        };
         if let (ListMsg::Activate, Some((_, id))) = (msg, rows.get(self.list.cursor)) {
             if !self.open(*id, ctx, fx) {
                 self.step(*id, 1, true, ctx, fx);
@@ -772,8 +741,11 @@ impl ScreenView for PresetEdit {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        // The Tertiary button's name is data, never part of the message.
-        let hint = console::console_preset_editor_hint("X");
+        // The Tertiary button's name is data, in the frame's legend, never part of the message.
+        let hint = console::console_preset_editor_hint(crate::glyphs::button_name(
+            HintKey::Tertiary,
+            ui.glyphs,
+        ));
         let below = blurb(canvas, ui, fonts, &hint, rect, k);
         let overlay = self.overlay();
         let listed = self.rows(ctx);
@@ -781,7 +753,7 @@ impl ScreenView for PresetEdit {
             let mut last = None;
             (listed.into_iter())
                 .map(|(section, id)| {
-                    let mut spec = row_spec(id, ctx, &[], &Default::default());
+                    let mut spec = row_spec(id, ctx, &[]);
                     spec.header = (Some(section) != last).then(|| section.name());
                     last = Some(section);
                     spec.dot = overrides_row(id, &overlay);
@@ -795,12 +767,8 @@ impl ScreenView for PresetEdit {
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -961,9 +929,7 @@ mod tests {
             ..Ctx::test(&mut settings, &library)
         };
         fn value(s: &PresetEdit, ctx: &mut Ctx) -> Option<String> {
-            let spec = s.in_preset(ctx, |ctx| {
-                row_spec(RowId::HostScreen, ctx, &[], &Default::default())
-            });
+            let spec = s.in_preset(ctx, |ctx| row_spec(RowId::HostScreen, ctx, &[]));
             spec.value
         }
         let row = s

@@ -2,7 +2,7 @@
 //!
 //! Same type as the overlay, in editing mode. Stick or D-pad to a slot; A opens
 //! the catalogue [`Picker`]; Y lifts a disc and A on another swaps. Key-combination rows
-//! under the ring open [`super::shortcut_editor::ShortcutEditorScreen`].
+//! under the ring open [`super::key_combo_editor::KeyComboEditorScreen`].
 //!
 //! Writes go through a [`Scope`]: load-then-save on the device's settings, so another
 //! writer's edits are never reverted, or a preset's overlay. Design:
@@ -38,21 +38,12 @@ const RING_W: f64 = 2.0 * RING_ABOVE + 24.0;
 
 /// The default ring a console platform starts from: touch or desktop.
 pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform {
-    match platform {
-        crate::platform::Platform::Desktop
-        | crate::platform::Platform::Web
-        | crate::platform::Platform::Tizen => RingPlatform::Desktop,
-        // Glass either way: a phone or iPad's screen, and the Siri Remote's trackpad.
-        crate::platform::Platform::Android | crate::platform::Platform::Apple => {
-            RingPlatform::Touch
-        }
-        // Not `Touch`: the TV's ring is driven by a pad or the remote's D-pad, so it wants the
-        // keyboard/pad default blob. The Magic Remote is a pointer, but it never makes the
-        // ring a touch surface.
-        crate::platform::Platform::WebOS
-        | crate::platform::Platform::Ps5
-        | crate::platform::Platform::Switch => RingPlatform::Desktop,
-    }
+    platform.facts().ring
+}
+
+/// The ring a settings blob describes on `platform`; an empty blob is that platform's default.
+pub(crate) fn ring_config(blob: &str, platform: crate::platform::Platform) -> OverlayConfig {
+    OverlayConfig::parse(blob, ring_platform(platform))
 }
 
 /// The action catalogue as a modal list over the screen: a ring slot's pick, and a
@@ -106,8 +97,8 @@ impl Picker {
         }
     }
 
-    pub(crate) fn list(&mut self) -> &mut MenuList {
-        &mut self.list
+    pub(crate) fn list(&self) -> &MenuList {
+        &self.list
     }
 
     fn chosen(&self) -> Picked {
@@ -174,7 +165,7 @@ impl Picker {
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
         canvas.draw_rrect(
             RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &fill(Color4f::new(0.06, 0.055, 0.1, 0.96)),
+            &fill(crate::theme::SHEET_FILL),
         );
         canvas.draw_rrect(
             RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
@@ -253,7 +244,7 @@ impl RingEditorScreen {
     fn adopt(&mut self, blob: &str, platform: crate::platform::Platform) {
         self.platform = platform;
         self.blob = blob.to_string();
-        self.cfg = OverlayConfig::parse(blob, ring_platform(platform));
+        self.cfg = ring_config(blob, platform);
         let effective = if blob.trim().is_empty() {
             self.cfg.to_json()
         } else {
@@ -266,9 +257,8 @@ impl RingEditorScreen {
             mic_available: true,
             pad_mouse_target: 0b1,
             pointer_granted: true,
-            // The desktop's stream sits in a window and captures the pointer.
-            windowed: matches!(platform, crate::platform::Platform::Desktop),
-            pointer_capture: matches!(platform, crate::platform::Platform::Desktop),
+            windowed: platform.facts().windowed,
+            pointer_capture: platform.facts().captures_pointer,
             mode: (1920, 1080, 60),
             native_mode: (1920, 1080, 60),
             ..RingFacts::default()
@@ -305,14 +295,6 @@ impl RingEditorScreen {
         fx.toast = Some(pf_l10n::console::console_ring_reset_toast().into());
     }
 
-    /// The picker's list while it is open, else the slot list.
-    pub(super) fn pan_list(&mut self) -> &mut MenuList {
-        match &mut self.picker {
-            Some((_, pk)) => pk.list(),
-            None => &mut self.list,
-        }
-    }
-
     fn open_picker(&mut self, slot: usize) {
         let current = self.cfg.ring[slot]
             .as_ref()
@@ -345,25 +327,31 @@ impl RingEditorScreen {
                     RowSpec::field(sc.label.clone(), chip, "")
                 };
                 r.adjustable = false;
+                r.id = Some(sc.id.clone());
                 if i == 0 {
                     r.header = Some(c::ring_editor_shortcuts());
                 }
                 r
             })
             .collect();
+        // Shortcuts come and go above the last two rows, so each row carries an id.
         let mut new = RowSpec::action(c::ring_shortcut_add(), true);
+        new.id = Some("add".into());
         if rows.is_empty() {
             new.header = Some(c::ring_editor_shortcuts());
         }
         rows.push(new);
-        rows.push(RowSpec::action(
-            if self.reset_armed {
-                c::ring_reset_confirm()
-            } else {
-                c::ring_reset()
-            },
-            true,
-        ));
+        rows.push(RowSpec {
+            id: Some("reset".into()),
+            ..RowSpec::action(
+                if self.reset_armed {
+                    c::ring_reset_confirm()
+                } else {
+                    c::ring_reset()
+                },
+                true,
+            )
+        });
         rows
     }
 
@@ -372,12 +360,12 @@ impl RingEditorScreen {
     }
 
     fn activate_row(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        use super::shortcut_editor::ShortcutEditorScreen;
+        use super::key_combo_editor::KeyComboEditorScreen;
         let n = self.cfg.shortcuts.len();
         if i <= n {
             let existing = self.cfg.shortcuts.get(i);
-            let editor = ShortcutEditorScreen::new(ctx, existing, self.scope.clone());
-            fx.push(Screen::ShortcutEditor(editor));
+            let editor = KeyComboEditorScreen::new(ctx, existing, self.scope.clone());
+            fx.push(Screen::KeyComboEditor(editor));
             self.reset_armed = false;
             return Some(MenuPulse::Confirm);
         }
@@ -560,12 +548,16 @@ impl ScreenView for RingEditorScreen {
         }
         self.ring.tick();
         let kf = k as f32;
-        // A and Y name the buttons as the ring's own hints do, in every pad style.
+        // Confirm and Secondary in the frame's legend, as the ring's own hints name them.
+        let name = |key| crate::glyphs::button_name(key, ui.glyphs);
         crate::widgets::blurb(
             canvas,
             ui,
             fonts,
-            &pf_l10n::console::console_ring_editor_hint("A", "Y"),
+            &pf_l10n::console::console_ring_editor_hint(
+                name(HintKey::Confirm),
+                name(HintKey::Secondary),
+            ),
             rect,
             k,
         );
@@ -649,12 +641,12 @@ impl ScreenView for RingEditorScreen {
         }
     }
 
-    fn press(&mut self) {
-        self.pan_list().dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.pan_list().pan(p)
+    /// The picker's list while it is open, else the slot list.
+    fn list(&self) -> Option<&MenuList> {
+        Some(match &self.picker {
+            Some((_, pk)) => pk.list(),
+            None => &self.list,
+        })
     }
 }
 

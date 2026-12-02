@@ -68,17 +68,24 @@ final class ConsoleJSONTests: XCTestCase {
     }
 
     /// `clients/shared/host-row-vectors.json`: the rows the Kotlin and desktop producers send
-    /// too, so a player moving between devices finds one carousel.
+    /// too, so a player moving between devices finds one carousel. Every field a row builder
+    /// derives is compared; a key this client leaves out reads as the Rust model's default. A case
+    /// that names this device's own host is the desktop's: this client never runs one.
     func testHostRowsMatchTheSharedVectors() throws {
         let doc = try sharedVectors("host-row-vectors.json")
-        for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) {
+        let defaults: [String: Any] = [
+            "id": NSNull(), "clipboard_sync": false, "keep_addr": false, "auto_wake_off": false,
+            "game_presets": [String: String](), "profile": NSNull(), "local": false,
+        ]
+        for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) where c["here"] is NSNull {
             let name = c["name"] as? String ?? "?"
             var ids: [String: UUID] = [:]
             let saved = try XCTUnwrap(c["saved"] as? [[String: Any]], name).map { h in
                 let id = UUID()
                 ids[h["id"] as? String ?? ""] = id
+                // A pin is the pairing here: the vectors pair exactly the records with one.
                 let fp = h["fp"] as? String ?? ""
-                return StoredHost(
+                var host = StoredHost(
                     id: id, name: h["name"] as? String ?? "", address: h["addr"] as? String ?? "",
                     port: UInt16(h["port"] as? Int ?? 0),
                     pinnedSHA256: fp.isEmpty ? nil : Data(hex: fp),
@@ -86,9 +93,17 @@ final class ConsoleJSONTests: XCTestCase {
                         Date(timeIntervalSince1970: TimeInterval($0))
                     },
                     mgmtPort: (h["mgmt_port"] as? Int).map { UInt16($0) },
-                    macAddresses: h["mac"] as? [String], pinnedPresetIDs: h["pins"] as? [String],
+                    macAddresses: h["mac"] as? [String], clipboardSync: h["clipboard"] as? Bool,
+                    presetID: h["preset"] as? String, pinnedPresetIDs: h["pins"] as? [String],
                     addedAt: (h["added"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                    osChain: h["os"] as? String)
+                    osChain: h["os"] as? String, gamePresets: h["game_presets"] as? [String: String],
+                    keepAddress: h["keep_addr"] as? Bool)
+                host.pickedProfile = (h["profile"] as? [String: Any]).map {
+                    ProfilePick(
+                        id: $0["id"] as? String ?? "", displayName: $0["display_name"] as? String ?? "",
+                        remember: $0["remember"] as? Bool ?? false)
+                }
+                return host
             }
             let discovered = try XCTUnwrap(c["discovered"] as? [[String: Any]], name).map { d in
                 DiscoveredHost(
@@ -102,20 +117,28 @@ final class ConsoleJSONTests: XCTestCase {
             let online = Set((c["online"] as? [String] ?? []).compactMap { ids[$0] })
             let presets = (c["presets"] as? [String] ?? []).map { StreamPreset(name: $0, id: $0) }
             let got = try rows(ConsoleJSON.hostRows(
-                saved: saved, discovered: discovered, online: online, presets: presets))
+                saved: saved, discovered: discovered, online: online, presets: presets,
+                autoWake: try XCTUnwrap(c["auto_wake"] as? Bool, name)))
             let want = try XCTUnwrap(c["rows"] as? [[String: Any]], name)
             XCTAssertEqual(got.count, want.count, "\(name) row count")
             for (i, (w, g)) in zip(want, got).enumerated() {
                 let at = "\(name) row \(i)"
-                XCTAssertEqual(g["key"] as? String, w["key"] as? String, "\(at) key")
-                for k in ["saved", "online", "can_wake"] {
-                    XCTAssertEqual(g[k] as? Bool, w[k] as? Bool, "\(at) \(k)")
+                for (k, expected) in w {
+                    var expected = expected
+                    let written: Any
+                    switch k {
+                    case "pin", "bound_preset":
+                        written = (g[k] as? [String: Any])?["id"] ?? NSNull()
+                    case "id":
+                        // This client mints its own record ids; the vector's name each one.
+                        expected = (expected as? String).flatMap { ids[$0]?.uuidString } ?? NSNull()
+                        written = g[k] ?? NSNull()
+                    default:
+                        written = g[k] ?? defaults[k] ?? NSNull()
+                    }
+                    XCTAssertTrue(
+                        (written as AnyObject).isEqual(expected), "\(at) \(k): \(written) ≠ \(expected)")
                 }
-                XCTAssertEqual(g["mgmt_port"] as? Int, w["mgmt_port"] as? Int, "\(at) mgmt_port")
-                XCTAssertEqual(g["os"] as? String, w["os"] as? String, "\(at) os")
-                XCTAssertEqual(g["last_used"] as? Int, w["last_used"] as? Int, "\(at) last_used")
-                XCTAssertEqual(
-                    (g["pin"] as? [String: Any])?["id"] as? String, w["pin"] as? String, "\(at) pin")
             }
         }
     }
@@ -335,8 +358,8 @@ final class ConsoleJSONTests: XCTestCase {
     }
 
     /// `clients/shared/console-bridge-vectors.json`: the models this client writes match its
-    /// samples, each answer under its command sample's `req`, and the menu and phase codes
-    /// match its table. `Phase` has no `profile_gone`: this client never reports it.
+    /// samples, each answer under its command sample's `req`, and the menu, phase and push
+    /// codes match its table. `Phase` has no retired code.
     func testBridgeShapesMatchTheSharedVectors() throws {
         let doc = try sharedVectors("console-bridge-vectors.json")
         let models = try XCTUnwrap(doc["models"] as? [String: [Any]])
@@ -416,10 +439,23 @@ final class ConsoleJSONTests: XCTestCase {
             XCTAssertEqual(menu.map { "\($0)" }, camel(name), "menu \(code)")
         }
         XCTAssertNil(ConsoleBridge.Menu(rawValue: UInt8(codes["menu"]?.count ?? 0)))
+        for (code, name) in try XCTUnwrap(codes["push"]).enumerated() {
+            let push = ConsoleBridge.Push(rawValue: UInt8(code))
+            XCTAssertEqual(push.map { "\($0)" }, camel(name), "push \(code)")
+        }
+        XCTAssertNil(ConsoleBridge.Push(rawValue: UInt8(codes["push"]?.count ?? 0)))
+        let dialEnd = try XCTUnwrap((doc["pushes"] as? [String: Any])?["dial_end"])
+        let locked = try JSONSerialization.jsonObject(
+            with: Data(ConsoleJSON.profileLocked("Wrong password.").utf8))
+        XCTAssertTrue((locked as AnyObject).isEqual(dialEnd), "dial_end")
+        let seatWake = try XCTUnwrap((doc["pushes"] as? [String: Any])?["seat_wake"])
+        let refused = try JSONSerialization.jsonObject(
+            with: Data(ConsoleJSON.seatWake(fp: "ab12", id: "a1b2c3d4e5f6", LibraryError.http(403)).utf8))
+        XCTAssertTrue((refused as AnyObject).isEqual(seatWake), "seat_wake")
         for (code, name) in try XCTUnwrap(codes["phase"]).enumerated() {
             let phase = ConsoleBridge.Phase(rawValue: UInt8(code))
             XCTAssertEqual(
-                phase.map { "\($0)" }, name == "profile_gone" ? nil : camel(name), "phase \(code)")
+                phase.map { "\($0)" }, name == "retired" ? nil : camel(name), "phase \(code)")
         }
     }
 

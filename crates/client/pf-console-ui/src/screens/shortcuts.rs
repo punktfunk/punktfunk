@@ -12,9 +12,9 @@
 //! ([`super::players::can_test`]); elsewhere a grid of buttons stands in. The console's key
 //! events carry no letters or modifiers, so a key is always chosen on the key grid.
 
+use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
-use super::ring_editor::{ring_platform, Picked, Picker};
-use super::shortcut_editor::{KeyTray, TrayMsg};
+use super::ring_editor::{ring_config, ring_platform, Picked, Picker};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;
@@ -36,20 +36,9 @@ use skia_safe::{Canvas, Color4f, RRect, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// This build's bindings family. The console is built for the device it runs on, so a Mac's
-/// build is what tells it from an iPad.
+/// This build's bindings family.
 pub(crate) fn client(platform: Platform) -> Client {
-    match platform {
-        Platform::Desktop => Client::Desktop,
-        Platform::Android => Client::Android,
-        Platform::Apple if cfg!(target_os = "macos") => Client::Mac,
-        Platform::Apple => Client::Apple,
-        Platform::WebOS => Client::WebOS,
-        Platform::Web => Client::Web,
-        Platform::Tizen => Client::Tizen,
-        Platform::Ps5 => Client::Ps5,
-        Platform::Switch => Client::Switch,
-    }
+    platform.facts().client
 }
 
 /// The desktop session shares this process, so its gamescope is ours to see. No other
@@ -59,15 +48,15 @@ fn game_mode(platform: Platform) -> bool {
 }
 
 /// The bindings `s` streams with: its blob, or this client's defaults.
-fn bindings(s: &Settings, client: Client, platform: Platform) -> Shortcuts {
+pub(crate) fn bindings(s: &Settings, client: Client, platform: Platform) -> Shortcuts {
     resolve(&s.shortcuts, client, game_mode(platform), &s.guide_gesture)
 }
 
 /// What a shortcut can do: the dial's catalogue with `s`'s key combinations, Quick actions
 /// itself first under Input, and no empty slot.
 fn actions(s: &Settings, platform: Platform) -> Vec<CatalogueGroup> {
-    let ring = ring_platform(platform);
-    let mut groups = catalogue(&OverlayConfig::parse(&s.overlay_actions, ring), ring);
+    let cfg = ring_config(&s.overlay_actions, platform);
+    let mut groups = catalogue(&cfg, ring_platform(platform));
     groups.retain(|g| g.id != GroupId::Empty);
     if let Some(input) = groups.iter_mut().find(|g| g.id == GroupId::Input) {
         let open = CatalogueEntry {
@@ -109,16 +98,6 @@ fn has_keyboard(client: Client, touchscreen: bool) -> bool {
     .any(|g| g.kind == Kind::Keyboard)
 }
 
-/// The second press an [`Press::Either`] row folds in, as `rows` pairs them: the next press of
-/// the same action on the same device.
-fn partner(list: &Shortcuts, i: usize) -> Option<usize> {
-    let b = &list.bindings[i];
-    (i + 1..list.bindings.len()).find(|&j| {
-        let o = &list.bindings[j];
-        o.action == b.action && o.trigger.device() == b.trigger.device() && !o.trigger.hold()
-    })
-}
-
 /// An action this device can't run: an id from a newer client, or a key combination that
 /// is gone from the dial.
 fn missing(action: &Action, cfg: &OverlayConfig) -> bool {
@@ -139,11 +118,15 @@ fn binding_row(b: &Binding, label: String, cfg: &OverlayConfig, client: Client) 
     r
 }
 
-/// The pad family's style: the first pad's, else Xbox letters.
+/// The pad family whose buttons the page names: the frame's, where a pad drives it. A chord
+/// here is a pad's even while keys drive, so then the first pad's, else Xbox letters.
 fn pad_style(ctx: &Ctx) -> GlyphStyle {
-    ctx.pads
-        .first()
-        .map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p.pref)))
+    match ctx.ui.glyphs {
+        GlyphStyle::Keyboard | GlyphStyle::Remote => {
+            (ctx.pads.first()).map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p.pref)))
+        }
+        pad => pad,
+    }
 }
 
 // --- the page --------------------------------------------------------------------------------
@@ -192,7 +175,7 @@ impl ShortcutsScreen {
         let s = self.scope.settings(ctx);
         let platform = ctx.device.platform;
         let list = bindings(&s, self.client, platform);
-        let cfg = OverlayConfig::parse(&s.overlay_actions, ring_platform(platform));
+        let cfg = ring_config(&s.overlay_actions, platform);
         let touchscreen = !ctx.device.tv;
         let keys_shown = !self.keys_need_keyboard || self.keyboard;
         let add = |device| (Line::Add(device), RowSpec::action(c::shortcuts_add(), true));
@@ -218,7 +201,7 @@ impl ShortcutsScreen {
                 let row = |b| binding_row(b, item.text().into_owned(), &cfg, self.client);
                 rows.push((Line::Binding(i), row(&list.bindings[i])));
                 // An Either row is two bindings; each gets its own row to open.
-                if let (Press::Either(..), Some(j)) = (item.keys, partner(&list, i)) {
+                if let (Press::Either(..), Some(j)) = (item.keys, list.partner(i)) {
                     rows.push((Line::Binding(j), row(&list.bindings[j])));
                 }
             }
@@ -320,19 +303,21 @@ impl ScreenView for ShortcutsScreen {
     ) {
         let ui = ctx.ui;
         let below = blurb(canvas, ui, fonts, c::shortcuts_lead(), rect, k);
-        let rows: Vec<RowSpec> = self.lines(ctx).into_iter().map(|(_, r)| r).collect();
+        // A keyboard's group arrives above the rest with the keyboard: each line is its id.
+        let rows: Vec<RowSpec> = (self.lines(ctx).into_iter())
+            .map(|(line, r)| RowSpec {
+                id: Some(format!("{line:?}")),
+                ..r
+            })
+            .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
         let list_rect = Rect::from_ltrb(rect.left, below.top, rect.right, rect.bottom);
         self.list
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -548,8 +533,7 @@ impl ShortcutRowScreen {
         match field {
             Field::Does => {
                 let s = self.scope.settings(ctx);
-                let cfg =
-                    OverlayConfig::parse(&s.overlay_actions, ring_platform(ctx.device.platform));
+                let cfg = ring_config(&s.overlay_actions, ctx.device.platform);
                 let mut r = RowSpec::field(
                     c::shortcuts_does(),
                     self.action_name(ctx),
@@ -894,7 +878,7 @@ impl ShortcutRowScreen {
         let h = 170.0 * kf;
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
         let rr = RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf);
-        canvas.draw_rrect(rr, &fill(Color4f::new(0.06, 0.055, 0.1, 0.96)));
+        canvas.draw_rrect(rr, &fill(crate::theme::SHEET_FILL));
         canvas.draw_rrect(rr, &stroke(ui.fg(0.18), kf));
         let prompt = c::shortcuts_record_prompt();
         let size = 18.0 * k;
@@ -1104,8 +1088,14 @@ impl ScreenView for ShortcutRowScreen {
         let seat_buttons = self.buttons.seat(self.tray == Some(Tray::Buttons), dt);
         let tray_h = (self.keys.height() + 12.0) * k * seat_keys
             + (self.buttons.height() + 12.0) * k * seat_buttons;
+        // The fields change with the trigger and with the replace question: each is its id.
         let fields = self.fields(ctx);
-        let rows: Vec<RowSpec> = fields.iter().map(|f| self.spec(*f, ctx)).collect();
+        let rows: Vec<RowSpec> = (fields.iter())
+            .map(|f| RowSpec {
+                id: Some(format!("{f:?}")),
+                ..self.spec(*f, ctx)
+            })
+            .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
         let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
         let active = self.picker.is_none() && self.tray.is_none() && self.recorder.is_none();
@@ -1131,19 +1121,14 @@ impl ScreenView for ShortcutRowScreen {
         }
     }
 
-    fn press(&mut self) {
-        match self.picker.as_mut() {
-            Some(p) => p.list().dip(),
-            None => self.list.dip(),
-        }
+    /// The action picker's list while it is open, else the binding's rows.
+    fn list(&self) -> Option<&MenuList> {
+        Some(self.picker.as_ref().map_or(&self.list, Picker::list))
     }
 
+    /// A drag over a key tray with no picker on it scrolls by ticks.
     fn pan(&mut self, p: Pointer) -> bool {
-        match self.picker.as_mut() {
-            Some(pk) => pk.list().pan(p),
-            None if self.tray.is_none() => self.list.pan(p),
-            None => false,
-        }
+        (self.picker.is_some() || self.tray.is_none()) && self.list().is_some_and(|l| l.pan(p))
     }
 }
 

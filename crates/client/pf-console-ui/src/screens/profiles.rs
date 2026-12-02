@@ -241,7 +241,8 @@ pub(crate) struct ProfilesScreen {
     focus: Focus,
     /// Boxed: the screen is a variant of one enum.
     tree: Box<Tree>,
-    geom: Vec<(Focus, Rect)>,
+    /// What could take focus last frame: [`Self::id_of`] names each one in `tree`.
+    targets: Vec<Focus>,
 }
 
 impl ProfilesScreen {
@@ -303,7 +304,7 @@ impl ProfilesScreen {
             remember: false,
             focus: Focus::Face(0),
             tree: Box::default(),
-            geom: Vec::new(),
+            targets: Vec::new(),
         }
     }
 
@@ -510,9 +511,14 @@ impl ProfilesScreen {
 
     fn step(&mut self, dir: MenuDir, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         let to = self.tree.move_focus(dir)?;
-        let (to, _) = *self.geom.iter().find(|(f, _)| self.id_of(*f) == to)?;
+        let to = self.target(to)?;
         self.focus_on(to, ctx, fx);
         Some(MenuPulse::Move)
+    }
+
+    /// The target `id` names in the tree.
+    fn target(&self, id: Id) -> Option<Focus> {
+        self.targets.iter().copied().find(|f| self.id_of(*f) == id)
     }
 
     fn id_of(&self, f: Focus) -> Id {
@@ -614,7 +620,7 @@ impl ScreenView for ProfilesScreen {
 
     /// Hover focuses; a press on what has focus acts. The switch acts on the first press.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let hit = self.geom.iter().find(|(_, r)| p.hits(*r)).map(|(f, _)| *f);
+        let hit = (self.tree.hit(p.x as f32, p.y as f32)).and_then(|id| self.target(id));
         match p.kind {
             PointerKind::Scroll { up } => {
                 self.tree
@@ -876,18 +882,11 @@ impl ScreenView for ProfilesScreen {
             }
         }
         tree.set_focus(Some(self.id_of(self.focus)));
-        let cheap = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
-        tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
-        let targets = (0..hosts.len())
+        tree.paint_focus(canvas, ui, frame, k as f32, dt);
+        self.targets = (0..hosts.len())
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
-            .chain(switch.then_some(Focus::Remember));
-        self.geom = targets
-            .filter_map(|f| Some((f, tree.rect(self.id_of(f))?)))
+            .chain(switch.then_some(Focus::Remember))
             .collect();
         self.tree = tree;
     }
@@ -996,23 +995,6 @@ fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, 
     );
 }
 
-/// `#RRGGBB`, else the palette's accent.
-fn accent_of(ui: &Frame, hex: Option<&str>) -> Color4f {
-    let v = hex
-        .and_then(|a| a.strip_prefix('#'))
-        .filter(|h| h.len() == 6)
-        .and_then(|h| u32::from_str_radix(h, 16).ok());
-    match v {
-        Some(v) => Color4f::new(
-            ((v >> 16) & 0xff) as f32 / 255.0,
-            ((v >> 8) & 0xff) as f32 / 255.0,
-            (v & 0xff) as f32 / 255.0,
-            1.0,
-        ),
-        None => ui.accent(1.0),
-    }
-}
-
 /// The picture at `url` filling a circle, cropped about its centre. `false` while there is none.
 fn draw_picture(canvas: &Canvas, url: &str, cx: f32, cy: f32, r: f32) -> bool {
     PICTURES.with_borrow(|p| {
@@ -1052,7 +1034,7 @@ pub(crate) fn draw_face(
     if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
         return;
     }
-    let bg = accent_of(ui, accent);
+    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
     canvas.draw_circle((cx, cy), r as f32, &fill(bg));
     let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
     let ink = if luma > 0.6 {

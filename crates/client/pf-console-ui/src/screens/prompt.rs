@@ -159,10 +159,9 @@ impl ScreenView for PromptScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, self.prompt.choices.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, self.prompt.choices.len()) else {
             return false;
-        }
+        };
         self.run(msg, pulse, ctx, fx);
         true
     }
@@ -205,12 +204,8 @@ impl ScreenView for PromptScreen {
             .render(canvas, ui, rest, &rows, fonts, k, dt, true);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

@@ -7,16 +7,13 @@
 //! `push`, `art`, `avatar`, `take_unlock`, `next_event` and `drain_cmds` are safe from any
 //! thread. The JSON is `pf_console_ui::bridge`'s, which Android speaks too.
 
-use pf_client_core::console::OverlayAction;
-use pf_console_ui::bridge::{
-    self, CreateOptions, EntryJson, Event, GamesPush, MenuCode, Pads, PadsJson, PhasePush,
-    PresetJson, Published,
-};
+use pf_client_core::connect::ConnectOutcome;
+use pf_client_core::console::{OverlayAction, SessionPhase};
+use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
-    Console, ConsoleEntry, ConsoleHandles, HiddenAnswer, HideAnswer, HostRow, InputSource, Insets,
-    LicenseSection, PadTestState, PairStatus, Platform, ProfilesAnswer, Prompt, SnapshotStore,
-    SpeedPhase, Viewport, WakeStatus,
+    Console, ConsoleEntry, ConsoleHandles, InputSource, Insets, Platform, Prompt, SnapshotStore,
+    Viewport,
 };
 use punktfunk_core::quic::v2::msg::{ProfileUnlock, UNLOCK_PASSWORD, UNLOCK_PASSWORD_MAX};
 use skia_safe::gpu::{self, mtl, DirectContext, SurfaceOrigin};
@@ -105,6 +102,48 @@ pub const PUNKTFUNK_CONSOLE_PUSH_PROFILES: u8 = 20;
 pub const PUNKTFUNK_CONSOLE_PUSH_HIDDEN: u8 = 21;
 /// `HideAnswer` — the answer to the `SetHidden` command, echoing its host, profile and title.
 pub const PUNKTFUNK_CONSOLE_PUSH_HIDE: u8 = 22;
+/// A JSON string: the host's sentence for the held launch it did not start.
+pub const PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED: u8 = 23;
+/// A JSON string: this device's code, once its identity has loaded.
+pub const PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE: u8 = 24;
+/// `{"msg": "…", "refused": "<reject token>" | null, "trust_rejected": bool}` — the dial the
+/// console raised failed.
+pub const PUNKTFUNK_CONSOLE_PUSH_DIAL_END: u8 = 25;
+/// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
+/// wake that did not start its seat.
+pub const PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE: u8 = 26;
+
+// cbindgen writes these as literals; each is its kind's code in the shared `bridge::Push`.
+const _: () = {
+    assert!(PUNKTFUNK_CONSOLE_PUSH_HOSTS == Push::Hosts as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PAIR == Push::Pair as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_WAKE == Push::Wake as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_NOTICE == Push::Notice as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_SPEED == Push::Speed as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_BEGIN == Push::LibraryBegin as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_PHASE == Push::LibraryPhase as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_GAMES == Push::LibraryGames as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_CACHED == Push::LibraryCached as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_RUNNING == Push::LibraryRunning as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE == Push::LibraryStale as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_SETTINGS == Push::Settings as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PRESETS == Push::Presets as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_KNOWN_HOSTS == Push::KnownHosts as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PADS == Push::Pads as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_NAVIGATE == Push::Navigate as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PROMPT == Push::Prompt as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LICENSES == Push::Licenses as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PAD_TEST == Push::PadTest as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LIBRARY_DOWNLOADS == Push::LibraryDownloads as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_PROFILES == Push::Profiles as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_HIDDEN == Push::Hidden as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_HIDE == Push::Hide as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED == Push::LaunchRefused as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE == Push::DeviceCode as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_DIAL_END == Push::DialEnd as u8);
+    assert!(PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE == Push::SeatWake as u8);
+    assert!(Push::ALL.len() == PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE as usize + 1);
+};
 
 /// The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 pub const PUNKTFUNK_CONSOLE_UNLOCK_MAX: usize = 512;
@@ -121,6 +160,7 @@ pub struct PunktfunkConsole {
     pads: Mutex<Pads>,
     navigate: Mutex<Option<ConsoleEntry>>,
     prompt: Mutex<Option<Prompt>>,
+    ended: Mutex<Option<ConnectOutcome>>,
 }
 
 struct Shell {
@@ -300,6 +340,7 @@ pub unsafe extern "C" fn punktfunk_console_new(
             pads: Mutex::new((None, None, Vec::new())),
             navigate: Mutex::new(None),
             prompt: Mutex::new(None),
+            ended: Mutex::new(None),
         }))
     })
 }
@@ -356,6 +397,9 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         }
         if let Some(prompt) = lock(&c.prompt).take() {
             shell.console.prompt(prompt);
+        }
+        if let Some(outcome) = lock(&c.ended).take() {
+            shell.console.session_phase(SessionPhase::Ended(outcome));
         }
         let now = shell.clock.tick(Instant::now());
         if shell.clock.holds(shell.console.idle(), now, width, height) {
@@ -433,7 +477,7 @@ pub unsafe extern "C" fn punktfunk_console_frame(
 
 /// Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
 /// drawable: a tick an idle console holds then takes none, and the frame that follows judges
-/// by this call's instant. A pushed navigate or prompt draws.
+/// by this call's instant. A pushed navigate, prompt or dial's end draws.
 ///
 /// # Safety
 /// `c` is live.
@@ -453,7 +497,8 @@ pub unsafe extern "C" fn punktfunk_console_wants_frame(
         };
         let idle = shell.console.idle();
         let draws = shell.clock.ask(idle, Instant::now(), width, height);
-        draws || lock(&c.navigate).is_some() || lock(&c.prompt).is_some()
+        let pushed = lock(&c.navigate).is_some() || lock(&c.prompt).is_some();
+        draws || pushed || lock(&c.ended).is_some()
     })
 }
 
@@ -609,8 +654,8 @@ pub unsafe extern "C" fn punktfunk_console_text(c: *const PunktfunkConsole, utf8
 }
 
 /// Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed,
-/// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval, 7 failed
-/// as `profile-locked` (`message` the host's sentence, empty when it said none).
+/// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval. A refusal
+/// the host typed goes as `PUNKTFUNK_CONSOLE_PUSH_DIAL_END`.
 ///
 /// # Safety
 /// `c` is live; `message` is NULL or a NUL-terminated string.
@@ -625,15 +670,12 @@ pub unsafe extern "C" fn punktfunk_console_phase(
         let (Some(c), msg) = (unsafe { c.as_ref() }, unsafe { str_arg(message) }) else {
             return;
         };
-        let (code, Some(phase)) = (phase, bridge::phase_code(phase, msg.unwrap_or(""))) else {
+        let Some(phase) = bridge::phase_code(phase, msg.unwrap_or("")) else {
             return;
         };
         let Some(mut shell) = c.shell() else {
             return;
         };
-        if code == bridge::PHASE_PROFILE_LOCKED {
-            shell.console.profile_locked();
-        }
         shell.console.session_phase(phase);
         c.publish(&mut shell);
     })
@@ -679,27 +721,8 @@ fn hand_over(unlock: Option<ProfileUnlock>, out: &mut [u8], stay: &mut bool) -> 
     u.secret.len()
 }
 
-#[derive(serde::Deserialize)]
-struct SpeedJson {
-    key: String,
-    phase: SpeedPhase,
-}
-
-#[derive(serde::Deserialize)]
-struct ProfilesJson {
-    fp_hex: String,
-    answer: ProfilesAnswer,
-}
-
-#[derive(serde::Deserialize)]
-struct HiddenJson {
-    fp_hex: String,
-    profile: String,
-    answer: HiddenAnswer,
-}
-
-/// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`. A bad kind or bad
-/// JSON is a logged no-op.
+/// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`, which
+/// `bridge::apply_push` maps for every host. A bad kind or bad JSON is a logged no-op.
 ///
 /// # Safety
 /// `c` is live; `json_text` is a NUL-terminated string.
@@ -714,74 +737,17 @@ pub unsafe extern "C" fn punktfunk_console_push(
         let (Some(c), Some(text)) = (unsafe { c.as_ref() }, unsafe { str_arg(json_text) }) else {
             return;
         };
-        let (console, library) = (&c.handles.console, &c.handles.library);
-        match kind {
-            PUNKTFUNK_CONSOLE_PUSH_HOSTS => {
-                json::<Vec<HostRow>>(text).map(|v| console.set_hosts(v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_PAIR => json::<PairStatus>(text).map(|v| console.set_pair(v)),
-            PUNKTFUNK_CONSOLE_PUSH_WAKE => {
-                json::<Option<WakeStatus>>(text).map(|v| console.set_wake(v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_NOTICE => json::<String>(text).map(|v| console.set_notice(v)),
-            PUNKTFUNK_CONSOLE_PUSH_SPEED => {
-                json::<SpeedJson>(text).map(|v| console.advance_speed(&v.key, v.phase))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_PROFILES => {
-                json::<ProfilesJson>(text).map(|v| console.set_profiles(&v.fp_hex, v.answer))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_HIDDEN => json::<HiddenJson>(text)
-                .map(|v| console.set_hidden_list(&v.fp_hex, &v.profile, v.answer)),
-            PUNKTFUNK_CONSOLE_PUSH_HIDE => {
-                json::<HideAnswer>(text).map(|v| console.set_hide_answer(v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_BEGIN => {
-                library.begin_fetch();
-                Some(())
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_PHASE => {
-                json::<PhasePush>(text).map(|v| library.set_phase(&v.req, v.phase))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_GAMES => {
-                json::<GamesPush>(text).map(|v| library.set_games(&v.req, v.games))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_CACHED => {
-                json::<GamesPush>(text).map(|v| library.set_games_cached(&v.req, v.games))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_RUNNING => {
-                json::<Vec<pf_client_core::library::RunningGame>>(text)
-                    .map(|v| library.set_running(&v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_DOWNLOADS => json::<pf_console_ui::DownloadsPush>(text)
-                .map(|p| library.set_downloads(&p.downloads, p.grants)),
-            PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE => {
-                json::<u8>(text).map(|v| library.set_stale(bridge::stale_code(v)))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_SETTINGS => json(text).map(|v| c.store.set(v)),
-            PUNKTFUNK_CONSOLE_PUSH_PRESETS => json::<Vec<PresetJson>>(text)
-                .map(|v| c.store.set_presets(v.into_iter().map(Into::into).collect())),
-            PUNKTFUNK_CONSOLE_PUSH_KNOWN_HOSTS => json(text).map(|v| c.store.set_known_hosts(v)),
-            PUNKTFUNK_CONSOLE_PUSH_PADS => json::<PadsJson>(text).map(|mut v| {
-                c.handles.console.set_other_devices(v.take_others());
-                *lock(&c.pads) = v.into_pads();
-            }),
-            PUNKTFUNK_CONSOLE_PUSH_NAVIGATE => {
-                json::<EntryJson>(text).map(|v| *lock(&c.navigate) = Some(v.into_entry()))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_PROMPT => {
-                json::<Prompt>(text).map(|v| *lock(&c.prompt) = Some(v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_LICENSES => {
-                json::<Vec<LicenseSection>>(text).map(|v| c.handles.console.set_licenses(v))
-            }
-            PUNKTFUNK_CONSOLE_PUSH_PAD_TEST => {
-                json::<PadTestState>(text).map(|v| c.handles.console.set_pad_test(v))
-            }
-            _ => {
-                tracing::error!("console: unknown push kind {kind}");
-                None
-            }
+        let Some(kind) = Push::from_code(kind) else {
+            tracing::error!(kind, "console push kind is unknown");
+            return;
         };
+        match bridge::apply_push(&c.handles, &c.store, kind, text) {
+            Some(Routed::Navigate(entry)) => *lock(&c.navigate) = Some(entry),
+            Some(Routed::Pads(pads)) => *lock(&c.pads) = pads,
+            Some(Routed::Prompt(prompt)) => *lock(&c.prompt) = Some(prompt),
+            Some(Routed::Ended(outcome)) => *lock(&c.ended) = Some(outcome),
+            Some(Routed::Done) | None => {}
+        }
     })
 }
 
@@ -996,21 +962,142 @@ mod tests {
         assert_eq!((small, stay), ([0, 0], false));
     }
 
-    /// The hide pushes read every bridge sample: a `HiddenAnswer` under its host and profile,
-    /// a `HideAnswer` as it stands.
+    /// A console on this Mac's GPU, built as Swift builds one.
+    fn metal_console() -> *mut PunktfunkConsole {
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+        let queue = device.newCommandQueue().expect("a Metal queue");
+        let options = c"{\"device_name\": \"Mac\", \"gpu_cache_bytes\": 0, \"settings\": {}}";
+        // SAFETY: a NUL-terminated literal, and a live device with a queue on it, which the
+        // console retains.
+        let c = unsafe {
+            punktfunk_console_new(
+                options.as_ptr(),
+                std::ptr::from_ref(&*device).cast::<c_void>().cast_mut(),
+                std::ptr::from_ref(&*queue).cast::<c_void>().cast_mut(),
+            )
+        };
+        assert!(!c.is_null(), "the console comes up");
+        c
+    }
+
+    /// Each kind Swift pushes, with its sample from the bridge vectors, moves its own model
+    /// slots and no others: the console's, and the ones this host keeps for the next frame.
     #[test]
-    fn hide_pushes_read_the_bridge_samples() {
+    fn each_push_lands_in_its_slots() {
+        use pf_console_ui::{RequestKey, SpeedStatus};
         let raw = include_str!("../../../shared/console-bridge-vectors.json");
         let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
-        for answer in doc["models"]["HiddenAnswer"].as_array().unwrap() {
-            let push = serde_json::json!({"fp_hex": "ab12", "profile": "p", "answer": answer});
-            assert!(json::<HiddenJson>(&push.to_string()).is_some(), "{push}");
-        }
-        for answer in doc["models"]["HideAnswer"].as_array().unwrap() {
-            assert!(
-                json::<HideAnswer>(&answer.to_string()).is_some(),
-                "{answer}"
-            );
+        let req = RequestKey {
+            host: "ab12".into(),
+            epoch: 3,
+        };
+        let held = |c: &PunktfunkConsole| {
+            let mut slots = bridge::slots_for_test(&c.handles, &c.store, "ab12", "a1b2c3d4e5f6");
+            let pads = lock(&c.pads);
+            let pads = format!("{:?} {} {}", pads.0, pads.1.is_some(), pads.2.len());
+            slots.insert("pads", pads);
+            slots.insert("navigate", lock(&c.navigate).is_some().to_string());
+            slots.insert("prompt", format!("{:?}", *lock(&c.prompt)));
+            slots.insert("ended", format!("{:?}", *lock(&c.ended)));
+            slots
+        };
+        let rows: [(u8, &str, &[&str]); 25] = [
+            (PUNKTFUNK_CONSOLE_PUSH_HOSTS, "hosts", &["hosts"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PAIR, "pair", &["pair"]),
+            (PUNKTFUNK_CONSOLE_PUSH_WAKE, "wake", &["wake"]),
+            (PUNKTFUNK_CONSOLE_PUSH_NOTICE, "notice", &["notice"]),
+            (PUNKTFUNK_CONSOLE_PUSH_SPEED, "speed", &["speed"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_BEGIN,
+                "library_begin",
+                &["library_generation"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_PHASE,
+                "library_phase",
+                &["library_generation", "library_phase"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_GAMES,
+                "library_games",
+                &["library_games", "library_generation", "library_phase"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_CACHED,
+                "library_cached",
+                &[
+                    "library_games",
+                    "library_generation",
+                    "library_phase",
+                    "library_stale",
+                ],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_RUNNING,
+                "library_running",
+                &["library_status"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE,
+                "library_stale",
+                &["library_generation", "library_stale"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_SETTINGS, "settings", &["settings"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PRESETS, "presets", &["presets"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_KNOWN_HOSTS,
+                "known_hosts",
+                &["known_hosts"],
+            ),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_PADS,
+                "pads",
+                &["other_devices", "pads"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_NAVIGATE, "navigate", &["navigate"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PROMPT, "prompt", &["prompt"]),
+            (PUNKTFUNK_CONSOLE_PUSH_LICENSES, "licenses", &["licenses"]),
+            (PUNKTFUNK_CONSOLE_PUSH_PAD_TEST, "pad_test", &["pad_test"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_LIBRARY_DOWNLOADS,
+                "library_downloads",
+                &["library_downloads"],
+            ),
+            (PUNKTFUNK_CONSOLE_PUSH_PROFILES, "profiles", &["profiles"]),
+            (PUNKTFUNK_CONSOLE_PUSH_HIDDEN, "hidden", &["hidden"]),
+            (PUNKTFUNK_CONSOLE_PUSH_HIDE, "hide", &["hide_answers"]),
+            (PUNKTFUNK_CONSOLE_PUSH_DIAL_END, "dial_end", &["ended"]),
+            (
+                PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE,
+                "seat_wake",
+                &["seat_wake"],
+            ),
+        ];
+        for (kind, name, want) in rows {
+            let sample = &doc["pushes"][name];
+            assert!(!sample.is_null(), "{name} has a sample");
+            let c = metal_console();
+            // SAFETY: from `punktfunk_console_new`, freed at the end of this pass.
+            let console = unsafe { &*c };
+            console.handles.library.begin_for_test(&req);
+            let speed = SpeedStatus::new("ab12".into(), "Desk".into());
+            console.handles.console.set_speed(Some(speed));
+            if kind == PUNKTFUNK_CONSOLE_PUSH_LIBRARY_STALE {
+                console.handles.library.set_games_cached(&req, Vec::new());
+            }
+            let before = held(console);
+            let text = CString::new(sample.to_string()).unwrap();
+            // SAFETY: a live console and a NUL-terminated string.
+            unsafe { punktfunk_console_push(c, kind, text.as_ptr()) };
+            let after = held(console);
+            let moved: Vec<&str> = (after.iter())
+                .filter(|(slot, v)| before[*slot] != **v)
+                .map(|(slot, _)| *slot)
+                .collect();
+            assert_eq!(moved, want, "{name}");
+            // SAFETY: from `punktfunk_console_new` on this thread, and not used again.
+            unsafe { punktfunk_console_free(c) };
         }
     }
 }

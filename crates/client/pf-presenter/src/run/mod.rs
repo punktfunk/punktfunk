@@ -493,6 +493,8 @@ struct StreamState {
     /// it went up — cleared after [`ACCESS_NOTICE_S`](shell::ACCESS_NOTICE_S). An access
     /// change outranks "click to capture" for a few seconds.
     session_notice: Option<(String, Instant)>,
+    /// The last launch verdict handed to the overlay: each one is told once.
+    launch_told: Option<punktfunk_core::quic::LaunchOutcome>,
     /// The ring's End game in flight: the title, and the host's answer once it lands.
     ending_game: Option<(
         String,

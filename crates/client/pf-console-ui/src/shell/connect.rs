@@ -3,11 +3,15 @@
 
 use super::{Shell, Takeover, ToastKind};
 use crate::anim::Spring;
-use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
+use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer, SeatWake};
 use crate::screens::{ConnectIntent, Nav, ProfileAsk, Screen, Seated};
+use pf_client_core::connect::{ConnectAttempt, ConnectOutcome, ExitRoute, HostTarget};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::library::LocalLaunch;
-use pf_client_core::profiles::{seat_gate, ListedProfile, ProfilePick, SeatGate, UnlockNeed};
+use pf_client_core::profiles::{
+    self, seat_gate, Ask, ListedProfile, ProfilePick, Relisted, SeatGate, UnlockNeed,
+};
+use pf_client_core::trust::KnownHost;
 use pf_client_core::unlock::{self, Gate, Pending};
 use punktfunk_core::quic::v2::msg::ProfileUnlock;
 use skia_safe::Rect;
@@ -19,7 +23,7 @@ pub(super) enum Connect {
     Idle,
     /// Waiting on the box's profile list; `card` is the connect card a slow list puts up.
     Asking {
-        ask: Asking,
+        ask: Box<Asking>,
         card: Option<Connecting>,
     },
     SeatWait(SeatWait),
@@ -156,18 +160,14 @@ impl Connect {
     }
 }
 
-/// How far a connect is from asking its profiles a second time, after the box answered
-/// `profile-unknown`. A connect asks again at most once.
-#[derive(Default)]
-pub(super) enum Reask {
-    #[default]
-    None,
-    /// Dialed, and might still come back `profile-unknown`: the connect as it would ask again.
-    Armed(ConnectIntent),
-    /// [`Shell::profile_gone`] came: the failure that follows asks again instead of toasting.
-    Due(ConnectIntent),
-    /// The ask in flight is the second one.
-    Asking,
+/// The last dial the shell raised, which its end is read against.
+pub(super) struct Dialed {
+    /// The dial again: its profile named, its checks behind it.
+    intent: ConnectIntent,
+    /// What core's `exit_route` reads: the profile named, the retry, the unlock carried.
+    attempt: ConnectAttempt,
+    /// The dial streamed: an unknown profile after that is a toast.
+    streamed: bool,
 }
 
 /// A connect waiting on its box's profile list (§10.1) before it dials.
@@ -175,6 +175,9 @@ pub(super) struct Asking {
     pub(super) intent: ConnectIntent,
     pub(super) ask: ProfileAsk,
     pub(super) since: f64,
+    /// The ask reads the list again for the profile the host just refused as unknown; this
+    /// is the refusal's line, said when the list can't settle it.
+    pub(super) relist: Option<String>,
 }
 
 /// Seconds a connect waits for the profile list before it dials with the remembered pick.
@@ -206,26 +209,15 @@ pub(super) struct Connecting {
     /// The host's name; `None` for a redial no connect raised, which the card words without it.
     pub(super) title: Option<String>,
     pub(super) appear: f64,
-    /// Host is parked pending operator approval. Takeover title is
-    /// "Waiting for approval", not "Connecting".
-    pub(super) request_access: bool,
+    /// The host is asking its operator about this device, and the connect waits on that
+    /// answer: the card says "Waiting for approval", not "Connecting".
+    pub(super) approval: bool,
     /// The host holds a dial that carries an unlock while the profile's desktop starts: this
     /// progress line instead of the approval wait.
     pub(super) starting: Option<String>,
     /// The title this card dials for while its shelf does not list it, and the catalog
     /// generation last read: once listed, the title's hold takes the card's place.
     pub(super) unlisted: Option<(LaunchHost, u64)>,
-}
-
-/// The last dial that named a profile: what a `ProfileLocked` close prompts for.
-pub(super) struct LockedDial {
-    /// The dial again: its profile named, its checks behind it.
-    intent: ConnectIntent,
-    need: UnlockNeed,
-    /// It carried an unlock and has not streamed: a `Pending` is the desktop starting.
-    sent: bool,
-    /// [`Shell::profile_locked`] came: the failure that follows prompts.
-    refused: bool,
 }
 
 /// Where the launch hold asks after its title: the shelf's host, on the
@@ -375,7 +367,7 @@ impl Shell {
                 self.connect.show_card(Connecting {
                     title: Some(title),
                     appear: self.field_up,
-                    request_access: false,
+                    approval: false,
                     starting: None,
                     unlisted: None,
                 })
@@ -384,61 +376,97 @@ impl Shell {
         }
     }
 
-    /// A due re-ask connects again; a second ask in flight stays the second. A `ProfileLocked`
-    /// close reopens the password prompt with the host's sentence, and never dials by itself.
-    pub(crate) fn session_failed(&mut self, msg: &str) {
+    /// The session is gone: the dial's takeovers go, and its end goes where core's
+    /// `exit_route` sends it for the last dial. An end that is no failure refreshes the shelf
+    /// and says the host's reason. A failure says "Couldn't connect" with its sentence, unless
+    /// the route reads the profiles again or reopens the unlock prompt. The card's pick goes
+    /// only when the route says so.
+    pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
         self.connect.end_dial();
         self.in_stream = false;
-        match std::mem::take(&mut self.reask) {
-            Reask::Due(intent) => {
-                self.reask = Reask::Asking;
-                return self.start_connect(intent);
-            }
-            Reask::Asking => self.reask = Reask::Asking,
-            Reask::None | Reask::Armed(_) => {}
-        }
-        if let Some(d) = self.locked.take().filter(|d| d.refused) {
-            let error = unlock::refusal_line(msg);
-            if let Gate::Prompt { error } = unlock::after_refusal(d.need, None, d.sent, error) {
-                return self.prompt_unlock(d.intent, error);
-            }
-        }
-        self.show_toast_kind(pf_l10n::client::dial_connect_failed(msg), ToastKind::Error);
-    }
-
-    /// The box no longer has the profile the last connect named: forget the card's pick and
-    /// ask its list once more. A second miss fails as any other refusal does.
-    pub(crate) fn profile_gone(&mut self) {
-        if !matches!(self.reask, Reask::Armed(_)) {
-            return;
-        }
-        let Reask::Armed(intent) = std::mem::take(&mut self.reask) else {
-            return;
+        let (intent, mut attempt, streamed) = match self.dialed.take() {
+            Some(d) => (Some(d.intent), d.attempt, d.streamed),
+            None => (None, ConnectAttempt::default(), false),
         };
-        if let Some(ask) = &intent.ask {
-            self.send_cmd(ConsoleCmd::SetProfile {
-                key: ask.key.clone(),
-                profile: None,
-            });
+        // The console wakes a host before it dials and arms no wake, so no target is read.
+        let route = attempt.on_exit(&HostTarget::default(), &outcome, None);
+        let said = outcome.console_banner(None);
+        if matches!(
+            outcome,
+            ConnectOutcome::Ended(_) | ConnectOutcome::Cancelled
+        ) {
+            return self.session_over(said.as_deref());
         }
-        self.reask = Reask::Due(intent);
+        let line = pf_l10n::client::dial_connect_failed(said.unwrap_or_default());
+        match (route, intent) {
+            (ExitRoute::RedialProfile { .. }, Some(intent)) if !streamed => {
+                if let Some(ask) = self.ask_of(&intent) {
+                    let intent = ConnectIntent {
+                        seat: None,
+                        ask: Some(ask),
+                        ..intent
+                    };
+                    return self.ask_again(intent, line);
+                }
+            }
+            (ExitRoute::ForgetProfileThen(_), Some(intent)) => {
+                if let Some(ask) = self.ask_of(&intent) {
+                    self.send_cmd(ConsoleCmd::SetProfile {
+                        key: ask.key,
+                        profile: None,
+                    });
+                }
+            }
+            (ExitRoute::Unlock { error, sent, .. }, Some(intent)) if self.prompts_unlock => {
+                let need = (self.listed_row(&intent)).map_or(UnlockNeed::Password, |p| p.unlock);
+                if let Gate::Prompt { error } = unlock::after_refusal(need, None, sent, error) {
+                    return self.prompt_unlock(intent, error);
+                }
+            }
+            (ExitRoute::Repair(_), intent) => return self.repair(line, intent.as_ref()),
+            _ => {}
+        }
+        self.show_toast_kind(line, ToastKind::Error);
     }
 
-    /// The host closed the last dial with `profile-locked`. A console that prompts reopens the
-    /// password prompt on the failure that follows; one that doesn't toasts it.
-    pub(crate) fn profile_locked(&mut self) {
-        if let Some(d) = &mut self.locked {
-            d.refused = true;
+    /// A dial the host refused under the pin this console holds for it: `line` toasts, and
+    /// the host's card, when the rows list it, opens Pair with the PIN alone. A host the rows
+    /// don't list (a link, a typed address) keeps the toast alone.
+    fn repair(&mut self, line: String, intent: Option<&ConnectIntent>) {
+        self.show_toast_kind(line, ToastKind::Error);
+        let row = intent.and_then(|i| {
+            (self.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == i.fp_hex)
+        });
+        if let Some(row) = row {
+            use crate::screens::pair::{Offer, PairScreen};
+            let screen = PairScreen::new(row, &self.device.name, Offer::PinOnly);
+            self.apply_nav(Nav::Push(Box::new(Screen::Pair(screen))));
+        }
+    }
+
+    /// The profile check a connect to `intent`'s host makes, as its card stands now. `None`: a
+    /// connect there does not ask.
+    fn ask_of(&self, intent: &ConnectIntent) -> Option<ProfileAsk> {
+        let row = (self.hosts.iter()).find(|h| !h.fp_hex.is_empty() && h.fp_hex == intent.fp_hex);
+        row.and_then(ProfileAsk::of)
+            .filter(|_| self.profiles.asks())
+    }
+
+    /// Read `intent`'s list again for the profile the host refused as unknown, `line` the
+    /// refusal's. The dial that follows is the one retry.
+    fn ask_again(&mut self, intent: ConnectIntent, line: String) {
+        self.start_connect(intent);
+        self.retry = true;
+        if let Connect::Asking { ask, .. } = &mut self.connect {
+            ask.relist = Some(line);
         }
     }
 
     pub(crate) fn session_streaming(&mut self) {
         self.connect.drop_card();
-        if let Some(d) = &mut self.locked {
-            d.sent = false;
-        }
-        if matches!(self.reask, Reask::Armed(_)) {
-            self.reask = Reask::None;
+        if let Some(d) = &mut self.dialed {
+            d.attempt.on_ready();
+            d.streamed = true;
         }
         let t = self.t();
         let reads = self.library.status_gen();
@@ -772,7 +800,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn session_ended(&mut self, reason: Option<&str>) {
+    fn session_over(&mut self, reason: Option<&str>) {
         self.connect.end_dial();
         self.in_stream = false;
         // Stack survives a stream, so nothing else refreshes the running set:
@@ -793,14 +821,15 @@ impl Shell {
     /// The host holds the dial with `Pending`: the card says "Waiting for approval", or, for a
     /// dial that carries an unlock, that the profile's desktop is starting.
     pub(crate) fn session_awaiting_approval(&mut self) {
-        let unlocking =
-            (self.locked.as_ref().filter(|d| d.sent)).map(|d| self.host_name(&d.intent));
+        let starting = (self.dialed.as_ref())
+            .filter(|d| d.attempt.on_pending() == Pending::Starting)
+            .map(|d| unlock::starting_line(&self.host_name(&d.intent)));
         let Some(c) = self.connect.card_mut() else {
             return;
         };
-        match unlock::pending(unlocking.is_some()) {
-            Pending::Starting => c.starting = unlocking.map(|host| unlock::starting_line(&host)),
-            Pending::Approval => c.request_access = true,
+        match starting {
+            Some(line) => c.starting = Some(line),
+            None => c.approval = true,
         }
     }
 
@@ -818,7 +847,7 @@ impl Shell {
             // after a launch that took the hold, which raises no card. `--connect` has no console.
             title: self.last_connect_title.clone(),
             appear: 1.0,
-            request_access: false,
+            approval: false,
             starting: None,
             unlisted: None,
         });
@@ -834,11 +863,13 @@ impl Shell {
 
     /// Every connect starts here. One that asks first waits for the box's profile list
     /// ([`Self::tick_asking`]), under any connect card already up; the rest dial now. After
-    /// another takeover the ask's card is up at once.
+    /// another takeover the ask's card is up at once. An ask starts a connect whose dial is no
+    /// retry, unless [`Self::ask_again`] says so.
     pub(crate) fn start_connect(&mut self, mut intent: ConnectIntent) {
         let Some(ask) = intent.ask.take().filter(|_| self.profiles.asks()) else {
             return self.dial_when_seated(intent);
         };
+        self.retry = false;
         if self.field_up > 0.0 && self.connect.card().is_none() {
             self.set_connecting(Some(intent.title.clone()));
         }
@@ -854,12 +885,19 @@ impl Shell {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => Some(c),
             _ => None,
         };
-        let ask = Asking { intent, ask, since };
+        let ask = Box::new(Asking {
+            intent,
+            ask,
+            since,
+            relist: None,
+        });
         self.connect = Connect::Asking { ask, card };
     }
 
-    /// The asking connect, once its list lands: §10.1 through `picker_decision`. No answer
-    /// in [`PROFILES_WAIT`], or a failed one, dials with the remembered pick, if any.
+    /// The asking connect, once its list lands or [`PROFILES_WAIT`] passes. A refused pick being
+    /// retried is read against the list first ([`profiles::relist`]). Then who plays is core's
+    /// [`profiles::ask`] over the card's remembered pick: a late or failed list dials as that
+    /// pick, and the picker opens where the list leaves the choice open.
     pub(super) fn tick_asking(&mut self) {
         let t = self.t();
         let Connect::Asking { ask: a, card } = &self.connect else {
@@ -874,82 +912,93 @@ impl Shell {
             }
             return;
         }
-        let Connect::Asking {
-            ask: Asking {
-                mut intent, ask, ..
-            },
-            ..
-        } = std::mem::take(&mut self.connect)
-        else {
+        let Connect::Asking { ask: a, .. } = std::mem::take(&mut self.connect) else {
             return;
         };
+        let Asking {
+            mut intent,
+            ask,
+            relist,
+            ..
+        } = *a;
         if let Some(answer) = &answer {
             self.profiles.learn(&intent.fp_hex, answer);
         }
-        // A first ask may come back `profile-unknown` and ask again; the second may not.
-        self.reask = match self.reask {
-            Reask::Asking => Reask::None,
-            _ => Reask::Armed(ConnectIntent {
-                profile: None,
-                seat: None,
-                ask: Some(ProfileAsk {
-                    saved: None,
-                    ..ask.clone()
+        let fetched = match answer {
+            Some(ProfilesAnswer::Listed(l)) => Some(Some(l)),
+            Some(ProfilesAnswer::NoProfiles) => Some(None),
+            Some(ProfilesAnswer::Failed(_)) | None => None,
+        };
+        // Core's reading of a refused pick: dial it once more while listed, forget it once gone.
+        if let Some(line) = relist {
+            let id = intent.profile.take().unwrap_or_default();
+            match profiles::relist(&id, || fetched.clone()) {
+                Relisted::Listed(row) => {
+                    intent.profile = Some(row.id.clone());
+                    intent.seat = Some(Seated {
+                        row: *row,
+                        mgmt: ask.mgmt,
+                    });
+                    return self.dial_when_seated(intent);
+                }
+                Relisted::Gone => self.send_cmd(ConsoleCmd::SetProfile {
+                    key: ask.key.clone(),
+                    profile: None,
                 }),
-                ..intent.clone()
-            }),
-        };
-        let listed = match answer {
-            Some(ProfilesAnswer::Listed(l)) if !l.is_empty() => Some(l),
-            Some(ProfilesAnswer::Listed(_) | ProfilesAnswer::NoProfiles) => None,
-            Some(ProfilesAnswer::Failed(_)) | None => return self.dial(intent, None),
-        };
+                Relisted::Unknown => {
+                    self.retry = false;
+                    return self.show_toast_kind(line, ToastKind::Error);
+                }
+            }
+        }
         // The row as it stands now: a shelf's copy predates a pick made since it opened.
         let saved = self
             .hosts
             .iter()
             .find(|h| h.host_key() == ask.key)
             .map_or_else(|| ask.saved.clone(), |h| h.profile.clone());
-        let remembered = saved.clone().filter(|p| p.remember);
-        let d =
-            pf_client_core::profiles::picker_decision(listed.as_deref(), remembered.as_ref(), None);
-        let seat = d
-            .send
-            .as_deref()
-            .zip(listed.as_deref())
-            .and_then(|(id, l)| l.iter().find(|p| p.id == id))
-            .map(|row| Seated {
-                row: row.clone(),
-                mgmt: ask.mgmt,
-            });
-        if d.picker {
-            // An unremembered pick, else this run's last, leads the circles.
-            let lead = (saved.as_ref().map(|p| p.id.as_str()))
-                .or_else(|| self.profiles.last_pick(&intent.fp_hex))
-                .map(str::to_string);
-            let screen = crate::screens::profiles::ProfilesScreen::before(
-                intent,
-                ProfileAsk { saved, ..ask },
-                listed.unwrap_or_default(),
-                d.gone,
-                lead,
-            );
-            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+        // Only a remembered pick plays unasked here. An ask exists only for a paired card.
+        let record = KnownHost {
+            paired: true,
+            profile: saved.clone().filter(|p| p.remember),
+            ..KnownHost::default()
+        };
+        match profiles::ask(Some(&record), None, || fetched) {
+            // The picker writes the saved pick once the player picks.
+            (Ask::Pick { listed, gone }, _) => {
+                // An unremembered pick, else this run's last, leads the circles.
+                let lead = (saved.as_ref().map(|p| p.id.as_str()))
+                    .or_else(|| self.profiles.last_pick(&intent.fp_hex))
+                    .map(str::to_string);
+                let screen = crate::screens::profiles::ProfilesScreen::before(
+                    intent,
+                    ProfileAsk { saved, ..ask },
+                    listed,
+                    gone,
+                    lead,
+                );
+                self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
+            }
+            (Ask::Dial { send, row }, after) => {
+                // The old seat's profile is the host's word for this device: it stays remembered.
+                let keep = after.map(|p| ProfilePick {
+                    remember: true,
+                    ..p
+                });
+                if keep != record.profile {
+                    self.send_cmd(ConsoleCmd::SetProfile {
+                        key: ask.key,
+                        profile: keep,
+                    });
+                }
+                intent.profile = send;
+                intent.seat = row.map(|row| Seated {
+                    row,
+                    mgmt: ask.mgmt,
+                });
+                self.dial_when_seated(intent);
+            }
         }
-        // The old seat's profile is the host's word for this device: it stays remembered.
-        let keep = d.remember.map(|p| ProfilePick {
-            remember: true,
-            ..p
-        });
-        if keep != remembered {
-            self.send_cmd(ConsoleCmd::SetProfile {
-                key: ask.key,
-                profile: keep,
-            });
-        }
-        intent.profile = d.send;
-        intent.seat = seat;
-        self.dial_when_seated(intent);
     }
 
     /// Ask `host` for its profiles on the shell's own account, so its card and its shelf can
@@ -1022,6 +1071,7 @@ impl Shell {
             SeatGate::Dial => return self.dial_or_prompt(intent, Some(&row)),
             SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
             SeatGate::Wake => {
+                self.console.take_seat_wake();
                 self.send_cmd(ConsoleCmd::WakeProfile {
                     addr: intent.addr.clone(),
                     mgmt,
@@ -1046,7 +1096,9 @@ impl Shell {
     }
 
     /// While a seat comes up: read the profile list every [`SEAT_POLL`] seconds. `ready` or
-    /// `occupied` dials; `unavailable` says why and stops. A failed read waits for the next.
+    /// `occupied` dials. `unavailable`, a wake that did not start the seat, or a list without
+    /// the profile says why and stops, as core's seat watch does; the card's pick stays. A failed
+    /// read waits for the next.
     pub(super) fn tick_seat_wait(&mut self) {
         if self.connect.seat_wait().is_none() {
             return;
@@ -1054,20 +1106,34 @@ impl Shell {
         let Connect::SeatWait(mut w) = std::mem::take(&mut self.connect) else {
             return;
         };
+        let wake = (self.console.take_seat_wake())
+            .filter(|(fp, id, _)| *fp == w.intent.fp_hex && *id == w.id);
+        if let Some((.., wake)) = wake {
+            let line = match wake {
+                SeatWake::Refused => pf_l10n::client::profile_wake_refused().into(),
+                SeatWake::Failed(why) => pf_l10n::client::profile_wake_failed(&w.name, why),
+            };
+            return self.show_toast_kind(line, ToastKind::Error);
+        }
         let answer = self.console.take_profiles(&w.intent.fp_hex);
         if let Some(answer) = &answer {
             self.profiles.learn(&w.intent.fp_hex, answer);
         }
-        if let Some(ProfilesAnswer::Listed(listed)) = answer {
-            // A profile the box no longer lists dials as it stands: the host answers for it.
-            let row = listed.iter().find(|p| p.id == w.id);
-            match row.map(seat_gate) {
-                None | Some(SeatGate::Dial) => return self.dial_or_prompt(w.intent, row),
-                Some(SeatGate::Refuse(line)) => {
-                    return self.show_toast_kind(line, ToastKind::Error);
-                }
-                Some(SeatGate::Wait { detail }) => w.detail = detail,
-                Some(SeatGate::Wake) => {}
+        let listed = match answer {
+            Some(ProfilesAnswer::Listed(listed)) => Some(listed),
+            Some(ProfilesAnswer::NoProfiles) => Some(Vec::new()),
+            Some(ProfilesAnswer::Failed(_)) | None => None,
+        };
+        if let Some(listed) = listed {
+            let Some(row) = listed.iter().find(|p| p.id == w.id) else {
+                let line = pf_l10n::client::profile_gone(&w.name);
+                return self.show_toast_kind(line, ToastKind::Error);
+            };
+            match seat_gate(row) {
+                SeatGate::Dial => return self.dial_or_prompt(w.intent, Some(row)),
+                SeatGate::Refuse(line) => return self.show_toast_kind(line, ToastKind::Error),
+                SeatGate::Wait { detail } => w.detail = detail,
+                SeatGate::Wake => {}
             }
         }
         let now = self.t();
@@ -1125,8 +1191,8 @@ impl Shell {
     }
 
     /// The `Launch`, with `unlock` held for the host to take. Only the first dial carries one.
-    /// A dial that names a profile is kept for the prompt a `ProfileLocked` close reopens.
-    /// This device's own host is never dialed: its title starts there ([`Self::launch_here`]).
+    /// The dial is kept as [`Dialed`], which its end is read against. This device's own host
+    /// is never dialed: its title starts there ([`Self::launch_here`]).
     pub(super) fn dial(&mut self, intent: ConnectIntent, unlock: Option<ProfileUnlock>) {
         if intent.local {
             return self.launch_here(intent);
@@ -1134,11 +1200,13 @@ impl Shell {
         if let Some(id) = &intent.profile {
             self.profiles.note_pick(&intent.fp_hex, id);
         }
-        self.locked = (self.prompts_unlock && intent.profile.is_some()).then(|| LockedDial {
-            need: (self.listed_row(&intent)).map_or(UnlockNeed::Password, |p| p.unlock),
+        let mut attempt = ConnectAttempt::default();
+        let (profile, retry) = (intent.profile.as_deref(), std::mem::take(&mut self.retry));
+        attempt.dial(false, profile, retry, unlock.is_some());
+        self.dialed = Some(Dialed {
             intent: intent.clone(),
-            sent: unlock.is_some(),
-            refused: false,
+            attempt,
+            streamed: false,
         });
         if self.prompts_unlock {
             self.console.put_unlock(unlock);
@@ -1150,7 +1218,6 @@ impl Shell {
                 self.set_connecting(Some(intent.title.clone()));
                 let read = self.library.generation();
                 if let Some(c) = self.connect.card_mut() {
-                    c.request_access = intent.request_access;
                     c.unlisted = at.map(|(host, _)| (host, read));
                 }
             }
@@ -1161,7 +1228,6 @@ impl Shell {
             fp_hex: intent.fp_hex,
             launch: intent.launch,
             title: intent.title,
-            request_access: intent.request_access,
             preset: intent.preset,
             profile: intent.profile,
         });
@@ -1226,7 +1292,7 @@ mod tests {
 
     fn asking(card: Option<Connecting>) -> Connect {
         let host = HostRow::default();
-        let ask = Asking {
+        let ask = Box::new(Asking {
             intent: ConnectIntent::to_host(&host, None),
             ask: ProfileAsk {
                 key: String::new(),
@@ -1235,7 +1301,8 @@ mod tests {
                 saved: None,
             },
             since: 0.0,
-        };
+            relist: None,
+        });
         Connect::Asking { ask, card }
     }
 
@@ -1246,7 +1313,7 @@ mod tests {
         let card = |title: &str| Connecting {
             title: Some(title.into()),
             appear: 0.0,
-            request_access: false,
+            approval: false,
             starting: None,
             unlisted: None,
         };

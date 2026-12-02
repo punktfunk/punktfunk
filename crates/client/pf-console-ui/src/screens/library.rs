@@ -38,11 +38,9 @@ use std::sync::Arc;
 
 pub(crate) mod art;
 pub(crate) mod bar;
-mod card;
+pub(crate) mod card;
 mod games;
-use art::{
-    art_to_evict, draw_poster_placeholder, share_cover, shared_cover, ArtBudget, ArtDecoder,
-};
+use art::{draw_poster_placeholder, ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;
 use games::{Band, Line, Zone};
 
@@ -71,9 +69,6 @@ const ROW_GAP: f64 = 22.0;
 const GRID_HEADING: f64 = 34.0;
 /// Row 0's air under the Hosts row with no heading over it: the plate's outset and a breath.
 const EMBED_AIR: f64 = 14.0;
-/// New covers a screen adopts a frame. Each is a texture upload on its first draw, and a
-/// shelf's worth landing together stalls the GPU for a frame.
-const ADOPT_PER_FRAME: usize = 4;
 /// A grid row down counts as this many entrance steps, 120 ms at [`entrances::GRID`], so
 /// rows follow one another instead of each rippling at once.
 const ROW_STEPS: usize = 3;
@@ -188,30 +183,8 @@ pub(crate) struct LibraryScreen {
     grid_col: usize,
     /// Recoil axis. A vertical refuse must not nudge the field sideways.
     bump_vertical: bool,
-    /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
-    art: HashMap<String, Image>,
-    /// Posters Skia could not decode; asked once, not every frame.
-    art_failed: std::collections::HashSet<String>,
-    /// Covers this screen has only the bytes of, decoding off the render thread.
-    decoder: ArtDecoder,
-    /// Covers decoded and waiting to join `art`, [`ADOPT_PER_FRAME`] at a time.
-    arriving: std::collections::VecDeque<(String, Image)>,
-    /// Decode scale: `draw` sets it from `k` each frame. A cover keeps the scale it was
-    /// decoded at.
-    art_k: f64,
-    /// This device's, from the last render.
-    art_budget: ArtBudget,
-    /// Last-draw frame per id: eviction drops the longest unseen first, and a cover never
-    /// drawn (stamp 0) before any other.
-    art_seen: HashMap<String, u64>,
-    /// The `games` indices each `art_seen` stamp of the last three frames named, in slot
-    /// `frame % 3`, so [`Self::art_wanted`] reads the titles on screen without a lookup per
-    /// title. Holds only stamps from `stamps_from` on: a list in a new order restarts it.
-    stamps: [(u64, Vec<usize>); 3],
-    stamps_from: u64,
-    /// Each title's first place in `view`; `u32::MAX` for a title the view leaves out.
-    view_at: Vec<u32>,
-    frame: u64,
+    /// The covers this screen draws, decodes and evicts.
+    covers: Covers,
     /// Armed after neighbourhood art or 400 ms. Unarmed, nothing draws.
     entrance: Option<Entrance>,
     entrance_armed: bool,
@@ -255,6 +228,21 @@ struct Hidden {
 const HIDDEN_ALPHA: f32 = 0.45;
 const HIDDEN_FOCUS_ALPHA: f32 = 0.8;
 
+/// What the D-pad stands on, as a test in another module names it.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// A sort or view pill.
+    Pill,
+    HostPill,
+    Customize,
+    Band(crate::library::Section),
+    /// The field, on the title with this id.
+    Title(String),
+    /// Anything else, such as the hidden titles' chip.
+    Other,
+}
+
 impl LibraryScreen {
     pub(crate) fn new(host: &HostRow) -> LibraryScreen {
         LibraryScreen {
@@ -284,18 +272,7 @@ impl LibraryScreen {
             grid_cols_last: None,
             grid_col: 0,
             bump_vertical: false,
-            art: HashMap::new(),
-            art_failed: std::collections::HashSet::new(),
-            decoder: ArtDecoder::default(),
-            arriving: std::collections::VecDeque::new(),
-            // Design scale until the first `draw` sets `k`.
-            art_k: 1.0,
-            art_budget: ArtBudget::DESKTOP,
-            art_seen: HashMap::new(),
-            stamps: Default::default(),
-            stamps_from: 0,
-            view_at: Vec::new(),
-            frame: 0,
+            covers: Covers::default(),
             entrance: None,
             entrance_armed: false,
             entrance_anchor: 0,
@@ -349,7 +326,7 @@ impl LibraryScreen {
         self.phase = match answer {
             crate::model::HiddenAnswer::Listed(games) => {
                 self.games = Arc::new(games);
-                self.restamp();
+                self.covers.restamp();
                 match self.games.is_empty() {
                     true => LibraryPhase::Empty,
                     false => LibraryPhase::Ready,
@@ -375,7 +352,7 @@ impl LibraryScreen {
         h.asked.retain(|a| a != id);
         let at = self.games.iter().position(|g| g.id == id)?;
         let gone = Arc::make_mut(&mut self.games).remove(at);
-        self.restamp();
+        self.covers.restamp();
         if self.games.is_empty() {
             self.phase = LibraryPhase::Empty;
         }
@@ -436,7 +413,7 @@ impl LibraryScreen {
         let hi = (cursor + 3).min(self.len());
         let have_art = (lo..hi)
             .filter_map(|i| self.game(i))
-            .any(|g| self.art.contains_key(&g.id));
+            .any(|g| self.covers.art.contains_key(&g.id));
         // Empty filter: no art is coming; do not hold the spinner for the 400 ms deadline.
         if have_art || self.len() == 0 || t - since >= 0.4 {
             self.entrance_armed = true;
@@ -525,17 +502,12 @@ impl LibraryScreen {
     /// sort: the Collections row groups the order the view was cut from.
     fn recollate(&mut self) {
         let sorted = crate::collate::filtered(&self.games[..], self.sort, self.filter.as_ref());
-        let fold = punktfunk_core::search::fold;
-        let query = self.query.as_deref().map(fold);
+        let finds = (self.query.as_deref()).map(pf_client_core::library_rows::finder);
         self.view = (sorted.iter().copied())
             .filter(|&i| !self.banded(&self.games[i]))
-            .filter(|&i| (query.as_deref()).is_none_or(|q| fold(&self.games[i].title).contains(q)))
+            .filter(|&i| finds.as_ref().is_none_or(|f| f(&self.games[i].title)))
             .collect();
-        self.view_at.clear();
-        self.view_at.resize(self.games.len(), u32::MAX);
-        for (at, &g) in self.view.iter().enumerate().rev() {
-            self.view_at[g] = at as u32;
-        }
+        self.covers.place(&self.view, self.games.len());
         self.cursor = self.cursor.clamp(0, (self.view.len() as i32 - 1).max(0));
         self.seat_grid_col();
         // Only an unfiltered shelf has the row, so `sorted` holds every title.
@@ -593,37 +565,19 @@ impl LibraryScreen {
             && self.host.local == host.local
     }
 
-    /// A decoded poster, for the launch hold drawn over this shelf. The focused tile
-    /// keeps drawing underneath, so its poster is never the one evicted.
+    /// Title `id` as this shelf lists it: the launch hold draws its placeholder from it.
+    pub(crate) fn listed(&self, id: &str) -> Option<&LibraryGame> {
+        self.games.iter().find(|g| g.id == id)
+    }
+
+    /// A decoded poster, for the launch hold drawn over this shelf ([`Covers::poster`]).
     pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
-        self.art.get(id)
+        self.covers.poster(id)
     }
 
-    /// The launch hold over this shelf draws `id`'s cover: decoded and kept like a tile in
-    /// view, wherever its tile sits.
+    /// The launch hold over this shelf draws `id`'s cover ([`Covers::keep_cover`]).
     pub(crate) fn keep_cover(&mut self, id: &str) {
-        match self.art_seen.get_mut(id) {
-            Some(frame) => *frame = self.frame,
-            None => drop(self.art_seen.insert(id.to_string(), self.frame)),
-        }
-        if let Some(g) = self.games.iter().position(|g| g.id == id) {
-            self.stamped(g);
-        }
-    }
-
-    /// `games[g]` was stamped in `art_seen` this frame.
-    fn stamped(&mut self, g: usize) {
-        let slot = &mut self.stamps[(self.frame % 3) as usize];
-        if slot.0 != self.frame {
-            *slot = (self.frame, Vec::new());
-        }
-        slot.1.push(g);
-    }
-
-    /// `games` changed order: the stamps name other titles now.
-    fn restamp(&mut self) {
-        self.stamps = Default::default();
-        self.stamps_from = self.frame.wrapping_add(1);
+        self.covers.keep_cover(id, &self.games);
     }
 
     /// Where this title's tile was last drawn — what the launch hold flies its cover
@@ -639,6 +593,22 @@ impl LibraryScreen {
     #[cfg(test)]
     pub(crate) fn len_for_test(&self) -> usize {
         self.len()
+    }
+
+    /// What the D-pad stands on, for tests in another module, which cannot reach the zone.
+    #[cfg(test)]
+    pub(crate) fn spot_for_test(&self, ctx: &Ctx) -> Spot {
+        match self.zone {
+            Zone::Bar(_) => Spot::Pill,
+            Zone::Chip(0) => Spot::HostPill,
+            // The chip after the host pill is Customize (`games::CHIPS`).
+            Zone::Chip(1) => Spot::Customize,
+            Zone::Band { band, .. } => {
+                (self.bands(ctx).0.get(band)).map_or(Spot::Other, |b| Spot::Band(b.section))
+            }
+            Zone::Grid => (self.focused()).map_or(Spot::Other, |g| Spot::Title(g.id.clone())),
+            Zone::Chip(_) | Zone::State => Spot::Other,
+        }
     }
 
     /// One collated group. Call before first render so the whole library never flashes.
@@ -667,7 +637,7 @@ impl LibraryScreen {
 
     /// Take decoded posters from the screen that pushed this one. The model's queue is already drained.
     pub(crate) fn adopt_art(&mut self, art: HashMap<String, Image>) {
-        self.art = art;
+        self.covers.art = art;
     }
 
     fn sync(&mut self, library: &LibraryShared) {
@@ -712,16 +682,14 @@ impl LibraryScreen {
                 self.bump = Spring::rest(0.0);
                 // First list inherits adopted art (the queue is already drained). A later list clears.
                 if !was_empty {
-                    self.art.clear();
-                    self.art_seen.clear();
-                    self.art_failed.clear();
+                    self.covers.clear();
                 }
                 self.entrance = None;
                 self.entrance_armed = false;
                 self.ready_at = None;
             }
             if resort {
-                self.restamp();
+                self.covers.restamp();
                 self.recollate();
                 // After recollate: the filtered view may no longer contain the anchor.
                 if let Some(id) = anchor {
@@ -732,59 +700,8 @@ impl LibraryScreen {
                 }
             }
         }
-        let k = self.art_k;
-        // Publish the size a host should decode at, so one that can decode off-thread produces
-        // exactly what this screen would have cached.
-        shared.set_art_scale(k);
-        // Already-decoded posters cost a move; they queue with the decoder's for adoption.
-        let decoded = shared.drain_decoded().into_iter();
-        self.arriving
-            .extend(decoded.map(|(id, poster)| (id, poster.into_image())));
-        self.adopt_decoded();
-        // What this screen lacks goes to its decoder, eight a frame and never past its queue.
-        // The bytes stay in the model, so a cover another screen took, or one this screen
-        // evicted, comes back here. Another screen's cover is a clone: no decode, no upload.
-        let mut wanted = self.art_wanted();
-        wanted.retain(|id| match shared_cover(&self.host.fp_hex, id, k) {
-            Some(img) => {
-                self.art.insert(id.clone(), img);
-                false
-            }
-            None => true,
-        });
-        let ask = wanted.iter().filter(|id| !self.decoder.pending(id));
-        let room = self.decoder.room().min(8);
-        for (id, bytes) in shared.art_for(ask.map(String::as_str), room) {
-            self.decoder.want(id, bytes, k);
-        }
-    }
-
-    /// Covers the host or the decoder finished join `art` a few a frame, and one this screen
-    /// holds stays: a new copy would only upload the same cover again. Undecodable ones are
-    /// marked so they are asked once.
-    fn adopt_decoded(&mut self) {
-        for (id, img) in self.decoder.finished() {
-            match img {
-                Some(img) => self.arriving.push_back((id, img)),
-                None => {
-                    tracing::info!(%id, "undecodable poster");
-                    self.art_failed.insert(id);
-                }
-            }
-        }
-        for _ in 0..ADOPT_PER_FRAME {
-            let Some((id, img)) = self.arriving.pop_front() else {
-                break;
-            };
-            share_cover(
-                &self.host.fp_hex,
-                &id,
-                self.art_k,
-                &img,
-                self.art_budget.held,
-            );
-            self.art.entry(id).or_insert(img);
-        }
+        self.covers
+            .sync(&shared, &self.host.fp_hex, &self.games, &self.view);
     }
 
     /// Warm-up only: `art` for the titles, bare leading tiles and every third title, so the
@@ -793,58 +710,9 @@ impl LibraryScreen {
     pub(crate) fn warm(&mut self, art: &Image) {
         for (i, g) in self.games.iter().enumerate() {
             if !g.leads() && i % 3 != 2 {
-                self.art.insert(g.id.clone(), art.clone());
+                self.covers.art.insert(g.id.clone(), art.clone());
             }
         }
-    }
-
-    /// Titles to decode next: on screen last frame first, rows included, then the next
-    /// [`ArtBudget::ahead`] places of the view from its first drawn title, so a scroll decodes
-    /// ahead. A window of places, well under [`ArtBudget::held`]: counting only the covers still
-    /// missing walks the whole library as they land, and eviction then chases the decoder.
-    fn art_wanted(&self) -> Vec<String> {
-        let recent = self.frame.saturating_sub(2);
-        let seen = |id: &String| self.art_seen.get(id).is_some_and(|&f| f >= recent);
-        let lacking = |id: &String| {
-            !self.art.contains_key(id)
-                && !self.art_failed.contains(id)
-                && !self.arriving.iter().any(|(a, _)| a == id)
-        };
-        // The titles seen in the window, in catalog order: from the stamps when they cover
-        // it, else from every title.
-        let shown: Vec<usize> = if self.stamps_from <= recent {
-            let mut shown: Vec<usize> = (self.stamps.iter())
-                .filter(|(f, _)| *f >= recent)
-                .flat_map(|(_, v)| v.iter().copied())
-                .filter(|&g| self.games.get(g).is_some_and(|t| seen(&t.id)))
-                .collect();
-            shown.sort_unstable();
-            shown.dedup();
-            shown
-        } else {
-            (0..self.games.len())
-                .filter(|&g| seen(&self.games[g].id))
-                .collect()
-        };
-        let mut out: Vec<String> = (shown.iter().map(|&g| &self.games[g].id))
-            .filter(|id| lacking(id))
-            .cloned()
-            .collect();
-        let first_seen = (shown.iter())
-            .filter_map(|&g| self.view_at.get(g).copied())
-            .filter(|&at| at != u32::MAX)
-            .min()
-            .map(|at| at as usize);
-        for &g in (self.view.iter())
-            .skip(first_seen.unwrap_or(0))
-            .take(self.art_budget.ahead)
-        {
-            let id = &self.games[g].id;
-            if lacking(id) && !out.contains(id) {
-                out.push(id.clone());
-            }
-        }
-        out
     }
 
     /// The grid's own D-pad: cells, rows and pages. Its edges belong to [`games`].
@@ -899,10 +767,20 @@ impl LibraryScreen {
         ConnectIntent::to_host(&self.host, None)
     }
 
-    /// Launch `g` on this shelf's host. Pinned card: that preset as a one-off; primary
-    /// tile: the host's default.
+    /// Launch `g` on this shelf's host ([`Self::launch_on`]).
     fn launch_intent(&self, g: &LibraryGame) -> ConnectIntent {
-        ConnectIntent::to_host(&self.host, Some((&g.id, &g.title)))
+        Self::launch_on(&self.host, g)
+    }
+
+    /// Launch `g` on `host`, or resume it where its badge says it is up: launching a title
+    /// that is up starts a second copy. This device's own host streams nothing, so there `g`
+    /// is always started. OK on a poster and Play in its menu both read this.
+    pub(crate) fn launch_on(host: &HostRow, g: &LibraryGame) -> ConnectIntent {
+        let mut intent = ConnectIntent::to_host(host, Some((&g.id, &g.title)));
+        if g.running && !host.local {
+            intent.launch = None;
+        }
+        intent
     }
 
     /// A search that found nothing: the shelf says so instead of standing empty.
@@ -965,7 +843,7 @@ impl LibraryScreen {
                 if g.id == crate::library::DESKTOP_ID {
                     fx.options(super::card_menu::CardMenu::for_host(&self.host));
                 } else {
-                    let cover = self.art.get(&g.id).cloned();
+                    let cover = self.covers.art.get(&g.id).cloned();
                     fx.options(super::card_menu::CardMenu::for_game(&self.host, g, cover));
                 }
                 Some(MenuPulse::Confirm)
@@ -1014,9 +892,12 @@ impl LibraryScreen {
     }
 
     /// The card under `p`, nearest the cursor first — shelf covers can overlap, and
-    /// first-by-index would pick a buried one. Geometry is a frame old, so a refresh that
-    /// shortened the shelf cannot produce an index past its end.
+    /// first-by-index would pick a buried one. Only inside the field's viewport, where a card
+    /// is drawn. Geometry is a frame old, so a refresh that shortened the shelf cannot produce
+    /// an index past its end.
     fn card_under(&self, p: Pointer) -> Option<usize> {
+        let view = self.grid.borrow().visible(Id::new(GRID, 0));
+        view.filter(|v| p.hits(*v))?;
         self.geom
             .iter()
             .enumerate()
@@ -1066,11 +947,11 @@ impl LibraryScreen {
         let ui = ctx.ui;
         // Published before the sync that reads it: the poster cache is sized against the
         // scale its covers will be drawn at, and a decode is not something this can redo.
-        self.art_k = k;
-        self.art_budget = ArtBudget::of(ctx.device);
+        self.covers.art_k = k;
+        self.covers.art_budget = ArtBudget::of(ctx.device);
         self.sync(ctx.library);
         self.adopt_settings(ctx);
-        self.frame = self.frame.wrapping_add(1);
+        self.covers.frame = self.covers.frame.wrapping_add(1);
         self.anim
             .step(f64::from(self.cursor), SPRING_K, SPRING_C, dt);
         self.anim.settle(f64::from(self.cursor), 0.001, 0.01);
@@ -1098,19 +979,7 @@ impl LibraryScreen {
             return;
         }
         self.draw_field(canvas, rect, k, dt, fonts, ctx);
-        self.evict_art();
-    }
-
-    /// After draw: coldest = longest off screen, not longest since decode.
-    fn evict_art(&mut self) {
-        if self.art.len() <= self.art_budget.held {
-            return;
-        }
-        let live: Vec<String> = self.art.keys().cloned().collect();
-        for id in art_to_evict(&live, &self.art_seen, self.art_budget.held) {
-            self.art.remove(&id);
-            self.art_seen.remove(&id);
-        }
+        self.covers.evict_art();
     }
 
     /// A card's ink: whole, or dimmed on a hidden shelf, the focused one less.
@@ -1171,8 +1040,7 @@ impl LibraryScreen {
         let sectioned = self.sectioned();
         // The lines run on to the screen's foot and blur under the band there.
         let clip = canvas.local_clip_bounds().unwrap_or(rect);
-        let foot = clip.bottom.max(rect.bottom);
-        let g = self.field_geom(ui, rect, foot, k);
+        let g = self.field_geom(ui, rect, clip.bottom, k);
         let FieldGeom {
             shape,
             cw,
@@ -1260,7 +1128,7 @@ impl LibraryScreen {
                 canvas.translate((cx + bump_x as f32, cy + bump_y as f32 + rise));
                 canvas.scale((arrive, arrive));
                 canvas.translate((-cx, -cy));
-                let art = this.art.get(&game.id);
+                let art = this.covers.art.get(&game.id);
                 let desk = (game.id == crate::library::DESKTOP_ID).then(|| this.desktop_caption());
                 let stat = this.sort_caption(game);
                 let meta = card::meta(game, &this.host.name, stat.as_deref());
@@ -1362,10 +1230,7 @@ impl LibraryScreen {
                             .id(id),
                     ),
                     Line::Grid => root.children(field(id)),
-                    Line::State => root.child(
-                        this.state_el(ui, fonts, avail, g.state_h, g.view_h - g.usable, k, t, hits)
-                            .id(id),
-                    ),
+                    Line::State => root.child(this.state_el(ui, fonts, g, k, t, hits).id(id)),
                 };
             }
             let foot = El::column().size(avail as f32, pad as f32);
@@ -1397,17 +1262,12 @@ impl LibraryScreen {
             None => grid_cell(this.cursor.max(0) as usize),
         };
         tree.set_focus((!this.quiet).then(|| games::zone_id(this.zone, field)));
-        let cheap = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         if bleed {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
         } else {
             let scrolled = (tree.offset(grid), frame.scroll(grid).map_or(0.0, |s| s.1));
             crate::widgets::soft_scroll(canvas, ui, viewport, viewport, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
             });
         }
         drop(tree);
@@ -1415,10 +1275,11 @@ impl LibraryScreen {
         self.record_frame(painted.take(), shelf_cards.as_deref(), hits.take(), &bands);
     }
 
-    /// This frame's field metrics in `rect`, the lines running on to `foot`: the sizes the
-    /// tree is built from. Navigation reads last-drawn columns, so a resize re-seats the
-    /// cursor's column.
-    fn field_geom(&mut self, ui: &Frame, rect: Rect, foot: f32, k: f64) -> FieldGeom {
+    /// This frame's field metrics in `rect`, the lines running on to the canvas clip's foot
+    /// `clip_foot`, or to the rect's if that is lower: the sizes the tree is built from.
+    /// Navigation reads last-drawn columns, so a resize re-seats the cursor's column.
+    fn field_geom(&mut self, ui: &Frame, rect: Rect, clip_foot: f32, k: f64) -> FieldGeom {
+        let foot = clip_foot.max(rect.bottom);
         let shelf = self.view_mode == LibraryView::Shelf && !self.embedded;
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
         let tray = if self.band_shown() {
@@ -1458,6 +1319,7 @@ impl LibraryScreen {
             avail,
             usable,
             view_h: f64::from(foot - rect.top),
+            clip_foot,
             // Matching bottom inset: the last row clears the band.
             pad: heading_h + (f64::from(foot) - band_top),
             state_h: if self.sectioned() {
@@ -1575,14 +1437,7 @@ impl LibraryScreen {
             };
             seen.extend_from_slice(drawn);
         }
-        for g in seen {
-            let id = &self.games[g].id;
-            match self.art_seen.get_mut(id) {
-                Some(frame) => *frame = self.frame,
-                None => drop(self.art_seen.insert(id.clone(), self.frame)),
-            }
-            self.stamped(g);
-        }
+        self.covers.saw(&self.games, seen);
     }
 
     /// The focused title's band reaches the shell's tray in this far, over the lines' foot.
@@ -1799,7 +1654,8 @@ impl LibraryScreen {
         el
     }
 
-    /// One shelf cover through its transform, `origin` the strip's top-left on screen.
+    /// One shelf cover and its badges through its transform, `origin` the strip's top-left
+    /// on screen.
     fn paint_shelf_cover(
         &self,
         canvas: &Canvas,
@@ -1826,7 +1682,7 @@ impl LibraryScreen {
                 None,
             )
         });
-        let art = self.art.get(&game.id);
+        let art = self.covers.art.get(&game.id);
         let layered = art.is_none() && (c.fade < 0.999 || recede.is_some());
         if layered {
             let mut lp = crate::theme::layer();
@@ -1856,10 +1712,8 @@ impl LibraryScreen {
             }
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
-        // The cover's alpha, so a neighbour's badge fades with it.
-        if game.running {
-            card::running_badge(canvas, fonts, crect, k, alpha);
-        }
+        // The grid card's badges, at the cover's alpha, so a neighbour's badge fades with it.
+        card::paint_badges(canvas, fonts, game, crect, k, alpha);
         let hair = (k as f32).max(1.0);
         canvas.draw_rrect(
             rr.with_inset((hair / 2.0, hair / 2.0)),
@@ -1872,22 +1726,22 @@ impl LibraryScreen {
     }
 
     /// What a list that is not ready says, and the button it offers, centred in a block
-    /// `h` tall. A block that runs under the title band, whose top stands `under` above the
-    /// clip's foot, centres the copy in what shows above it, so a phone's first screenful
-    /// still says it. A pushed or failed shelf with nothing else to stand on focuses the
-    /// button.
-    #[allow(clippy::too_many_arguments)]
+    /// as wide as the field and as tall as its state block. A block that runs under the
+    /// title band centres the copy in what shows above the band and the clip's foot, so a
+    /// phone's first screenful still says it. A pushed or failed shelf with nothing else to
+    /// stand on focuses the button.
     fn state_el<'a>(
         &'a self,
         ui: &'a Frame,
         fonts: &'a Fonts,
-        width: f64,
-        h: f64,
-        under: f64,
+        g: FieldGeom,
         k: f64,
         t: f64,
         hits: &'a RefCell<Vec<(Zone, Rect)>>,
     ) -> El<'a> {
+        let (width, h) = (g.avail, g.state_h);
+        // How far the band's top stands above the clip's foot.
+        let under = g.view_h - g.usable;
         let (title, body): (String, String) = match &self.phase {
             LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
             LibraryPhase::Empty => match &self.hidden {
@@ -1924,9 +1778,7 @@ impl LibraryScreen {
         let copy = El::paint(move |canvas, r| {
             let cx = f64::from(r.center_x());
             // Only ever up from `y0`: the button keeps its laid-out place under the copy.
-            let shown = canvas
-                .local_clip_bounds()
-                .map_or(h, |c| (f64::from(c.bottom - r.top) - under).min(h));
+            let shown = (f64::from(g.clip_foot - r.top) - under).min(h);
             let top = f64::from(r.top) + ((shown - content) / 2.0).clamp(0.0, y0);
             let max_w = (600.0 * k).min(width * 0.85);
             if loading {
@@ -2052,11 +1904,13 @@ impl ScreenView for LibraryScreen {
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         match p.kind {
             PointerKind::Scroll { up } => {
-                // One card on the shelf, one row on the grid.
-                if self.view_mode == LibraryView::Grid {
-                    self.grid_move(if up { GridDir::Up } else { GridDir::Down });
-                } else {
+                // One cover on a focused shelf. Elsewhere a notch is Up or Down on the pad:
+                // a line above the grid, a row inside it, and the line above from its top row.
+                if self.view_mode == LibraryView::Shelf && self.zone == Zone::Grid {
                     self.step(if up { -1 } else { 1 }, false);
+                } else {
+                    let dir = if up { MenuDir::Up } else { MenuDir::Down };
+                    self.menu(MenuEvent::Move(dir), ctx, fx);
                 }
                 true
             }
@@ -2213,6 +2067,8 @@ struct FieldGeom {
     avail: f64,
     usable: f64,
     view_h: f64,
+    /// Where the canvas clip ends on screen: what shows of a line ends there.
+    clip_foot: f32,
     /// The scroll's bottom inset.
     pad: f64,
     /// The state card's block: its own height among the tab's rows, else the view.

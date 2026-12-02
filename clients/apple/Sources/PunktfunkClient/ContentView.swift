@@ -983,8 +983,6 @@ struct ContentView: View {
             onFailed: { consoleFailed = true }, onPaired: handlePaired,
             connect: { flow.connect($0, preset: $1, profile: $2) },
             connectDiscovered: flow.connectDiscovered,
-            requestAccess: flow.consoleRequestAccess,
-            requestAccessDiscovered: flow.requestAccessDiscovered,
             launchTitle: { launch($0, $1, profile: $2) }, connectShelf: connectFromShelf,
             wakeOnly: { flow.wakeOnly($0) }, onQuit: quitApp,
             awaitingApproval: awaitingApproval != nil)

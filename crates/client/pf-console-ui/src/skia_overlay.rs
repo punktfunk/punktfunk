@@ -460,27 +460,16 @@ impl Overlay for SkiaOverlay {
         match &phase {
             SessionPhase::Streaming => self.streaming_since = Some(Instant::now()),
             SessionPhase::Ended(_) | SessionPhase::Reconnecting(_) => self.streaming_since = None,
-            SessionPhase::Connecting | SessionPhase::AwaitingApproval | SessionPhase::Failed(_) => {
-            }
+            SessionPhase::Connecting
+            | SessionPhase::AwaitingApproval
+            | SessionPhase::LaunchRefused(_) => {}
         }
         // An open ring is the ended stream's. Left up, it masks the next stream's pad.
-        if matches!(phase, SessionPhase::Ended(_) | SessionPhase::Failed(_)) {
+        if matches!(phase, SessionPhase::Ended(_)) {
             self.ring.input(RingInput::Cancel);
         }
         if let Some(shell) = &mut self.shell {
             shell.session_phase(phase);
-        }
-    }
-
-    fn profile_gone(&mut self) {
-        if let Some(shell) = &mut self.shell {
-            shell.profile_gone();
-        }
-    }
-
-    fn profile_locked(&mut self) {
-        if let Some(shell) = &mut self.shell {
-            shell.profile_locked();
         }
     }
 

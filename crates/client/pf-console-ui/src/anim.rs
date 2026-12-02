@@ -96,13 +96,6 @@ pub mod springs {
         response: 0.32,
         damping: 0.78,
     };
-    /// The [`TRAY_K`]/[`TRAY_C`] pair as a spec, pinned by
-    /// `spring_spec_matches_the_tray_constants`. The keyboard tray and the shortcut editor
-    /// step the raw pair.
-    pub const INDICATOR: SpringSpec = SpringSpec {
-        response: 0.32,
-        damping: 0.86,
-    };
     /// OK down: the pressed element dips to [`super::PRESS_SCALE`] and springs back. Damping
     /// 0.65 so a press reads as a press, not a fade.
     pub const PRESS: SpringSpec = SpringSpec {
@@ -331,11 +324,17 @@ mod tests {
         assert_eq!((s.pos, s.vel), (1.0, 0.0));
     }
 
+    /// The feel the raw [`TRAY_K`]/[`TRAY_C`] pair rounds.
+    const TRAY: SpringSpec = SpringSpec {
+        response: 0.32,
+        damping: 0.86,
+    };
+
     /// `kc` vs [`TRAY_K`]/[`TRAY_C`]. Those are rounded (385.0/33.7 vs 385.53/33.77),
     /// so the assert is 0.3 %, not exact.
     #[test]
     fn spring_spec_matches_the_tray_constants() {
-        let (k, c) = springs::INDICATOR.kc();
+        let (k, c) = TRAY.kc();
         assert!(
             (k - TRAY_K).abs() / TRAY_K < 0.003,
             "k: spec says {k}, TRAY_K is {TRAY_K}"
@@ -455,16 +454,16 @@ mod tests {
         (peak - 1.0).max(0.0)
     }
 
-    /// FOCUS must overshoot enough to read as a pop; INDICATOR and NAV must not
+    /// FOCUS must overshoot enough to read as a pop; the tray and NAV must not
     /// wobble. A re-tune that breaks either fails here.
     #[test]
     fn spec_damping_choices_show_up_as_overshoot() {
         let focus = peak_overshoot(springs::FOCUS);
         assert!(focus > 0.005, "FOCUS must visibly overshoot, got {focus}");
-        let indicator = peak_overshoot(springs::INDICATOR);
+        let tray = peak_overshoot(TRAY);
         assert!(
-            indicator < 0.01,
-            "INDICATOR must not visibly overshoot, got {indicator}"
+            tray < 0.01,
+            "the tray must not visibly overshoot, got {tray}"
         );
         let nav = peak_overshoot(springs::NAV);
         assert!(nav < 0.01, "NAV must not visibly overshoot, got {nav}");

@@ -90,6 +90,20 @@
 // `HideAnswer` — the answer to the `SetHidden` command, echoing its host, profile and title.
 #define PUNKTFUNK_CONSOLE_PUSH_HIDE 22
 
+// A JSON string: the host's sentence for the held launch it did not start.
+#define PUNKTFUNK_CONSOLE_PUSH_LAUNCH_REFUSED 23
+
+// A JSON string: this device's code, once its identity has loaded.
+#define PUNKTFUNK_CONSOLE_PUSH_DEVICE_CODE 24
+
+// `{"msg": "…", "refused": "<reject token>" | null, "trust_rejected": bool}` — the dial the
+// console raised failed.
+#define PUNKTFUNK_CONSOLE_PUSH_DIAL_END 25
+
+// `{"fp_hex": "…", "id": "<profile>", "answer": "Refused" | {"Failed": "<why>"}}` — a profile
+// wake that did not start its seat.
+#define PUNKTFUNK_CONSOLE_PUSH_SEAT_WAKE 26
+
 // The room `punktfunk_console_take_unlock` needs: the longest password the wire takes.
 #define PUNKTFUNK_CONSOLE_UNLOCK_MAX 512
 
@@ -141,7 +155,7 @@ bool punktfunk_console_frame(const PunktfunkConsole *c,
 
 // Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
 // drawable: a tick an idle console holds then takes none, and the frame that follows judges
-// by this call's instant. A pushed navigate or prompt draws.
+// by this call's instant. A pushed navigate, prompt or dial's end draws.
 //
 // # Safety
 // `c` is live.
@@ -192,8 +206,8 @@ bool punktfunk_console_key(const PunktfunkConsole *c, uint8_t key, bool shift, b
 void punktfunk_console_text(const PunktfunkConsole *c, const char *utf8);
 
 // Where the session the console asked for stands: 0 connecting, 1 streaming, 2 failed,
-// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval, 7 failed
-// as `profile-locked` (`message` the host's sentence, empty when it said none).
+// 3 ended (`message` NULL or empty = clean), 4 reconnecting, 6 awaiting approval. A refusal
+// the host typed goes as `PUNKTFUNK_CONSOLE_PUSH_DIAL_END`.
 //
 // # Safety
 // `c` is live; `message` is NULL or a NUL-terminated string.
@@ -210,8 +224,8 @@ uintptr_t punktfunk_console_take_unlock(const PunktfunkConsole *c,
                                         uintptr_t cap,
                                         bool *stay);
 
-// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`. A bad kind or bad
-// JSON is a logged no-op.
+// Hand the console a model update; `kind` is a `PUNKTFUNK_CONSOLE_PUSH_*`, which
+// `bridge::apply_push` maps for every host. A bad kind or bad JSON is a logged no-op.
 //
 // # Safety
 // `c` is live; `json_text` is a NUL-terminated string.

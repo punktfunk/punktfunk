@@ -27,7 +27,7 @@ use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
     HideAnswer, HostRow, LibraryGame, LibraryPhase, LibraryShared, PadTestState, PairPhase,
-    PairStatus, ProfilesAnswer, RequestKey, SkiaOverlay, SpeedPhase, WakeStatus,
+    PairStatus, ProfilesAnswer, RequestKey, SeatWake, SkiaOverlay, SpeedPhase, WakeStatus,
 };
 use pf_presenter::overlay::OverlayAction;
 use pf_presenter::ActionOutcome;
@@ -36,15 +36,6 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-/// A request-access connect awaiting the operator's approval on the host: stamped by the
-/// launch handler and consumed by `on_connected`, which persists the host as paired.
-struct PendingApproval {
-    name: String,
-    addr: String,
-    port: u16,
-    fp_hex: String,
-}
 
 /// Where the console opens, and what it seeds.
 struct Entry {
@@ -107,30 +98,19 @@ fn console_entry(
     }
 }
 
-/// The session let us in. A request-access connect that just succeeded means the operator
-/// approved us: the host is saved as paired, keyed to the fingerprint we pinned. The host's
-/// library port from its Welcome is recorded after that persist, so a host saved by this very
-/// connect gets it too (`0` = none advertised, a no-op). A normal launch touches last-used only.
-fn note_connected(pending: &Mutex<Option<PendingApproval>>, fingerprint: [u8; 32], mgmt_port: u16) {
+/// The session let us in: the host's last-used stamp moves, and its library port from the
+/// Welcome is recorded (`0` = none advertised, a no-op).
+fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
     let fp_hex = trust::hex(&fingerprint);
     trust::touch_last_used(&fp_hex);
-    if let Some(p) = pending.lock().unwrap().take() {
-        if p.fp_hex == fp_hex {
-            if let Err(e) = trust::persist_host(&p.name, &p.addr, p.port, &fp_hex, true, &[]) {
-                tracing::warn!(error = %format!("{e:#}"), "saving the approved host");
-            }
-        }
-    }
     trust::learn_mgmt_port_by_fp(&fp_hex, mgmt_port);
 }
 
 /// What the launch handler holds across actions: the console's identity for the session,
-/// `--all-screens`, the request-access hand-off slot [`note_connected`] reads, and the
-/// console's model, which holds a launch's profile unlock.
+/// `--all-screens`, and the console's model, which holds a launch's profile unlock.
 struct Launcher {
     identity: (String, String),
     all_screens: bool,
-    pending_approval: Arc<Mutex<Option<PendingApproval>>>,
     console: ConsoleShared,
 }
 
@@ -158,15 +138,14 @@ impl Launcher {
                 fp_hex,
                 launch,
                 title,
-                request_access,
                 preset,
                 profile,
             } => {
                 // Taken first, so a refused launch drops and wipes it.
                 let unlock = self.console.take_unlock();
                 let Some(pin) = trust::parse_hex32(&fp_hex) else {
-                    // Connect (and request-access) pin the host's advertised fingerprint;
-                    // a pinless launch is a logic slip, never a silent TOFU.
+                    // A connect pins the host's advertised fingerprint; a pinless launch is a
+                    // logic slip, never a silent TOFU.
                     tracing::warn!(%addr, "launch without a stored pin — refusing");
                     return ActionOutcome::Handled;
                 };
@@ -178,7 +157,7 @@ impl Launcher {
                     self.console.set_notice(line.into());
                     return ActionOutcome::Refused;
                 }
-                tracing::info!(%addr, %title, request_access,
+                tracing::info!(%addr, %title,
                     launch = launch.as_deref().unwrap_or("desktop"),
                     "launching from the console");
                 // Re-resolved per launch, not latched: the settings screen may have moved
@@ -216,19 +195,6 @@ impl Launcher {
                 // host refuses it: the presenter reports that refusal to it.
                 params.prompts_unlock = true;
                 params.unlock = Arc::new(Mutex::new(unlock));
-                if request_access {
-                    // The host PARKS the connect until the operator approves — outlast its
-                    // approval window (host `PENDING_APPROVAL_WAIT`), as the desktop shells'
-                    // `trust::REQUEST_ACCESS_TIMEOUT` does. On success `note_connected`
-                    // persists the host as paired.
-                    params.connect_timeout = Duration::from_secs(185);
-                    *self.pending_approval.lock().unwrap() = Some(PendingApproval {
-                        name: title.clone(),
-                        addr,
-                        port,
-                        fp_hex: fp_hex.clone(),
-                    });
-                }
                 ActionOutcome::Start(Box::new(params))
             }
             OverlayAction::CancelConnect => ActionOutcome::Handled, // run-loop-side
@@ -304,7 +270,7 @@ pub fn run(target: Option<&str>) -> u8 {
         entry => entry,
     };
     let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
-    opts.device_code = trust::device_code(&identity);
+    opts.device.code = trust::device_code(&identity);
     let (overlay, handles) = match SkiaOverlay::console(opts, entry) {
         Ok(v) => v,
         Err(e) => {
@@ -334,13 +300,6 @@ pub fn run(target: Option<&str>) -> u8 {
     // presenter adopts that launch's `SessionParams`: no setting waits for a console restart.
     let settings_at_start = trust::Settings::load();
 
-    // Request-access hand-off: the launch handler stamps this when it starts a delegated-approval
-    // connect; `on_connected` reads it once the host lets us in and persists the host as PAIRED,
-    // so the next connect is an ordinary one. `None` for every normal launch, so `on_connected`
-    // then only touches last-used.
-    let pending_approval: Arc<Mutex<Option<PendingApproval>>> = Arc::new(Mutex::new(None));
-    let pending_cb = pending_approval.clone();
-
     let opts = pf_presenter::SessionOpts {
         window_title: window_label.map_or_else(
             || "Punktfunk".to_string(),
@@ -358,9 +317,7 @@ pub fn run(target: Option<&str>) -> u8 {
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
         json_status,
-        on_connected: Some(Box::new(move |fingerprint: [u8; 32], mgmt_port: u16| {
-            note_connected(&pending_cb, fingerprint, mgmt_port)
-        })),
+        on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),
         match_window: settings_at_start.match_window,
@@ -377,7 +334,6 @@ pub fn run(target: Option<&str>) -> u8 {
     let launcher = Launcher {
         identity,
         all_screens: arg_flag("--all-screens"),
-        pending_approval,
         console: console.clone(),
     };
     let result = pf_presenter::run_browse(
@@ -416,9 +372,9 @@ fn host_display_name(name: &str, addr: &str) -> String {
 }
 
 /// A carousel row for the host the console is opening on: a store record when we have one,
-/// else a bare `addr:port` nobody has reached yet. Offline and action-less by construction —
-/// the refresh tick fills both in once the host answers. This device's own host is so from
-/// the first verdict this process has.
+/// else a bare `addr:port` nobody has reached yet. Every field it does not derive keeps
+/// `HostRow`'s default, so it starts offline and action-less until the refresh tick fills both
+/// in. This device's own host is so from the first verdict this process has.
 fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
     let typed = || {
         CardKey::of_target(&orchestrate::HostTarget::typed(
@@ -441,7 +397,6 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
         fp_hex: k.map(|h| h.fp_hex.clone()).unwrap_or_default(),
         paired: k.is_some_and(|h| h.paired),
         saved: k.is_some(),
-        online: false,
         // Explicit --mgmt wins; else the port this host's advert taught us and we saved;
         // else `DEFAULT_MGMT_PORT`. The middle rung is what survives mDNS being unavailable
         // later.
@@ -449,20 +404,13 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
             .and_then(|p| p.parse().ok())
             .or_else(|| k.and_then(|h| h.mgmt_port))
             .unwrap_or(library::DEFAULT_MGMT_PORT),
-        can_wake: false,
-        auto_wake_off: false,
         clipboard_sync: k.is_some_and(|h| h.clipboard_sync),
         keep_addr: k.is_some_and(|h| h.keep_addr),
         last_used: k.and_then(|h| h.last_used),
         os: k.map(|h| h.os.clone()).unwrap_or_default(),
-        actions: Vec::new(),
-        pin: None,
-        bound_preset: None,
-        running: String::new(),
-        game_presets: Default::default(),
         profile: k.and_then(|h| h.profile.clone()),
-        screens: None,
         local: k.is_some_and(|h| trust::local::is_this_device(&h.fp_hex)),
+        ..HostRow::default()
     }
 }
 
@@ -516,6 +464,7 @@ impl Service {
                     wake_cancel: None,
                     woken: WokenSlot::default(),
                     pair_gen: Arc::new(AtomicU64::new(0)),
+                    pair_cancel: None,
                     rescan: None,
                     stores: Stores::default(),
                     learn_due: true,
@@ -561,6 +510,8 @@ struct ServiceState {
     /// Bumped per pairing. A ceremony the player left still persists, but only the
     /// newest one writes the shared phase.
     pair_gen: Arc<AtomicU64>,
+    /// The newest pairing's request and the flag that withdraws it.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Forces the mDNS browse to re-query. Installed by `run`; `None` before it starts.
     rescan: Option<discovery::Rescan>,
     stores: Stores,
@@ -854,7 +805,7 @@ impl ServiceState {
                 req,
             } => {
                 let at = self.listed_at(&addr, port);
-                self.run_pairing(req, trust::pair_error_message, move |id| {
+                self.run_pairing(req, trust::pair_error_message, move |id, _| {
                     trust::pair_and_save(&at, id, &pin, &device_name)
                 })
             }
@@ -871,9 +822,16 @@ impl ServiceState {
                 else {
                     return;
                 };
-                self.run_pairing(req, trust::access_error_message, move |id| {
-                    trust::request_access_and_save(&host, id, &device_name, None)
+                self.run_pairing(req, trust::access_error_message, move |id, cancel| {
+                    trust::request_access_and_save(&host, id, &device_name, Some(cancel))
                 })
+            }
+            // The Pair screen closed as it sent this, so the failure the withdrawal ends in
+            // lands on no screen.
+            ConsoleCmd::CancelPair { req } => {
+                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                    cancel.store(true, Ordering::SeqCst);
+                }
             }
             ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
             ConsoleCmd::UpdateHost {
@@ -1052,9 +1010,10 @@ impl ServiceState {
             .ok();
     }
 
-    /// Starts a profile's stopped seat. The shell polls the list for `ready` itself.
+    /// Starts a profile's stopped seat. The shell polls the list for `ready` itself; a seat
+    /// that does not start ends its wait, with why.
     fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
-        let identity = self.identity.clone();
+        let (identity, console) = (self.identity.clone(), self.console.clone());
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
             .name("punktfunk-wake-seat".into())
@@ -1062,6 +1021,11 @@ impl ServiceState {
                 let port = stream_port(&fp_hex);
                 if let Err(e) = profiles::wake(&addr, mgmt, port, &identity, pin, &id) {
                     tracing::info!(%addr, error = %e, "profile seat did not wake");
+                    let answer = match e {
+                        library::LibraryError::Http(403) => SeatWake::Refused,
+                        e => SeatWake::Failed(e.to_string()),
+                    };
+                    console.set_seat_wake(&fp_hex, &id, answer);
                 }
             })
             .ok();
@@ -1412,15 +1376,20 @@ impl ServiceState {
 
     /// Run one pairing (`ask`: the PIN ceremony or a request access, each with its save) on
     /// its own thread and report it under `req` as Busy, then Paired or Failed. A later
-    /// pairing makes this answer stale.
+    /// pairing makes this answer stale. `ask` gets the flag a `CancelPair` under `req` sets.
     fn run_pairing(
         &mut self,
         req: RequestKey,
         wording: fn(&punktfunk_core::PunktfunkError) -> String,
-        ask: impl FnOnce(&(String, String)) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
+        ask: impl FnOnce(
+                &(String, String),
+                Arc<AtomicBool>,
+            ) -> Result<trust::Paired, punktfunk_core::PunktfunkError>
             + Send
             + 'static,
     ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pair_cancel = Some((req.clone(), cancel.clone()));
         let console = self.console.clone();
         let say = move |phase| {
             console.set_pair(PairStatus {
@@ -1436,7 +1405,7 @@ impl ServiceState {
             .name("punktfunk-pair".into())
             .spawn(move || {
                 let current = || pair_gen.load(Ordering::SeqCst) == generation;
-                match ask(&identity) {
+                match ask(&identity, cancel) {
                     Ok(paired) => {
                         if !current() {
                             return;

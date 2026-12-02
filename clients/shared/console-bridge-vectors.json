@@ -1,10 +1,13 @@
 {
   "$comment": "The console bridge's JSON (pf-console-ui bridge.rs), pinned by pf-console-ui bridge::tests, the Kotlin ConsoleBridgeVectorTest and the Swift ConsoleJSONTests and ConsoleCommandTests. Hand-written: this file is the contract, not what serde emits today. A new ConsoleCmd variant or pushed shape adds a sample here.",
+  "create": {"device_name": "Pixel", "device_code": "K7Q-4M2", "gpu_cache_bytes": 100663296, "fallback_ui": true, "tv": true, "system_keyboard": true, "spatial": true, "av1_ok": false, "pyrowave_ok": true, "hdr_no_headroom": true, "hides": true, "profiles": true, "prompts_unlock": true, "settings": {}, "screen": [2400, 1080], "safe_area": [2320, 1080], "languages": ["de-AT", "en"]},
+  "$create": "What a host hands at create (bridge::CreateOptions), every device key off its default. screen and safe_area are landscape [w, h]; a host on a TV sends neither.",
   "commands": [
     {"FetchLibrary": {"addr": "10.0.0.2", "port": 9777, "mgmt": 47990, "fp_hex": "ab12", "req": {"host": "ab12", "epoch": 3}}},
     {"RefreshRunning": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12"}},
     {"Pair": {"addr": "10.0.0.2", "port": 9777, "pin": "1234", "device_name": "Pixel", "req": {"host": "10.0.0.2:9777", "epoch": 4}}},
     {"RequestAccess": {"addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "device_name": "Pixel", "req": {"host": "10.0.0.2:9777", "epoch": 5}}},
+    {"CancelPair": {"req": {"host": "10.0.0.2:9777", "epoch": 5}}},
     {"SendLogs": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "host_name": "Desk"}},
     {"SpeedTest": {"key": "ab12", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "host_name": "Desk"}},
     {"SaveHost": {"name": "Attic", "addr": "10.0.0.9", "port": 9777}},
@@ -61,6 +64,7 @@
       "NoProfiles",
       {"Failed": "Couldn't load the profiles."}
     ],
+    "SeatWake": ["Refused", {"Failed": "the host didn't answer"}],
     "HiddenAnswer": [
       {"Listed": [
         {"id": "steam:70", "title": "Half-Life", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null}
@@ -100,15 +104,55 @@
         {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "audio": true, "battery": {"percent": 42, "charging": false}}
       ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]}
     ],
-    "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}]
+    "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}],
+    "HostRow": [
+      {"key": "ab12\u0000couch", "id": "alpha", "name": "Desk", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": true, "auto_wake_off": true, "clipboard_sync": true, "keep_addr": true, "last_used": 1700000000, "os": "linux/arch", "actions": [{"id": "power.sleep", "label": "Sleep", "danger": false, "available": true, "unavailable_reason": ""}], "pin": {"id": "couch", "name": "Couch", "accent": "#3366ff", "bitrate_kbps": 50000, "host_screen": "second"}, "bound_preset": null, "running": "Dota 2", "game_presets": {"steam:570": "couch"}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "screens": null, "local": false}
+    ]
   },
   "$models": "What a host pushes, by the Rust type that reads it. Each sample parses, and every key in it comes back out of the type: a key the type drops is a row that silently stays at its default. A producer may omit a key the type defaults. A push that answers a command carries that command's req verbatim: PairStatus the Pair's, WakeStatus the Wake's, PhasePush and GamesPush the FetchLibrary's. HiddenAnswer answers FetchHidden, handed over beside that command's fp_hex and profile; HideAnswer answers SetHidden and echoes its fp_hex, profile, app_id and hidden.",
   "settings_extra_keys": ["gamepad_ui_enabled", "android.low_latency"],
   "$settings_extra_keys": "Keys of the Settings sample that ride Settings::extra, which is serde-flattened: top-level keys, never nested under \"extra\".",
-  "codes": {
-    "phase": ["connecting", "streaming", "failed", "ended", "reconnecting", "profile_gone", "awaiting_approval", "profile_locked"],
-    "stale": ["fresh", "waking", "offline"],
-    "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up"]
+  "pushes": {
+    "hosts": [{"key": "ab12", "name": "Desk", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": true, "mgmt_port": 47990, "can_wake": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null}],
+    "pair": {"req": {"host": "10.0.0.2:9777", "epoch": 4}, "phase": "Busy"},
+    "wake": {"req": {"host": "ab12", "epoch": 0}, "key": "ab12", "name": "Desk", "seconds": 3, "timed_out": false, "online": false, "then_connect": false},
+    "notice": "Couldn't reach Desk.",
+    "speed": {"key": "ab12", "phase": "Measuring"},
+    "library_begin": {},
+    "library_phase": {"req": {"host": "ab12", "epoch": 3}, "phase": "Ready"},
+    "library_games": {"req": {"host": "ab12", "epoch": 3}, "games": [
+      {"id": "steam:570", "title": "Dota 2", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null}
+    ]},
+    "library_cached": {"req": {"host": "ab12", "epoch": 3}, "games": [
+      {"id": "steam:570", "title": "Dota 2", "store": "steam", "launcher": false, "icon": "", "platform": null, "developer": null, "year": null, "genres": [], "stats": null, "running": false, "install": null}
+    ]},
+    "library_running": [{"app_id": "steam:570", "state": "running"}],
+    "library_stale": 1,
+    "settings": {"bitrate_kbps": 20000},
+    "presets": [{"id": "couch", "name": "Couch", "overrides": {"bitrate_kbps": 50000}}],
+    "known_hosts": {"hosts": [{"name": "Desk", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true}]},
+    "pads": {"label": "DualSense", "pref": 2, "pads": [
+      {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "battery": null}
+    ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]},
+    "navigate": {"library": {"key": "ab12", "name": "Desk", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": true, "mgmt_port": 47990, "can_wake": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null}},
+    "prompt": {"id": "q1", "title": "Unpair Desk?", "message": "Desk forgets this device.", "choices": ["Unpair", "Cancel"]},
+    "licenses": [{"heading": "Skia", "text": "BSD-3-Clause"}],
+    "pad_test": {"held": ["A"], "axes": [["LX", 0.5]]},
+    "library_downloads": {"downloads": [{"app_id": "steam:570", "state": "downloading", "done_bytes": 1048576, "total_bytes": 4194304}], "grants": 255},
+    "profiles": {"fp_hex": "ab12", "answer": "NoProfiles"},
+    "hidden": {"fp_hex": "ab12", "profile": "a1b2c3d4e5f6", "answer": {"Listed": []}},
+    "hide": {"fp_hex": "ab12", "profile": "a1b2c3d4e5f6", "app_id": "steam:570", "hidden": true, "done": true, "notice": "Dota 2 is hidden for Kid"},
+    "launch_refused": "Dota 2 is already running on another screen.",
+    "device_code": "K7Q-4M2",
+    "dial_end": {"msg": "Wrong password.", "refused": "profile-locked", "trust_rejected": false},
+    "seat_wake": {"fp_hex": "ab12", "id": "a1b2c3d4e5f6", "answer": "Refused"}
   },
-  "$codes": "The integer codes a host passes, each list indexed by code (bridge::phase_code, stale_code, menu_code). A phase or menu code past its list is refused; a stale code past it reads as fresh."
+  "$pushes": "One push per kind, by its name: the JSON a host hands with that kind. Each lands on a console whose shell has sent FetchLibrary under {\"host\": \"ab12\", \"epoch\": 3} and runs a speed test on ab12; library_stale lands on a cached shelf. The wake is one a host started on its own (epoch 0), so it lands with no wake card up.",
+  "codes": {
+    "phase": ["connecting", "streaming", "failed", "ended", "reconnecting", "retired", "awaiting_approval", "retired"],
+    "stale": ["fresh", "waking", "offline"],
+    "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up"],
+    "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end", "seat_wake"]
+  },
+  "$codes": "The integer codes a host passes, each list indexed by code (bridge::phase_code, stale_code, menu_code, Push::from_code). A phase, menu or push code past its list is refused; a stale code past it reads as fresh."
 }

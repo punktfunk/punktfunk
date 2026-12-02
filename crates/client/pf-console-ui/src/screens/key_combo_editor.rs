@@ -1,10 +1,12 @@
-//! One ring shortcut on the console: name, key, four modifiers, Save, Remove.
+//! One key combination of the ring on the console: name, key, four modifiers, Save, Remove.
+//! A key combination is typed keys a ring slot sends; a shortcut is a binding
+//! ([`super::shortcuts`]).
 //!
 //! The disc preview is the same keycap the in-stream ring draws. The name is
 //! typed on the keyboard tray (Steam's on a Deck); the key is picked on a
 //! keyboard-shaped tray of the `KEY_GRID` names ([`KeyTray`], which the Shortcuts
-//! page also draws). A new shortcut takes the first empty ring slot. Writes go through the
-//! ring editor's [`Scope`], so a preset's ring edits the preset.
+//! page also draws). A new key combination takes the first empty ring slot. Writes go
+//! through the ring editor's [`Scope`], so a preset's ring edits the preset.
 //!
 //! Pad form: design/touch-client-overlay.md.
 
@@ -12,21 +14,19 @@ use crate::anim::{approach, Spring, TRAY_C, TRAY_K};
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::ring::draw_keycap_disc;
-use crate::screens::{Ctx, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
-use crate::widgets::{
-    field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W,
-};
+use crate::widgets::{permits, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
-    chord_chip, key_legend, Chord, OverlayConfig, Shortcut, CHORD_MODIFIERS, KEY_GRID,
+    chord_chip, key_legend, OverlayConfig, Shortcut, ShortcutDraft, CHORD_MODIFIERS, KEY_GRID,
 };
 use pf_l10n::client as c;
 use pf_l10n::console as con;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
 
 use super::preset::Scope;
-use super::ring_editor::ring_platform;
+use super::ring_editor::ring_config;
 
 const ROW_NAME: usize = 0;
 const ROW_KEY: usize = 1;
@@ -34,31 +34,15 @@ const ROW_MODS: usize = 2;
 const ROW_SAVE: usize = ROW_MODS + CHORD_MODIFIERS.len();
 const ROW_REMOVE: usize = ROW_SAVE + 1;
 
-pub(crate) struct Draft {
-    pub id: Option<String>,
-    pub label: String,
-    pub chord: Chord,
-}
-
-impl Draft {
-    fn of(sc: Option<&Shortcut>) -> Draft {
-        Draft {
-            id: sc.map(|sc| sc.id.clone()),
-            label: sc.map(|sc| sc.label.clone()).unwrap_or_default(),
-            chord: sc.map(|sc| Chord::parse(&sc.keys)).unwrap_or_default(),
-        }
-    }
-
-    fn row_count(&self) -> usize {
-        if self.id.is_some() {
-            ROW_REMOVE + 1
-        } else {
-            ROW_SAVE + 1
-        }
+fn row_count(d: &ShortcutDraft) -> usize {
+    if d.id.is_some() {
+        ROW_REMOVE + 1
+    } else {
+        ROW_SAVE + 1
     }
 }
 
-fn rows(d: &Draft, typing: bool, picking: bool) -> Vec<RowSpec> {
+fn rows(d: &ShortcutDraft, typing: bool, picking: bool) -> Vec<RowSpec> {
     let mut v = Vec::with_capacity(ROW_REMOVE + 1);
     let mut name = RowSpec::field(
         c::ring_shortcut_name(),
@@ -102,7 +86,7 @@ fn rows(d: &Draft, typing: bool, picking: bool) -> Vec<RowSpec> {
 }
 
 /// Pure upsert, so tests drive the blob without a store.
-fn apply_draft(cfg: &mut OverlayConfig, d: &Draft) {
+fn apply_draft(cfg: &mut OverlayConfig, d: &ShortcutDraft) {
     cfg.upsert_shortcut(d.id.as_deref(), &d.label, d.chord.keys());
 }
 
@@ -270,7 +254,7 @@ impl KeyTray {
             ui,
             rect,
             22.0,
-            Some(Color4f::new(0.05, 0.045, 0.09, 0.55)),
+            Some(crate::theme::TRAY_FILL),
             PanelStroke::Plain(0.12),
             kf,
         );
@@ -329,8 +313,8 @@ impl KeyTray {
     }
 }
 
-pub(crate) struct ShortcutEditorScreen {
-    draft: Draft,
+pub(crate) struct KeyComboEditorScreen {
+    draft: ShortcutDraft,
     scope: Scope,
     list: MenuList,
     /// The name's keyboard.
@@ -340,20 +324,20 @@ pub(crate) struct ShortcutEditorScreen {
     picking_key: bool,
 }
 
-impl ShortcutEditorScreen {
+impl KeyComboEditorScreen {
     pub(crate) fn new(
         _ctx: &Ctx,
         existing: Option<&Shortcut>,
         scope: Scope,
-    ) -> ShortcutEditorScreen {
-        let draft = Draft::of(existing);
+    ) -> KeyComboEditorScreen {
+        let draft = existing.map_or_else(ShortcutDraft::default, ShortcutDraft::of);
         let mut list = MenuList::new();
         list.jump_to(if draft.chord.keys().is_empty() {
             ROW_KEY
         } else {
             ROW_NAME
         });
-        ShortcutEditorScreen {
+        KeyComboEditorScreen {
             draft,
             scope,
             list,
@@ -366,17 +350,12 @@ impl ShortcutEditorScreen {
 
     /// Edits the ring blob of the editor's scope through `f`.
     fn write(&self, ctx: &mut Ctx, fx: &mut Outbox, f: impl FnOnce(&mut OverlayConfig)) {
-        let platform = ring_platform(ctx.device.platform);
+        let platform = ctx.device.platform;
         self.scope.write("overlay_actions", ctx, fx, |s| {
-            let mut cfg = OverlayConfig::parse(&s.overlay_actions, platform);
+            let mut cfg = ring_config(&s.overlay_actions, platform);
             f(&mut cfg);
             s.overlay_actions = cfg.to_json();
         });
-    }
-
-    /// The field list, while neither tray covers it.
-    pub(super) fn pan_list(&mut self) -> Option<&mut MenuList> {
-        (!self.editing_name && !self.picking_key).then_some(&mut self.list)
     }
 
     fn open_keys(&mut self) {
@@ -450,17 +429,13 @@ impl ShortcutEditorScreen {
     }
 }
 
-impl ScreenView for ShortcutEditorScreen {
+impl ScreenView for KeyComboEditorScreen {
     fn title(&self) -> String {
         if self.draft.id.is_some() {
             c::ring_shortcut_title().into()
         } else {
             c::ring_shortcut_new_title().into()
         }
-    }
-
-    fn editing(&self) -> bool {
-        self.editing_name
     }
 
     fn edit_field(&self) -> Option<crate::screens::EditField> {
@@ -470,23 +445,13 @@ impl ScreenView for ShortcutEditorScreen {
             .flatten()
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if self.editing_name {
-            type_text(&mut self.draft.label, typed, Self::admits);
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        self.editing_name
+            .then_some((&mut self.draft.label, Self::admits))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing_name {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.draft.label) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing_name = false;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing_name = false;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -506,7 +471,7 @@ impl ScreenView for ShortcutEditorScreen {
             fx.pop();
             return None;
         }
-        let (msg, pulse) = self.list.menu(ev, self.draft.row_count());
+        let (msg, pulse) = self.list.menu(ev, row_count(&self.draft));
         match msg {
             ListMsg::Activate => self.activate(self.list.cursor, ctx, fx),
             ListMsg::Adjust(d) => self.adjust(self.list.cursor, d),
@@ -536,7 +501,7 @@ impl ScreenView for ShortcutEditorScreen {
             self.take_pick(msg);
             return true;
         }
-        let (msg, _) = self.list.pointer(p, self.draft.row_count());
+        let (msg, _) = self.list.pointer(p, row_count(&self.draft));
         match msg {
             ListMsg::Activate => {
                 self.activate(self.list.cursor, ctx, fx);
@@ -673,14 +638,9 @@ impl ScreenView for ShortcutEditorScreen {
         }
     }
 
-    fn press(&mut self) {
-        if let Some(l) = self.pan_list() {
-            l.dip()
-        }
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.pan_list().is_some_and(|l| l.pan(p))
+    /// The field list, while neither tray covers it.
+    fn list(&self) -> Option<&MenuList> {
+        (!self.editing_name && !self.picking_key).then_some(&self.list)
     }
 }
 
@@ -693,8 +653,10 @@ mod tests {
     #[test]
     fn a_new_shortcut_lands_in_the_blob_and_the_first_empty_slot() {
         let blob = r#"{"v":2,"ring":["end_stream",null,null,null,null,null]}"#;
-        let mut d = Draft::of(None);
-        d.label = "Task Manager".into();
+        let mut d = ShortcutDraft {
+            label: "Task Manager".into(),
+            ..ShortcutDraft::default()
+        };
         d.chord.mods[0] = true;
         d.chord.mods[2] = true;
         d.chord.key = Some("escape".into());
@@ -705,7 +667,7 @@ mod tests {
         assert_eq!(cfg.shortcuts[0].label, "Task Manager");
         assert_eq!(cfg.shortcuts[0].keys, vec!["ctrl", "shift", "escape"]);
         assert_eq!(cfg.ring[1], Some(SlotId::Shortcut("s1".into())));
-        let back = Draft::of(Some(&cfg.shortcuts[0]));
+        let back = ShortcutDraft::of(&cfg.shortcuts[0]);
         assert_eq!(back.id.as_deref(), Some("s1"));
         assert_eq!(back.chord.mods, [true, false, true, false]);
         assert_eq!(back.chord.key.as_deref(), Some("escape"));
@@ -716,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_rows_follow_the_draft() {
-        let mut d = Draft::of(None);
+        let mut d = ShortcutDraft::default();
         let r = rows(&d, false, true);
         assert_eq!(r.len(), ROW_SAVE + 1);
         assert_eq!(r[ROW_NAME].header, Some("Shortcut"));
@@ -747,7 +709,7 @@ mod tests {
         assert_eq!(r[ROW_MODS + 1].value.as_deref(), Some("On"));
         assert!(r[ROW_SAVE].enabled);
         assert_eq!(r[ROW_REMOVE].label, "Remove key combination");
-        assert_eq!(d.row_count(), ROW_REMOVE + 1);
+        assert_eq!(row_count(&d), ROW_REMOVE + 1);
     }
 
     #[test]

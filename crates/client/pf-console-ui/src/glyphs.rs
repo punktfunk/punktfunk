@@ -3,7 +3,8 @@
 //! Style is the last driver (`glyph_style` in `shell/render.rs`): PlayStation shapes, Nintendo
 //! engravings, ABXY letters, desktop keycaps, or Android TV-remote marks. A
 //! remote has no Y/X/shoulders; those hints resolve to `None` and take no layout.
-//! Apple draws SF Symbols via `sfSymbolsName`; this crate draws the shapes.
+//! Apple draws SF Symbols via `sfSymbolsName`; this crate draws the shapes. The style rides on
+//! the frame (`Frame::glyphs`), and [`button_name`] is what a sentence calls a button in it.
 //!
 //! Pin pads with [`GlyphStyle::from_pref`]. Keyboard vs Remote is the shell
 //! (platform). Tests in this file cover the Nintendo swap and the remote hide-set.
@@ -31,38 +32,39 @@ pub enum GlyphStyle {
 }
 
 impl GlyphStyle {
-    /// Pad family from [`PadInfo::pref`](pf_client_core::menu_nav::PadInfo).
-    /// `None` is Keyboard. Keyboard vs Remote is the shell (platform).
+    /// Pad family from [`PadInfo::pref`](pf_client_core::menu_nav::PadInfo), every family
+    /// named so a new one picks its letters. `None` is Keyboard. Keyboard vs Remote is the
+    /// shell (platform).
     pub fn from_pref(pref: Option<GamepadPref>) -> GlyphStyle {
+        let Some(pref) = pref else {
+            return GlyphStyle::Keyboard;
+        };
         match pref {
-            Some(GamepadPref::DualSense | GamepadPref::DualSenseEdge | GamepadPref::DualShock4) => {
+            GamepadPref::DualSense | GamepadPref::DualSenseEdge | GamepadPref::DualShock4 => {
                 GlyphStyle::Shapes
             }
-            Some(
-                GamepadPref::SwitchPro
-                | GamepadPref::EightBitDoPro2
-                | GamepadPref::EightBitDoPro3
-                | GamepadPref::JoyConPair
-                | GamepadPref::Switch2Pro
-                | GamepadPref::Switch2GameCube,
-            ) => GlyphStyle::Nintendo,
-            Some(_) => GlyphStyle::Letters,
-            None => GlyphStyle::Keyboard,
+            GamepadPref::SwitchPro
+            | GamepadPref::EightBitDoPro2
+            | GamepadPref::EightBitDoPro3
+            | GamepadPref::JoyConPair
+            | GamepadPref::Switch2Pro
+            | GamepadPref::Switch2GameCube => GlyphStyle::Nintendo,
+            GamepadPref::Auto
+            | GamepadPref::Xbox360
+            | GamepadPref::XboxOne
+            | GamepadPref::XboxElite
+            | GamepadPref::SteamController
+            | GamepadPref::SteamController2
+            | GamepadPref::SteamController2Puck
+            | GamepadPref::SteamDeck
+            | GamepadPref::EightBitDoUltimate2
+            | GamepadPref::HoripadSteam => GlyphStyle::Letters,
         }
     }
 
-    /// The platform's key device. TV platforms get a remote, and so does Apple,
-    /// where this shell's key device is the Siri Remote.
+    /// The platform's key device: a remote, or a keyboard where one drives the shell.
     pub fn keys(platform: Platform) -> GlyphStyle {
-        match platform {
-            Platform::Android
-            | Platform::WebOS
-            | Platform::Apple
-            | Platform::Tizen
-            | Platform::Ps5
-            | Platform::Switch => GlyphStyle::Remote,
-            Platform::Desktop | Platform::Web => GlyphStyle::Keyboard,
-        }
+        platform.facts().keys
     }
 }
 
@@ -138,7 +140,7 @@ pub fn battery_pip(
     let ink = if b.charging {
         ui.accent(1.0)
     } else if b.percent < 20 {
-        skia_safe::Color4f::new(0.93, 0.31, 0.28, 1.0)
+        crate::theme::FAILURE_RED
     } else {
         ui.fg(0.7)
     };
@@ -415,6 +417,26 @@ fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
         (_, Face::B) => "B",
         (_, Face::X) => "X",
         (_, Face::Y) => "Y",
+    }
+}
+
+/// What a sentence calls `key` in `style`: the letter or shape on a pad, the keycap or the
+/// remote key the hint bar draws. A remote has no X or Y, so those keep the pad's letter.
+/// A direction or the shoulder pair is no one button and names none. A shape's name is a
+/// word, so it is a message.
+pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
+    match resolved(key, style).or_else(|| resolved(key, GlyphStyle::Letters)) {
+        Some(Resolved::Badge(face)) if style == GlyphStyle::Shapes => match face {
+            Face::A => pf_l10n::client::pad_button_cross(),
+            Face::B => pf_l10n::client::pad_button_circle(),
+            Face::X => pf_l10n::client::pad_button_square(),
+            Face::Y => pf_l10n::client::pad_button_triangle(),
+        },
+        Some(Resolved::Badge(face)) => face_letter(face, style),
+        Some(Resolved::Ok) => "OK",
+        Some(Resolved::BackArrow) => "Back",
+        Some(Resolved::Key(text)) => text,
+        Some(Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down) | None => "",
     }
 }
 
@@ -821,6 +843,14 @@ mod tests {
         );
     }
 
+    /// A PlayStation shape button is named by a message; a lettered button is its letter.
+    #[test]
+    fn a_shape_button_reads_the_pseudo_language() {
+        let name = |style| pf_l10n::with_language("en-XA", || button_name(HintKey::Confirm, style));
+        assert!(name(GlyphStyle::Shapes).starts_with('['));
+        assert_eq!(name(GlyphStyle::Letters), "A");
+    }
+
     /// The words around the badges are the message's, wherever it puts its placeholders.
     #[test]
     fn a_held_chord_reads_the_pseudo_language() {
@@ -879,6 +909,36 @@ mod tests {
         assert_eq!(mark(GamepadPref::Auto), mark(GamepadPref::Xbox360));
         assert_eq!(device_icon(None, Platform::Desktop).0, icons::KEYBOARD.0);
         assert_eq!(device_icon(None, Platform::Android).0, icons::REMOTE.0);
+    }
+
+    /// Every pad family's confirm and back buttons carry the name a sentence gives them on its
+    /// drawing, at the same wire id; a PlayStation drawing marks them with shapes, no letter.
+    #[test]
+    fn every_pads_letters_match_its_drawing() {
+        use crate::pad_art::Part;
+        // Its legend swaps the letters and its drawing does not: which is right needs the pad.
+        const UNDECIDED: [GamepadPref; 1] = [GamepadPref::Switch2GameCube];
+        let families = std::iter::once(GamepadPref::Auto).chain(
+            (1..=u8::MAX)
+                .map(GamepadPref::from_u8)
+                .take_while(|p| *p != GamepadPref::Auto),
+        );
+        let mut differ = Vec::new();
+        for pref in families {
+            let art = crate::screens::input_test::art_for(Some(pref));
+            let style = GlyphStyle::from_pref(Some(pref));
+            for (key, wire) in [(HintKey::Confirm, "A"), (HintKey::Back, "B")] {
+                let drawn = art.parts.iter().find_map(|part| match part {
+                    Part::Label { on, text, .. } if *on == wire => Some(*text),
+                    _ => None,
+                });
+                let named = (style != GlyphStyle::Shapes).then(|| button_name(key, style));
+                if drawn != named && !differ.contains(&pref) {
+                    differ.push(pref);
+                }
+            }
+        }
+        assert_eq!(differ, UNDECIDED);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::model::ProfilesAnswer;
 use crate::shell::connect::{ASKING_CARD_AFTER, PROFILES_WAIT, SEAT_POLL};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, Seat, SeatState};
 
-fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
+pub(super) fn listed(ids: &[(&str, &str)]) -> ProfilesAnswer {
     ProfilesAnswer::Listed(
         ids.iter()
             .map(|(id, name)| ListedProfile {
@@ -63,6 +63,14 @@ fn asking(saved: Option<ProfilePick>) -> (Shell, ConsoleShared, ConsoleBus, Host
     (s, console, bus, rows[0].clone())
 }
 
+/// The host refused the dial's profile as unknown.
+fn gone(msg: &str) -> pf_client_core::connect::ConnectOutcome {
+    pf_client_core::connect::ConnectOutcome::Refused {
+        msg: msg.into(),
+        reason: punktfunk_core::reject::RejectReason::ProfileUnknown,
+    }
+}
+
 fn launched_as(s: &mut Shell) -> Option<Option<String>> {
     match s.take_action() {
         Some(OverlayAction::Launch { profile, .. }) => Some(profile),
@@ -114,7 +122,7 @@ fn two_profiles_and_no_pick_raise_the_picker() {
     assert_eq!(s.profiles.last_pick("aa11"), Some("kid"));
 
     finish_motion(&mut s);
-    s.session_ended(None);
+    s.session_ended(pf_client_core::connect::ConnectOutcome::Ended(None));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
     s.sync();
@@ -169,36 +177,36 @@ fn an_unremembered_pick_asks_and_leads() {
     }));
 }
 
-/// A pick the box drops between its list and the dial: the card forgets it and asks the
-/// list once more. A second miss fails as any refusal does.
+fn asks_list(sent: &[ConsoleCmd]) -> bool {
+    (sent.iter()).any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. }))
+}
+
+/// A pick the box drops between its list and the dial: the list is read again, and the
+/// card forgets the pick once the list no longer has it. A second miss asks no more.
 #[test]
-fn a_profile_gone_at_the_dial_forgets_the_pick_and_asks_once_more() {
+fn a_profile_gone_at_the_dial_is_forgotten_once_the_list_drops_it() {
     let (mut s, console, bus, row) = asking(pick("kid", "Kid"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
-    s.profile_gone();
-    s.session_failed("That profile is gone from this host. Pick another one.");
+    s.session_ended(gone(
+        "That profile is gone from this host. Pick another one.",
+    ));
     let sent = bus.drain();
-    assert!(sent.contains(&ConsoleCmd::SetProfile {
+    assert!(!sets_profile(&sent), "the list settles it first");
+    assert!(asks_list(&sent));
+    console.set_profiles("aa11", listed(&[("own", "Ben")]));
+    s.sync();
+    assert!(bus.drain().contains(&ConsoleCmd::SetProfile {
         key: "aa11".into(),
         profile: None,
     }));
-    assert!(sent
-        .iter()
-        .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })));
-    console.set_profiles("aa11", listed(&[("own", "Ben")]));
-    s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
-    bus.drain();
-    s.profile_gone();
-    s.session_failed("gone again");
+    s.session_ended(gone("gone again"));
     assert!(
-        !bus.drain()
-            .iter()
-            .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })),
+        !asks_list(&bus.drain()),
         "the second miss does not ask again"
     );
 }
@@ -212,8 +220,7 @@ fn a_cancelled_second_ask_leaves_the_next_connect_armed() {
     console.set_profiles("aa11", both());
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
-    s.profile_gone();
-    s.session_failed("gone");
+    s.session_ended(gone("gone"));
     assert!(s.connect.asking().is_some(), "the second ask");
     s.handle_menu(MenuEvent::Back);
     s.start_connect(ConnectIntent::to_host(&row, None));
@@ -221,11 +228,8 @@ fn a_cancelled_second_ask_leaves_the_next_connect_armed() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
-    s.profile_gone();
-    assert!(
-        sets_profile(&bus.drain()),
-        "the next connect asks once more"
-    );
+    s.session_ended(gone("gone"));
+    assert!(asks_list(&bus.drain()), "the next connect asks once more");
 }
 
 /// A saved pick still listed dials as it; a single profile dials as that one.
@@ -244,20 +248,27 @@ fn a_listed_pick_or_a_lone_profile_dials_at_once() {
     assert_eq!(launched_as(&mut s), Some(Some("own".into())));
 }
 
-/// A gone pick raises the picker with its line; a box without profiles sends none.
+/// A gone pick raises the picker with its line and stays saved until a pick replaces it. A
+/// box without profiles, or with an empty list, sends none and keeps the pick.
 #[test]
 fn a_gone_pick_asks_again_and_no_profiles_sends_none() {
-    let (mut s, console, _bus, row) = asking(pick("theo", "Theo"));
+    let (mut s, console, bus, row) = asking(pick("theo", "Theo"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles("aa11", listed(&[("own", "Ben"), ("kid", "Kid")]));
+    bus.drain();
     s.sync();
     assert!(matches!(s.stack.last(), Some(Screen::Profiles(_))));
+    assert!(!sets_profile(&bus.drain()), "the picker forgets nothing");
 
-    let (mut s, console, _bus, row) = asking(pick("theo", "Theo"));
-    s.start_connect(ConnectIntent::to_host(&row, None));
-    console.set_profiles("aa11", ProfilesAnswer::NoProfiles);
-    s.sync();
-    assert_eq!(launched_as(&mut s), Some(None));
+    for answer in [ProfilesAnswer::NoProfiles, listed(&[])] {
+        let (mut s, console, bus, row) = asking(pick("theo", "Theo"));
+        s.start_connect(ConnectIntent::to_host(&row, None));
+        console.set_profiles("aa11", answer);
+        bus.drain();
+        s.sync();
+        assert_eq!(launched_as(&mut s), Some(None));
+        assert!(!sets_profile(&bus.drain()), "the pick stays");
+    }
 }
 
 /// The legacy seat is preselected and saved without a picker.
@@ -279,7 +290,8 @@ fn a_legacy_seat_is_picked_and_saved() {
     }));
 }
 
-/// No answer in time, or a failed one, dials with the card's pick: never a dead end.
+/// No answer in time, or a failed one, dials with the card's pick and keeps it: never a dead
+/// end.
 #[test]
 fn a_silent_or_failed_host_dials_with_the_cards_pick() {
     let (mut s, _console, _bus, row) = asking(pick("kid", "Kid"));
@@ -291,14 +303,16 @@ fn a_silent_or_failed_host_dials_with_the_cards_pick() {
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
 
-    let (mut s, console, _bus, row) = asking(pick("kid", "Kid"));
+    let (mut s, console, bus, row) = asking(pick("kid", "Kid"));
     s.start_connect(ConnectIntent::to_host(&row, None));
     console.set_profiles(
         "aa11",
         ProfilesAnswer::Failed("couldn't reach the host".into()),
     );
+    bus.drain();
     s.sync();
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
+    assert!(!sets_profile(&bus.drain()), "the pick stays");
 
     // A pick never remembered is not the card's to send.
     let (mut s, console, _bus, row) = asking(old_pick("kid", "Kid"));
@@ -322,7 +336,7 @@ fn a_host_without_profile_support_dials_at_once() {
         .any(|c| matches!(c, ConsoleCmd::FetchProfiles { .. })));
 }
 
-fn seated(state: SeatState, detail: Option<&str>) -> ProfilesAnswer {
+pub(super) fn seated(state: SeatState, detail: Option<&str>) -> ProfilesAnswer {
     let ProfilesAnswer::Listed(mut l) = listed(&[("own", "Ben"), ("kid", "Kid")]) else {
         unreachable!()
     };

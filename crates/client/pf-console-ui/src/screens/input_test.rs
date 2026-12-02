@@ -7,7 +7,7 @@
 //! button instead of backing out. Holding B for [`HOLD_TO_LEAVE`] leaves; a remote or keyboard
 //! Back leaves at once.
 
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::pad_art::{self, PadArt, Part};
 use crate::pointer::Pointer;
@@ -118,11 +118,14 @@ impl ScreenView for InputTestScreen {
     ) {
         use pf_l10n::console as c;
         let ui = ctx.ui;
-        // B is the back button the test ends on.
+        // The test ends on the wire's B, named as the drawn pad engraves it.
+        let style = self
+            .pref
+            .map_or(GlyphStyle::Letters, |p| GlyphStyle::from_pref(Some(p)));
         let blurb_text = format!(
             "{} {}",
             c::console_pad_test_blurb(),
-            c::console_pad_test_finish_hold("B")
+            c::console_pad_test_finish_hold(button_name(HintKey::Back, style))
         );
         let below = blurb(canvas, ui, fonts, &blurb_text, rect, k);
         let art = art_for(self.pref);
@@ -144,7 +147,7 @@ impl ScreenView for InputTestScreen {
         let top = f64::from(below.top) + gap;
         draw_pad(canvas, ui, fonts, drawing, &self.state, x, top, scale, k);
         let last = match &self.last {
-            Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(b),
+            Some(LastInput::Pressed(b)) => c::console_pad_test_last_pressed(engraved(art, b)),
             Some(LastInput::Axis(name, v)) => {
                 pf_l10n::client::pad_test_last_input(format!("{name} {v:+.2}"))
             }
@@ -209,6 +212,16 @@ impl PadTestState {
         };
         (self.axis(x).clamp(-1.0, 1.0), self.axis(y).clamp(-1.0, 1.0))
     }
+}
+
+/// What `art` engraves on the button `id`: its label's text, or `id` where it draws none.
+fn engraved<'a>(art: &'static PadArt, id: &'a str) -> &'a str {
+    (art.parts.iter())
+        .find_map(|part| match part {
+            Part::Label { on, text, .. } if *on == id => Some(*text),
+            _ => None,
+        })
+        .unwrap_or(id)
 }
 
 /// The drawing for a pad family. Auto is the host's default build, the Xbox 360; an unknown

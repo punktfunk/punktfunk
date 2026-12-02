@@ -6,22 +6,33 @@
 //! (`pf_client_core::trust` JSON). Android and Apple are [`SnapshotStore`] — the host
 //! pushes a snapshot in and polls `saved_gen` out.
 //!
-//! Presets are `(id, name)` in display order, with their overrides beside them so a
-//! settings row can say when a host's bound preset outranks the global. The console
-//! lists and pins; it does not create. Design: `design/client-settings-profiles.md`.
+//! The preset catalog is one list of [`PresetEntry`] in display order. Each entry carries
+//! its overrides, so a settings row can say when a host's bound preset outranks the global.
+//! A screen saves a preset through `ConsoleCmd::SavePreset`, never through the store.
 
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::trust::{KnownHosts, Settings};
-use std::collections::HashMap;
 use std::sync::Arc;
 
-/// One catalog entry as a host pushes it: the overrides are in the console's settings
-/// encoding, empty when the host sent none.
-#[derive(Clone, Debug, Default)]
+/// One catalog entry: the overrides are in the console's settings encoding, empty for a
+/// preset that sets nothing.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct PresetEntry {
     pub id: String,
     pub name: String,
     pub overrides: SettingsOverlay,
+}
+
+#[cfg(test)]
+impl PresetEntry {
+    /// An entry that overrides nothing.
+    pub(crate) fn named(id: &str, name: &str) -> PresetEntry {
+        PresetEntry {
+            id: id.into(),
+            name: name.into(),
+            overrides: SettingsOverlay::default(),
+        }
+    }
 }
 
 pub trait SettingsStore: Send + Sync {
@@ -31,9 +42,9 @@ pub trait SettingsStore: Send + Sync {
     /// Failures are the store's to log. The shell has already applied the change
     /// in memory and shows it as done.
     fn save(&self, settings: &Settings);
-    fn presets(&self) -> Vec<(String, String)>;
-    /// Each preset's overrides by id. Loaded once per screen, like `presets`.
-    fn preset_overrides(&self) -> HashMap<String, SettingsOverlay>;
+    /// The preset catalog in display order. A screen reads it when it opens and again at
+    /// most twice a second.
+    fn presets(&self) -> Vec<PresetEntry>;
     /// The store behind the carousel: copy-link reads a record's id from it, and the
     /// start-screen policy needs `paired` on every record, not only the drawn ones.
     fn known_hosts(&self) -> Arc<KnownHosts>;
@@ -93,30 +104,19 @@ impl SettingsStore for FileSettingsStore {
         settings.save();
     }
 
-    fn presets(&self) -> Vec<(String, String)> {
+    fn presets(&self) -> Vec<PresetEntry> {
         (self.catalog().presets.iter())
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect()
-    }
-
-    fn preset_overrides(&self) -> HashMap<String, SettingsOverlay> {
-        (self.catalog().presets.iter())
-            .map(|p| (p.id.clone(), p.overrides.clone()))
+            .map(|p| PresetEntry {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                overrides: p.overrides.clone(),
+            })
             .collect()
     }
 
     fn known_hosts(&self) -> Arc<KnownHosts> {
         Self::fresh(&self.known, KnownHosts::load_if_changed)
     }
-}
-
-#[cfg(any(target_os = "linux", windows))]
-pub static FILE_STORE: FileSettingsStore = FileSettingsStore::new();
-
-/// Default store when the host provides none.
-#[cfg(all(not(test), any(target_os = "linux", windows)))]
-pub fn file_store() -> &'static dyn SettingsStore {
-    &FILE_STORE
 }
 
 /// The screen tests all build their screen around `file_store()`, so this is what they get:
@@ -195,20 +195,8 @@ impl SettingsStore for SnapshotStore {
         g.saved_gen += 1;
     }
 
-    fn presets(&self) -> Vec<(String, String)> {
-        let g = self.inner.lock().unwrap();
-        g.presets
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect()
-    }
-
-    fn preset_overrides(&self) -> HashMap<String, SettingsOverlay> {
-        let g = self.inner.lock().unwrap();
-        g.presets
-            .iter()
-            .map(|p| (p.id.clone(), p.overrides.clone()))
-            .collect()
+    fn presets(&self) -> Vec<PresetEntry> {
+        self.inner.lock().unwrap().presets.clone()
     }
 
     fn known_hosts(&self) -> Arc<KnownHosts> {
@@ -245,14 +233,7 @@ mod tests {
 
     #[test]
     fn snapshot_store_round_trips_and_counts_saves() {
-        let store = SnapshotStore::new(
-            Settings::default(),
-            vec![PresetEntry {
-                id: "p1".into(),
-                name: "Work".into(),
-                overrides: Default::default(),
-            }],
-        );
+        let store = SnapshotStore::new(Settings::default(), vec![PresetEntry::named("p1", "Work")]);
         assert_eq!(store.snapshot().1, 0);
         let mut s = store.load();
         s.ui_palette = "sky".into();
@@ -260,10 +241,7 @@ mod tests {
         let (after, generation) = store.snapshot();
         assert_eq!(after.ui_palette, "sky");
         assert_eq!(generation, 1);
-        assert_eq!(
-            store.presets(),
-            vec![("p1".to_string(), "Work".to_string())]
-        );
+        assert_eq!(store.presets(), vec![PresetEntry::named("p1", "Work")]);
         store.set(Settings::default());
         assert_eq!(store.load().ui_palette, Settings::default().ui_palette);
         assert_eq!(store.snapshot().1, 1);

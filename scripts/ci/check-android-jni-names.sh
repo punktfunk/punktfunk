@@ -4,8 +4,8 @@
 # a Kotlin method with no export loads fine and throws UnsatisfiedLinkError on the first call, and
 # an export with no method is dead code that reads as live.
 #
-# Text match, no NDK: Rust names come from `fn Java_...` lines and from `json_pusher!` invocations,
-# never from `//` comments. Wired into clients/android/kit/build.gradle.kts (`checkJniNames`).
+# Text match, no NDK: Rust names come from every line that spells an export, never from `//`
+# comments. Wired into clients/android/kit/build.gradle.kts (`checkJniNames`).
 #
 # Usage: check-android-jni-names.sh
 set -eu

@@ -6,8 +6,9 @@ use crate::glyphs::{hint_bar, Hint, HintKey};
 use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
-use super::{Connect, Launching, Shell, ToastMark, BOTTOM_BAND};
+use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
 use crate::model::{SpeedPhase, SpeedStatus};
+use pf_client_core::menu_nav::MenuEvent;
 
 /// Kind mark in a 13 dp box.
 fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
@@ -50,7 +51,179 @@ fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, i
     }
 }
 
+/// A takeover's card: its fade, its words and its legend. Connect, wake and the speed test
+/// share one full-screen shape; the launch hold paints its own around these.
+pub(crate) struct Card {
+    /// How far the field is up, 0 → 1. A card the service raised is up at once.
+    pub(crate) appear: f64,
+    /// A spinner over the title. The launch hold draws its own beside its body.
+    pub(crate) spinner: bool,
+    pub(crate) title: String,
+    /// Under the title; on the launch hold, the word beside its spinner.
+    pub(crate) body: String,
+    pub(crate) keys: Vec<Hint>,
+    /// The speed test's own card, over its chart.
+    pub(crate) chart: bool,
+    /// What a press on the card away from its legend sends.
+    pub(crate) tap: Option<MenuEvent>,
+}
+
 impl Shell {
+    /// The card in front, and the takeover that owns the input under it. A phase with no
+    /// card of its own (an ask before its card is due, a title playing here with the console
+    /// let go) shows the card the wake or the speed test raised.
+    pub(crate) fn card(&self) -> Option<(Takeover, Card)> {
+        let owner = self.takeover()?;
+        let cancel = || Hint::new(HintKey::Back, pf_l10n::common::common_cancel());
+        let own = match &self.connect {
+            Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
+                let (title, body) = if let Some(line) = &c.starting {
+                    (line.clone(), String::new())
+                } else if c.approval {
+                    let mut body = match &c.title {
+                        Some(host) => pf_l10n::client::dial_approve_no_pin(host),
+                        None => pf_l10n::console::console_dial_approve_no_pin_unnamed().into(),
+                    };
+                    // A second line: the host's console shows the same code.
+                    if let Some(code) = &self.device.code {
+                        body.push('\n');
+                        body.push_str(&pf_l10n::client::pair_device_code(code));
+                    }
+                    (pf_l10n::client::pair_waiting_for_approval().into(), body)
+                } else {
+                    let title = match &c.title {
+                        Some(host) => pf_l10n::client::dial_connecting_to(host),
+                        None => pf_l10n::client::dial_connecting().into(),
+                    };
+                    (title, pf_l10n::client::dial_connecting_detail().into())
+                };
+                Some(Card {
+                    appear: c.appear,
+                    spinner: true,
+                    title,
+                    body,
+                    keys: vec![cancel()],
+                    chart: false,
+                    tap: None,
+                })
+            }
+            Connect::SeatWait(sw) => Some(Card {
+                appear: sw.appear,
+                spinner: true,
+                title: pf_client_core::profiles::waking_line(&sw.name),
+                body: sw.detail.clone().unwrap_or_default(),
+                keys: vec![cancel()],
+                chart: false,
+                tap: None,
+            }),
+            Connect::PlayingHere(p) if p.card => Some(Card {
+                appear: 1.0,
+                spinner: false,
+                title: pf_l10n::client::lib_hold_playing_here().into(),
+                body: p.hold.title.clone(),
+                keys: vec![Hint::new(HintKey::Confirm, pf_l10n::client::lib_end_game())],
+                chart: false,
+                tap: None,
+            }),
+            Connect::Launching(l) => Some(hold_card(l)),
+            _ => None,
+        };
+        Some((owner, own.or_else(|| self.raised_card())?))
+    }
+
+    /// The card the wake or the speed test raised, the wake's first as [`Self::takeover`]
+    /// orders them. The service drives both: each is up at once, with no fade-in.
+    fn raised_card(&self) -> Option<Card> {
+        let cancel = || Hint::new(HintKey::Back, pf_l10n::common::common_cancel());
+        let card = |spinner, title, body, keys| Card {
+            appear: 1.0,
+            spinner,
+            title,
+            body,
+            keys,
+            chart: false,
+            tap: None,
+        };
+        if let Some(wk) = &self.wake {
+            return Some(if wk.timed_out {
+                card(
+                    false,
+                    pf_l10n::client::dial_wake_parked(&wk.name),
+                    pf_l10n::client::dial_wake_parked_hint().into(),
+                    vec![
+                        Hint::new(HintKey::Confirm, pf_l10n::common::common_retry()),
+                        cancel(),
+                    ],
+                )
+            } else {
+                card(
+                    true,
+                    pf_l10n::client::dial_waking(&wk.name),
+                    pf_l10n::client::dial_waking_progress(wk.seconds),
+                    // Wake-only offers "Stop waiting"; wake-then-connect is "Cancel".
+                    vec![if wk.then_connect {
+                        cancel()
+                    } else {
+                        Hint::new(HintKey::Back, pf_l10n::client::dial_stop_waiting())
+                    }],
+                )
+            });
+        }
+        let sp = self.speed.as_ref()?;
+        let close = Hint::new(HintKey::Back, pf_l10n::common::common_close());
+        let testing = || pf_l10n::console::console_speedtest_testing(&sp.name);
+        let mut c = match &sp.phase {
+            SpeedPhase::Connecting => card(
+                true,
+                testing(),
+                pf_l10n::client::speedtest_connecting().into(),
+                vec![cancel()],
+            ),
+            SpeedPhase::Measuring | SpeedPhase::Progress { .. } => card(
+                false,
+                testing(),
+                pf_l10n::client::speedtest_measuring_body().into(),
+                vec![cancel()],
+            ),
+            SpeedPhase::Failed(why) => card(
+                false,
+                pf_l10n::client::speedtest_failed_title(&sp.name),
+                why.clone(),
+                vec![close],
+            ),
+            SpeedPhase::Done {
+                throughput_kbps,
+                wall,
+                clean,
+                recommended_kbps,
+                findings,
+            } => {
+                let measured = speed_headline(*throughput_kbps, *wall, clean.as_ref());
+                let mut lines: Vec<String> = findings.iter().map(finding_text).collect();
+                let mut hints = Vec::new();
+                match self.speed_pinned_by(&sp.key) {
+                    // Read-only: the default is not the layer this host streams at.
+                    Some(name) => {
+                        lines.push(pf_l10n::console::console_speedtest_preset_sets_body(name))
+                    }
+                    None => {
+                        lines.push(pf_l10n::client::speedtest_recommended_body(mbps(
+                            *recommended_kbps,
+                        )));
+                        hints.push(Hint::new(
+                            HintKey::Confirm,
+                            pf_l10n::client::speedtest_set_default(),
+                        ));
+                    }
+                }
+                hints.push(close);
+                card(false, measured, lines.join("\n"), hints)
+            }
+        };
+        c.chart = charts(sp);
+        Some(c)
+    }
+
     /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
     /// A toast sits above it.
     #[allow(clippy::too_many_arguments)]
@@ -65,195 +238,69 @@ impl Shell {
         fonts: &Fonts,
         foot: f64,
     ) {
-        let ui = &self.ui;
-        // Resolved before the chain below: naming the layer Apply writes to reads the
-        // whole shell, which the chain's `card_mut` arm would forbid.
-        let pinned_by = self
-            .speed
-            .as_ref()
-            .and_then(|sp| self.speed_pinned_by(&sp.key))
-            .map(str::to_string);
-        // Connect, wake and the speed test share one full-screen shape. A connect can
-        // follow a wake (`sync_wake`) so they share the backdrop and never blink between them.
-        let cancel = || Hint::new(HintKey::Back, pf_l10n::common::common_cancel());
-        let takeover: Option<(f64, bool, String, String, Vec<Hint>)> =
-            if let Some(c) = self.connect.card_mut() {
+        // The fades and the hold's flight advance first: the card reads them.
+        match &mut self.connect {
+            Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
                 c.appear = approach(c.appear, 1.0, dt, 0.07);
-                if let Some(line) = &c.starting {
-                    Some((c.appear, true, line.clone(), String::new(), vec![cancel()]))
-                } else if c.request_access {
-                    let mut body = match &c.title {
-                        Some(host) => pf_l10n::client::dial_approve_no_pin(host),
-                        None => pf_l10n::console::console_dial_approve_no_pin_unnamed().into(),
-                    };
-                    // A second line: the host's console shows the same code.
-                    if let Some(code) = &self.device.code {
-                        body.push('\n');
-                        body.push_str(&pf_l10n::client::pair_device_code(code));
-                    }
-                    Some((
-                        c.appear,
-                        true,
-                        pf_l10n::client::pair_waiting_for_approval().into(),
-                        body,
-                        vec![cancel()],
-                    ))
-                } else {
-                    Some((
-                        c.appear,
-                        true,
-                        match &c.title {
-                            Some(host) => pf_l10n::client::dial_connecting_to(host),
-                            None => pf_l10n::client::dial_connecting().into(),
-                        },
-                        pf_l10n::client::dial_connecting_detail().into(),
-                        vec![cancel()],
-                    ))
+            }
+            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, 0.07),
+            Connect::Launching(l) => {
+                l.appear = approach(l.appear, 1.0, dt, 0.09);
+                l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
+                l.flight.settle(1.0, 0.001, 0.01);
+                // A title a link launched may sit rows out of the shelf's view.
+                if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
+                    lib.keep_cover(&l.host.id);
                 }
-            } else if let Connect::SeatWait(sw) = &mut self.connect {
-                sw.appear = approach(sw.appear, 1.0, dt, 0.07);
-                Some((
-                    sw.appear,
-                    true,
-                    pf_client_core::profiles::waking_line(&sw.name),
-                    sw.detail.clone().unwrap_or_default(),
-                    vec![cancel()],
-                ))
-            } else if let Some(p) = self.connect.playing_here().filter(|p| p.card) {
-                Some((
-                    1.0,
-                    false,
-                    pf_l10n::client::lib_hold_playing_here().into(),
-                    p.hold.title.clone(),
-                    vec![Hint::new(HintKey::Confirm, pf_l10n::client::lib_end_game())],
-                ))
-            } else if let Some(wk) = &self.wake {
-                // Service-driven: already settled, no fade-in.
-                if wk.timed_out {
-                    Some((
-                        1.0,
-                        false,
-                        pf_l10n::client::dial_wake_parked(&wk.name),
-                        pf_l10n::client::dial_wake_parked_hint().into(),
-                        vec![
-                            Hint::new(HintKey::Confirm, pf_l10n::common::common_retry()),
-                            cancel(),
-                        ],
-                    ))
-                } else {
-                    Some((
-                        1.0,
-                        true,
-                        pf_l10n::client::dial_waking(&wk.name),
-                        pf_l10n::client::dial_waking_progress(wk.seconds),
-                        // Wake-only offers "Stop waiting"; wake-then-connect is "Cancel".
-                        vec![if wk.then_connect {
-                            cancel()
-                        } else {
-                            Hint::new(HintKey::Back, pf_l10n::client::dial_stop_waiting())
-                        }],
-                    ))
-                }
-            } else if let Some(sp) = &self.speed {
-                // Service-driven like the wake card: already settled, no fade-in.
-                let close = Hint::new(HintKey::Back, pf_l10n::common::common_close());
-                Some(match &sp.phase {
-                    SpeedPhase::Connecting => (
-                        1.0,
-                        true,
-                        pf_l10n::console::console_speedtest_testing(&sp.name),
-                        pf_l10n::client::speedtest_connecting().into(),
-                        vec![cancel()],
-                    ),
-                    SpeedPhase::Measuring | SpeedPhase::Progress { .. } => (
-                        1.0,
-                        false,
-                        pf_l10n::console::console_speedtest_testing(&sp.name),
-                        pf_l10n::client::speedtest_measuring_body().into(),
-                        vec![cancel()],
-                    ),
-                    SpeedPhase::Failed(why) => (
-                        1.0,
-                        false,
-                        pf_l10n::client::speedtest_failed_title(&sp.name),
-                        why.clone(),
-                        vec![close],
-                    ),
-                    SpeedPhase::Done {
-                        throughput_kbps,
-                        wall,
-                        clean,
-                        recommended_kbps,
-                        findings,
-                    } => {
-                        let measured = speed_headline(*throughput_kbps, *wall, clean.as_ref());
-                        let mut lines: Vec<String> = findings.iter().map(finding_text).collect();
-                        let mut hints = Vec::new();
-                        match &pinned_by {
-                            // Read-only: the default is not the layer this host streams at.
-                            Some(name) => lines
-                                .push(pf_l10n::console::console_speedtest_preset_sets_body(name)),
-                            None => {
-                                lines.push(pf_l10n::client::speedtest_recommended_body(mbps(
-                                    *recommended_kbps,
-                                )));
-                                hints.push(Hint::new(
-                                    HintKey::Confirm,
-                                    pf_l10n::client::speedtest_set_default(),
-                                ));
-                            }
-                        }
-                        hints.push(close);
-                        (1.0, false, measured, lines.join("\n"), hints)
-                    }
-                })
-            } else {
-                None
-            };
-        // A burst under way or measured draws its graph, when the speed test is the takeover
-        // showing; connecting and failing are words.
-        let charted = self
-            .speed
-            .as_ref()
-            .filter(|_| self.connect.card().is_none() && self.wake.is_none())
-            .filter(|sp| !matches!(sp.phase, SpeedPhase::Connecting | SpeedPhase::Failed(_)));
-        self.field_up = takeover.as_ref().map_or(0.0, |t| t.0);
-        match (takeover, charted) {
-            (Some((_, _, title, body, hints)), Some(sp)) => {
+            }
+            _ => {}
+        }
+        // A card raised under the launch hold shows through the hold's fade. A connect can
+        // follow a wake (`sync_wake`), so the two share the field and never blink between.
+        let (front, hold) = match self.card() {
+            Some((Takeover::Launching, hold)) => (self.raised_card(), Some(hold)),
+            card => (card.map(|(_, c)| c), None),
+        };
+        let charted = front.as_ref().filter(|c| c.chart).and(self.speed.as_ref());
+        let carded = front.is_some() || hold.is_some();
+        self.field_up = front.as_ref().map_or(0.0, |c| c.appear);
+        let rects = match (front, charted) {
+            (Some(c), Some(sp)) => {
                 let (done, rec) = measured(&sp.phase);
                 self.speed_view.step(sp, done, rec, dt);
-                self.draw_speed(canvas, (w, h), k, t, fonts, sp, (&title, &body), &hints);
+                self.draw_speed(
+                    canvas,
+                    (w, h),
+                    k,
+                    t,
+                    fonts,
+                    sp,
+                    (&c.title, &c.body),
+                    &c.keys,
+                )
             }
-            (Some((appear, spinner, title, body, hints)), _) => {
-                let rects = self.draw_takeover(
-                    canvas, w, h, k, appear, t, fonts, spinner, &title, &body, &hints,
-                );
-                // The seat wait's Cancel and the playing-here card's End game take a click; the
-                // other takeovers' legends do not.
-                if self.connect.seat_wait().is_some() || self.connect.playing_here().is_some() {
-                    self.hint_rects = rects;
-                }
+            (Some(c), None) => self.draw_takeover(
+                canvas, w, h, k, c.appear, t, fonts, c.spinner, &c.title, &c.body, &c.keys,
+            ),
+            (None, _) => Vec::new(),
+        };
+        let rects = match (&hold, self.connect.launching()) {
+            (Some(hold), Some(l)) => {
+                self.field_up = hold.appear;
+                // The shelf under the hold holds the title and its decoded poster.
+                let shelf = (self.stack.last()).and_then(crate::screens::Screen::shelf);
+                let poster = shelf.and_then(|lib| lib.poster(&l.host.id));
+                let game = shelf.and_then(|lib| lib.listed(&l.host.id));
+                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, game, hold)
             }
-            (None, _) => {}
-        }
-        if let Some(l) = self.connect.launching_mut() {
-            l.appear = approach(l.appear, 1.0, dt, 0.09);
-            l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
-            l.flight.settle(1.0, 0.001, 0.01);
-            // A title a link launched may sit rows out of the shelf's view.
-            if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
-                lib.keep_cover(&l.host.id);
-            }
-        }
-        if let Some(l) = self.connect.launching() {
-            self.field_up = l.appear.max(l.ground);
-            // The shelf under the hold holds its decoded poster.
-            let poster = (self.stack.last())
-                .and_then(crate::screens::Screen::shelf)
-                .and_then(|lib| lib.poster(&l.host.id));
-            self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster);
+            _ => rects,
+        };
+        // The legend in front is the card's button bar, as a screen's is.
+        if carded {
+            self.hint_rects = rects;
         }
 
+        let ui = &self.ui;
         if self.toast.as_ref().is_some_and(|toast| t - toast.at > 4.0) {
             self.toast = None;
         }
@@ -334,6 +381,8 @@ impl Shell {
         body: &str,
         hints: &[Hint],
     ) -> Vec<(HintKey, Rect)> {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Plain { spinner });
         let ui = &self.ui;
         let cx = w / 2.0;
         // Only while it is arriving: an unbounded layer is a full-screen offscreen per frame,
@@ -389,7 +438,9 @@ impl Shell {
         sp: &SpeedStatus,
         (title, body): (&str, &str),
         hints: &[Hint],
-    ) {
+    ) -> Vec<(HintKey, Rect)> {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Chart);
         let ui = &self.ui;
         canvas.save();
         self.draw_takeover_field(canvas, w, h, t);
@@ -461,8 +512,9 @@ impl Shell {
             body_top,
             cw,
         );
-        self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
+        let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
+        rects
     }
 
     /// The takeover's ground: an opaque aurora — the home field, so this reads as the
@@ -521,7 +573,7 @@ impl Shell {
             -10_000.0,
             k,
         );
-        hint_bar(
+        let rects = hint_bar(
             canvas,
             &self.ui,
             fonts,
@@ -531,13 +583,16 @@ impl Shell {
             h - 34.0 * k,
             k,
         )
-        .rects
+        .rects;
+        #[cfg(test)]
+        cardprobe::legend(&rects);
+        rects
     }
 
-    /// The launch hold: the title's poster on the takeover field, its name, store and what
-    /// the host set for it beneath, a spinner for the wait. `appear` fades the copy in; the
-    /// field starts at `ground`, so one a connect card left up never blinks. A hold on this
-    /// device dials nothing: it says the game is starting from the press, and B leaves it.
+    /// The launch hold: the title's poster on the takeover field, or the face `game`'s tile
+    /// wears without one, its name, store and what the host set for it beneath, and `hold`'s
+    /// word beside a spinner for the wait and its key. `appear` fades the copy in; the field
+    /// starts at `ground`, so one a connect card left up never blinks.
     #[allow(clippy::too_many_arguments)]
     fn draw_launch_hold(
         &self,
@@ -549,7 +604,11 @@ impl Shell {
         fonts: &Fonts,
         l: &Launching,
         poster: Option<&Image>,
-    ) {
+        game: Option<&crate::library::LibraryGame>,
+        hold: &Card,
+    ) -> Vec<(HintKey, Rect)> {
+        #[cfg(test)]
+        cardprobe::shape(cardprobe::Shape::Hold);
         let ui = &self.ui;
         // Fades in rather than replacing the shelf outright: the cover has to be seen
         // LEAVING its tile, which means the tile has to still be there when it does.
@@ -618,10 +677,11 @@ impl Shell {
             RRect::new_rect_xy(card.with_offset((0.0, (12.0 * k) as f32)), corner, corner),
             &shadow,
         );
+        // A poster and the coverless face both stop at the card's rounded corners.
+        canvas.save();
+        canvas.clip_rrect(RRect::new_rect_xy(card, corner, corner), None, true);
         match poster {
             Some(img) => {
-                canvas.save();
-                canvas.clip_rrect(RRect::new_rect_xy(card, corner, corner), None, true);
                 // Cover-fit: crop the source to the card's aspect, centred.
                 let (iw, ih) = (f64::from(img.width()), f64::from(img.height()));
                 let scale = (cw / iw).max(ch / ih);
@@ -639,12 +699,12 @@ impl Shell {
                     crate::theme::art_sampling(),
                     &fill(ui.fg(1.0)),
                 );
-                canvas.restore();
             }
             None => crate::screens::library::art::draw_poster_placeholder(
-                canvas, ui, fonts, None, card, k, 1.0,
+                canvas, ui, fonts, game, card, k, 1.0,
             ),
         }
+        canvas.restore();
         canvas.draw_rrect(
             RRect::new_rect_xy(card, corner, corner),
             &crate::theme::stroke(ui.fg(0.14), k.max(1.0) as f32),
@@ -750,13 +810,7 @@ impl Shell {
                 crate::theme::spinner(canvas, ui, dx + 8.0 * k, y + 30.0 * k, 8.0 * k, t);
                 fonts.leading(
                     canvas,
-                    if l.window_wait {
-                        pf_l10n::client::lib_hold_waiting_window()
-                    } else if l.connected || l.local {
-                        pf_l10n::client::lib_hold_starting()
-                    } else {
-                        pf_l10n::client::lib_hold_connecting()
-                    },
+                    &hold.body,
                     W::Regular,
                     12.5 * k,
                     ui.fg(0.5 * a),
@@ -766,22 +820,50 @@ impl Shell {
                 );
             }
         }
-        // Before the dial lands B cancels it, exactly as it does on the connect card;
-        // after, the only thing left to ask for is the picture. On this device B only leaves.
-        let hint = if l.local {
-            match l.failed {
-                Some(_) => Hint::new(HintKey::Back, pf_l10n::common::common_close()),
-                None => Hint::new(HintKey::Back, pf_l10n::common::common_back()),
-            }
-        } else if l.failed.is_some() {
-            Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_desktop())
-        } else if l.connected {
-            Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_stream())
-        } else {
-            Hint::new(HintKey::Back, pf_l10n::common::common_cancel())
-        };
-        self.draw_takeover_hints(canvas, w, h, k, fonts, &[hint]);
+        self.draw_takeover_hints(canvas, w, h, k, fonts, &hold.keys)
     }
+}
+
+/// The launch hold's card: the word beside its spinner, and its one key. Before the dial
+/// lands B cancels it, as it does on the connect card, even once the launch failed; after,
+/// the only thing left to ask for is the picture. On this device B only leaves.
+fn hold_card(l: &Launching) -> Card {
+    let key = if l.local {
+        match l.failed {
+            Some(_) => Hint::new(HintKey::Back, pf_l10n::common::common_close()),
+            None => Hint::new(HintKey::Back, pf_l10n::common::common_back()),
+        }
+    } else if l.connected {
+        match l.failed {
+            Some(_) => Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_desktop()),
+            None => Hint::new(HintKey::Confirm, pf_l10n::client::lib_hold_show_stream()),
+        }
+    } else {
+        Hint::new(HintKey::Back, pf_l10n::common::common_cancel())
+    };
+    let word = if l.window_wait {
+        pf_l10n::client::lib_hold_waiting_window()
+    } else if l.connected || l.local {
+        pf_l10n::client::lib_hold_starting()
+    } else {
+        pf_l10n::client::lib_hold_connecting()
+    };
+    Card {
+        appear: l.appear.max(l.ground),
+        spinner: false,
+        title: l.title.clone(),
+        body: word.into(),
+        keys: vec![key],
+        chart: false,
+        // A press anywhere is A: it shows the stream once the dial lands, and on this device it
+        // closes a hold that gave up.
+        tap: (l.local || l.connected).then_some(MenuEvent::Confirm),
+    }
+}
+
+/// A burst under way or measured draws its graph; connecting and failing are words.
+fn charts(sp: &SpeedStatus) -> bool {
+    !matches!(sp.phase, SpeedPhase::Connecting | SpeedPhase::Failed(_))
 }
 
 /// Where the launch hold puts its cover and text column, in layout pixels.
@@ -794,6 +876,18 @@ struct LaunchLayout {
     col_y: f64,
     dw: f64,
     title_h: f64,
+}
+
+/// Where the hold's cover settles in a `w` by `h` landscape window.
+#[cfg(test)]
+pub(super) fn hold_cover_for_test(w: f64, h: f64, k: f64) -> Rect {
+    let lay = launch_layout(w, h, k, 0.0, |_| 0.0);
+    Rect::from_xywh(
+        lay.cover_x as f32,
+        lay.cover_y as f32,
+        lay.cw as f32,
+        lay.ch as f32,
+    )
 }
 
 /// Landscape: a 2:3 cover and a text column beside it, one centred pair. Portrait, or a
@@ -1118,6 +1212,52 @@ fn speed_chart(
             canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
             canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(1.0)));
         }
+    }
+}
+
+/// What the takeover drew, recorded between [`cardprobe::begin`] and [`cardprobe::end`] on
+/// this thread: each drawing's shape and the legend it put down, with each entry's box.
+#[cfg(test)]
+pub(super) mod cardprobe {
+    use crate::glyphs::HintKey;
+    use skia_safe::Rect;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Shape {
+        Plain { spinner: bool },
+        Chart,
+        Hold,
+    }
+
+    pub(crate) type Drawn = Vec<(Shape, Vec<(HintKey, Rect)>)>;
+
+    thread_local! {
+        static DRAWN: RefCell<Option<Drawn>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn begin() {
+        DRAWN.with(|d| *d.borrow_mut() = Some(Vec::new()));
+    }
+
+    pub(crate) fn end() -> Drawn {
+        DRAWN.with(|d| d.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(super) fn shape(shape: Shape) {
+        DRAWN.with(|d| {
+            if let Some(drawn) = d.borrow_mut().as_mut() {
+                drawn.push((shape, Vec::new()));
+            }
+        });
+    }
+
+    pub(super) fn legend(rects: &[(HintKey, Rect)]) {
+        DRAWN.with(|d| {
+            if let Some((_, legend)) = d.borrow_mut().as_mut().and_then(|d| d.last_mut()) {
+                legend.extend_from_slice(rects);
+            }
+        });
     }
 }
 

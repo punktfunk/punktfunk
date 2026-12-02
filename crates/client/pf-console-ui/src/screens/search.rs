@@ -5,9 +5,9 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::model::HostRow;
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, Screen, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{blurb, field_key, type_text, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, Rect};
 use std::collections::HashMap;
@@ -71,10 +71,6 @@ impl ScreenView for SearchScreen {
         pf_l10n::client::lib_search_host(&self.host.name)
     }
 
-    fn editing(&self) -> bool {
-        self.editing
-    }
-
     fn edit_field(&self) -> Option<crate::screens::EditField> {
         let query = self.query.as_str();
         self.editing
@@ -84,25 +80,14 @@ impl ScreenView for SearchScreen {
             .flatten()
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if self.editing {
-            type_text(&mut self.query, typed, Self::admits);
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        self.editing.then_some((&mut self.query, Self::admits))
     }
 
     /// Return closes the keyboard onto the Search row; the next Return searches.
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.query) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = false;
-            self.list.cursor = 1;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = false;
+        self.list.cursor = 1;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -145,10 +130,9 @@ impl ScreenView for SearchScreen {
             }
             return true;
         }
-        let (msg, pulse) = self.list.pointer(p, ROWS);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, ROWS) else {
             return false;
-        }
+        };
         if matches!(msg, ListMsg::Activate) {
             self.activate(fx);
         }
@@ -210,12 +194,8 @@ impl ScreenView for SearchScreen {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

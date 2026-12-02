@@ -49,6 +49,9 @@ extension ConsoleModel {
                 addr: a["addr"] as? String ?? "", port: port(a["port"]),
                 fpHex: a["fp_hex"] as? String ?? "",
                 deviceName: a["device_name"] as? String ?? "", req: a["req"] ?? ConsoleJSON.unasked)
+        case .cancelPair:
+            // The native request takes no cancel flag: it runs on, and its answer still pins.
+            break
         case .sendLogs:
             sendLogs(fp: a["fp_hex"] as? String ?? "", addr: a["addr"] as? String ?? "")
         case .saveHost:
@@ -523,10 +526,17 @@ extension ConsoleModel {
         }
     }
 
-    /// Starts a profile's stopped seat. The shell polls `FetchProfiles` for `ready` itself.
+    /// Starts a profile's stopped seat. A seat that does not start is pushed as `seatWake`; the
+    /// shell polls `FetchProfiles` for one that does.
     private func wakeProfile(addr: String, mgmt: UInt16, fp: String, id: String) {
         guard let host = host(fp: fp, addr: addr, port: 0) else { return }
-        Task { try? await ProfileFetch.wake(host, mgmt: mgmt, id: id) }
+        Task { [weak self] in
+            do {
+                try await ProfileFetch.wake(host, mgmt: mgmt, id: id)
+            } catch {
+                self?.bridge.push(.seatWake, ConsoleJSON.seatWake(fp: fp, id: id, error))
+            }
+        }
     }
 
     private func pushProfiles(_ fp: String, _ answer: Any) {

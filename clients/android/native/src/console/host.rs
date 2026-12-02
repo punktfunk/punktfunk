@@ -14,15 +14,14 @@ use super::gpu::Gpu;
 use crate::console_lifecycle::{half_rate, Action, Event as SurfaceEvent, Lifecycle};
 use anyhow::{bail, Result};
 use ndk::native_window::NativeWindow;
+use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample, PadInfo};
-use pf_console_ui::bridge::{
-    phase_code, Event, Published, PHASE_PROFILE_GONE, PHASE_PROFILE_LOCKED,
-};
+use pf_console_ui::bridge::{phase_code, Event, Published};
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
     Console, ConsoleBus, ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, InputSource,
-    Insets, Key, SnapshotStore, Viewport,
+    Insets, Key, Prompt, SnapshotStore, Viewport,
 };
 use punktfunk_core::config::GamepadPref;
 use std::sync::Arc;
@@ -46,7 +45,10 @@ pub(super) enum Cmd {
     /// A session edge: its `bridge::phase_code` and message. `SessionPhase` borrows the
     /// message, so the render thread decodes it.
     Phase(u8, String),
+    /// A failed dial, pushed.
+    Ended(ConnectOutcome),
     Navigate(ConsoleEntry),
+    Prompt(Prompt),
     SurfaceCreated(NativeWindow),
     SurfaceChanged,
     /// Acknowledged through `Shared::surface_gen` once the EGL surface is really gone —
@@ -532,19 +534,19 @@ impl Ui {
                 if let Some(phase) = phase_code(code, &msg) {
                     // Coming back from a stream: whatever is held on the pad now (the chord
                     // that ended it) must be released before it can act here.
-                    let back = matches!(phase, SessionPhase::Ended(_) | SessionPhase::Failed(_));
-                    match code {
-                        PHASE_PROFILE_GONE => console.profile_gone(),
-                        PHASE_PROFILE_LOCKED => console.profile_locked(),
-                        _ => {}
-                    }
+                    let back = matches!(phase, SessionPhase::Ended(_));
                     console.session_phase(phase);
                     if back {
                         self.nav.reset();
                     }
                 }
             }
+            Cmd::Ended(outcome) => {
+                console.session_phase(SessionPhase::Ended(outcome));
+                self.nav.reset();
+            }
             Cmd::Navigate(entry) => console.navigate(entry),
+            Cmd::Prompt(prompt) => console.prompt(prompt),
             Cmd::SurfaceCreated(w) => {
                 // A fresh surface is a fresh entry: the next poll snapshots the pad, so a button
                 // still held from before does not fire into the first frame, a retried one too.

@@ -372,14 +372,15 @@ impl Trigger {
 
 /// A button as the reference screens name it: Xbox positions with Select and Start and
 /// PlayStation shoulders, or the DualSense's or the Switch's own names. The Switch's letters
-/// sit swapped: its A is the east button, wire `b`.
+/// sit swapped: its A is the east button, wire `b`. The DualSense's four shapes are words,
+/// so they are messages; a name printed on a pad stays as printed.
 fn button_label(bit: u32, legend: Legend) -> &'static str {
     use Legend::{DualSense, Nintendo};
     match (legend, bit) {
-        (DualSense, wire::BTN_A) => "Cross",
-        (DualSense, wire::BTN_B) => "Circle",
-        (DualSense, wire::BTN_X) => "Square",
-        (DualSense, wire::BTN_Y) => "Triangle",
+        (DualSense, wire::BTN_A) => c::pad_button_cross(),
+        (DualSense, wire::BTN_B) => c::pad_button_circle(),
+        (DualSense, wire::BTN_X) => c::pad_button_square(),
+        (DualSense, wire::BTN_Y) => c::pad_button_triangle(),
         (DualSense, wire::BTN_START) => "Options",
         (DualSense, wire::BTN_BACK) => "Create",
         (DualSense, wire::BTN_GUIDE) => "PS",

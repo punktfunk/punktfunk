@@ -11,7 +11,7 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, PathBuilder, RRect, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// What a consumed menu event means for the owning screen.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,8 +42,8 @@ pub struct RowSpec {
     /// Header above this row; only the first row of a group carries it.
     pub header: Option<&'static str>,
     pub label: String,
-    /// What finds the row's state again next frame as rows come and go: a setting's id, never
-    /// its words. `None` falls back to the label.
+    /// What finds the row's state again next frame as rows come, go and move: a setting's id,
+    /// never its words. `None` keys the row by its place, for a list whose rows stay put.
     pub id: Option<String>,
     /// `None` = action row: the label alone, where every row's label starts.
     pub value: Option<String>,
@@ -587,10 +587,10 @@ fn soft_edges(
 }
 
 struct SlipPrev {
-    /// Index and [`row_name`] both: the screen rebuilds rows every frame, so an index
+    /// Index and [`RowSpec::id`] both: the screen rebuilds rows every frame, so an index
     /// alone would slide this text onto whichever row inherited it.
     row: usize,
-    name: String,
+    id: Option<String>,
     text: String,
     /// Offset from the incoming value (∓[`SLIP_DP`]). Relative so a reverse
     /// through zero on a held repeat still travels the right way.
@@ -614,12 +614,22 @@ struct RowState {
     knob: f64,
 }
 
-/// A row across frames: its [`row_name`], and how many rows above it carry the same name.
-type RowKey = (String, usize);
+/// A row across frames: its [`RowSpec::id`] and how many rows above it carry the same id, or
+/// its place in the list where it has none. Never its label: one label can name two rows,
+/// and a label changes with the row's state and with the language.
+type RowKey = (Option<String>, usize);
 
-/// The row's [`RowSpec::id`], or its label when it has none.
-fn row_name(row: &RowSpec) -> &str {
-    row.id.as_deref().unwrap_or(&row.label)
+fn row_key(rows: &[RowSpec], i: usize) -> RowKey {
+    match &rows[i].id {
+        Some(id) => {
+            let twins = rows[..i]
+                .iter()
+                .filter(|r| r.id.as_ref() == Some(id))
+                .count();
+            (Some(id.clone()), twins)
+        }
+        None => (None, i),
+    }
 }
 
 /// Where a row's switch rests: on or off, and nowhere for a row without one.
@@ -634,10 +644,10 @@ pub struct MenuList {
     pub cursor: usize,
     bump: Spring,
     /// Layout, scroll and hit rects. A cell: the row painters borrow the list while
-    /// the tree lays them out.
+    /// the tree lays them out, and a screen's shared borrow dips and pans it.
     tree: RefCell<Tree>,
     /// The scroll centres the focused row. A finger pan lets go until focus moves.
-    follow: bool,
+    follow: Cell<bool>,
     /// Each row's state as of the last frame, in that frame's row order.
     state: Vec<(RowKey, RowState)>,
     /// Stepped-value displacement, chasing 0 from ±[`SLIP_DP`]. Not reset on a
@@ -655,8 +665,8 @@ pub struct MenuList {
     age: f64,
     /// Next render seats scroll and focus instantly; see [`MenuList::jump_to`].
     snap: bool,
-    /// Last-drawn row cells, device px. Empty for rows scrolled out of view, so
-    /// an index here is an index into `rows`.
+    /// Last-drawn row cells, device px, cut to the viewport. Empty for rows scrolled out of
+    /// view, so an index here is an index into `rows`.
     geom: Vec<Rect>,
     /// Last-drawn trailing button rects per row, same indexing.
     buttons_geom: Vec<Vec<Rect>>,
@@ -674,6 +684,9 @@ pub struct MenuList {
     pub lift: Option<(f32, f64)>,
     /// The row [`Self::lift`] carries; held while the tray drops after the field closes.
     lifted: Option<usize>,
+    /// The focused row as the last frame drew it, for a screen reader: its label, then its
+    /// value. `None` while the list rests behind a tray or a strip and has no focus.
+    spoken: Option<String>,
 }
 
 impl Default for MenuList {
@@ -688,7 +701,7 @@ impl MenuList {
             cursor: 0,
             bump: Spring::rest(0.0),
             tree: RefCell::new(Tree::new()),
-            follow: true,
+            follow: Cell::new(true),
             state: Vec::new(),
             slip: Spring::rest(0.0),
             slip_prev: None,
@@ -704,7 +717,14 @@ impl MenuList {
             bleed: false,
             lift: None,
             lifted: None,
+            spoken: None,
         }
+    }
+
+    /// The focused row as a screen reader speaks it: "label, value", or the label alone on
+    /// an action row. Read from the last frame's rows.
+    pub fn spoken(&self) -> Option<&str> {
+        self.spoken.as_deref()
     }
 
     /// True while an entrance, ease, or spring is still moving. The damage-gated
@@ -723,7 +743,7 @@ impl MenuList {
     pub fn jump_to(&mut self, cursor: usize) {
         self.cursor = cursor;
         self.snap = true;
-        self.follow = true;
+        self.follow.set(true);
     }
 
     /// Up/down move focus (Boundary = recoil). Left/right → [`ListMsg::Adjust`],
@@ -753,8 +773,8 @@ impl MenuList {
 
     /// Confirm dip; also OK going down on a remote. Separate from [`Self::armed`]: an
     /// action row still presses.
-    pub fn dip(&mut self) {
-        self.tree.get_mut().press();
+    pub fn dip(&self) {
+        self.tree.borrow_mut().press();
     }
 
     /// The trailing button under the pointer, as `(row, button)`. The screen decides what
@@ -791,10 +811,10 @@ impl MenuList {
         ))
     }
 
-    /// Last-drawn row rect; tests assert what a press can reach.
+    /// Row `i`'s cell as laid out last frame, shown or scrolled out of view.
     #[cfg(test)]
     pub fn row_rect(&self, i: usize) -> Option<Rect> {
-        self.geom.get(i).copied().filter(|r| !r.is_empty())
+        self.tree.borrow().rect(row_id(i))
     }
 
     /// Press focuses and activates the row under it (click = move + A). A press
@@ -825,18 +845,25 @@ impl MenuList {
         }
     }
 
+    /// [`Self::pointer`] where it took the pointer; `None` where it neither moved, stepped
+    /// nor activated anything, so the event falls through to the screen's backdrop.
+    pub fn taken(&mut self, p: Pointer, len: usize) -> Option<(ListMsg, Option<MenuPulse>)> {
+        let (msg, pulse) = self.pointer(p, len);
+        (msg != ListMsg::None || pulse.is_some()).then_some((msg, pulse))
+    }
+
     /// A finger drag: the rows follow it and a lift flings them. `false` when the drag
     /// did not start on the list, so it scrolls by ticks instead.
-    pub fn pan(&mut self, p: Pointer) -> bool {
-        let taken = self.tree.get_mut().drag(Id::new(LIST, 0), p);
+    pub fn pan(&self, p: Pointer) -> bool {
+        let taken = self.tree.borrow_mut().drag(Id::new(LIST, 0), p);
         if taken && matches!(p.kind, PointerKind::PanStart { .. }) {
-            self.follow = false;
+            self.follow.set(false);
         }
         taken
     }
 
     fn step(&mut self, delta: i32, len: usize) -> Option<MenuPulse> {
-        self.follow = true;
+        self.follow.set(true);
         // Rows can shrink under the cursor (another writer forgot a host): step from the last.
         self.cursor = self.cursor.min(len.saturating_sub(1));
         let target = self.cursor as i32 + delta;
@@ -852,8 +879,9 @@ impl MenuList {
         Some(MenuPulse::Move)
     }
 
-    /// Draw the rows in `rect`. `active` is false when a keyboard tray parks
-    /// focus: rows keep their look, the focus ring rests. The steps run in this order:
+    /// Draw the rows in `rect` and keep the focused one's [`Self::spoken`] line. `active` is
+    /// false when a keyboard tray parks focus: rows keep their look, the focus ring rests and
+    /// nothing is spoken. The steps run in this order:
     /// [`Self::advance`] reads the pending snap and step before [`Self::paint_rows`]
     /// takes the snap for the layout.
     #[allow(clippy::too_many_arguments)]
@@ -869,6 +897,10 @@ impl MenuList {
         active: bool,
     ) {
         self.advance(ui, rows, dt, active);
+        self.spoken = (rows.get(self.cursor).filter(|_| active)).map(|r| match &r.value {
+            Some(value) => format!("{}, {value}", r.label),
+            None => r.label.clone(),
+        });
         self.lifted = self
             .lift
             .and(rows.iter().position(|r| r.caret).or(self.lifted))
@@ -964,7 +996,7 @@ impl MenuList {
                 } else {
                     Some(SlipPrev {
                         row: self.cursor,
-                        name: row_name(row).to_string(),
+                        id: row.id.clone(),
                         text: prev,
                         offset: -SLIP_DP * f64::from(dir),
                         arm: self.slip.pos,
@@ -991,7 +1023,7 @@ impl MenuList {
     /// [`RowKey`], and a new row starts unfocused with its switch at rest.
     fn carry(&mut self, rows: &[RowSpec]) {
         let same = self.state.len() == rows.len()
-            && (self.state.iter().zip(rows)).all(|((key, _), row)| key.0 == row_name(row));
+            && (self.state.iter().zip(rows)).all(|((key, _), row)| key.0 == row.id);
         if same {
             return;
         }
@@ -999,9 +1031,7 @@ impl MenuList {
             std::mem::take(&mut self.state).into_iter().collect();
         self.state = (rows.iter().enumerate())
             .map(|(i, row)| {
-                let name = row_name(row);
-                let twins = rows[..i].iter().filter(|r| row_name(r) == name).count();
-                let key = (name.to_string(), twins);
+                let key = row_key(rows, i);
                 let st = last.remove(&key).unwrap_or(RowState {
                     focus: 0.0,
                     shown: None,
@@ -1091,17 +1121,17 @@ impl MenuList {
         let target = frame
             .rect(row_id(this.cursor))
             .map_or(0.0, |r| (r.center_y() - rect.center_y()).clamp(0.0, max));
-        if this.follow {
+        if this.follow.get() {
             tree.follow(list, target, snap || ui.reduce_motion);
         }
         let scroll_settled = !tree.moving(list) && !tree.following(list);
         tree.set_focus(active.then(|| row_id(this.cursor)));
         if bleed {
-            tree.paint_focus(canvas, ui, frame, k as f32, dt, false);
+            tree.paint_focus(canvas, ui, frame, k as f32, dt);
         } else {
             let scrolled = (tree.offset(list), max);
             soft_scroll(canvas, ui, view, rect, scrolled, k, || {
-                tree.paint_focus(canvas, ui, frame, k as f32, dt, false);
+                tree.paint_focus(canvas, ui, frame, k as f32, dt);
             });
         }
         // The lifted row travels from its cell, or from the slot if scrolled out of view.
@@ -1115,27 +1145,34 @@ impl MenuList {
         scroll_settled
     }
 
-    /// What a pointer hits: the cells as laid out, not the drawing's ease, with their
-    /// trailing buttons and slider tracks. A row scrolled out of view has none.
+    /// What a pointer hits: each cell as laid out, not the drawing's ease, cut to the part the
+    /// viewport shows, with its trailing buttons and slider track. A row scrolled out of view
+    /// has none.
     fn record_geometry(&mut self, rows: &[RowSpec], k: f64, dot_gutter: f64) {
         let tree = self.tree.get_mut();
-        self.geom = (0..rows.len())
-            .map(|i| tree.rect(row_id(i)).unwrap_or_else(Rect::new_empty))
+        let cells: Vec<Option<(Rect, Rect)>> = (0..rows.len())
+            .map(|i| Some((tree.rect(row_id(i))?, tree.visible(row_id(i))?)))
             .collect();
-        self.buttons_geom = rows
-            .iter()
-            .zip(&self.geom)
-            .map(|(row, cell)| match cell.is_empty() {
-                true => Vec::new(),
-                false => button_rects(*cell, row, k).collect(),
+        self.geom = (cells.iter())
+            .map(|c| c.map_or_else(Rect::new_empty, |(_, shown)| shown))
+            .collect();
+        let cut = |mut r: Rect, shown: Rect| {
+            if r.intersect(shown) {
+                r
+            } else {
+                Rect::new_empty()
+            }
+        };
+        self.buttons_geom = (rows.iter().zip(&cells))
+            .map(|(row, c)| match *c {
+                Some((cell, shown)) => button_rects(cell, row, k).map(|b| cut(b, shown)).collect(),
+                None => Vec::new(),
             })
             .collect();
-        self.tracks_geom = rows
-            .iter()
-            .zip(&self.geom)
-            .map(|(row, cell)| match cell.is_empty() {
-                true => Rect::new_empty(),
-                false => track_rect(*cell, row, k, dot_gutter),
+        self.tracks_geom = (rows.iter().zip(&cells))
+            .map(|(row, c)| match *c {
+                Some((cell, _)) => track_rect(cell, row, k, dot_gutter),
+                None => Rect::new_empty(),
             })
             .collect();
     }
@@ -1390,11 +1427,11 @@ impl MenuList {
             - track_w
             - if track_w > 0.0 { 12.0 * k } else { 0.0 };
         let place = |s: &str| val_right - f64::from(fonts.measure(s, W::Medium, 15.0 * k));
-        // Gate on index AND name: an index is not identity across a rebuild.
+        // Gate on index AND id: an index is not identity across a rebuild.
         let slipping = self
             .slip_prev
             .as_ref()
-            .filter(|p| p.row == i && p.name == row_name(row));
+            .filter(|p| p.row == i && p.id == row.id);
         let dx = if slipping.is_some() {
             self.slip.pos * k
         } else {
@@ -1634,6 +1671,49 @@ fn chevron(canvas: &Canvas, ui: &Frame, x: f64, cy: f64, r: f64, left: bool, alp
 mod tests {
     use super::*;
 
+    /// The focus plate's blurred shadow falls below its row, and the reduced interface draws
+    /// none, as it draws none under any other plate.
+    #[test]
+    fn the_reduced_interface_drops_the_plates_shadow() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (900, 400);
+        let rect = Rect::from_xywh(0.0, 0.0, w as f32, h as f32);
+        let lit_under_row = |reduced_ui: bool| {
+            let ui = &crate::theme::Frame {
+                reduced_ui,
+                ..Default::default()
+            };
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            let mut list = MenuList::new();
+            let rows = value_row("HEVC");
+            for _ in 0..60 {
+                surface
+                    .canvas()
+                    .clear(skia_safe::Color4f::new(0.0, 0.0, 0.0, 0.0));
+                list.render(
+                    surface.canvas(),
+                    ui,
+                    rect,
+                    &rows,
+                    &fonts,
+                    1.0,
+                    1.0 / 60.0,
+                    true,
+                );
+            }
+            let r = list.row_rect(0).expect("the row is on screen");
+            let px = read_back(&mut surface, w, h);
+            // Past the plate's 7 px outset, where only its shadow reaches.
+            let top = r.bottom as i32 + 9;
+            (top..top + 16)
+                .flat_map(|y| (r.left as i32..r.right as i32).map(move |x| (y * w + x) * 4 + 3))
+                .filter(|&i| px[i as usize] > 0)
+                .count()
+        };
+        assert!(lit_under_row(false) > 0, "the probe sees the shadow");
+        assert_eq!(lit_under_row(true), 0);
+    }
+
     /// A detail line over bleeding rows starts well into its tray's blur, on a screen
     /// with no inset under it: the shallowest tray there is.
     #[test]
@@ -1737,7 +1817,7 @@ mod tests {
     }
 
     /// A row keeps its own focus and switch when a row above it goes: the state follows the
-    /// row, not its place.
+    /// row's id, not its place.
     #[test]
     fn a_row_keeps_its_state_when_a_row_above_it_goes() {
         let ui = &crate::theme::Frame::default();
@@ -1745,7 +1825,12 @@ mod tests {
         let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
         let rect = Rect::from_xywh(0.0, 0.0, 900.0, 600.0);
         let rows = |of: &[(&str, bool)]| -> Vec<RowSpec> {
-            of.iter().map(|(l, on)| RowSpec::toggle(*l, *on)).collect()
+            (of.iter())
+                .map(|(l, on)| RowSpec {
+                    id: Some(l.to_string()),
+                    ..RowSpec::toggle(*l, *on)
+                })
+                .collect()
         };
         let mut list = MenuList::new();
         list.jump_to(2);
@@ -1779,6 +1864,80 @@ mod tests {
         assert_eq!(list.state[1].1.focus, 1.0, "C stays focused");
         assert_eq!(list.state[1].1.knob, 1.0, "and on");
         assert_eq!(list.state[0].1.focus, 0.0, "B stays unfocused");
+    }
+
+    /// A row's label is not its identity. An action relabels itself while it runs, and every
+    /// label changes with the language: the focused row stays lit through the change.
+    #[test]
+    fn a_row_keeps_its_state_when_its_label_changes() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 900.0, 600.0);
+        let rows = |pin: &str, action: &str| {
+            let pin = RowSpec::field(pin, String::new(), "1234");
+            vec![pin, RowSpec::action(action, true)]
+        };
+        let mut list = MenuList::new();
+        list.jump_to(1);
+        let mut focus = |rows: &[RowSpec]| {
+            list.render(surface.canvas(), ui, rect, rows, &fonts, 1.0, 0.0, true);
+            list.state[1].1.focus
+        };
+        assert_eq!(focus(&rows("PIN", "Pair")), 1.0);
+        assert_eq!(focus(&rows("PIN", "Pairing…")), 1.0, "Pair runs");
+        assert_eq!(focus(&rows("PIN", "Koppeln")), 1.0, "German");
+    }
+
+    /// A pointer reaches a row only where the row is drawn. Scrolled down, the list keeps its
+    /// first rows laid out above its viewport: a hover or a press there moves nothing, and a
+    /// row cut by the viewport's edge takes the pointer on its drawn part alone.
+    #[test]
+    fn a_row_scrolled_out_of_view_takes_no_pointer() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((900, 900)).unwrap();
+        let rect = Rect::from_xywh(0.0, 400.0, 900.0, 300.0);
+        let rows = value_rows(&["x"; 20]);
+        let mut list = MenuList::new();
+        list.jump_to(10);
+        list.follow.set(false);
+        // Row 3 straddles the viewport's top edge; rows 0 to 2 lie wholly above it.
+        let pitch = ROW_H + ROW_GAP;
+        let offset = 3.0 * pitch + PLATE_AIR + ROW_H / 2.0;
+        for _ in 0..3 {
+            list.tree
+                .get_mut()
+                .set_offset(Id::new(LIST, 0), offset as f32);
+            list.render(surface.canvas(), ui, rect, &rows, &fonts, 1.0, 0.0, true);
+        }
+        let view_top = rect.top - PLATE_AIR as f32;
+        let laid = |i| {
+            list.tree
+                .borrow()
+                .rect(row_id(i))
+                .expect("a target stays placed")
+        };
+        let (hidden, cut) = (laid(1), laid(3));
+        assert!(hidden.bottom < view_top && cut.top < view_top && cut.bottom > view_top);
+        let at = |x: f32, y: f32, kind| Pointer {
+            x: f64::from(x),
+            y: f64::from(y),
+            kind,
+        };
+        let (x, len) = (hidden.center_x(), rows.len());
+        for kind in [PointerKind::Move, PointerKind::Press] {
+            let (msg, pulse) = list.pointer(at(x, hidden.center_y(), kind), len);
+            assert!(msg == ListMsg::None && pulse.is_none(), "row 1, {kind:?}");
+            let (msg, pulse) = list.pointer(at(x, view_top - 4.0, kind), len);
+            assert!(
+                msg == ListMsg::None && pulse.is_none(),
+                "row 3 above the edge"
+            );
+        }
+        assert_eq!(list.cursor, 10);
+        list.pointer(at(x, view_top + 4.0, PointerKind::Move), len);
+        assert_eq!(list.cursor, 3, "row 3 below the edge");
     }
 
     /// The field being typed leaves its cell for the slot over the keyboard, below the

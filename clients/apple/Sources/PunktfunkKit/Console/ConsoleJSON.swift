@@ -14,6 +14,20 @@ public enum ConsoleJSON {
         return String(data: data, encoding: .utf8) ?? "null"
     }
 
+    /// The `dialEnd` push for a dial the host closed with `profile-locked`, `said` its own
+    /// sentence: the console reopens its prompt under it, or bare.
+    public static func profileLocked(_ said: String?) -> String {
+        string(["msg": said ?? "", "refused": "profile-locked", "trust_rejected": false])
+    }
+
+    /// The `seatWake` push for profile `id`'s wake that failed with `error`: a 403 is the host
+    /// refusing this device the seat, anything else says why as a phrase.
+    public static func seatWake(fp: String, id: String, _ error: Error) -> String {
+        var answer: Any = ["Failed": error.localizedDescription]
+        if let e = error as? LibraryError, case .http(403) = e { answer = "Refused" }
+        return string(["fp_hex": fp, "id": id, "answer": answer])
+    }
+
     // MARK: - host rows
 
     /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired.
@@ -102,11 +116,14 @@ public enum ConsoleJSON {
 
     /// The home carousel: saved hosts in store order, which is the order they were added, each
     /// followed by its pinned preset cards, then the discovered-but-unsaved by name. The console
-    /// applies the player's sort on top. `clients/shared/host-row-vectors.json` holds this, the
-    /// desktop service's `rows()` and the Android producer to the same rows.
+    /// applies the player's sort on top. `autoWake` is the player's Auto-wake: off, a saved row
+    /// says so, and OK on a sleeping card dials without a wake.
+    /// `clients/shared/host-row-vectors.json` holds this, the desktop service's `build_rows` and
+    /// the Android producer to the same rows.
     public static func hostRows(
         saved: [StoredHost], discovered: [DiscoveredHost], online: Set<StoredHost.ID>,
-        presets: [StreamPreset], actions hostActions: [String: [HostAction]] = [:],
+        presets: [StreamPreset], autoWake: Bool = true,
+        actions hostActions: [String: [HostAction]] = [:],
         running: [String: String] = [:], screens: [String: DisplayTargets] = [:]
     ) -> String {
         var out: [[String: Any]] = []
@@ -118,6 +135,7 @@ public enum ConsoleJSON {
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
             base["screens"] = screensJSON(screens, host)
+            base["auto_wake_off"] = !autoWake
             out.append(base)
             // A pinned card shares the primary tile's live state; its key rides the preset id
             // behind a NUL, which no fingerprint or `addr:port` can hold.

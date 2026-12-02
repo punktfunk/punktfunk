@@ -30,6 +30,31 @@ pub trait Collatable {
     }
 }
 
+/// Borrowed titles collate as the titles do, so a band can collate only the ones it holds.
+impl<T: Collatable + ?Sized> Collatable for &T {
+    fn id(&self) -> &str {
+        T::id(self)
+    }
+    fn title(&self) -> &str {
+        T::title(self)
+    }
+    fn store(&self) -> &str {
+        T::store(self)
+    }
+    fn platform(&self) -> Option<&str> {
+        T::platform(self)
+    }
+    fn is_launcher(&self) -> bool {
+        T::is_launcher(self)
+    }
+    fn last_played_ms(&self) -> u64 {
+        T::last_played_ms(self)
+    }
+    fn play_time_ms(&self) -> u64 {
+        T::play_time_ms(self)
+    }
+}
+
 impl Collatable for crate::library::GameEntry {
     fn id(&self) -> &str {
         &self.id

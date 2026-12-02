@@ -6,11 +6,9 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::Fonts;
-use crate::widgets::{
-    blurb, field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec,
-};
+use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 
@@ -80,17 +78,14 @@ impl AddHostScreen {
         Some((f, &mut self.keyboard, text))
     }
 
-    fn charset(f: Field) -> Charset {
+    /// Whether field `f` takes a character after its text. A port is five digits: u16 max is
+    /// 65535.
+    fn admits(f: Field) -> Admits {
         match f {
-            Field::Name => Charset::Free,
-            Field::Address => Charset::Hostname,
-            Field::Port => Charset::Digits,
+            Field::Name => |_, ch| permits(Charset::Free, ch),
+            Field::Address => |_, ch| permits(Charset::Hostname, ch),
+            Field::Port => |text, ch| permits(Charset::Digits, ch) && text.chars().count() < 5,
         }
-    }
-
-    /// Whether field `f` takes `ch` after `text`. A port is five digits: u16 max is 65535.
-    fn admits(f: Field, text: &str, ch: char) -> bool {
-        permits(Self::charset(f), ch) && !(f == Field::Port && text.chars().count() >= 5)
     }
 
     fn activate(&mut self, msg: ListMsg, fx: &mut Outbox) {
@@ -177,25 +172,19 @@ impl ScreenView for AddHostScreen {
 
     /// A press outside the tray closes it; the row underneath is not activated.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self.open().and_then(|(f, keyboard, text)| {
-            keyboard.pointer(p, ctx.device, text, |t, c| Self::admits(f, t, c))
-        });
+        let tray = (self.open())
+            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing = None;
             }
             return entry.is_some();
         }
-        let (msg, pulse) = self.list.pointer(p, FIELDS.len() + 1);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, _)) = self.list.taken(p, FIELDS.len() + 1) else {
             return false;
-        }
+        };
         self.activate(msg, fx);
         true
-    }
-
-    fn editing(&self) -> bool {
-        self.editing.is_some()
     }
 
     fn edit_field(&self) -> Option<crate::screens::EditField> {
@@ -207,28 +196,18 @@ impl ScreenView for AddHostScreen {
         crate::screens::EditField::new(label, text, self.editing == Some(Field::Port))
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if let Some((f, _, text)) = self.open() {
-            type_text(text, typed, |t, c| Self::admits(f, t, c));
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        let (f, _, text) = self.open()?;
+        Some((text, Self::admits(f)))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        let Some((_, _, text)) = self.open() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = None;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = None;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if let Some((f, keyboard, text)) = self.open() {
-            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, |t, c| Self::admits(f, t, c));
+            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, Self::admits(f));
             if entry != Entry::Stay {
                 self.editing = None;
             }
@@ -303,12 +282,8 @@ impl ScreenView for AddHostScreen {
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

@@ -4,16 +4,14 @@
 //! SPAKE2 runs on the binary's service thread; success pins the host and the
 //! shell pops Home. A discovered host with an advertised fingerprint also
 //! offers Request access (connect and wait for operator approval). A typed
-//! host with no advert is PIN-only.
+//! host with no advert, and a host whose identity changed, are PIN-only.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, PairPhase, RequestKey};
 use crate::pointer::Pointer;
-use crate::screens::{Ctx, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{Fonts, ERROR, W};
-use crate::widgets::{
-    blurb, field_key, permits, type_text, Charset, Entry, ListMsg, MenuList, RowSpec,
-};
+use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
 
@@ -31,12 +29,23 @@ enum Role {
     Pair,
 }
 
+/// The ways to pair a screen offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    /// The PIN, and Request access where the host advertised a fingerprint.
+    Any,
+    /// The PIN alone: the host's identity changed. A request would pin the old identity, and
+    /// the person at the host could not tell which device asks.
+    PinOnly,
+}
+
 pub(crate) struct PairScreen {
     host_name: String,
     addr: String,
     port: u16,
     /// Empty = typed host with no advert, so no Request access row.
     fp_hex: String,
+    offer: Offer,
     list: MenuList,
     keyboard: TextEntry,
     pin: String,
@@ -52,12 +61,13 @@ pub(crate) struct PairScreen {
 }
 
 impl PairScreen {
-    pub(crate) fn new(host: &HostRow, device_name: &str) -> PairScreen {
+    pub(crate) fn new(host: &HostRow, device_name: &str, offer: Offer) -> PairScreen {
         PairScreen {
             host_name: host.name.clone(),
             addr: host.addr.clone(),
             port: host.port,
             fp_hex: host.fp_hex.clone(),
+            offer,
             list: MenuList::new(),
             keyboard: TextEntry::default(),
             pin: String::new(),
@@ -70,9 +80,9 @@ impl PairScreen {
         }
     }
 
-    /// Stable across `busy` so the row list never reshuffles mid-ceremony.
-    fn can_request(&self) -> bool {
-        !self.fp_hex.is_empty()
+    /// Fixed when the screen opens, so the row list never reshuffles mid-ceremony.
+    pub(crate) fn can_request(&self) -> bool {
+        self.offer == Offer::Any && !self.fp_hex.is_empty()
     }
 
     /// Shared by `rows` and `activate` so the cursor cannot fire a stale row.
@@ -137,17 +147,13 @@ impl PairScreen {
         Some((f, &mut self.keyboard, text))
     }
 
-    fn charset(f: Field) -> Charset {
+    /// Whether field `f` takes a character after its text. PINs are 4 digits today; 8 is
+    /// headroom, not a passphrase.
+    fn admits(f: Field) -> Admits {
         match f {
-            Field::Pin => Charset::Digits,
-            Field::Device => Charset::Free,
+            Field::Pin => |text, ch| permits(Charset::Digits, ch) && text.chars().count() < 8,
+            Field::Device => |_, ch| permits(Charset::Free, ch),
         }
-    }
-
-    /// Whether field `f` takes `ch` after `text`. PINs are 4 digits today; 8 is headroom,
-    /// not a passphrase.
-    fn admits(f: Field, text: &str, ch: char) -> bool {
-        permits(Self::charset(f), ch) && !(f == Field::Pin && text.chars().count() >= 8)
     }
 
     fn activate(
@@ -263,10 +269,6 @@ impl PairScreen {
 }
 
 impl ScreenView for PairScreen {
-    fn editing(&self) -> bool {
-        self.editing.is_some()
-    }
-
     fn edit_field(&self) -> Option<crate::screens::EditField> {
         match self.editing? {
             Field::Pin => {
@@ -280,28 +282,18 @@ impl ScreenView for PairScreen {
         }
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if let Some((f, _, text)) = self.open() {
-            type_text(text, typed, |t, c| Self::admits(f, t, c));
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        let (f, _, text) = self.open()?;
+        Some((text, Self::admits(f)))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        let Some((_, _, text)) = self.open() else {
-            return false;
-        };
-        let Some(entry) = field_key(key, text) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = None;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = None;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         if let Some((f, keyboard, text)) = self.open() {
-            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, |t, c| Self::admits(f, t, c));
+            let (entry, pulse) = keyboard.menu(ev, ctx.device, text, Self::admits(f));
             if entry != Entry::Stay {
                 self.editing = None;
             }
@@ -309,7 +301,11 @@ impl ScreenView for PairScreen {
         }
 
         if ev == MenuEvent::Back {
-            // Leave is fine mid-ceremony: success still pins and toasts globally.
+            // Back withdraws a request that waits on the host's operator. A PIN ceremony runs
+            // on: the host ends it on its own, and a success still pins and toasts globally.
+            if let Some(req) = self.req.clone().filter(|_| self.busy && self.requesting) {
+                fx.cmds.push(ConsoleCmd::CancelPair { req });
+            }
             fx.pop();
             return None;
         }
@@ -321,9 +317,8 @@ impl ScreenView for PairScreen {
     /// Raised keyboard is modal: hits on it stay here; a press outside closes it rather
     /// than reaching the row underneath.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let tray = self.open().and_then(|(f, keyboard, text)| {
-            keyboard.pointer(p, ctx.device, text, |t, c| Self::admits(f, t, c))
-        });
+        let tray = (self.open())
+            .and_then(|(f, keyboard, text)| keyboard.pointer(p, ctx.device, text, Self::admits(f)));
         if let Some(entry) = tray {
             if entry.is_some_and(|e| e != Entry::Stay) {
                 self.editing = None;
@@ -331,10 +326,9 @@ impl ScreenView for PairScreen {
             return entry.is_some();
         }
         let roles = self.roles();
-        let (msg, pulse) = self.list.pointer(p, roles.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, roles.len()) else {
             return false;
-        }
+        };
         self.activate(msg, pulse, &roles, ctx, fx);
         true
     }
@@ -433,12 +427,8 @@ impl ScreenView for PairScreen {
         pf_l10n::client::pair_title(self.host_name())
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -468,7 +458,7 @@ mod tests {
             device: &device,
             ..Ctx::test(&mut settings, &library)
         };
-        let mut s = PairScreen::new(&host(), "living-room-deck");
+        let mut s = PairScreen::new(&host(), "living-room-deck", Offer::Any);
         s.device.clear(); // empty field falls back to `&ctx.device.name`
         s.editing = Some(Field::Pin);
         s.text_input("1234");
@@ -501,7 +491,7 @@ mod tests {
             device: &device,
             ..Ctx::test(&mut settings, &library)
         };
-        let mut s = PairScreen::new(&host, "deck");
+        let mut s = PairScreen::new(&host, "deck", Offer::Any);
         assert_eq!(s.roles().len(), 4, "Request Access + PIN + Device + Pair");
         s.list.cursor = 0;
         let mut fx = Outbox::default();
@@ -523,14 +513,102 @@ mod tests {
 
     #[test]
     fn no_request_access_without_an_advert() {
-        let s = PairScreen::new(&host(), "deck");
+        let s = PairScreen::new(&host(), "deck", Offer::Any);
         assert!(!s.can_request());
         assert_eq!(s.roles().len(), 3, "PIN + Device + Pair only");
     }
 
+    /// An advertised host offers both ways, unless its identity changed: then the PIN alone,
+    /// and OK on the first row opens the PIN field rather than sending a request.
+    #[test]
+    fn a_changed_identity_offers_the_pin_alone() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let roles = |offer| PairScreen::new(&host, "deck", offer).roles();
+        assert!(roles(Offer::Any) == [Role::RequestAccess, Role::Pin, Role::Device, Role::Pair]);
+        assert!(roles(Offer::PinOnly) == [Role::Pin, Role::Device, Role::Pair]);
+
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut s = PairScreen::new(&host, "deck", Offer::PinOnly);
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(fx.cmds.is_empty(), "{:?}", fx.cmds);
+        assert!(s.editing == Some(Field::Pin));
+        assert!(
+            s.rows(None).iter().all(|r| r.header.is_none()),
+            "no 'or' header"
+        );
+    }
+
+    /// The rows a screen opens with are the rows it keeps through its ceremony, whichever it
+    /// offers: the cursor never lands on another row than the one pressed.
+    #[test]
+    fn the_rows_hold_still_through_a_ceremony() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        for (offer, cursor) in [(Offer::Any, 0), (Offer::PinOnly, 2)] {
+            let mut s = PairScreen::new(&host, "deck", offer);
+            s.pin = "1234".into();
+            let before = s.roles();
+            s.list.cursor = cursor;
+            s.menu(MenuEvent::Confirm, &mut ctx, &mut Outbox::default());
+            assert!(s.busy, "{offer:?}");
+            assert!(s.roles() == before, "{offer:?}");
+            s.apply_phase(&PairPhase::Failed("Wrong PIN".into()));
+            assert!(s.roles() == before, "{offer:?}");
+        }
+    }
+
+    /// Back on a request that waits on the host's operator takes it back, once, under the
+    /// request's own key. Back on an idle screen or over a PIN ceremony sends nothing. Each
+    /// Back closes the screen.
+    #[test]
+    fn back_takes_a_waiting_request_back() {
+        let mut host = host();
+        host.fp_hex = "abcd".into();
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut back = |cursor: Option<usize>| {
+            let mut s = PairScreen::new(&host, "deck", Offer::Any);
+            s.pin = "1234".into();
+            let mut sent = Vec::new();
+            if let Some(cursor) = cursor {
+                s.list.cursor = cursor;
+                let mut fx = Outbox::default();
+                s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+                sent = fx.cmds;
+                assert!(s.busy);
+            }
+            let mut fx = Outbox::default();
+            s.menu(MenuEvent::Back, &mut ctx, &mut fx);
+            assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
+            (sent, fx.cmds)
+        };
+
+        let (sent, cmds) = back(Some(0));
+        let Some(ConsoleCmd::RequestAccess { req, .. }) = sent.first() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(cmds, [ConsoleCmd::CancelPair { req: req.clone() }]);
+
+        assert_eq!(back(None).1, [], "an idle screen");
+        let (sent, cmds) = back(Some(3));
+        assert!(
+            matches!(sent.first(), Some(ConsoleCmd::Pair { .. })),
+            "{sent:?}"
+        );
+        assert_eq!(cmds, [], "a PIN ceremony");
+    }
+
     #[test]
     fn pin_is_digits_only() {
-        let mut s = PairScreen::new(&host(), "d");
+        let mut s = PairScreen::new(&host(), "d", Offer::Any);
         s.editing = Some(Field::Pin);
         s.text_input("12ab34");
         assert_eq!(s.pin, "1234");
@@ -538,7 +616,7 @@ mod tests {
 
     #[test]
     fn failure_lands_in_the_error_line() {
-        let mut s = PairScreen::new(&host(), "d");
+        let mut s = PairScreen::new(&host(), "d", Offer::Any);
         s.busy = true;
         s.apply_phase(&PairPhase::Failed("Wrong PIN".into()));
         assert!(!s.busy);
@@ -550,7 +628,7 @@ mod tests {
     fn the_pair_screen_reads_the_pseudo_language() {
         let mut host = host();
         host.fp_hex = "abcd".into();
-        let s = PairScreen::new(&host, "deck");
+        let s = PairScreen::new(&host, "deck", Offer::Any);
         let pseudo = |t: &str| t.starts_with('[') && t.ends_with(']');
         pf_l10n::with_language("en-XA", || {
             for row in s.rows(None) {

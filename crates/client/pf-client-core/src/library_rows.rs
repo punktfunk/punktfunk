@@ -3,10 +3,12 @@
 //! is cut into rows of `columns` posters, so one virtualized list scrolls a library of
 //! thousands without building a widget per title.
 
-use crate::collate::{self, GroupBy, GroupKey, SortKey};
+use crate::collate::{self, Collatable, GroupBy, GroupKey, SortKey};
 use crate::library::{badge_label, GameEntry, DESKTOP_ID};
 use crate::library_layout::Section;
 use pf_l10n::client;
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// Recently played shows at most this many titles (design D6).
 pub const RECENT_MAX: usize = 12;
@@ -47,22 +49,23 @@ impl Caption {
 
     /// The whole line under `g`'s title: where it is from, then [`Caption::text`].
     pub fn meta(self, g: &GameEntry, now_ms: u64) -> String {
-        tile_meta(g, self.text(g, now_ms).as_deref())
+        tile_meta(g, self.text(g, now_ms).as_deref()).into_owned()
     }
 }
 
-/// The line under a poster's title: "Launcher" or the badge's word, then `stat` after a dot
-/// where the sort or the row has one for this title. Both lines under a poster are always
-/// filled, so every tile stands the same height.
-pub fn tile_meta(g: &GameEntry, stat: Option<&str>) -> String {
+/// The line under a poster's title, for any front-end's model: "Launcher" or the badge's
+/// word, then `stat` after a dot where the sort or the row has one for this title. Both
+/// lines under a poster are always filled, so every tile stands the same height. Borrowed
+/// unless there is a stat to join.
+pub fn tile_meta<'a, T: Collatable>(g: &'a T, stat: Option<&str>) -> Cow<'a, str> {
     let origin = if g.is_launcher() {
         client::lib_launcher()
     } else {
-        badge_label(&g.store, g.platform.as_deref())
+        badge_label(g.store(), g.platform())
     };
     match stat {
-        Some(stat) if !stat.is_empty() => format!("{origin} \u{b7} {stat}"),
-        _ => origin.to_string(),
+        Some(stat) if !stat.is_empty() => Cow::Owned(format!("{origin} \u{b7} {stat}")),
+        _ => Cow::Borrowed(origin),
     }
 }
 
@@ -99,15 +102,12 @@ pub struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    /// Which titles show, by index: every one the search finds, never the desktop entry.
-    /// One pass, so each title is lowercased once however many sections ask.
+    /// Which titles show, by index: every one the search finds ([`finder`]), never the
+    /// desktop entry. One pass, so each title is folded once however many sections ask.
     fn listed(&self) -> Vec<bool> {
-        let needle = self.search.trim().to_lowercase();
+        let finds = finder(self.search);
         (self.games.iter())
-            .map(|g| {
-                g.id != DESKTOP_ID
-                    && (self.search.is_empty() || g.title.to_lowercase().contains(&needle))
-            })
+            .map(|g| g.id != DESKTOP_ID && (self.search.is_empty() || finds(&g.title)))
             .collect()
     }
 
@@ -148,12 +148,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                 out.push(Row::Desktops(l.desktops.clone()));
             }
             Section::Recent => {
-                let mut played: Vec<usize> = (0..l.games.len())
-                    .filter(|&i| shown(i) && last_played(&l.games[i]) > 0)
-                    .collect();
-                played.sort_by_key(|&i| std::cmp::Reverse(last_played(&l.games[i])));
-                played.truncate(RECENT_MAX);
-                let tiles = played.into_iter().map(Tile::Game).collect();
+                let tiles = recent(l.games, shown).into_iter().map(Tile::Game).collect();
                 band(
                     tiles,
                     Caption::LastPlayed,
@@ -162,9 +157,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
                 );
             }
             Section::Favorites => {
-                let tiles = (groups.iter())
-                    .flat_map(|g| g.games.iter().copied())
-                    .filter(|&i| shown(i) && l.favorites.contains(&l.games[i].id))
+                let tiles = (favorites(l.games, l.sort, l.favorites, shown).into_iter())
                     .map(Tile::Game)
                     .collect();
                 band(
@@ -296,8 +289,54 @@ fn games(
     }
 }
 
-fn last_played(g: &GameEntry) -> u64 {
-    g.stats.as_ref().map_or(0, |s| s.last_played_unix_ms)
+/// What a library search finds, on every front-end: a title whose fold contains the fold of
+/// `query`, trimmed. [`punktfunk_core::search::fold`] folds case, width and kana, so ゼルダ,
+/// ぜるだ and ｾﾞﾙﾀﾞ find one title. The query folds once.
+pub fn finder(query: &str) -> impl Fn(&str) -> bool + use<> {
+    let needle = punktfunk_core::search::fold(query.trim());
+    move |title: &str| punktfunk_core::search::fold(title).contains(&needle)
+}
+
+/// Recently played, for any front-end's model: the titles `shown` keeps that were launched,
+/// newest first, a tie in host order, at most [`RECENT_MAX`]. Games only: a launcher keeps
+/// its own row.
+pub fn recent<T: Collatable>(games: &[T], shown: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut played: Vec<(std::cmp::Reverse<u64>, usize)> = (games.iter().enumerate())
+        .filter(|&(i, g)| shown(i) && !g.is_launcher() && g.id() != DESKTOP_ID)
+        .map(|(i, g)| (std::cmp::Reverse(g.last_played_ms()), i))
+        .filter(|&(at, _)| at.0 > 0)
+        .collect();
+    if played.len() > RECENT_MAX {
+        played.select_nth_unstable(RECENT_MAX);
+        played.truncate(RECENT_MAX);
+    }
+    played.sort_unstable();
+    played.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Favorites, for any front-end's model: the titles `shown` keeps that `favorites` names, in
+/// `sort` with the launchers leading, as [`collate::collate`] orders the shelf. Never the
+/// desktop.
+pub fn favorites<T: Collatable>(
+    games: &[T],
+    sort: SortKey,
+    favorites: &[String],
+    shown: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    if favorites.is_empty() {
+        return Vec::new();
+    }
+    let ids: HashSet<&str> = favorites.iter().map(String::as_str).collect();
+    let marked: Vec<usize> = (0..games.len())
+        .filter(|&i| shown(i) && ids.contains(games[i].id()))
+        .collect();
+    // Each sort is a total order, a tie in host order, so the marked titles alone come out
+    // in the order the whole shelf gives them.
+    let picked: Vec<&T> = marked.iter().map(|&i| &games[i]).collect();
+    (collate::collate(&picked, sort, None).into_iter())
+        .flat_map(|g| g.games)
+        .map(|j| marked[j])
+        .collect()
 }
 
 #[cfg(test)]
@@ -485,6 +524,129 @@ mod tests {
             Some("Under an hour")
         );
         assert_eq!(Caption::LastPlayed.text(&game("b", "B", 0), now), None);
+    }
+
+    /// One band, or the grid under a search.
+    #[derive(Clone, Copy, Debug)]
+    enum Ask {
+        Band(Section),
+        Search(&'static str),
+    }
+
+    /// Recently played, Favorites and a search on one shelf, by title: a launcher played
+    /// last, one never played, favourites among games and launchers, a title in katakana.
+    /// The console's library keeps the same table.
+    #[test]
+    fn each_band_holds_what_the_table_says() {
+        let shelf = [
+            GameEntry {
+                role: Some("launcher".into()),
+                ..game("steam", "Steam", 50)
+            },
+            launcher("Heroic"),
+            game("zed", "Zed", 0),
+            game("zelda", "ゼルダの伝説", 20),
+            game("mid", "Mid", 40),
+            game("alpha", "Alpha", 30),
+        ];
+        let favorites = ["steam", "Heroic", "zed", "alpha"].map(String::from);
+        // The sort, the Games row on, what is asked, the titles it holds.
+        let table: [(SortKey, bool, Ask, &[&str]); 7] = [
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Band(Section::Recent),
+                &["Mid", "Alpha", "ゼルダの伝説"],
+            ),
+            (
+                SortKey::Title,
+                true,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Alpha", "Zed"],
+            ),
+            (
+                SortKey::Title,
+                false,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Alpha", "Zed"],
+            ),
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Band(Section::Favorites),
+                &["Steam", "Heroic", "Zed", "Alpha"],
+            ),
+            (
+                SortKey::HostOrder,
+                true,
+                Ask::Search("ぜるだ"),
+                &["ゼルダの伝説"],
+            ),
+            (SortKey::HostOrder, true, Ask::Search("ｚｅｄ"), &["Zed"]),
+            (SortKey::HostOrder, true, Ask::Search("ZED"), &["Zed"]),
+        ];
+        for (sort, games_on, ask, want) in table {
+            let (sections, search) = match ask {
+                Ask::Band(s) => (vec![(s, true), (Section::Games, games_on)], ""),
+                Ask::Search(q) => (vec![(Section::Games, true)], q),
+            };
+            let rows = rows(&Layout {
+                sort,
+                desktops: Vec::new(),
+                own_desktop: false,
+                ..layout(&shelf, &sections, &favorites, search)
+            });
+            let got: Vec<&str> = (rows.iter())
+                .flat_map(|r| match (r, ask) {
+                    (Row::Band { tiles, .. }, Ask::Band(_))
+                    | (Row::Posters { tiles, .. }, Ask::Search(_)) => tiles.clone(),
+                    _ => Vec::new(),
+                })
+                .map(|t| match t {
+                    Tile::Game(i) => shelf[i].title.as_str(),
+                    Tile::Desktop => "desktop",
+                })
+                .collect();
+            assert_eq!(got, want, "{sort:?}, Games row {games_on}, {ask:?}");
+        }
+    }
+
+    /// Favorites collates only the marked titles, and each sort orders them as it orders the
+    /// whole shelf.
+    #[test]
+    fn favorites_keep_the_shelfs_order_in_every_sort() {
+        let spec = [
+            ("a", "The Zed", "steam", Some("PC"), 5, 9),
+            ("b", "aaa", "custom", Some("PS2"), 0, 0),
+            ("c", "Mmm", "epic", None, 7, 9),
+            ("d", "Aaa", "custom", Some("PS2"), 7, 1),
+            ("e", "Beta", "steam", None, 2, 3),
+        ];
+        let mut shelf: Vec<GameEntry> = (spec.iter())
+            .map(|&(id, title, store, platform, played, hours)| {
+                let mut g = game(id, title, played);
+                g.store = store.into();
+                g.platform = platform.map(Into::into);
+                if let Some(s) = g.stats.as_mut() {
+                    s.play_time_ms = hours * 3_600_000;
+                }
+                g
+            })
+            .collect();
+        shelf.insert(2, launcher("Heroic"));
+        shelf.insert(0, launcher("Steam"));
+        let marked = ["Steam", "Heroic", "a", "b", "c", "d"].map(String::from);
+        for sort in SortKey::ALL {
+            let whole: Vec<usize> = (collate::collate(&shelf, sort, None).into_iter())
+                .flat_map(|g| g.games)
+                .filter(|&i| marked.contains(&shelf[i].id))
+                .collect();
+            assert_eq!(
+                favorites(&shelf, sort, &marked, |_| true),
+                whole,
+                "{sort:?}"
+            );
+        }
     }
 
     #[test]

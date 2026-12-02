@@ -334,6 +334,42 @@ fn a_bare_key_stays_unsaved_with_its_line() {
     assert_eq!(last.trigger.label(Client::Desktop), "Ctrl+K");
 }
 
+/// A row names the buttons of the pad driving the legend; while keys drive, the first pad's.
+#[test]
+fn a_row_names_the_buttons_of_the_pad_in_hand() {
+    use punktfunk_core::config::GamepadPref;
+    let pad = |pref| pf_client_core::menu_nav::PadInfo {
+        name: "Pad".into(),
+        key: "pad".into(),
+        pref,
+        steam_virtual: false,
+        battery: None,
+        detail: String::new(),
+        forwarded: true,
+        rumble: false,
+        audio: false,
+    };
+    let pads = [pad(GamepadPref::DualSense), pad(GamepadPref::SwitchPro)];
+    for (glyphs, names) in [
+        (GlyphStyle::Nintendo, Client::Switch),
+        (GlyphStyle::Keyboard, Client::Ps5),
+    ] {
+        let ui = crate::theme::Frame {
+            glyphs,
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        let library = LibraryShared::default();
+        let ctx = Ctx {
+            pads: &pads,
+            ui: &ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let row = ShortcutRowScreen::edit(&ctx, Scope::Global, Client::Desktop, 0);
+        assert_eq!(row.names, names, "{glyphs:?}");
+    }
+}
+
 /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_shortcuts -- --ignored`
 /// writes the page and a row for a look.
 #[test]

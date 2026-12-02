@@ -15,7 +15,7 @@
 
 use super::input_test::{art_for, draw_pad, Drawing};
 use crate::el::{Axis, El, Group, Id, Tree};
-use crate::glyphs::{device_icon, Hint};
+use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
 use crate::model::{OtherDevice, PadTestState};
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
@@ -94,7 +94,7 @@ pub(crate) const PASSTHROUGH: [(PadAction, Text, Text); 4] = {
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Target {
+pub(super) enum Target {
     Pad(usize),
     /// The inert card that stands in for no pads, so the row is never empty.
     NoPads,
@@ -105,13 +105,12 @@ enum Target {
     Grants,
 }
 
-/// The hosts that send a pad's readings for the input test. The browser page has its own
-/// recorder, so its console never gets them.
+/// The hosts that send a pad's readings for the input test.
 pub(super) fn can_test(platform: Platform) -> bool {
-    !matches!(platform, Platform::Web | Platform::Tizen)
+    platform.facts().pad_test
 }
 
-fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
+pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     let mut all: Vec<Target> = if ctx.pads.is_empty() {
         vec![Target::NoPads]
     } else {
@@ -120,7 +119,7 @@ fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     if !others.is_empty() {
         all.push(Target::Others);
     }
-    if ctx.device.platform == Platform::Android {
+    if ctx.device.platform.facts().pad_grants {
         all.push(Target::Grants);
     }
     all
@@ -137,8 +136,8 @@ fn target_id(t: Target, pads: &[PadInfo]) -> Id {
 }
 
 /// Only a host with a device handle can pulse a motor.
-fn can_rumble(pad: &PadInfo, platform: Platform) -> bool {
-    pad.rumble && matches!(platform, Platform::Android | Platform::Apple)
+pub(super) fn can_rumble(pad: &PadInfo, platform: Platform) -> bool {
+    pad.rumble && platform.facts().pad_rumble
 }
 
 /// The card row's scroll.
@@ -212,6 +211,11 @@ impl ScreenView for PlayersScreen {
             activate(t, ctx, fx);
         }
         true
+    }
+
+    /// OK went down: the plate dips under the focused card.
+    fn press(&mut self) {
+        self.tree.press();
     }
 
     /// A finger swipe on the row.
@@ -307,18 +311,12 @@ impl ScreenView for PlayersScreen {
             ));
         let root = El::column().child(row);
         let frame = self.tree.layout(root, rect);
-        let cheap = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, cheap);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
     }
 
     /// Why the no-pads and grants cards exist; a pad's card says all it has.
     fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        detail(self.focused(ctx))
+        detail(self.focused(ctx), ctx.ui.glyphs)
     }
 
     fn title(&self) -> String {
@@ -554,17 +552,17 @@ fn streams_as(pad: &PadInfo) -> &'static str {
     }
 }
 
-fn detail(t: Target) -> Option<std::borrow::Cow<'static, str>> {
+/// `t`'s line under the cards; a button in it is named in `style`, the device in hand's.
+fn detail(t: Target, style: GlyphStyle) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
     match t {
         Target::Pad(_) | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
-        // The card is Android's, where OK confirms.
         Target::Grants => Some(
             format!(
                 "{} {}",
                 c::console_pad_grants_detail(),
-                c::console_pad_grants_detail_open("OK")
+                c::console_pad_grants_detail_open(button_name(HintKey::Confirm, style))
             )
             .into(),
         ),
@@ -674,6 +672,22 @@ mod tests {
         let landed = s.tree.offset(strip());
         assert!(landed > early, "and keeps going: {early} → {landed}");
         assert!(!s.tree.following(strip()), "then rests");
+    }
+
+    /// OK going down on a remote dips the plate under the focused card before the release
+    /// opens it, as on every other screen.
+    #[test]
+    fn ok_down_dips_the_focused_card() {
+        let pads = [pad("DualSense", true)];
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut s = PlayersScreen::new();
+        for _ in 0..90 {
+            step(&mut s, Platform::Apple, &pads, &fonts, 1.0 / 60.0, &[]);
+        }
+        let (rest, _) = s.tree.plate_rect().expect("a plate under the card");
+        s.press();
+        let (dipped, _) = s.tree.plate_rect().expect("still under it");
+        assert!(dipped.width() < rest.width(), "{rest:?} → {dipped:?}");
     }
 
     fn other(name: &str, kind: &str) -> OtherDevice {

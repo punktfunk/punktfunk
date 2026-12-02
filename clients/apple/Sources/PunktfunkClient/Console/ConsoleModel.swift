@@ -20,10 +20,6 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         /// The trailing choice is the profile the console's picker chose, and what opens it.
         var connect: (StoredHost, PresetSelection, ConnectFlow.ProfileChoice) -> Void
         var connectDiscovered: (DiscoveredHost) -> Void
-        /// The Pair screen's "Request access": the long approval dial. A discovered host is
-        /// saved first.
-        var requestAccess: (StoredHost) -> Void
-        var requestAccessDiscovered: (DiscoveredHost) -> Void
         var launchTitle: (LibraryTarget, String, ConnectFlow.ProfileChoice) -> Void
         var connectShelf: (LibraryTarget) -> Void
         var wakeOnly: (StoredHost) -> Void
@@ -344,11 +340,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             if !list.isEmpty { actions[fp] = list }
             offered[fp] = screens.targets(for: host)
         }
+        let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
+            ?? SettingDefault.autoWake
         bridge.push(
             .hosts,
             ConsoleJSON.hostRows(
                 saved: store.hosts, discovered: discovery.hosts, online: store.probedOnline,
-                presets: presets.presets, actions: actions, running: running, screens: offered))
+                presets: presets.presets, autoWake: autoWake, actions: actions, running: running,
+                screens: offered))
     }
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }
@@ -489,6 +488,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         if let settings = event["settings"] as? [String: Any] {
             ConsoleSettings.apply(settings)
             applyFavorites(settings)
+            // The rows carry Auto-wake, which the save may have changed.
+            pushHosts()
         } else if let text = event["announce"] as? String {
             announce(text)
         } else if let action = event["action"] {
@@ -564,28 +565,21 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         let addr = a["addr"] as? String ?? ""
         let port = UInt16(a["port"] as? Int ?? 0)
         let preset: PresetSelection = (a["preset"] as? String).map { .preset($0) } ?? .inherit
-        let requestAccess = a["request_access"] as? Bool ?? false
         let profile = ConnectFlow.ProfileChoice.send(
             a["profile"] as? String, unlock: unlock,
             console: ConnectFlow.ConsoleDial(
                 locked: { [weak bridge = self.bridge] said in
-                    bridge?.phase(.profileLocked, message: said ?? "")
+                    bridge?.push(.dialEnd, ConsoleJSON.profileLocked(said))
                 },
                 starting: { [weak bridge = self.bridge] in bridge?.phase(.awaitingApproval) }))
         guard let host = host(fp: fp, addr: addr, port: port) else {
             // Not saved yet: the row came from an advert, so dial it as a discovery does.
             if let found = discovery.hosts.first(where: { $0.host == addr && $0.port == port }) {
-                if requestAccess {
-                    actions.requestAccessDiscovered(found)
-                } else {
-                    actions.connectDiscovered(found)
-                }
+                actions.connectDiscovered(found)
             }
             return
         }
-        if requestAccess {
-            actions.requestAccess(host)
-        } else if let title = a["launch"] as? String {
+        if let title = a["launch"] as? String {
             actions.launchTitle(LibraryTarget(host: host, preset: preset), title, profile)
         } else {
             actions.connect(host, preset, profile)

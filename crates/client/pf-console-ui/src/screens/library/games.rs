@@ -28,10 +28,7 @@ use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Rect};
 use std::cell::RefCell;
-use std::collections::HashSet;
 
-/// Recently played shows at most this many.
-const RECENT_MAX: usize = 12;
 // Design units. A band is its heading, its row, then air.
 const HEADING_H: f64 = 30.0;
 const BAND_AIR: f64 = 22.0;
@@ -195,8 +192,9 @@ impl LibraryScreen {
     }
 
     /// The bands with something in them, in order; `.1` of them sit above the field. Until
-    /// the list is ready only Desktops, which needs no list, shows. Runs at least once a
-    /// frame, so each band is one pass over the titles.
+    /// the list is ready only Desktops, which needs no list, shows. What Recently played and
+    /// Favorites hold is `pf_client_core::library_rows`'s rule. Runs at least once a frame,
+    /// so each band is one pass over the titles.
     pub(super) fn bands(&self, ctx: &Ctx) -> (Vec<Band>, usize) {
         let mut out = Vec::new();
         let mut before = None;
@@ -226,39 +224,19 @@ impl LibraryScreen {
                         .map(|h| Item::Desktop(Box::new(h.clone())))
                         .collect()
                 }
-                Section::Recent => {
-                    // Newest first, a tie in catalog order.
-                    let mut played: Vec<(std::cmp::Reverse<u64>, usize)> =
-                        (self.games.iter().enumerate())
-                            .filter(|(_, g)| !g.leads())
-                            .filter_map(|(i, g)| Some((g.stats.as_ref()?.last_played_unix_ms, i)))
-                            .filter(|&(at, _)| at > 0)
-                            .map(|(at, i)| (std::cmp::Reverse(at), i))
-                            .collect();
-                    if played.len() > RECENT_MAX {
-                        played.select_nth_unstable(RECENT_MAX);
-                        played.truncate(RECENT_MAX);
-                    }
-                    played.sort_unstable();
-                    played.into_iter().map(|(_, i)| Item::Game(i)).collect()
-                }
-                Section::Favorites if favorites.is_empty() => Vec::new(),
-                Section::Favorites => {
-                    // The shelf's sort, then what a band keeps out of the grid, in catalog
-                    // order.
-                    let ids: HashSet<&str> = favorites.iter().map(String::as_str).collect();
-                    let mut marked: Vec<bool> = (self.games.iter())
-                        .map(|g| ids.contains(g.id.as_str()))
-                        .collect();
-                    let mut items = Vec::new();
-                    for &i in &self.view {
-                        if std::mem::take(&mut marked[i]) {
-                            items.push(Item::Game(i));
-                        }
-                    }
-                    items.extend((0..marked.len()).filter(|&i| marked[i]).map(Item::Game));
-                    items
-                }
+                Section::Recent => pf_client_core::library_rows::recent(&self.games[..], |_| true)
+                    .into_iter()
+                    .map(Item::Game)
+                    .collect(),
+                Section::Favorites => pf_client_core::library_rows::favorites(
+                    &self.games[..],
+                    self.sort,
+                    &favorites,
+                    |_| true,
+                )
+                .into_iter()
+                .map(Item::Game)
+                .collect(),
                 Section::Launchers => (0..self.games.len())
                     .filter(|&i| self.games[i].launcher)
                     .map(Item::Game)
@@ -465,7 +443,7 @@ impl LibraryScreen {
                         Item::Desktop(h) => fx.options(CardMenu::for_host(h)),
                         Item::Game(i) => {
                             let g = &self.games[*i];
-                            let cover = self.art.get(&g.id).cloned();
+                            let cover = self.covers.art.get(&g.id).cloned();
                             fx.options(CardMenu::for_game(&self.host, g, cover));
                         }
                         Item::Collection(_) => return Some(Some(MenuPulse::Boundary)),
@@ -492,7 +470,7 @@ impl LibraryScreen {
         let c = &self.collections[c];
         let mut shelf = LibraryScreen::new(&self.host);
         shelf.set_filter(c.key.clone(), c.label.clone());
-        shelf.adopt_art(self.art.clone());
+        shelf.adopt_art(self.covers.art.clone());
         fx.push(Screen::Library(shelf));
     }
 
@@ -501,7 +479,7 @@ impl LibraryScreen {
     fn apply_pill(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match Pill::all(true)[i] {
             Pill::Search => {
-                let search = super::super::search::SearchScreen::new(&self.host, &self.art);
+                let search = super::super::search::SearchScreen::new(&self.host, &self.covers.art);
                 fx.push(crate::screens::Screen::Search(search));
                 Some(MenuPulse::Confirm)
             }
@@ -852,7 +830,7 @@ impl LibraryScreen {
                         }
                         Item::Collection(c) => {
                             let c = &self.collections[*c];
-                            paint_tile(canvas, ui, fonts, c, &self.games, &self.art, slot, k)
+                            paint_tile(canvas, ui, fonts, c, &self.games, &self.covers.art, slot, k)
                         }
                     }
                 })
@@ -902,7 +880,7 @@ impl LibraryScreen {
         let meta = card::meta(g, &self.host.name, stat.as_deref());
         let card = Card {
             game: g,
-            art: self.art.get(&g.id),
+            art: self.covers.art.get(&g.id),
             title: &g.title,
             meta: &meta,
             focused: self.zone == z && !self.quiet,
@@ -1130,8 +1108,10 @@ impl ScreenView for CustomizeScreen {
         let rows: Vec<RowSpec> = crate::library::sections(&ctx.settings.library_sections)
             .iter()
             .enumerate()
-            .map(|(i, (s, on))| {
-                RowSpec::toggle(s.label(), *on).with_handle(self.held && i == self.list.cursor)
+            // A held section moves: its id goes with it.
+            .map(|(i, (s, on))| RowSpec {
+                id: Some(s.id().into()),
+                ..RowSpec::toggle(s.label(), *on).with_handle(self.held && i == self.list.cursor)
             })
             .collect();
         self.list
@@ -1146,12 +1126,8 @@ impl ScreenView for CustomizeScreen {
         pf_l10n::client::player_library_sections().into()
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 

@@ -29,7 +29,10 @@ fn locked_list() -> ProfilesAnswer {
 
 /// A shell that checks profiles, its first card remembering `pick`; `prompts` is the host's
 /// [`ConsoleOptions::prompts_unlock`].
-fn shell_for(pick: Option<&str>, prompts: bool) -> (Shell, ConsoleShared, ConsoleBus, HostRow) {
+pub(super) fn shell_for(
+    pick: Option<&str>,
+    prompts: bool,
+) -> (Shell, ConsoleShared, ConsoleBus, HostRow) {
     fake_home();
     let console = ConsoleShared::default();
     let mut rows = hosts();
@@ -59,10 +62,18 @@ fn shell_for(pick: Option<&str>, prompts: bool) -> (Shell, ConsoleShared, Consol
 }
 
 /// Connect to the card, its list answering with Kid locked.
-fn connect_locked(s: &mut Shell, console: &ConsoleShared, row: &HostRow) {
+pub(super) fn connect_locked(s: &mut Shell, console: &ConsoleShared, row: &HostRow) {
     s.start_connect(ConnectIntent::to_host(row, None));
     console.set_profiles("aa11", locked_list());
     s.sync();
+}
+
+/// The host closed the dial with `profile-locked`, saying `said`.
+fn locked(said: &str) -> SessionPhase<'static> {
+    SessionPhase::Ended(pf_client_core::connect::ConnectOutcome::Refused {
+        msg: said.into(),
+        reason: punktfunk_core::reject::RejectReason::ProfileLocked,
+    })
 }
 
 fn prompt(s: &Shell) -> Option<&crate::screens::unlock::UnlockScreen> {
@@ -80,7 +91,7 @@ fn launched(s: &mut Shell) -> Option<Option<String>> {
 }
 
 /// Type `pw` into the prompt's field and press Done.
-fn sign_in(s: &mut Shell, pw: &str) {
+pub(super) fn sign_in(s: &mut Shell, pw: &str) {
     finish_motion(s);
     s.handle_menu(MenuEvent::Confirm);
     s.text_input(pw);
@@ -137,8 +148,7 @@ fn a_refusal_reopens_the_prompt_with_the_hosts_sentence() {
         sign_in(&mut s, "wrong");
         assert!(launched(&mut s).is_some());
         finish_motion(&mut s);
-        s.profile_locked();
-        s.session_phase(SessionPhase::Failed(said));
+        s.session_phase(locked(said));
         let p = prompt(&s).expect("the prompt is back");
         assert_eq!(p.error(), line);
         assert_eq!(p.title(), "Sign in as Kid");
@@ -157,7 +167,9 @@ fn another_failure_is_a_toast() {
     sign_in(&mut s, "pw");
     launched(&mut s);
     finish_motion(&mut s);
-    s.session_phase(SessionPhase::Failed("The host didn't answer"));
+    s.session_phase(SessionPhase::Ended(
+        pf_client_core::connect::ConnectOutcome::ConnectFailed("The host didn't answer".into()),
+    ));
     assert!(prompt(&s).is_none());
     assert!(s.toast.is_some());
 }
@@ -176,7 +188,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
         card.starting.as_deref(),
         Some("Starting your desktop on Living Room PC\u{2026}")
     );
-    assert!(!card.request_access);
+    assert!(!card.approval);
 
     let (mut s, _console, _bus, row) = shell_for(None, true);
     s.start_connect(ConnectIntent::to_host(&row, None));
@@ -185,7 +197,7 @@ fn pending_on_an_unlock_dial_is_the_desktop_starting() {
     launched(&mut s);
     s.session_phase(SessionPhase::AwaitingApproval);
     let card = s.connect.card().expect("the connect card");
-    assert!(card.request_access && card.starting.is_none());
+    assert!(card.approval && card.starting.is_none());
 }
 
 /// A host that can't carry an unlock gets the plain dial: no prompt, the host answers.
@@ -195,9 +207,8 @@ fn a_host_without_the_prompt_dials_as_it_stands() {
     connect_locked(&mut s, &console, &row);
     assert!(prompt(&s).is_none());
     assert_eq!(launched(&mut s), Some(Some("kid".into())));
-    s.profile_locked();
     finish_motion(&mut s);
-    s.session_phase(SessionPhase::Failed("Wrong password."));
+    s.session_phase(locked("Wrong password."));
     assert!(prompt(&s).is_none() && s.toast.is_some());
 }
 
@@ -223,8 +234,7 @@ fn a_pin_profile_prompts_for_its_pin() {
         let u = console.take_unlock().expect("the PIN rides the dial");
         assert_eq!(u.secret.as_slice(), b"2468");
         finish_motion(&mut s);
-        s.profile_locked();
-        s.session_phase(SessionPhase::Failed("That isn't this profile's PIN."));
+        s.session_phase(locked("That isn't this profile's PIN."));
         let p = prompt(&s).expect("the prompt is back");
         assert_eq!(p.error(), Some("That isn't this profile's PIN."));
         finish_motion(&mut s);

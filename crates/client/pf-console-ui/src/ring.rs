@@ -24,7 +24,6 @@ use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_l10n::client as c;
 use pf_l10n::console as con;
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::input::gamepad as wire;
 use punktfunk_core::input::PadMouseMode;
 use skia_safe::{Canvas, Color4f, Point, RRect, Rect};
 use std::collections::VecDeque;
@@ -142,6 +141,8 @@ pub struct Ring {
     sheet: bool,
     armed: Option<String>,
     hint: Option<String>,
+    /// The toggle whose state `hint` names: `set_facts` rewrites the hint from the new facts.
+    toggled: Option<SlotId>,
     hint_at: Instant,
     last_touch: Instant,
     /// Slot 0…5, or 6 for the centre. `None` until a pad or key moves it.
@@ -165,6 +166,8 @@ pub struct Ring {
     sheet_rect: Rect,
     list: MenuList,
     facts: RingFacts,
+    /// Counts changes of `facts`, so `damage` redraws on any fact the paint reads.
+    facts_gen: u64,
     cfg: OverlayConfig,
     pending: VecDeque<RingCommand>,
     cmds: Vec<ConsoleCmd>,
@@ -189,6 +192,7 @@ impl Ring {
             sheet: false,
             armed: None,
             hint: None,
+            toggled: None,
             hint_at: Instant::now(),
             last_touch: Instant::now(),
             highlight: None,
@@ -203,6 +207,7 @@ impl Ring {
             sheet_rect: Rect::new_empty(),
             list: MenuList::new(),
             facts: RingFacts::default(),
+            facts_gen: 0,
             cfg: OverlayConfig::platform_default(RingPlatform::Desktop),
             pending: VecDeque::new(),
             cmds: Vec::new(),
@@ -262,7 +267,8 @@ impl Ring {
         self.edits.pop_front()
     }
 
-    /// Copied only when they changed; the overlay config is re-parsed only when its blob did.
+    /// Copied, counted for `damage` and read into a toggle's hint only when they changed;
+    /// the overlay config is re-parsed only when its blob did.
     pub fn set_facts(&mut self, facts: &RingFacts) {
         if *facts == self.facts {
             return;
@@ -271,6 +277,10 @@ impl Ring {
             self.cfg = OverlayConfig::parse(&facts.overlay_actions, RingPlatform::Desktop);
         }
         self.facts = facts.clone();
+        self.facts_gen = self.facts_gen.wrapping_add(1);
+        if let Some(slot) = self.toggled.clone().filter(|_| self.hint.is_some()) {
+            self.hint = Some(self.toggle_hint(&slot));
+        }
     }
 
     pub fn input(&mut self, input: RingInput) {
@@ -337,7 +347,13 @@ impl Ring {
 
     fn say(&mut self, text: String) {
         self.hint = Some(text);
+        self.toggled = None;
         self.hint_at = Instant::now();
+    }
+
+    fn toggle_hint(&self, slot: &SlotId) -> String {
+        let s = self.spec(slot);
+        format!("{}: {}", s.label, s.state)
     }
 
     /// Idle-close after `IDLE_CLOSE` unless the sheet or editor is up; drop arm/hint
@@ -380,17 +396,7 @@ impl Ring {
         self.hint.hash(&mut h);
         self.highlight.hash(&mut h);
         self.list.cursor.hash(&mut h);
-        self.facts.touch_mode.hash(&mut h);
-        self.facts.invert_scroll.hash(&mut h);
-        self.facts.stats_tier.hash(&mut h);
-        self.facts.mic_muted.hash(&mut h);
-        self.facts.pad_mouse.hash(&mut h);
-        self.facts.audio_mute.hash(&mut h);
-        self.facts.pad_mouse_target.hash(&mut h);
-        self.facts.pointer_granted.hash(&mut h);
-        self.facts.mode.hash(&mut h);
-        // End game's slot is enabled by this.
-        self.facts.streamed_game.is_some().hash(&mut h);
+        self.facts_gen.hash(&mut h);
         // Hash `frame` while animating so the overlay keeps drawing until springs land.
         if self.animating() {
             self.frame.hash(&mut h);
@@ -674,8 +680,8 @@ impl Ring {
         }
     }
 
-    /// Dim: say why. Destructive: arm, fire on the second press. Toggles stay
-    /// open; commands close.
+    /// Dim: say why. Destructive: arm, fire on the second press. A toggle stays open so its
+    /// new state shows; any other command closes, since it changes what sits under the ring.
     fn fire(&mut self, slot: &SlotId) {
         self.touch();
         let s = self.spec(slot);
@@ -691,11 +697,13 @@ impl Ring {
         }
         self.armed = None;
         self.hint = None;
-        match slot {
-            SlotId::EndStream => {
+        if let Some(cmd) = RingCommand::for_slot(slot) {
+            if !s.toggle {
                 self.close();
-                self.pending.push_back(RingCommand::EndStream);
             }
+            self.pending.push_back(cmd);
+        }
+        match slot {
             SlotId::EndGame => {
                 let Some((app_id, title)) = self.facts.streamed_game.clone() else {
                     return;
@@ -703,48 +711,6 @@ impl Ring {
                 self.close();
                 self.pending
                     .push_back(RingCommand::EndGame { app_id, title });
-            }
-            SlotId::DisconnectLinger => {
-                self.close();
-                self.pending.push_back(RingCommand::DisconnectLinger);
-            }
-            SlotId::TouchMode => self.pending.push_back(RingCommand::CycleTouchMode),
-            SlotId::Keyboard => {
-                self.close();
-                self.pending.push_back(RingCommand::Keyboard);
-            }
-            SlotId::Stats => self.pending.push_back(RingCommand::CycleStats),
-            SlotId::Mic => self.pending.push_back(RingCommand::ToggleMic),
-            SlotId::PadMouse => self.pending.push_back(RingCommand::CyclePadMouse),
-            SlotId::PadType => self.pending.push_back(RingCommand::CyclePadType),
-            SlotId::StreamMute => self.pending.push_back(RingCommand::ToggleStreamMute),
-            SlotId::Pad | SlotId::SendText | SlotId::SwapScreens | SlotId::Clipboard => {}
-            // These change the window or the capture under the ring, so it closes first.
-            SlotId::ReleaseInput => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleCapture);
-            }
-            SlotId::MouseMode => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleMouseMode);
-            }
-            SlotId::Fullscreen => {
-                self.close();
-                self.pending.push_back(RingCommand::ToggleFullscreen);
-            }
-            SlotId::Minimize => {
-                self.close();
-                self.pending.push_back(RingCommand::Minimize);
-            }
-            // The host's own overlay is about to take the screen: close first, like End stream.
-            SlotId::Guide | SlotId::Qam => {
-                let bit = if *slot == SlotId::Guide {
-                    wire::BTN_GUIDE
-                } else {
-                    wire::BTN_MISC1
-                };
-                self.close();
-                self.pending.push_back(RingCommand::TapButton(bit));
             }
             SlotId::Host(id) => {
                 let f = &self.facts;
@@ -765,10 +731,13 @@ impl Ring {
                     self.pending.push_back(RingCommand::Shortcut(keys));
                 }
             }
+            // Core's plain command above, or a slot that is never enabled here.
+            _ => {}
         }
         if s.toggle {
-            // Label is the state before the command; next frame's facts correct it.
-            self.say(format!("{}: {}", s.label, s.state));
+            // The state before the command, until the facts that follow it arrive.
+            self.say(self.toggle_hint(slot));
+            self.toggled = Some(slot.clone());
         }
     }
 
@@ -1410,9 +1379,10 @@ impl Ring {
         } else {
             self.geom[6] = Rect::new_empty();
         }
-        // "A" names the confirm button as the editor's hint does, in every pad style.
+        // The confirm button as the frame's legend names it, as the editor's hint does.
+        let confirm = crate::glyphs::button_name(crate::glyphs::HintKey::Confirm, ui.glyphs);
         let label = self.hint.clone().or_else(|| match self.highlight {
-            _ if lifted.is_some() => Some(con::console_ring_edit_swap("A")),
+            _ if lifted.is_some() => Some(con::console_ring_edit_swap(confirm)),
             Some(6) => Some(c::ring_more().into()),
             Some(k) => Some(
                 self.cfg.ring[k]
@@ -1420,7 +1390,7 @@ impl Ring {
                     .map(|s| self.spec(s).label)
                     .unwrap_or_else(|| {
                         if editing {
-                            con::console_ring_slot_empty_edit("A")
+                            con::console_ring_slot_empty_edit(confirm)
                         } else {
                             c::ring_slot_empty().into()
                         }
@@ -1700,6 +1670,7 @@ pub(crate) fn draw_keycap_disc(
 mod tests {
     use super::*;
     use pf_client_core::overlay_actions::GroupId;
+    use punktfunk_core::input::gamepad as wire;
 
     fn facts() -> RingFacts {
         RingFacts {
@@ -2229,6 +2200,41 @@ mod tests {
             ..facts()
         });
         assert_ne!(r.damage(), before);
+    }
+
+    /// The Controller type slot draws the picked pad's silhouette.
+    #[test]
+    fn a_settled_ring_redraws_when_the_controller_type_changes() {
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 300.0, y: 300.0 });
+        r.spring = Spring::rest(1.0);
+        r.shown = 1.0;
+        assert!(!r.animating(), "settled");
+        let before = r.damage();
+        r.set_facts(&RingFacts {
+            pad_type: GamepadPref::DualSense,
+            ..facts()
+        });
+        assert_ne!(r.damage(), before);
+    }
+
+    #[test]
+    fn a_toggles_hint_names_the_state_the_facts_report_after_it() {
+        let mut r = Ring::new();
+        let mut f = facts();
+        r.set_facts(&f);
+        r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
+        r.fire(&SlotId::Mic);
+        assert_eq!(r.take_command(), Some(RingCommand::ToggleMic));
+        f.mic_muted = true;
+        r.set_facts(&f);
+        let muted = format!("{}: {}", c::ring_mic(), c::ring_mic_muted());
+        assert_eq!(r.hint.as_deref(), Some(muted.as_str()));
+        r.fire(&SlotId::Keyboard);
+        f.mic_muted = false;
+        r.set_facts(&f);
+        assert_eq!(r.hint, None, "another command's hint is not the toggle's");
     }
 
     #[test]

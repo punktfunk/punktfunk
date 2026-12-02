@@ -39,6 +39,8 @@ tracing = { version = "0.1", default-features = false, features = ["std", "log"]
 # `en-XA`, the pseudo-language the tests read the palette names in.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
 pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
+# The Metal device and queue a test's console is built on.
+objc2-metal = { workspace = true }
 
 [lints]
 workspace = true

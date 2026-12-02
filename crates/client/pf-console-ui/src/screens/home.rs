@@ -22,9 +22,9 @@ use crate::glyphs::{Hint, HintKey};
 use crate::grid::{step_cursor, StepResult};
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
-use crate::screens::card_menu::CardMenu;
+use crate::screens::card_menu::{Action, CardMenu};
 use crate::screens::library::LibraryScreen;
-use crate::screens::profiles::{ProfileBook, ProfilesScreen};
+use crate::screens::profiles::ProfilesScreen;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use crate::widgets::{button, button_w, BUTTON_H};
@@ -116,10 +116,42 @@ fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
     }
 }
 
-/// What a card offers besides OK, each one press away under it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What OK does on a tile. The press and the legend's word for it both read [`on_ok`].
+enum OnOk<'h> {
+    Add,
+    Rescan,
+    Pair(&'h HostRow),
+    /// This device's own host has nothing to stream: OK opens its games.
+    Games,
+    /// Wake first; the overlay connects once the host answers.
+    WakeConnect(&'h HostRow),
+    /// A connect to a host with a game up, which the card already names: the same press,
+    /// but one that gets back into the game.
+    Resume(&'h HostRow),
+    /// Dial even when the pips say offline: a routed or VPN host can miss mDNS and still
+    /// answer.
+    Connect(&'h HostRow),
+}
+
+fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
+    match *slot {
+        Slot::AddHost => OnOk::Add,
+        Slot::Rescan => OnOk::Rescan,
+        Slot::Host(h) if !h.paired => OnOk::Pair(h),
+        Slot::Host(h) if h.local => OnOk::Games,
+        Slot::Host(h) if h.wakes_on_ok() => OnOk::WakeConnect(h),
+        Slot::Host(h) if !h.running.is_empty() => OnOk::Resume(h),
+        Slot::Host(h) => OnOk::Connect(h),
+    }
+}
+
+/// What a card offers besides OK, each one press away under it, declared in the order the
+/// buttons stand.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Verb {
     Pair,
+    /// Save a found host.
+    AddHost,
     Games,
     ConnectWith,
     /// Who plays: the remembered profile, or Who's playing? where each connect asks.
@@ -132,6 +164,7 @@ impl Verb {
     fn label(self, h: &HostRow) -> String {
         match self {
             Verb::Pair => pf_l10n::console::console_card_pair().into(),
+            Verb::AddHost => pf_l10n::console::console_card_add_host().into(),
             Verb::Games => pf_l10n::console::console_verb_games().into(),
             Verb::ConnectWith => pf_l10n::console::console_card_connect_with().into(),
             Verb::Profile => match h.remembered() {
@@ -142,30 +175,46 @@ impl Verb {
             Verb::Details => pf_l10n::console::console_verb_details().into(),
         }
     }
+
+    /// The button a row of the card's hold menu stands for. The hold's Browse games is
+    /// Games here, which opens the Games tab, not the games under the row. The rest of the
+    /// hold has no button.
+    fn of(a: Action) -> Option<Verb> {
+        Some(match a {
+            Action::Pair => Verb::Pair,
+            Action::AddHost => Verb::AddHost,
+            Action::Browse => Verb::Games,
+            Action::ConnectWith => Verb::ConnectWith,
+            Action::SwitchProfile => Verb::Profile,
+            Action::Wake => Verb::Wake,
+            Action::Details => Verb::Details,
+            _ => return None,
+        })
+    }
 }
 
-/// The verbs under a card. The action tiles have none: OK is all they do. The card's whole
-/// menu is the hold's; a More… here only repeated these. Profile shows where who plays is
-/// a choice ([`ProfileBook::choice`]). This device's own host is never streamed or woken.
-fn verbs(slot: &Slot<'_>, book: &ProfileBook) -> Vec<Verb> {
+/// The verbs under a card: the rows of its hold menu that have a button. The action tiles
+/// have none: OK is all they do. Home keeps apart from the hold where the filter below
+/// says, and reads a pinned card as its host's own card.
+fn verbs(slot: &Slot<'_>, ctx: &Ctx) -> Vec<Verb> {
     let Slot::Host(h) = slot else {
         return Vec::new();
     };
-    let mut v = Vec::new();
-    if !h.paired {
-        v.push(Verb::Pair);
-    } else if h.online {
-        v.push(Verb::Games);
-        if !h.local {
-            v.push(Verb::ConnectWith);
-        }
-        if book.choice(h) {
-            v.push(Verb::Profile);
-        }
-    } else if h.can_wake && !h.local {
-        v.push(Verb::Wake);
-    }
-    v.push(Verb::Details);
+    let own = HostRow {
+        pin: None,
+        ..(*h).clone()
+    };
+    let hold = CardMenu::for_host(&own).actions(ctx.store, ctx.profiles, ctx.device);
+    let mut v: Vec<Verb> = (hold.into_iter().filter_map(Verb::of))
+        // A host that does not answer has no games or stream to offer here; one that is
+        // not paired has no Wake.
+        .filter(|v| match v {
+            Verb::Games | Verb::ConnectWith | Verb::Profile => h.online,
+            Verb::Wake => h.paired,
+            Verb::Pair | Verb::AddHost | Verb::Details => true,
+        })
+        .collect();
+    v.sort();
     v
 }
 
@@ -178,7 +227,9 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
         Verb::Pair => fx.push(Screen::Pair(super::pair::PairScreen::new(
             h,
             &ctx.device.name,
+            super::pair::Offer::Any,
         ))),
+        Verb::AddHost => super::card_menu::save_host(h, fx),
         Verb::Games => fx.tab = Some(crate::shell::Tab::Games),
         Verb::ConnectWith => fx.push(Screen::CardMenu(CardMenu::connect_with(h))),
         Verb::Profile => {
@@ -187,6 +238,7 @@ fn run_verb(verb: Verb, h: &HostRow, ctx: &mut Ctx, fx: &mut Outbox) {
                 fx.push(screen);
             }
         }
+        // The button stays on screen, so it says the host is waking; the hold's Wake closes.
         Verb::Wake => {
             fx.cmds.push(ConsoleCmd::wake(&h.key, false));
             fx.toast = Some(pf_l10n::client::dial_waking(&h.name));
@@ -343,6 +395,11 @@ impl HomeScreen {
             .map(String::as_str)
     }
 
+    #[cfg(test)]
+    pub(crate) fn on_add_tile_for_test(&self) -> bool {
+        self.focused_key() == Some(ADD_KEY)
+    }
+
     fn slot<'h>(&self, hosts: &'h [HostRow]) -> Slot<'h> {
         slot_at(self.cursor.max(0) as usize, hosts)
     }
@@ -442,7 +499,7 @@ impl ScreenView for HomeScreen {
         }
         let len = Self::len(ctx.hosts);
         let slot = self.slot(ctx.hosts);
-        let on = verbs(&slot, ctx.profiles);
+        let on = verbs(&slot, ctx);
         if let Some(i) = self.verb {
             match ev {
                 MenuEvent::Move(MenuDir::Left) if i > 0 => {
@@ -476,26 +533,20 @@ impl ScreenView for HomeScreen {
             MenuEvent::JumpBack => self.step(-5, len, true),
             MenuEvent::JumpForward => self.step(5, len, true),
             MenuEvent::Confirm => {
-                match self.slot(ctx.hosts) {
-                    Slot::AddHost => {
-                        fx.push(Screen::AddHost(super::add_host::AddHostScreen::new()))
-                    }
-                    Slot::Rescan => {
+                match on_ok(&self.slot(ctx.hosts)) {
+                    OnOk::Add => fx.push(Screen::AddHost(super::add_host::AddHostScreen::new())),
+                    OnOk::Rescan => {
                         fx.cmds.push(ConsoleCmd::Probe);
                         fx.toast = Some(pf_l10n::client::hosts_scanning().into());
                     }
-                    Slot::Host(h) if !h.paired => fx.push(Screen::Pair(
-                        super::pair::PairScreen::new(h, &ctx.device.name),
-                    )),
-                    // This device's own host has nothing to stream: OK opens its games.
-                    Slot::Host(h) if h.local => fx.tab = Some(crate::shell::Tab::Games),
-                    Slot::Host(h) if h.wakes_on_ok() => {
-                        // Wake first; the overlay connects once the host answers.
-                        fx.cmds.push(ConsoleCmd::wake(&h.key, true));
-                    }
-                    Slot::Host(h) => {
-                        // Dial even when the pips say offline: a routed or VPN host
-                        // can miss mDNS and still answer.
+                    OnOk::Pair(h) => fx.push(Screen::Pair(super::pair::PairScreen::new(
+                        h,
+                        &ctx.device.name,
+                        super::pair::Offer::Any,
+                    ))),
+                    OnOk::Games => fx.tab = Some(crate::shell::Tab::Games),
+                    OnOk::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
+                    OnOk::Resume(h) | OnOk::Connect(h) => {
                         fx.connect = Some(ConnectIntent::to_host(h, None));
                     }
                 }
@@ -575,8 +626,7 @@ impl ScreenView for HomeScreen {
             self.scrolled_up = false;
         }
         let hit = self.tree.hit(p.x as f32, p.y as f32);
-        let verb = (0..verbs(&self.slot(ctx.hosts), ctx.profiles).len())
-            .find(|&i| hit == Some(verb_id(i)));
+        let verb = (0..verbs(&self.slot(ctx.hosts), ctx).len()).find(|&i| hit == Some(verb_id(i)));
         if let Some(i) = verb {
             let moved = self.verb != Some(i);
             self.verb = Some(i);
@@ -632,7 +682,7 @@ impl ScreenView for HomeScreen {
         let hosts = ctx.hosts;
         let verb = self
             .verb
-            .and_then(|i| verbs(&self.slot(hosts), ctx.profiles).get(i).copied());
+            .and_then(|i| verbs(&self.slot(hosts), ctx).get(i).copied());
         if let (Some(v), Slot::Host(h)) = (verb, self.slot(hosts)) {
             return Some(v.label(h).trim_end_matches('\u{2026}').to_string());
         }
@@ -662,35 +712,16 @@ impl ScreenView for HomeScreen {
         if let Some(shelf) = self.shelf() {
             return shelf.hints(ctx);
         }
-        let mut hints = Vec::new();
-        match self.slot(ctx.hosts) {
-            Slot::AddHost => hints.push(Hint::new(HintKey::Confirm, pf_l10n::client::hosts_add())),
-            Slot::Rescan => {
-                hints.push(Hint::new(HintKey::Confirm, pf_l10n::client::hosts_rescan()))
-            }
-            Slot::Host(h) if !h.paired => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_card_pair(),
-            )),
-            Slot::Host(h) if h.local => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_verb_games(),
-            )),
-            Slot::Host(h) if h.wakes_on_ok() => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::console::console_hint_wake_connect(),
-            )),
-            // Same press, honest word: a host with a game up is one you get back INTO,
-            // and the tile is already naming the title above it.
-            Slot::Host(h) if !h.running.is_empty() => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::client::hostcard_resume(),
-            )),
-            Slot::Host(_) => hints.push(Hint::new(
-                HintKey::Confirm,
-                pf_l10n::common::common_connect(),
-            )),
-        }
+        let word = match on_ok(&self.slot(ctx.hosts)) {
+            OnOk::Add => pf_l10n::client::hosts_add(),
+            OnOk::Rescan => pf_l10n::client::hosts_rescan(),
+            OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
+            OnOk::Games => pf_l10n::console::console_verb_games(),
+            OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
+            OnOk::Resume(_) => pf_l10n::client::hostcard_resume(),
+            OnOk::Connect(_) => pf_l10n::common::common_connect(),
+        };
+        let mut hints = vec![Hint::new(HintKey::Confirm, word)];
         if self.focused(ctx.hosts).is_some() {
             hints.push(Hint::new(
                 HintKey::Secondary,
@@ -721,11 +752,6 @@ impl ScreenView for HomeScreen {
     ) {
         let ui = ctx.ui;
         self.reconcile(ctx.hosts);
-        let reduced = super::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         self.anim
             .step(f64::from(self.cursor), SPRING_K, SPRING_C, dt);
         self.anim.settle(f64::from(self.cursor), 0.001, 0.01);
@@ -760,7 +786,7 @@ impl ScreenView for HomeScreen {
         let pitch = tile_w + TILE_GAP * k;
         let len = Self::len(ctx.hosts);
         let slot = self.slot(ctx.hosts);
-        let verbs = verbs(&slot, ctx.profiles);
+        let verbs = verbs(&slot, ctx);
         if self.verb.is_some_and(|i| i >= verbs.len()) {
             self.verb = None;
         }
@@ -925,8 +951,7 @@ impl ScreenView for HomeScreen {
         };
         self.tree.set_focus(focused);
         // The plate is the focus mark: it lifts the card, so the card draws no halo.
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, dt, reduced);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
 
         self.shelf_rect = Rect::new_empty();
         let games_top = top + block + GAMES_AIR * k;
@@ -1120,7 +1145,10 @@ fn draw_chip(
     most: f64,
     k: f64,
 ) -> f64 {
-    let tint = accent_color(ui, p.accent.as_deref());
+    // A malformed accent falls back to the card's ink.
+    let tint = (p.accent.as_deref())
+        .and_then(crate::theme::hex_rgb)
+        .unwrap_or_else(|| ui.fg(0.85));
     let weight = if prominent { W::Bold } else { W::SemiBold };
     let size = CHIP_SIZE * k;
     let (pad, dot) = (7.0 * k, size * 0.55);
@@ -1153,23 +1181,11 @@ fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChi
     }
 }
 
-/// The shared status for a saved card ([`Status::of`], from what the row carries). Home never
-/// draws over a stream, so there is no session phase.
+/// The shared status for a saved card ([`Status::from_parts`]), from what the row carries.
+/// Home never draws over a stream, so there is no session phase. The row's `paired` stands
+/// for the pin: the console has no first-use trust, so a card that is not paired pairs on OK.
 fn host_status(h: &HostRow) -> Status {
-    if !h.online {
-        match h.wakes_on_ok() && !h.local {
-            true => Status::OfflineWakes,
-            false => Status::Offline,
-        }
-    } else if !h.paired {
-        Status::NotPaired
-    } else if !h.running.is_empty() {
-        Status::Playing(h.running.clone())
-    } else if h.local {
-        Status::Here
-    } else {
-        Status::Online
-    }
+    Status::from_parts(h.online, h.paired, h.wakes_on_ok(), &h.running, h.local)
 }
 
 /// A card's badge state: a found host's is an outline, a saved one's its status's.
@@ -1244,25 +1260,6 @@ fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
         _ => quiet,
     };
     (line, ink)
-}
-
-/// `#RRGGBB` accent, or the card's ink. A malformed value falls back.
-fn accent_color(ui: &Frame, hex: Option<&str>) -> skia_safe::Color4f {
-    let Some(hex) = hex
-        .and_then(|a| a.strip_prefix('#'))
-        .filter(|h| h.len() == 6)
-    else {
-        return ui.fg(0.85);
-    };
-    let Ok(v) = u32::from_str_radix(hex, 16) else {
-        return ui.fg(0.85);
-    };
-    skia_safe::Color4f::new(
-        ((v >> 16) & 0xff) as f32 / 255.0,
-        ((v >> 8) & 0xff) as f32 / 255.0,
-        (v & 0xff) as f32 / 255.0,
-        1.0,
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1470,6 +1467,8 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, x: f64, y: f64, k: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod offers;
 
     fn host(key: &str, paired: bool, online: bool, can_wake: bool) -> HostRow {
         HostRow {
@@ -1898,8 +1897,89 @@ mod tests {
             ..asleep
         };
         assert_eq!(host_status(&off), Status::Offline);
-        let book = ProfileBook::default();
-        assert!(verbs(&Slot::Host(&off), &book).contains(&Verb::Wake));
+        let mut settings = ctx_settings();
+        let library = crate::library::LibraryShared::default();
+        let ctx = Ctx::test(&mut settings, &library);
+        assert!(verbs(&Slot::Host(&off), &ctx).contains(&Verb::Wake));
+    }
+
+    /// What a saved card reads for each set of flags its row carries. A card that is not
+    /// paired reads Not paired whatever its pin: the console has no first-use trust, so OK on
+    /// it pairs.
+    #[test]
+    fn a_saved_cards_status_follows_its_row() {
+        let online = HostRow::fixture("aa", "Tower");
+        let asleep = HostRow {
+            online: false,
+            ..online.clone()
+        };
+        let wakes = HostRow {
+            can_wake: true,
+            ..asleep.clone()
+        };
+        let unpaired = HostRow {
+            paired: false,
+            ..online.clone()
+        };
+        let up = |h: &HostRow| HostRow {
+            running: "Hades".into(),
+            ..h.clone()
+        };
+        let here = |h: &HostRow| HostRow {
+            local: true,
+            ..h.clone()
+        };
+        let unpinned = |h: &HostRow| HostRow {
+            fp_hex: String::new(),
+            ..h.clone()
+        };
+        let hades = || Status::Playing("Hades".into());
+        let rows = [
+            ("asleep", asleep.clone(), Status::Offline),
+            ("asleep with a MAC", wakes.clone(), Status::OfflineWakes),
+            (
+                "asleep, Auto-wake off",
+                HostRow {
+                    auto_wake_off: true,
+                    ..wakes.clone()
+                },
+                Status::Offline,
+            ),
+            ("asleep, this device's own", here(&wakes), Status::Offline),
+            (
+                "asleep beats not paired",
+                HostRow {
+                    paired: false,
+                    ..unpinned(&up(&wakes))
+                },
+                Status::OfflineWakes,
+            ),
+            ("not paired", unpinned(&unpaired), Status::NotPaired),
+            (
+                "not paired, with a pin",
+                here(&up(&unpaired)),
+                Status::NotPaired,
+            ),
+            ("paired, without a pin", unpinned(&online), Status::Online),
+            ("a game up", up(&online), hades()),
+            (
+                "a game up on this device's own",
+                here(&up(&online)),
+                hades(),
+            ),
+            ("this device's own", here(&online), Status::Here),
+            (
+                "online with a MAC",
+                HostRow {
+                    can_wake: true,
+                    ..online.clone()
+                },
+                Status::Online,
+            ),
+        ];
+        for (why, h, want) in rows {
+            assert_eq!(host_status(&h), want, "{why}");
+        }
     }
 
     /// Back offers Quit only where the app can close itself.

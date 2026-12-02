@@ -17,9 +17,6 @@ pub enum OverlayAction {
         /// A dangling id falls back through `trust::effective_settings`;
         /// it never blocks the connect.
         preset: Option<String>,
-        /// Pin the advertised fingerprint and park the connect until the
-        /// operator approves this device. `false` is an ordinary paired connect.
-        request_access: bool,
         /// The profile id to play as; `None` names none and the host picks.
         #[serde(default)]
         profile: Option<String>,
@@ -101,12 +98,13 @@ pub enum SessionPhase<'a> {
     /// The host is asking its operator about this device; the connect waits on that.
     AwaitingApproval,
     Streaming,
-    /// Browse returns to the library with this message.
-    Failed(&'a str),
-    /// `Some` is an abnormal reason for the status strip.
-    Ended(Option<&'a str>),
-    /// Auto-redial after the negotiated codec ran out of decode rungs. Distinct
-    /// from [`Self::Ended`] and [`Self::Failed`]: those invite a manual reconnect
-    /// that is already in flight.
+    /// The session is gone, as core reads a session's end: browse returns to the library and
+    /// routes it as [`crate::connect::exit_route`] says.
+    Ended(crate::connect::ConnectOutcome),
+    /// Auto-redial after the negotiated codec ran out of decode rungs. Distinct from
+    /// [`Self::Ended`]: that invites a manual reconnect that is already in flight.
     Reconnecting(&'a str),
+    /// The host did not start the game this session launched, and said this: a launch hold
+    /// ends with it.
+    LaunchRefused(&'a str),
 }

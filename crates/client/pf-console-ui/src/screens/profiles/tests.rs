@@ -278,6 +278,40 @@ fn a_shell_that_never_asks_never_waits_on_profiles() {
     assert!(fx.cmds.is_empty(), "{:?}", fx.cmds);
 }
 
+/// The circles stop at their grid's top: a circle scrolled up past it is not drawn, and a
+/// hover or a press where it was laid out moves nothing.
+#[test]
+fn a_circle_scrolled_out_of_view_takes_no_pointer() {
+    let names: Vec<String> = (0..30).map(|i| format!("P{i}")).collect();
+    let many: Vec<ListedProfile> = names.iter().map(|n| profile(n, n)).collect();
+    let book = ProfileBook::with("aa", many);
+    let mut s = ProfilesScreen::switch(&host(None), &book).unwrap();
+    let last = Focus::Face(29);
+    s.focus = last;
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 1200)).unwrap();
+    let rect = Rect::from_xywh(0.0, 800.0, 900.0, 300.0);
+    with_ctx(&[], &book, |ctx| {
+        for _ in 0..120 {
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+        }
+        let hidden = (0..29)
+            .filter_map(|i| s.tree.rect(card_id(i)))
+            .find(|r| r.top >= 0.0 && r.bottom < rect.top)
+            .expect("a circle laid out above the grid");
+        let mut fx = Outbox::default();
+        for kind in [PointerKind::Move, PointerKind::Press] {
+            let p = Pointer {
+                x: f64::from(hidden.center_x()),
+                y: f64::from(hidden.center_y()),
+                kind,
+            };
+            assert!(!s.pointer(p, ctx, &mut fx), "{kind:?}");
+        }
+    });
+    assert_eq!(s.focus, last);
+}
+
 /// The book learns lists and drops an ask once answered; a failure keeps the last list.
 #[test]
 fn the_book_learns_and_keeps_what_it_knew() {

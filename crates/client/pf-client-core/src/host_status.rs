@@ -66,7 +66,8 @@ impl Found {
 }
 
 impl Status {
-    /// `here`: the host is this device's own, which never wakes from here.
+    /// `host`'s card: this device's session with it first, else [`Self::from_parts`], pinned by
+    /// the record's fingerprint and woken where auto-wake is on and the record has a MAC.
     pub fn of(
         host: &KnownHost,
         online: bool,
@@ -75,18 +76,34 @@ impl Status {
         auto_wake: bool,
         here: bool,
     ) -> Status {
-        if let Some(phase) = phase {
-            match phase {
-                Phase::Connecting => Status::Connecting,
-                Phase::Streaming => Status::Streaming,
+        match phase {
+            Some(Phase::Connecting) => Status::Connecting,
+            Some(Phase::Streaming) => Status::Streaming,
+            None => {
+                let wakes = auto_wake && !host.mac.is_empty();
+                Status::from_parts(online, !host.fp_hex.is_empty(), wakes, playing, here)
             }
-        } else if !online {
-            if auto_wake && !host.mac.is_empty() && !here {
+        }
+    }
+
+    /// A card's status while this device has no session with its host. `online`: the host
+    /// answers. `pinned`: the card holds the host's fingerprint, else a click pairs. `wakes`: a
+    /// click wakes the sleeping host. `playing`: the title it has up, empty for none. `here`: the
+    /// host is this device's own, which never wakes from here.
+    pub fn from_parts(
+        online: bool,
+        pinned: bool,
+        wakes: bool,
+        playing: &str,
+        here: bool,
+    ) -> Status {
+        if !online {
+            if wakes && !here {
                 Status::OfflineWakes
             } else {
                 Status::Offline
             }
-        } else if host.fp_hex.is_empty() {
+        } else if !pinned {
             Status::NotPaired
         } else if !playing.is_empty() {
             Status::Playing(playing.to_string())
@@ -186,6 +203,29 @@ mod tests {
         );
         assert!(Status::NotPaired.live());
         assert!(!Status::OfflineWakes.live());
+    }
+
+    /// Each case of the ladder from its parts: asleep before anything, then unpinned, then
+    /// what the host has up, then this device's own.
+    #[test]
+    fn a_status_follows_from_its_parts() {
+        let hades = || Status::Playing("Hades".into());
+        // (online, pinned, wakes, playing, here)
+        let rows = [
+            ((false, true, false, "", false), Status::Offline),
+            ((false, true, true, "", false), Status::OfflineWakes),
+            ((false, true, true, "", true), Status::Offline),
+            ((false, false, true, "Hades", false), Status::OfflineWakes),
+            ((true, false, true, "Hades", true), Status::NotPaired),
+            ((true, true, false, "Hades", false), hades()),
+            ((true, true, false, "Hades", true), hades()),
+            ((true, true, false, "", true), Status::Here),
+            ((true, true, true, "", false), Status::Online),
+        ];
+        for ((online, pinned, wakes, playing, here), want) in rows {
+            let got = Status::from_parts(online, pinned, wakes, playing, here);
+            assert_eq!(got, want, "{:?}", (online, pinned, wakes, playing, here));
+        }
     }
 
     #[test]

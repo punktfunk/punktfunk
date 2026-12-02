@@ -94,6 +94,7 @@ impl Shell {
         self.ui.preedit.clone_from(&self.preedit);
         self.pads = pads.to_vec();
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
+        self.ui.glyphs = self.glyphs;
         if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
             test.pref = test.own_pref().or(pad_pref);
         }
@@ -197,7 +198,6 @@ impl Shell {
             ui: &self.ui,
             glyphs: self.glyphs,
             show_hints,
-            cheap: false,
             root_targets: None,
         };
         self.hint_rects.clear();
@@ -431,10 +431,9 @@ fn shortcuts(hints: Vec<Hint>, glyphs: GlyphStyle, root: bool, no_back_button: b
     kept
 }
 
-/// Apple keys as the Siri Remote, but only a TV has one: a Vision Pro, a phone or a Mac with
-/// no pad has nothing to press for Back.
+/// The device is keyed as a remote, but has no Back button to press.
 fn no_back_button(device: &crate::screens::Device) -> bool {
-    device.platform == crate::platform::Platform::Apple && !device.tv
+    !device.platform.facts().back_button.given(device.tv)
 }
 
 /// One screen layer's paint args, so each `paint` borrows `Shell` fields disjointly.
@@ -463,8 +462,6 @@ struct LayerEnv<'a> {
     ui: &'a Frame,
     glyphs: GlyphStyle,
     show_hints: bool,
-    /// Reduced UI resolution, as the last painted screen's settings say.
-    cheap: bool,
     /// Focus targets the tab root placed, once its layer paints.
     root_targets: Option<usize>,
 }
@@ -566,11 +563,6 @@ impl LayerEnv<'_> {
         if band == Band::Strip {
             self.root_targets = Some(targets);
         }
-        self.cheap = crate::screens::settings::rows::reduce_ui_res(
-            ctx.settings,
-            ctx.device.platform,
-            ctx.device.fallback_ui,
-        );
         let title = (band == Band::Title).then(|| screen.view().title());
         let hints = if self.show_hints {
             shortcuts(
@@ -696,7 +688,7 @@ impl LayerEnv<'_> {
         self.strip
             .set_focus(self.strip_focus.then(|| pill_id(self.tab)));
         self.strip
-            .paint_focus(canvas, self.ui, frame, k as f32, self.dt, self.cheap);
+            .paint_focus(canvas, self.ui, frame, k as f32, self.dt);
     }
 }
 
@@ -737,6 +729,29 @@ mod glyph_style_tests {
             kept.iter().map(|h| h.key).collect::<Vec<_>>(),
             [HintKey::Back]
         );
+    }
+
+    /// Which platforms' devices have a Back button, in [`Platform::ALL`]'s order.
+    #[test]
+    fn each_platform_has_a_back_button_or_not() {
+        let back = |tv| {
+            Platform::ALL
+                .map(|platform| {
+                    let device = crate::screens::Device {
+                        platform,
+                        tv,
+                        ..crate::screens::Device::test()
+                    };
+                    if no_back_button(&device) {
+                        "no"
+                    } else {
+                        "yes"
+                    }
+                })
+                .join(" ")
+        };
+        assert_eq!(back(false), "yes yes yes yes no yes yes yes");
+        assert_eq!(back(true), "yes yes yes yes yes yes yes yes", "on a TV");
     }
 
     /// Last input source wins; an unplugged pad falls back to the platform key device.

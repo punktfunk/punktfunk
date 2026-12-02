@@ -9,6 +9,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, ScreenView};
+use crate::store::PresetEntry;
 use crate::theme::{Fonts, W};
 use crate::widgets::{ListMsg, MenuList, RowSpec, FOOT_DETAIL_H};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -25,7 +26,7 @@ pub(crate) struct BindPresetScreen {
     host_key: String,
     host_name: String,
     /// Catalog snapshot at construction; it is not refreshed while the screen is open.
-    presets: Vec<(String, String)>,
+    presets: Vec<PresetEntry>,
     /// Set when the menu was raised on a title rather than the host tile. Same catalog
     /// and same radio behaviour either way — only the binding it writes differs.
     game: Option<GameSubject>,
@@ -36,7 +37,7 @@ impl BindPresetScreen {
     pub(crate) fn new(
         host_key: String,
         host_name: String,
-        presets: Vec<(String, String)>,
+        presets: Vec<PresetEntry>,
     ) -> BindPresetScreen {
         BindPresetScreen {
             host_key,
@@ -52,7 +53,7 @@ impl BindPresetScreen {
         host_key: String,
         host_name: String,
         game: GameSubject,
-        presets: Vec<(String, String)>,
+        presets: Vec<PresetEntry>,
     ) -> BindPresetScreen {
         BindPresetScreen {
             game: Some(game),
@@ -78,7 +79,7 @@ impl BindPresetScreen {
         if i == 0 {
             Some(None)
         } else {
-            self.presets.get(i - 1).map(|(id, _)| Some(id.as_str()))
+            self.presets.get(i - 1).map(|p| Some(p.id.as_str()))
         }
     }
 
@@ -135,10 +136,9 @@ impl ScreenView for BindPresetScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        let (msg, pulse) = self.list.pointer(p, self.len());
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, self.len()) else {
             return false;
-        }
+        };
         self.choose(msg, pulse, ctx, fx);
         true
     }
@@ -199,7 +199,7 @@ impl ScreenView for BindPresetScreen {
                     };
                     (none.to_string(), None)
                 } else {
-                    let (id, name) = &self.presets[i - 1];
+                    let PresetEntry { id, name, .. } = &self.presets[i - 1];
                     (name.clone(), Some(id.as_str()))
                 };
                 let current = bound.as_deref() == id;
@@ -239,12 +239,8 @@ impl ScreenView for BindPresetScreen {
         }
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
@@ -272,7 +268,10 @@ mod tests {
         BindPresetScreen::new(
             "aa".into(),
             "Desk".into(),
-            vec![("p1".into(), "Work".into()), ("p2".into(), "Game".into())],
+            vec![
+                PresetEntry::named("p1", "Work"),
+                PresetEntry::named("p2", "Game"),
+            ],
         )
     }
 
@@ -365,7 +364,10 @@ mod tests {
                 id: "halo".into(),
                 title: "Halo".into(),
             },
-            vec![("p1".into(), "Work".into()), ("p2".into(), "Game".into())],
+            vec![
+                PresetEntry::named("p1", "Work"),
+                PresetEntry::named("p2", "Game"),
+            ],
         );
         assert_eq!(s.title(), "Preset for Halo");
 

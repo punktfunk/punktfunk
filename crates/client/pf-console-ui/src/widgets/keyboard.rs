@@ -459,7 +459,7 @@ impl Keyboard {
             ui,
             seated,
             22.0,
-            Some(skia_safe::Color4f::new(0.05, 0.045, 0.09, 0.55)),
+            Some(crate::theme::TRAY_FILL),
             PanelStroke::Plain(0.12),
             k as f32,
         );
@@ -467,8 +467,7 @@ impl Keyboard {
         // Closing hands the plate back to the field's row.
         self.tree
             .set_focus(self.shown.then(|| key_id(self.row, self.col)));
-        self.tree
-            .paint_focus(canvas, ui, frame, k as f32, self.dt, false);
+        self.tree.paint_focus(canvas, ui, frame, k as f32, self.dt);
         canvas.restore();
     }
 }

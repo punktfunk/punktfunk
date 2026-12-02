@@ -7,7 +7,7 @@
 //! host desk tile, the section heading and the focused-title band sit here too.
 
 use super::art::draw_poster_placeholder;
-use crate::library::{badge_label, LibraryGame, DESKTOP_ID};
+use crate::library::{LibraryGame, DESKTOP_ID};
 use crate::model::HostRow;
 use crate::theme::{art_sampling, fill, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
@@ -32,21 +32,12 @@ pub(super) const fn text_h() -> f64 {
     TEXT_GAP + TITLE_LINE + LINE_GAP + META_LINE
 }
 
-/// The meta line under `g`'s title: "Launcher" or the badge's word, then `stat` after a dot
-/// where the sort or the row has one. The desktop tile's is its `host`'s name. The rule of
-/// `pf_client_core::library_rows::tile_meta`, which takes a wire `GameEntry`; this crate
-/// holds the shells' own `LibraryGame`. Borrowed unless there is a stat to join.
+/// The meta line under `g`'s title, as every front-end writes it
+/// ([`pf_client_core::library_rows::tile_meta`]). The desktop tile's is its `host`'s name.
 pub(super) fn meta<'a>(g: &'a LibraryGame, host: &'a str, stat: Option<&str>) -> Cow<'a, str> {
-    let origin = if g.id == DESKTOP_ID {
-        host
-    } else if g.launcher {
-        pf_l10n::client::lib_launcher()
-    } else {
-        badge_label(&g.store, g.platform.as_deref())
-    };
-    match stat.filter(|s| !s.is_empty()) {
-        Some(stat) => Cow::Owned(format!("{origin} \u{b7} {stat}")),
-        None => Cow::Borrowed(origin),
+    match g.id == DESKTOP_ID {
+        true => Cow::Borrowed(host),
+        false => pf_client_core::library_rows::tile_meta(g, stat),
     }
 }
 
@@ -76,13 +67,7 @@ impl Card<'_> {
     ) {
         let cover = Rect::from_xywh(r.left, r.top, r.width(), ch as f32);
         paint_cover(canvas, ui, fonts, self.game, self.art, cover, k, alpha);
-        if self.game.running {
-            running_badge(canvas, fonts, cover, k, alpha);
-        } else if let Some(b) = self.game.install.as_ref().and_then(|f| {
-            pf_client_core::library::TileBadge::for_title(Some(&f.install), f.download.as_ref())
-        }) {
-            files_badge(canvas, fonts, cover, k, alpha, &b);
-        }
+        paint_badges(canvas, fonts, self.game, cover, k, alpha);
         let ink = |a: f32| {
             let c = ui.fg(a);
             Color4f::new(c.r, c.g, c.b, c.a * alpha)
@@ -146,7 +131,7 @@ pub(super) fn paint_cover(
 }
 
 /// The centred part of `img` with `cell`'s aspect.
-pub(super) fn crop(img: &Image, cell: Rect) -> Rect {
+pub(crate) fn crop(img: &Image, cell: Rect) -> Rect {
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     let aspect = cell.width() / cell.height();
     if iw / ih > aspect {
@@ -158,9 +143,28 @@ pub(super) fn crop(img: &Image, cell: Rect) -> Rect {
     }
 }
 
+/// What `game`'s cover in `rect` says over its art: the running badge, else the files'
+/// badge while the title downloads or is not installed. `alpha` is the cover's.
+pub(super) fn paint_badges(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    game: &LibraryGame,
+    rect: Rect,
+    k: f64,
+    alpha: f32,
+) {
+    if game.running {
+        running_badge(canvas, fonts, rect, k, alpha);
+    } else if let Some(b) = game.install.as_ref().and_then(|f| {
+        pf_client_core::library::TileBadge::for_title(Some(&f.install), f.download.as_ref())
+    }) {
+        files_badge(canvas, fonts, rect, k, alpha, &b);
+    }
+}
+
 /// The running badge in `rect`'s top-right. Fixed green on every palette; `alpha` is the
 /// cover's.
-pub(super) fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
+fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
     let label = pf_l10n::client::lib_badge_running();
     let size = 11.0 * k;
     let tw = f64::from(fonts.measure(label, W::SemiBold, size));
@@ -365,16 +369,8 @@ mod tests {
             title: "Title".into(),
             store: store.into(),
             launcher,
-            icon: String::new(),
             platform: platform.map(Into::into),
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let cases = file["tile_meta"].as_array().unwrap();
         assert!(!cases.is_empty());

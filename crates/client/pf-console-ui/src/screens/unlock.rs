@@ -11,9 +11,9 @@
 
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
-use crate::screens::{ConnectIntent, Ctx, EditField, Outbox, ScreenView, TextEntry};
+use crate::screens::{Admits, ConnectIntent, Ctx, EditField, Outbox, ScreenView, TextEntry};
 use crate::theme::{Fonts, ERROR, W};
-use crate::widgets::{blurb, field_key, type_text, Entry, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::unlock;
 use punktfunk_core::quic::v2::msg::{Zeroizing, UNLOCK_PASSWORD_MAX};
@@ -190,10 +190,6 @@ impl UnlockScreen {
 }
 
 impl ScreenView for UnlockScreen {
-    fn editing(&self) -> bool {
-        self.editing
-    }
-
     fn edit_field(&self) -> Option<EditField> {
         let field = self
             .editing
@@ -205,24 +201,13 @@ impl ScreenView for UnlockScreen {
         })
     }
 
-    fn text_input(&mut self, typed: &str) {
-        if self.editing {
-            let admits = self.admits();
-            type_text(&mut self.password, typed, admits);
-        }
+    fn field(&mut self) -> Option<(&mut String, Admits)> {
+        let admits = self.admits();
+        self.editing.then_some((&mut *self.password, admits))
     }
 
-    fn edit_key(&mut self, key: crate::input::Key, _ctx: &mut Ctx) -> bool {
-        if !self.editing {
-            return false;
-        }
-        let Some(entry) = field_key(key, &mut self.password) else {
-            return false;
-        };
-        if entry != Entry::Stay {
-            self.editing = false;
-        }
-        true
+    fn closed(&mut self, _ctx: &mut Ctx) {
+        self.editing = false;
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
@@ -255,10 +240,9 @@ impl ScreenView for UnlockScreen {
                 return entry.is_some();
             }
         }
-        let (msg, pulse) = self.list.pointer(p, SIGN_IN + 1);
-        if matches!(msg, ListMsg::None) && pulse.is_none() {
+        let Some((msg, pulse)) = self.list.taken(p, SIGN_IN + 1) else {
             return false;
-        }
+        };
         self.activate(msg, pulse, fx);
         true
     }
@@ -332,12 +316,8 @@ impl ScreenView for UnlockScreen {
         pf_l10n::client::unlock_title(&self.name)
     }
 
-    fn press(&mut self) {
-        self.list.dip();
-    }
-
-    fn pan(&mut self, p: Pointer) -> bool {
-        self.list.pan(p)
+    fn list(&self) -> Option<&MenuList> {
+        Some(&self.list)
     }
 }
 
