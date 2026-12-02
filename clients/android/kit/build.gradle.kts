@@ -153,12 +153,12 @@ fun Exec.cargoNdkEnvironment() {
 // skia-binaries-<key>.tar.gz. The define is for ICU: skia-bindings passes an unversioned --target,
 // so NDK 28+ hides posix_madvise from umapfile.cpp.
 // ------------------------------------------------------------------------------------------------
-val skiaBinariesTag = "0.153.3"
-val skiaBinariesHash = "b7f043e0b1e2a850e702"
+val skiaBinariesTag = "0.158.0"
+val skiaBinariesHash = "92f4495fa0fd94959e3b"
 val skiaBinariesSha256 = mapOf(
-    "aarch64-linux-android" to "adcadc1c7f4340bb68b15e48c008c423ac30f8b454c609d8a20c89c8d731890f",
-    "x86_64-linux-android" to "b9f6266160c2cacb2762233617592d8f0492ca824192df2f659c1c97196d6781",
-    "armv7-linux-androideabi" to "c099e9eed757ffb85b11a572373610e496ac5b72fb220d22c06f2caa1dcea083",
+    "aarch64-linux-android" to "e3437ee43e37c0c65d36c1701e7987483f9026b8f9d826aa3c5361b709dc4433",
+    "x86_64-linux-android" to "6d5139455c75a48f65c54719e074506291b2a6f1f9e5b006d9a6fc9f0d878e85",
+    "armv7-linux-androideabi" to "0ee3ea693babb15c02a0ca70e400aa7605ccb5562c982514a2992844ba3d7d23",
 )
 val skiaBinariesDir = layout.buildDirectory.dir("skia-binaries")
 

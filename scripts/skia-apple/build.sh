@@ -6,8 +6,8 @@
 # scripts/build-xcframework.sh.
 # usage: scripts/skia-apple/build.sh <work-dir> [target...]   (about 6 GB; Skia builds in minutes)
 set -euo pipefail
-VER=0.153.3
-HASH=b7f043e0b1e2a850e702
+VER=0.158.0
+HASH=92f4495fa0fd94959e3b
 HERE=$(cd "$(dirname "$0")" && pwd)
 NIGHTLY=$(sed -n 's/^NIGHTLY=//p' "$HERE/../build-xcframework.sh")
 mkdir -p "$1"

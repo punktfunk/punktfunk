@@ -25,7 +25,7 @@
 # build can't do is *run* on the x64 host, so fmt + test run only for x64.
 #
 # ARM64 note: the session builds --no-default-features there (no Skia console UI; streaming is
-# unaffected). rust-skia 0.153.3 publishes aarch64-pc-windows-msvc archives, so the
+# unaffected). rust-skia 0.158.0 publishes aarch64-pc-windows-msvc archives, so the
 # flag can go once the console is wanted on ARM64.
 #
 # NO FFmpeg here (design/client-native-decode.md §6): the client decodes with
@@ -227,7 +227,7 @@ jobs:
             target: aarch64-pc-windows-msvc
             td: C:\t-a64
             # The session ships without the Skia console UI on ARM64 (streaming unaffected).
-            # rust-skia 0.153.3 publishes the aarch64-pc-windows-msvc archive.
+            # rust-skia 0.158.0 publishes the aarch64-pc-windows-msvc archive.
             session_flags: '--no-default-features'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
