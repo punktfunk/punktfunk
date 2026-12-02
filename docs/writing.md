@@ -83,7 +83,8 @@ Shape:
    “update one side at a time.”
 3. `## New` / `## Improved` / `## Fixed` / `## Security` — one bullet per fact a user could
    notice, grouped by platform or theme. A group heading collects bullets; it never replaces
-   them.
+   them. A `## Security` bullet ends with `Severity: high.`: the word for its worst flaw, from
+   the table under **Fixed flaws** on the docs page **Security Updates & Support**.
 4. `## Thanks` — every outside author of merged code, by name, with what they built. No bug reporters. No such author, no section.
 5. `## For developers` — CHANGELOG at the tag + `git log vPrev..vThis`.
 

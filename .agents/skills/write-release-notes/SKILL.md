@@ -30,7 +30,8 @@ Ordinary PRs do not run this and do not edit `CHANGELOG.md`.
 3. `CHANGELOG.md` card: lead, version table, Breaking, short **Knobs / embedder** list (env, JNI arity, CLI) for actions that do not move a version integer. No Added/Changed/Fixed diary.
 4. A `<release version="X.Y.Z" date="…">` on top of `packaging/flatpak/io.unom.punktfunk.metainfo.xml`: one-sentence description, `details` URL to the release. Software centres show its version.
 5. The workspace version in `crates/host/pf-seat-keeper/Cargo.lock` too: `cargo update --manifest-path crates/host/pf-seat-keeper/Cargo.toml -p pf-seats -p pf-paths`. It is a separate lockfile, and CI's attribution gate fails while it names the old version.
-6. Stop. A human reads the lead-in before the tag.
+6. The first stable release of a calendar year: its row in the **Support period** table of `docs-site/content/docs/(reference)/security-updates.md` (December of that year plus five), and the same date in the store line of `clients/apple/store/README.md`.
+7. Stop. A human reads the lead-in before the tag.
 
 Voice: `docs/writing.md` §2. Name the thing, then what the reader gets. Do not paste `git log`. Do not invent version numbers.
 
@@ -40,6 +41,6 @@ The first 0.35 draft dropped Android PyroWave, 10-bit SDR, the Security batch an
 
 - Every `feat` / `fix` / `perf` / `security` subject is in the notes, on the card, or a conscious skip. A theme bullet collects facts; it never replaces them.
 - Every platform with commits — Android, iPhone/iPad, Apple TV, Mac, Windows client, Linux client, webOS, Steam Deck, browser; Windows host, Linux host per compositor, SteamOS host — has a bullet or a deliberate skip.
-- `## Security` is filled or deleted on purpose. `## Thanks` names only outside authors of merged code, or is gone.
+- `## Security` is filled or deleted on purpose, and each of its bullets ends with a severity. `## Thanks` names only outside authors of merged code, or is gone.
 
 Canary / `-rc`: no file here (existing `docs/releases/README.md` rule).

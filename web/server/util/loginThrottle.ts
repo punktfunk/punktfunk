@@ -86,3 +86,17 @@ function recordLoginFailure(ip: string, now: number): void {
 export function recordLoginSuccess(ip: string): void {
 	byIp.delete(ip);
 }
+
+/** Log a wrong password and the lockout it armed. A request refused during a lockout was never
+ * counted and is not logged, so a flood writes `GLOBAL_FAIL_THRESHOLD` lines a window at most. */
+export function logWrongPassword(
+	ip: string,
+	what: string,
+	now = Date.now(),
+): void {
+	const wait = (byIp.get(ip)?.lockedUntil ?? 0) - now;
+	const lock = wait > 0 ? `, locked out for ${Math.ceil(wait / 1000)} s` : "";
+	console.warn(
+		`[punktfunk-web] ${what} refused: wrong password from ${ip}${lock}`,
+	);
+}

@@ -10,6 +10,7 @@
     "host-events",
     "ports",
     "security",
+    "security-updates",
     "how-it-works",
     "roadmap",
     "[API reference](/api)"

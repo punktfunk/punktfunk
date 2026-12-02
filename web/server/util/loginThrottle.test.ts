@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	createApp,
 	defineEventHandler,
@@ -44,16 +44,25 @@ describe.each([
 				}),
 			).then((r) => r.status);
 
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
 		const one = `10.0.0.${++peer}`;
 		let tries = 0;
 		while (tries < 50 && (await guess(one)) === 401) tries++;
 		expect(tries).toBeGreaterThan(0);
 		expect(await guess(one)).toBe(429);
+		// One line per counted guess, the last naming the lockout. The 429 writes none.
+		const lines = warn.mock.calls
+			.map((c) => String(c[0]))
+			.filter((l) => l.startsWith("[punktfunk-web]"));
+		expect(lines).toHaveLength(tries);
+		expect(lines[0]).toEndWith(`wrong password from ${one}`);
+		expect(lines[tries - 1]).toContain(`from ${one}, locked out for `);
 
 		const burst = `10.0.0.${++peer}`;
 		const all = await Promise.all(
 			Array.from({ length: 20 }, () => guess(burst)),
 		);
 		expect(all.filter((s) => s === 401)).toHaveLength(tries);
+		warn.mockRestore();
 	});
 });
