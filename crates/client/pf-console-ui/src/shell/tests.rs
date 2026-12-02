@@ -927,11 +927,32 @@ fn y_opens_a_menu_on_every_host_card_and_none_on_the_action_tiles() {
     );
 }
 
+/// Presses `ev` until `reached` holds, and panics naming `target` when it never does.
+/// 64 presses cross the longest list a test walks: General's rows in Settings.
+fn press_until(
+    s: &mut Shell,
+    ev: MenuEvent,
+    target: &str,
+    mut reached: impl FnMut(&mut Shell) -> bool,
+) {
+    for _ in 0..64 {
+        if reached(s) {
+            return;
+        }
+        s.handle_menu(ev);
+    }
+    assert!(reached(s), "{ev:?} never reached {target}");
+}
+
 /// The next Settings section the remote's way: up onto the section strip, right, down.
 fn next_section(s: &mut Shell) {
-    while !matches!(s.stack.last(), Some(Screen::Settings(st)) if st.strip_focus_for_test()) {
-        s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    }
+    let up = MenuEvent::Move(MenuDir::Up);
+    press_until(
+        s,
+        up,
+        "the Settings section strip",
+        |s| matches!(s.stack.last(), Some(Screen::Settings(st)) if st.strip_focus_for_test()),
+    );
     s.handle_menu(MenuEvent::Move(MenuDir::Right));
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
 }
