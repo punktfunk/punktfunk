@@ -1009,8 +1009,7 @@ impl LibraryScreen {
         let sectioned = self.sectioned();
         // The lines run on to the screen's foot and blur under the band there.
         let clip = canvas.local_clip_bounds().unwrap_or(rect);
-        let foot = clip.bottom.max(rect.bottom);
-        let g = self.field_geom(ui, rect, foot, k);
+        let g = self.field_geom(ui, rect, clip.bottom, k);
         let FieldGeom {
             shape,
             cw,
@@ -1200,10 +1199,7 @@ impl LibraryScreen {
                             .id(id),
                     ),
                     Line::Grid => root.children(field(id)),
-                    Line::State => root.child(
-                        this.state_el(ui, fonts, avail, g.state_h, g.view_h - g.usable, k, t, hits)
-                            .id(id),
-                    ),
+                    Line::State => root.child(this.state_el(ui, fonts, g, k, t, hits).id(id)),
                 };
             }
             let foot = El::column().size(avail as f32, pad as f32);
@@ -1248,10 +1244,11 @@ impl LibraryScreen {
         self.record_frame(painted.take(), shelf_cards.as_deref(), hits.take(), &bands);
     }
 
-    /// This frame's field metrics in `rect`, the lines running on to `foot`: the sizes the
-    /// tree is built from. Navigation reads last-drawn columns, so a resize re-seats the
-    /// cursor's column.
-    fn field_geom(&mut self, ui: &Frame, rect: Rect, foot: f32, k: f64) -> FieldGeom {
+    /// This frame's field metrics in `rect`, the lines running on to the canvas clip's foot
+    /// `clip_foot`, or to the rect's if that is lower: the sizes the tree is built from.
+    /// Navigation reads last-drawn columns, so a resize re-seats the cursor's column.
+    fn field_geom(&mut self, ui: &Frame, rect: Rect, clip_foot: f32, k: f64) -> FieldGeom {
+        let foot = clip_foot.max(rect.bottom);
         let shelf = self.view_mode == LibraryView::Shelf && !self.embedded;
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
         let tray = if self.band_shown() {
@@ -1291,6 +1288,7 @@ impl LibraryScreen {
             avail,
             usable,
             view_h: f64::from(foot - rect.top),
+            clip_foot,
             // Matching bottom inset: the last row clears the band.
             pad: heading_h + (f64::from(foot) - band_top),
             state_h: if self.sectioned() {
@@ -1697,22 +1695,22 @@ impl LibraryScreen {
     }
 
     /// What a list that is not ready says, and the button it offers, centred in a block
-    /// `h` tall. A block that runs under the title band, whose top stands `under` above the
-    /// clip's foot, centres the copy in what shows above it, so a phone's first screenful
-    /// still says it. A pushed or failed shelf with nothing else to stand on focuses the
-    /// button.
-    #[allow(clippy::too_many_arguments)]
+    /// as wide as the field and as tall as its state block. A block that runs under the
+    /// title band centres the copy in what shows above the band and the clip's foot, so a
+    /// phone's first screenful still says it. A pushed or failed shelf with nothing else to
+    /// stand on focuses the button.
     fn state_el<'a>(
         &'a self,
         ui: &'a Frame,
         fonts: &'a Fonts,
-        width: f64,
-        h: f64,
-        under: f64,
+        g: FieldGeom,
         k: f64,
         t: f64,
         hits: &'a RefCell<Vec<(Zone, Rect)>>,
     ) -> El<'a> {
+        let (width, h) = (g.avail, g.state_h);
+        // How far the band's top stands above the clip's foot.
+        let under = g.view_h - g.usable;
         let (title, body): (String, String) = match &self.phase {
             LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
             LibraryPhase::Empty => match &self.hidden {
@@ -1749,9 +1747,11 @@ impl LibraryScreen {
         let copy = El::paint(move |canvas, r| {
             let cx = f64::from(r.center_x());
             // Only ever up from `y0`: the button keeps its laid-out place under the copy.
-            let shown = canvas
-                .local_clip_bounds()
-                .map_or(h, |c| (f64::from(c.bottom - r.top) - under).min(h));
+            let shown = (f64::from(g.clip_foot - r.top) - under).min(h);
+            #[cfg(test)]
+            if let Some(c) = canvas.local_clip_bounds() {
+                assert_eq!(c.bottom, g.clip_foot, "the clip ends where the field says");
+            }
             let top = f64::from(r.top) + ((shown - content) / 2.0).clamp(0.0, y0);
             let max_w = (600.0 * k).min(width * 0.85);
             if loading {
@@ -2040,6 +2040,8 @@ struct FieldGeom {
     avail: f64,
     usable: f64,
     view_h: f64,
+    /// Where the canvas clip ends on screen: what shows of a line ends there.
+    clip_foot: f32,
     /// The scroll's bottom inset.
     pad: f64,
     /// The state card's block: its own height among the tab's rows, else the view.

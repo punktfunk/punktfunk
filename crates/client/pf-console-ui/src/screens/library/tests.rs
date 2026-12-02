@@ -554,6 +554,55 @@ fn a_failed_list_offers_retry_and_a_way_up() {
     assert!(!fx.cmds.is_empty());
 }
 
+/// The state card measures what shows of it to the clip's foot, and the field's geometry
+/// carries that foot: on the whole surface, clipped short of the field, on a scaled canvas,
+/// with the band's blur and without it, on the tab and on a plain shelf. The card checks
+/// the two agree each time it is drawn.
+#[test]
+fn the_state_card_measures_to_the_clip_the_field_carries() {
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    let failed = "Couldn't load the library";
+    library.set_phase(
+        &library.req(),
+        LibraryPhase::Error {
+            title: failed.into(),
+            body: "The host refused.".into(),
+            can_retry: true,
+        },
+    );
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut settings = pf_client_core::trust::Settings::default();
+    let short = Rect::from_ltrb(0.0, 40.0, 1280.0, 610.5);
+    for style in [Some(crate::blur::Style::Off), None] {
+        crate::blur::set_style_override(style);
+        for drilled in [false, true] {
+            for (clip, k) in [(None, 1.0), (Some(short), 1.0), (None, 1.35)] {
+                let mut s = LibraryScreen::new(&host());
+                if drilled {
+                    s.all_titles();
+                }
+                let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+                let canvas = surface.canvas();
+                canvas.scale((k as f32, k as f32));
+                if let Some(c) = clip {
+                    canvas.clip_rect(c, None, true);
+                }
+                let rect = Rect::from_ltrb(0.0, 60.0, 1280.0 / k as f32, 800.0 / k as f32);
+                crate::textprobe::begin();
+                for _ in 0..3 {
+                    let mut ctx = Ctx::test(&mut settings, &library);
+                    s.render(canvas, rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+                }
+                let runs = crate::textprobe::end();
+                let drawn = runs.iter().any(|r| r.text == failed);
+                assert!(drawn, "no state card: {style:?} {drilled} {clip:?} {k}");
+            }
+        }
+    }
+    crate::blur::set_style_override(None);
+}
+
 /// While the list loads the tab's Desktops row holds focus, and Up still leaves.
 #[test]
 fn a_loading_list_keeps_focus_on_the_desktops_row() {
