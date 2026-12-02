@@ -401,6 +401,8 @@
 	"lib_resume": "Riprendi",
 	"lib_play_with_preset": "Gioca con preset…",
 	"lib_play_with_title": "Gioca a {title} con",
+	"lib_resume_with_preset": "Riprendi con preset…",
+	"lib_resume_with_title": "Riprendi {title} con",
 	"lib_title_preset": "Preset di impostazioni…",
 	"lib_title_preset_row": "Trasmetti sempre con",
 	"lib_title_preset_row_hint": "Per questo gioco su questo host",

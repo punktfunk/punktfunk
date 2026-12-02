@@ -583,7 +583,12 @@ impl CardMenu {
             }
             Action::Unpair => pf_l10n::console::console_card_unpair().into(),
             Action::AddHost => pf_l10n::console::console_card_add_host().into(),
-            Action::PlayWith => pf_l10n::client::lib_play_with_preset().into(),
+            Action::PlayWith => match &self.subject {
+                Subject::Game { game, .. } if game.running => {
+                    pf_l10n::client::lib_resume_with_preset().into()
+                }
+                _ => pf_l10n::client::lib_play_with_preset().into(),
+            },
             Action::Play => match &self.subject {
                 Subject::Game { game, .. } if game.running => pf_l10n::client::lib_resume().into(),
                 _ => pf_l10n::common::common_play().into(),
@@ -719,13 +724,16 @@ impl CardMenu {
         }
     }
 
-    /// A connect with `preset`: a poster's launches its title, a card's the host alone.
+    /// A connect with `preset`: a card's is the host alone. A poster's starts its title, or
+    /// resumes it where it is up, as Play does: the preset is the stream's, not the title's.
     fn connect(&self, preset: Option<String>) -> super::ConnectIntent {
-        let game = match &self.subject {
-            Subject::Game { game, .. } => Some((game.id.as_str(), game.title.as_str())),
-            Subject::Host(_) => None,
+        let intent = match &self.subject {
+            Subject::Game { host, game, .. } => {
+                super::library::LibraryScreen::launch_on(host, game)
+            }
+            Subject::Host(host) => super::ConnectIntent::to_host(host, None),
         };
-        super::ConnectIntent::to_host(self.host(), game).with_preset(preset)
+        intent.with_preset(preset)
     }
 
     fn run(&mut self, action: Action, ctx: &mut Ctx, fx: &mut Outbox) {
@@ -1132,6 +1140,9 @@ impl ScreenView for CardMenu {
         match (self.mode, &self.subject) {
             (Mode::Details, Subject::Game { .. }) | (Mode::Menu, _) => name,
             (Mode::Details, _) => pf_l10n::console::console_card_details_title(name),
+            (Mode::ConnectWith, Subject::Game { game, .. }) if game.running => {
+                pf_l10n::client::lib_resume_with_title(name)
+            }
             (Mode::ConnectWith, Subject::Game { .. }) => pf_l10n::client::lib_play_with_title(name),
             (Mode::ConnectWith, _) => pf_l10n::console::console_card_connect_with_title(name),
         }
@@ -2182,6 +2193,39 @@ mod tests {
             let intent = fx.connect.expect("a connect");
             assert_eq!(intent.launch.as_deref(), launch);
             assert!(matches!(fx.nav, Some(Nav::Pop)));
+        }
+    }
+
+    /// A preset picked for a title the host has up resumes it with that preset, as Play does:
+    /// the preset is the stream's, and a launch would start a second copy.
+    #[test]
+    fn a_preset_resumes_a_running_title_as_play_does() {
+        let up = LibraryGame {
+            running: true,
+            ..game()
+        };
+        let here = HostRow {
+            local: true,
+            ..host()
+        };
+        for (h, g, launch) in [
+            (host(), game(), Some("steam:367520")),
+            (host(), up.clone(), None),
+            (here, up, Some("steam:367520")),
+        ] {
+            let mut s = CardMenu::on(
+                Subject::Game {
+                    host: h,
+                    game: Box::new(g),
+                    cover: None,
+                },
+                Mode::ConnectWith,
+            );
+            let mut fx = Outbox::default();
+            run_action(&mut s, Action::Preset(None), &mut fx);
+            let intent = fx.connect.expect("a connect");
+            assert_eq!(intent.launch.as_deref(), launch);
+            assert_eq!(intent.title, "Hollow Knight");
         }
     }
 

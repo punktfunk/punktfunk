@@ -401,6 +401,8 @@
 	"lib_resume": "Reprendre",
 	"lib_play_with_preset": "Jouer avec un préréglage…",
 	"lib_play_with_title": "Jouer à {title} avec",
+	"lib_resume_with_preset": "Reprendre avec un préréglage…",
+	"lib_resume_with_title": "Reprendre {title} avec",
 	"lib_title_preset": "Préréglage de paramètres…",
 	"lib_title_preset_row": "Toujours diffuser avec",
 	"lib_title_preset_row_hint": "Pour ce jeu sur cet hôte",

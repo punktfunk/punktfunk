@@ -401,6 +401,8 @@
 	"lib_resume": "Reanudar",
 	"lib_play_with_preset": "Jugar con preajuste…",
 	"lib_play_with_title": "Jugar a {title} con",
+	"lib_resume_with_preset": "Reanudar con preajuste…",
+	"lib_resume_with_title": "Reanudar {title} con",
 	"lib_title_preset": "Preajuste de configuración…",
 	"lib_title_preset_row": "Transmitir siempre con",
 	"lib_title_preset_row_hint": "Para este juego en este host",

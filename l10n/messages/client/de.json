@@ -408,6 +408,8 @@
 	"lib_resume": "Fortsetzen",
 	"lib_play_with_preset": "Mit Voreinstellung spielen…",
 	"lib_play_with_title": "{title} spielen mit",
+	"lib_resume_with_preset": "Mit Voreinstellung fortsetzen…",
+	"lib_resume_with_title": "{title} fortsetzen mit",
 	"lib_title_preset": "Voreinstellung…",
 	"lib_title_preset_row": "Immer streamen mit",
 	"lib_title_preset_row_hint": "Für dieses Spiel auf diesem Host",

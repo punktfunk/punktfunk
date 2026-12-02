@@ -295,6 +295,8 @@
 	"lib_resume": "Returns to a game the host already runs.",
 	"lib_play_with_preset": "Title menu row: launch this once with a chosen settings preset.",
 	"lib_play_with_title": "Heading above the preset list for a one-off launch. {title}: the game's title.",
+	"lib_resume_with_preset": "Title menu row for a game the host already runs: return to it once with a chosen settings preset.",
+	"lib_resume_with_title": "Heading above the preset list for a game the host already runs. {title}: the game's title.",
 	"lib_title_preset": "Title menu row: the preset this title always streams with.",
 	"lib_title_preset_row": "Label of the per-title preset choice on a title's details.",
 	"lib_title_preset_row_hint": "Subtitle of 'Always stream with'.",
