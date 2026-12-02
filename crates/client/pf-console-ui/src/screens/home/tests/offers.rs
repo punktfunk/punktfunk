@@ -2,9 +2,9 @@
 //! on it and the word the legend gives OK. Where Home and the hold differ, the row's note
 //! says so and whether the difference is kept, wanted or an accident.
 
-use super::*;
 use crate::model::PresetChip;
 use crate::screens::card_menu::Action;
+use crate::screens::home::*;
 use crate::screens::Nav;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

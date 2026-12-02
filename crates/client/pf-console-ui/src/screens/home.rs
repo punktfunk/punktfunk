@@ -1460,11 +1460,10 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, x: f64, y: f64, k: f64) {
 }
 
 #[cfg(test)]
-mod offers;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    mod offers;
 
     fn host(key: &str, paired: bool, online: bool, can_wake: bool) -> HostRow {
         HostRow {
