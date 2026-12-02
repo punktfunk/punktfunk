@@ -44,7 +44,7 @@ tracing = "0.1"
 # Linux links the system SDL3; Windows builds it from source (same choice as the rest
 # of the workspace's Windows SDL consumers).
 [target.'cfg(target_os = "linux")'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash"] }
+sdl3 = { version = "0.23", features = ["hidapi", "ash"] }
 # `fence::wait_sync_file`: the CPU wait on a decode sync_file — `dmabuf`'s fallback when the
 # device cannot import one as a semaphore, and `wl_native::commit_vaapi`'s.
 pf-dmabuf = { path = "../../core/pf-dmabuf" }
@@ -60,7 +60,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 rustix = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash", "build-from-source"] }
+sdl3 = { version = "0.23", features = ["hidapi", "ash", "build-from-source"] }
 # The vblank waiter (vk/vblank_timing.rs): DXGI output enumeration + WaitForVBlank, the
 # glass clock where the driver offers no VK_KHR_present_wait. The D3D11 presenter (d3d/):
 # the device, the flip-model swapchain, runtime HLSL compiles, the fence and its event, and

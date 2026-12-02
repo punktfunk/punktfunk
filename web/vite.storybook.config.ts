@@ -15,6 +15,8 @@ export default defineConfig({
 		paraglideVitePlugin({
 			project: "./project.inlang",
 			outdir: "./src/paraglide",
+			// The same layout as vite.config.ts, so a Storybook build leaves the app's files alone.
+			outputStructure: "message-modules",
 			strategy: ["localStorage", "preferredLanguage", "baseLocale"],
 		}),
 	],

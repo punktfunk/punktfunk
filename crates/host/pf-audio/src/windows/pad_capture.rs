@@ -135,7 +135,7 @@ pub fn play_tone(
     let desired = WaveFormat::new(
         32,
         32,
-        &SampleType::Float,
+        SampleType::Float,
         SAMPLE_RATE as usize,
         channels,
         mask,
@@ -144,11 +144,12 @@ pub fn play_tone(
     client
         .initialize_client(
             &desired,
-            &Direction::Render,
-            &StreamMode::EventsShared {
+            Direction::Render,
+            StreamMode::EventsShared {
                 autoconvert: true,
                 buffer_duration_hns: period,
             },
+            None,
         )
         .context("initialize tone render")?;
     let h_event = client.set_get_eventhandle().context("event handle")?;
@@ -156,7 +157,7 @@ pub fn play_tone(
     let buf_frames = client.get_buffer_size().context("buffer size")? as usize;
     let block = channels * std::mem::size_of::<f32>();
     // Start on silence so the stream opens without a glitch, as the mic pump does.
-    let _ = render.write_to_device(buf_frames, &vec![0u8; buf_frames * block], None);
+    let _ = render.write_to_device(&vec![0u8; buf_frames * block], None);
     client.start_stream().context("start tone stream")?;
 
     let total = u64::from(SAMPLE_RATE) * u64::from(seconds.clamp(1, 60));
@@ -187,7 +188,7 @@ pub fn play_tone(
             }
         }
         render
-            .write_to_device(n, &bytes[..n * block], None)
+            .write_to_device(&bytes[..n * block], None)
             .context("write tone")?;
         written += n as u64;
     }
@@ -259,7 +260,7 @@ fn initialize_loopback(audio_client: &mut wasapi::AudioClient) -> Result<()> {
     let desired = WaveFormat::new(
         32,
         32,
-        &SampleType::Float,
+        SampleType::Float,
         SAMPLE_RATE as usize,
         PAD_CHANNELS as usize,
         Some(PAD_CHANNEL_MASK),
@@ -270,7 +271,7 @@ fn initialize_loopback(audio_client: &mut wasapi::AudioClient) -> Result<()> {
         buffer_duration_hns: default_period,
     };
     audio_client
-        .initialize_client(&desired, &Direction::Capture, &mode)
+        .initialize_client(&desired, Direction::Capture, mode, None)
         .map_err(|e| {
             let mix = audio_client
                 .get_mixformat()

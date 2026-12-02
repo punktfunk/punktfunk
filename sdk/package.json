@@ -68,5 +68,8 @@
 	},
 	"optionalDependencies": {
 		"undici": "^8.14.0"
+	},
+	"overrides": {
+		"ws": "^8.23.0"
 	}
 }

@@ -71,6 +71,7 @@ export const createPluginRouter = <const Routes extends ReadonlyArray<string>>(
 	fallback: Routes[number],
 ) => {
 	type Route = Routes[number];
+	// biome-ignore lint/correctness/noComponentHookFactories: a plugin calls this factory once at module scope, so the hook it gets keeps one identity.
 	const usePluginRoute = (): {
 		route: Route;
 		navigate: (r: Route) => void;

@@ -65,7 +65,7 @@ fn render_endpoints() -> anyhow::Result<Vec<EndpointCandidate>> {
                 .context("CoInitializeEx (MTA)")?;
             let enumerator = wasapi::DeviceEnumerator::new().context("DeviceEnumerator")?;
             let coll = enumerator
-                .get_device_collection(&wasapi::Direction::Render)
+                .get_device_collection(wasapi::Direction::Render)
                 .context("render endpoint collection")?;
             let mut out = Vec::new();
             for i in 0..coll.get_nbr_devices().context("endpoint count")? {
@@ -195,11 +195,11 @@ fn pad_render_thread(
         let enumerator = wasapi::DeviceEnumerator::new().context("DeviceEnumerator")?;
         // Resolved from the active-endpoint collection, not `get_device`:
         // [`crate::audio::device_by_id`] (`audio_wasapi.rs` via lib.rs `#[path]`).
-        let device = crate::audio::device_by_id(&enumerator, &Direction::Render, endpoint_id)
+        let device = crate::audio::device_by_id(&enumerator, Direction::Render, endpoint_id)
             .map_err(|e| anyhow!("correlated endpoint not found: {e:#}"))?;
         let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
         // FL|FR|BL|BR: front = speaker, back = voice coils.
-        let desired = WaveFormat::new(32, 32, &SampleType::Float, 48_000, PAD_CHANNELS, Some(0x33));
+        let desired = WaveFormat::new(32, 32, SampleType::Float, 48_000, PAD_CHANNELS, Some(0x33));
         let (default_period, _min_period) =
             audio_client.get_device_period().context("device period")?;
         let mode = StreamMode::EventsShared {
@@ -207,7 +207,7 @@ fn pad_render_thread(
             buffer_duration_hns: default_period,
         };
         audio_client
-            .initialize_client(&desired, &Direction::Render, &mode)
+            .initialize_client(&desired, Direction::Render, mode, None)
             .context("initialize pad render client")?;
         let h_event = audio_client.set_get_eventhandle().context("event handle")?;
         let render_client = audio_client
@@ -272,7 +272,7 @@ fn pad_render_thread(
                 primed = false;
             }
             render_client
-                .write_to_device(avail_frames, &out, None)
+                .write_to_device(&out, None)
                 .context("write_to_device")?;
         }
         audio_client.stop_stream().ok();

@@ -165,27 +165,26 @@ export const ShelfAsList: Story = {
 	),
 };
 
+const DeleteToast: FC = () => {
+	useEffect(() => {
+		toast.loading(m.profile_view_desktop_wait_delete({ name: "Kid" }), {
+			id: "own-delete",
+			duration: Number.POSITIVE_INFINITY,
+			action: { label: m.common_cancel(), onClick: noop },
+		});
+		return () => toast.dismiss("own-delete");
+	}, []);
+	return <Toaster />;
+};
+
 /** A delete while Kid's desktop starts: the toast says so and can cancel. */
 export const ShelfDeleting: Story = {
-	render: () => {
-		const Toast: FC = () => {
-			useEffect(() => {
-				toast.loading(m.profile_view_desktop_wait_delete({ name: "Kid" }), {
-					id: "own-delete",
-					duration: Number.POSITIVE_INFINITY,
-					action: { label: m.common_cancel(), onClick: noop },
-				});
-				return () => toast.dismiss("own-delete");
-			}, []);
-			return <Toaster />;
-		};
-		return (
-			<Page id={KID}>
-				<LibraryGrid {...gridArgs} deletingId={SCRATCH} />
-				<Toast />
-			</Page>
-		);
-	},
+	render: () => (
+		<Page id={KID}>
+			<LibraryGrid {...gridArgs} deletingId={SCRATCH} />
+			<DeleteToast />
+		</Page>
+	),
 };
 
 /** Oma plays on her own account: no add action, and the note as before. */

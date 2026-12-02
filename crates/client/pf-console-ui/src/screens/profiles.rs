@@ -771,7 +771,7 @@ impl ScreenView for ProfilesScreen {
                         let p = faces.get(i);
                         El::column()
                             .gap((14.0 * k) as f32)
-                            .style(|s| s.align_items = Some(taffy::AlignItems::CENTER))
+                            .style(|s| s.align_items = taffy::AlignItems::CENTER)
                             .child(
                                 El::paint(move |canvas, cell| {
                                     let (cx, cy) = (cell.center_x(), cell.center_y());
@@ -824,7 +824,7 @@ impl ScreenView for ProfilesScreen {
                 El::scroll(grid, Axis::Vertical)
                     .gap(gap as f32)
                     .style(|s| {
-                        s.align_items = Some(taffy::AlignItems::START);
+                        s.align_items = taffy::AlignItems::START;
                         s.padding.left = taffy::LengthPercentage::length(left as f32);
                         s.padding.top = taffy::LengthPercentage::length(air);
                         s.padding.bottom = taffy::LengthPercentage::length(air);

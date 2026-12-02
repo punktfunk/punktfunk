@@ -129,7 +129,7 @@ pf-client-video = { path = "../../../crates/client/pf-client-video", default-fea
 ash = { workspace = true, features = ["loaded"] }
 # `gl` (implies `ganesh`) + `textlayout` = the key `ganesh-gl-jpegd-jpege-pdf-textlayout` (verify
 # `DOWNLOAD AND INSTALL SUCCEEDED` in the build log on every bump — see pf-console-ui/Cargo.toml).
-skia-safe = { version = "0.153", features = ["gl", "textlayout"] }
+skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
 anyhow = "1"
 
 [dev-dependencies]

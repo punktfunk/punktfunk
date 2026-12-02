@@ -351,7 +351,7 @@ modules:
         path: ../..
       # Generated offline crate cache (see the comment block above). Remove for --share=network.
       - cargo-sources.json
-      # Prebuilt Skia for skia-bindings 0.153.3 (SKIA_BINARIES_URL above). The key encodes the
+      # Prebuilt Skia for skia-bindings 0.158.0 (SKIA_BINARIES_URL above). The key encodes the
       # crate's pinned skia commit + target + resolved features — when bumping skia-safe, build
       # the workspace once locally and take the new name from
       # target/release/build/skia-bindings-*/out/.cache/, then update url + sha256 together.
@@ -372,11 +372,11 @@ modules:
       # automatically; this file is the one place the skia archive is pinned by hand.
       - type: file
         only-arches: [x86_64]
-        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
-        sha256: 1620241c6f2247b6df21c6d201d5668693d2cf214f73dff06d66f40aa40f52b5
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.158.0/skia-binaries-92f4495fa0fd94959e3b-x86_64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
+        sha256: ecf807d76752d141f3c2ba2d00da72011b6d99382cd9b954a512a1ddb6e1fb01
         dest-filename: skia-binaries.tar.gz
       - type: file
         only-arches: [aarch64]
-        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-aarch64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
-        sha256: cae319203264a497291c34b66831e0af724acecaaa407e2f45b6635daeca6f64
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.158.0/skia-binaries-92f4495fa0fd94959e3b-aarch64-unknown-linux-gnu-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
+        sha256: de0dd2a85506e52349d10bbee0832d4dfc8a7783f5208950f5da476e2e75095c
         dest-filename: skia-binaries.tar.gz

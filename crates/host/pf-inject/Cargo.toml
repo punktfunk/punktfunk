@@ -25,7 +25,7 @@ tracing = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-parking_lot = "0.12"
+parking_lot = "0.13"
 # The RemoteDesktop portal for the libei injector on KWin/GNOME (headless grant via kde-authorized).
 # `screencast` too: ashpd 0.13's `remote_desktop` names `screencast::Stream` without enabling it.
 ashpd = { version = "0.13", features = ["remote_desktop", "screencast"] }

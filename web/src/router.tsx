@@ -66,6 +66,7 @@ export function getRouter() {
 						),
 					}
 				: undefined,
+		// biome-ignore lint/correctness/noComponentHookFactories: Wrap renders outside the router's context, so it closes over this router's client. One router, one Wrap.
 		Wrap: ({ children }) => (
 			<QueryProvider client={queryClient}>{children}</QueryProvider>
 		),

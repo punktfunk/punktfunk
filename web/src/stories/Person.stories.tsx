@@ -418,33 +418,32 @@ export const Automation: Story = {
 	),
 };
 
+const RefusedToast: FC = () => {
+	useEffect(() => {
+		toast.error(
+			apiErrorMessage(
+				new ApiError(500, {
+					code: "hooks_not_saved",
+					error: "Couldn't save the hooks",
+				}),
+			) ?? "",
+			{ id: "hooks-refused", duration: Number.POSITIVE_INFINITY },
+		);
+		return () => toast.dismiss("hooks-refused");
+	}, []);
+	return <Toaster />;
+};
+
 /** A save the host refused, in its own words. */
 export const AutomationRefused: Story = {
-	render: () => {
-		const Refused: FC = () => {
-			useEffect(() => {
-				toast.error(
-					apiErrorMessage(
-						new ApiError(500, {
-							code: "hooks_not_saved",
-							error: "Couldn't save the hooks",
-						}),
-					) ?? "",
-					{ id: "hooks-refused", duration: Number.POSITIVE_INFINITY },
-				);
-				return () => toast.dismiss("hooks-refused");
-			}, []);
-			return <Toaster />;
-		};
-		return (
-			<Framed path="/automation" page="automation">
-				<Seeded data={[[getGetHooksQueryKey(), HOOKS]]}>
-					<AutomationHere />
-				</Seeded>
-				<Refused />
-			</Framed>
-		);
-	},
+	render: () => (
+		<Framed path="/automation" page="automation">
+			<Seeded data={[[getGetHooksQueryKey(), HOOKS]]}>
+				<AutomationHere />
+			</Seeded>
+			<RefusedToast />
+		</Framed>
+	),
 };
 
 // --- Her sources: stream settings, shared sets, emulators ------------------------------------
