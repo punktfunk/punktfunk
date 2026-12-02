@@ -22,6 +22,20 @@ German is primary throughout and uses the same informal "du" voice as the websit
 (`punktfunk-website/messages/de.json`). English is a localisation, not a translation exercise — a
 few lines diverge where the German idiom does not carry.
 
+## Support period line
+
+Every Description ends with this line, in its language. A buyer has to see the end of security
+support before buying (Cyber Resilience Act, Article 13(19)). The date is the one in the
+**Support period** table of the docs page **Security Updates & Support**, and moves with it once
+a year.
+
+- German: `Sicherheitsupdates bis mindestens Dezember 2031.`
+- English: `Security updates until at least December 2031.`
+- Spanish: `Actualizaciones de seguridad al menos hasta diciembre de 2031.`
+- French: `Mises à jour de sécurité au moins jusqu’en décembre 2031.`
+
+The Description blocks in this directory do not carry the line yet. Neither do the live listings.
+
 ## Three things that contradicted the original brief
 
 1. **A Mac cannot be a host.** The brief suggested Mac copy could cover "running as a host/server

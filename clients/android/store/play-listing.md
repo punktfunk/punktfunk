@@ -4,6 +4,11 @@ Play Console copy that has to match the app. `ci/play-upload.py` uploads bundles
 listing text for en-US, de-DE, es-ES and fr-FR is set from a file, where the store images are
 composed.
 
+## Support period
+
+The full description ends with the support period line, in every language the listing has. The
+line and its date are in `clients/apple/store/README.md`.
+
 ## Accessibility service
 
 Punktfunk uses the AccessibilityService API (`KeyCaptureService`) and is not an accessibility
