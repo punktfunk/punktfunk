@@ -125,6 +125,7 @@ and names the specifications it builds on.
 | Fuzzing of the decoders a peer's bytes reach | `audit.yml`, job `fuzz`; targets in `fuzz/fuzz_targets/` |
 | Miri, AddressSanitizer, ThreadSanitizer, std debug assertions | `audit.yml`, jobs `miri`, `c-abi-asan`, `tsan`, `careful` |
 | Vulkan validation of the GPU paths | `scripts/vk-validation-tests.sh`, on a machine with a GPU |
+| The record of one release | `punktfunk-<version>-checks.json` on the release: every check that ran on its commit, with result and run. `announce` attaches it. A run's log is not kept, and releases up to 0.48.0 have no record |
 | Security reviews of the whole tree | Five between 2026-06-28 and 2026-08-31, then per subsystem. Reports are kept privately. Their fixes are in each release's **Security** section |
 
 ## 7. EU declaration of conformity
@@ -141,7 +142,6 @@ Not met yet. Each is due before the first release after 2027-12-11.
 
 | Item | Requirement | What is missing |
 |---|---|---|
-| Six product changes | Annex I | Listed with their state in [`risk-assessment.md`](risk-assessment.md#open-items) |
-| End of support, shown to the user | Article 13(19) | The date is in the docs. It is not in the store listings, and no app says when its support ends |
-| Test report per release | Annex VII (6) | CI logs are not kept for ten years. A release needs a stored record of its test runs |
+| Product changes | Annex I | Listed with their state in [`risk-assessment.md`](risk-assessment.md#open-items) |
+| End of support, shown to the user | Article 13(19) | The date is in the docs, and the line for the store listings is written in `clients/apple/store/README.md`. The live listings do not carry it yet, and no app says when its support ends |
 | Declaration and CE marking | Articles 28 and 30 | Signed and shown once the rows above are closed |
