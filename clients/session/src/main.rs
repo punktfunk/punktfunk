@@ -122,6 +122,28 @@ fn resolve_hdr_enabled(
     setting && output_hdr && presentable()
 }
 
+/// `LD_PRELOAD` without Steam's overlay library, or `None` when it names none. The loader
+/// splits the list on colons and spaces.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn preload_without_steam_overlay(preload: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let entries: Vec<&[u8]> = preload
+        .as_bytes()
+        .split(|b| matches!(b, b':' | b' '))
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let kept: Vec<&[u8]> = entries
+        .iter()
+        .copied()
+        .filter(|entry| {
+            std::path::Path::new(OsStr::from_bytes(entry)).file_name()
+                != Some(OsStr::new("gameoverlayrenderer.so"))
+        })
+        .collect();
+    (kept.len() < entries.len()).then(|| OsString::from_vec(kept.join(&b':')))
+}
+
 #[cfg(any(target_os = "linux", windows))]
 mod session_main {
     use pf_client_core::gamepad::GamepadService;
@@ -617,25 +639,50 @@ mod session_main {
         }
     }
 
+    /// Runs this binary again, same argv, without the parts of its launch only a new process
+    /// sheds. Returns when neither applies or the exec fails; the presenter then routes SDL
+    /// itself. The new process finds both in place, so it does not restart again.
+    ///
     /// Inside gamescope with another compositor's `WAYLAND_DISPLAY` (a flatpak binds the
-    /// desktop's `wayland-0`), runs this binary again, same argv, on gamescope's socket name.
-    /// gamescope's WSI layer stays off for a process whose `WAYLAND_DISPLAY` is not
-    /// gamescope's. The new process finds the name in place, so it does not restart again.
-    /// Returns only when the exec fails; the presenter then routes SDL itself.
+    /// desktop's `wayland-0`), it gets gamescope's socket name. gamescope's WSI layer stays
+    /// off for a process whose `WAYLAND_DISPLAY` is not gamescope's.
+    ///
+    /// Steam's overlay library leaves `LD_PRELOAD`. Its hook on SDL's X event poll writes a
+    /// 36-byte record nine times a second into a 512 KiB shared stream, which nothing reads
+    /// under gamescope. Full, 26 minutes in, each write waits 50 ms on the presenter thread.
     #[cfg(target_os = "linux")]
-    fn restart_on_gamescope() {
+    fn restart_for_launch() {
         use std::os::unix::process::CommandExt as _;
-        let Some(name) = pf_client_core::gamescope::foreign() else {
+        let socket = pf_client_core::gamescope::foreign();
+        let preload = std::env::var_os("LD_PRELOAD")
+            .and_then(|list| crate::preload_without_steam_overlay(&list));
+        if socket.is_none() && preload.is_none() {
             return;
-        };
-        tracing::info!(wayland_display = ?name, "restarting on gamescope's socket");
+        }
+        tracing::info!(
+            wayland_display = ?socket,
+            ld_preload = ?preload,
+            "restarting on a clean launch"
+        );
         let mut argv = std::env::args_os();
-        let err = std::process::Command::new("/proc/self/exe")
-            .arg0(argv.next().unwrap_or_default())
-            .args(argv)
-            .env("WAYLAND_DISPLAY", &name)
-            .exec();
-        tracing::warn!(error = %err, "restart on gamescope's socket did not exec");
+        // By its path: the kernel names a process after the file it was started as.
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/proc/self/exe".into());
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg0(argv.next().unwrap_or_default()).args(argv);
+        if let Some(name) = &socket {
+            cmd.env("WAYLAND_DISPLAY", name);
+        }
+        match &preload {
+            Some(rest) if rest.is_empty() => {
+                cmd.env_remove("LD_PRELOAD");
+            }
+            Some(rest) => {
+                cmd.env("LD_PRELOAD", rest);
+            }
+            None => {}
+        }
+        let err = cmd.exec();
+        tracing::warn!(error = %err, "restart on a clean launch did not exec");
     }
 
     /// What Steam's launch hands a title and the session must not carry. The SDL device
@@ -788,7 +835,7 @@ mod session_main {
         punktfunk_core::crash::install();
         // Before any Vulkan instance: gamescope's WSI layer reads WAYLAND_DISPLAY once.
         #[cfg(target_os = "linux")]
-        restart_on_gamescope();
+        restart_for_launch();
         // Steam's launch variables go before the Vulkan loader or SDL reads them — ahead of
         // the probe flags below too, so triage sees the environment the stream will run on.
         for var in steam_foreign_vars() {
@@ -1247,5 +1294,23 @@ mod tests {
         assert!(!resolve_hdr_enabled(false, true, || panic!()));
         assert!(!resolve_hdr_enabled(true, false, || panic!()));
         assert!(!resolve_hdr_enabled(true, true, || false));
+    }
+
+    // Steam names its overlay once per word size. Whatever else is preloaded stays.
+    #[cfg(unix)]
+    #[test]
+    fn only_steams_overlay_leaves_the_preload_list() {
+        use std::ffi::{OsStr, OsString};
+        let strip = |list: &str| super::preload_without_steam_overlay(OsStr::new(list));
+        assert_eq!(
+            strip("/s/steamrt64/gameoverlayrenderer.so:/s/steamrt32/gameoverlayrenderer.so"),
+            Some(OsString::new())
+        );
+        assert_eq!(
+            strip("/usr/lib/libgamemode.so /s/gameoverlayrenderer.so:/opt/libfoo.so"),
+            Some(OsString::from("/usr/lib/libgamemode.so:/opt/libfoo.so"))
+        );
+        assert_eq!(strip("/usr/lib/libgamemode.so"), None);
+        assert_eq!(strip(""), None);
     }
 }
