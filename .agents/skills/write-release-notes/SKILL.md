@@ -41,6 +41,6 @@ The first 0.35 draft dropped Android PyroWave, 10-bit SDR, the Security batch an
 
 - Every `feat` / `fix` / `perf` / `security` subject is in the notes, on the card, or a conscious skip. A theme bullet collects facts; it never replaces them.
 - Every platform with commits — Android, iPhone/iPad, Apple TV, Mac, Windows client, Linux client, webOS, Steam Deck, browser; Windows host, Linux host per compositor, SteamOS host — has a bullet or a deliberate skip.
-- `## Security` is filled or deleted on purpose. `## Thanks` names only outside authors of merged code, or is gone.
+- `## Security` is filled or deleted on purpose, and each of its bullets ends with a severity. `## Thanks` names only outside authors of merged code, or is gone.
 
 Canary / `-rc`: no file here (existing `docs/releases/README.md` rule).

@@ -36,6 +36,15 @@ Each release's notes list its security fixes under **Security**, with what each 
 [Releases](https://git.unom.io/unom/punktfunk/releases). A version older than a release has the
 flaws that release fixed. Updating to the newest release removes them all.
 
+Where a fix names a severity, the word rates the worst thing its flaw allowed:
+
+| Severity | What the flaw allowed |
+|---|---|
+| Critical | Someone on your network who never paired could control the computer or watch its screen |
+| High | A paired device, a plugin, a host you connected to or another program on the computer could do more than you allowed |
+| Medium | Someone could stop a stream or the host, or keep you from pairing |
+| Low | Nothing on its own. The fix removes a step an attack would need |
+
 Found one yourself? [Report it privately](/docs/security#reporting-a-vulnerability).
 
 ## What Punktfunk is built for
