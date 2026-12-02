@@ -20,6 +20,7 @@ import {
 import {
 	logWrongPassword,
 	recordLoginSuccess,
+	signInLogOn,
 	takeAttempt,
 } from "../../util/loginThrottle";
 import { endSession } from "../../util/person";
@@ -53,7 +54,7 @@ export default defineEventHandler(async (event) => {
 		throw createError({ statusCode: 401, statusMessage: "invalid password" });
 	}
 	recordLoginSuccess(ip);
-	console.info(`[punktfunk-web] console sign-in from ${ip}`);
+	if (signInLogOn()) console.info(`[punktfunk-web] console sign-in from ${ip}`);
 	const session = await useSession<SessionData>(event, sessionConfig());
 	await session.update({ authenticated: true, epoch: sessionEpoch() });
 	// The operator signed in: a person's console in this browser ends rather than outranking them.
