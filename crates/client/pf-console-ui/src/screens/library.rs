@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 pub(crate) mod art;
 pub(crate) mod bar;
-mod card;
+pub(crate) mod card;
 mod games;
 use art::{draw_poster_placeholder, ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;

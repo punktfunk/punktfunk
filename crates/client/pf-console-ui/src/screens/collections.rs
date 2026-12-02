@@ -6,6 +6,7 @@
 
 use crate::collate::{regroup, GroupBy, GroupKey};
 use crate::library::{initials, LibraryGame};
+use crate::screens::library::card::crop;
 use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, Point, RRect, Rect, TileMode};
 use std::collections::HashMap;
@@ -227,21 +228,13 @@ fn plate(canvas: &Canvas, ui: &Frame, rr: RRect, k: f64) {
     );
 }
 
-/// Centre-crop to the card's 2:3 and fill the round-rect with one shader.
+/// The cover cropped to the card's 2:3 ([`crop`]), filling the round-rect with one shader.
 ///
 /// Not `clip_rrect` + `draw_image_rect`: a rotated round-rect clip is no longer
 /// axis-aligned and falls back to a clip mask (three covers × five tiles = fifteen
 /// masks a frame). If this goes back to a clip, `FAN_ROT_DEG` must go to zero with it.
 fn draw_cover(canvas: &Canvas, img: &Image, front: Rect, rr: RRect) {
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let aspect = front.width() / front.height();
-    let src = if iw / ih > aspect {
-        let sw = ih * aspect;
-        Rect::from_xywh((iw - sw) / 2.0, 0.0, sw, ih)
-    } else {
-        let sh = iw / aspect;
-        Rect::from_xywh(0.0, (ih - sh) / 2.0, iw, sh)
-    };
+    let src = crop(img, front);
     let (sx, sy) = (front.width() / src.width(), front.height() / src.height());
     let mut local = Matrix::scale((sx, sy));
     local.post_translate((front.left - src.left * sx, front.top - src.top * sy));
