@@ -58,7 +58,8 @@ reports; the Windows packer stamps it into the finished binary.
    diff open, check that every user-facing change updated its docs page; if `packaging/platforms.json`
    changed, run `bun run sync-platforms` in the website repo too.
 2. **Merge it once `main` is green.** Before merging, sweep what landed on `main` since you drafted
-   the notes; a late C ABI or API change moves the card.
+   the notes; a late C ABI or API change moves the card. The latest `audit` run on `main` is green
+   too: a release never ships a dependency with a known advisory.
 3. **Tag the merge commit** with an annotated tag (a headline, a user paragraph, an embedder
    paragraph) and push it:
 
@@ -74,8 +75,9 @@ reports; the Windows packer stamps it into the finished binary.
    the one it posts, with `tag` and `authenticode_sha256`. Copy the hash from the Windows host tag
    run, step **Report stable Authenticode identity** (`AUTHENTICODE LEAF SHA-256 FOR ANNOUNCE`).
    `announce` publishes the signed stable update manifest, which is when hosts learn about the
-   release. It then moves the `stable` branch that SteamOS installs build from to the tag, and
-   posts the notes to Discord.
+   release. It then moves the `stable` branch that SteamOS installs build from to the tag,
+   posts the notes to Discord, and attaches `punktfunk-X.Y.Z-checks.json` to the release: the
+   result of every check on the release commit.
 6. **Promote the stores.** Android reaches Play production by itself. To ramp, halt or roll back,
    use the Play Console or `android-promote.yml` (a dry run unless you turn `dry_run` off). Apple:
    submit the TestFlight build for review in App Store Connect.
