@@ -15,7 +15,7 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
-use crate::store::SettingsStore;
+use crate::store::{PresetEntry, SettingsStore};
 use crate::theme::{Fonts, Frame, W};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
@@ -617,7 +617,7 @@ impl CardMenu {
                 Subject::Host(_) => pf_l10n::console::console_card_default_preset().into(),
             },
             Action::Pin(i) => {
-                let Some((id, name)) = presets().get(i).cloned() else {
+                let Some(PresetEntry { id, name, .. }) = presets().get(i).cloned() else {
                     return String::new();
                 };
                 match self.pinned(ctx.store).contains(&id) {
@@ -659,7 +659,7 @@ impl CardMenu {
             }
             Action::Forget => pf_l10n::client::hostcard_remove().into(),
             Action::Preset(None) => pf_l10n::client::hostcard_default_settings().into(),
-            Action::Preset(Some(i)) => presets().get(i).map(|p| p.1.clone()).unwrap_or_default(),
+            Action::Preset(Some(i)) => presets().get(i).map(|p| p.name.clone()).unwrap_or_default(),
         }
     }
 
@@ -891,7 +891,7 @@ impl CardMenu {
                 fx.pop();
             }
             Action::Preset(i) => {
-                let preset = i.and_then(|i| store.presets().get(i).map(|p| p.0.clone()));
+                let preset = i.and_then(|i| store.presets().get(i).map(|p| p.id.clone()));
                 fx.connect = Some(self.connect(preset));
                 fx.pop();
             }
@@ -918,7 +918,7 @@ impl CardMenu {
                 fx.replace(Screen::BindPreset(screen));
             }
             Action::Pin(i) => {
-                if let Some((id, name)) = store.presets().get(i).cloned() {
+                if let Some(PresetEntry { id, name, .. }) = store.presets().get(i).cloned() {
                     let pin = !self.pinned(store).contains(&id);
                     fx.toast = Some(if pin {
                         pf_l10n::console::console_card_pinned_body(&name)

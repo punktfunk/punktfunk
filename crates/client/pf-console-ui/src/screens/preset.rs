@@ -122,6 +122,12 @@ impl PresetMenu {
         }
     }
 
+    /// What this preset overrides as the store has it now; nothing for one the store lost.
+    fn overlay(&self, ctx: &Ctx) -> SettingsOverlay {
+        let found = ctx.store.presets().into_iter().find(|p| p.id == self.id);
+        found.map(|p| p.overrides).unwrap_or_default()
+    }
+
     /// Shared by pad and pointer. Arming is per row: focus on any other row disarms Delete.
     fn dispatch(
         &mut self,
@@ -144,16 +150,12 @@ impl PresetMenu {
     fn run(&mut self, item: Item, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match item {
             Item::Edit => {
-                let overlay = (ctx.store.preset_overrides())
-                    .remove(&self.id)
-                    .unwrap_or_default();
+                let overlay = self.overlay(ctx);
                 let edit = PresetEdit::new(self.id.clone(), self.name.clone(), overlay);
                 fx.push(Screen::PresetEdit(edit));
             }
             Item::Rename => {
-                let overlay = (ctx.store.preset_overrides())
-                    .remove(&self.id)
-                    .unwrap_or_default();
+                let overlay = self.overlay(ctx);
                 let name = PresetName::rename(self.id.clone(), self.name.clone(), overlay);
                 fx.push(Screen::PresetName(name));
             }
@@ -218,13 +220,8 @@ impl ScreenView for PresetMenu {
         let ui = ctx.ui;
         if (ctx.t - self.read_at).abs() >= 0.5 {
             self.read_at = ctx.t;
-            if let Some((_, name)) = ctx
-                .store
-                .presets()
-                .into_iter()
-                .find(|(id, _)| *id == self.id)
-            {
-                self.name = name;
+            if let Some(p) = ctx.store.presets().into_iter().find(|p| p.id == self.id) {
+                self.name = p.name;
             }
         }
         let rows: Vec<RowSpec> = (ITEMS.iter())
@@ -277,7 +274,7 @@ impl PresetStarter {
         }
         let presets = ctx.store.presets();
         let p = StreamPreset::second_screen(|n| {
-            (presets.iter()).any(|(_, other)| other.eq_ignore_ascii_case(n))
+            (presets.iter()).any(|other| other.name.eq_ignore_ascii_case(n))
         });
         fx.cmds.push(save(&p.id, &p.name, &p.overrides));
         fx.replace(Screen::PresetEdit(PresetEdit::new(
@@ -402,7 +399,7 @@ impl PresetName {
             return Some(MenuPulse::Boundary);
         }
         let taken = (ctx.store.presets().iter())
-            .any(|(id, other)| Some(id) != self.id.as_ref() && other.eq_ignore_ascii_case(&name));
+            .any(|p| Some(&p.id) != self.id.as_ref() && p.name.eq_ignore_ascii_case(&name));
         if taken {
             self.error = Some(client::preset_name_taken(&name));
             self.editing = false;
@@ -756,7 +753,7 @@ impl ScreenView for PresetEdit {
             let mut last = None;
             (listed.into_iter())
                 .map(|(section, id)| {
-                    let mut spec = row_spec(id, ctx, &[], &Default::default());
+                    let mut spec = row_spec(id, ctx, &[]);
                     spec.header = (Some(section) != last).then(|| section.name());
                     last = Some(section);
                     spec.dot = overrides_row(id, &overlay);
@@ -932,9 +929,7 @@ mod tests {
             ..Ctx::test(&mut settings, &library)
         };
         fn value(s: &PresetEdit, ctx: &mut Ctx) -> Option<String> {
-            let spec = s.in_preset(ctx, |ctx| {
-                row_spec(RowId::HostScreen, ctx, &[], &Default::default())
-            });
+            let spec = s.in_preset(ctx, |ctx| row_spec(RowId::HostScreen, ctx, &[]));
             spec.value
         }
         let row = s

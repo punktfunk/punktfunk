@@ -16,12 +16,12 @@ use super::preset::Scope;
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
+use crate::store::PresetEntry;
 use crate::theme::Fonts;
 use crate::widgets::{
     column, permits, Charset, Entry, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H,
 };
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::presets::SettingsOverlay;
 use pf_l10n::{client, common, console};
 use skia_safe::{Canvas, Rect};
 
@@ -65,14 +65,14 @@ impl Page {
     pub(crate) fn screen(
         self,
         scope: Scope,
-        presets: &[(String, String)],
+        presets: &[PresetEntry],
         ctx: &Ctx,
         fx: &mut Outbox,
     ) -> Screen {
         match self {
             Page::PresetMenu(i) => {
-                let (id, name) = presets[i].clone();
-                Screen::PresetMenu(super::preset::PresetMenu::new(id, name))
+                let p = &presets[i];
+                Screen::PresetMenu(super::preset::PresetMenu::new(p.id.clone(), p.name.clone()))
             }
             Page::PresetStarter => Screen::PresetStarter(super::preset::PresetStarter::new()),
             Page::Customize => Screen::Customize(super::library::CustomizeScreen::new()),
@@ -97,13 +97,11 @@ pub(crate) struct SettingsScreen {
     tab: usize,
     /// Per-tab cursor so a detour does not reset the one you left.
     tab_cursors: [usize; TABS.len()],
-    /// `(id, name)`, re-read at most twice a second: a preset saved from its own screens
-    /// lands through the host.
-    presets: Vec<(String, String)>,
+    /// The catalog, re-read at most twice a second: a preset saved from its own screens
+    /// lands through the host. Its overrides let a row say when a host's bound preset
+    /// outranks the global value the row shows.
+    presets: Vec<PresetEntry>,
     presets_at: f64,
-    /// Each preset's overrides by id, re-read with `presets`: the rows say when a
-    /// host's bound preset outranks the global value they show.
-    overrides: std::collections::HashMap<String, SettingsOverlay>,
     /// D-pad focus on the section strip. TV remotes have no shoulders and no Tab key.
     strip_focus: bool,
     /// The open typed field and its digits.
@@ -114,12 +112,10 @@ pub(crate) struct SettingsScreen {
 
 impl SettingsScreen {
     pub(crate) fn new(store: &dyn crate::store::SettingsStore) -> SettingsScreen {
-        let mut s = Self::with_presets(store.presets());
-        s.overrides = store.preset_overrides();
-        s
+        Self::with_presets(store.presets())
     }
 
-    fn with_presets(presets: Vec<(String, String)>) -> SettingsScreen {
+    fn with_presets(presets: Vec<PresetEntry>) -> SettingsScreen {
         SettingsScreen {
             list: MenuList::new(),
             strip: TabStrip::new(),
@@ -127,7 +123,6 @@ impl SettingsScreen {
             tab_cursors: [0; TABS.len()],
             presets,
             presets_at: 0.0,
-            overrides: Default::default(),
             strip_focus: false,
             typing: None,
             keyboard: TextEntry::default(),
@@ -186,14 +181,13 @@ impl SettingsScreen {
         pulse
     }
 
-    /// The catalog and its overrides as the store has them now, on every tab: an edit on a
-    /// preset's own screens changes what the other tabs' rows mark.
+    /// The catalog as the store has it now, on every tab: an edit on a preset's own screens
+    /// changes what the other tabs' rows mark.
     fn sync_presets(&mut self, ctx: &Ctx) {
         if (ctx.t - self.presets_at).abs() < 0.5 {
             return;
         }
         self.presets_at = ctx.t;
-        self.overrides = ctx.store.preset_overrides();
         let presets = ctx.store.presets();
         if presets != self.presets {
             self.presets = presets;
@@ -238,7 +232,7 @@ impl SettingsScreen {
     /// [`row_spec`], with the facts a row cannot know alone: how many hidden rows changed, and
     /// the Advanced heading over the first advanced row the tab shows.
     fn spec(&self, id: RowId, ids: &[RowId], ctx: &Ctx) -> RowSpec {
-        let mut spec = row_spec(id, ctx, &self.presets, &self.overrides);
+        let mut spec = row_spec(id, ctx, &self.presets);
         if id == RowId::AdvancedChanged {
             let n = changed_advanced(self.tab, ctx).len();
             spec.label = client::prefs_advanced_changed(n as u64);

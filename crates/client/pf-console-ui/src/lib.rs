@@ -94,7 +94,7 @@ pub use screens::{Device, EditField};
 pub use shell::{ConsoleOptions, DeviceScreen, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_CACHE_BYTES};
 #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
 pub use skia_overlay::SkiaOverlay;
-pub use store::{SettingsStore, SnapshotStore};
+pub use store::{PresetEntry, SettingsStore, SnapshotStore};
 
 /// This kit's release: the About row's default and the licences' title.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");

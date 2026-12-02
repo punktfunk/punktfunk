@@ -802,7 +802,7 @@ fn pushed(g: &mut Gate) {
             Screen::BindPreset(crate::screens::bind_preset::BindPresetScreen::new(
                 "aa11".into(),
                 "Living Room PC".into(),
-                vec![("p1".into(), "Gaming rig".into())],
+                vec![crate::store::PresetEntry::named("p1", "Gaming rig")],
             )),
         ),
         (

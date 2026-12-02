@@ -4,6 +4,7 @@
 use super::Page;
 use crate::platform::Platform;
 use crate::screens::{home, Ctx};
+use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
 use pf_client_core::audio_format::{surround_over_limit, AUDIO_FORMATS, AUDIO_FORMAT_OPUS};
 use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Targets};
@@ -1454,16 +1455,11 @@ fn start_in_value(ctx: &Ctx) -> String {
 /// carries the dot and a note naming preset, host and the value that host streams at; a row
 /// no preset touches but a game in the open library sets names host, game and value. The
 /// row keeps showing the global, which is what the console edits.
-pub fn row_spec(
-    id: RowId,
-    ctx: &Ctx,
-    presets: &[(String, String)],
-    overrides: &std::collections::HashMap<String, SettingsOverlay>,
-) -> RowSpec {
+pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
     let mut spec = row_spec_base(id, ctx, presets);
     spec.id = Some(format!("{id:?}"));
     spec.icon = Some(row_icon(id));
-    if let Some((host, preset, overlay)) = preset_override(id, ctx, presets, overrides) {
+    if let Some((host, preset, overlay)) = preset_override(id, ctx, presets) {
         let mut resolved = overlay.apply(ctx.settings);
         let under = Ctx {
             hosts: ctx.hosts,
@@ -1508,8 +1504,7 @@ pub(super) fn row_icon(id: RowId) -> &'static str {
 fn preset_override<'a>(
     id: RowId,
     ctx: &'a Ctx,
-    presets: &'a [(String, String)],
-    overrides: &'a std::collections::HashMap<String, SettingsOverlay>,
+    presets: &'a [PresetEntry],
 ) -> Option<(&'a str, &'a str, &'a SettingsOverlay)> {
     ctx.hosts.iter().filter(|h| h.pin.is_none()).find_map(|h| {
         h.bound_preset
@@ -1517,9 +1512,12 @@ fn preset_override<'a>(
             .map(|c| c.id.as_str())
             .chain(h.game_presets.values().map(String::as_str))
             .find_map(|pid| {
-                let overlay = overrides.get(pid).filter(|o| overrides_row(id, o))?;
-                let name = presets.iter().find(|(id, _)| id == pid)?.1.as_str();
-                Some((h.name.as_str(), name, overlay))
+                let p = presets.iter().find(|p| p.id == pid)?;
+                overrides_row(id, &p.overrides).then_some((
+                    h.name.as_str(),
+                    p.name.as_str(),
+                    &p.overrides,
+                ))
             })
     })
 }
@@ -1561,14 +1559,14 @@ pub(crate) fn overrides_row(id: RowId, o: &SettingsOverlay) -> bool {
 
 /// The row as drawn, before a preset or a game adds its note. A row that is not a label and
 /// one value returns its spec from its own arm.
-fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[(String, String)]) -> RowSpec {
+fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
     let s = &ctx.settings;
     let enabled = row_enabled(id, s);
     let extra = || id.extra().expect("an extra row").label(s);
     let (header, label, value): (Option<&'static str>, &str, String) = match id {
         // Pin count from live host rows, matching the carousel.
         RowId::Preset(i) => {
-            let (pid, name) = &presets[i];
+            let PresetEntry { id: pid, name, .. } = &presets[i];
             let pins = ctx
                 .hosts
                 .iter()

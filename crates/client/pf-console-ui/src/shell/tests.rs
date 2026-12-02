@@ -2556,7 +2556,7 @@ fn every_screen_speaks_its_focus() {
         Screen::BindPreset(sc::bind_preset::BindPresetScreen::new(
             host.key.clone(),
             host.name.clone(),
-            vec![("p1".into(), "Couch".into())],
+            vec![crate::store::PresetEntry::named("p1", "Couch")],
         )),
         Screen::Players(sc::players::PlayersScreen::new()),
         Screen::RingEditor(Box::new(sc::ring_editor::RingEditorScreen::new(
