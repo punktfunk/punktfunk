@@ -20,10 +20,13 @@ use std::sync::Arc;
 /// What the host hands the console at create.
 #[derive(serde::Deserialize)]
 pub struct CreateOptions {
-    /// This device, each of its facts a key of this object. A key no field names, such as the
-    /// `tizen` a browser host on a Samsung TV sends, is read into nothing.
+    /// This device, each of its facts a key of this object.
     #[serde(flatten)]
     pub device: Device,
+    /// The page runs as a Samsung TV app. This crate reads it nowhere: the browser host
+    /// reads it to pass [`Platform::Tizen`] or [`Platform::Web`] to [`Self::into_console`].
+    #[serde(default)]
+    pub tizen: bool,
     /// Skia's resource budget, bytes (the host sizes it from the device's memory class).
     pub gpu_cache_bytes: usize,
     /// The host answers `FetchProfiles`. Absent means it doesn't, and a connect sends the
@@ -719,14 +722,15 @@ mod tests {
     use super::*;
     use crate::DeviceScreen;
 
-    /// A key no field reads, such as `tizen`, parses into nothing.
+    /// A bare create claims nothing, and the browser host can read whether its page is a
+    /// Samsung TV app.
     #[test]
     fn a_bare_create_starts_home_with_the_defaults() {
         let o: CreateOptions =
             serde_json::from_str(r#"{"device_name": "TV", "gpu_cache_bytes": 0, "settings": {}}"#)
                 .unwrap();
         let d = &o.device;
-        assert!(d.av1_ok && !d.fallback_ui && !d.pyrowave_ok && !o.profiles);
+        assert!(d.av1_ok && !d.fallback_ui && !d.pyrowave_ok && !o.profiles && !o.tizen);
         let (opts, entry, _) = o.into_console(Platform::Android);
         assert!(matches!(entry, ConsoleEntry::Home));
         assert_eq!(opts.gpu_cache_bytes, 16 << 20);
@@ -740,6 +744,7 @@ mod tests {
                 "languages": ["de-AT", "en"], "tizen": true}"#,
         )
         .unwrap();
+        assert!(o.tizen);
         let opts = o.into_console(Platform::Android).0;
         assert!(opts.prompts_unlock);
         assert_eq!(opts.languages, ["de-AT", "en"]);

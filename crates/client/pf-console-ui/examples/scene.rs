@@ -316,6 +316,7 @@ mod scene {
                 pyrowave_ok: true,
                 ..Device::default()
             },
+            tizen: false,
             gpu_cache_bytes: 64 << 20,
             profiles: false,
             prompts_unlock: false,
