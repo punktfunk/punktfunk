@@ -190,7 +190,7 @@ package_punktfunk-host() {
               'biri-git: niri host (virtual outputs)'
               'umbriel-git: Umbriel host (virtual outputs)'
               'xdg-desktop-portal-kde: portal for the headless KDE session helper'
-              'xdg-desktop-portal-wlr: portal for the headless Sway session helper'
+              'xdg-desktop-portal-wlr: screen capture portal for a Sway desktop'
               'punktfunk-web: browser management console (device pairing + status)'
               'punktfunk-scripting: plugin/script runner for host automation (bun)')
   install=punktfunk-host.install
@@ -305,7 +305,6 @@ package_punktfunk-host() {
   done
   # headless session helpers + env templates + OpenAPI doc
   install -Dm0755 "$R/scripts/headless/run-headless-kde.sh"  "$pkgdir/usr/share/punktfunk/headless/run-headless-kde.sh"
-  install -Dm0755 "$R/scripts/headless/run-headless-sway.sh" "$pkgdir/usr/share/punktfunk/headless/run-headless-sway.sh"
   install -Dm0644 "$R/scripts/headless/kde-authorized"       "$pkgdir/usr/share/punktfunk/headless/kde-authorized"
   install -Dm0644 "$R/scripts/headless/punktfunk-sink.conf"  "$pkgdir/usr/share/punktfunk/headless/punktfunk-sink.conf"
   install -Dm0644 "$R/scripts/host.env.example"              "$pkgdir/usr/share/punktfunk/host.env.example"

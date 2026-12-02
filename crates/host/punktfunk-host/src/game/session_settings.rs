@@ -336,6 +336,7 @@ mod tests {
                 background_input: false,
                 ipv6: false,
                 ipv6_public: false,
+                seat_limit: 6,
             })
         };
         assert!(contract_settings(None, None, false).session_on_game_exit);
@@ -360,6 +361,7 @@ mod tests {
             background_input: false,
             ipv6: false,
             ipv6_public: false,
+            seat_limit: 6,
         });
         let own = SessionSettings {
             session_on_game_exit: false,

@@ -90,7 +90,7 @@ These are checked in, and CI fails when the committed copy drifts:
 | `api/openapi.json` | `cargo run -p punktfunk-host -- openapi > api/openapi.json` |
 | `docs-site/public/openapi.json` | `cp api/openapi.json docs-site/public/openapi.json` |
 | `sdk/src/gen/punktfunk.ts` | `cd sdk && bun run gen` |
-| `docs-site/src/data/platforms.json` | `cp data/platforms.json docs-site/src/data/platforms.json` |
+| `docs-site/src/data/platforms.json` | `cp packaging/platforms.json docs-site/src/data/platforms.json` |
 | `THIRD-PARTY-NOTICES.txt` (and the clients' copies) | `bash scripts/gen-third-party-notices.sh` |
 | `web/bun.nix`, `sdk/bun.nix` | `sh scripts/ci/check-bun-nix.sh --fix` |
 | `*.spv` shaders in `pf-zerocopy` and `pf-encode` | `glslangValidator -V <name>.comp -o <name>.spv` |

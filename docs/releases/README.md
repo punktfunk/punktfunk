@@ -18,7 +18,7 @@ release is born complete and the announcement always has something to say.
    **Docs freshness, while you have the diff in front of you:** every user-facing fact the release
    changes has its docs-site page updated (CONTRIBUTING.md "Where facts live" — `docs-drift` in CI
    catches renamed knobs and dead links, not a stale sentence). If an install command, repo URL or
-   port changed, `data/platforms.json` changed with it — then run `bun run sync-platforms` in
+   port changed, `packaging/platforms.json` changed with it — then run `bun run sync-platforms` in
    punktfunk-website and commit, because its download page vendors that file and only refreshes
    when someone does. Same pass for the website itself: does the landing page still describe what
    this release ships (features, platforms, the blog post the CMS expects per release)?

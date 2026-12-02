@@ -39,7 +39,7 @@ classify() {
                 crates/*|tools/*|clients/cli/*|clients/linux/*|clients/probe/*|clients/session/*|\
                 clients/shared/*|clients/android/native/*|clients/apple/native/*|include/*|\
                 api/openapi.json|l10n/*|\
-                data/platforms.json|ci/rust-ci.Dockerfile|web/src/lib/command-execution.ts|\
+                packaging/platforms.json|ci/rust-ci.Dockerfile|web/src/lib/command-execution.ts|\
                 web/project.inlang/settings.json|\
                 scripts/ci/ensure-sccache.sh|scripts/ci/install-retrying-curl.sh|\
                 scripts/ci/check-installer-behavior.sh|scripts/ci/check-install-defaults.sh|\
@@ -50,7 +50,7 @@ classify() {
                 clients/windows/*.rs|packaging/windows/pf-vkhdr-layer/*.rs|\
                 scripts/ci/check-workflow-paths.py|scripts/ci/cargo_graph.py|\
                 scripts/gen-third-party-notices.sh|scripts/gen-third-party-notices.py|\
-                about.toml|about.hbs|\
+                compliance/about.toml|compliance/about.hbs|\
                 assets/os-icons/LICENSES/*|assets/launcher-icons/LICENSES/*|\
                 THIRD-PARTY-NOTICES.txt|clients/windows/THIRD-PARTY-NOTICES.txt|\
                 clients/apple/Sources/PunktfunkKit/Resources/THIRD-PARTY-NOTICES.txt|\
@@ -141,9 +141,9 @@ self_test() {
     # The console header's drift gate runs in the rust job.
     check apple-console 'clients/apple/native/src/console.rs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
-    check notice-config 'about.toml' \
+    check notice-config 'compliance/about.toml' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
-    check notice-template 'about.hbs' \
+    check notice-template 'compliance/about.hbs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check host 'crates/host/punktfunk-host/src/main.rs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
@@ -214,7 +214,7 @@ self_test() {
         'rust=true rust_arm64=false web=true docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check l10n-client 'l10n/messages/client/en.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
-    check platforms 'data/platforms.json' \
+    check platforms 'packaging/platforms.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workflow '.gitea/workflows/ci.yml' \
         'rust=true rust_arm64=true web=true docs_site=true sdk_plugin_kit=true decky_typecheck=true'

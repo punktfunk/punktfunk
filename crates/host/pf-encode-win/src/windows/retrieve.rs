@@ -167,6 +167,7 @@ impl<P, X> AuQueue<P, X> {
 
     /// Whether [`Self::take_ready`] has handed out an AU since the open or the last
     /// [`Self::reset`]. Until it has, the encoder may still be warming up.
+    #[cfg(any(test, feature = "qsv"))]
     pub fn delivered(&self) -> bool {
         self.delivered.load(Ordering::Relaxed)
     }

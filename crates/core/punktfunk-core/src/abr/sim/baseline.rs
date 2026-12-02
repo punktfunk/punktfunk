@@ -52,6 +52,7 @@ mod tests {
         "decoder_noise",
         "pyrowave_auto_floor",
         "pyrowave_auto_wall_moves",
+        "ramp_cut_short_wan",
         "shared_fixed_plus_auto",
         "wan_brownout",
         "wan_shallow_wall",

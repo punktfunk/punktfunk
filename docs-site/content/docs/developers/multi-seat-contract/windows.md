@@ -40,7 +40,7 @@ every start answers `seats_off`. [Turn seats on and off](#turn-seats-on-and-off)
 
 ## A seat on an existing account
 
-A seat signs in to an account the supervisor made, `pf_seat1` to `pf_seat4`, or to a local
+A seat signs in to an account the supervisor made, `pf_seat1` to `pf_seat8`, or to a local
 standard account the box already has. The console asks for the second with `seat: true`,
 `seat_account` and `seat_password` on `POST /api/v1/profiles`. `PUT /api/v1/profiles/{id}` with
 `seat_password` replaces its password.
@@ -108,8 +108,24 @@ connectors:
 
 | Host | Without the key | With the key |
 |---|---|---|
-| Console host | 0–15 | 0–11 (0 serves clients without an identity) |
-| Seat host | refuses every virtual-display session | exactly one of 12–15, from `PUNKTFUNK_SEAT_DISPLAY_SLOT` |
+| Console host | 0–15 | 0 up to the connector below the seats' (0 serves clients without an identity) |
+| Seat host | refuses every virtual-display session | exactly one of 8–15, from `PUNKTFUNK_SEAT_DISPLAY_SLOT` |
+
+The box's seat limit (`PUNKTFUNK_SEAT_LIMIT`) says which connectors are the seats'. The supervisor
+hands them out in the order 12, 13, 14, 15, 11, 10, 9, 8, and the first four are seats' under
+every limit:
+
+| Seat limit | Seats' connectors | Console host |
+|---|---|---|
+| 1–4 | 12–15 | 0–11 |
+| 5 | 11–15 | 0–10 |
+| 6 | 10–15 | 0–9 |
+| 7 | 9–15 | 0–8 |
+| 8 | 8–15 | 0–7 |
+
+The console host and the supervisor run in one service and read the limit once, at its start. A
+seat host can't read the box's limit, so it takes any of 8–15, and the supervisor starts no seat
+on a connector the limit leaves to the console host.
 
 - Only an elevated operator writes the key. It lives under `HKLM` so a seat host, an ordinary
   process, can't reserve connectors from its own environment.

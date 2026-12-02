@@ -74,6 +74,8 @@ windows = { version = "0.62", features = [
     # The channel proof: HidD_GetIndexedString + GUID_DEVINTERFACE_HID (the pads/mouse leg) and
     # CreateFileW to open the device interface the proof is asked over.
     "Win32_Devices_HumanInterfaceDevice",
+    # The desk fence cycles a lent controller's hub port.
+    "Win32_Devices_Usb",
     "Win32_Storage_FileSystem",
     "Win32_System_Memory",
     # The xinputhid service probe: a filter service PnP cannot resolve kills the devnode.

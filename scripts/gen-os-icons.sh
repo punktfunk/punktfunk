@@ -81,6 +81,6 @@ python3 scripts/gen_os_mark_table.py
 
 echo
 log "Remember: a NEW token also has to be added to each client's shipped-token list —"
-log "  clients/linux/src/ui_hosts.rs, clients/linux/data/resources.gresource.xml,"
+log "  clients/linux/src/hosts/card.rs, clients/linux/data/resources.gresource.xml,"
 log "  clients/windows/src/app/os_icons.rs, clients/apple/.../PunktfunkKit/OsIcon.swift."
 log "  (The generated registries need no list — they ship whatever masters exist.)"

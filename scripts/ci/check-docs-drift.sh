@@ -20,7 +20,7 @@
 #      documented only prints a note; the C header names in cbindgen.toml are not knobs.
 #   4. Every command the host-cli.md tables list must still exist as a string literal in
 #      crates/host/punktfunk-host (same "docs describing removed things" class as gate 2).
-#   5. data/platforms.json (the single source for install/port facts that docs, the website
+#   5. packaging/platforms.json (the single source for install/port facts that docs, the website
 #      download page and the guided installer consume) must parse, and docs-site/src/data/
 #      platforms.json — the snapshot the <Install/> and <Ports/> MDX components render from
 #      (the docs Docker build context is docs-site/ alone) — must be a byte copy of it, same
@@ -105,18 +105,18 @@ done < "$tmp/cli-cmds"
 # ---------------------------------------------------------------- gate 5: platforms.json parses
 # Explicit try/exit: the gate must not depend on how a given `bun -e` release exits on an
 # uncaught JSON.parse throw.
-json_check='try{JSON.parse(require("fs").readFileSync("data/platforms.json","utf8"))}catch(e){console.error(e.message);process.exit(1)}'
-if [ ! -f data/platforms.json ]; then
-    echo "::error::data/platforms.json is missing"
+json_check='try{JSON.parse(require("fs").readFileSync("packaging/platforms.json","utf8"))}catch(e){console.error(e.message);process.exit(1)}'
+if [ ! -f packaging/platforms.json ]; then
+    echo "::error::packaging/platforms.json is missing"
     fail=1
 elif command -v bun >/dev/null 2>&1; then
-    bun -e "$json_check" || { echo "::error::data/platforms.json is not valid JSON"; fail=1; }
+    bun -e "$json_check" || { echo "::error::packaging/platforms.json is not valid JSON"; fail=1; }
 elif command -v node >/dev/null 2>&1; then
-    node -e "$json_check" || { echo "::error::data/platforms.json is not valid JSON"; fail=1; }
+    node -e "$json_check" || { echo "::error::packaging/platforms.json is not valid JSON"; fail=1; }
 fi
-if [ "$(cksum < data/platforms.json)" != "$(cksum < docs-site/src/data/platforms.json 2>/dev/null)" ]; then
-    echo "::error::docs-site/src/data/platforms.json is not a copy of data/platforms.json — re-sync it:"
-    echo "  cp data/platforms.json docs-site/src/data/platforms.json"
+if [ "$(cksum < packaging/platforms.json)" != "$(cksum < docs-site/src/data/platforms.json 2>/dev/null)" ]; then
+    echo "::error::docs-site/src/data/platforms.json is not a copy of packaging/platforms.json — re-sync it:"
+    echo "  cp packaging/platforms.json docs-site/src/data/platforms.json"
     fail=1
 fi
 
@@ -124,7 +124,7 @@ fi
 # scripts/install.sh is a stub: it downloads punktfunk-setup, verifies its sha256 and execs it
 # (design/installer-v2.md D1). Its whole value is being boring, so this checks that it still is.
 #
-# The install lines live in the binary. It embeds data/platforms.json and generates its commands
+# The install lines live in the binary. It embeds packaging/platforms.json and generates its commands
 # from it, so they are verbatim by construction rather than by a substring check —
 # crates/install/punktfunk-setup/tests/plan_goldens.rs asserts it. The detection and channel
 # matrices are scripts/ci/check-installer-behavior.sh, run in the rust lane where a binary can
@@ -150,7 +150,7 @@ if grep -qE '^\s*--(yes|channel|uninstall|dry-run|client|host)\)' scripts/instal
     fail=1
 fi
 # A stub that still carried an install line would be a second place for one to drift.
-installer_check='const fs=require("fs");const p=JSON.parse(fs.readFileSync("data/platforms.json","utf8"));const sh=fs.readFileSync("scripts/install.sh","utf8");let bad=0;for(const x of p.platforms){for(const line of x.install||[]){if(line.length>30&&sh.includes(line)){console.error(`::error::scripts/install.sh carries a platforms.json install line; the stub must not know one: ${line}`);bad=1}}}process.exit(bad)'
+installer_check='const fs=require("fs");const p=JSON.parse(fs.readFileSync("packaging/platforms.json","utf8"));const sh=fs.readFileSync("scripts/install.sh","utf8");let bad=0;for(const x of p.platforms){for(const line of x.install||[]){if(line.length>30&&sh.includes(line)){console.error(`::error::scripts/install.sh carries a platforms.json install line; the stub must not know one: ${line}`);bad=1}}}process.exit(bad)'
 if command -v bun >/dev/null 2>&1; then
     bun -e "$installer_check" || fail=1
 elif command -v node >/dev/null 2>&1; then

@@ -1529,6 +1529,8 @@
 	"setting_steam_prewarm_hint": "Os postos dos jogadores mais recentes iniciam com o host, então conectam sem espera.",
 	"setting_seat_idle_stop": "Parar um posto ocioso após",
 	"setting_seat_idle_stop_hint": "Um posto ocioso mantém uma tela e um contexto de GPU. 0 nunca para um.",
+	"setting_seat_limit": "Limite de postos",
+	"setting_seat_limit_hint": "O máximo de perfis que podem ter área de trabalho própria. Reduzir não remove nenhum.",
 	"setting_seat_end_on_game_exit": "Encerrar a transmissão de um posto quando o jogo for encerrado",
 	"setting_seat_end_on_game_exit_hint": "Desativado continua transmitindo a área de trabalho do posto.",
 	"setting_seat_max_mode": "Modo mais alto por posto",

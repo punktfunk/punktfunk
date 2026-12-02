@@ -1535,6 +1535,8 @@
 	"setting_steam_prewarm_hint": "Los puestos de los jugadores más recientes se inician con el host para que se conecten al instante sin esperas.",
 	"setting_seat_idle_stop": "Detener puesto inactivo tras",
 	"setting_seat_idle_stop_hint": "Un puesto inactivo retiene una pantalla y un contexto de GPU. 0 nunca lo detiene.",
+	"setting_seat_limit": "Límite de puestos",
+	"setting_seat_limit_hint": "El máximo de perfiles que pueden tener escritorio propio. Bajarlo no elimina ninguno.",
 	"setting_seat_end_on_game_exit": "Finalizar transmisión del puesto al cerrar el juego",
 	"setting_seat_end_on_game_exit_hint": "Desactivado continúa transmitiendo el escritorio del puesto.",
 	"setting_seat_max_mode": "Resolución máxima por puesto",

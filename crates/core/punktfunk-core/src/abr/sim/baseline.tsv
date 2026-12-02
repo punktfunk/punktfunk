@@ -42,8 +42,8 @@ host_rebuild_wave	0	1	0	0	4	0	0	1000	b9cb66b5
 encoder_weak	0	3	0	0	5	0	0	1000	dc6adf6e
 host_cadence_refusal	0	3	0	0	5	0	0	1000	ea6b71af
 ramp_unanswered	0	32	0	0	5	0	0	1000	fe07926d
-ramp_cut_short_wifi	0	34	10	0	6	0	0	1000	cd50f2f4
-ramp_cut_short_wan	28	18	10	113	27	0	0	1000	4a30c397
+ramp_cut_short_wifi	0	21	0	0	3	0	0	1000	64bff1b2
+ramp_cut_short_wan	28	18	10	126	27	0	0	1000	f58ac8e5
 wan_brownout	53	3	26	220	1464	0	0	1000	7b3eda04
 wan_ramp_reads_low	0	195	3	0	37	0	0	1000	4506c956
 wan_lift_overshoot	0	104	3	0	37	0	0	1000	2500f63d

@@ -43,14 +43,19 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     GUID_DEVINTERFACE_HID, HIDD_ATTRIBUTES, HIDP_CAPS, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DeviceDesc,
-    DEVPKEY_Device_FriendlyName, DEVPKEY_Device_InstanceId, DEVPKEY_Device_SessionId, DEVPROPTYPE,
-    DEVPROP_TYPE_EMPTY, DEVPROP_TYPE_STRING, DEVPROP_TYPE_UINT32,
+    DEVPKEY_Device_Address, DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_CompatibleIds,
+    DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_InstanceId,
+    DEVPKEY_Device_SessionId, DEVPROPTYPE, DEVPROP_TYPE_EMPTY, DEVPROP_TYPE_STRING,
+    DEVPROP_TYPE_UINT32,
+};
+use windows::Win32::Devices::Usb::{
+    GUID_DEVINTERFACE_USB_HUB, IOCTL_USB_HUB_CYCLE_PORT, USB_CYCLE_PORT_PARAMS,
 };
 use windows::Win32::Foundation::{DEVPROPKEY, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows::Win32::System::IO::DeviceIoControl;
 
 use crate::channel_proof::{child_device_ids, get_devnode_session};
 
@@ -189,7 +194,7 @@ pub fn clear() {
         let Ok(line) = lineage(&id) else {
             continue;
         };
-        if is_ours(&id) || line.iter().any(|id| is_ts_hub(id)) {
+        if left_alone(&line) {
             continue;
         }
         let was_lent = line.iter().any(|id| lent.contains(id));
@@ -228,7 +233,7 @@ fn every_interface() -> Vec<(String, bool)> {
         (GUID_DEVINTERFACE_HID, true),
         (GUID_DEVINTERFACE_XUSB, false),
     ] {
-        for path in interfaces(&class).unwrap_or_default() {
+        for path in interfaces(&class, None).unwrap_or_default() {
             out.push((path, hid));
         }
     }
@@ -245,15 +250,13 @@ fn fence_interface(path: &str) -> Result<()> {
 
 /// Tag the devnode behind `path` with its holder's session: a lent device's every HID and XUSB
 /// devnode with its lend's, a desk controller with the console's. A lent device's keyboard
-/// and mouse collections are removed, and tagged only when that is refused. Ours, redirected
-/// ones and other HID devices are left alone. `Ok(true)` when the devnode changed.
+/// and mouse collections are removed, and tagged only when that is refused. Devnodes under ours
+/// or under Remote Desktop's bus ([`left_alone`]) and other HID devices are left alone.
+/// `Ok(true)` when the devnode changed.
 fn fence_path(path: &str, hid: bool) -> Result<bool> {
     let id = instance_id_of(path)?;
-    if is_ours(&id) {
-        return Ok(false);
-    }
     let line = lineage(&id)?;
-    if line.iter().any(|id| is_ts_hub(id)) {
+    if left_alone(&line) {
         return Ok(false);
     }
     let session = match lent_session(&line) {
@@ -459,12 +462,18 @@ fn strings(devinst: u32, key: &DEVPROPKEY) -> Vec<String> {
         .collect()
 }
 
-/// Remove the device's subtree and set it up again: its drivers unload, every open handle on
-/// it dies, and its devnodes arrive anew. A device that isn't plugged in has nothing to end.
+/// Restart the USB device as an unplug and a replug would: every open handle on it dies and
+/// its devnodes arrive anew. The hub cycles its port, which nothing holding the device can
+/// refuse. A hub that can't cycle gets a query-remove and a set-up instead, which an open
+/// handle refuses. A device that isn't plugged in has nothing to end.
 fn restart_device(instance_id: &str) -> Result<()> {
     let Ok(devinst) = locate(instance_id) else {
         return Ok(());
     };
+    let Err(error) = cycle_port(devinst) else {
+        return Ok(());
+    };
+    tracing::warn!(error = %format!("{error:#}"), devnode = %instance_id, "USB port not cycled");
     let removed = remove(instance_id, devinst);
     // A refused removal left it running; one that went through needs this to come back.
     // SAFETY: `devinst` stays a valid devnode handle across its removal.
@@ -477,6 +486,66 @@ fn restart_device(instance_id: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Have the hub cycle the port the USB device `devinst` is plugged into. The device leaves and
+/// arrives as a pulled cable does: Windows removes it by surprise, with no query to veto.
+fn cycle_port(devinst: u32) -> Result<()> {
+    let port = u32_property(devinst, &DEVPKEY_Device_Address).context("read the port number")?;
+    let mut parent = 0u32;
+    // SAFETY: `devinst` is a located devnode; `parent` is a valid out-param.
+    if unsafe { CM_Get_Parent(&mut parent, devinst, 0) } != CR_SUCCESS {
+        bail!("find the device's hub");
+    }
+    let hub = device_id(parent);
+    let path = (interfaces(&GUID_DEVINTERFACE_USB_HUB, Some(&hub))?
+        .into_iter()
+        .next())
+    .with_context(|| format!("{hub} has no hub interface"))?;
+    let handle = open_query(&path)?;
+    let mut params = USB_CYCLE_PORT_PARAMS {
+        ConnectionIndex: port,
+        StatusReturned: 0,
+    };
+    let size = size_of::<USB_CYCLE_PORT_PARAMS>() as u32;
+    let buf: *mut c_void = (&raw mut params).cast();
+    let mut returned = 0u32;
+    // SAFETY: `handle` is the hub's open interface; `params` is the in and out buffer of
+    // `size` bytes and outlives this synchronous call, as `returned` does.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(handle.as_raw_handle()),
+            IOCTL_USB_HUB_CYCLE_PORT,
+            Some(buf.cast_const()),
+            size,
+            Some(buf),
+            size,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .with_context(|| format!("cycle port {port} of {hub}"))?;
+    if params.StatusReturned != 0 {
+        let status = params.StatusReturned;
+        bail!("cycle port {port} of {hub}: USBD status {status:#010x}");
+    }
+    Ok(())
+}
+
+/// A devnode's `UINT32` property.
+fn u32_property(devinst: u32, key: &DEVPROPKEY) -> Result<u32> {
+    let mut ty = DEVPROPTYPE(0);
+    let mut buf = [0u8; 4];
+    let mut size = buf.len() as u32;
+    // SAFETY: `devinst` is a located devnode; `key` outlives the call; `buf` holds `size` bytes
+    // and `ty` / `size` are valid out-params.
+    let cr = unsafe {
+        CM_Get_DevNode_PropertyW(devinst, key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0)
+    };
+    if cr != CR_SUCCESS || ty != DEVPROP_TYPE_UINT32 || size != 4 {
+        bail!("CONFIGRET {}, type {}, {size} bytes", cr.0, ty.0);
+    }
+    Ok(u32::from_ne_bytes(buf))
 }
 
 /// Query-remove the devnode's subtree: its drivers unload and every open handle on it dies.
@@ -529,9 +598,18 @@ fn revive(instance: &str) {
     }
 }
 
-/// The host's own virtual devices: `SWD\PUNKTFUNK\…` and `SWD\VID_…\PF_…`, tagged at creation.
+/// Whether the devnode with lineage `line` carries its session from creation, so the fence
+/// never writes it: ours, or a child of ours, as a virtual pad's HID collection is; or one
+/// Remote Desktop redirected in.
+fn left_alone(line: &[String]) -> bool {
+    line.iter().any(|id| is_ours(id) || is_ts_hub(id))
+}
+
+/// One of the host's own virtual devices, `SWD\<enumerator>\PF_…`, tagged at creation.
 fn is_ours(instance_id: &str) -> bool {
-    instance_id.to_ascii_uppercase().starts_with("SWD\\")
+    let upper = instance_id.to_ascii_uppercase();
+    let mut parts = upper.split('\\');
+    parts.next() == Some("SWD") && parts.nth(1).is_some_and(|id| id.starts_with("PF_"))
 }
 
 /// The Remote Desktop USB redirection bus and hub, by the ids Windows gives them.
@@ -619,15 +697,18 @@ fn open_query(path: &str) -> Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 }
 
-/// Present interfaces of `class`, every device.
-fn interfaces(class: &GUID) -> Result<Vec<String>> {
+/// Present interfaces of `class`: the device `of`'s, or every device's.
+fn interfaces(class: &GUID, of: Option<&str>) -> Result<Vec<String>> {
+    let of = of.map(HSTRING::from);
+    let device = of.as_ref().map_or(PCWSTR::null(), |id| PCWSTR(id.as_ptr()));
     let mut len = 0u32;
-    // SAFETY: `len` is a valid out-param; a null device id means every device.
+    // SAFETY: `len` is a valid out-param; `device` is null (every device) or a NUL-terminated
+    // id that `of` keeps alive across both calls.
     let cr = unsafe {
         CM_Get_Device_Interface_List_SizeW(
             &mut len,
             class,
-            PCWSTR::null(),
+            device,
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
         )
     };
@@ -639,7 +720,7 @@ fn interfaces(class: &GUID) -> Result<Vec<String>> {
     let cr = unsafe {
         CM_Get_Device_Interface_ListW(
             class,
-            PCWSTR::null(),
+            device,
             &mut buf,
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
         )
@@ -785,6 +866,7 @@ unsafe extern "system" fn on_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 
     #[test]
     fn only_game_collections_and_physical_devnodes_are_fenced() {
@@ -829,9 +911,31 @@ mod tests {
         assert!(is_ours("SWD\\PUNKTFUNK\\PF_MOUSE_0"));
         assert!(is_ours("swd\\VID_045E&PID_02FD\\PF_XBOX_ONES_0"));
         assert!(!is_ours("USB\\VID_054C&PID_0CE6&MI_03\\8&185D5297&4&0003"));
+        assert!(!is_ours("SWD\\MMDEVAPI\\{0.0.0.00000000}.{8D8F6E5B}"));
         assert!(is_ts_hub("ROOT\\RDPBUS\\0000"));
         assert!(is_ts_hub("USB\\TS_USB_HUB_ENUMERATOR\\0000"));
         assert!(!is_ts_hub("USB\\ROOT_HUB30\\9&2EC1B4C8&0&0"));
+    }
+
+    #[test]
+    fn a_virtual_pad_s_hid_collection_is_left_alone() {
+        let line = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        // A seat's virtual Xbox pad under xinputhid: hidclass's child of our devnode.
+        let pad = line(&[
+            "HID\\VID_045E&PID_02FD&IG_00\\1&2C6E6BB7&0&0000",
+            "SWD\\VID_045E&PID_02FD\\PF_XBOX_ONES_0",
+            "HTREE\\ROOT\\0",
+        ]);
+        assert!(left_alone(&pad));
+        let desk = line(&[
+            "HID\\VID_054C&PID_0CE6&MI_03\\9&25E0AEA4&0&0000",
+            "USB\\VID_054C&PID_0CE6&MI_03\\8&185D5297&4&0003",
+            "USB\\VID_054C&PID_0CE6\\7&3F94D01&0&2",
+            "USB\\ROOT_HUB30\\9&2EC1B4C8&0&0",
+        ]);
+        assert!(!left_alone(&desk));
+        let redirected = line(&["HID\\VID_054C&PID_0CE6\\1", "ROOT\\RDPBUS\\0000"]);
+        assert!(left_alone(&redirected));
     }
 
     #[test]
@@ -876,9 +980,11 @@ mod tests {
             .collect()
     }
 
-    /// Whether every devnode under `instance` is back and carries `want` within eight seconds.
+    /// Whether every devnode under `instance` is back and carries `want` within five minutes:
+    /// time for a person to wake a controller that came back switched off.
     fn settles(instance: &str, want: Option<u32>) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        println!("waiting for {instance} to come back");
         loop {
             let tags = tags_under(instance);
             if !tags.is_empty() && tags.iter().all(|(_, session)| *session == want) {
@@ -892,8 +998,39 @@ mod tests {
         }
     }
 
+    /// A desk app's handle on the first game interface under `instance`: read and write,
+    /// shared, as XInput and Steam open one.
+    fn hold(instance: &str) -> OwnedHandle {
+        let top = instance.to_ascii_uppercase();
+        let under = |(path, hid): &(String, bool)| {
+            let line = instance_id_of(path).and_then(|id| lineage(&id));
+            line.is_ok_and(|line| line.contains(&top)) && (!hid || is_controller_collection(path))
+        };
+        let (path, _) = (every_interface().into_iter().find(under)).expect("a game interface");
+        let wide = HSTRING::from(path.as_str());
+        let access = GENERIC_READ.0 | GENERIC_WRITE.0;
+        // SAFETY: `wide` is a NUL-terminated path valid for the call; the handle is wrapped at
+        // once and owned by the caller.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }
+        .expect("open the game interface");
+        println!("holding {path}");
+        // SAFETY: a valid handle we own, closed by the OwnedHandle.
+        unsafe { OwnedHandle::from_raw_handle(handle.0) }
+    }
+
     /// On a Windows box, elevated in session 0: `PF_FENCE_LIVE_DEVICE` names the instance id
-    /// of a USB HID device nobody needs for the next seconds. It restarts twice.
+    /// of a USB controller nobody needs for the next seconds. It restarts twice, the first
+    /// time while the test holds it open as a desk app would.
     #[test]
     #[ignore = "restarts a real USB device"]
     fn live_a_hand_over_tags_every_devnode_and_restarts_the_device() {
@@ -910,11 +1047,13 @@ mod tests {
             "it has a HID or XUSB devnode"
         );
 
+        let held = hold(&instance);
         let started = std::time::Instant::now();
-        hand(&instance, Some(PARKED), true).expect("parked, with a restart");
+        hand(&instance, Some(PARKED), true).expect("parked, with a restart, though it is held");
         println!("restart took {:?}", started.elapsed());
         assert!(settles(&instance, Some(PARKED)), "parked on arrival");
         println!("parked after {:?}", started.elapsed());
+        drop(held);
         hand(&instance, Some(4242), false).expect("live, in place");
         assert!(settles(&instance, Some(4242)), "live in place");
         hand(&instance, None, true).expect("the desk's, with a restart");

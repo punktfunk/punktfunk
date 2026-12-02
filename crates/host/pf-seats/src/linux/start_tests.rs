@@ -813,7 +813,7 @@ fn a_made_seat_s_provision_runs_exactly_these() {
 
     // Only the names the door gives a seat are made, and the check comes before any program.
     let stranger = Seat {
-        account: "pf-seat-7".into(),
+        account: "pf-seat-9".into(),
         ..seat.clone()
     };
     assert_eq!(

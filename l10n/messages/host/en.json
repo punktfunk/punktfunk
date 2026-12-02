@@ -235,8 +235,24 @@
 	"apierr_seat_gone": "This profile's seat is gone.",
 	"apierr_seat_host_no_answer": "That host didn't answer. Try again in a moment.",
 	"apierr_seat_library_read_only": "This seat plays the host's library, so it can't be changed here. Change it on the host.",
+	"apierr_seat_limit_reached": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "This host already serves {count} seat, the most its seat limit allows.",
+				"n=other": "This host already serves {count} seats, the most its seat limit allows."
+			}
+		}
+	],
 	"apierr_seat_no_answer_start": "The seat didn't answer. Start it, then try again.",
 	"apierr_seat_no_answer_stop": "The seat didn't answer. Stop it instead to disconnect whoever plays there.",
+	"apierr_seat_over_limit": "This seat is past the host's seat limit. Raise the limit, then start it again.",
 	"apierr_seat_pairing_on_box": "This is a seat. Pair devices in the host's own web console.",
 	"apierr_seat_part_is_box": "That part of a seat belongs to the host. Change it on this page, not through a seat.",
 	"apierr_seat_session_settings_read_only": "A seat's session settings can't be changed here. Change the Seat defaults on the host.",
@@ -244,7 +260,6 @@
 	"apierr_seat_supervisor_unexpected": "The seat service answered something unexpected.",
 	"apierr_seat_supervisor_unreachable": "Couldn't reach the seat service. Try again in a moment.",
 	"apierr_seat_supervisor_unreachable_restart": "Couldn't reach the seat service. Restart the Punktfunk service, then try again.",
-	"apierr_seats_full": "This host already serves four seats, the most it can.",
 	"apierr_seats_key_off": "Couldn't turn seats off.",
 	"apierr_seats_key_on": "Couldn't turn seats on.",
 	"apierr_seats_need_windows_server": "Seats need Windows Server.",

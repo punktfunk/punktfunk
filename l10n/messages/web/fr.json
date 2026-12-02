@@ -1529,6 +1529,8 @@
 	"setting_steam_prewarm_hint": "Les postes des derniers joueurs démarrent avec l’hôte et se connectent donc sans attente.",
 	"setting_seat_idle_stop": "Arrêter un poste inactif après",
 	"setting_seat_idle_stop_hint": "Un poste inactif occupe un écran et un contexte GPU. 0 n’en arrête jamais.",
+	"setting_seat_limit": "Limite de postes",
+	"setting_seat_limit_hint": "Le nombre maximal de profils pouvant avoir un bureau dédié. L’abaisser n’en supprime aucun.",
 	"setting_seat_end_on_game_exit": "Terminer le flux d’un poste quand son jeu se ferme",
 	"setting_seat_end_on_game_exit_hint": "Désactivé : le bureau du poste reste diffusé.",
 	"setting_seat_max_mode": "Mode maximal par poste",

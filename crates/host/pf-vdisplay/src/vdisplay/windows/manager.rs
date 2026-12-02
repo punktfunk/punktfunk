@@ -2857,6 +2857,7 @@ fn process_slot_plan(
         super::identity::windows_slot_plan(
             seat_override.as_deref(),
             pf_win_display::seats_addon_reserves_display_slots(),
+            pf_host_config::config().seat_limit,
         )
     })
 }

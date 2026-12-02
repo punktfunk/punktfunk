@@ -23,7 +23,7 @@ on:
     paths:
       - 'l10n/**'
       - scripts/install.sh
-      - data/platforms.json
+      - packaging/platforms.json
       - crates/install/punktfunk-setup/**
       - crates/host/pf-host-config/**
       - crates/host/pf-paths/**
@@ -35,7 +35,7 @@ on:
     paths:
       - 'l10n/**'
       - scripts/install.sh
-      - data/platforms.json
+      - packaging/platforms.json
       - crates/install/punktfunk-setup/**
       - crates/host/pf-host-config/**
       - crates/host/pf-paths/**

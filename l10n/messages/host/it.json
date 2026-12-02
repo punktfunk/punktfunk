@@ -229,8 +229,18 @@
 	"apierr_seat_gone": "La postazione di questo profilo non esiste più.",
 	"apierr_seat_host_no_answer": "Quell’host non ha risposto. Riprova tra un attimo.",
 	"apierr_seat_library_read_only": "Questa postazione usa la libreria dell’host, quindi non può essere modificata da qui. Modificala sull’host.",
+	"apierr_seat_limit_reached": [{
+		"declarations": ["input count", "local n = count: plural"],
+		"selectors": ["n"],
+		"match": {
+			"n=one": "Questo host serve già {count} postazione, il massimo consentito dal suo limite di postazioni.",
+			"n=many": "Questo host serve già {count} postazioni, il massimo consentito dal suo limite di postazioni.",
+			"n=other": "Questo host serve già {count} postazioni, il massimo consentito dal suo limite di postazioni."
+		}
+	}],
 	"apierr_seat_no_answer_start": "La postazione non ha risposto. Avviala, poi riprova.",
 	"apierr_seat_no_answer_stop": "La postazione non ha risposto. Fermala invece, per disconnettere chi sta giocando lì.",
+	"apierr_seat_over_limit": "Questa postazione supera il limite di postazioni dell’host. Aumenta il limite, poi avviala di nuovo.",
 	"apierr_seat_pairing_on_box": "Questa è una postazione. Associa i dispositivi nella console web dell’host stesso.",
 	"apierr_seat_part_is_box": "Quella parte di una postazione appartiene all’host. Modificala in questa pagina, non tramite una postazione.",
 	"apierr_seat_session_settings_read_only": "Le impostazioni di sessione di una postazione non possono essere modificate da qui. Modifica le impostazioni predefinite delle postazioni sull’host.",
@@ -238,7 +248,6 @@
 	"apierr_seat_supervisor_unexpected": "Il servizio postazioni ha risposto in modo imprevisto.",
 	"apierr_seat_supervisor_unreachable": "Impossibile raggiungere il servizio postazioni. Riprova tra un attimo.",
 	"apierr_seat_supervisor_unreachable_restart": "Impossibile raggiungere il servizio postazioni. Riavvia il servizio Punktfunk, poi riprova.",
-	"apierr_seats_full": "Questo host serve già quattro postazioni, il massimo possibile.",
 	"apierr_seats_key_off": "Impossibile disattivare le postazioni.",
 	"apierr_seats_key_on": "Impossibile attivare le postazioni.",
 	"apierr_seats_need_windows_server": "Le postazioni richiedono Windows Server.",

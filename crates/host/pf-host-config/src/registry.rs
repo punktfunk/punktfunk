@@ -437,6 +437,7 @@ impl Setting {
     }
 }
 
+use pf_paths::seat::{DEFAULT_SEAT_LIMIT, SEAT_SLOTS};
 use Apply::{NextSession, Now, Restart};
 use DefaultValue as D;
 use Group::{Audio, GameMode, Input, Network, Seats, Streaming, System, Video};
@@ -561,6 +562,9 @@ pub static SETTINGS: &[Setting] = &[
     row("ipv6", "PUNKTFUNK_IPV6", Kind::Bool, D::Bool(false), Network, Restart, "IPv6", "ports").advanced(),
     row("idle_timeout_ms", "PUNKTFUNK_IDLE_TIMEOUT_MS", Kind::Int { min: 1_000, max: 120_000, unit: "ms" }, D::Int(8_000), Network, Restart, "Disconnect timeout", "configuration").advanced(),
     // --- Seats: what every seat shares (design/web-console-structure-2026-10.md §2.1)
+    // The most seats the box holds. On Windows each takes a display connector from the console
+    // host (`pf_paths::seat::seat_slots`).
+    row("seat_limit", "PUNKTFUNK_SEAT_LIMIT", Kind::Int { min: 1, max: SEAT_SLOTS.len() as i64, unit: "seats" }, D::Int(DEFAULT_SEAT_LIMIT as i64), Seats, Restart, "Seat limit", "profiles").only(LINUX_WINDOWS),
     row("steam_prewarm", "PUNKTFUNK_STEAM_PREWARM", Kind::Int { min: 0, max: 8, unit: "seats" }, D::Int(1), Seats, Restart, "Seats kept warm", "profiles").only(LINUX_WINDOWS),
     // 0 never stops one. The box's seat upkeep reads it once, at start.
     row("seat_idle_stop", "PUNKTFUNK_SEAT_IDLE_STOP_MIN", Kind::Int { min: 0, max: 1_440, unit: "min" }, D::Int(240), Seats, Restart, "Stop idle seats", "profiles").only(LINUX_WINDOWS),
@@ -722,6 +726,7 @@ mod tests {
     #[test]
     fn the_seat_defaults_share_one_group() {
         for id in [
+            "seat_limit",
             "steam_prewarm",
             "seat_idle_stop",
             "seat_end_on_game_exit",

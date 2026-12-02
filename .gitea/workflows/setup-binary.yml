@@ -21,7 +21,7 @@ on:
       - crates/install/punktfunk-setup/**
       - crates/host/pf-host-config/**
       - crates/host/pf-paths/**
-      - data/platforms.json
+      - packaging/platforms.json
       - Cargo.lock
       - .gitea/workflows/setup-binary.yml
   pull_request:
@@ -30,7 +30,7 @@ on:
       - crates/install/punktfunk-setup/**
       - crates/host/pf-host-config/**
       - crates/host/pf-paths/**
-      - data/platforms.json
+      - packaging/platforms.json
       - Cargo.lock
       - .gitea/workflows/setup-binary.yml
   workflow_dispatch:

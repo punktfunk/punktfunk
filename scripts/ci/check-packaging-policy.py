@@ -33,7 +33,7 @@ deb, rpm or pacman scriptlet restarts none: the helper does, once the host is un
 The ports a firewall opener opens are the ports the host binds: the constants in pf-host-config's
 listen.rs, pf-seats' model.rs and the host's gamestream/mod.rs, and the console unit's PORT with
 the plugin origin one above it. Each firewalld service, ufw profile and NixOS list opens exactly
-those, and data/platforms.json, the docs' table, states no other.
+those, and packaging/platforms.json, the docs' table, states no other.
 
 Windows PowerShell 5.1 reads a script in the box's ANSI codepage, so the scripts an installer runs
 are ASCII. windows-host.yml's gate names them and runs on a push; this holds the same list on a
@@ -134,7 +134,7 @@ UFW = "packaging/linux/punktfunk.ufw"
 # Tells an open firewall which port its stored rule lacks, by number.
 PORT_HINTS = ["packaging/linux/post-install.sh"]
 # The port table the docs and the website render.
-PLATFORMS = "data/platforms.json"
+PLATFORMS = "packaging/platforms.json"
 # Scripts that tell a moved management port from the default, by the default's number.
 MGMT_DEFAULT = ["packaging/linux/omarchy/punktfunk-omarchy", "scripts/steamdeck/lib.sh"]
 LOCALE_GATE = ".gitea/workflows/windows-host.yml"
@@ -444,7 +444,8 @@ def restart_errors(table, sites, callers):
                      for path, text in callers.items() for u in sorted(restarted(text) & every)]
 
 
-RUST_PORTS = re.compile(r"^pub const (\w+): (?:u16|\[u16; \w+\]) = \[?([\d,\s]+)\]?;", re.M)
+# rustfmt puts a long array on the line after the `=`.
+RUST_PORTS = re.compile(r"^pub const (\w+): (?:u16|\[u16; \w+\]) =\s*\[?([\d,\s]+)\]?;", re.M)
 
 
 def rust_ports(text):
@@ -906,7 +907,7 @@ sudo setcap cap_sys_nice=ep ${WORKER}
         "pub const MGMT_PORT: u16 = 47990;\npub const BROWSER_PORT: u16 = 9778;\n"
         "const PRIVATE_PORT: u16 = 1;\npub const MAX_SEATS: usize = 4;\n"
         "pub const RESERVED_PORTS: [u16; 2] = [CONSOLE_NATIVE_PORT, CONSOLE_MGMT_PORT];\n"
-        "pub const DEFAULT_NATIVE_PORTS: [u16; MAX_SEATS] = [9779, 9780];\n"
+        "pub const DEFAULT_NATIVE_PORTS: [u16; MAX_SEATS] =\n    [9779, 9780];\n"
         "pub const DEFAULT_BROWSER_PORTS: [u16; MAX_SEATS] = [\n    9781,\n    9782,\n];\n"
         "pub const HTTP_PORT: u16 = 47989;\npub const HTTPS_PORT: u16 = 47984;\n"
         "pub const RTSP_PORT: u16 = 48010;\npub const VIDEO_PORT: u16 = 47998;\n"

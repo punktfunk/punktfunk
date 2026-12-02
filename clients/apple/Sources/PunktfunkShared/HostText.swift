@@ -71,6 +71,7 @@ public enum HostText {
     /// rules, so each is spelled out.
     private static let plurals: [String: (Int) -> String] = [
         "apierr_profile_limit": { L10n.apierrProfileLimit(count: $0) },
+        "apierr_seat_limit_reached": { L10n.apierrSeatLimitReached(count: $0) },
         "apierr_unlock_locked_out_device_minutes": { L10n.apierrUnlockLockedOutDeviceMinutes(count: $0) },
         "apierr_unlock_locked_out_device_seconds": { L10n.apierrUnlockLockedOutDeviceSeconds(count: $0) },
         "apierr_unlock_locked_out_password_minutes": { L10n.apierrUnlockLockedOutPasswordMinutes(count: $0) },

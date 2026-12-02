@@ -1669,6 +1669,8 @@
 	"setting_steam_prewarm_hint": "The seats of the most recent players start with the host, so they connect without waiting.",
 	"setting_seat_idle_stop": "Stop an idle seat after",
 	"setting_seat_idle_stop_hint": "An idle seat holds a display and a GPU context. 0 never stops one.",
+	"setting_seat_limit": "Seat limit",
+	"setting_seat_limit_hint": "The most profiles that can have a desktop of their own. Lowering it removes none.",
 	"setting_seat_end_on_game_exit": "End a seat's stream when its game exits",
 	"setting_seat_end_on_game_exit_hint": "Off keeps streaming the seat's desktop.",
 	"setting_seat_max_mode": "Highest mode per seat",

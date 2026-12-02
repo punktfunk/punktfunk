@@ -255,7 +255,7 @@ mod linux {
         (1..=pf_seats::model::MAX_SEATS)
             .map(|n| format!("pf-seat-{n}"))
             .find(|account| seats.iter().all(|s| &s.account != account))
-            .ok_or_else(|| "four seats exist already".into())
+            .ok_or_else(|| "every seat account is taken".into())
     }
 
     fn print_result(result: &CommandResult) -> Result<(), String> {

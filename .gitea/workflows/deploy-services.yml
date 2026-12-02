@@ -52,7 +52,7 @@ jobs:
         run: |
           . scripts/ci/unom1-ssh.sh
           $SSH "$DEST" 'mkdir -p ~/punktfunk-docs'
-          $SCP compose.production.yml "$DEST:punktfunk-docs/"
+          $SCP docs-site/compose.production.yml "$DEST:punktfunk-docs/"
           # The token rides stdin, never the command line. Logged out on every exit path.
           printf '%s' "$REGISTRY_TOKEN" | $SSH "$DEST" 'set -eu
             trap "docker logout git.unom.io >/dev/null 2>&1 || true" EXIT

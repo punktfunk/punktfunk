@@ -62,11 +62,11 @@
 		"effect": "^4.0.1",
 		"@effect/openapi-generator": "4.0.1",
 		"@effect/platform-node": "4.0.1",
-		"@types/bun": "^1.4.2",
+		"@types/bun": "^1.4.5",
 		"bun2nix": "2.1.2",
 		"typescript": "^7.0.2"
 	},
 	"optionalDependencies": {
-		"undici": "^8.12.2"
+		"undici": "^8.14.0"
 	}
 }

@@ -75,7 +75,7 @@ default `pf2`), `PUNKTFUNK_MGMT_PORT` (writes `PUNKTFUNK_MGMT_BIND` to `host.env
   here too and persists across updates.
 - **Services:** `~/.config/systemd/user/punktfunk-host.service` — `scripts/punktfunk-host.service`
   with the Deck's `ExecStart` (`serve`, `+ --open` if chosen; the port is `host.env`'s — the native
-  `punktfunk/1` plane is always on; GameStream follows the console's setting, and `update.sh` moves
+  `punktfunk/2` plane is always on; GameStream follows the console's setting, and `update.sh` moves
   an older unit's `--gamestream` into it) and the session environment in
   `punktfunk-host.service.d/steamdeck.conf`,
   `punktfunk-web.service`, `punktfunk-rebuild-check.service` (post-OS-update self-heal, enabled), and

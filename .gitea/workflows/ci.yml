@@ -749,7 +749,7 @@ jobs:
           fetch-depth: 0
       # OpenAPI snapshot in sync, PUNKTFUNK_* vars in docs still exist, undocumented-var
       # ratchet (baseline: scripts/ci/docs-undocumented-env-baseline.txt), host-cli.md commands
-      # still exist, data/platforms.json parses; the script header lists the rest.
+      # still exist, packaging/platforms.json parses; the script header lists the rest.
       - name: Docs drift gates
         run: sh scripts/ci/check-docs-drift.sh
       # Internal links only: /docs/* page links and their #anchors, relative file links in

@@ -66,7 +66,6 @@ on:
       - '.dockerignore'
       - '.gitea/scripts/reconcile-latest.sh'
       - '.gitea/workflows/docker.yml'
-      - 'compose.production.yml'
     tags: ['v*']
   workflow_dispatch:
 
@@ -365,7 +364,7 @@ jobs:
         run: |
           . scripts/ci/unom1-ssh.sh
           $SSH "$DEST" 'mkdir -p ~/punktfunk-docs'
-          $SCP compose.production.yml "$DEST:punktfunk-docs/"
+          $SCP docs-site/compose.production.yml "$DEST:punktfunk-docs/"
           # The token rides stdin, never the command line. unom-1 faces the internet, so the
           # `write:package` token is logged out on every exit path, not left at rest.
           printf '%s' "$REGISTRY_TOKEN" | $SSH "$DEST" 'set -eu
