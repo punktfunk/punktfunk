@@ -19,7 +19,7 @@ fn dump_console_screens() {
             .unwrap();
         std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
     };
-    let dump = |shell: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
+    let mut dump = |shell: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         // Fixed step = sleep + ~4 ms raster, so two dumps compare independent of load.
         let step = sleep_ms as f64 / 1000.0 + 0.004;
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), step));
@@ -39,13 +39,46 @@ fn dump_console_screens() {
         save(&mut surface, name);
     };
     // A short window, so the rows overflow into both bands.
-    let short = |shell: &mut Shell, name: &str| {
+    let mut short = |shell: &mut Shell, name: &str| {
         let mut surface = skia_safe::surfaces::raster_n32_premul((w, 480)).unwrap();
         for _ in 0..60 {
             shell.render(surface.canvas(), w as u32, 480, &fonts, None, None, &pads);
         }
         save(&mut surface, name);
     };
+    dump_walk(&mut dump, &mut short);
+}
+
+/// The dump's walk at one frame a step, nothing saved: a tab or row that moves fails here, at
+/// the step that lost its target. The sink seats each transition the dump's frames would
+/// settle, and skips the backdrop, whose CPU shader is most of a frame's time.
+#[test]
+fn the_dump_walk_reaches_every_screen() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let frame = |shell: &mut Shell, h: i32, pad: bool| {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, h)).unwrap();
+        let name = pad.then_some("Xbox Wireless Controller");
+        let pref = pad.then_some(GamepadPref::Xbox360);
+        shell.render(surface.canvas(), 1280, h as u32, &fonts, name, pref, &[]);
+        finish_motion(shell);
+    };
+    let mut dump = |shell: &mut Shell, _: usize, sleep_ms: u64, _: &str, pad: bool| {
+        let step = sleep_ms as f64 / 1000.0 + 0.004;
+        shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), step));
+        frame(shell, 800, pad);
+    };
+    crate::textprobe::set_bare(true);
+    dump_walk(&mut dump, &mut |shell, _| frame(shell, 480, false));
+    crate::textprobe::set_bare(false);
+}
+
+/// Every console screen in turn. `dump` takes a shell, a frame count, a sleep per frame, a
+/// name and whether a pad is in hand; `short` draws Settings on a short window. Each step
+/// reaches its screen, row or card by what it is, never by a count of presses.
+fn dump_walk(
+    dump: &mut dyn FnMut(&mut Shell, usize, u64, &str, bool),
+    short: &mut dyn FnMut(&mut Shell, &str),
+) {
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     dump(&mut s, 40, 8, "01-home", true);
     // The focus plate between two tiles, then landed with the sweep on its rim.
