@@ -296,9 +296,9 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
 
 /// `None` app is `sleep infinity`. The wrapper relays `LIBEI_SOCKET`, applies the
 /// nested environment, and runs the launch value as the shell command its source promises.
-/// The WSI layer stays out of gamescope's own Vulkan process. Only a direct flatpak launch sees
-/// gamescope's Wayland socket ([`shape_flatpak_command`]); a nested Steam sees no Wayland at all
-/// ([`steam_runtime_dir_script`]), and everything else gets [`GDK_X11`]. An installed mangoapp
+/// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
+/// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
+/// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
 /// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]). Gamescope and the game write to
 /// [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
 /// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
@@ -375,12 +375,9 @@ pub(super) fn spawn(
         );
     }
     let mut nested_env = wsi.env(hdr);
-    // A flatpak's Wayland socket rides its command; GTK in anything else stays on Xwayland.
-    let flatpak = shape_flatpak_command(&app);
-    if flatpak.is_none() {
-        nested_env.push((GDK_X11.0, GDK_X11.1.to_string()));
-    }
-    let app = flatpak.unwrap_or(app);
+    // GTK stays on Xwayland. A flatpak drops this env; its pin rides its command.
+    nested_env.push((GDK_X11.0, GDK_X11.1.to_string()));
+    let app = shape_flatpak_command(&app).unwrap_or(app);
     let steam_dir = is_steam_launch(&app).then(|| steam_runtime_dir(inst));
     let mut script = nested_wrapper_script(
         &relay,
