@@ -78,7 +78,7 @@ Foreseeable, and assessed below:
 | (2)(i) | No harm to other devices or networks | Risk 12 | `quic/endpoint.rs`, `abr/` | Met |
 | (2)(j) | Limited attack surface | Three listeners by default, the stream port, the management API and the console, plus mDNS discovery. The rest is off until turned on. The management API and the console listen on every interface because devices on the home network are their users. The console refuses addresses from the internet, and the installers offer to keep it on the host machine | `pf-host-config/src/listen.rs`, ports page | Met |
 | (2)(k) | Exploitation mitigation | The host, the drivers and the protocol core are Rust, with CI gates on `unsafe` code. User-mode drivers. The Linux host runs as the user, and the unit that runs before login as a system user with no capabilities. One sandbox per plugin | `scripts/ci/check-unsafe-hygiene.sh`, driver `.inx` files, `sdk/src/sandbox.ts` | Met |
-| (2)(l) | Security logging, with opt-out | Pairing and admission events, connection ceilings and each seat unlock go to the journal, or to rotated files on Windows, and so do the console's sign-in lines. `RUST_LOG` sets the host's level | `native/pairing.rs`, `web/server/util/loginThrottle.ts`, configuration page | Partly. The console's sign-in lines have no off switch |
+| (2)(l) | Security logging, with opt-out | Pairing and admission events, connection ceilings and each seat unlock go to the journal, or to rotated files on Windows, and so do the console's sign-in lines. `RUST_LOG` sets the host's level, and `PUNKTFUNK_UI_SIGNIN_LOG=0` turns the console's lines off | `native/pairing.rs`, `web/server/util/loginThrottle.ts`, configuration page | Met |
 | (2)(m) | Removal of all data and settings | Risk 13 | Uninstall pages | Partly. See Open items |
 
 ## Annex I Part II
@@ -102,6 +102,5 @@ Each needs a change to the product, so each needs the maintainer's decision.
 |---|---|---|---|
 | Automatic security updates | I (2)(c) | Nothing installs a fix without a click | Decide which installs apply a security release by themselves. A package manager or a store already owns that for most of them |
 | Update notice in every app | I (2)(c) | The Windows and Mac apps from a download, and the Android APK, never learn of a newer release | Let each app check the signed feed, as the Linux app does |
-| Off switch for the console's sign-in lines | I (2)(l) | The console always writes them. The Act asks for a way to turn such logging off | One environment variable the console reads |
 | One-step reset | I (2)(b), (m) | Removing the host's data is several manual steps per platform | A `punktfunk-host reset` that removes identity, pairings and passwords |
 | Steam Deck plugin update | II (7) | The plugin's updater trusts a checksum from a manifest that is only protected by HTTPS | Sign the manifest and check it in the frontend, or hand the update to the signed Linux app path |

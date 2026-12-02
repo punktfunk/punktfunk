@@ -7,6 +7,7 @@ import {
 } from "h3";
 import login from "../routes/_auth/login.post";
 import { confirmPassword } from "./confirm";
+import { logWrongPassword } from "./loginThrottle";
 
 beforeAll(async () => {
 	process.env.PUNKTFUNK_UI_PASSWORD_HASH = await Bun.password.hash("hunter2", {
@@ -25,6 +26,20 @@ const confirm = defineEventHandler(async (event) => {
 });
 
 let peer = 0;
+
+test("PUNKTFUNK_UI_SIGNIN_LOG=0 turns the sign-in lines off", () => {
+	const warn = spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		logWrongPassword("10.0.9.1", "console sign-in");
+		expect(warn).toHaveBeenCalledTimes(1);
+		process.env.PUNKTFUNK_UI_SIGNIN_LOG = "0";
+		logWrongPassword("10.0.9.1", "console sign-in");
+		expect(warn).toHaveBeenCalledTimes(1);
+	} finally {
+		delete process.env.PUNKTFUNK_UI_SIGNIN_LOG;
+		warn.mockRestore();
+	}
+});
 
 describe.each([
 	["login", login],
