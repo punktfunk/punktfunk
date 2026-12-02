@@ -287,11 +287,11 @@ impl Shell {
         let rects = match (&hold, self.connect.launching()) {
             (Some(hold), Some(l)) => {
                 self.field_up = hold.appear;
-                // The shelf under the hold holds its decoded poster.
-                let poster = (self.stack.last())
-                    .and_then(crate::screens::Screen::shelf)
-                    .and_then(|lib| lib.poster(&l.host.id));
-                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, hold)
+                // The shelf under the hold holds the title and its decoded poster.
+                let shelf = (self.stack.last()).and_then(crate::screens::Screen::shelf);
+                let poster = shelf.and_then(|lib| lib.poster(&l.host.id));
+                let game = shelf.and_then(|lib| lib.listed(&l.host.id));
+                self.draw_launch_hold(canvas, w, h, k, t, fonts, l, poster, game, hold)
             }
             _ => rects,
         };
@@ -589,10 +589,10 @@ impl Shell {
         rects
     }
 
-    /// The launch hold: the title's poster on the takeover field, its name, store and what
-    /// the host set for it beneath, and `hold`'s word beside a spinner for the wait and its
-    /// key. `appear` fades the copy in; the field starts at `ground`, so one a connect card
-    /// left up never blinks.
+    /// The launch hold: the title's poster on the takeover field, or the face `game`'s tile
+    /// wears without one, its name, store and what the host set for it beneath, and `hold`'s
+    /// word beside a spinner for the wait and its key. `appear` fades the copy in; the field
+    /// starts at `ground`, so one a connect card left up never blinks.
     #[allow(clippy::too_many_arguments)]
     fn draw_launch_hold(
         &self,
@@ -604,6 +604,7 @@ impl Shell {
         fonts: &Fonts,
         l: &Launching,
         poster: Option<&Image>,
+        game: Option<&crate::library::LibraryGame>,
         hold: &Card,
     ) -> Vec<(HintKey, Rect)> {
         #[cfg(test)]
@@ -700,7 +701,7 @@ impl Shell {
                 canvas.restore();
             }
             None => crate::screens::library::art::draw_poster_placeholder(
-                canvas, ui, fonts, None, card, k, 1.0,
+                canvas, ui, fonts, game, card, k, 1.0,
             ),
         }
         canvas.draw_rrect(

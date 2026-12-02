@@ -796,3 +796,23 @@ fn a_press_on_a_tile_fades_its_hold_in() {
     let hold = s.connect.launching().expect("a hold");
     assert_eq!((hold.appear, hold.ground), (0.0, 0.0));
 }
+
+/// A title with no cover arrives in the hold wearing the face its tile wears: the
+/// placeholder draws the title's mark, here its initials, not a blank card.
+#[test]
+fn a_coverless_title_keeps_its_mark_in_the_hold() {
+    let (mut s, _library, _bus) = on_shelf();
+    frame(&mut s);
+    s.start_connect(intent("steam:570"));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    crate::textprobe::begin();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    let runs = crate::textprobe::end();
+    // The overlays draw last, in a pass of their own.
+    let hold = runs.iter().map(|r| r.layer).max().unwrap_or(0);
+    let held = |text: &str| runs.iter().any(|r| r.layer == hold && r.text == text);
+    assert!(held("Dota 2"), "the hold names the title");
+    let mark = crate::library::initials("Dota 2");
+    assert!(held(&mark), "the hold's card shows no mark: {mark}");
+}

@@ -550,6 +550,11 @@ impl LibraryScreen {
             && self.host.local == host.local
     }
 
+    /// Title `id` as this shelf lists it: the launch hold draws its placeholder from it.
+    pub(crate) fn listed(&self, id: &str) -> Option<&LibraryGame> {
+        self.games.iter().find(|g| g.id == id)
+    }
+
     /// A decoded poster, for the launch hold drawn over this shelf ([`Covers::poster`]).
     pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
         self.covers.poster(id)
