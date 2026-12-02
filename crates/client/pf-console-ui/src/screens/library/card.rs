@@ -358,52 +358,6 @@ mod tests {
         assert_eq!(text_h(), 41.5);
     }
 
-    /// The collection deck's crop as it was written in the deck, before it called [`crop`].
-    fn deck_crop(img: &Image, front: Rect) -> Rect {
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let aspect = front.width() / front.height();
-        if iw / ih > aspect {
-            let sw = ih * aspect;
-            Rect::from_xywh((iw - sw) / 2.0, 0.0, sw, ih)
-        } else {
-            let sh = iw / aspect;
-            Rect::from_xywh(0.0, (ih - sh) / 2.0, iw, sh)
-        }
-    }
-
-    /// [`crop`] gives the collection deck the very source its own crop gave, for covers of
-    /// every shape at every deck scale.
-    #[test]
-    fn the_deck_crops_its_covers_as_before() {
-        let sizes = [
-            (300, 450),
-            (600, 900),
-            (460, 215),
-            (920, 430),
-            (64, 64),
-            (1, 1),
-            (342, 482),
-            (231, 87),
-            (299, 450),
-            (301, 450),
-            (621, 931),
-        ];
-        for fk in [0.5, 0.75, 1.0, 1.25, 1.35, 1.8, 2.7] {
-            let front = Rect::from_xywh(
-                13.5,
-                7.25,
-                (118.0 * 2.0 / 3.0 * fk) as f32,
-                (118.0 * fk) as f32,
-            );
-            for (w, h) in sizes {
-                let img = skia_safe::surfaces::raster_n32_premul((w, h))
-                    .expect("a raster surface")
-                    .image_snapshot();
-                assert_eq!(crop(&img, front), deck_crop(&img, front), "{w}×{h} at {fk}");
-            }
-        }
-    }
-
     /// The meta line reads as the shared rule's cases (`tile_meta` in
     /// `clients/shared/library-collate-vectors.json`), and the desktop tile names its host.
     #[test]

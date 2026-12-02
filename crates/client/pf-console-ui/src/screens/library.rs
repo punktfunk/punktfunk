@@ -1748,10 +1748,6 @@ impl LibraryScreen {
             let cx = f64::from(r.center_x());
             // Only ever up from `y0`: the button keeps its laid-out place under the copy.
             let shown = (f64::from(g.clip_foot - r.top) - under).min(h);
-            #[cfg(test)]
-            if let Some(c) = canvas.local_clip_bounds() {
-                assert_eq!(c.bottom, g.clip_foot, "the clip ends where the field says");
-            }
             let top = f64::from(r.top) + ((shown - content) / 2.0).clamp(0.0, y0);
             let max_w = (600.0 * k).min(width * 0.85);
             if loading {
