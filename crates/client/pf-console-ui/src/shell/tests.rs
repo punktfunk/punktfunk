@@ -524,17 +524,7 @@ fn down_from_a_card_lands_on_its_games_and_launches_there() {
             id: "steam:570".into(),
             title: "Dota 2".into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }],
     );
     frame(&mut s);
@@ -566,17 +556,7 @@ fn a_fetch_clears_the_previous_hosts_list() {
             id: "steam:570".into(),
             title: "Dota 2".into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }],
     );
     s.sync();
@@ -717,17 +697,7 @@ fn a_pinned_cards_library_launches_with_its_preset() {
             id: "steam:570".into(),
             title: "Dota 2".into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }],
     );
     // Down past the Desktops band, which arrives focused and launches nothing.
@@ -759,17 +729,7 @@ fn a_primary_tiles_library_leaves_the_preset_to_the_binding() {
             id: "steam:570".into(),
             title: "Dota 2".into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }],
     );
     s.handle_menu(MenuEvent::Confirm);
@@ -1714,16 +1674,8 @@ fn mixed_library(library: &LibraryShared) {
             title: title.into(),
             store: store.into(),
             launcher,
-            icon: String::new(),
             platform: platform.map(str::to_string),
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }
     };
     library.set_games(
@@ -2578,17 +2530,7 @@ fn every_screen_speaks_its_focus() {
         id: "steam:570".into(),
         title: "Dota 2".into(),
         store: "steam".into(),
-        launcher: false,
-        icon: String::new(),
-        platform: None,
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     };
     let prompt = crate::Prompt {
         id: "q".into(),
@@ -2813,17 +2755,7 @@ fn dump_phone_home() {
             ][i]
                 .into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         })
         .collect();
     library.set_games(&library.req(), games);
@@ -3129,17 +3061,8 @@ fn a_toast_clears_the_focused_titles_band() {
         id: "steam:570".into(),
         title: "Dota 2".into(),
         store: "steam".into(),
-        launcher: false,
-        icon: String::new(),
         platform: Some("PC".into()),
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     };
     library.set_games(&library.req(), vec![game]);
     s.show_toast("Dota 2 is hidden for Kid".into());

@@ -55,17 +55,7 @@ fn live_shelf() -> (LibraryScreen, LibraryShared) {
                 id: format!("g{i}"),
                 title: (*t).to_string(),
                 store: "steam".into(),
-                launcher: false,
-                icon: String::new(),
-                platform: None,
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
-                running: false,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             })
             .collect(),
     );
@@ -783,17 +773,7 @@ fn waiting_shelf() -> LibraryScreen {
                 id: format!("g{i}"),
                 title: format!("Game {i}"),
                 store: "steam".into(),
-                launcher: false,
-                icon: String::new(),
-                platform: None,
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
-                running: false,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             })
             .collect(),
     );
@@ -1249,17 +1229,8 @@ fn games(spec: &[(&str, Option<&str>)]) -> Vec<LibraryGame> {
             id: format!("g{i}"),
             title: (*title).to_string(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
             platform: platform.map(str::to_string),
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -1806,14 +1777,8 @@ fn dump_library() {
                     String::new()
                 },
                 platform: (i % 4 == 2).then(|| "PC".to_string()),
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
                 running: i == 1,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             })
             .collect();
         for (i, hours) in [(2, 2), (3, 30), (5, 80)] {

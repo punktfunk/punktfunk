@@ -174,17 +174,7 @@ fn dump_console_screens() {
             id: format!("steam:{i}"),
             title: (*t).to_string(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         })
         .collect(),
     );
@@ -288,15 +278,7 @@ fn dump_console_screens() {
                 } else {
                     String::new()
                 },
-                platform: None,
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
-                running: false,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             })
             .collect();
         list[2].stats = played(2 * 3_600_000);
@@ -587,17 +569,7 @@ fn dump_hide_for_me() {
         id: format!("steam:{i}"),
         title: title.into(),
         store: "steam".into(),
-        launcher: false,
-        icon: String::new(),
-        platform: None,
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     };
     let shelf = [
         "Hades II",
@@ -755,17 +727,8 @@ fn platform_games() -> Vec<crate::library::LibraryGame> {
         id: format!("rom:{i}"),
         title: (*title).to_string(),
         store: "rom-manager".into(),
-        launcher: false,
-        icon: String::new(),
         platform: Some((*platform).to_string()),
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     })
     .collect()
 }
@@ -1227,15 +1190,7 @@ fn store_games() -> Vec<crate::library::LibraryGame> {
         } else {
             String::new()
         },
-        platform: None,
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     };
     let mut games = vec![game("steam:launcher".into(), "Steam", true)];
     games.extend(

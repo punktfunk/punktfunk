@@ -114,21 +114,12 @@ fn a_host_game_override_marks_the_row_it_sets() {
             id: "steam:1091500".into(),
             title: "Cyberpunk 2077".into(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
             overrides: Some(pf_client_core::library::GameOverrides {
                 lines: Some(1080),
                 hdr: Some(false),
                 ..Default::default()
             }),
+            ..Default::default()
         }],
     );
     let hosts = [crate::model::HostRow::fixture("bb", "Desk")];

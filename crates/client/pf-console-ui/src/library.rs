@@ -57,7 +57,7 @@ pub enum LibraryPhase {
     Ready,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LibraryGame {
     pub id: String,
     pub title: String,
@@ -779,16 +779,7 @@ mod tests {
             title: title.to_string(),
             store: "steam".into(),
             launcher,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let shared = LibraryShared::default();
         shared.set_games(
@@ -823,16 +814,7 @@ mod tests {
             title: title.to_string(),
             store: "steam".into(),
             launcher,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let shared = LibraryShared::default();
         shared.set_games(
@@ -890,17 +872,7 @@ mod tests {
             id: format!("steam:{title}"),
             title: title.to_string(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let shared = LibraryShared::default();
         shared.set_games(&shared.req(), vec![g("Celeste"), g("Tunic")]);
@@ -957,17 +929,7 @@ mod tests {
                 id: "steam:Celeste".into(),
                 title: "Celeste".into(),
                 store: "steam".into(),
-                launcher: false,
-                icon: String::new(),
-                platform: None,
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
-                running: false,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             }],
         );
         assert_eq!(shared.status_gen(), 0);
@@ -1015,17 +977,7 @@ mod tests {
             id: format!("steam:{t}"),
             title: t.to_string(),
             store: "steam".into(),
-            launcher: false,
-            icon: String::new(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let shared = LibraryShared::default();
         shared.set_games_cached(&shared.req(), vec![g("Celeste"), g("Tunic")]);
@@ -1068,17 +1020,7 @@ mod tests {
                     id: format!("steam:{t}"),
                     title: (*t).to_string(),
                     store: "steam".into(),
-                    launcher: false,
-                    icon: String::new(),
-                    platform: None,
-                    developer: None,
-                    year: None,
-                    genres: Vec::new(),
-                    stats: None,
-                    running: false,
-                    endable: false,
-                    install: None,
-                    overrides: None,
+                    ..Default::default()
                 })
                 .collect(),
         );
@@ -1155,17 +1097,8 @@ mod tests {
                 id: "steam:Celeste".into(),
                 title: "Celeste".into(),
                 store: "steam".into(),
-                launcher: false,
-                icon: String::new(),
-                platform: None,
-                developer: None,
-                year: None,
-                genres: Vec::new(),
-                stats: None,
                 running: true,
-                endable: false,
-                install: None,
-                overrides: None,
+                ..Default::default()
             }],
         );
         assert_eq!(shared.snapshot().games[0].id, DESKTOP_ID);
@@ -1193,17 +1126,8 @@ mod tests {
                     id: format!("steam:{t}"),
                     title: (*t).to_string(),
                     store: "steam".into(),
-                    launcher: false,
-                    icon: String::new(),
                     platform: Some("PC".into()),
-                    developer: None,
-                    year: None,
-                    genres: Vec::new(),
-                    stats: None,
-                    running: false,
-                    endable: false,
-                    install: None,
-                    overrides: None,
+                    ..Default::default()
                 })
                 .collect(),
         );

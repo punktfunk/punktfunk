@@ -13,16 +13,8 @@ fn game(id: &str, title: &str, launcher: bool) -> LibraryGame {
         title: title.into(),
         store: "steam".into(),
         launcher,
-        icon: String::new(),
         platform: Some("PC".into()),
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     }
 }
 

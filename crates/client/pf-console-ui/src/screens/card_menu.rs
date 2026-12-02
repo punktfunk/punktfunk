@@ -1502,17 +1502,8 @@ mod tests {
             id: "steam:367520".into(),
             title: "Hollow Knight".into(),
             store: "steam".into(),
-            launcher: false,
             icon: "steam".into(),
-            platform: None,
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         }
     }
 

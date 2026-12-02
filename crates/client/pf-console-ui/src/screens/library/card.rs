@@ -415,16 +415,8 @@ mod tests {
             title: "Title".into(),
             store: store.into(),
             launcher,
-            icon: String::new(),
             platform: platform.map(Into::into),
-            developer: None,
-            year: None,
-            genres: Vec::new(),
-            stats: None,
-            running: false,
-            endable: false,
-            install: None,
-            overrides: None,
+            ..Default::default()
         };
         let cases = file["tile_meta"].as_array().unwrap();
         assert!(!cases.is_empty());

@@ -423,17 +423,7 @@ fn game(i: usize, title: &str) -> crate::library::LibraryGame {
         id: format!("steam:{i}"),
         title: title.to_owned(),
         store: "steam".into(),
-        launcher: false,
-        icon: String::new(),
-        platform: None,
-        developer: None,
-        year: None,
-        genres: Vec::new(),
-        stats: None,
-        running: false,
-        endable: false,
-        install: None,
-        overrides: None,
+        ..Default::default()
     }
 }
 
