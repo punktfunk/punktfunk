@@ -808,3 +808,33 @@ fn a_coverless_title_keeps_its_mark_in_the_hold() {
     let mark = crate::library::initials("Dota 2");
     assert!(held(&mark), "the hold's card shows no mark: {mark}");
 }
+
+/// A coverless card's face stops at the card's rounded corners, as a poster's does.
+#[test]
+fn a_coverless_card_keeps_its_rounded_corners_in_the_hold() {
+    let (mut s, _library, _bus) = on_shelf();
+    frame(&mut s);
+    s.start_connect(intent("steam:570"));
+    let hold = s.connect.launching_mut().expect("a hold");
+    (hold.flight.pos, hold.flight.vel, hold.appear) = (1.0, 0.0, 1.0);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+    let card = crate::shell::overlays::hold_cover_for_test(1280.0, 800.0, 1.0);
+    let px = surface.peek_pixels().unwrap();
+    let at = |x: f32, y: f32| px.get_color((x as i32, y as i32));
+    let face = at(card.left + 24.0, card.top + 24.0);
+    assert_eq!(
+        face,
+        at(card.right - 24.0, card.bottom - 24.0),
+        "the card's face"
+    );
+    for (x, y) in [
+        (card.left + 1.5, card.top + 1.5),
+        (card.right - 1.5, card.top + 1.5),
+        (card.left + 1.5, card.bottom - 1.5),
+        (card.right - 1.5, card.bottom - 1.5),
+    ] {
+        assert_ne!(at(x, y), face, "the face fills the corner at {x}, {y}");
+    }
+}

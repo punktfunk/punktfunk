@@ -677,10 +677,11 @@ impl Shell {
             RRect::new_rect_xy(card.with_offset((0.0, (12.0 * k) as f32)), corner, corner),
             &shadow,
         );
+        // A poster and the coverless face both stop at the card's rounded corners.
+        canvas.save();
+        canvas.clip_rrect(RRect::new_rect_xy(card, corner, corner), None, true);
         match poster {
             Some(img) => {
-                canvas.save();
-                canvas.clip_rrect(RRect::new_rect_xy(card, corner, corner), None, true);
                 // Cover-fit: crop the source to the card's aspect, centred.
                 let (iw, ih) = (f64::from(img.width()), f64::from(img.height()));
                 let scale = (cw / iw).max(ch / ih);
@@ -698,12 +699,12 @@ impl Shell {
                     crate::theme::art_sampling(),
                     &fill(ui.fg(1.0)),
                 );
-                canvas.restore();
             }
             None => crate::screens::library::art::draw_poster_placeholder(
                 canvas, ui, fonts, game, card, k, 1.0,
             ),
         }
+        canvas.restore();
         canvas.draw_rrect(
             RRect::new_rect_xy(card, corner, corner),
             &crate::theme::stroke(ui.fg(0.14), k.max(1.0) as f32),
@@ -875,6 +876,18 @@ struct LaunchLayout {
     col_y: f64,
     dw: f64,
     title_h: f64,
+}
+
+/// Where the hold's cover settles in a `w` by `h` landscape window.
+#[cfg(test)]
+pub(super) fn hold_cover_for_test(w: f64, h: f64, k: f64) -> Rect {
+    let lay = launch_layout(w, h, k, 0.0, |_| 0.0);
+    Rect::from_xywh(
+        lay.cover_x as f32,
+        lay.cover_y as f32,
+        lay.cw as f32,
+        lay.ch as f32,
+    )
 }
 
 /// Landscape: a 2:3 cover and a text column beside it, one centred pair. Portrait, or a
