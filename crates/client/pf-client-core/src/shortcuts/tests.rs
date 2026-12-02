@@ -194,6 +194,24 @@ fn engine_vectors() {
     }
 }
 
+/// A PlayStation shape button is named by a message, so it reads in the player's language.
+/// A lettered button is its letter in every language.
+#[test]
+fn a_shape_button_is_named_in_the_players_language() {
+    let chords = |c| {
+        let pad = pf_l10n::with_language("en-XA", || groups(c, true).pop().unwrap());
+        let keys = pad.items.into_iter().filter_map(|i| match i.keys {
+            Keys(k) => Some(k),
+            _ => None,
+        });
+        keys.collect::<Vec<_>>()
+    };
+    let ps5 = chords(Client::Ps5);
+    assert!(ps5.iter().any(|k| k.starts_with("Touchpad + [")), "{ps5:?}");
+    let desktop = chords(Client::Desktop);
+    assert!(desktop.contains(&"Select + A"), "{desktop:?}");
+}
+
 /// Every client lists its dial chord and its exit chord; the PS5's use the touchpad for Select.
 #[test]
 fn every_client_lists_the_controller_chords() {

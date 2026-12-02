@@ -422,14 +422,15 @@ fn face_letter(face: Face, style: GlyphStyle) -> &'static str {
 
 /// What a sentence calls `key` in `style`: the letter or shape on a pad, the keycap or the
 /// remote key the hint bar draws. A remote has no X or Y, so those keep the pad's letter.
-/// A direction or the shoulder pair is no one button and names none.
+/// A direction or the shoulder pair is no one button and names none. A shape's name is a
+/// word, so it is a message.
 pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
     match resolved(key, style).or_else(|| resolved(key, GlyphStyle::Letters)) {
         Some(Resolved::Badge(face)) if style == GlyphStyle::Shapes => match face {
-            Face::A => "Cross",
-            Face::B => "Circle",
-            Face::X => "Square",
-            Face::Y => "Triangle",
+            Face::A => pf_l10n::client::pad_button_cross(),
+            Face::B => pf_l10n::client::pad_button_circle(),
+            Face::X => pf_l10n::client::pad_button_square(),
+            Face::Y => pf_l10n::client::pad_button_triangle(),
         },
         Some(Resolved::Badge(face)) => face_letter(face, style),
         Some(Resolved::Ok) => "OK",
@@ -840,6 +841,14 @@ mod tests {
             pieces(Press::Gesture(tap), GlyphStyle::Remote),
             [Piece::Glyph(HintKey::Key("Three-finger tap"))]
         );
+    }
+
+    /// A PlayStation shape button is named by a message; a lettered button is its letter.
+    #[test]
+    fn a_shape_button_reads_the_pseudo_language() {
+        let name = |style| pf_l10n::with_language("en-XA", || button_name(HintKey::Confirm, style));
+        assert!(name(GlyphStyle::Shapes).starts_with('['));
+        assert_eq!(name(GlyphStyle::Letters), "A");
     }
 
     /// The words around the badges are the message's, wherever it puts its placeholders.
