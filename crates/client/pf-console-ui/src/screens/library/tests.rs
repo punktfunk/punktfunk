@@ -1593,6 +1593,42 @@ fn screens_on_one_host_share_a_cover() {
     assert!(!second.covers.decoder.pending("g0"));
 }
 
+/// The coverflow says what the grid says about a title's files: a title that is not
+/// installed wears the files badge on its cover, and one that is installed wears none.
+#[test]
+fn the_shelf_badges_a_title_that_is_not_installed() {
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    let missing = pf_client_core::library::TitleInstall {
+        state: "missing".into(),
+        size_bytes: Some(26_000_000_000),
+        free_bytes: None,
+    };
+    let mut list = games(&[("Alpha", None), ("Bravo", None)]);
+    list[1].install = Some(missing.clone().into());
+    library.set_games(&library.req(), list);
+    let mut s = LibraryScreen::new(&host());
+    s.all_titles();
+    s.sync(&library);
+    s.entrance_armed = true;
+    let mut settings = shelf_settings();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
+    crate::textprobe::begin();
+    for _ in 0..30 {
+        let mut ctx = Ctx::test(&mut settings, &library);
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+    }
+    let runs = crate::textprobe::end();
+    let mark = crate::library::initials("Bravo");
+    assert!(runs.iter().any(|r| r.text == mark), "the shelf drew Bravo");
+    let badge = pf_client_core::library::TileBadge::for_title(Some(&missing), None);
+    let badge = badge.expect("a title not installed has a badge").text;
+    let drawn = runs.iter().filter(|r| r.text == badge).count();
+    assert!(drawn > 0, "no files badge on the shelf");
+}
+
 /// The decoder has room for [`DECODE_QUEUE`] covers and then none until some finish, so a
 /// scroll's covers wait behind a bounded queue and not behind every cover it passed.
 #[test]

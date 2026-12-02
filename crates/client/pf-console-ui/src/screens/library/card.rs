@@ -164,7 +164,7 @@ pub(super) fn paint_badges(
 
 /// The running badge in `rect`'s top-right. Fixed green on every palette; `alpha` is the
 /// cover's.
-pub(super) fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
+fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
     let label = pf_l10n::client::lib_badge_running();
     let size = 11.0 * k;
     let tw = f64::from(fonts.measure(label, W::SemiBold, size));

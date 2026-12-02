@@ -1620,7 +1620,8 @@ impl LibraryScreen {
         el
     }
 
-    /// One shelf cover through its transform, `origin` the strip's top-left on screen.
+    /// One shelf cover and its badges through its transform, `origin` the strip's top-left
+    /// on screen.
     fn paint_shelf_cover(
         &self,
         canvas: &Canvas,
@@ -1677,10 +1678,8 @@ impl LibraryScreen {
             }
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
-        // The cover's alpha, so a neighbour's badge fades with it.
-        if game.running {
-            card::running_badge(canvas, fonts, crect, k, alpha);
-        }
+        // The grid card's badges, at the cover's alpha, so a neighbour's badge fades with it.
+        card::paint_badges(canvas, fonts, game, crect, k, alpha);
         let hair = (k as f32).max(1.0);
         canvas.draw_rrect(
             rr.with_inset((hair / 2.0, hair / 2.0)),
