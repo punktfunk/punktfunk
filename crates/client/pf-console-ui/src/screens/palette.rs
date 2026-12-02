@@ -71,6 +71,11 @@ impl PaletteScreen {
             None => Some(MenuPulse::Boundary),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn focused_for_test(&self) -> &'static Palette {
+        &PALETTES[self.cursor]
+    }
 }
 
 impl ScreenView for PaletteScreen {

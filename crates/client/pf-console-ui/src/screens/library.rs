@@ -228,6 +228,21 @@ struct Hidden {
 const HIDDEN_ALPHA: f32 = 0.45;
 const HIDDEN_FOCUS_ALPHA: f32 = 0.8;
 
+/// What the D-pad stands on, as a test in another module names it.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// A sort or view pill.
+    Pill,
+    HostPill,
+    Customize,
+    Band(crate::library::Section),
+    /// The field, on the title with this id.
+    Title(String),
+    /// Anything else, such as the hidden titles' chip.
+    Other,
+}
+
 impl LibraryScreen {
     pub(crate) fn new(host: &HostRow) -> LibraryScreen {
         LibraryScreen {
@@ -578,6 +593,22 @@ impl LibraryScreen {
     #[cfg(test)]
     pub(crate) fn len_for_test(&self) -> usize {
         self.len()
+    }
+
+    /// What the D-pad stands on, for tests in another module, which cannot reach the zone.
+    #[cfg(test)]
+    pub(crate) fn spot_for_test(&self, ctx: &Ctx) -> Spot {
+        match self.zone {
+            Zone::Bar(_) => Spot::Pill,
+            Zone::Chip(0) => Spot::HostPill,
+            // The chip after the host pill is Customize (`games::CHIPS`).
+            Zone::Chip(1) => Spot::Customize,
+            Zone::Band { band, .. } => {
+                (self.bands(ctx).0.get(band)).map_or(Spot::Other, |b| Spot::Band(b.section))
+            }
+            Zone::Grid => (self.focused()).map_or(Spot::Other, |g| Spot::Title(g.id.clone())),
+            Zone::Chip(_) | Zone::State => Spot::Other,
+        }
     }
 
     /// One collated group. Call before first render so the whole library never flashes.

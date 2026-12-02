@@ -1,4 +1,7 @@
 use super::*;
+use crate::library::Section as LibrarySection;
+use crate::screens::library::Spot;
+use crate::screens::settings::rows::{RowId, Section};
 
 /// Ignored eyeball dump. `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored dump`.
 /// CPU raster: SkSL aurora, layers, and text run without a GPU.
@@ -9,6 +12,13 @@ fn dump_console_screens() {
     let fonts = crate::theme::build_fonts().unwrap();
     let (w, h) = (1280, 800);
     let pads: Vec<PadInfo> = Vec::new();
+    let save = |surface: &mut skia_safe::Surface, name: &str| {
+        let png = surface
+            .image_snapshot()
+            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
+            .unwrap();
+        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+    };
     let dump = |shell: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         // Fixed step = sleep + ~4 ms raster, so two dumps compare independent of load.
         let step = sleep_ms as f64 / 1000.0 + 0.004;
@@ -26,34 +36,39 @@ fn dump_console_screens() {
             );
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        save(&mut surface, name);
     };
-
+    // A short window, so the rows overflow into both bands.
+    let short = |shell: &mut Shell, name: &str| {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((w, 480)).unwrap();
+        for _ in 0..60 {
+            shell.render(surface.canvas(), w as u32, 480, &fonts, None, None, &pads);
+        }
+        save(&mut surface, name);
+    };
     let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
     dump(&mut s, 40, 8, "01-home", true);
     // The focus plate between two tiles, then landed with the sweep on its rim.
-    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    focus_tile(&mut s, Some("bb22"));
     dump(&mut s, 6, 8, "01c-home-plate-travel", true);
     dump(&mut s, 44, 8, "01d-home-plate-sweep", true);
-    s.handle_menu(MenuEvent::Move(MenuDir::Left));
+    focus_tile(&mut s, Some("aa11"));
     dump(&mut s, 40, 8, "_settle-plate", true);
 
     // Y on the focused saved tile. Eyeball with 01-home: that frame carries the Options hint.
     s.handle_menu(MenuEvent::Secondary);
     dump(&mut s, 40, 8, "01b-host-options", true);
-    for _ in 0..3 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    }
+    press_until(&mut s, MenuEvent::Move(MenuDir::Down), "Details", |s| {
+        let (ctx, top) = s.ctx_and_top();
+        matches!(top, Screen::CardMenu(m) if m.on_details_for_test(&ctx))
+    });
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "01f-host-details", true);
     s.handle_menu(MenuEvent::Back);
     dump(&mut s, 20, 8, "_settle0", true);
     // Up from the row: the plate on the Hosts pill.
     s.handle_menu(MenuEvent::Move(MenuDir::Up));
+    assert!(s.strip_focus, "Up from the row reaches the Hosts pill");
     dump(&mut s, 40, 8, "01e-strip", true);
     s.handle_menu(MenuEvent::Move(MenuDir::Down));
     dump(&mut s, 20, 8, "_settle-strip", true);
@@ -63,24 +78,19 @@ fn dump_console_screens() {
     dump(&mut s, 3, 25, "02-transition", true);
     dump(&mut s, 40, 8, "03-settings", true);
 
-    // Interface tab leads with Background. Palettes are set by id, not Confirm counts,
-    // so reordering the table cannot shoot the wrong one. Accent, ink and scrim move
-    // together: pale palettes need dark text on them.
-    for _ in 0..5 {
-        next_section(&mut s);
-    }
+    // Palettes are set by id, not Confirm counts, so reordering the table cannot shoot the
+    // wrong one. Accent, ink and scrim move together: pale palettes need dark text on them.
+    focus_row(&mut s, Section::General, RowId::Palette);
     // Confirm on Background: the cards. A pick recolours the field behind them.
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03d-background", true);
-    for _ in 0..2 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    }
+    let right = MenuEvent::Move(MenuDir::Right);
+    focus_palette(&mut s, right, "the Void card", |p| p.id == "void");
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03e-background-pick", true);
-    // Five rows down at four across lands on a pale card: ink and scrims flip live.
-    for _ in 0..5 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    }
+    // Down onto a pale card: ink and scrims flip live.
+    let down = MenuEvent::Move(MenuDir::Down);
+    focus_palette(&mut s, down, "a pale card", |p| p.light);
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03f-background-pale", true);
     s.handle_menu(MenuEvent::Back);
@@ -93,33 +103,10 @@ fn dump_console_screens() {
     }
     // Deep in the longest section: the rows run on under the strips, blurring as they go.
     s.settings.ui_palette = "violet".to_string();
-    for _ in 0..12 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Down));
-    }
-    // A short window, so the rows overflow into both bands.
-    let mut short = skia_safe::surfaces::raster_n32_premul((w, 480)).unwrap();
-    for _ in 0..60 {
-        s.render(short.canvas(), w as u32, 480, &fonts, None, None, &pads);
-    }
-    let png = short
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap();
-    std::fs::write(format!("{dir}/03b-settings-blur.png"), png.as_bytes()).unwrap();
-    for _ in 0..6 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Up));
-    }
-    for _ in 0..60 {
-        s.render(short.canvas(), w as u32, 480, &fonts, None, None, &pads);
-    }
-    let png = short
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap();
-    std::fs::write(format!("{dir}/03c-settings-blur-mid.png"), png.as_bytes()).unwrap();
-    for _ in 5..crate::screens::settings::rows::TAB_COUNT {
-        next_section(&mut s);
-    }
+    focus_row(&mut s, Section::General, RowId::ResetSettings);
+    short(&mut s, "03b-settings-blur");
+    focus_row(&mut s, Section::General, RowId::ReduceMotion);
+    short(&mut s, "03c-settings-blur-mid");
     // Home at full contrast under a few palettes: the backdrop's loudest form.
     s.switch_tab(Tab::Hosts);
     dump(&mut s, 20, 8, "_settle", true);
@@ -129,15 +116,13 @@ fn dump_console_screens() {
     }
     s.settings.ui_palette = "violet".to_string();
     dump(&mut s, 20, 8, "_settle2", true);
-    s.handle_menu(MenuEvent::Tertiary); // back into Settings for the scenes below
+    s.handle_menu(MenuEvent::Tertiary);
     dump(&mut s, 20, 8, "_settle3", true);
 
     // Add Host with the keyboard tray; no pad so the glyphs are keyboard-style.
     s.switch_tab(Tab::Hosts);
     dump(&mut s, 40, 8, "_back", true);
-    for _ in 0..3 {
-        s.handle_menu(MenuEvent::Move(MenuDir::Right));
-    }
+    focus_tile(&mut s, None);
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "04-addhost", false);
     s.handle_menu(MenuEvent::Confirm); // open the Name keyboard
@@ -153,7 +138,7 @@ fn dump_console_screens() {
     s.handle_menu(MenuEvent::Back); // close keyboard
     s.handle_menu(MenuEvent::Back); // leave add-host
     dump(&mut s, 40, 8, "_back2", true);
-    s.handle_menu(MenuEvent::Move(MenuDir::Left)); // onto "steambox"
+    focus_tile(&mut s, Some("10.0.0.30:9777"));
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "06-pair", true);
 
@@ -186,7 +171,13 @@ fn dump_console_screens() {
         let bus7 = ConsoleBus::default();
         let mut s7 = Shell::new(console7, library.clone(), bus7, test_options(), home).unwrap();
         dump(&mut s7, 80, 8, "01g-home-games", true);
-        s7.handle_menu(MenuEvent::Move(MenuDir::Down));
+        let down = MenuEvent::Move(MenuDir::Down);
+        press_until(
+            &mut s7,
+            down,
+            "the games under the row",
+            |s| matches!(s.stack.last(), Some(Screen::Home(h)) if h.shelf().is_some()),
+        );
         dump(&mut s7, 40, 8, "01h-home-games-focus", true);
     }
 
@@ -209,21 +200,35 @@ fn dump_console_screens() {
         shell.settings.library_view = "shelf".into();
         shell
     };
-    let mut s2 = shelf_shell();
-    s2.handle_menu(MenuEvent::Move(MenuDir::Right));
-    s2.handle_menu(MenuEvent::Move(MenuDir::Right));
+    let (up, down, right) = (
+        MenuEvent::Move(MenuDir::Up),
+        MenuEvent::Move(MenuDir::Down),
+        MenuEvent::Move(MenuDir::Right),
+    );
+    let cover = |id: &str| Spot::Title(id.to_string());
+    let in_field = |p: &Spot| matches!(p, Spot::Title(_));
     // 80 frames, not 40: no art means the 400 ms art-wait deadline, and 40×8 ms can
-    // finish inside it and dump the spinner as the coverflow.
-    dump(&mut s2, 80, 8, "07-library", true);
+    // finish inside it and dump the spinner as the coverflow. Focus arrives on Desktops.
+    let mut s2 = shelf_shell();
+    dump(&mut s2, 80, 8, "_07-settle", true);
+    on_shelf(&mut s2, down, "the coverflow", in_field);
+    on_shelf(&mut s2, right, "Hollow Knight", |p| *p == cover("steam:2"));
+    dump(&mut s2, 40, 8, "07-library", true);
 
     // The launch hold, mid-flight and settled. Confirm on a settled shelf raises it, so
     // these two frames are the cover leaving its tile and the screen it lands on — the
     // one sequence a still cannot show by itself.
     {
         let mut s5 = shelf_shell();
-        s5.handle_menu(MenuEvent::Move(MenuDir::Right));
+        dump(&mut s5, 80, 8, "_07d-arrive", true);
+        on_shelf(&mut s5, down, "the coverflow", in_field);
+        on_shelf(&mut s5, right, "Elden Ring", |p| *p == cover("steam:1"));
         dump(&mut s5, 80, 8, "_07d-settle", true);
         s5.handle_menu(MenuEvent::Confirm);
+        assert!(
+            s5.holds_stream(),
+            "Confirm on Elden Ring raises the launch hold"
+        );
         // ~90 ms in: the spring is a third of the way over and a third of the way round.
         dump(&mut s5, 3, 30, "07d-launch-hold-flight", true);
         dump(&mut s5, 40, 16, "07e-launch-hold", true);
@@ -241,7 +246,7 @@ fn dump_console_screens() {
         s4.settings.ui_palette = palette.to_string();
         // Settle the shelf first (same 400 ms art-wait). Up before the field exists is swallowed.
         dump(&mut s4, 80, 8, "_07c-settle", true);
-        s4.handle_menu(MenuEvent::Move(MenuDir::Up));
+        on_shelf(&mut s4, up, "the sort and view pills", |p| *p == Spot::Pill);
         dump(&mut s4, 20, 8, name, true);
     }
 
@@ -299,22 +304,41 @@ fn dump_console_screens() {
         .unwrap();
         crate::library::toggle_favorite(&mut s6.settings, &hosts()[0].fp_hex, "steam:4");
         dump(&mut s6, 80, 8, "_07g-settle", true);
-        s6.handle_menu(MenuEvent::Move(MenuDir::Down)); // Recently played
+        let recent = Spot::Band(LibrarySection::Recent);
+        on_shelf(&mut s6, down, "Recently played", |p| *p == recent);
         dump(&mut s6, 40, 8, "07g-games-tab", true);
-        s6.handle_menu(MenuEvent::Move(MenuDir::Up));
-        s6.handle_menu(MenuEvent::Move(MenuDir::Up)); // the chips
-        s6.handle_menu(MenuEvent::Move(MenuDir::Right)); // past the host pill, to Customize
+        on_shelf(&mut s6, up, "the host pill", |p| *p == Spot::HostPill);
+        on_shelf(&mut s6, right, "Customize", |p| *p == Spot::Customize);
         s6.handle_menu(MenuEvent::Confirm);
         finish_motion(&mut s6);
-        s6.handle_menu(MenuEvent::Move(MenuDir::Down));
-        s6.handle_menu(MenuEvent::Confirm); // pick up Recently played
+        // Customize lists the sections in the stored order.
+        let at = (crate::library::sections(&s6.settings.library_sections).iter())
+            .position(|(section, _)| *section == LibrarySection::Recent)
+            .expect("Customize lists Recently played");
+        let cursor = |s: &Shell| match s.stack.last() {
+            Some(Screen::Customize(c)) => c.list().map(|l| l.cursor),
+            _ => None,
+        };
+        press_until(&mut s6, down, "Recently played in Customize", |s| {
+            cursor(s) == Some(at)
+        });
+        s6.handle_menu(MenuEvent::Confirm); // pick it up
         dump(&mut s6, 40, 8, "07h-customize", true);
     }
 
-    // `adopt_art` is a one-shot at the Y press: push art and give the shelf frames to
-    // decode it first, or every tile is a monogram. Art-before-list is also what the
-    // fake-library hook does, which masks the entrance defect — these scenes are about
-    // the collection tile, not the entrance.
+    // Covers are shared across screens by host and title, so this scene runs before any scene
+    // pushes art. Nothing decoded: ghost slots and the monogram badge, as art-less ROM entries
+    // always look. Pale, where a badge with a hard-coded color loses its initials.
+    let collections = Spot::Band(LibrarySection::Collections);
+    {
+        let (mut s3, _c3, _l3) = collections_shell_no_art();
+        s3.settings.ui_palette = "sky".to_string();
+        dump(&mut s3, 12, 8, "_noart-settle", true);
+        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
+        dump(&mut s3, 40, 8, "07b-collections-noart", true);
+    }
+    // Art goes in before the list, as the fake-library hook does, and the settle frames
+    // decode it: these scenes are about the collection tile, not the entrance.
     for (name, palette) in [
         ("07b-collections", "violet"),
         ("07b-collections-sky", "sky"),
@@ -322,17 +346,8 @@ fn dump_console_screens() {
         let (mut s3, _c3, _l3) = collections_shell();
         s3.settings.ui_palette = palette.to_string();
         dump(&mut s3, 12, 8, &format!("_{name}-decode"), true);
-        s3.handle_menu(MenuEvent::Secondary);
+        on_shelf(&mut s3, down, "Collections", |p| *p == collections);
         dump(&mut s3, 40, 8, name, true);
-    }
-    // Nothing decoded: ghost slots and the monogram badge — the permanent look of
-    // art-less ROM entries. Pale, where a hardcoded face strands its initials.
-    {
-        let (mut s3, _c3, _l3) = collections_shell_no_art();
-        s3.settings.ui_palette = "sky".to_string();
-        dump(&mut s3, 12, 8, "_noart-settle", true);
-        s3.handle_menu(MenuEvent::Secondary);
-        dump(&mut s3, 40, 8, "07b-collections-noart", true);
     }
 
     console.set_wake(Some(WakeStatus {
@@ -365,13 +380,96 @@ fn dump_console_screens() {
     dump(&mut s, 10, 8, "10-toast", true);
 
     // Android + keys: OK/↩ badges, section pointer, hidden Y/X, remote chip. Platform
-    // flip is legends-only; the stack was built desktop.
+    // flip is legends-only; the stack was built desktop. Back leaves pairing for the row.
+    s.handle_menu(MenuEvent::Back);
     dump(&mut s, 30, 8, "_remote-settle", true);
+    assert!(
+        matches!(s.stack.as_slice(), [Screen::Home(_)]),
+        "Back from pairing reaches the host row"
+    );
     s.device.platform = crate::platform::Platform::Android;
     s.note_input_source(crate::console::InputSource::Keys);
     dump(&mut s, 40, 8, "11-home-remote", false);
     s.handle_menu(MenuEvent::Tertiary);
+    assert_eq!(s.tab, Tab::Settings, "X on the host row opens Settings");
     dump(&mut s, 40, 8, "11b-settings-remote", false);
+}
+
+/// Walks the home row to the tile `key` names, or to Add Host for `None`.
+fn focus_tile(s: &mut Shell, key: Option<&str>) {
+    let place = |s: &Shell, k: Option<&str>| {
+        (k.and_then(|k| s.hosts.iter().position(|h| h.key == k))).unwrap_or(s.hosts.len())
+    };
+    let focused = match s.stack.last() {
+        Some(Screen::Home(h)) => h.focused_key().map(str::to_owned),
+        _ => None,
+    };
+    let dir = if place(s, key) > place(s, focused.as_deref()) {
+        MenuDir::Right
+    } else {
+        MenuDir::Left
+    };
+    let target = key.unwrap_or("the Add Host tile");
+    press_until(s, MenuEvent::Move(dir), target, |s| match s.stack.last() {
+        Some(Screen::Home(h)) => {
+            key.map_or(h.on_add_tile_for_test(), |k| h.focused_key() == Some(k))
+        }
+        _ => false,
+    });
+}
+
+/// Walks Settings to row `id` of `section`, through the section strip when another shows.
+fn focus_row(s: &mut Shell, section: Section, id: RowId) {
+    let showing = |s: &Shell| match s.stack.last() {
+        Some(Screen::Settings(st)) => st.section_for_test() == section,
+        _ => false,
+    };
+    for _ in 0..crate::screens::settings::rows::TAB_COUNT {
+        if showing(s) {
+            break;
+        }
+        next_section(s);
+    }
+    assert!(showing(s), "Settings never showed {section:?}");
+    let (ctx, top) = s.ctx_and_top();
+    let Screen::Settings(st) = top else {
+        unreachable!("Settings is on top")
+    };
+    let row = (st.row_index_for_test(&ctx, id))
+        .unwrap_or_else(|| panic!("{section:?} shows no {id:?} row"));
+    let at = |s: &Shell| match s.stack.last() {
+        Some(Screen::Settings(st)) => st.list().map(|l| l.cursor),
+        _ => None,
+    };
+    let dir = if Some(row) > at(s) {
+        MenuDir::Down
+    } else {
+        MenuDir::Up
+    };
+    press_until(s, MenuEvent::Move(dir), &format!("the {id:?} row"), |s| {
+        at(s) == Some(row)
+    });
+}
+
+/// Presses `ev` on the background cards until the focused one is what `want` accepts.
+fn focus_palette(
+    s: &mut Shell,
+    ev: MenuEvent,
+    target: &str,
+    want: impl Fn(&crate::palette::Palette) -> bool,
+) {
+    press_until(s, ev, target, |s| match s.stack.last() {
+        Some(Screen::Palette(p)) => want(p.focused_for_test()),
+        _ => false,
+    });
+}
+
+/// Presses `ev` until the shelf on top stands on what `want` accepts.
+fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> bool) {
+    press_until(s, ev, target, |s| {
+        let (ctx, top) = s.ctx_and_top();
+        matches!(top, Screen::Library(l) if want(&l.spot_for_test(&ctx)))
+    });
 }
 
 /// The profile picker and the saved pick's face on the host card.

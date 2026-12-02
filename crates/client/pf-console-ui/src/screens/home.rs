@@ -395,6 +395,11 @@ impl HomeScreen {
             .map(String::as_str)
     }
 
+    #[cfg(test)]
+    pub(crate) fn on_add_tile_for_test(&self) -> bool {
+        self.focused_key() == Some(ADD_KEY)
+    }
+
     fn slot<'h>(&self, hosts: &'h [HostRow]) -> Slot<'h> {
         slot_at(self.cursor.max(0) as usize, hosts)
     }

@@ -300,6 +300,17 @@ impl SettingsScreen {
         self.list.row_rect(i)
     }
 
+    #[cfg(test)]
+    pub(crate) fn section_for_test(&self) -> Section {
+        TABS[self.tab].0
+    }
+
+    /// Where row `id` stands in the section on show.
+    #[cfg(test)]
+    pub(crate) fn row_index_for_test(&self, ctx: &Ctx, id: RowId) -> Option<usize> {
+        self.row_ids(ctx).iter().position(|r| *r == id)
+    }
+
     fn switch_tab(&mut self, delta: i32, ctx: &Ctx) -> Option<MenuPulse> {
         let n = TABS.len() as i32;
         self.show_tab((self.tab as i32 + delta).rem_euclid(n) as usize, ctx)

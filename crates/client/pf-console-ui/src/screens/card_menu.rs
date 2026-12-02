@@ -2885,4 +2885,12 @@ mod tests {
         run_action(&mut s, Action::Unpair, &mut fx);
         assert_eq!(fx.cmds, vec![ConsoleCmd::UnpairHost { key: "aa".into() }]);
     }
+
+    impl CardMenu {
+        /// The focused row opens the host's details. For tests in another module.
+        pub(crate) fn on_details_for_test(&self, ctx: &Ctx) -> bool {
+            let actions = self.actions(ctx.store, ctx.profiles, ctx.device);
+            actions.get(self.list.cursor) == Some(&Action::Details)
+        }
+    }
 }
