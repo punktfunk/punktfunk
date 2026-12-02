@@ -49,7 +49,6 @@ MANIFEST (crate version — SPDX license — source)
   anstyle-wincon 3.0.11 — MIT OR Apache-2.0 — https://github.com/rust-cli/anstyle.git
   anyhow 1.0.105 — MIT OR Apache-2.0 — https://github.com/dtolnay/anyhow
   arc-swap 1.9.5 — MIT OR Apache-2.0 — https://github.com/vorner/arc-swap
-  arrayvec 0.7.9 — MIT OR Apache-2.0 — https://github.com/bluss/arrayvec
   ash 0.38.0+1.3.281 — MIT OR Apache-2.0 — https://github.com/ash-rs/ash
   ashpd 0.13.13 — MIT — https://github.com/bilelmoussaoui/ashpd
   asn1-rs 0.7.2 — MIT OR Apache-2.0 — https://github.com/rusticata/asn1-rs.git
@@ -308,11 +307,8 @@ MANIFEST (crate version — SPDX license — source)
   iso7816-tlv 0.4.4 — ISC — https://github.com/jkowalsk/iso7816-tlv
   itertools 0.13.0 — MIT OR Apache-2.0 — https://github.com/rust-itertools/itertools
   itoa 1.0.19 — MIT OR Apache-2.0 — https://github.com/dtolnay/itoa
-  jiff 0.2.46 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
   jiff 1.0.3 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
-  jiff-core 0.1.8 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
   jiff-core 1.0.2 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
-  jiff-static 0.2.46 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
   jiff-static 1.0.3 — Unlicense OR MIT — https://github.com/BurntSushi/jiff
   jni 0.22.4 — MIT OR Apache-2.0 — https://github.com/jni-rs/jni-rs
   jni-macros 0.22.4 — MIT OR Apache-2.0 — https://github.com/jni-rs/jni-rs
@@ -339,6 +335,7 @@ MANIFEST (crate version — SPDX license — source)
   linux-raw-sys 0.12.1 — Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT — https://github.com/sunfishcode/linux-raw-sys
   litemap 0.8.3 — Unicode-3.0 — https://github.com/unicode-org/icu4x
   lock_api 0.4.14 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
+  lock_api 0.5.0 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
   log 0.4.35 — MIT OR Apache-2.0 — https://github.com/rust-lang/log
   lru-slab 0.1.3 — MIT OR Apache-2.0 OR Zlib — https://github.com/Ralith/lru-slab
   lzma-rust2 0.21.0 — Apache-2.0 — https://github.com/hasenbanck/lzma-rust2/
@@ -351,7 +348,7 @@ MANIFEST (crate version — SPDX license — source)
   md-5 0.10.6 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes
   md-5 0.11.0 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes
   md4 0.10.2 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes
-  mdns-sd 0.21.7 — Apache-2.0 OR MIT — https://github.com/keepsimple1/mdns-sd
+  mdns-sd 0.22.0 — Apache-2.0 OR MIT — https://github.com/keepsimple1/mdns-sd
   memchr 2.8.3 — Unlicense OR MIT — https://github.com/BurntSushi/memchr
   memmap2 0.9.12 — MIT OR Apache-2.0 — https://github.com/RazrFalcon/memmap2-rs
   memoffset 0.9.1 — MIT — https://github.com/Gilnaa/memoffset
@@ -424,6 +421,8 @@ MANIFEST (crate version — SPDX license — source)
   pango-sys 0.22.11 — MIT — https://github.com/gtk-rs/gtk-rs-core
   parking 2.2.1 — Apache-2.0 OR MIT — https://github.com/smol-rs/parking
   parking_lot 0.12.5 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
+  parking_lot 0.13.0 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
+  parking_lot_core 0.10.0 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
   parking_lot_core 0.9.12 — MIT OR Apache-2.0 — https://github.com/Amanieu/parking_lot
   paste 1.0.15 — MIT OR Apache-2.0 — https://github.com/dtolnay/paste
   pastey 0.2.3 — MIT OR Apache-2.0 — https://github.com/as1100k/pastey
@@ -458,7 +457,7 @@ MANIFEST (crate version — SPDX license — source)
   powerfmt 0.2.1 — MIT OR Apache-2.0 — https://github.com/jhpratt/powerfmt
   ppmd-rust 1.5.2 — CC0-1.0 OR MIT-0 — https://github.com/hasenbanck/ppmd-rust
   ppv-lite86 0.2.21 — MIT OR Apache-2.0 — https://github.com/cryptocorrosion/cryptocorrosion
-  prettyplease 0.2.37 — MIT OR Apache-2.0 — https://github.com/dtolnay/prettyplease
+  prettyplease 0.3.0 — MIT OR Apache-2.0 — https://github.com/dtolnay/prettyplease
   primefield 0.14.0 — Apache-2.0 OR MIT — https://github.com/RustCrypto/elliptic-curves
   primeorder 0.14.0-rc.14 — Apache-2.0 OR MIT — https://github.com/RustCrypto/elliptic-curves
   proc-macro-crate 3.5.0 — MIT OR Apache-2.0 — https://github.com/bkchr/proc-macro-crate
@@ -491,6 +490,7 @@ MANIFEST (crate version — SPDX license — source)
   rcgen 0.14.10 — MIT OR Apache-2.0 — https://github.com/rustls/rcgen
   readme-rustdocifier 0.1.1 — MIT — https://github.com/malaire/readme-rustdocifier
   redox_syscall 0.5.18 — MIT — https://gitlab.redox-os.org/redox-os/syscall
+  redox_syscall 0.9.5 — MIT — https://gitlab.redox-os.org/redox-os/kernel
   reed-solomon-simd 3.1.0 — MIT AND BSD-3-Clause — https://github.com/AndersTrier/reed-solomon-simd
   ref-cast 1.0.27 — MIT OR Apache-2.0 — https://github.com/dtolnay/ref-cast
   ref-cast-impl 1.0.27 — MIT OR Apache-2.0 — https://github.com/dtolnay/ref-cast
@@ -530,7 +530,7 @@ MANIFEST (crate version — SPDX license — source)
   schemars_derive 1.2.3 — MIT — https://github.com/GREsau/schemars
   scoped-tls 1.0.1 — MIT/Apache-2.0 — https://github.com/alexcrichton/scoped-tls
   scopeguard 1.2.0 — MIT OR Apache-2.0 — https://github.com/bluss/scopeguard
-  sdl3 0.20.0 — MIT — https://github.com/vhspace/sdl3-rs
+  sdl3 0.23.0 — MIT — https://github.com/vhspace/sdl3-rs
   sdl3-image-src 3.4.8 — Zlib — https://codeberg.org/maia/sdl3-sys-rs
   sdl3-image-sys 0.7.1+SDL-image-3.4.8 — Zlib — https://codeberg.org/maia/sdl3-sys-rs
   sdl3-mixer-src 3.2.4 — Zlib — https://codeberg.org/maia/sdl3-sys-rs
@@ -575,8 +575,8 @@ MANIFEST (crate version — SPDX license — source)
   simd_cesu8 1.2.0 — Apache-2.0 OR MIT — https://github.com/seancroach/simd_cesu8
   simdutf8 0.1.5 — MIT OR Apache-2.0 — https://github.com/rusticstuff/simdutf8
   siphasher 1.0.4 — MIT OR Apache-2.0 — https://github.com/jedisct1/rust-siphash
-  skia-bindings 0.153.3 — MIT — https://github.com/rust-skia/rust-skia
-  skia-safe 0.153.3 — MIT — https://github.com/rust-skia/rust-skia
+  skia-bindings 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
+  skia-safe 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
   slab 0.4.12 — MIT — https://github.com/tokio-rs/slab
   slotmap 1.1.1 — Zlib — https://github.com/orlp/slotmap
   smallvec 1.16.6 — MIT OR Apache-2.0 — https://github.com/smallvec/smallvec
@@ -602,7 +602,7 @@ MANIFEST (crate version — SPDX license — source)
   sys-locale 0.3.2 — MIT OR Apache-2.0 — https://github.com/1Password/sys-locale
   system-deps 7.0.8 — MIT OR Apache-2.0 — https://github.com/gdesmott/system-deps
   system-deps 9.0.1 — MIT OR Apache-2.0 — https://github.com/gdesmott/system-deps
-  taffy 0.14.0 — MIT — https://github.com/DioxusLabs/taffy
+  taffy 0.16.1 — MIT — https://github.com/DioxusLabs/taffy
   tap 1.0.1 — MIT — https://github.com/myrrlyn/tap
   tar 0.4.46 — MIT OR Apache-2.0 — https://github.com/composefs/tar-rs
   target-lexicon 0.13.5 — Apache-2.0 WITH LLVM-exception — https://github.com/bytecodealliance/target-lexicon
@@ -660,10 +660,10 @@ MANIFEST (crate version — SPDX license — source)
   utf8_iter 1.1.0 — Apache-2.0 OR MIT — https://github.com/hsivonen/utf8_iter
   utf8parse 0.2.2 — Apache-2.0 OR MIT — https://github.com/alacritty/vte
   utf_types 1.0.0 — Apache-2.0 OR MIT — https://github.com/hsivonen/utf_types
-  utoipa 5.5.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
-  utoipa-axum 0.2.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
-  utoipa-gen 5.5.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
-  utoipa-scalar 0.3.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
+  utoipa 6.0.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
+  utoipa-axum 0.3.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
+  utoipa-gen 6.0.1 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
+  utoipa-scalar 0.4.0 — MIT OR Apache-2.0 — https://github.com/juhaku/utoipa
   uuid 1.29.3 — Apache-2.0 OR MIT — https://github.com/uuid-rs/uuid
   valuable 0.1.1 — MIT — https://github.com/tokio-rs/valuable
   vcpkg 0.2.15 — MIT/Apache-2.0 — https://github.com/mcgoo/vcpkg-rs
@@ -672,7 +672,7 @@ MANIFEST (crate version — SPDX license — source)
   wait-timeout 0.2.1 — MIT/Apache-2.0 — https://github.com/alexcrichton/wait-timeout
   walkdir 2.5.1 — Unlicense/MIT — https://github.com/BurntSushi/walkdir
   want 0.3.2 — MIT — https://github.com/seanmonstar/want
-  wasapi 0.25.0 — MIT — https://github.com/HEnquist/wasapi-rs
+  wasapi 0.28.0 — MIT — https://github.com/HEnquist/wasapi-rs
   wasi 0.11.1+wasi-snapshot-preview1 — Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT — https://github.com/bytecodealliance/wasi
   wasip2 1.0.4+wasi-0.2.12 — Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT — https://github.com/bytecodealliance/wasi-rs
   wasm-bindgen 0.2.130 — MIT OR Apache-2.0 — https://github.com/wasm-bindgen/wasm-bindgen
@@ -847,9 +847,9 @@ Crates whose package did not embed a license file (SPDX + source only)
   sdl3-mixer-src 3.2.4 — Zlib — https://codeberg.org/maia/sdl3-sys-rs
   sdl3-net-src 3.2.0 — Zlib — https://codeberg.org/maia/sdl3-sys-rs
   sdl3-ttf-src 3.2.3 — Zlib — https://github.com/maia-s/sdl3-sys-rs
-  skia-bindings 0.153.3 — MIT — https://github.com/rust-skia/rust-skia
-  skia-safe 0.153.3 — MIT — https://github.com/rust-skia/rust-skia
-  taffy 0.14.0 — MIT — https://github.com/DioxusLabs/taffy
+  skia-bindings 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
+  skia-safe 0.158.0 — MIT — https://github.com/rust-skia/rust-skia
+  taffy 0.16.1 — MIT — https://github.com/DioxusLabs/taffy
   uac-host 0.1.0 — MIT OR Apache-2.0 — https://github.com/unom-io/usbfs-iso
   usbfs-iso 0.1.0 — MIT OR Apache-2.0 — https://github.com/unom-io/usbfs-iso
   valuable 0.1.1 — MIT — https://github.com/tokio-rs/valuable
@@ -864,7 +864,7 @@ FULL LICENSE TEXTS (deduplicated)
 ============================================================================
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-APACHE) applies to: addchain 0.2.2, arc-swap 1.9.5, arrayvec 0.7.9, asn1-rs 0.7.2, asn1-rs-derive 0.6.0, assert_matches 1.5.0, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, atomic-polyfill 1.0.3, atomic-waker 1.1.2, autocfg 1.5.1, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, blocking 1.7.0, bumpalo 3.20.4, cast 0.3.0, cc 1.12.0, cexpr 0.6.0, cfg-if 1.0.5, cmake 0.1.58, concurrent-queue 2.5.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics-types 0.2.0, core_detect 1.0.0, criterion 0.8.2, criterion-plot 0.8.2, critical-section 1.2.0, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, curve25519-dalek-derive 0.1.1, der-parser 10.0.0, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, filetime 0.2.30, find-msvc-tools 0.1.16, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, futures-lite 2.6.1, gethostname 1.1.0, gif 0.14.2, glob 0.3.4, group 0.14.0, hash32 0.2.1, hashbrown 0.17.2, heapless 0.7.17, heck 0.5.0, hermit-abi 0.5.3, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.13.0, jobserver 0.1.35, js-sys 0.3.107, khronos-egl 6.0.0, lazy_static 1.5.1, liblzma 0.4.9, liblzma-sys 0.4.9, libz-sys 1.1.33, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, metal 0.33.0, mime 0.3.18, nasm-rs 0.3.2, num-bigint 0.3.3, num-bigint 0.4.8, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, oid 0.2.1, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.2.2, opus 0.4.0, ordered-stream 0.2.0, page_size 0.6.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, pkg-config 0.3.34, png 0.18.1, polling 3.11.0, proptest 1.12.0, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rsa 0.10.0-rc.18, rustc_version 0.4.1, rustcrypto-ff 0.14.0-rc.1, rustcrypto-group 0.14.0-rc.1, rusticata-macros 4.1.0, rustix 1.1.6, rustls 0.23.46, rustls-native-certs 0.8.5, rusty-fork 0.3.1, scoped-tls 1.0.1, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.8, simd_cesu8 1.2.0, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, syn 1.0.109, system-deps 7.0.8, system-deps 9.0.1, tar 0.4.46, tempfile 3.27.0, thread_local 1.1.10, tinytemplate 1.2.1, unicode-width 0.2.3, url 2.5.9, uuid 1.29.3, vcpkg 0.2.15, version_check 0.9.5, wait-timeout 0.2.1, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-bindgen 0.2.130, wasm-bindgen-macro 0.2.130, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, weezl 0.1.12, wit-bindgen 0.57.1, x509-parser 0.18.1, xattr 1.7.0, yasna 0.6.0
+The following license (LICENSE-APACHE) applies to: addchain 0.2.2, arc-swap 1.9.5, asn1-rs 0.7.2, asn1-rs-derive 0.6.0, assert_matches 1.5.0, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, atomic-polyfill 1.0.3, atomic-waker 1.1.2, autocfg 1.5.1, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, blocking 1.7.0, bumpalo 3.20.4, cast 0.3.0, cc 1.12.0, cexpr 0.6.0, cfg-if 1.0.5, cmake 0.1.58, concurrent-queue 2.5.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics-types 0.2.0, core_detect 1.0.0, criterion 0.8.2, criterion-plot 0.8.2, critical-section 1.2.0, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, curve25519-dalek-derive 0.1.1, der-parser 10.0.0, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, filetime 0.2.30, find-msvc-tools 0.1.16, fixedbitset 0.5.9, flate2 1.1.11, fnv 1.0.7, form_urlencoded 1.2.3, futures-lite 2.6.1, gethostname 1.1.0, gif 0.14.2, glob 0.3.4, group 0.14.0, hash32 0.2.1, hashbrown 0.17.2, heapless 0.7.17, heck 0.5.0, hermit-abi 0.5.3, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.13.0, jobserver 0.1.35, js-sys 0.3.107, khronos-egl 6.0.0, lazy_static 1.5.1, liblzma 0.4.9, liblzma-sys 0.4.9, libz-sys 1.1.33, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, metal 0.33.0, mime 0.3.18, nasm-rs 0.3.2, num-bigint 0.3.3, num-bigint 0.4.8, num-derive 0.4.2, num-integer 0.1.47, num-traits 0.2.19, oid 0.2.1, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.2.2, opus 0.4.0, ordered-stream 0.2.0, page_size 0.6.0, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, pkg-config 0.3.34, png 0.18.1, polling 3.11.0, proptest 1.12.0, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rsa 0.10.0-rc.18, rustc_version 0.4.1, rustcrypto-ff 0.14.0-rc.1, rustcrypto-group 0.14.0-rc.1, rusticata-macros 4.1.0, rustix 1.1.6, rustls 0.23.46, rustls-native-certs 0.8.5, rusty-fork 0.3.1, scoped-tls 1.0.1, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.8, simd_cesu8 1.2.0, smallvec 1.16.6, socket2 0.6.5, stable_deref_trait 1.2.1, syn 1.0.109, system-deps 7.0.8, system-deps 9.0.1, tar 0.4.46, tempfile 3.27.0, thread_local 1.1.10, tinytemplate 1.2.1, unicode-width 0.2.3, url 2.5.9, uuid 1.29.3, vcpkg 0.2.15, version_check 0.9.5, wait-timeout 0.2.1, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm-bindgen 0.2.130, wasm-bindgen-macro 0.2.130, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, weezl 0.1.12, wit-bindgen 0.57.1, x509-parser 0.18.1, xattr 1.7.0, yasna 0.6.0
 ----------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -1319,7 +1319,7 @@ limitations under the License.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, borsh 1.8.1, borsh-derive 1.8.1, concurrent-queue 2.5.0, cudarc 0.16.6, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, dyn-clone 1.0.20, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flume 0.12.0, futures-lite 2.6.1, group 0.14.0, hermit-abi 0.5.3, ironrdp 0.17.0, ironrdp-blocking 0.10.0, ironrdp-connector 0.10.0, ironrdp-core 0.2.1, ironrdp-displaycontrol 0.8.0, ironrdp-dvc 0.8.0, ironrdp-error 0.2.1, ironrdp-graphics 0.9.0, ironrdp-pdu 0.9.0, ironrdp-session 0.11.0, ironrdp-svc 0.8.0, itoa 1.0.19, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pastey 0.2.3, picky 7.0.0-rc.25, picky-asn1 0.10.2, picky-asn1-der 0.5.8, picky-asn1-x509 0.15.6, picky-krb 0.12.4, pin-project-lite 0.2.18, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, portable-atomic-util 0.2.8, prettyplease 0.2.37, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, reis 0.7.1, relm4 0.11.0, relm4-css 0.11.0, relm4-macros 0.11.0, rsa 0.10.0, rsa 0.10.0-rc.18, rustc-hash 2.1.3, rustcrypto-group 0.14.0-rc.1, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_repr 0.1.21, simd_cesu8 1.2.0, sspi 0.21.3, syn 1.0.109, syn 2.0.119, syn 3.0.10, system-deps 7.0.8, system-deps 9.0.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, utf8-zero 0.8.1, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wit-bindgen 0.57.1, zmij 1.0.23, zvariant_utils 4.2.0
+The following license (LICENSE-MIT) applies to: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.6.0, async-lock 3.5.0, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, borsh 1.8.1, borsh-derive 1.8.1, concurrent-queue 2.5.0, cudarc 0.16.6, curve25519-dalek-derive 0.1.1, displaydoc 0.2.7, dyn-clone 1.0.20, endi 1.1.1, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flume 0.12.0, futures-lite 2.6.1, group 0.14.0, hermit-abi 0.5.3, ironrdp 0.17.0, ironrdp-blocking 0.10.0, ironrdp-connector 0.10.0, ironrdp-core 0.2.1, ironrdp-displaycontrol 0.8.0, ironrdp-dvc 0.8.0, ironrdp-error 0.2.1, ironrdp-graphics 0.9.0, ironrdp-pdu 0.9.0, ironrdp-session 0.11.0, ironrdp-svc 0.8.0, itoa 1.0.19, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pastey 0.2.3, picky 7.0.0-rc.25, picky-asn1 0.10.2, picky-asn1-der 0.5.8, picky-asn1-x509 0.15.6, picky-krb 0.12.4, pin-project-lite 0.2.18, piper 0.2.5, polling 3.11.0, portable-atomic 1.15.0, portable-atomic-util 0.2.8, prettyplease 0.3.0, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, reis 0.7.1, relm4 0.11.0, relm4-css 0.11.0, relm4-macros 0.11.0, rsa 0.10.0, rsa 0.10.0-rc.18, rustc-hash 2.1.3, rustcrypto-group 0.14.0-rc.1, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_repr 0.1.21, simd_cesu8 1.2.0, sspi 0.21.3, syn 1.0.109, syn 2.0.119, syn 3.0.10, system-deps 7.0.8, system-deps 9.0.1, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, utf8-zero 0.8.1, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wit-bindgen 0.57.1, zmij 1.0.23, zvariant_utils 4.2.0
 ----------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1705,7 +1705,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (COPYING) applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 0.2.46, jiff 1.0.3, jiff-core 0.1.8, jiff-core 1.0.2, jiff-static 0.2.46, jiff-static 1.0.3, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1, winapi-util 0.1.11
+The following license (COPYING) applies to: aho-corasick 1.1.5, byteorder 1.5.1, jiff 1.0.3, jiff-core 1.0.2, jiff-static 1.0.3, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1, winapi-util 0.1.11
 ----------------------------------------------------------------------------
 This project is dual-licensed under the Unlicense and MIT licenses.
 
@@ -1713,7 +1713,7 @@ You may use this code under the terms of either license.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff 1.0.3, jiff-core 0.1.8, jiff-core 1.0.2, jiff-static 0.2.46, jiff-static 1.0.3, memchr 2.8.3, walkdir 2.5.1
+The following license (LICENSE-MIT) applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.0.3, jiff-core 1.0.2, jiff-static 1.0.3, memchr 2.8.3, walkdir 2.5.1
 ----------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -1739,7 +1739,7 @@ THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (UNLICENSE) applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff 1.0.3, jiff-core 0.1.8, jiff-core 1.0.2, jiff-static 0.2.46, jiff-static 1.0.3, ksni 0.3.8, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1, winapi-util 0.1.11
+The following license (UNLICENSE) applies to: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 1.0.3, jiff-core 1.0.2, jiff-static 1.0.3, ksni 0.3.8, memchr 2.8.3, same-file 1.0.6, walkdir 2.5.1, winapi-util 0.1.11
 ----------------------------------------------------------------------------
 This is free and unencumbered software released into the public domain.
 
@@ -2484,7 +2484,7 @@ SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-APACHE) applies to: anyhow 1.0.105, async-trait 0.1.92, constant_time_eq 0.6.2, cudarc 0.16.6, dyn-clone 1.0.20, fastbloom 0.17.0, itoa 1.0.19, libc 0.2.191, num_enum 0.7.6, num_enum_derive 0.7.6, paste 1.0.15, pastey 0.2.3, prettyplease 0.2.37, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, relm4 0.11.0, relm4-css 0.11.0, relm4-macros 0.11.0, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, utf8-zero 0.8.1, utf8parse 0.2.2
+The following license (LICENSE-APACHE) applies to: anyhow 1.0.105, async-trait 0.1.92, constant_time_eq 0.6.2, cudarc 0.16.6, dyn-clone 1.0.20, fastbloom 0.17.0, itoa 1.0.19, libc 0.2.191, num_enum 0.7.6, num_enum_derive 0.7.6, paste 1.0.15, pastey 0.2.3, prettyplease 0.3.0, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, relm4 0.11.0, relm4-css 0.11.0, relm4-macros 0.11.0, rustc-hash 2.1.3, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.229, serde_bytes 0.11.19, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.30.0, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.10, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.13.0, unicode-ident 1.0.27, utf8-zero 0.8.1, utf8parse 0.2.2
 ----------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -2668,36 +2668,6 @@ END OF TERMS AND CONDITIONS
 The following license (LICENSE-MIT) applies to: arc-swap 1.9.5
 ----------------------------------------------------------------------------
 Copyright (c) 2017 arc-swap developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
-----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: arrayvec 0.7.9
-----------------------------------------------------------------------------
-Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5412,7 +5382,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE) applies to: ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, clang-sys 1.9.1, cmov 0.5.4, crypto-primes 0.7.2, cryptoki 0.12.1, cryptoki-sys 0.5.0, ctutils 0.4.8, encode_unicode 1.0.0, flagset 0.4.7, flume 0.12.0, fragile 2.1.0, ironrdp 0.17.0, ironrdp-blocking 0.10.0, ironrdp-connector 0.10.0, ironrdp-core 0.2.1, ironrdp-displaycontrol 0.8.0, ironrdp-dvc 0.8.0, ironrdp-error 0.2.1, ironrdp-graphics 0.9.0, ironrdp-pdu 0.9.0, ironrdp-session 0.11.0, ironrdp-svc 0.8.0, lru-slab 0.1.3, lzma-rust2 0.21.0, lzma-rust2 0.22.0, lzma-rust2 0.25.0, picky 7.0.0-rc.25, picky-asn1 0.10.2, picky-asn1-der 0.5.8, picky-asn1-x509 0.15.6, picky-krb 0.12.4, quinn 0.11.12, quinn-proto 0.11.19, quinn-udp 0.5.16, rpkg-config 0.1.2, rustls-platform-verifier 0.7.1, secrecy 0.10.3, serdect 0.4.3, sevenz-rust2 0.23.0, siphasher 1.0.4, sspi 0.21.3, sys-locale 0.3.2, tinyvec 1.13.3, unarray 0.1.4, ureq 3.5.2, ureq-proto 0.7.1, utf8_iter 1.1.0, utf_types 1.0.0, utoipa 5.5.0, utoipa-axum 0.2.0, utoipa-gen 5.5.0, utoipa-scalar 0.3.0, x11rb 0.14.0, x11rb-protocol 0.14.0, zeroize 1.9.2, zeroize_derive 1.5.0, zune-core 0.5.4, zune-jpeg 0.5.15
+The following license (LICENSE) applies to: ciborium 0.2.2, ciborium-io 0.2.2, ciborium-ll 0.2.2, clang-sys 1.9.1, cmov 0.5.4, crypto-primes 0.7.2, cryptoki 0.12.1, cryptoki-sys 0.5.0, ctutils 0.4.8, encode_unicode 1.0.0, flagset 0.4.7, flume 0.12.0, fragile 2.1.0, ironrdp 0.17.0, ironrdp-blocking 0.10.0, ironrdp-connector 0.10.0, ironrdp-core 0.2.1, ironrdp-displaycontrol 0.8.0, ironrdp-dvc 0.8.0, ironrdp-error 0.2.1, ironrdp-graphics 0.9.0, ironrdp-pdu 0.9.0, ironrdp-session 0.11.0, ironrdp-svc 0.8.0, lru-slab 0.1.3, lzma-rust2 0.21.0, lzma-rust2 0.22.0, lzma-rust2 0.25.0, picky 7.0.0-rc.25, picky-asn1 0.10.2, picky-asn1-der 0.5.8, picky-asn1-x509 0.15.6, picky-krb 0.12.4, quinn 0.11.12, quinn-proto 0.11.19, quinn-udp 0.5.16, rpkg-config 0.1.2, rustls-platform-verifier 0.7.1, secrecy 0.10.3, serdect 0.4.3, sevenz-rust2 0.23.0, siphasher 1.0.4, sspi 0.21.3, sys-locale 0.3.2, tinyvec 1.13.3, unarray 0.1.4, ureq 3.5.2, ureq-proto 0.7.1, utf8_iter 1.1.0, utf_types 1.0.0, utoipa 6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, utoipa-scalar 0.4.0, x11rb 0.14.0, x11rb-protocol 0.14.0, zeroize 1.9.2, zeroize_derive 1.5.0, zune-core 0.5.4, zune-jpeg 0.5.15
 ----------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -11287,7 +11257,7 @@ Software.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: lock_api 0.4.14, nasm-rs 0.3.2, parking_lot 0.12.5, parking_lot_core 0.9.12, rustc_version 0.4.1, thread_local 1.1.10
+The following license (LICENSE-MIT) applies to: lock_api 0.4.14, lock_api 0.5.0, nasm-rs 0.3.2, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, rustc_version 0.4.1, thread_local 1.1.10
 ----------------------------------------------------------------------------
 Copyright (c) 2016 The Rust Project Developers
 
@@ -11770,7 +11740,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-APACHE) applies to: mdns-sd 0.21.7
+The following license (LICENSE-APACHE) applies to: mdns-sd 0.22.0
 ----------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -11976,7 +11946,7 @@ limitations under the License.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: mdns-sd 0.21.7
+The following license (LICENSE-MIT) applies to: mdns-sd 0.22.0
 ----------------------------------------------------------------------------
 MIT License
 
@@ -15439,7 +15409,7 @@ SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE) applies to: redox_syscall 0.5.18
+The following license (LICENSE) applies to: redox_syscall 0.5.18, redox_syscall 0.9.5
 ----------------------------------------------------------------------------
 Copyright (c) 2017 Redox OS Developers
 
@@ -16455,7 +16425,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE) applies to: sdl3 0.20.0
+The following license (LICENSE) applies to: sdl3 0.23.0
 ----------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -18755,7 +18725,7 @@ the individual files for PD/CC0-dedicated sections).
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MIT) applies to: utoipa 5.5.0, utoipa-axum 0.2.0, utoipa-gen 5.5.0, utoipa-scalar 0.3.0
+The following license (LICENSE-MIT) applies to: utoipa 6.0.0, utoipa-axum 0.3.0, utoipa-gen 6.0.1, utoipa-scalar 0.4.0
 ----------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -18963,7 +18933,7 @@ THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE.txt) applies to: wasapi 0.25.0
+The following license (LICENSE.txt) applies to: wasapi 0.28.0
 ----------------------------------------------------------------------------
 Copyright (c) 2020 Henrik Enquist
 

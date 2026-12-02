@@ -78,7 +78,7 @@ tracing-log = "0.2"
 # tracing-log bridge with `ignore_crate("wasapi")`). Already in the tree transitively.
 log = "0.4"
 axum = "0.8"
-mdns-sd = "0.21"
+mdns-sd = "0.22"
 # Wake-on-LAN: report the host's wake-capable NIC MAC(s) to clients via the mDNS `mac` TXT record.
 # `mac_address` reads a NIC's hardware address; `if-addrs` maps the routed IP to its interface name.
 mac_address = "1"
@@ -177,14 +177,14 @@ aws-lc-rs = { workspace = true }
 # ranges (`<0.3.2`). Already in the lockfile transitively.
 semver = "1"
 # RFC3339 timestamps on plugin access grants (`plugins::access`). Std only — no tzdb.
-jiff = { version = "0.2.35", default-features = false, features = ["std"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 # Management/control-plane REST API + OpenAPI (control pane, M2). `axum_extras` wires
 # utoipa into axum 0.8 extractors; utoipa-axum collects `#[utoipa::path]` routes into the
 # spec; utoipa-scalar serves the interactive docs. Codegen-friendly: the spec is emitted
 # verbatim by the `openapi` subcommand. Control plane only — never the per-frame path.
-utoipa = { version = "5", features = ["axum_extras"] }
-utoipa-axum = "0.2"
-utoipa-scalar = { version = "0.3", features = ["axum"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-axum = "0.3"
+utoipa-scalar = { version = "0.4", features = ["axum"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
@@ -326,7 +326,7 @@ windows-service = "0.8"
 winreg = "0.56"
 # The pad-audio capture thread's COM init and the `pad-endpoint reshape` devtest's sample types;
 # capture itself lives in pf-audio.
-wasapi = "0.25"
+wasapi = "0.28"
 # Shared host<->driver wire contract for the pf-vdisplay IddCx virtual-display backend: the
 # control-plane IOCTL codes + `#[repr(C)] Pod` request/reply structs, defined ONCE so host<->driver
 # ABI drift is a compile error (used from `windows/idd.rs`, the native stream pipeline and

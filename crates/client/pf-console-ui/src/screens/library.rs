@@ -1167,7 +1167,7 @@ impl LibraryScreen {
         // Each line's first node carries its id: the reveal reads the lines off the layout.
         let build = || {
             let mut root = El::scroll(grid, Axis::Vertical).style(|s| {
-                s.align_items = Some(taffy::AlignItems::START);
+                s.align_items = taffy::AlignItems::START;
                 s.padding.left = taffy::LengthPercentage::length((ui.edge(k) + air) as f32);
                 s.padding.top = taffy::LengthPercentage::length(pad_top);
             });

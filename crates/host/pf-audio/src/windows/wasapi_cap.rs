@@ -427,7 +427,7 @@ fn silent_loopback(name: &str, id: &str) -> bool {
 
 /// Current default render endpoint (`None` on enumeration failure — a miss must not kill capture).
 fn default_render(en: &DeviceEnumerator) -> Option<(Device, String)> {
-    let d = en.get_default_device(&Direction::Render).ok()?;
+    let d = en.get_default_device(Direction::Render).ok()?;
     let id = d.get_id().ok()?;
     Some((d, id))
 }
@@ -751,7 +751,7 @@ fn open_loopback(
     let desired = WaveFormat::new(
         32,
         32,
-        &SampleType::Float,
+        SampleType::Float,
         open_hz as usize,
         channels as usize,
         Some(mask),
@@ -766,7 +766,7 @@ fn open_loopback(
     };
     let used_period = default_period;
     audio_client
-        .initialize_client(&desired, &Direction::Capture, &stream_mode)
+        .initialize_client(&desired, Direction::Capture, stream_mode, None)
         .context("initialize loopback client")?;
     let h_event = audio_client.set_get_eventhandle().context("event handle")?;
     let capture_client = audio_client
@@ -1080,7 +1080,7 @@ impl Playthrough {
         let desired = WaveFormat::new(
             32,
             32,
-            &SampleType::Float,
+            SampleType::Float,
             rate_hz as usize,
             channels as usize,
             Some(mask),
@@ -1092,13 +1092,13 @@ impl Playthrough {
             buffer_duration_hns: default_period * 3,
         };
         client
-            .initialize_client(&desired, &Direction::Render, &mode)
+            .initialize_client(&desired, Direction::Render, mode, None)
             .context("initialize playthrough render client")?;
         let render = client
             .get_audiorenderclient()
             .context("IAudioRenderClient")?;
         let frames = client.get_buffer_size().context("buffer size")? as usize;
-        let _ = render.write_to_device(frames, &vec![0u8; frames * channels as usize * 4], None);
+        let _ = render.write_to_device(&vec![0u8; frames * channels as usize * 4], None);
         client.start_stream().context("start playthrough stream")?;
         Ok((
             Playthrough {
@@ -1123,7 +1123,7 @@ impl Playthrough {
             .iter()
             .flat_map(|s| s.to_le_bytes())
             .collect();
-        if let Err(e) = self.render.write_to_device(n, &bytes, None) {
+        if let Err(e) = self.render.write_to_device(&bytes, None) {
             tracing::debug!(error = %e, "playthrough write");
         }
     }

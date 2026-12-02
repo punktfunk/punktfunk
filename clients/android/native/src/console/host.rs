@@ -445,7 +445,7 @@ impl Glass {
             ui.pad_pref,
             &ui.pads,
         );
-        g.context.flush_and_submit();
+        let _ = g.context.flush_and_submit();
         let now = Instant::now();
         if let Some(r) = self.cost.add(now - drew, now) {
             log::info!(

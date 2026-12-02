@@ -146,7 +146,7 @@ fn list_endpoints(dir: Direction) -> Vec<Endpoint> {
     let Ok(en) = wasapi::DeviceEnumerator::new() else {
         return out;
     };
-    let Ok(coll) = en.get_device_collection(&dir) else {
+    let Ok(coll) = en.get_device_collection(dir) else {
         return out;
     };
     let Ok(n) = coll.get_nbr_devices() else {
@@ -731,7 +731,7 @@ impl DefaultSlot {
 pub fn default_render_id() -> Option<String> {
     wasapi::DeviceEnumerator::new()
         .ok()?
-        .get_default_device(&Direction::Render)
+        .get_default_device(Direction::Render)
         .ok()?
         .get_id()
         .ok()
@@ -742,7 +742,7 @@ pub fn default_render_id() -> Option<String> {
 pub fn default_capture_id() -> Option<String> {
     wasapi::DeviceEnumerator::new()
         .ok()?
-        .get_default_device(&Direction::Capture)
+        .get_default_device(Direction::Capture)
         .ok()?
         .get_id()
         .ok()
@@ -1074,7 +1074,7 @@ pub fn set_endpoint_format(
                 let wave = WaveFormat::new(
                     *store,
                     *valid,
-                    ty,
+                    *ty,
                     rate_hz as usize,
                     channels.into(),
                     Some(m),

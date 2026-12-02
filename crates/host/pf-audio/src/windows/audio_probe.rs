@@ -125,13 +125,13 @@ pub fn run(args: &[String]) -> Result<()> {
                             } else {
                                 SampleType::Float
                             };
-                            let fmt = WaveFormat::new(bits, bits, &stype, rate, ch, None);
+                            let fmt = WaveFormat::new(bits, bits, stype, rate, ch, None);
                             let mut verdicts = Vec::new();
                             for (mode_label, mode) in [
                                 ("excl", wasapi::ShareMode::Exclusive),
                                 ("shared", wasapi::ShareMode::Shared),
                             ] {
-                                let v = match client.is_supported(&fmt, &mode) {
+                                let v = match client.is_supported(&fmt, mode) {
                                     Ok(None) => "OK",
                                     Ok(Some(_)) => "alt",
                                     Err(_) => "no",
@@ -260,7 +260,7 @@ fn probe_sss_primary(secs: u32) -> Result<()> {
     let probes = probe_devnodes()?;
     let en = wasapi::DeviceEnumerator::new().map_err(|e| anyhow!("DeviceEnumerator: {e}"))?;
     let coll = en
-        .get_device_collection(&Direction::Render)
+        .get_device_collection(Direction::Render)
         .map_err(|e| anyhow!("render collection: {e}"))?;
     let n = coll.get_nbr_devices().map_err(|e| anyhow!("count: {e}"))?;
     let mut target: Option<(String, String)> = None;
@@ -403,7 +403,7 @@ fn render_tone(target: Option<&str>, seconds: u32, hz: f32, stop: &AtomicBool) -
         Some(id) => pe::open_wasapi_device(id)?,
         None => wasapi::DeviceEnumerator::new()
             .map_err(|e| anyhow!("DeviceEnumerator: {e}"))?
-            .get_default_device(&Direction::Render)
+            .get_default_device(Direction::Render)
             .map_err(|e| anyhow!("default render device: {e}"))?,
     };
     super::pad_capture::play_tone(&device, 2, None, |_| true, seconds, hz, stop)
@@ -418,16 +418,17 @@ fn render_tone(target: Option<&str>, seconds: u32, hz: f32, stop: &AtomicBool) -
 fn measure_peak(endpoint_id: &str, seconds: u32, loopback: bool) -> Result<(f32, f32)> {
     let device = pe::open_wasapi_device(endpoint_id)?;
     let mut client = device.get_iaudioclient().context("IAudioClient")?;
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, SAMPLE_RATE as usize, 2, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE as usize, 2, None);
     let (period, _) = client.get_device_period().context("device period")?;
     client
         .initialize_client(
             &desired,
-            &Direction::Capture,
-            &StreamMode::EventsShared {
+            Direction::Capture,
+            StreamMode::EventsShared {
                 autoconvert: true,
                 buffer_duration_hns: period,
             },
+            None,
         )
         .with_context(|| {
             format!(

@@ -61,7 +61,7 @@ pub fn devices() -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
                 (Direction::Capture, &mut out.1),
             ] {
                 let coll = enumerator
-                    .get_device_collection(&direction)
+                    .get_device_collection(direction)
                     .context("device collection")?;
                 for i in 0..coll.get_nbr_devices().context("device count")? {
                     // One broken endpoint (driver limbo) must not hide the rest.
@@ -89,7 +89,7 @@ pub fn devices() -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
 /// option here: this crate's `windows` rev is incompatible with wasapi's.
 pub(crate) fn device_by_id(
     enumerator: &DeviceEnumerator,
-    direction: &Direction,
+    direction: Direction,
     id: &str,
 ) -> Result<wasapi::Device> {
     let devices = enumerator
@@ -111,7 +111,7 @@ pub(crate) fn device_by_id(
 
 fn pick_device(
     enumerator: &DeviceEnumerator,
-    direction: &Direction,
+    direction: Direction,
     var: &str,
 ) -> Result<wasapi::Device> {
     if let Some(id) = std::env::var(var).ok().filter(|v| !v.is_empty()) {
@@ -167,7 +167,7 @@ fn render_engine_rate_hz() -> Option<u32> {
             // The endpoint the render thread will pick, not the default — a USB DAC and the
             // system default routinely run at different rates.
             let device =
-                pick_device(&enumerator, &Direction::Render, "PUNKTFUNK_AUDIO_SINK").ok()?;
+                pick_device(&enumerator, Direction::Render, "PUNKTFUNK_AUDIO_SINK").ok()?;
             let client = device.get_iaudioclient().ok()?;
             client.get_mixformat().ok().map(|f| f.get_samplespersec())
         })
@@ -424,7 +424,7 @@ fn sleep_unless_stopped(stop: &AtomicBool, total: Duration) {
 fn open_render(fmt: PlaybackFormat, channels: u8) -> Result<Endpoint> {
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
     let follows_default = std::env::var("PUNKTFUNK_AUDIO_SINK").map_or(true, |v| v.is_empty());
-    let device = pick_device(&enumerator, &Direction::Render, "PUNKTFUNK_AUDIO_SINK")
+    let device = pick_device(&enumerator, Direction::Render, "PUNKTFUNK_AUDIO_SINK")
         .context("render endpoint")?;
     let name = device.get_friendlyname().unwrap_or_default();
     let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
@@ -460,7 +460,7 @@ fn open_render(fmt: PlaybackFormat, channels: u8) -> Result<Endpoint> {
     let desired = WaveFormat::new(
         32,
         32,
-        &SampleType::Float,
+        SampleType::Float,
         fmt.rate_hz as usize,
         channels as usize,
         Some(punktfunk_core::audio::wasapi_channel_mask(channels)),
@@ -472,7 +472,7 @@ fn open_render(fmt: PlaybackFormat, channels: u8) -> Result<Endpoint> {
         buffer_duration_hns: default_period,
     };
     audio_client
-        .initialize_client(&desired, &Direction::Render, &mode)
+        .initialize_client(&desired, Direction::Render, mode, None)
         .context("initialize render client")?;
     let event = audio_client.set_get_eventhandle().context("event handle")?;
     let render = audio_client
@@ -581,13 +581,13 @@ fn play(
             policy.target_ms(),
         );
         ep.render
-            .write_to_device(avail_frames, &out, None)
+            .write_to_device(&out, None)
             .context("write_to_device")?;
         // After the write, so the default-device query never delays this period's buffer.
         if ep.follows_default && default_checked.elapsed() >= DEFAULT_CHECK_EVERY {
             default_checked = std::time::Instant::now();
             let now = enumerator
-                .get_default_device(&Direction::Render)
+                .get_default_device(Direction::Render)
                 .ok()
                 .and_then(|d| d.get_id().ok());
             if now.is_some() && now != ep.id {
@@ -676,7 +676,7 @@ fn mic_thread(
         .map_err(|e| anyhow!("opus encoder: {e}"))?;
 
     let enumerator = DeviceEnumerator::new().context("DeviceEnumerator")?;
-    let device = pick_device(&enumerator, &Direction::Capture, "PUNKTFUNK_AUDIO_SOURCE")
+    let device = pick_device(&enumerator, Direction::Capture, "PUNKTFUNK_AUDIO_SOURCE")
         .context("capture endpoint (no microphone?)")?;
     let mut audio_client = device.get_iaudioclient().context("IAudioClient")?;
     // Communications category: the mode a driver/APO echo canceller usually runs in.
@@ -689,7 +689,7 @@ fn mic_thread(
             tracing::debug!(error = %e, "mic capture: Communications category not set");
         }
     }
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, SAMPLE_RATE, CAPT_CHANNELS, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE, CAPT_CHANNELS, None);
     let (default_period, _min_period) =
         audio_client.get_device_period().context("device period")?;
     let mode = StreamMode::EventsShared {
@@ -697,7 +697,7 @@ fn mic_thread(
         buffer_duration_hns: default_period,
     };
     audio_client
-        .initialize_client(&desired, &Direction::Capture, &mode)
+        .initialize_client(&desired, Direction::Capture, mode, None)
         .context("initialize capture client")?;
     let h_event = audio_client.set_get_eventhandle().context("event handle")?;
     let capture_client = audio_client

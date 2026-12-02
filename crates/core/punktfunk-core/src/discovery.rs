@@ -180,7 +180,14 @@ pub fn advert_from_txt<'a>(
     Some(DiscoveredHost {
         key: if id.is_empty() { fullname } else { id }.to_string(),
         fullname: fullname.to_string(),
-        name: fullname.split('.').next().unwrap_or("?").to_string(),
+        // A resolver that escapes a `.` inside the instance as `\.` leaves the backslash on
+        // the first label.
+        name: fullname
+            .split('.')
+            .next()
+            .unwrap_or("?")
+            .trim_end_matches('\\')
+            .to_string(),
         addr,
         port,
         fp_hex: val("fp").to_string(),
@@ -361,6 +368,19 @@ mod tests {
         assert_eq!(h.mgmt_port, Some(47991));
         assert_eq!(h.mac, ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"]);
         assert_eq!(h.os, "linux/fedora");
+    }
+
+    /// A dotted host name reads the same whether or not the resolver escapes its dots.
+    #[test]
+    fn a_dotted_instance_names_its_first_label() {
+        for fullname in [
+            "box.lan._punktfunk._udp.local.",
+            "box\\.lan._punktfunk._udp.local.",
+        ] {
+            let h = advert_from_txt(fullname, 9777, &[ip("192.168.1.9")], |_| None).unwrap();
+            assert_eq!(h.name, "box");
+            assert_eq!(h.fullname, fullname);
+        }
     }
 
     #[test]

@@ -96,7 +96,7 @@ mod draw {
                 surface.canvas().clear(skia_safe::Color::BLACK);
                 paint(surface.canvas(), w as u32, h as u32);
                 drop(surface);
-                self.context.flush_and_submit();
+                let _ = self.context.flush_and_submit();
                 let cb = self.queue.new_command_buffer();
                 cb.present_drawable(drawable);
                 cb.commit();

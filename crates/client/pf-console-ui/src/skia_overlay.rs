@@ -209,7 +209,7 @@ impl Drop for SkiaOverlay {
                 drop(slot.surface);
             }
             let _q = gpu.queue_lock.guard(); // queue external sync vs FFmpeg's pump
-            gpu.context.flush_and_submit();
+            let _ = gpu.context.flush_and_submit();
         }
     }
 }
@@ -516,7 +516,7 @@ impl Overlay for SkiaOverlay {
             {
                 // Queue external sync vs FFmpeg's pump-thread submits (same queue).
                 let _q = gpu.queue_lock.guard();
-                gpu.context.flush_surface_with_texture_state(
+                let _ = gpu.context.flush_surface_with_texture_state(
                     &mut slot.surface,
                     &gpu::FlushInfo::default(),
                     Some(&skvk::mutable_texture_states::new_vulkan(
@@ -658,7 +658,7 @@ impl Overlay for SkiaOverlay {
         // (the layout the composite samples). Lock: vs FFmpeg's pump submits.
         {
             let _q = gpu.queue_lock.guard();
-            gpu.context.flush_surface_with_texture_state(
+            let _ = gpu.context.flush_surface_with_texture_state(
                 &mut slot.surface,
                 &gpu::FlushInfo::default(),
                 Some(&skvk::mutable_texture_states::new_vulkan(

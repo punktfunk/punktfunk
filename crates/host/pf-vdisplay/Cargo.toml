@@ -33,7 +33,7 @@ tracing = "0.1"
 # API), and the policy/preset types derive utoipa `ToSchema` for the OpenAPI document.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-utoipa = { version = "5", features = ["axum_extras"] }
+utoipa = { version = "6", features = ["axum_extras"] }
 sha2 = "0.11"
 hex = "0.4"
 

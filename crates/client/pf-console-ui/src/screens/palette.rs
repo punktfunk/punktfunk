@@ -204,7 +204,7 @@ impl ScreenView for PaletteScreen {
         let root = El::scroll(grid, Axis::Vertical)
             .gap(gap as f32)
             .style(|s| {
-                s.align_items = Some(taffy::AlignItems::START);
+                s.align_items = taffy::AlignItems::START;
                 s.padding.left =
                     taffy::LengthPercentage::length((left - f64::from(rect.left)) as f32);
                 s.padding.top = taffy::LengthPercentage::length(pad_top);

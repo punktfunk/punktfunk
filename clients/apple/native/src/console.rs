@@ -458,7 +458,7 @@ pub unsafe extern "C" fn punktfunk_console_frame(
             );
         }
         drop(surface);
-        shell.context.flush_and_submit();
+        let _ = shell.context.flush_and_submit();
         let done = Instant::now();
         shell.clock.drawn = Some((now, width, height));
         if let Some(r) = shell.cost.add(done - started, done) {

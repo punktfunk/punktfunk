@@ -761,8 +761,8 @@ impl<'a> Walk<'_, 'a> {
                 let id = id.expect("El::scroll sets an id");
                 let o = l.scrollable_overflow_rect;
                 let max = match axis {
-                    Axis::Vertical => o.bottom - l.size.height,
-                    Axis::Horizontal => o.right - l.size.width,
+                    Axis::Vertical => o.bottom() - l.size.height,
+                    Axis::Horizontal => o.right() - l.size.width,
                 }
                 .max(0.0);
                 let s = self.scrolls.entry(id).or_default();

@@ -52,8 +52,8 @@ pf-presenter = { path = "../pf-presenter", optional = true }
 pf-client-core = { path = "../pf-client-core", default-features = false }
 
 # Skia on the presenter's VkDevice (`vulkan`, which needs `ganesh`); `textlayout` = skparagraph
-# for the console's typography. rust-skia 0.153.3 (skia hash b7f043e0b1e2a850e702) prebuilds
-#   skia-binaries-b7f043e0b1e2a850e702-<target>-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
+# for the console's typography. rust-skia 0.158.0 (skia hash 92f4495fa0fd94959e3b) prebuilds
+#   skia-binaries-92f4495fa0fd94959e3b-<target>-ganesh-jpegd-jpege-pdf-textlayout-vulkan.tar.gz
 # for x86_64/aarch64 linux and x86_64 windows. A missing asset does not fail the build.
 # 🛑 Check the log for `DOWNLOAD AND INSTALL SUCCEEDED` on every bump: the fallback is a
 # from-source Skia build that turns a 2-minute CI leg into hours.
@@ -61,42 +61,42 @@ pf-client-core = { path = "../pf-client-core", default-features = false }
 # 🛑 Half the bump is by hand: packaging/flatpak/io.unom.punktfunk.yml pins the archives by
 # URL + sha256 (the sandbox is offline) and nothing derives them from this line. A stale pin
 # unpacks the old bindings.rs under the new crate and fails to compile (that is how #193 shipped).
-skia-safe = { version = "0.153", features = ["textlayout"] }
+skia-safe = { version = "0.158", features = ["textlayout"] }
 ash = { workspace = true, features = ["loaded"], optional = true }
 
 # Android (design/android-skia-console-port.md D1): the same crate over Skia's GL backend on
 # the client's own EGL surface. `gl` not `vulkan` — universal on every Android device this
 # client ships to (GLES 2 boxes included) and the emulator, and prebuilt:
-#   skia-binaries-b7f043e0b1e2a850e702-{aarch64,x86_64}-linux-android-ganesh-gl-jpegd-jpege-pdf-textlayout.tar.gz
+#   skia-binaries-92f4495fa0fd94959e3b-{aarch64,x86_64}-linux-android-ganesh-gl-jpegd-jpege-pdf-textlayout.tar.gz
 # ⚠ armv7-linux-androideabi has no rust-skia archive; the 32-bit TV ABI is served from our own
 # release (kit/build.gradle.kts), as are byte-for-byte copies of the two 64-bit ones.
 [target.'cfg(target_os = "android")'.dependencies]
-skia-safe = { version = "0.153", features = ["gl", "textlayout"] }
+skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
 pf-client-core = { path = "../pf-client-core", default-features = false }
 
 # The web client (design/web-client-implementation-plan.md §1 R4): the same crate over Skia's GL
 # backend, this time on a WebGL2 canvas the JS glue owns. `gl` for the same reason Android has it
 # — and rust-skia publishes the key for this target too, so nothing builds Skia from source:
-#   skia-binaries-b7f043e0b1e2a850e702-wasm32-unknown-emscripten-ganesh-gl-jpegd-jpege-pdf-textlayout.tar.gz
+#   skia-binaries-92f4495fa0fd94959e3b-wasm32-unknown-emscripten-ganesh-gl-jpegd-jpege-pdf-textlayout.tar.gz
 # ⚠ Emscripten's `gl` means GLES over WebGL2; a Ganesh context comes up on the canvas the
 # `-sOFFSCREEN_FRAMEBUFFER`-free default binds. The WebGPU swap replaces the VIDEO canvas only
 # (R1/R2), never this one.
 [target.'cfg(target_family = "wasm")'.dependencies]
-skia-safe = { version = "0.153", features = ["gl", "textlayout"] }
+skia-safe = { version = "0.158", features = ["gl", "textlayout"] }
 pf-client-core = { path = "../pf-client-core", default-features = false }
 
 # Apple: the Mac runs the tests on CPU raster; an Apple host draws through `metal`. rust-skia
-# 0.153.3 publishes `ganesh-jpegd-jpege-metal-pdf-textlayout` for darwin and iOS. tvOS and
+# 0.158.0 publishes `ganesh-jpegd-jpege-metal-pdf-textlayout` for darwin and iOS. tvOS and
 # visionOS have none: our four come from `scripts/skia-apple/build.sh` and
-# git.unom.io/unom/skia-binaries/releases/download/0.153.3/, with `build.rs` naming the system
+# git.unom.io/unom/skia-binaries/releases/download/0.158.0/, with `build.rs` naming the system
 # libraries skia-bindings does not link there. scripts/build-xcframework.sh pins their SHA-256s.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-skia-safe = { version = "0.153", features = ["textlayout"] }
+skia-safe = { version = "0.158", features = ["textlayout"] }
 pf-client-core = { path = "../pf-client-core", default-features = false }
 
 # The PS5 homebrew title: CPU raster here; the title adds Skia's Vulkan backend itself.
 [target.'cfg(any(all(target_os = "freebsd", target_vendor = "sie"), target_os = "horizon"))'.dependencies]
-skia-safe = { version = "0.153", features = ["textlayout"] }
+skia-safe = { version = "0.158", features = ["textlayout"] }
 pf-client-core = { path = "../pf-client-core", default-features = false }
 
 # Everything the shell itself needs, on every platform it runs on.
@@ -113,7 +113,7 @@ serde_json = "1"
 # `config::GamepadPref` keys the button-glyph style (PlayStation shapes vs ABXY).
 punktfunk-core = { path = "../../core/punktfunk-core" }
 # Flexbox for the element layer (`el/`). Pure Rust; flexbox and the content-size pass only.
-taffy = { version = "0.14", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "content_size"] }
 # Every word the shell draws: the shared client messages, the controller interface's own, and
 # the host's power actions by name.
 pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
@@ -121,10 +121,10 @@ pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
 # Linux links the system SDL3; Windows builds it from source (same choice as the rest
 # of the workspace's Windows SDL consumers).
 [target.'cfg(target_os = "linux")'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash"], optional = true }
+sdl3 = { version = "0.23", features = ["hidapi", "ash"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-sdl3 = { version = "0.20", features = ["hidapi", "ash", "build-from-source"], optional = true }
+sdl3 = { version = "0.23", features = ["hidapi", "ash", "build-from-source"], optional = true }
 
 # The shared parity vectors (`clients/shared/console-vectors.json`, `console-bridge-vectors.json`)
 # are read by tests here: pinned keys, tab names, motion springs, the bridge codes.
@@ -139,7 +139,7 @@ pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
 # --features metal` it draws on the GPU through the window's CAMetalLayer (`metal` wraps the
 # device, queue and drawables); with the defaults it rasters on the CPU, which is slow.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
-sdl3 = { version = "0.20" }
+sdl3 = { version = "0.23" }
 metal = "0.33"
 
 [lints]

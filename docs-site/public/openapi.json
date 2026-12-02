@@ -1856,10 +1856,10 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/EmulatorCopy"
                     },
                     {
-                      "$ref": "#/components/schemas/EmulatorCopy"
+                      "type": "null"
                     }
                   ]
                 }
@@ -2052,10 +2052,10 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/FirmwareStatusView"
                     },
                     {
-                      "$ref": "#/components/schemas/FirmwareStatusView"
+                      "type": "null"
                     }
                   ]
                 }
@@ -9524,10 +9524,10 @@
               "schema": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/LockProfile"
                   },
                   {
-                    "$ref": "#/components/schemas/LockProfile"
+                    "type": "null"
                   }
                 ]
               }
@@ -12355,11 +12355,11 @@
           "outcome": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GameOutcome",
                 "description": "On a `local` row that is `exited` because the launch was refused late or died at the\nstart, for a minute: why, as a host message."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13158,11 +13158,11 @@
           "last_episode": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CaptureEpisode",
                 "description": "The last closed recovery episode."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13559,30 +13559,30 @@
           "game_session": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/GameSession"
               },
               {
-                "$ref": "#/components/schemas/GameSession"
+                "type": "null"
               }
             ]
           },
           "identity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Identity"
               },
               {
-                "$ref": "#/components/schemas/Identity"
+                "type": "null"
               }
             ]
           },
           "keep_alive": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/KeepAlive"
               },
               {
-                "$ref": "#/components/schemas/KeepAlive"
+                "type": "null"
               }
             ]
           },
@@ -13596,10 +13596,10 @@
           "mode_conflict": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ModeConflict"
               },
               {
-                "$ref": "#/components/schemas/ModeConflict"
+                "type": "null"
               }
             ]
           },
@@ -13614,32 +13614,32 @@
           "screen": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DisplayTarget",
                 "description": "What this device streams. `own` opts it out of a host-wide monitor; absent follows\nthe host. The device may write this field and `topology` on its own row."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "set_by": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SetBy",
                 "description": "Who last wrote `screen` or `topology`. Absent when neither is set."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "topology": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Topology"
               },
               {
-                "$ref": "#/components/schemas/Topology"
+                "type": "null"
               }
             ]
           }
@@ -13668,22 +13668,22 @@
           "preset": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PresetRef",
                 "description": "The preset the client dialled with. Absent for plain settings and on GameStream."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "The profile the session plays as. Absent on GameStream."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -13731,11 +13731,11 @@
               "audio": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/AudioPolicy",
                     "description": "Which sessions hear this title. Absent = every session."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -13774,21 +13774,21 @@
               "install": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/Install",
                     "description": "Whether the title's files are on this host. Set only by provider reconcile."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
               "launch": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/LaunchSpec"
                   },
                   {
-                    "$ref": "#/components/schemas/LaunchSpec"
+                    "type": "null"
                   }
                 ]
               },
@@ -13851,22 +13851,22 @@
               "audio": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/AudioPolicy",
                     "description": "Absent on an update keeps the stored policy; `{\"sessions\":\"all\"}` clears it."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
               "detect": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/DetectHint",
                     "description": "Absent on an update keeps the stored hint, as with `prep`."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -13880,21 +13880,21 @@
               "launch": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/LaunchSpec"
                   },
                   {
-                    "$ref": "#/components/schemas/LaunchSpec"
+                    "type": "null"
                   }
                 ]
               },
               "on_window": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/OnWindow",
                     "description": "Absent on an update keeps the stored placement, as with `prep`."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -14138,10 +14138,10 @@
           "env_marker": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/EnvMarker"
               },
               {
-                "$ref": "#/components/schemas/EnvMarker"
+                "type": "null"
               }
             ]
           },
@@ -14255,11 +14255,11 @@
           "last_transaction": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TopologyTransaction",
                 "description": "The most recent topology transaction, if any."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -14366,11 +14366,11 @@
           "screen": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DisplayTarget",
                 "description": "What a device with no `screen` of its own streams; absent is its own screen.\nHost-wide, orthogonal to `preset`. `PUNKTFUNK_CAPTURE_MONITOR` overrides it so\n`host.env` can pin without a console write undoing it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -14518,11 +14518,11 @@
           "role": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ScreenRoles",
                 "description": "The roles a device's own screen takes on this desk. Absent on a contract seat, a host\nwith no mirror backend, a gamescope session, and a desktop that lists no physical\nmonitor."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -14535,11 +14535,11 @@
           "yours": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DisplayTarget",
                 "description": "What the calling device is set to, before a taken or missing monitor falls back to its\nown screen. A screen it set itself counts only while `may_choose`. Null on the operator\nand plugin lanes."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -14820,10 +14820,10 @@
           "managed": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ManagedEmulator"
               },
               {
-                "$ref": "#/components/schemas/ManagedEmulator"
+                "type": "null"
               }
             ]
           },
@@ -14917,10 +14917,10 @@
               "mine": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/GameStats"
                   },
                   {
-                    "$ref": "#/components/schemas/GameStats"
+                    "type": "null"
                   }
                 ]
               }
@@ -15533,11 +15533,11 @@
               "device": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/DeviceRef",
                     "description": "Cert-lane invoker; absent for the operator console (admin lane)."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -15797,21 +15797,21 @@
               "install": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/Install",
                     "description": "Whether the title's files are on this host. Absent means they are."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
               "launch": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/LaunchSpec"
                   },
                   {
-                    "$ref": "#/components/schemas/LaunchSpec"
+                    "type": "null"
                   }
                 ]
               },
@@ -15822,11 +15822,11 @@
               "overrides": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/GameOverrides",
                     "description": "The stream settings this host sets for the title (`overrides.rs`), resolved: its own, a\nshared override's with that one's `name`, or its source's. Joined at read time."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -15847,11 +15847,11 @@
               "stats": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/EntryStats",
                     "description": "Play stats, once this host has launched the title (`stats.rs`). Joined at read\ntime from `library-stats.json`, never stored on the entry."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -16057,22 +16057,22 @@
           "preset": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PresetRef",
                 "description": "The preset of the session that launched it. See [`ClientRef::preset`]."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "The profile of the session that launched it. See [`ClientRef::profile`]."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -16150,10 +16150,10 @@
           "active": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ApiActiveGpu"
               },
               {
-                "$ref": "#/components/schemas/ApiActiveGpu"
+                "type": "null"
               }
             ]
           },
@@ -16201,10 +16201,10 @@
           "selected": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ApiSelectedGpu"
               },
               {
-                "$ref": "#/components/schemas/ApiSelectedGpu"
+                "type": "null"
               }
             ]
           }
@@ -16469,11 +16469,11 @@
           "filter": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/HookFilter",
                 "description": "Exact-match constraints; every present field must match."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -16541,10 +16541,10 @@
           "plane": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Plane"
               },
               {
-                "$ref": "#/components/schemas/Plane"
+                "type": "null"
               }
             ]
           },
@@ -16617,10 +16617,10 @@
           "remedy": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Remedy"
               },
               {
-                "$ref": "#/components/schemas/Remedy"
+                "type": "null"
               }
             ]
           },
@@ -17219,11 +17219,11 @@
           "walk": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AccessWalk",
                 "description": "The oldest folder whose access is changing while the job runs, whoever it is for."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -17750,11 +17750,11 @@
           "session": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SessionInfo",
                 "description": "GameStream launch if present, else the first live native session. `null` when idle."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -18387,10 +18387,10 @@
           "workspace": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/WorkspacePlacement"
               },
               {
-                "$ref": "#/components/schemas/WorkspacePlacement"
+                "type": "null"
               }
             ]
           }
@@ -18411,11 +18411,11 @@
               "profile": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/ProfileValues",
                     "description": "With a profile in view, the values on this row that are the profile's own."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               }
@@ -18905,11 +18905,11 @@
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "The profile the device asked to play as. Absent when it named none this host knows."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -19313,11 +19313,11 @@
           "ui": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PluginUi",
                 "description": "Absent `ui` is a live listing with no nav entry — not an error."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -19352,10 +19352,10 @@
           "ui": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/PluginUiPublic"
               },
               {
-                "$ref": "#/components/schemas/PluginUiPublic"
+                "type": "null"
               }
             ]
           },
@@ -19701,11 +19701,11 @@
               "lock": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/LockSummary",
                     "description": "Its lock. Absent for a profile on a person's own account, which opens with its password."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -19738,11 +19738,11 @@
           "home": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Home",
                 "description": "Defaults to `desktop`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -19877,22 +19877,22 @@
           "seat": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SeatPublic",
                 "description": "Its own seat; absent when it plays on the box's own session."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "unlock": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/UnlockNeed",
                 "description": "What the asking device sends to open it. Every row of `enumerate` has it."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -19934,10 +19934,10 @@
           "home": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Home"
               },
               {
-                "$ref": "#/components/schemas/Home"
+                "type": "null"
               }
             ]
           },
@@ -19982,10 +19982,10 @@
               "audio": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/AudioPolicy"
                   },
                   {
-                    "$ref": "#/components/schemas/AudioPolicy"
+                    "type": "null"
                   }
                 ]
               },
@@ -20016,21 +20016,21 @@
               "install": {
                 "oneOf": [
                   {
-                    "type": "null"
-                  },
-                  {
                     "$ref": "#/components/schemas/Install",
                     "description": "Whether the title's files are on this host, for a plugin that serves `/__install`.\nAbsent means they are."
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
               "launch": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/LaunchSpec"
                   },
                   {
-                    "$ref": "#/components/schemas/LaunchSpec"
+                    "type": "null"
                   }
                 ]
               },
@@ -20283,11 +20283,11 @@
           "audio": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AudioWiring",
                 "description": "Windows audio-wiring verdict; absent off-Windows and before the first pass. Present while idle."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -20297,11 +20297,11 @@
           "display": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/DisplayHealth",
                 "description": "Windows display state: topology transactions and outstanding device leases. Absent off-Windows."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -20344,11 +20344,11 @@
           "session": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SessionInfo",
                 "description": "GameStream launch if present, else the first live native session. `null` when idle.\n`session_id` says which row of `sessions` this is."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -20368,11 +20368,11 @@
           "stream": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StreamInfo",
                 "description": "Active stream parameters of that same session. `null` when idle."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -20498,11 +20498,11 @@
           "off_by": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Layer",
                 "description": "With a profile in view (`as`), who turned the source off. Only the box turns on what the\nbox turned off."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -20561,11 +20561,11 @@
           "yours": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ScreenRole",
                 "description": "The role of the calling device's own pick while it counts and its screen is its own.\nNull with no pick, a monitor pick, no `GRANT_DISPLAY`, and on the operator lane."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -20929,11 +20929,11 @@
           "capture": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CaptureHealth",
                 "description": "Live capture health (Windows IDD-push, native plane). Absent on GameStream, on Linux,\nand until the video loop's first publish."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -21044,22 +21044,22 @@
           "preset": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PresetRef",
                 "description": "See [`ClientRef::preset`]."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "See [`ClientRef::profile`]."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -21114,11 +21114,11 @@
           "link": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/LinkMinute",
                 "description": "The last closed minute of link health: loss, the recovery frames it cost, and the FEC\nand bitrate bands. `null` in a session's first minute, and on the compat plane."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -21163,11 +21163,11 @@
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "The profile the session plays as. Blank, like `client_name`, for another device's\nsession on the cert lane."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -21279,11 +21279,11 @@
           "audio": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AudioEgress",
                 "description": "Absent when the session ran no audio plane (synthetic source, or the thread never started)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -21296,11 +21296,11 @@
           "bitrate": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BitrateSpan",
                 "description": "What the encoder's target did. Absent on a session that opened no encoder."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -21358,11 +21358,11 @@
           "gyro": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GyroCadence",
                 "description": "Absent when no pad sent motion — most sessions."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -22124,22 +22124,22 @@
           "preset": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PresetRef",
                 "description": "See [`ClientRef::preset`]."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "profile": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/ProfileRef",
                 "description": "See [`ClientRef::profile`]."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -22575,10 +22575,10 @@
           "job": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/UpdateJobInfo"
               },
               {
-                "$ref": "#/components/schemas/UpdateJobInfo"
+                "type": "null"
               }
             ]
           },
@@ -22601,20 +22601,20 @@
           "last_result": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/UpdateResultInfo"
               },
               {
-                "$ref": "#/components/schemas/UpdateResultInfo"
+                "type": "null"
               }
             ]
           },
           "manifest": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/UpdateManifestInfo"
               },
               {
-                "$ref": "#/components/schemas/UpdateManifestInfo"
+                "type": "null"
               }
             ]
           },

@@ -29,7 +29,7 @@ pf-client-core = { path = "../../../crates/client/pf-client-core", default-featu
 punktfunk-core = { path = "../../../crates/core/punktfunk-core" }
 # `punktfunk_console_set_languages`: the language for text read with no console.
 pf-l10n = { path = "../../../l10n" }
-skia-safe = { version = "0.153", features = ["metal", "ganesh", "textlayout"] }
+skia-safe = { version = "0.158", features = ["metal", "ganesh", "textlayout"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The shell logs through `tracing`; with no subscriber, its `log` feature forwards each event
