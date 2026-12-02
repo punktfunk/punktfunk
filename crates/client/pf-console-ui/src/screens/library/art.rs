@@ -1,12 +1,13 @@
 //! Poster art for the library screens: the decode off the drawing thread, the cache size
-//! and budget, the covers screens share, and the face a coverless cell draws instead.
+//! and budget, one screen's covers ([`Covers`]), the covers screens share, and the face a
+//! coverless cell draws instead.
 
 use crate::grid::{GRID_H, GRID_W};
-use crate::library::{initials, store_label, LibraryGame};
+use crate::library::{initials, store_label, LibraryGame, LibraryShared};
 use crate::theme::{art_sampling, fill, Fonts, Frame, W};
 use skia_safe::{Canvas, Color4f, Data, Image, Rect};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// Covers a screen keeps decoded, and how many places past the first drawn one it decodes.
@@ -255,6 +256,241 @@ fn decode_near_cache_size(data: &Data, k: f64) -> Option<Image> {
     }
     let info = skia_safe::ImageInfo::new_n32_premul((native.width, native.height), None);
     codec.get_image(info, None).ok()
+}
+
+/// New covers a screen adopts a frame. Each is a texture upload on its first draw, and a
+/// shelf's worth landing together stalls the GPU for a frame.
+const ADOPT_PER_FRAME: usize = 4;
+
+/// One screen's covers: the images it draws, what its decoder is working on, and when it
+/// last drew each title, so eviction drops the cover longest off screen. The screen hands
+/// in its titles and their display order; the bytes stay in [`LibraryShared`].
+pub(super) struct Covers {
+    /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
+    pub(super) art: HashMap<String, Image>,
+    /// Posters Skia could not decode; asked once, not every frame.
+    art_failed: HashSet<String>,
+    /// Covers this screen has only the bytes of, decoding off the render thread.
+    pub(super) decoder: ArtDecoder,
+    /// Covers decoded and waiting to join `art`, [`ADOPT_PER_FRAME`] at a time.
+    arriving: VecDeque<(String, Image)>,
+    /// Decode scale: the screen's `draw` sets it from `k` each frame. A cover keeps the scale
+    /// it was decoded at.
+    pub(super) art_k: f64,
+    /// This device's, from the last render.
+    pub(super) art_budget: ArtBudget,
+    /// Last-draw frame per id: eviction drops the longest unseen first, and a cover never
+    /// drawn (stamp 0) before any other.
+    art_seen: HashMap<String, u64>,
+    /// The title indices each `art_seen` stamp of the last three frames named, in slot
+    /// `frame % 3`, so [`Self::art_wanted`] reads the titles on screen without a lookup per
+    /// title. Holds only stamps from `stamps_from` on: a list in a new order restarts it.
+    stamps: [(u64, Vec<usize>); 3],
+    pub(super) stamps_from: u64,
+    /// Each title's first place in the view; `u32::MAX` for a title the view leaves out.
+    view_at: Vec<u32>,
+    /// The screen's frame count, the clock the stamps read.
+    pub(super) frame: u64,
+}
+
+impl Default for Covers {
+    fn default() -> Self {
+        Covers {
+            art: HashMap::new(),
+            art_failed: HashSet::new(),
+            decoder: ArtDecoder::default(),
+            arriving: VecDeque::new(),
+            // Design scale until the first `draw` sets `k`.
+            art_k: 1.0,
+            art_budget: ArtBudget::DESKTOP,
+            art_seen: HashMap::new(),
+            stamps: Default::default(),
+            stamps_from: 0,
+            view_at: Vec::new(),
+            frame: 0,
+        }
+    }
+}
+
+impl Covers {
+    /// A list from another host: drop every cover, its stamp and its failed decode.
+    pub(super) fn clear(&mut self) {
+        self.art.clear();
+        self.art_seen.clear();
+        self.art_failed.clear();
+    }
+
+    /// The view was cut again: `view` is its order over `titles` titles.
+    pub(super) fn place(&mut self, view: &[usize], titles: usize) {
+        self.view_at.clear();
+        self.view_at.resize(titles, u32::MAX);
+        for (at, &g) in view.iter().enumerate().rev() {
+            self.view_at[g] = at as u32;
+        }
+    }
+
+    /// Take what the host or the decoder finished, and hand the decoder what `games`, in the
+    /// order `view`, still lack on the host `fp`.
+    pub(super) fn sync(
+        &mut self,
+        shared: &LibraryShared,
+        fp: &str,
+        games: &[LibraryGame],
+        view: &[usize],
+    ) {
+        let k = self.art_k;
+        // Publish the size a host should decode at, so one that can decode off-thread produces
+        // exactly what this screen would have cached.
+        shared.set_art_scale(k);
+        // Already-decoded posters cost a move; they queue with the decoder's for adoption.
+        let decoded = shared.drain_decoded().into_iter();
+        self.arriving
+            .extend(decoded.map(|(id, poster)| (id, poster.into_image())));
+        self.adopt_decoded(fp);
+        // What this screen lacks goes to its decoder, eight a frame and never past its queue.
+        // The bytes stay in the model, so a cover another screen took, or one this screen
+        // evicted, comes back here. Another screen's cover is a clone: no decode, no upload.
+        let mut wanted = self.art_wanted(games, view);
+        wanted.retain(|id| match shared_cover(fp, id, k) {
+            Some(img) => {
+                self.art.insert(id.clone(), img);
+                false
+            }
+            None => true,
+        });
+        let ask = wanted.iter().filter(|id| !self.decoder.pending(id));
+        let room = self.decoder.room().min(8);
+        for (id, bytes) in shared.art_for(ask.map(String::as_str), room) {
+            self.decoder.want(id, bytes, k);
+        }
+    }
+
+    /// Covers the host or the decoder finished join `art` a few a frame, shared under the
+    /// host `fp`, and one this screen holds stays: a new copy would only upload the same
+    /// cover again. Undecodable ones are marked so they are asked once.
+    fn adopt_decoded(&mut self, fp: &str) {
+        for (id, img) in self.decoder.finished() {
+            match img {
+                Some(img) => self.arriving.push_back((id, img)),
+                None => {
+                    tracing::info!(%id, "undecodable poster");
+                    self.art_failed.insert(id);
+                }
+            }
+        }
+        for _ in 0..ADOPT_PER_FRAME {
+            let Some((id, img)) = self.arriving.pop_front() else {
+                break;
+            };
+            share_cover(fp, &id, self.art_k, &img, self.art_budget.held);
+            self.art.entry(id).or_insert(img);
+        }
+    }
+
+    /// A decoded poster, for the launch hold drawn over this screen. The focused tile
+    /// keeps drawing underneath, so its poster is never the one evicted.
+    pub(super) fn poster(&self, id: &str) -> Option<&Image> {
+        self.art.get(id)
+    }
+
+    /// The launch hold draws `id`'s cover, one of `games`: decoded and kept like a tile in
+    /// view, wherever its tile sits.
+    pub(super) fn keep_cover(&mut self, id: &str, games: &[LibraryGame]) {
+        match self.art_seen.get_mut(id) {
+            Some(frame) => *frame = self.frame,
+            None => drop(self.art_seen.insert(id.to_string(), self.frame)),
+        }
+        if let Some(g) = games.iter().position(|g| g.id == id) {
+            self.stamped(g);
+        }
+    }
+
+    /// Titles `seen`, indices into `games`, were drawn this frame: their covers stay warm.
+    pub(super) fn saw(&mut self, games: &[LibraryGame], seen: Vec<usize>) {
+        for g in seen {
+            let id = &games[g].id;
+            match self.art_seen.get_mut(id) {
+                Some(frame) => *frame = self.frame,
+                None => drop(self.art_seen.insert(id.clone(), self.frame)),
+            }
+            self.stamped(g);
+        }
+    }
+
+    /// Title `g` was stamped in `art_seen` this frame.
+    fn stamped(&mut self, g: usize) {
+        let slot = &mut self.stamps[(self.frame % 3) as usize];
+        if slot.0 != self.frame {
+            *slot = (self.frame, Vec::new());
+        }
+        slot.1.push(g);
+    }
+
+    /// The titles changed order: the stamps name other titles now.
+    pub(super) fn restamp(&mut self) {
+        self.stamps = Default::default();
+        self.stamps_from = self.frame.wrapping_add(1);
+    }
+
+    /// Titles of `games` to decode next: on screen last frame first, rows included, then the
+    /// next [`ArtBudget::ahead`] places of `view` from its first drawn title, so a scroll
+    /// decodes ahead. A window of places, well under [`ArtBudget::held`]: counting only the
+    /// covers still missing walks the whole library as they land, and eviction then chases
+    /// the decoder.
+    pub(super) fn art_wanted(&self, games: &[LibraryGame], view: &[usize]) -> Vec<String> {
+        let recent = self.frame.saturating_sub(2);
+        let seen = |id: &String| self.art_seen.get(id).is_some_and(|&f| f >= recent);
+        let lacking = |id: &String| {
+            !self.art.contains_key(id)
+                && !self.art_failed.contains(id)
+                && !self.arriving.iter().any(|(a, _)| a == id)
+        };
+        // The titles seen in the window, in catalog order: from the stamps when they cover
+        // it, else from every title.
+        let shown: Vec<usize> = if self.stamps_from <= recent {
+            let mut shown: Vec<usize> = (self.stamps.iter())
+                .filter(|(f, _)| *f >= recent)
+                .flat_map(|(_, v)| v.iter().copied())
+                .filter(|&g| games.get(g).is_some_and(|t| seen(&t.id)))
+                .collect();
+            shown.sort_unstable();
+            shown.dedup();
+            shown
+        } else {
+            (0..games.len()).filter(|&g| seen(&games[g].id)).collect()
+        };
+        let mut out: Vec<String> = (shown.iter().map(|&g| &games[g].id))
+            .filter(|id| lacking(id))
+            .cloned()
+            .collect();
+        let first_seen = (shown.iter())
+            .filter_map(|&g| self.view_at.get(g).copied())
+            .filter(|&at| at != u32::MAX)
+            .min()
+            .map(|at| at as usize);
+        for &g in (view.iter())
+            .skip(first_seen.unwrap_or(0))
+            .take(self.art_budget.ahead)
+        {
+            let id = &games[g].id;
+            if lacking(id) && !out.contains(id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    /// After draw: coldest = longest off screen, not longest since decode.
+    pub(super) fn evict_art(&mut self) {
+        if self.art.len() <= self.art_budget.held {
+            return;
+        }
+        let live: Vec<String> = self.art.keys().cloned().collect();
+        for id in art_to_evict(&live, &self.art_seen, self.art_budget.held) {
+            self.art.remove(&id);
+            self.art_seen.remove(&id);
+        }
+    }
 }
 
 /// Coldest stamps first, past `held`. Split out so the policy tests without Skia.

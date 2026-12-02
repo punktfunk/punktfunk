@@ -3,8 +3,8 @@ use crate::coverflow::POSTER_W;
 use crate::screens::Screen;
 use crate::theme::{contrast, over};
 use art::{
-    art_cache_size, decode_poster, decode_poster_off_thread, placeholder_face, ART_CACHE_H,
-    ART_CACHE_W, DECODE_QUEUE,
+    art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, placeholder_face,
+    ART_CACHE_H, ART_CACHE_W, DECODE_QUEUE,
 };
 use skia_safe::{Color4f, Point};
 
@@ -778,7 +778,7 @@ fn decoded_art_arms_the_entrance_without_waiting_out_the_deadline() {
     s.arm_entrance(4.0, false);
     assert!(!s.entrance_armed);
     let mut surface = skia_safe::surfaces::raster_n32_premul((2, 2)).expect("2×2 raster");
-    s.art.insert("g1".into(), surface.image_snapshot());
+    s.covers.art.insert("g1".into(), surface.image_snapshot());
     s.arm_entrance(4.05, false);
     assert!(s.entrance_armed, "a decoded poster is the whole point");
 }
@@ -1072,10 +1072,10 @@ fn the_stamps_ask_for_what_every_title_would() {
     s.seat_grid_col();
     grid_frames(&mut s, &library, &mut settings, 2, "stamps-mid");
     s.keep_cover("g7");
-    let stamped = s.art_wanted();
+    let stamped = s.covers.art_wanted(&s.games, &s.view);
     assert!(stamped.contains(&"g7".to_string()), "{stamped:?}");
-    s.stamps_from = u64::MAX;
-    assert_eq!(stamped, s.art_wanted());
+    s.covers.stamps_from = u64::MAX;
+    assert_eq!(stamped, s.covers.art_wanted(&s.games, &s.view));
 
     // A title that starts leads the list, so every index moves. The frames after the re-sort
     // ask for the same covers as the full look, the ones with stamps from before it included.
@@ -1090,13 +1090,20 @@ fn the_stamps_ask_for_what_every_title_would() {
         outcome: None,
     }]);
     s.sync(&library);
-    assert!(s.stamps_from > s.frame, "the re-sort restarted the stamps");
+    assert!(
+        s.covers.stamps_from > s.covers.frame,
+        "the re-sort restarted the stamps"
+    );
     for after in 1..=4 {
         grid_frames(&mut s, &library, &mut settings, 1, "stamps-resort");
-        let stamped = s.art_wanted();
-        let from = std::mem::replace(&mut s.stamps_from, u64::MAX);
-        assert_eq!(stamped, s.art_wanted(), "frame {after} after the re-sort");
-        s.stamps_from = from;
+        let stamped = s.covers.art_wanted(&s.games, &s.view);
+        let from = std::mem::replace(&mut s.covers.stamps_from, u64::MAX);
+        assert_eq!(
+            stamped,
+            s.covers.art_wanted(&s.games, &s.view),
+            "frame {after} after the re-sort"
+        );
+        s.covers.stamps_from = from;
     }
 }
 
@@ -1331,13 +1338,13 @@ fn decode_ahead_is_a_window_of_places() {
         .map(|&g| s.games[g].id.clone())
         .collect();
     for id in held {
-        s.art.insert(id, poster.clone());
+        s.covers.art.insert(id, poster.clone());
     }
-    assert_eq!(s.art_wanted(), Vec::<String>::new());
+    assert_eq!(s.covers.art_wanted(&s.games, &s.view), Vec::<String>::new());
     // A launch hold's cover is wanted wherever its tile sits.
     let far = s.games[s.view[299]].id.clone();
     s.keep_cover(&far);
-    assert_eq!(s.art_wanted().first(), Some(&far));
+    assert_eq!(s.covers.art_wanted(&s.games, &s.view).first(), Some(&far));
 }
 
 /// First list is always "fresh" on an empty screen; adopted art must survive that, not a later one.
@@ -1356,13 +1363,17 @@ fn handed_over_posters_survive_the_first_list_and_only_that_one() {
     let mut s = LibraryScreen::new(&host());
     s.adopt_art(HashMap::from([("g0".to_string(), poster())]));
     s.sync(&library);
-    assert_eq!(s.art.len(), 1, "the hand-over was wiped by the first list");
+    assert_eq!(
+        s.covers.art.len(),
+        1,
+        "the hand-over was wiped by the first list"
+    );
 
     library.begin(&crate::model::RequestKey::new("bb"));
     library.set_games(&library.req(), games(&[("Rez", Some("PS2"))]));
     s.sync(&library);
     assert!(
-        s.art.is_empty(),
+        s.covers.art.is_empty(),
         "another host's library kept the old covers"
     );
     assert_eq!(s.cursor, 0, "another host's library starts at the front");
@@ -1378,7 +1389,7 @@ fn a_refreshed_list_keeps_the_focused_title_and_the_covers() {
     let poster = skia_safe::surfaces::raster_n32_premul((4, 6))
         .expect("a raster surface")
         .image_snapshot();
-    s.art.insert("g3".into(), poster);
+    s.covers.art.insert("g3".into(), poster);
     let entrance = s.entrance_armed;
 
     // Zeta (g0) leaves, Echo joins ahead of Bravo in every order.
@@ -1398,7 +1409,7 @@ fn a_refreshed_list_keeps_the_focused_title_and_the_covers() {
 
     assert_eq!(s.focused().map(|g| g.title.as_str()), Some("Bravo"));
     assert!(
-        s.art.contains_key("g3"),
+        s.covers.art.contains_key("g3"),
         "the focused title's cover was dropped"
     );
     assert_eq!(s.entrance_armed, entrance, "the shelf arrived again");
@@ -1555,13 +1566,13 @@ fn a_cover_one_screen_took_reaches_another() {
     let mut second = LibraryScreen::new(&host());
     first.sync(&library);
     assert!(
-        first.art.contains_key("g0"),
+        first.covers.art.contains_key("g0"),
         "the first takes the decoded cover"
     );
     second.sync(&library);
     second.sync(&library);
     assert!(
-        second.art.contains_key("g0"),
+        second.covers.art.contains_key("g0"),
         "the second decodes the bytes"
     );
 }
@@ -1578,8 +1589,8 @@ fn screens_on_one_host_share_a_cover() {
     let mut second = LibraryScreen::new(&host());
     first.sync(&library);
     second.sync(&library);
-    assert!(second.art.contains_key("g0"), "shared, not decoded");
-    assert!(!second.decoder.pending("g0"));
+    assert!(second.covers.art.contains_key("g0"), "shared, not decoded");
+    assert!(!second.covers.decoder.pending("g0"));
 }
 
 /// The decoder has room for [`DECODE_QUEUE`] covers and then none until some finish, so a

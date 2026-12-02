@@ -443,7 +443,7 @@ impl LibraryScreen {
                         Item::Desktop(h) => fx.options(CardMenu::for_host(h)),
                         Item::Game(i) => {
                             let g = &self.games[*i];
-                            let cover = self.art.get(&g.id).cloned();
+                            let cover = self.covers.art.get(&g.id).cloned();
                             fx.options(CardMenu::for_game(&self.host, g, cover));
                         }
                         Item::Collection(_) => return Some(Some(MenuPulse::Boundary)),
@@ -470,7 +470,7 @@ impl LibraryScreen {
         let c = &self.collections[c];
         let mut shelf = LibraryScreen::new(&self.host);
         shelf.set_filter(c.key.clone(), c.label.clone());
-        shelf.adopt_art(self.art.clone());
+        shelf.adopt_art(self.covers.art.clone());
         fx.push(Screen::Library(shelf));
     }
 
@@ -479,7 +479,7 @@ impl LibraryScreen {
     fn apply_pill(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
         match Pill::all(true)[i] {
             Pill::Search => {
-                let search = super::super::search::SearchScreen::new(&self.host, &self.art);
+                let search = super::super::search::SearchScreen::new(&self.host, &self.covers.art);
                 fx.push(crate::screens::Screen::Search(search));
                 Some(MenuPulse::Confirm)
             }
@@ -830,7 +830,7 @@ impl LibraryScreen {
                         }
                         Item::Collection(c) => {
                             let c = &self.collections[*c];
-                            paint_tile(canvas, ui, fonts, c, &self.games, &self.art, slot, k)
+                            paint_tile(canvas, ui, fonts, c, &self.games, &self.covers.art, slot, k)
                         }
                     }
                 })
@@ -880,7 +880,7 @@ impl LibraryScreen {
         let meta = card::meta(g, &self.host.name, stat.as_deref());
         let card = Card {
             game: g,
-            art: self.art.get(&g.id),
+            art: self.covers.art.get(&g.id),
             title: &g.title,
             meta: &meta,
             focused: self.zone == z && !self.quiet,
