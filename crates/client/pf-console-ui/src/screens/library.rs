@@ -1877,11 +1877,13 @@ impl ScreenView for LibraryScreen {
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
         match p.kind {
             PointerKind::Scroll { up } => {
-                // One card on the shelf, one row on the grid.
-                if self.view_mode == LibraryView::Grid {
-                    self.grid_move(if up { GridDir::Up } else { GridDir::Down });
-                } else {
+                // One cover on a focused shelf. Elsewhere a notch is Up or Down on the pad:
+                // a line above the grid, a row inside it, and the line above from its top row.
+                if self.view_mode == LibraryView::Shelf && self.zone == Zone::Grid {
                     self.step(if up { -1 } else { 1 }, false);
+                } else {
+                    let dir = if up { MenuDir::Up } else { MenuDir::Down };
+                    self.menu(MenuEvent::Move(dir), ctx, fx);
                 }
                 true
             }

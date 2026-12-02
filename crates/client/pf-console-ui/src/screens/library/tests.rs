@@ -427,6 +427,60 @@ fn the_games_tab_walks_chips_bands_and_grid_as_lines() {
     ));
 }
 
+/// One notch of the wheel over the screen.
+fn wheel(
+    s: &mut LibraryScreen,
+    library: &LibraryShared,
+    settings: &mut pf_client_core::trust::Settings,
+    up: bool,
+) {
+    let p = Pointer {
+        x: 640.0,
+        y: 400.0,
+        kind: PointerKind::Scroll { up },
+    };
+    s.pointer(p, &mut Ctx::test(settings, library), &mut Outbox::default());
+}
+
+/// The wheel goes where Up and Down go: from a band it moves the focus a line, inside the
+/// grid a row, and from the grid's top row back up to the band and the lines above it.
+#[test]
+fn the_wheel_follows_the_focus_across_the_lines() {
+    let (mut s, library) = live_shelf();
+    let mut settings = pf_client_core::trust::Settings {
+        library_view: LibraryView::Grid.id().to_string(),
+        ..Default::default()
+    };
+    s.view_mode = LibraryView::Grid;
+    s.grid_cols_last = Some(3);
+    s.place_zone(&Ctx::test(&mut settings, &library));
+    let desktops = Zone::Band { band: 0, item: 0 };
+    assert_eq!(s.zone, desktops, "focus arrives on the Desktops band");
+
+    wheel(&mut s, &library, &mut settings, false);
+    assert_eq!((s.zone, s.cursor), (Zone::Grid, 0), "down from the band");
+    wheel(&mut s, &library, &mut settings, false);
+    assert_eq!((s.zone, s.cursor), (Zone::Grid, 3), "down a row");
+    wheel(&mut s, &library, &mut settings, true);
+    wheel(&mut s, &library, &mut settings, true);
+    assert_eq!(s.zone, desktops, "up from the grid's top row");
+    wheel(&mut s, &library, &mut settings, true);
+    assert_eq!(s.zone, Zone::Chip(0), "up from the band");
+}
+
+/// On the coverflow the wheel walks the covers, one a notch.
+#[test]
+fn the_wheel_walks_the_shelfs_covers() {
+    let (mut s, library) = plain_shelf();
+    let mut settings = shelf_settings();
+    s.place_zone(&Ctx::test(&mut settings, &library));
+    assert_eq!((s.zone, s.cursor), (Zone::Grid, 0));
+    wheel(&mut s, &library, &mut settings, false);
+    wheel(&mut s, &library, &mut settings, false);
+    wheel(&mut s, &library, &mut settings, true);
+    assert_eq!((s.zone, s.cursor), (Zone::Grid, 1));
+}
+
 /// The shelf is the Games section's other arrangement: the tab keeps its rows, and the
 /// coverflow is one line — Left and Right walk it, Up and Down leave it.
 #[test]
