@@ -22,7 +22,11 @@ import {
 	setResponseHeader,
 } from "h3";
 import { authConfigured, peerAddress, verifyUiPassword } from "./auth";
-import { recordLoginSuccess, takeAttempt } from "./loginThrottle";
+import {
+	logWrongPassword,
+	recordLoginSuccess,
+	takeAttempt,
+} from "./loginThrottle";
 
 /**
  * Verify the re-entered console password, or throw the right HTTP error (503 unconfigured,
@@ -51,6 +55,7 @@ export async function confirmPassword(
 		});
 	}
 	if (!(await verifyUiPassword(String(password ?? "")))) {
+		logWrongPassword(ip, "password confirmation");
 		throw createError({
 			statusCode: 401,
 			statusMessage: "password confirmation failed",
