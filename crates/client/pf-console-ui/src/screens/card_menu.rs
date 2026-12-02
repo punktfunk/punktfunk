@@ -1251,7 +1251,8 @@ impl ScreenView for CardMenu {
     }
 }
 
-/// A poster's card: the cover at the left, the facts beside it. Returns where its verbs go.
+/// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it, the facts
+/// beside it. Returns where its verbs go.
 fn title_card(
     canvas: &Canvas,
     ui: &Frame,
@@ -1275,7 +1276,7 @@ fn title_card(
     canvas.clip_rrect(rr, None, true);
     match cover {
         Some(img) => {
-            let src = Rect::from_wh(img.width() as f32, img.height() as f32);
+            let src = super::library::card::crop(img, art);
             canvas.draw_image_rect_with_sampling_options(
                 img,
                 Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
@@ -1513,6 +1514,56 @@ mod tests {
             install: None,
             overrides: None,
         }
+    }
+
+    /// A cover that is not 2:3 fills the title card's poster as every other cover does,
+    /// cropped about its centre: a wide cover's outer thirds stay off the card.
+    #[test]
+    fn the_title_card_crops_a_wide_cover() {
+        let mut art = skia_safe::surfaces::raster_n32_premul((900, 300)).unwrap();
+        let thirds = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)];
+        for (i, (r, g, b)) in thirds.into_iter().enumerate() {
+            let third = Rect::from_xywh(300.0 * i as f32, 0.0, 300.0, 300.0);
+            let ink = skia_safe::Color4f::new(r, g, b, 1.0);
+            art.canvas().draw_rect(third, &crate::theme::fill(ink));
+        }
+        let cover = art.image_snapshot();
+        let ui = crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        surface.canvas().clear(skia_safe::Color::BLACK);
+        let rect = Rect::from_wh(1280.0, 800.0);
+        title_card(
+            surface.canvas(),
+            &ui,
+            &fonts,
+            &game(),
+            Some(&cover),
+            rect,
+            1.0,
+        );
+        // The row through the poster's middle: it stands 8 down and is 420 tall at k = 1.
+        let info = skia_safe::ImageInfo::new(
+            (1280, 1),
+            skia_safe::ColorType::RGBA8888,
+            skia_safe::AlphaType::Premul,
+            None,
+        );
+        let mut row = vec![0u8; 1280 * 4];
+        assert!(surface.read_pixels(&info, &mut row, 1280 * 4, (0, 8 + 210)));
+        let count = |rgb: fn(&[u8]) -> bool| row.chunks(4).filter(|p| rgb(p)).count();
+        let red = count(|p| p[0] > 200 && p[1] < 60 && p[2] < 60);
+        let green = count(|p| p[1] > 200 && p[0] < 60 && p[2] < 60);
+        let blue = count(|p| p[2] > 200 && p[0] < 60 && p[1] < 60);
+        assert!(
+            green > 200,
+            "the cover's middle fills the poster: {green} px"
+        );
+        assert_eq!(
+            (red, blue),
+            (0, 0),
+            "the cover's outer thirds reached the card"
+        );
     }
 
     /// This device's own host offers no stream verb: no Connect with, presets, screen, speed
