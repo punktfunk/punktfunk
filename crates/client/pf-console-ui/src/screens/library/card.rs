@@ -67,13 +67,7 @@ impl Card<'_> {
     ) {
         let cover = Rect::from_xywh(r.left, r.top, r.width(), ch as f32);
         paint_cover(canvas, ui, fonts, self.game, self.art, cover, k, alpha);
-        if self.game.running {
-            running_badge(canvas, fonts, cover, k, alpha);
-        } else if let Some(b) = self.game.install.as_ref().and_then(|f| {
-            pf_client_core::library::TileBadge::for_title(Some(&f.install), f.download.as_ref())
-        }) {
-            files_badge(canvas, fonts, cover, k, alpha, &b);
-        }
+        paint_badges(canvas, fonts, self.game, cover, k, alpha);
         let ink = |a: f32| {
             let c = ui.fg(a);
             Color4f::new(c.r, c.g, c.b, c.a * alpha)
@@ -146,6 +140,25 @@ pub(crate) fn crop(img: &Image, cell: Rect) -> Rect {
     } else {
         let sh = iw / aspect;
         Rect::from_xywh(0.0, (ih - sh) / 2.0, iw, sh)
+    }
+}
+
+/// What `game`'s cover in `rect` says over its art: the running badge, else the files'
+/// badge while the title downloads or is not installed. `alpha` is the cover's.
+pub(super) fn paint_badges(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    game: &LibraryGame,
+    rect: Rect,
+    k: f64,
+    alpha: f32,
+) {
+    if game.running {
+        running_badge(canvas, fonts, rect, k, alpha);
+    } else if let Some(b) = game.install.as_ref().and_then(|f| {
+        pf_client_core::library::TileBadge::for_title(Some(&f.install), f.download.as_ref())
+    }) {
+        files_badge(canvas, fonts, rect, k, alpha, &b);
     }
 }
 
