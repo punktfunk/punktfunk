@@ -77,6 +77,13 @@ impl GsPointer {
         }
     }
 
+    /// A withdrawn pointer grant: the pen lifts and leaves range, and no finger owns the pointer.
+    /// The held set sends the touches' ups.
+    pub fn release(&mut self) {
+        self.pen.force_release();
+        self.touch_ids.clear();
+    }
+
     pub fn apply(&mut self, p: &SsPointer, sink: impl FnMut(InputEvent)) {
         match p {
             SsPointer::Pen(pen) if *self.pen_as_touch.get_or_insert_with(pen_misses_session) => {
@@ -403,6 +410,30 @@ mod tests {
             ]
         );
         assert_eq!(got[0].x, 32767);
+    }
+
+    #[test]
+    fn a_withdrawn_pointer_lifts_the_pen_and_frees_the_pointer() {
+        let mut g = GsPointer {
+            touch_as_mouse: Some(true),
+            ..GsPointer::new()
+        };
+        let t = |pointer_id| SsTouch {
+            event_type: LI_TOUCH_EVENT_DOWN,
+            rotation: 0,
+            pointer_id,
+            x: 0.5,
+            y: 0.5,
+            pressure_or_distance: 0.5,
+        };
+        g.apply_pen(&pen(LI_TOUCH_EVENT_HOVER, 0.5, 0.5, 0.5));
+        g.apply_touch(&t(7), |_| {});
+        assert!(g.pen.active());
+        g.release();
+        assert!(!g.pen.active());
+        let mut got: Vec<InputKind> = Vec::new();
+        g.apply_touch(&t(9), |e| got.push(e.kind));
+        assert_eq!(got, [InputKind::MouseMoveAbs, InputKind::MouseButtonDown]);
     }
 
     #[test]
