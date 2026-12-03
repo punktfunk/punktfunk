@@ -18,7 +18,8 @@ pub const PEN_TOUCHING: u8 = 0x02;
 pub const PEN_BARREL1: u8 = 0x04;
 /// Secondary barrel, or the client's double-tap mapping.
 pub const PEN_BARREL2: u8 = 0x08;
-/// Reserved: predicted sample. Never sent v1; [`PenTracker::apply`] skips it until a capability says otherwise.
+/// Reserved: predicted sample. Never sent v1: `punktfunk_connection_send_pen` refuses a sample
+/// that sets it, and [`PenTracker::apply`] skips it until a capability says otherwise.
 pub const PEN_PREDICTED: u8 = 0x80;
 
 const PEN_BUTTONS_MASK: u8 = PEN_BARREL1 | PEN_BARREL2;

@@ -1299,7 +1299,8 @@
 // Secondary barrel, or the client's double-tap mapping.
 #define PUNKTFUNK_PEN_BARREL2 8
 
-// Reserved: predicted sample. Never sent v1; [`PenTracker::apply`] skips it until a capability says otherwise.
+// Reserved: predicted sample. Never sent v1: `punktfunk_connection_send_pen` refuses a sample
+// that sets it, and [`PenTracker::apply`] skips it until a capability says otherwise.
 #define PUNKTFUNK_PEN_PREDICTED 128
 
 #define PUNKTFUNK_PEN_TILT_UNKNOWN 255
