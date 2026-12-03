@@ -1,8 +1,8 @@
 //! The status tray's per-user autostart entry, `~/.config/autostart/io.unom.punktfunk.tray.desktop`.
 //!
-//! The host writes it from the `tray_autostart` setting. The tray's "Start at log-in" item and
-//! the desktop's own startup settings change it too. An entry is off when it is missing, or
-//! carries `Hidden=true` or `X-GNOME-Autostart-enabled=false`.
+//! The host writes it from the `tray_autostart` setting. The desktop's own startup settings
+//! change it too. An entry is off when it is missing, or carries `Hidden=true` or
+//! `X-GNOME-Autostart-enabled=false`.
 
 use std::path::{Path, PathBuf};
 
