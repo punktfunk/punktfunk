@@ -1,11 +1,14 @@
 //! A stylus's [`PenTransition`]s → the synthetic-pointer frames the Windows pen injects.
 //!
 //! Pure, so its tests run on every OS; `pointer_windows.rs` turns each frame into
-//! `POINTER_FLAGS` and injects it. Frame grouping matches Linux uinput: proximity-enter lands
-//! with its position, tip edges own DOWN/UP frames, range-leave is a final frame without
-//! `INRANGE`.
+//! `POINTER_FLAGS` and injects it. Proximity-enter lands with its position, tip edges own
+//! DOWN/UP frames, range-leave is a final frame without `INRANGE`.
+//!
+//! A lift and a range-leave repeat the position of the frame before them. Microsoft documents
+//! that rule for touch injection, which fails an UP that moved; this pen keeps it, as Apollo's
+//! pen does.
 
-use punktfunk_core::quic::{PenSample, PenTool, PenTransition, PEN_BARREL1};
+use punktfunk_core::quic::{PenSample, PenTool, PenTransition, PEN_BARREL1, PEN_TOUCHING};
 
 /// The pen as its frames report it. The refresher re-injects it while in range.
 #[derive(Default)]
@@ -41,21 +44,27 @@ pub(crate) enum Edge {
     Update,
 }
 
-/// The frame a batch is building: its edge, whether it brings the pointer in, and whether it
-/// holds a change or a motion yet.
+/// The frame a batch is building: its edge, whether it brings the pointer in, whether it holds
+/// a change yet, and its sample.
 #[derive(Default)]
 struct Frame {
     down: bool,
     up: bool,
     is_new: bool,
     dirty: bool,
-    moved: bool,
+    /// The state takes this sample's axes when the frame goes out, so between frames it holds
+    /// the last emitted position.
+    motion: Option<PenSample>,
 }
 
 impl Frame {
-    /// Hands the frame to `emit` if it holds anything, then starts the next one.
-    fn flush(&mut self, st: &PenState, emit: &mut impl FnMut(&PenState, Edge, bool)) {
+    /// Writes the frame's sample into `st` and hands the frame to `emit` if it holds anything,
+    /// then starts the next one.
+    fn flush(&mut self, st: &mut PenState, emit: &mut impl FnMut(&PenState, Edge, bool)) {
         if self.dirty {
+            if let Some(m) = &self.motion {
+                st.set_axes(m);
+            }
             let edge = if self.down {
                 Edge::Down
             } else if self.up {
@@ -72,6 +81,10 @@ impl Frame {
 /// Applies one batch to `st` and emits its frames: `[ProxIn, Motion, TipDown]` is one frame,
 /// consecutive motions split, tip edges own their frames, range-leave is a final frame
 /// without `INRANGE`. `emit` gets the state, the edge, and whether the frame is `NEW`.
+///
+/// A lift first sends a pending contact (its DOWN, or a touching motion) with its own
+/// pressure, then UP at that position. The lift sample follows as hover. A range-leave first
+/// sends a pending entry or motion, then leaves at its position.
 pub(crate) fn plan_batch(
     st: &mut PenState,
     transitions: &[PenTransition],
@@ -88,12 +101,11 @@ pub(crate) fn plan_batch(
                 f.dirty = true;
             }
             PenTransition::Motion { sample } => {
-                if f.moved {
+                if f.motion.is_some() {
                     f.flush(st, &mut emit);
                 }
-                st.set_axes(sample);
+                f.motion = Some(*sample);
                 f.dirty = true;
-                f.moved = true;
             }
             PenTransition::TipDown => {
                 st.touching = true;
@@ -101,21 +113,36 @@ pub(crate) fn plan_batch(
                 f.dirty = true;
             }
             PenTransition::ButtonsChanged { pressed, released } => {
-                if pressed & PEN_BARREL1 != 0 {
-                    st.barrel = true;
+                let barrel =
+                    (st.barrel || pressed & PEN_BARREL1 != 0) && released & PEN_BARREL1 == 0;
+                // A sample already carries its own buttons, so only a release after it in the
+                // batch disagrees: the sample goes out with the buttons it had.
+                if f.motion
+                    .is_some_and(|m| (m.state & PEN_BARREL1 != 0) != barrel)
+                {
+                    f.flush(st, &mut emit);
                 }
-                if released & PEN_BARREL1 != 0 {
-                    st.barrel = false;
-                }
+                st.barrel = barrel;
                 f.dirty = true;
             }
             PenTransition::TipUp => {
+                let lift = f.motion.take_if(|m| m.state & PEN_TOUCHING == 0);
+                if f.down || f.motion.is_some() {
+                    f.flush(st, &mut emit);
+                }
                 st.touching = false;
                 f.up = true;
                 f.dirty = true;
                 f.flush(st, &mut emit); // UP owns its frame (still INRANGE)
+                if lift.is_some() {
+                    f.motion = lift;
+                    f.dirty = true;
+                }
             }
             PenTransition::ProximityOut => {
+                if f.is_new || f.motion.is_some() {
+                    f.flush(st, &mut emit);
+                }
                 st.in_range = false;
                 f.dirty = true;
                 f.flush(st, &mut emit); // final frame without INRANGE
@@ -129,7 +156,7 @@ pub(crate) fn plan_batch(
 mod tests {
     use super::*;
     use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
-    use Edge::{Down, Update};
+    use Edge::{Down, Up, Update};
 
     /// The `POINTER_FLAGS` bits `pointer_windows.rs` adds to a frame's edge, by name.
     const INRANGE: u8 = 1;
@@ -189,5 +216,78 @@ mod tests {
                 (Update, INRANGE | INCONTACT, 0.25),
             ]
         );
+    }
+
+    /// An in-range lift sends UP where the last contact frame was; the lift sample hovers.
+    #[test]
+    fn a_lift_repeats_the_position_of_the_frame_before_it() {
+        let mut pen = Pen::default();
+        assert_eq!(
+            pen.send(&[touch(0.2)]),
+            [(Down, INRANGE | INCONTACT | NEW, 0.2)]
+        );
+        assert_eq!(
+            pen.send(&[touch(0.25)]),
+            [(Update, INRANGE | INCONTACT, 0.25)]
+        );
+        assert_eq!(
+            pen.send(&[hover(0.3)]),
+            [(Up, INRANGE, 0.25), (Update, INRANGE, 0.3)]
+        );
+    }
+
+    /// A touch and an out-of-range sample in one batch still press before they lift.
+    #[test]
+    fn a_tap_inside_one_batch_keeps_its_contact() {
+        let mut pen = Pen::default();
+        assert_eq!(
+            pen.send(&[touch(0.2), PenSample::default()]),
+            [
+                (Down, INRANGE | INCONTACT | NEW, 0.2),
+                (Up, INRANGE, 0.2),
+                (Update, 0, 0.2),
+            ]
+        );
+    }
+
+    /// A hover and an out-of-range sample in one batch enter before they leave.
+    #[test]
+    fn a_hover_inside_one_batch_enters_before_it_leaves() {
+        let mut pen = Pen::default();
+        assert_eq!(
+            pen.send(&[hover(0.3), PenSample::default()]),
+            [(Update, INRANGE | NEW, 0.3), (Update, 0, 0.3)]
+        );
+    }
+
+    /// A contact sample that a release follows in its batch inks before the lift.
+    #[test]
+    fn a_contact_released_in_its_batch_inks_first() {
+        let mut pen = Pen::default();
+        pen.send(&[touch(0.1)]);
+        assert_eq!(
+            pen.send(&[touch(0.2), PenSample::default()]),
+            [
+                (Update, INRANGE | INCONTACT, 0.2),
+                (Up, INRANGE, 0.2),
+                (Update, 0, 0.2),
+            ]
+        );
+    }
+
+    /// A release that ends a barrel-held contact in its batch keeps the barrel on the contact.
+    #[test]
+    fn a_release_in_the_batch_keeps_the_contacts_barrel() {
+        let tap = PenSample {
+            state: PEN_IN_RANGE | PEN_TOUCHING | PEN_BARREL1,
+            ..touch(0.2)
+        };
+        let mut t = Vec::new();
+        PenTracker::default().apply(&PenBatch::new(0, &[tap, PenSample::default()]), &mut t);
+        let mut barrels = Vec::new();
+        plan_batch(&mut PenState::default(), &t, |st, edge, _| {
+            barrels.push((edge, st.barrel))
+        });
+        assert_eq!(barrels, [(Down, true), (Up, false), (Update, false)]);
     }
 }

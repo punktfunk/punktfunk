@@ -9,7 +9,7 @@
 //! while in range / held.
 //! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it.
 //!
-//! [`crate::pointer_plan`] groups the pen's transitions into frames, as Linux uinput does.
+//! [`crate::pointer_plan`] groups the pen's transitions into frames.
 
 use crate::pointer_plan::{plan_batch, Edge, PenState};
 use anyhow::{Context, Result};
