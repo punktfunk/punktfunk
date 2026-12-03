@@ -56,9 +56,10 @@ class StylusInputTest {
 
     private class Ptr(val id: Int, val tool: Int, val x: Float, val y: Float, val pressure: Float)
 
-    private fun pen(x: Float, pressure: Float = 0f) = Ptr(0, MotionEvent.TOOL_TYPE_STYLUS, x, 1200f, pressure)
+    private fun pen(x: Float, pressure: Float = 0f, id: Int = 0) =
+        Ptr(id, MotionEvent.TOOL_TYPE_STYLUS, x, 1200f, pressure)
 
-    private fun finger(x: Float) = Ptr(1, MotionEvent.TOOL_TYPE_FINGER, x, 1600f, 1f)
+    private fun finger(x: Float, id: Int = 1) = Ptr(id, MotionEvent.TOOL_TYPE_FINGER, x, 1600f, 1f)
 
     @Composable
     private fun PenLayer(modifier: Modifier = Modifier.fillMaxSize()) {
@@ -207,5 +208,29 @@ class StylusInputTest {
         assertEquals(before, sent.size)
         elapse(300)
         assertEquals(0, states().last())
+    }
+
+    @Test
+    fun aFingerJoiningMidStrokeLeavesThePenDown() {
+        compose { FingerAndPenLayer() }
+        hoverThenTouch(200f)
+        send(MotionEvent.ACTION_POINTER_DOWN, pen(220f, 0.5f), finger(600f), index = 1)
+        send(MotionEvent.ACTION_POINTER_UP, pen(240f, 0.5f), finger(600f), index = 1)
+        send(ACTION_MOVE, pen(300f, 0.5f))
+        assertEquals(listOf(1, 1, 3, 3, 3, 3), states())
+    }
+
+    @Test
+    fun aFingerUnderThePenLiftingFirstKeepsTheStroke() {
+        compose { FingerAndPenLayer() }
+        send(ACTION_DOWN, finger(600f, id = 0))
+        send(MotionEvent.ACTION_POINTER_DOWN, finger(600f, id = 0), pen(200f, 0.5f, id = 1), index = 1)
+        send(MotionEvent.ACTION_POINTER_UP, finger(600f, id = 0), pen(220f, 0.5f, id = 1), index = 0)
+        // The tool at index 0 changes here: Compose cancels before it dispatches this move.
+        send(ACTION_MOVE, pen(260f, 0.5f, id = 1))
+        assertEquals(listOf(3, 3, 3), states())
+        // The move claimed the pen back from the cancel's leave: the heartbeat keeps it down.
+        elapse(300)
+        assertTrue(states().all { it == 3 })
     }
 }

@@ -99,7 +99,14 @@ internal class StylusStream(
         origin = (at.x - me.getX(idx)) to (at.y - me.getY(idx))
 
         val wasOut = !inRange && !touching
-        when (me.actionMasked) {
+        var action = me.actionMasked
+        // A finger's own down or up in an event that also carries the stylus moves the stylus.
+        if ((action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) &&
+            me.actionIndex != idx
+        ) {
+            action = MotionEvent.ACTION_MOVE
+        }
+        when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN,
             MotionEvent.ACTION_MOVE,
             -> {
