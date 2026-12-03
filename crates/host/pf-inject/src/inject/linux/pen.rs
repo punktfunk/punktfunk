@@ -14,7 +14,7 @@
 
 use crate::pen_frames::{
     Event, PenFrames, ABS_DISTANCE, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_X, ABS_Y, ABS_Z,
-    BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH,
+    BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, ROLL_ZERO,
 };
 use crate::uinput_abi::{
     AbsInfo, InputId, UinputDevice, EV_ABS, EV_KEY, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_PROPBIT,
@@ -90,9 +90,10 @@ impl VirtualPen {
             (ABS_TILT_X, tilt),
             (ABS_TILT_Y, tilt),
             (
-                // 0..359: libinput maps the declared range linearly onto 0..360°.
+                // 360 steps of 1°. The axis starts at `ROLL_ZERO`, which libinput reads as 0°.
                 ABS_Z,
                 AbsInfo {
+                    value: ROLL_ZERO,
                     minimum: 0,
                     maximum: 359,
                     ..Default::default()

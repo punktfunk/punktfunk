@@ -20,7 +20,7 @@ const SYN_REPORT: u16 = 0;
 
 pub(crate) const ABS_X: u16 = 0x00;
 pub(crate) const ABS_Y: u16 = 0x01;
-/// Barrel roll on ABS_Z (Wacom Art-Pen). libinput maps min..max onto 0..360°.
+/// Barrel roll, as a Wacom Art Pen reports it.
 pub(crate) const ABS_Z: u16 = 0x02;
 pub(crate) const ABS_PRESSURE: u16 = 0x18;
 pub(crate) const ABS_DISTANCE: u16 = 0x19;
@@ -37,6 +37,8 @@ const PRESSURE_SHIFT: u32 = 4;
 /// Wire hover distance (u16, 0xFFFF = unknown) → the declared 0..1023 axis.
 const DISTANCE_SHIFT: u32 = 6;
 const ABS_RANGE: f32 = 65535.0;
+/// libinput reads ABS_Z as an Art Pen's barrel, 90° past its value; this value reads as 0°.
+pub(crate) const ROLL_ZERO: i32 = 270;
 
 /// One evdev event: type, code, value.
 pub(crate) type Event = (u16, u16, i32);
@@ -147,9 +149,13 @@ impl PenFrames {
             self.push(out, EV_ABS, ABS_TILT_X, (tilt * az.sin()).round() as i32);
             self.push(out, EV_ABS, ABS_TILT_Y, (-tilt * az.cos()).round() as i32);
         }
-        if s.roll_deg != PEN_ANGLE_UNKNOWN {
-            self.push(out, EV_ABS, ABS_Z, (s.roll_deg % 360) as i32);
-        }
+        // An unknown roll reads 0°, the value Windows and macOS post.
+        let roll = if s.roll_deg == PEN_ANGLE_UNKNOWN {
+            ROLL_ZERO
+        } else {
+            (i32::from(s.roll_deg % 360) + ROLL_ZERO) % 360
+        };
+        self.push(out, EV_ABS, ABS_Z, roll);
     }
 }
 
@@ -278,6 +284,27 @@ mod tests {
                 vec![(BTN_STYLUS, 0), (BTN_TOUCH, 0), (BTN_TOOL_PEN, 0)],
             ]
         );
+    }
+
+    /// libinput's rotation reading of an ABS_Z value on the declared 0..359 axis.
+    fn libinput_rotation(z: i32) -> i32 {
+        (z + 90) % 360
+    }
+
+    #[test]
+    fn roll_reads_back_as_the_wire_angle() {
+        let mut pen = Pen::default();
+        let mut rotation = |roll_deg| {
+            let frames = pen.send(&[PenSample {
+                roll_deg,
+                ..hover(0.5)
+            }]);
+            value(&frames[0], EV_ABS, ABS_Z).map(libinput_rotation)
+        };
+        for roll in [0u16, 90, 270, 359, 450] {
+            assert_eq!(rotation(roll), Some(i32::from(roll % 360)), "roll {roll}");
+        }
+        assert_eq!(rotation(PEN_ANGLE_UNKNOWN), Some(0));
     }
 
     #[test]
