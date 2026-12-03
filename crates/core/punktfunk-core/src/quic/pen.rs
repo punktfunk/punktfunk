@@ -48,8 +48,8 @@ pub enum PenTool {
     #[default]
     Pen = 0,
     Eraser = 1,
-    /// Unrecognized wire value. Injectors treat it as [`PenTool::Pen`]. Inside a
-    /// proximity session it inherits the session tool instead of forcing re-entry.
+    /// Unrecognized wire value. [`PenTracker`] reads it as the session's tool, or as
+    /// [`PenTool::Pen`] when the pen enters range with it, so it never forces a re-entry.
     Unknown = 0xFF,
 }
 
@@ -289,9 +289,10 @@ impl PenTracker {
             self.force_release(out);
             return;
         }
-        // Unknown inherits the session tool; outside a session it grounds to default.
+        // An unknown tool is the session's tool, or the pen entering range.
         let tool = match s.tool {
             PenTool::Unknown if self.in_range => self.tool,
+            PenTool::Unknown => PenTool::Pen,
             t => t,
         };
         // A tool switch mid-session is a physical re-entry (see [`PenTool`]).
@@ -548,6 +549,27 @@ mod tests {
         assert_eq!(
             run(&mut t, 3, &[unk]),
             vec![PenTransition::Motion { sample: unk }]
+        );
+    }
+
+    #[test]
+    fn tracker_enters_an_unknown_tool_as_the_pen() {
+        let mut t = PenTracker::default();
+        let h = PenSample {
+            tool: PenTool::Unknown,
+            ..hover(0.2, 0.2)
+        };
+        assert_eq!(
+            run(&mut t, 0, &[h]),
+            vec![
+                PenTransition::ProximityIn { tool: PenTool::Pen },
+                PenTransition::Motion { sample: h },
+            ]
+        );
+        let c = touch(0.2, 0.2, 100);
+        assert_eq!(
+            run(&mut t, 1, &[c]),
+            vec![PenTransition::Motion { sample: c }, PenTransition::TipDown]
         );
     }
 
