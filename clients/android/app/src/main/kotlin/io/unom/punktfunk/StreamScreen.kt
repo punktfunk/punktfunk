@@ -50,6 +50,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -730,12 +731,15 @@ fun StreamScreen(
     /**
      * The picture in one box: [surface] at [frame]'s placement, the gesture layer over it, and
      * with [chrome] everything else drawn on it or read off it — the HUD and hints, the pad, the
-     * ring. [frame] is the whole picture, or the half this box shows when it spans two screens.
-     * The box with the chrome is the one the mouse and the ring measure against.
+     * ring. [frame] is the whole picture, or the half this box shows when it spans two screens;
+     * the pointer handlers read the latest one, so a layout switch remaps a running stroke. The
+     * box with the chrome is the one the mouse and the ring measure against.
      */
     val picture: @Composable (Modifier, () -> VideoFrame, @Composable (FrameMap) -> Unit, Boolean) -> Unit =
         { modifier, frame, surface, chrome ->
             var size by remember { mutableStateOf(IntSize.Zero) }
+            // A pointer handler keeps the lambda it started with; this one reads the newest frame.
+            val liveFrame = rememberLive(frame)
             Box(
                 modifier = modifier
                     .then(
@@ -848,12 +852,12 @@ fun StreamScreen(
                 // AccessUpdate flipping it mid-session swaps the layer live.
                 Box(
                     Modifier.fillMaxSize().then(
-                        if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, frame) } else Modifier,
+                        if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, liveFrame) } else Modifier,
                     ).pointerInput(handle, touchMode, pointerOk) {
                         when {
                             !pointerOk -> {} // no capture — the Access chip is what says why
                             touchMode == TouchMode.TOUCH ->
-                                streamTouchPassthrough(NativeTouchSink(handle), stylus, frame)
+                                streamTouchPassthrough(NativeTouchSink(handle), stylus, liveFrame)
                             else -> streamTouchInput(
                                 if (touchMode == TouchMode.OFF) {
                                     DroppedTouchSink
@@ -861,7 +865,7 @@ fun StreamScreen(
                                     NativeTouchSink(handle, peripherals::handBack)
                                 },
                                 stylus,
-                                frame,
+                                liveFrame,
                                 trackpad = touchMode != TouchMode.POINTER,
                                 frames = { liveFrames },
                                 onCycleStats = { ui.statsVerbosity = ui.statsVerbosity.next() },
@@ -1486,3 +1490,15 @@ private class HostTextConnection(
 /** The wire pads the controller-mouse toggle acts on: the ring's opener, else every open pad. */
 private fun padMouseTarget(ring: RingState, router: GamepadRouter?): Int =
     ring.opener?.let { 1 shl it } ?: (router?.padMask() ?: 0)
+
+/**
+ * A lambda that calls the newest [f] this composition passed in, for a pointer handler that keeps
+ * the lambda it started with. Two references to one local function are equal whatever they
+ * captured, so the state compares by instance; an equality check would keep the first one.
+ */
+@Composable
+internal fun <T> rememberLive(f: () -> T): () -> T {
+    val latest = remember { mutableStateOf(f, referentialEqualityPolicy()) }
+    latest.value = f
+    return remember { { latest.value() } }
+}

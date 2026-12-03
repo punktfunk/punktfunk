@@ -305,4 +305,21 @@ class StylusInputTest {
         assertEquals(0.5f, wireDistance(30f, 10f, 40f))
         assertEquals(-1f, wireDistance(5f, 0f, 0f)) // no range: unknown
     }
+
+    /** A frame passed as a new reference to the same function, with other captures, is read. */
+    @Test
+    fun aLiveFrameCallsTheNewestReference() {
+        var wide by mutableStateOf(false)
+        var live: (() -> Int)? = null
+        compose.setContent {
+            val w = wide
+            fun width(): Int = if (w) 2 else 1
+            live = rememberLive(::width)
+        }
+        compose.waitForIdle()
+        assertEquals(1, live!!())
+        wide = true
+        compose.waitForIdle()
+        assertEquals(2, live!!())
+    }
 }
