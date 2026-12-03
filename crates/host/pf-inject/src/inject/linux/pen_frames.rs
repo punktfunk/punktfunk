@@ -3,7 +3,9 @@
 //! Pure, like `pen_plan`, so its tests run on any OS; `pen.rs` declares the device and writes
 //! these events. Each frame ends in `SYN_REPORT`. A frame closes before `ProximityIn`, so the
 //! entry carries its own position (libinput otherwise reports a stale point), and before a
-//! second `Motion`: `[ProxIn, Motion, TipDown]` is one frame, `[Motion, Motion]` is two.
+//! second `Motion`: `[ProxIn, Motion, TipDown]` is one frame, `[Motion, Motion]` is two. A code
+//! written again with another value opens a new frame, so a tap inside one batch presses before
+//! it lifts, and a contact's last sample keeps its pressure.
 
 use punktfunk_core::quic::{
     PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
@@ -89,8 +91,9 @@ impl PenFrames {
                     }
                 }
                 PenTransition::TipUp => {
-                    self.push(out, EV_KEY, BTN_TOUCH, 0);
+                    // Pressure first: when it closes a frame, BTN_TOUCH 0 joins the zero.
                     self.push(out, EV_ABS, ABS_PRESSURE, 0);
+                    self.push(out, EV_KEY, BTN_TOUCH, 0);
                 }
                 PenTransition::ProximityOut => {
                     let key = self.tool.take().unwrap_or(BTN_TOOL_PEN);
@@ -102,6 +105,12 @@ impl PenFrames {
     }
 
     fn push(&mut self, out: &mut Vec<Event>, ty: u16, code: u16, value: i32) {
+        // A frame is one instant: a code given two values in it keeps only the last, and a key
+        // presses and releases at once, so the second value opens the next frame.
+        let mut open = out.iter().rev().take_while(|e| e.0 != EV_SYN);
+        if open.any(|e| e.0 == ty && e.1 == code && e.2 != value) {
+            self.flush(out);
+        }
         out.push((ty, code, value));
         self.frame_dirty = true;
     }
@@ -199,6 +208,76 @@ mod tests {
             .rev()
             .find(|e| e.0 == ty && e.1 == code)
             .map(|e| e.2)
+    }
+
+    /// Each frame's key events, in order.
+    fn keys(frames: &[Vec<Event>]) -> Vec<Vec<(u16, i32)>> {
+        let keys = |f: &Vec<Event>| {
+            f.iter()
+                .filter(|e| e.0 == EV_KEY)
+                .map(|e| (e.1, e.2))
+                .collect()
+        };
+        frames.iter().map(keys).collect()
+    }
+
+    /// A touch and an out-of-range sample in one batch press in one frame and lift in the next.
+    #[test]
+    fn a_tap_inside_one_batch_presses_before_it_lifts() {
+        let mut pen = Pen::default();
+        let frames = pen.send(&[touch(0.2), PenSample::default()]);
+        assert_eq!(
+            keys(&frames),
+            [
+                vec![(BTN_TOOL_PEN, 1), (BTN_TOUCH, 1)],
+                vec![(BTN_TOUCH, 0), (BTN_TOOL_PEN, 0)],
+            ]
+        );
+        assert_eq!(value(&frames[0], EV_ABS, ABS_X), Some(13107));
+    }
+
+    /// A hover and an out-of-range sample in one batch enter in one frame and leave in the next.
+    #[test]
+    fn a_hover_inside_one_batch_enters_before_it_leaves() {
+        let mut pen = Pen::default();
+        let frames = pen.send(&[hover(0.3), PenSample::default()]);
+        assert_eq!(
+            keys(&frames),
+            [vec![(BTN_TOOL_PEN, 1)], vec![(BTN_TOOL_PEN, 0)]]
+        );
+    }
+
+    /// A contact sample that a release follows in its batch keeps its pressure; the lift is the
+    /// next frame.
+    #[test]
+    fn a_contact_released_in_its_batch_keeps_its_pressure() {
+        let mut pen = Pen::default();
+        pen.send(&[touch(0.1)]);
+        let frames = pen.send(&[touch(0.2), PenSample::default()]);
+        assert_eq!(
+            keys(&frames),
+            [vec![], vec![(BTN_TOUCH, 0), (BTN_TOOL_PEN, 0)]]
+        );
+        assert_eq!(value(&frames[0], EV_ABS, ABS_PRESSURE), Some(1875));
+        assert_eq!(value(&frames[1], EV_ABS, ABS_PRESSURE), Some(0));
+    }
+
+    /// A barrel pressed in a tap's sample is released in a later frame than it is pressed.
+    #[test]
+    fn a_button_inside_one_batch_presses_before_it_releases() {
+        let mut pen = Pen::default();
+        let tap = PenSample {
+            state: PEN_IN_RANGE | PEN_TOUCHING | PEN_BARREL1,
+            ..touch(0.2)
+        };
+        let frames = pen.send(&[tap, PenSample::default()]);
+        assert_eq!(
+            keys(&frames),
+            [
+                vec![(BTN_TOOL_PEN, 1), (BTN_TOUCH, 1), (BTN_STYLUS, 1)],
+                vec![(BTN_STYLUS, 0), (BTN_TOUCH, 0), (BTN_TOOL_PEN, 0)],
+            ]
+        );
     }
 
     #[test]
