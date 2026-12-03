@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.channels.Channel
@@ -30,9 +31,16 @@ internal fun wireAzimuth(orientRad: Float): Float =
     (Math.toDegrees(orientRad.toDouble()) + 180.0).roundToInt().mod(360).toFloat()
 
 /** The stylus lane's own pointer handler: it sees every event on this layer, whatever a finger
- *  gesture waits for. */
+ *  gesture waits for. When it ends, the pen starts to [StylusStream.leave] unless another layer
+ *  has claimed it since. */
 internal suspend fun PointerInputScope.streamStylus(stylus: StylusStream, video: () -> VideoFrame) {
-    awaitPointerEventScope { while (true) stylus.intercept(awaitPointerEvent(), video().at(size)) }
+    try {
+        awaitPointerEventScope {
+            while (true) stylus.intercept(awaitPointerEvent(), video().at(size), this@streamStylus)
+        }
+    } finally {
+        stylus.leave(this) // This layer stops seeing the pen; another may claim it.
+    }
 }
 
 /**
@@ -60,10 +68,14 @@ internal class StylusStream(
     private var inRange = false
     private var touching = false
     private var sawHover = false
-    /** When the stylus started leaving range: a lift that kept it in range, or Compose's cancel.
-     *  The next stylus event claims it; otherwise [heartbeatLoop] leaves range [LEAVE_GRACE_MS]
-     *  later. A stylus that leaves range in the lift's own scan gets no HOVER_EXIT. */
+    /** When the stylus started leaving range: a lift that kept it in range, Compose's cancel, a
+     *  hover that left the layer that last claimed it, or that layer going away. The next
+     *  stylus event claims it; otherwise [heartbeatLoop] leaves range [LEAVE_GRACE_MS] later.
+     *  A stylus that leaves range in the lift's own scan gets no HOVER_EXIT. */
     private var leavingAt: Long? = null
+
+    /** The layer that last claimed the pen; only it can start a [leave]. */
+    private var owner: Any? = null
     private val last = FloatArray(STRIDE)
     private val batch = FloatArray(MAX_SAMPLES * STRIDE)
 
@@ -77,16 +89,23 @@ internal class StylusStream(
         idle(last)
     }
 
-    /** Consumes the event's stylus pointers into pen samples; an event without one is left alone.
-     *  Compose's own cancel, which carries no MotionEvent, starts a [leave]. */
+    /** Consumes the event's stylus pointers on [layer] into pen samples, and [layer] claims the
+     *  pen; an event without one is left alone. Compose's own cancel, or a hover that left
+     *  [layer], starts a [leave] instead. */
     @OptIn(ExperimentalComposeUiApi::class)
-    fun intercept(ev: PointerEvent, rect: FrameMap) {
+    fun intercept(ev: PointerEvent, rect: FrameMap, layer: Any) {
         val stylusChanges = ev.changes.filter {
             it.type == PointerType.Stylus || it.type == PointerType.Eraser
         }
         if (stylusChanges.isEmpty()) return
         stylusChanges.forEach { it.consume() }
-        val me = ev.motionEvent ?: return leave() // Compose's own cancel
+        val me = ev.motionEvent
+        // Compose's own cancel has no MotionEvent; a hover that moves off this layer comes typed
+        // Exit, carrying the move.
+        val hoverLeft = ev.type == PointerEventType.Exit && stylusChanges.none { it.pressed } &&
+            me?.actionMasked != MotionEvent.ACTION_HOVER_EXIT
+        if (me == null || hoverLeft) return leave(layer)
+        owner = layer
         if (rect.isEmpty) return
         // At most one stylus exists — find its pointer index by tool type.
         val idx = (0 until me.pointerCount).firstOrNull {
@@ -136,9 +155,11 @@ internal class StylusStream(
         if (wasOut && (inRange || touching)) cameInRange.trySend(Unit)
     }
 
-    /** Starts leaving range: the next stylus event claims the pen, else [heartbeatLoop] lifts it
-     *  [LEAVE_GRACE_MS] later. A pen out of range, or already leaving, is left alone. */
-    fun leave() {
+    /** [layer] starts the pen leaving range: the next stylus event claims it, else
+     *  [heartbeatLoop] lifts it [LEAVE_GRACE_MS] later. A pen out of range, already leaving, or
+     *  last claimed by another layer is left alone. */
+    fun leave(layer: Any) {
+        if (layer !== owner) return
         if ((inRange || touching) && leavingAt == null) leavingAt = now()
     }
 

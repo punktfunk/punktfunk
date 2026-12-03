@@ -11,9 +11,16 @@ import android.view.MotionEvent.ACTION_MOVE
 import android.view.MotionEvent.ACTION_UP
 import android.view.View
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -232,5 +239,61 @@ class StylusInputTest {
         // The move claimed the pen back from the cancel's leave: the heartbeat keeps it down.
         elapse(300)
         assertTrue(states().all { it == 3 })
+    }
+
+    @Test
+    fun aHoverOntoAnOverlayLeavesRange() {
+        compose {
+            Box(Modifier.fillMaxSize()) {
+                PenLayer()
+                // Declared after the pen layer, so it is on top, as the pad and the ring are.
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(0.5f).align(Alignment.CenterEnd).pointerInput(Unit) {
+                        awaitPointerEventScope { while (true) awaitPointerEvent() }
+                    },
+                )
+            }
+        }
+        send(ACTION_HOVER_ENTER, pen(200f))
+        send(ACTION_HOVER_MOVE, pen(300f))
+        send(ACTION_HOVER_MOVE, pen(800f))
+        send(ACTION_HOVER_EXIT, pen(800f))
+        elapse(300)
+        assertEquals(0, states().last())
+    }
+
+    @Test
+    fun aLayerThatGoesAwayLeavesRange() {
+        var shown by mutableStateOf(true)
+        compose { if (shown) PenLayer() }
+        send(ACTION_HOVER_ENTER, pen(200f))
+        send(ACTION_HOVER_MOVE, pen(210f))
+        shown = false
+        Snapshot.sendApplyNotifications() // so the first frame of elapse() removes the layer
+        elapse(300)
+        assertEquals(0, states().last())
+    }
+
+    @Test
+    fun anotherLayerGoingAwayKeepsThePenDown() {
+        var second by mutableStateOf(true)
+        compose {
+            Box(Modifier.fillMaxSize()) {
+                PenLayer(Modifier.fillMaxHeight().fillMaxWidth(0.5f).align(Alignment.CenterStart))
+                if (second) PenLayer(Modifier.fillMaxHeight().fillMaxWidth(0.5f).align(Alignment.CenterEnd))
+            }
+        }
+        // The pen hovers over the right layer first, so its handler is running, then touches the left.
+        send(ACTION_HOVER_ENTER, pen(800f))
+        send(ACTION_HOVER_MOVE, pen(810f))
+        send(ACTION_HOVER_MOVE, pen(200f))
+        send(ACTION_HOVER_EXIT, pen(200f))
+        send(ACTION_DOWN, pen(200f, 0.5f))
+        send(ACTION_MOVE, pen(260f, 0.5f))
+        second = false
+        Snapshot.sendApplyNotifications()
+        elapse(300)
+        assertTrue(states().none { it == 0 })
+        assertEquals(3, states().last())
     }
 }

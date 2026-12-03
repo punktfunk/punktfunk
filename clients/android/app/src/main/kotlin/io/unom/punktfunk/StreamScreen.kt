@@ -716,6 +716,17 @@ fun StreamScreen(
         videoFrame().let { if (spanned) VideoFrame(it.fit, it.width, it.height, 0, splitRow()) else it }
     fun lowerFrame(): VideoFrame =
         videoFrame().let { val top = splitRow(); VideoFrame(it.fit, it.width, it.height, top, it.height - top) }
+    // One pen lane per session, whichever box the pen is over (design/pen-tablet-input.md §7),
+    // against a HOST_CAP_PEN host with the POINTER grant. Its heartbeat keeps a still stroke
+    // alive; cancelling it lifts the pen.
+    val stylus = remember(handle, pointerOk) {
+        if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) {
+            StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
+        } else {
+            null
+        }
+    }
+    if (stylus != null) LaunchedEffect(stylus) { stylus.heartbeatLoop() }
     /**
      * The picture in one box: [surface] at [frame]'s placement, the gesture layer over it, and
      * with [chrome] everything else drawn on it or read off it — the HUD and hints, the pad, the
@@ -829,24 +840,12 @@ fun StreamScreen(
                 // put), or real multi-touch passthrough — see TouchInput.kt. Passthrough gets no
                 // keyboard gesture: its fingers belong to the host verbatim (a swipe there may BE a
                 // host-OS gesture), so intercepting three fingers would corrupt real multi-touch.
-                // Stylus lane (design/pen-tablet-input.md §7): against a HOST_CAP_PEN host a stylus
-                // goes to the pen plane through its own pointer handler, beside the finger one, in
-                // every touch mode; its heartbeat coroutine keeps a stationary held stroke alive
-                // (and its cancellation lifts everything on teardown).
+                // A stylus goes to the session's pen lane through its own pointer handler, beside the
+                // finger one, in every touch mode.
                 // The POINTER grant gates the whole touch/stylus capture layer — "don't capture what
                 // can't land": ungranted, no gesture handler is installed at all (and no pen lane opens),
                 // rather than fingers being read into events the host will drop. Keyed on the grant so an
                 // AccessUpdate flipping it mid-session swaps the layer live.
-                val stylus = remember(handle, pointerOk) {
-                    if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) {
-                        StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
-                    } else {
-                        null
-                    }
-                }
-                if (stylus != null) {
-                    LaunchedEffect(stylus) { stylus.heartbeatLoop() }
-                }
                 Box(
                     Modifier.fillMaxSize().then(
                         if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, frame) } else Modifier,
