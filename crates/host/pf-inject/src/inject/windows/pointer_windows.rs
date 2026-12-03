@@ -95,12 +95,11 @@ impl Drop for InputDesktopBinding {
     }
 }
 
-/// Inject one synthetic-pointer frame, following the input desktop on ACCESS_DENIED.
-///
-/// A UAC / lock / logon desktop owns input; injection from `WinSta0\Default`
-/// returns `ERROR_ACCESS_DENIED`. The synthetic device is not desktop-affine, so
-/// rebinding the thread is enough — recreating the device would drop in-flight
-/// contacts and pen in-range state.
+/// Inject one synthetic-pointer frame. A frame that fails is injected once more with this
+/// thread on the input desktop, whatever the error: a UAC, lock or logon desktop refuses
+/// injection from `WinSta0\Default`, and touch injection documents `ERROR_NOT_READY`, to be
+/// retried, for a frame under 0.1 ms after the last. The device is not desktop-affine, so
+/// rebinding the thread is enough; recreating it would drop held contacts and pen range.
 fn inject_following_desktop(
     dev: &Device,
     frame: &[POINTER_TYPE_INFO],
@@ -110,7 +109,6 @@ fn inject_following_desktop(
     match unsafe { InjectSyntheticPointerInput(dev.0, frame) } {
         Ok(()) => Ok(()),
         Err(first) => {
-            // Only a desktop switch is worth a rebind; anything else would just fail identically.
             let Some(_binding) = InputDesktopBinding::bind() else {
                 return Err(first);
             };
