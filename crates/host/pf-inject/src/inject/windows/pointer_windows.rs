@@ -274,7 +274,7 @@ impl Drop for VirtualPen {
         if let Some(h) = self.refresher.take() {
             let _ = h.join();
         }
-        // Device dies with `shared` — Windows releases held in-range/contact on destroy.
+        // The device dies with `shared`. The session's pen sink lifts the pen before this runs.
     }
 }
 

@@ -884,13 +884,8 @@ impl PenSession {
                 >= punktfunk_core::quic::PEN_TOUCH_TIMEOUT_MS as u128
         {
             tracing::debug!("pen: sample stream went silent — force-releasing the stroke");
-            self.release_all();
+            self.sink.force_release();
         }
-    }
-
-    /// Session end and the timeout.
-    fn release_all(&mut self) {
-        self.sink.force_release();
     }
 
     fn active(&self) -> bool {
@@ -1831,14 +1826,15 @@ impl InputLoop {
         }
     }
 
-    /// Session end. Ink lifts (buttons → tip → proximity), touchpad contacts lift, and the held
-    /// set lets go on the injector, which outlives the session: a client that vanishes
-    /// mid-press is undone here.
-    /// The pads and their OS slots go before the streamer join, which can sit ~5 s on a quiet
-    /// endpoint, so a session that preempted this one claims them inside its 1.5 s grace.
+    /// Session end. The pen lifts and its tablet goes, touchpad contacts lift, and the held set
+    /// lets go on the injector, which outlives the session: a client that vanishes mid-press is
+    /// undone here.
+    /// The tablet, the pads and their OS slots go before the streamer join, which can sit ~5 s
+    /// on a quiet endpoint: the next session's tablet never overlaps this one, and a session
+    /// that preempted this one claims the slots inside its 1.5 s grace.
     fn finish(self) {
         let InputLoop {
-            mut pen,
+            pen,
             mut touchpad,
             mut held,
             pads,
@@ -1847,7 +1843,7 @@ impl InputLoop {
             mut pad_uplink,
             ..
         } = self;
-        pen.release_all();
+        drop(pen); // the pen lifts and its tablet goes before the streamer join
         touchpad.force_release();
         let ups = held.held.release();
         if !ups.is_empty() {
