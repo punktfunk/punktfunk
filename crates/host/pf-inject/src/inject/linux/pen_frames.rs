@@ -8,8 +8,8 @@
 //! it lifts, and a contact's last sample keeps its pressure.
 
 use punktfunk_core::quic::{
-    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
-    PEN_DISTANCE_UNKNOWN, PEN_TILT_UNKNOWN,
+    tilt_xy_deg, PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
+    PEN_DISTANCE_UNKNOWN,
 };
 
 // `linux/input-event-codes.h`. `uinput_abi` holds the same event types, but only on Linux.
@@ -142,13 +142,10 @@ impl PenFrames {
                 (s.distance >> DISTANCE_SHIFT) as i32,
             );
         }
-        // Polar → tiltX/tiltY. Azimuth clockwise from north: east (90°) is +X, south (180°) is +Y.
-        if s.tilt_deg != PEN_TILT_UNKNOWN && s.azimuth_deg != PEN_ANGLE_UNKNOWN {
-            let az = (s.azimuth_deg as f32).to_radians();
-            let tilt = s.tilt_deg as f32;
-            self.push(out, EV_ABS, ABS_TILT_X, (tilt * az.sin()).round() as i32);
-            self.push(out, EV_ABS, ABS_TILT_Y, (-tilt * az.cos()).round() as i32);
-        }
+        // The shared projection ([`tilt_xy_deg`]). An unknown tilt is upright.
+        let (tx, ty) = tilt_xy_deg(s.tilt_deg, s.azimuth_deg).unwrap_or((0.0, 0.0));
+        self.push(out, EV_ABS, ABS_TILT_X, tx.round() as i32);
+        self.push(out, EV_ABS, ABS_TILT_Y, ty.round() as i32);
         // An unknown roll reads 0°, the value Windows and macOS post.
         let roll = if s.roll_deg == PEN_ANGLE_UNKNOWN {
             ROLL_ZERO
@@ -162,7 +159,9 @@ impl PenFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
+    use punktfunk_core::quic::{
+        PenBatch, PenTracker, PEN_IN_RANGE, PEN_TILT_UNKNOWN, PEN_TOUCHING,
+    };
 
     fn hover(x: f32) -> PenSample {
         PenSample {
@@ -305,6 +304,26 @@ mod tests {
             assert_eq!(rotation(roll), Some(i32::from(roll % 360)), "roll {roll}");
         }
         assert_eq!(rotation(PEN_ANGLE_UNKNOWN), Some(0));
+    }
+
+    #[test]
+    fn tilt_is_the_shared_projection_and_an_unknown_tilt_is_upright() {
+        let mut pen = Pen::default();
+        let mut tilt = |tilt_deg, azimuth_deg| {
+            let frames = pen.send(&[PenSample {
+                tilt_deg,
+                azimuth_deg,
+                ..hover(0.5)
+            }]);
+            let axis = |code| value(&frames[0], EV_ABS, code);
+            (axis(ABS_TILT_X), axis(ABS_TILT_Y))
+        };
+        assert_eq!(tilt(30, 90), (Some(30), Some(0)));
+        assert_eq!(tilt(45, 0), (Some(0), Some(-45)));
+        assert_eq!(tilt(PEN_TILT_UNKNOWN, 90), (Some(0), Some(0)));
+        assert_eq!(tilt(200, 90), (Some(90), Some(0)));
+        assert_eq!(tilt(90, 0), (Some(0), Some(-90)));
+        assert_eq!(tilt(90, 90), (Some(90), Some(0)));
     }
 
     #[test]
