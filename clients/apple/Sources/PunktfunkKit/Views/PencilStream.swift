@@ -102,6 +102,12 @@ struct PencilState {
         return UInt16((deg + 360).truncatingRemainder(dividingBy: 360).rounded()) % 360
     }
 
+    /// A host-mode pixel coordinate as 0...1 across `span` pixels, sub-pixel kept (the wire's f32).
+    static func norm(_ px: CGFloat, span: CGFloat) -> Float {
+        let last = max(span - 1, 1)
+        return Float(px.clamped(to: 0...last) / last)
+    }
+
     /// Pencil Pro roll (radians, −π...π) → wire barrel roll 0...359°.
     private static func rollDeg(_ roll: CGFloat) -> UInt16 {
         let deg = (roll * 180 / .pi).truncatingRemainder(dividingBy: 360)
@@ -117,8 +123,8 @@ final class PencilStream: NSObject {
 
     /// One assembled batch (≤ `PUNKTFUNK_PEN_BATCH_MAX` samples) ready for the connection.
     var send: (([PunktfunkPenSample]) -> Void)?
-    /// View-space point → normalized [0,1] video coordinates (the letterbox mapping the
-    /// touch path already uses). nil until a mode is negotiated — samples are dropped then.
+    /// View-space point → unrounded 0...1 video coordinates, through the letterbox mapping the
+    /// touch path uses. nil until a mode is negotiated; samples are dropped then.
     var videoNorm: ((CGPoint) -> (Float, Float)?)?
 
     private var state = PencilState()
@@ -209,10 +215,11 @@ final class PencilStream: NSObject {
 
     // MARK: - Sample assembly
 
+    /// One contact sample at the Pencil's precise location, which Apple recommends for drawing.
     private func contactSample(
         _ t: UITouch, in view: UIView, prevTs: TimeInterval?
     ) -> PunktfunkPenSample? {
-        guard let (x, y) = videoNorm?(t.location(in: view)) else { return nil }
+        guard let (x, y) = videoNorm?(t.preciseLocation(in: view)) else { return nil }
         var s = PencilStream.idleSample()
         s.state = state.stateBits
         s.x = x

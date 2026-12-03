@@ -57,6 +57,14 @@ final class PencilStateTests: XCTestCase {
         XCTAssertEqual(pen.roll(0), unknown)
     }
 
+    /// The pen's position stays unrounded, divided by the last pixel and clamped to the picture.
+    func testNormKeepsSubPixels() {
+        XCTAssertEqual(PencilState.norm(959.5, span: 1920), Float(959.5 / 1919), accuracy: 1e-7)
+        XCTAssertNotEqual(PencilState.norm(959.5, span: 1920), PencilState.norm(960, span: 1920))
+        XCTAssertEqual(PencilState.norm(1920, span: 1920), 1)
+        XCTAssertEqual(PencilState.norm(-2, span: 1920), 0)
+    }
+
     /// Apple's azimuth is 0 with the cap end along +x and grows clockwise; the wire's 0 is the
     /// cap end toward screen-up. Tilt is measured from the screen's normal.
     func testAzimuthIsTheCapEndClockwiseFromUp() {

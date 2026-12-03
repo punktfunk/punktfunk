@@ -1659,8 +1659,9 @@ final class StreamLayerUIView: UIView {
         let stream = PencilStream()
         stream.send = { [weak self] batch in self?.onPenBatch?(batch) }
         stream.videoNorm = { [weak self] point in
-            guard let h = self?.hostPoint(from: point) else { return nil }
-            return (Float(h.x) / Float(max(h.w - 1, 1)), Float(h.y) / Float(max(h.h - 1, 1)))
+            guard let (f, mode) = self?.framePoint(from: point) else { return nil }
+            return (
+                PencilState.norm(f.x, span: mode.width), PencilState.norm(f.y, span: mode.height))
         }
         return stream
     }()
@@ -2188,10 +2189,10 @@ final class StreamLayerUIView: UIView {
         onScroll?(Float(t.x), Float(t.y), source, wirePhase)
     }
 
-    /// Map a view-space point through the presenter's placement into host-mode pixels, at the
-    /// display scale the drawable is sized with; points on a bar or a cropped-away edge clamp onto
-    /// the picture. nil until a mode is negotiated.
-    private func hostPoint(from p: CGPoint) -> HostPoint? {
+    /// Map a view-space point through the presenter's placement into host-mode pixels, unrounded,
+    /// at the display scale the drawable is sized with, with the mode it maps into. Points on a
+    /// bar or a cropped-away edge land on the picture's edge. nil until a mode is negotiated.
+    private func framePoint(from p: CGPoint) -> (point: CGPoint, mode: CGSize)? {
         guard let hostMode = currentHostMode?(), hostMode.width > 0, hostMode.height > 0
         else { return nil }
         #if os(visionOS)
@@ -2203,10 +2204,15 @@ final class StreamLayerUIView: UIView {
             view: (Int((bounds.width * s).rounded()), Int((bounds.height * s).rounded())),
             frame: (Int(hostMode.width), Int(hostMode.height)))
         guard !placement.isEmpty else { return nil }
-        let f = placement.frame(fromView: CGPoint(x: p.x * s, y: p.y * s))
-        let x = Int32(f.x.rounded().clamped(to: 0...(hostMode.width - 1)))
-        let y = Int32(f.y.rounded().clamped(to: 0...(hostMode.height - 1)))
-        return HostPoint(x: x, y: y, w: UInt32(hostMode.width), h: UInt32(hostMode.height))
+        return (placement.frame(fromView: CGPoint(x: p.x * s, y: p.y * s)), hostMode)
+    }
+
+    /// `framePoint` in whole pixels, clamped to the last one: the touch and mouse paths' integers.
+    private func hostPoint(from p: CGPoint) -> HostPoint? {
+        guard let (f, mode) = framePoint(from: p) else { return nil }
+        let x = Int32(f.x.rounded().clamped(to: 0...(mode.width - 1)))
+        let y = Int32(f.y.rounded().clamped(to: 0...(mode.height - 1)))
+        return HostPoint(x: x, y: y, w: UInt32(mode.width), h: UInt32(mode.height))
     }
 
     /// UIKit's button mask → the wire's GameStream button number.
