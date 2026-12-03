@@ -67,50 +67,56 @@ fn meter_split_quad(
 /// Scripted stylus through [`PenTracker`](punktfunk_core::quic::PenTracker) → the "Punktfunk Pen"
 /// uinput tablet. No client.
 ///
-/// Hover in, tip down, sine stroke with pressure ramp + tilt, tip up, hover out.
+/// Hover in, tip down, sine stroke with pressure ramp + tilt, tip up, hover out. Twice: the
+/// second tablet hovers in as the pen, switches to the eraser in range, then draws.
 /// Watch a pressure brush, or `sudo libinput debug-events` (`TABLET_TOOL_PROXIMITY`
 /// / `TIP` / `AXIS`). `design/pen-tablet-input.md`.
 #[cfg(target_os = "linux")]
 pub fn pen_test() -> Result<()> {
     use punktfunk_core::quic::{
-        PenBatch, PenSample, PenTracker, PenTransition, PEN_IN_RANGE, PEN_TOUCHING,
+        PenBatch, PenSample, PenTool, PenTracker, PenTransition, PEN_IN_RANGE, PEN_TOUCHING,
     };
     use std::time::Duration;
 
-    let mut dev = crate::inject::pen::VirtualPen::create()?;
-    let mut tracker = PenTracker::default();
-    let mut out: Vec<PenTransition> = Vec::new();
-    // 2 s: compositor enumerates the new evdev node; events before that are dropped.
-    std::thread::sleep(Duration::from_secs(2));
+    for tool in [PenTool::Pen, PenTool::Eraser] {
+        let mut dev = crate::inject::pen::VirtualPen::create()?;
+        let mut tracker = PenTracker::default();
+        let mut out: Vec<PenTransition> = Vec::new();
+        // 2 s: compositor enumerates the new evdev node; events before that are dropped.
+        std::thread::sleep(Duration::from_secs(2));
 
-    let mut seq = 0u16;
-    let mut send = |tracker: &mut PenTracker, out: &mut Vec<PenTransition>, s: PenSample| {
-        out.clear();
-        tracker.apply(&PenBatch::new(seq, &[s]), out);
-        seq = seq.wrapping_add(1);
-        dev.apply_batch(out);
-    };
+        let mut seq = 0u16;
+        let mut send = |s: PenSample| {
+            out.clear();
+            tracker.apply(&PenBatch::new(seq, &[s]), &mut out);
+            seq = seq.wrapping_add(1);
+            dev.apply_batch(&out);
+        };
 
-    tracing::info!("pen-test: hover in, then a 3 s pressure-ramped sine stroke");
-    let hover = |x: f32| PenSample {
-        state: PEN_IN_RANGE,
-        x,
-        y: 0.5,
-        distance: 300,
-        ..Default::default()
-    };
-    for i in 0..20 {
-        send(&mut tracker, &mut out, hover(0.05 + i as f32 * 0.005));
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    const STEPS: u32 = 360;
-    for i in 0..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        send(
-            &mut tracker,
-            &mut out,
-            PenSample {
+        tracing::info!(
+            ?tool,
+            "pen-test: hover in, then a 3 s pressure-ramped sine stroke"
+        );
+        let hover = |x: f32, tool: PenTool| PenSample {
+            state: PEN_IN_RANGE,
+            tool,
+            x,
+            y: 0.5,
+            distance: 300,
+            ..Default::default()
+        };
+        for i in 0..20 {
+            // The first half hovers as the pen, so the eraser pass switches tool in range.
+            let t = if i < 10 { PenTool::Pen } else { tool };
+            send(hover(0.05 + i as f32 * 0.005, t));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        const STEPS: u32 = 360;
+        for i in 0..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            send(PenSample {
                 state: PEN_IN_RANGE | PEN_TOUCHING,
+                tool,
                 x: 0.15 + 0.7 * t,
                 y: 0.5 + 0.2 * (t * std::f32::consts::TAU * 2.0).sin(),
                 // 6553..65535 (10 %→100 %): a pressure brush must visibly widen.
@@ -120,16 +126,16 @@ pub fn pen_test() -> Result<()> {
                 azimuth_deg: ((90.0 + 180.0 * t) as u16) % 360,
                 roll_deg: ((360.0 * t) as u16) % 360,
                 ..Default::default()
-            },
-        );
-        std::thread::sleep(Duration::from_millis(8));
+            });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        for i in 0..10 {
+            send(hover(0.85 + i as f32 * 0.005, tool));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        send(PenSample::default()); // state 0 = out of range
     }
-    for i in 0..10 {
-        send(&mut tracker, &mut out, hover(0.85 + i as f32 * 0.005));
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    send(&mut tracker, &mut out, PenSample::default()); // state 0 = out of range
-    tracing::info!("pen-test: done (stroke drawn, pen out of range) — device destroyed on exit");
+    tracing::info!("pen-test: done (two strokes drawn, pen out of range), tablets destroyed");
     Ok(())
 }
 

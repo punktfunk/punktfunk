@@ -1308,6 +1308,10 @@ pub mod pen;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/pointer_windows.rs"]
 pub mod pen;
+/// The Linux pen's transitions → evdev events. Pure, so its tests run on any OS.
+#[cfg(any(target_os = "linux", test))]
+#[path = "inject/linux/pen_frames.rs"]
+mod pen_frames;
 #[cfg(any(target_os = "windows", test))]
 #[path = "inject/windows/pointer_plan.rs"]
 mod pointer_plan;

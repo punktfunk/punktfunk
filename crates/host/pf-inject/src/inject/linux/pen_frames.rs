@@ -1,0 +1,230 @@
+//! The Linux pen's [`PenTransition`]s → the evdev events the "Punktfunk Pen" tablet writes.
+//!
+//! Pure, like `pen_plan`, so its tests run on any OS; `pen.rs` declares the device and writes
+//! these events. Each frame ends in `SYN_REPORT`. A frame closes before `ProximityIn`, so the
+//! entry carries its own position (libinput otherwise reports a stale point), and before a
+//! second `Motion`: `[ProxIn, Motion, TipDown]` is one frame, `[Motion, Motion]` is two.
+
+use punktfunk_core::quic::{
+    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
+    PEN_DISTANCE_UNKNOWN, PEN_TILT_UNKNOWN,
+};
+
+// `linux/input-event-codes.h`. `uinput_abi` holds the same event types, but only on Linux.
+const EV_SYN: u16 = 0x00;
+const EV_KEY: u16 = 0x01;
+const EV_ABS: u16 = 0x03;
+const SYN_REPORT: u16 = 0;
+
+pub(crate) const ABS_X: u16 = 0x00;
+pub(crate) const ABS_Y: u16 = 0x01;
+/// Barrel roll on ABS_Z (Wacom Art-Pen). libinput maps min..max onto 0..360°.
+pub(crate) const ABS_Z: u16 = 0x02;
+pub(crate) const ABS_PRESSURE: u16 = 0x18;
+pub(crate) const ABS_DISTANCE: u16 = 0x19;
+pub(crate) const ABS_TILT_X: u16 = 0x1a;
+pub(crate) const ABS_TILT_Y: u16 = 0x1b;
+pub(crate) const BTN_TOOL_PEN: u16 = 0x140;
+pub(crate) const BTN_TOOL_RUBBER: u16 = 0x141;
+pub(crate) const BTN_TOUCH: u16 = 0x14a;
+pub(crate) const BTN_STYLUS: u16 = 0x14b;
+pub(crate) const BTN_STYLUS2: u16 = 0x14c;
+
+/// Full-scale wire pressure (u16) → the declared 0..4095 axis.
+const PRESSURE_SHIFT: u32 = 4;
+/// Wire hover distance (u16, 0xFFFF = unknown) → the declared 0..1023 axis.
+const DISTANCE_SHIFT: u32 = 6;
+const ABS_RANGE: f32 = 65535.0;
+
+/// One evdev event: type, code, value.
+pub(crate) type Event = (u16, u16, i32);
+
+/// Evdev key for the in-proximity tool. The tracker re-enters on a tool switch,
+/// so this only names the key to release on `ProximityOut`.
+fn tool_key(tool: PenTool) -> u16 {
+    match tool {
+        PenTool::Eraser => BTN_TOOL_RUBBER,
+        // Unknown = a newer client's future tool — nearest ink-capable behavior is the pen.
+        PenTool::Pen | PenTool::Unknown => BTN_TOOL_PEN,
+    }
+}
+
+/// The tablet's frame state between and within batches.
+#[derive(Default)]
+pub(crate) struct PenFrames {
+    /// In-proximity `BTN_TOOL_*`; the `ProximityOut` release target.
+    tool: Option<u16>,
+    /// The open frame already has a Motion; a second Motion starts a new frame.
+    frame_has_motion: bool,
+    frame_dirty: bool,
+}
+
+impl PenFrames {
+    /// Appends one batch of tracker transitions to `out` as SYN frames, the last one closed.
+    pub(crate) fn plan(&mut self, transitions: &[PenTransition], out: &mut Vec<Event>) {
+        for t in transitions {
+            match t {
+                PenTransition::ProximityIn { tool } => {
+                    self.flush(out);
+                    let key = tool_key(*tool);
+                    self.tool = Some(key);
+                    self.push(out, EV_KEY, key, 1);
+                }
+                PenTransition::Motion { sample } => {
+                    if self.frame_has_motion {
+                        self.flush(out);
+                    }
+                    self.motion(sample, out);
+                    self.frame_has_motion = true;
+                }
+                PenTransition::TipDown => self.push(out, EV_KEY, BTN_TOUCH, 1),
+                PenTransition::ButtonsChanged { pressed, released } => {
+                    for (bit, key) in [(PEN_BARREL1, BTN_STYLUS), (PEN_BARREL2, BTN_STYLUS2)] {
+                        if pressed & bit != 0 {
+                            self.push(out, EV_KEY, key, 1);
+                        }
+                        if released & bit != 0 {
+                            self.push(out, EV_KEY, key, 0);
+                        }
+                    }
+                }
+                PenTransition::TipUp => {
+                    self.push(out, EV_KEY, BTN_TOUCH, 0);
+                    self.push(out, EV_ABS, ABS_PRESSURE, 0);
+                }
+                PenTransition::ProximityOut => {
+                    let key = self.tool.take().unwrap_or(BTN_TOOL_PEN);
+                    self.push(out, EV_KEY, key, 0);
+                }
+            }
+        }
+        self.flush(out);
+    }
+
+    fn push(&mut self, out: &mut Vec<Event>, ty: u16, code: u16, value: i32) {
+        out.push((ty, code, value));
+        self.frame_dirty = true;
+    }
+
+    fn flush(&mut self, out: &mut Vec<Event>) {
+        if self.frame_dirty {
+            out.push((EV_SYN, SYN_REPORT, 0));
+            self.frame_dirty = false;
+            self.frame_has_motion = false;
+        }
+    }
+
+    fn motion(&mut self, s: &PenSample, out: &mut Vec<Event>) {
+        self.push(out, EV_ABS, ABS_X, (s.x * ABS_RANGE) as i32);
+        self.push(out, EV_ABS, ABS_Y, (s.y * ABS_RANGE) as i32);
+        self.push(
+            out,
+            EV_ABS,
+            ABS_PRESSURE,
+            (s.pressure >> PRESSURE_SHIFT) as i32,
+        );
+        if s.distance != PEN_DISTANCE_UNKNOWN {
+            self.push(
+                out,
+                EV_ABS,
+                ABS_DISTANCE,
+                (s.distance >> DISTANCE_SHIFT) as i32,
+            );
+        }
+        // Polar → tiltX/tiltY. Azimuth clockwise from north: east (90°) is +X, south (180°) is +Y.
+        if s.tilt_deg != PEN_TILT_UNKNOWN && s.azimuth_deg != PEN_ANGLE_UNKNOWN {
+            let az = (s.azimuth_deg as f32).to_radians();
+            let tilt = s.tilt_deg as f32;
+            self.push(out, EV_ABS, ABS_TILT_X, (tilt * az.sin()).round() as i32);
+            self.push(out, EV_ABS, ABS_TILT_Y, (-tilt * az.cos()).round() as i32);
+        }
+        if s.roll_deg != PEN_ANGLE_UNKNOWN {
+            self.push(out, EV_ABS, ABS_Z, (s.roll_deg % 360) as i32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
+
+    fn hover(x: f32) -> PenSample {
+        PenSample {
+            state: PEN_IN_RANGE,
+            x,
+            y: 0.5,
+            ..Default::default()
+        }
+    }
+
+    fn touch(x: f32) -> PenSample {
+        PenSample {
+            state: PEN_IN_RANGE | PEN_TOUCHING,
+            pressure: 30000,
+            ..hover(x)
+        }
+    }
+
+    /// Feeds samples through a real tracker, as the pen sink does, one batch per call.
+    #[derive(Default)]
+    struct Pen {
+        tracker: PenTracker,
+        frames: PenFrames,
+        seq: u16,
+    }
+
+    impl Pen {
+        /// The batch's events, split into frames at each `SYN_REPORT`.
+        fn send(&mut self, samples: &[PenSample]) -> Vec<Vec<Event>> {
+            let mut t = Vec::new();
+            self.tracker
+                .apply(&PenBatch::new(self.seq, samples), &mut t);
+            self.seq += 1;
+            let mut events = Vec::new();
+            self.frames.plan(&t, &mut events);
+            assert_eq!(events.last(), Some(&(EV_SYN, SYN_REPORT, 0)));
+            events
+                .split(|e| *e == (EV_SYN, SYN_REPORT, 0))
+                .filter(|f| !f.is_empty())
+                .map(<[Event]>::to_vec)
+                .collect()
+        }
+    }
+
+    /// The value `frame` writes for `code`, if it writes one.
+    fn value(frame: &[Event], ty: u16, code: u16) -> Option<i32> {
+        frame
+            .iter()
+            .rev()
+            .find(|e| e.0 == ty && e.1 == code)
+            .map(|e| e.2)
+    }
+
+    #[test]
+    fn an_entry_carries_its_position_and_each_sample_is_a_frame() {
+        let mut pen = Pen::default();
+        let frames = pen.send(&[touch(0.5), touch(0.6)]);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0][0], (EV_KEY, BTN_TOOL_PEN, 1));
+        assert_eq!(value(&frames[0], EV_ABS, ABS_X), Some(32767));
+        assert_eq!(value(&frames[0], EV_KEY, BTN_TOUCH), Some(1));
+        assert_eq!(value(&frames[1], EV_ABS, ABS_X), Some(39321));
+        assert_eq!(value(&frames[1], EV_KEY, BTN_TOUCH), None);
+
+        // A tool switch in range leaves as the pen, then enters as the eraser in a new frame.
+        let eraser = PenSample {
+            tool: PenTool::Eraser,
+            ..hover(0.6)
+        };
+        let frames = pen.send(&[eraser]);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(value(&frames[0], EV_KEY, BTN_TOUCH), Some(0));
+        assert_eq!(value(&frames[0], EV_KEY, BTN_TOOL_PEN), Some(0));
+        assert_eq!(frames[1][0], (EV_KEY, BTN_TOOL_RUBBER, 1));
+        assert_eq!(value(&frames[1], EV_ABS, ABS_X), Some(39321));
+
+        let frames = pen.send(&[PenSample::default()]);
+        assert_eq!(frames, [vec![(EV_KEY, BTN_TOOL_RUBBER, 0)]]);
+    }
+}
