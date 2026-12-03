@@ -33,7 +33,7 @@ const BTN_TOOL_RUBBER: u16 = 0x141;
 const BTN_TOUCH: u16 = 0x14a;
 const BTN_STYLUS: u16 = 0x14b;
 const BTN_STYLUS2: u16 = 0x14c;
-/// Screen tablet: libinput maps the full ABS range onto the output rect.
+/// A screen tablet: the compositor maps the whole ABS range onto one output or the whole layout.
 const INPUT_PROP_DIRECT: u16 = 0x01;
 
 /// Full-scale wire pressure (u16) → the declared 0..4095 axis.
@@ -82,8 +82,8 @@ impl VirtualPen {
         )?;
         dev.set_bits(UI_SET_PROPBIT, "UI_SET_PROPBIT", &[INPUT_PROP_DIRECT])?;
 
-        // 0..65535, resolution 100 units/mm (~655 mm). Zero resolution trips libinput's
-        // missing-resolution fixup; the mm figure is unused for pen mapping.
+        // libinput ignores a tablet without a resolution. 100 units/mm makes 0..65535 a 655 mm
+        // square. GNOME matches a tablet to a monitor by this size, and this square matches none.
         let pos = AbsInfo {
             minimum: 0,
             maximum: 65535,

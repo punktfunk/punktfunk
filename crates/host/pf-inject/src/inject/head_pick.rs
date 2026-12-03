@@ -1,6 +1,7 @@
-//! Which compositor head absolute pointer, touch and pen input lands on. One rule for every
-//! Linux backend; each maps what its protocol reports into [`HeadFacts`] and decides for
-//! itself what a miss means (libei must name a region; KWin and wlroots map the whole layout).
+//! Which compositor head absolute pointer and touch input lands on. One rule for every Linux
+//! backend; each maps what its protocol reports into [`HeadFacts`] and decides for itself what
+//! a miss means (libei must name a region; KWin and wlroots map the whole layout). The pen is a
+//! uinput tablet: the compositor decides where it lands, and nothing here places it.
 
 use crate::AbsoluteAnchor;
 
