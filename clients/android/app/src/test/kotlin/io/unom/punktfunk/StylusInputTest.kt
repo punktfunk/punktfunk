@@ -1,0 +1,158 @@
+package io.unom.punktfunk
+
+import android.os.Looper
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.MotionEvent.ACTION_DOWN
+import android.view.MotionEvent.ACTION_HOVER_ENTER
+import android.view.MotionEvent.ACTION_HOVER_EXIT
+import android.view.MotionEvent.ACTION_HOVER_MOVE
+import android.view.MotionEvent.ACTION_MOVE
+import android.view.MotionEvent.ACTION_UP
+import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.junit4.createComposeRule
+import io.unom.punktfunk.kit.VideoFit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Duration
+
+/**
+ * The pen lane, fed real MotionEvents through Compose's own dispatch and read back off a
+ * recorder in place of the JNI send. Each test plays the sequence Android's input reader sends:
+ * HOVER_EXIT and DOWN from one scan, a lift's HOVER_ENTER before any HOVER_MOVE.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w360dp-h800dp-xxhdpi")
+class StylusInputTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private var clock = 1_000L
+    private val sent = mutableListOf<FloatArray>()
+    private val stylus = StylusStream(now = { clock }) { s, n ->
+        repeat(n) { sent += s.copyOfRange(it * 10, it * 10 + 10) }
+    }
+
+    // 360 x 800 dp at xxhdpi is 1080 x 2400 px, so this frame fills the window.
+    private val frame = { VideoFrame(VideoFit.FIT, 1080, 2400) }
+    private lateinit var view: View
+    private var downTime = 0L
+
+    private class Ptr(val id: Int, val tool: Int, val x: Float, val y: Float, val pressure: Float)
+
+    private fun pen(x: Float, pressure: Float = 0f) = Ptr(0, MotionEvent.TOOL_TYPE_STYLUS, x, 1200f, pressure)
+
+    @Composable
+    private fun PenLayer(modifier: Modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier.pointerInput(stylus) {
+                awaitPointerEventScope { while (true) stylus.intercept(awaitPointerEvent(), frame().at(size)) }
+            },
+        )
+    }
+
+    private fun compose(content: @Composable () -> Unit = { PenLayer() }) {
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            view = LocalView.current
+            LaunchedEffect(stylus) { stylus.heartbeatLoop() }
+            content()
+        }
+    }
+
+    private fun ev(action: Int, vararg ptrs: Ptr, index: Int = 0): MotionEvent {
+        if (action == ACTION_DOWN || action == ACTION_HOVER_ENTER) downTime = clock
+        val props = ptrs.map { p ->
+            MotionEvent.PointerProperties().apply { id = p.id; toolType = p.tool }
+        }.toTypedArray()
+        val coords = ptrs.map { p ->
+            MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = p.pressure }
+        }.toTypedArray()
+        return MotionEvent.obtain(
+            downTime, clock, action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), ptrs.size,
+            props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN or InputDevice.SOURCE_STYLUS, 0,
+        )
+    }
+
+    /** Dispatches as the view root does: hover through the generic path, the rest as touch. */
+    private fun send(action: Int, vararg ptrs: Ptr, index: Int = 0) {
+        val e = ev(action, *ptrs, index = index)
+        compose.runOnUiThread {
+            when (action) {
+                ACTION_HOVER_ENTER, ACTION_HOVER_MOVE, ACTION_HOVER_EXIT -> view.dispatchGenericMotionEvent(e)
+                else -> view.dispatchTouchEvent(e)
+            }
+        }
+    }
+
+    /** Moves the stream's clock, the looper (Compose's deferred hover exit) and the heartbeat. */
+    private fun elapse(ms: Long) {
+        repeat((ms / 16).toInt()) {
+            clock += 16
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            compose.mainClock.advanceTimeBy(16)
+        }
+    }
+
+    /** A pen that hovers in at [x] and touches down there, as one scan sends it. */
+    private fun hoverThenTouch(x: Float) {
+        send(ACTION_HOVER_ENTER, pen(x))
+        send(ACTION_HOVER_MOVE, pen(x + 10f))
+        send(ACTION_HOVER_EXIT, pen(x + 10f))
+        send(ACTION_DOWN, pen(x + 10f, 0.5f))
+    }
+
+    private fun states() = sent.map { it[0].toInt() }
+
+    @Test
+    fun hoverDownMoveUpHoverSendsTheStateBits() {
+        compose()
+        hoverThenTouch(200f)
+        send(ACTION_MOVE, pen(260f, 0.5f))
+        send(ACTION_UP, pen(260f))
+        send(ACTION_HOVER_ENTER, pen(270f))
+        send(ACTION_HOVER_MOVE, pen(280f))
+        assertEquals(listOf(1, 1, 3, 3, 1, 1, 1), states())
+        sent.forEach { assertEquals(if (it[0].toInt() == 3) 0.5f else 0f, it[4]) }
+        val xs = sent.map { it[2] }
+        assertEquals(xs.sorted(), xs)
+        assertTrue(xs.first() < xs.last())
+    }
+
+    @Test
+    fun aLiftNoHoverClaimsLeavesRangeAfterTheGrace() {
+        compose()
+        hoverThenTouch(200f)
+        send(ACTION_MOVE, pen(260f, 0.5f))
+        send(ACTION_UP, pen(260f))
+        assertEquals(1, states().last())
+        elapse(300)
+        assertEquals(0, states().last())
+    }
+
+    @Test
+    fun aHoverAfterTheLiftKeepsRange() {
+        compose()
+        hoverThenTouch(200f)
+        send(ACTION_MOVE, pen(260f, 0.5f))
+        send(ACTION_UP, pen(260f))
+        send(ACTION_HOVER_ENTER, pen(270f))
+        send(ACTION_HOVER_MOVE, pen(280f))
+        elapse(300)
+        assertTrue(states().none { it == 0 })
+        assertEquals(1, states().last())
+    }
+}

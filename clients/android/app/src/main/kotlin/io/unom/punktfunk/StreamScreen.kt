@@ -837,7 +837,11 @@ fun StreamScreen(
                 // rather than fingers being read into events the host will drop. Keyed on the grant so an
                 // AccessUpdate flipping it mid-session swaps the layer live.
                 val stylus = remember(handle, pointerOk) {
-                    if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) StylusStream(handle) else null
+                    if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) {
+                        StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
+                    } else {
+                        null
+                    }
                 }
                 if (stylus != null) {
                     LaunchedEffect(stylus) { stylus.heartbeatLoop() }

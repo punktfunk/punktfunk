@@ -5,7 +5,6 @@ import android.view.MotionEvent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerType
-import io.unom.punktfunk.kit.NativeBridge
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 
@@ -36,8 +35,14 @@ private const val LIFT_GRACE_MS = 150L
  * [heartbeatLoop] implements the ≤100 ms keepalive wire contract: a stationary held stylus is
  * silent in Android's input pipeline, and the host force-releases a stroke after 200 ms
  * without samples.
+ *
+ * Every pen sample goes out through [send] (the session's JNI call in the app, a recorder in
+ * tests); [now] is the clock the lift grace reads.
  */
-internal class StylusStream(private val handle: Long) {
+internal class StylusStream(
+    private val now: () -> Long = SystemClock::uptimeMillis,
+    private val send: (samples: FloatArray, count: Int) -> Unit,
+) {
     private var inRange = false
     private var touching = false
     private var sawHover = false
@@ -103,7 +108,7 @@ internal class StylusStream(private val handle: Long) {
                 // Hover-capable hardware keeps proximity until a hover claims it or
                 // LIFT_GRACE_MS ends it; anything else leaves range on lift.
                 inRange = sawHover
-                liftedAt = if (sawHover) SystemClock.uptimeMillis() else null
+                liftedAt = if (sawHover) now() else null
                 emitSamples(me, idx, rect)
             }
             MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_CANCEL -> release()
@@ -129,11 +134,11 @@ internal class StylusStream(private val handle: Long) {
                 if (!inRange && !touching) cameInRange.receive()
                 delay(80)
                 val lifted = liftedAt
-                if (lifted != null && SystemClock.uptimeMillis() - lifted >= LIFT_GRACE_MS) {
+                if (lifted != null && now() - lifted >= LIFT_GRACE_MS) {
                     release()
                 } else if (inRange || touching) {
                     last[9] = 0f // dt
-                    NativeBridge.nativeSendPen(handle, last, 1)
+                    send(last, 1)
                 }
             }
         } finally {
@@ -147,7 +152,7 @@ internal class StylusStream(private val handle: Long) {
         liftedAt = null
         last[0] = 0f // state: out of range
         last[4] = 0f // pressure
-        NativeBridge.nativeSendPen(handle, last, 1)
+        send(last, 1)
     }
 
     /** Historical (coalesced) samples oldest-first, then the current one — one emit; the JNI
@@ -182,7 +187,7 @@ internal class StylusStream(private val handle: Long) {
         )
         count++
         batch.copyInto(last, 0, (count - 1) * STRIDE, count * STRIDE)
-        NativeBridge.nativeSendPen(handle, batch, count)
+        send(batch, count)
     }
 
     private fun fill(
