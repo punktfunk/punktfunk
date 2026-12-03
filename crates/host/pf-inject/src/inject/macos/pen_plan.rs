@@ -6,7 +6,8 @@
 //! - Entering range is one tablet-proximity event naming a pen or an eraser, with fixed device
 //!   ids and the capability mask: Adobe apps take a pen only with both.
 //! - Each sample is a mouse event with the tablet-point subtype: moved in hover; left down,
-//!   dragged and up for the tip. Pressure is 0 in hover.
+//!   dragged and up for the tip. Pressure is 0 in hover. A move carries its delta, as a mouse
+//!   move does.
 //! - Barrel buttons are bits of the tablet event, as the Linux and Windows pens keep them; none
 //!   makes a right click.
 //! - Leaving range lifts the tip first. `PenTracker` re-enters on a tool switch and after a
@@ -83,7 +84,8 @@ impl PenPlanner {
         }
     }
 
-    /// The events one batch of transitions posts, the pen mapped onto `bounds`.
+    /// The events one batch of transitions posts, the pen mapped onto `bounds`. A move carries
+    /// the distance from the pen's last sample; entry and buttons carry none.
     pub fn plan(&mut self, transitions: &[PenTransition], bounds: Rect, now: Instant) -> Vec<Post> {
         let mut out = Vec::new();
         for (i, t) in transitions.iter().enumerate() {
@@ -102,21 +104,24 @@ impl PenPlanner {
                     out.push(self.proximity(true));
                 }
                 PenTransition::Motion { sample } => {
+                    let from = self.at;
                     self.sample(&sample, bounds);
-                    out.push(self.point(self.motion_ty()));
+                    let step = |to: f64, from: f64| (to - from).round() as i32;
+                    let delta = (step(self.at.0, from.0), step(self.at.1, from.1));
+                    out.push(self.point(self.motion_ty(), delta));
                 }
                 PenTransition::TipDown => {
                     self.buttons |= tablet::TIP;
                     self.count_press(now);
-                    out.push(self.point(ty::LEFT_DOWN));
+                    out.push(self.point(ty::LEFT_DOWN, (0, 0)));
                 }
                 PenTransition::ButtonsChanged { pressed, released } => {
                     self.buttons = (self.buttons | barrels(pressed)) & !barrels(released);
-                    out.push(self.point(self.motion_ty()));
+                    out.push(self.point(self.motion_ty(), (0, 0)));
                 }
                 PenTransition::TipUp => {
                     self.buttons &= !tablet::TIP;
-                    out.push(self.point(ty::LEFT_UP));
+                    out.push(self.point(ty::LEFT_UP, (0, 0)));
                 }
                 PenTransition::ProximityOut => {
                     out.push(self.proximity(false));
@@ -183,7 +188,7 @@ impl PenPlanner {
         self.press = Some((now, self.at, count));
     }
 
-    fn point(&self, ty: u32) -> Post {
+    fn point(&self, ty: u32, delta: (i32, i32)) -> Post {
         let tip = self.buttons & tablet::TIP != 0;
         let clicks = match ty {
             ty::MOVED => 0,
@@ -192,6 +197,7 @@ impl PenPlanner {
         Post::Tablet {
             ty,
             at: self.at,
+            delta,
             buttons: self.buttons,
             pressure: if tip { self.pressure.max(MIN_INK) } else { 0.0 },
             tilt: self.tilt,
@@ -447,6 +453,26 @@ mod tests {
                 (ty::LEFT_DRAGGED, b1 | b2 | tip),
                 (ty::LEFT_DRAGGED, tip),
             ]
+        );
+    }
+
+    /// A move carries the distance from the pen's last sample; entry and the tip carry none.
+    #[test]
+    fn a_move_carries_its_delta_from_the_last_sample() {
+        let deltas = |posts: Vec<Post>| -> Vec<(u32, (i32, i32))> {
+            (posts.iter())
+                .filter_map(|p| match *p {
+                    Post::Tablet { ty, delta, .. } => Some((ty, delta)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut pen = Pen::new();
+        assert_eq!(deltas(pen.send(hover(0.5, 0.5))), [(ty::MOVED, (0, 0))]);
+        assert_eq!(deltas(pen.send(hover(0.6, 0.5))), [(ty::MOVED, (256, 0))]);
+        assert_eq!(
+            deltas(pen.send(touch(0.6, 0.6, 30000))),
+            [(ty::MOVED, (0, 144)), (ty::LEFT_DOWN, (0, 0))]
         );
     }
 

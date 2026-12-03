@@ -287,6 +287,7 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
         Post::Tablet {
             ty,
             at,
+            delta,
             buttons,
             pressure,
             tilt,
@@ -298,6 +299,11 @@ fn build(p: Post) -> Option<CFRetained<CGEvent>> {
             // The tablet fields share storage with others and stick only once the subtype
             // names them, so it goes first.
             set(&e, CGEventField::MouseEventSubtype, tablet::SUBTYPE_POINT);
+            // A press or release lays out no delta, so only a move with motion writes one.
+            if delta != (0, 0) {
+                set(&e, CGEventField::MouseEventDeltaX, delta.0.into());
+                set(&e, CGEventField::MouseEventDeltaY, delta.1.into());
+            }
             set(&e, CGEventField::MouseEventClickState, clicks);
             set(&e, CGEventField::TabletEventPointX, at.0.round() as i64);
             set(&e, CGEventField::TabletEventPointY, at.1.round() as i64);
@@ -561,6 +567,7 @@ mod tests {
         let e = build(Post::Tablet {
             ty: ty::LEFT_DRAGGED,
             at: (12.0, 34.0),
+            delta: (7, -3),
             buttons: tablet::TIP | tablet::BARREL1,
             pressure: 0.5,
             tilt: (0.25, -0.5),
@@ -571,7 +578,11 @@ mod tests {
         assert_eq!(CGEvent::r#type(Some(&e)), CGEventType::LeftMouseDragged);
         assert_eq!(get(&e, CGEventField::MouseEventSubtype), 1);
         assert_eq!(get(&e, CGEventField::TabletEventPointX), 12);
+        assert_eq!(get(&e, CGEventField::TabletEventPointY), 34);
         assert_eq!(get(&e, CGEventField::TabletEventPointButtons), 3);
+        // The delta fields alias no tablet field.
+        assert_eq!(get(&e, CGEventField::MouseEventDeltaX), 7);
+        assert_eq!(get(&e, CGEventField::MouseEventDeltaY), -3);
         assert_eq!(
             get(&e, CGEventField::TabletEventDeviceID),
             tablet::DEVICE_ID
@@ -580,6 +591,7 @@ mod tests {
         for (field, want) in [
             (CGEventField::MouseEventPressure, 0.5),
             (CGEventField::TabletEventPointPressure, 0.5),
+            (CGEventField::TabletEventTiltX, 0.25),
             (CGEventField::TabletEventTiltY, -0.5),
             (CGEventField::TabletEventRotation, 90.0),
         ] {
