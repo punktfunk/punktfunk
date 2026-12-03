@@ -1810,9 +1810,7 @@ final class StreamLayerUIView: UIView {
         let pencilHover = UIHoverGestureRecognizer(
             target: self, action: #selector(handlePencilHover))
         pencilHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        #if os(iOS)
         pencilHover.delegate = self // runs beside a pointer that is already hovering
-        #endif
         addGestureRecognizer(pencilHover)
         // Trackpad two-finger / wheel scroll → scroll-ONLY pans: allowedTouchTypes = []
         // rejects finger drags (those stay host touches). One recognizer per scroll type so
@@ -2376,15 +2374,18 @@ extension StreamLayerUIView: UIKeyInput {
 }
 #endif
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 extension StreamLayerUIView: UIGestureRecognizerDelegate {
+    #if os(iOS)
     /// The Pencil's hover recognizer takes every event. The pinch and rotation recognizers see
     /// the trackpad's transform events alone (iPadOS 13.4+), and only toward a touchpad host.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
         g is UIHoverGestureRecognizer || (frames.touchpad.presents && event.type == .transform)
     }
+    #endif
 
-    /// Pinch, rotation and the Pencil's hover run beside every other recognizer on the view.
+    /// The Pencil's hover, and on iPadOS the trackpad's pinch and rotation, run beside every
+    /// other recognizer on the view.
     func gestureRecognizer(
         _ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
     ) -> Bool { true }
