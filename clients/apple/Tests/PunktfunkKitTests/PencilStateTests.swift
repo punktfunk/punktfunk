@@ -1,0 +1,59 @@
+// PencilState: a row per Pencil range and axis rule, against the pure state PencilStream steps.
+
+import PunktfunkCore
+import XCTest
+
+@testable import PunktfunkKit
+
+final class PencilStateTests: XCTestCase {
+    /// Hardware that never hovered leaves range on lift, with nothing left for the heartbeat.
+    func testALiftWithoutHoverLeavesRange() {
+        var pen = PencilState()
+        pen.contact()
+        pen.lift(at: 10)
+        XCTAssertFalse(pen.inRange)
+        XCTAssertFalse(pen.graceOver(at: 11))
+    }
+
+    /// Hover hardware keeps range for the grace after a lift; a hover claims it (#2543).
+    func testALiftKeepsRangeForTheGrace() {
+        var pen = PencilState()
+        pen.hover()
+        pen.contact()
+        pen.lift(at: 10)
+        XCTAssertTrue(pen.inRange)
+        XCTAssertFalse(pen.graceOver(at: 10.1))
+        XCTAssertTrue(pen.graceOver(at: 10 + PencilState.grace))
+        pen.hover()
+        XCTAssertFalse(pen.graceOver(at: 20))
+    }
+
+    /// Squeeze rides on the range bits; reset clears them and forgets the device.
+    func testStateBitsAndReset() {
+        let inRange = UInt8(PUNKTFUNK_PEN_IN_RANGE)
+        let touching = UInt8(PUNKTFUNK_PEN_TOUCHING)
+        let barrel1 = UInt8(PUNKTFUNK_PEN_BARREL1)
+        var pen = PencilState()
+        pen.hover()
+        pen.squeezeHeld = true
+        XCTAssertEqual(pen.stateBits, inRange | barrel1)
+        pen.contact()
+        XCTAssertEqual(pen.stateBits, inRange | touching | barrel1)
+        pen.reset()
+        XCTAssertEqual(pen.stateBits, 0)
+        XCTAssertFalse(pen.sawHover)
+        XCTAssertFalse(pen.squeezeHeld)
+    }
+
+    /// Apple's azimuth is 0 with the cap end along +x and grows clockwise; the wire's 0 is the
+    /// cap end toward screen-up. Tilt is measured from the screen's normal.
+    func testAzimuthIsTheCapEndClockwiseFromUp() {
+        XCTAssertEqual(PencilState.azimuthDeg(0), 90)
+        XCTAssertEqual(PencilState.azimuthDeg(.pi / 2), 180)
+        XCTAssertEqual(PencilState.azimuthDeg(-.pi / 2), 0)
+        XCTAssertEqual(PencilState.azimuthDeg(.pi), 270)
+        XCTAssertEqual(PencilState.tiltDeg(altitude: .pi / 2), 0)
+        XCTAssertEqual(PencilState.tiltDeg(altitude: 0), 90)
+        XCTAssertEqual(PencilState.tiltDeg(altitude: .pi / 4), 45)
+    }
+}
