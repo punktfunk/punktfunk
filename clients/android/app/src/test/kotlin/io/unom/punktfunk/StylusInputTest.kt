@@ -196,4 +196,16 @@ class StylusInputTest {
         send(ACTION_MOVE, pen(400f, 0.5f))
         assertTrue(sent.any { it[0].toInt() == 3 && it[2] == nx(400f) })
     }
+
+    @Test
+    fun aCancelMidStrokeLiftsThePenAfterTheGrace() {
+        compose()
+        hoverThenTouch(200f)
+        send(ACTION_MOVE, pen(260f, 0.5f))
+        val before = sent.size
+        send(MotionEvent.ACTION_CANCEL, pen(260f, 0.5f))
+        assertEquals(before, sent.size)
+        elapse(300)
+        assertEquals(0, states().last())
+    }
 }

@@ -21,8 +21,8 @@ private const val STRIDE = 10
 // which is exactly when dropping its head would notch the stroke). 64 samples ≈ >250 ms of
 // 240 Hz history; anything past that clamp is a pathological stall, not stroke geometry.
 private const val MAX_SAMPLES = 64
-// Room for the first hover event after a lift; a stylus that sends none has gone.
-private const val LIFT_GRACE_MS = 150L
+// Room for the next stylus event after a lift or a cancel; a stylus that sends none has gone.
+private const val LEAVE_GRACE_MS = 150L
 
 /** Wire azimuth, 0..359: where the pen's top leans, clockwise from screen-up. AXIS_ORIENTATION
  *  is where its tip points (0 up, π/2 right), the opposite way. */
@@ -51,7 +51,7 @@ internal suspend fun PointerInputScope.streamStylus(stylus: StylusStream, video:
  * without samples.
  *
  * Every pen sample goes out through [send] (the session's JNI call in the app, a recorder in
- * tests); [now] is the clock the lift grace reads.
+ * tests); [now] is the clock the leave grace reads.
  */
 internal class StylusStream(
     private val now: () -> Long = SystemClock::uptimeMillis,
@@ -60,10 +60,10 @@ internal class StylusStream(
     private var inRange = false
     private var touching = false
     private var sawHover = false
-    /** Uptime of a lift that kept the stylus in range, until a hover event claims it. A stylus
-     *  that leaves range in the lift's own scan gets no HOVER_EXIT, so [heartbeatLoop] leaves
-     *  range [LIFT_GRACE_MS] later instead. */
-    private var liftedAt: Long? = null
+    /** When the stylus started leaving range: a lift that kept it in range, or Compose's cancel.
+     *  The next stylus event claims it; otherwise [heartbeatLoop] leaves range [LEAVE_GRACE_MS]
+     *  later. A stylus that leaves range in the lift's own scan gets no HOVER_EXIT. */
+    private var leavingAt: Long? = null
     private val last = FloatArray(STRIDE)
     private val batch = FloatArray(MAX_SAMPLES * STRIDE)
 
@@ -77,7 +77,8 @@ internal class StylusStream(
         idle(last)
     }
 
-    /** Consumes the event's stylus pointers into pen samples; an event without one is left alone. */
+    /** Consumes the event's stylus pointers into pen samples; an event without one is left alone.
+     *  Compose's own cancel, which carries no MotionEvent, starts a [leave]. */
     @OptIn(ExperimentalComposeUiApi::class)
     fun intercept(ev: PointerEvent, rect: FrameMap) {
         val stylusChanges = ev.changes.filter {
@@ -85,7 +86,7 @@ internal class StylusStream(
         }
         if (stylusChanges.isEmpty()) return
         stylusChanges.forEach { it.consume() }
-        val me = ev.motionEvent ?: return
+        val me = ev.motionEvent ?: return leave() // Compose's own cancel
         if (rect.isEmpty) return
         // At most one stylus exists — find its pointer index by tool type.
         val idx = (0 until me.pointerCount).firstOrNull {
@@ -104,28 +105,34 @@ internal class StylusStream(
             -> {
                 touching = true
                 inRange = true
-                liftedAt = null
+                leavingAt = null
                 emitSamples(me, idx, rect)
             }
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 sawHover = true
                 inRange = true
                 touching = false
-                liftedAt = null
+                leavingAt = null
                 emitSamples(me, idx, rect)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 touching = false
                 // Hover-capable hardware keeps proximity until a hover claims it or
-                // LIFT_GRACE_MS ends it; anything else leaves range on lift.
+                // LEAVE_GRACE_MS ends it; anything else leaves range on lift.
                 inRange = sawHover
-                liftedAt = if (sawHover) now() else null
+                leavingAt = if (sawHover) now() else null
                 emitSamples(me, idx, rect)
             }
-            MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_CANCEL -> release()
+            MotionEvent.ACTION_HOVER_EXIT -> release()
             else -> {}
         }
         if (wasOut && (inRange || touching)) cameInRange.trySend(Unit)
+    }
+
+    /** Starts leaving range: the next stylus event claims the pen, else [heartbeatLoop] lifts it
+     *  [LEAVE_GRACE_MS] later. A pen out of range, or already leaving, is left alone. */
+    fun leave() {
+        if ((inRange || touching) && leavingAt == null) leavingAt = now()
     }
 
     /** Session/composition teardown: leave range so the host lifts anything still inked. */
@@ -136,15 +143,15 @@ internal class StylusStream(
 
     /** The ≤100 ms keepalive (80 ms leaves headroom for one lost datagram). Runs until
      *  cancelled; resends the last state-full sample while the pen is in range, leaves range
-     *  once a lift goes [LIFT_GRACE_MS] without a hover event, and waits with no timer while
-     *  the pen is out of range. */
+     *  once a [leave] goes [LEAVE_GRACE_MS] without a stylus event, and waits with no timer
+     *  while the pen is out of range. */
     suspend fun heartbeatLoop() {
         try {
             while (true) {
                 if (!inRange && !touching) cameInRange.receive()
                 delay(80)
-                val lifted = liftedAt
-                if (lifted != null && now() - lifted >= LIFT_GRACE_MS) {
+                val leaving = leavingAt
+                if (leaving != null && now() - leaving >= LEAVE_GRACE_MS) {
                     release()
                 } else if (inRange || touching) {
                     last[9] = 0f // dt
@@ -159,7 +166,7 @@ internal class StylusStream(
     private fun release() {
         touching = false
         inRange = false
-        liftedAt = null
+        leavingAt = null
         last[0] = 0f // state: out of range
         last[4] = 0f // pressure
         send(last, 1)
