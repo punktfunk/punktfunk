@@ -16,9 +16,8 @@ use crate::worker::Sendable;
 /// The IddCx adapter handle, stashed for later DDIs (e.g. `SET_RENDER_ADAPTER`).
 type SendAdapter = Sendable<iddcx::IDDCX_ADAPTER>;
 
-// A slot, NOT a OnceLock: `set_adapter` must be last-write-wins so a D0-resume re-init's fresh
-// handle REPLACES the pre-power-cycle one (a OnceLock would keep the stale one for every later
-// `IddCxMonitorCreate`). Poison-recovering lock idiom as in `monitor.rs` (panic = abort here,
+// A slot, NOT a OnceLock: a resume takes the handle ([`take_adapter`]), then puts it back or a
+// fresh init replaces it. Poison-recovering lock idiom as in `monitor.rs` (panic = abort here,
 // so poisoning is unreachable anyway).
 static ADAPTER: Mutex<Option<SendAdapter>> = Mutex::new(None);
 
@@ -206,13 +205,14 @@ pub fn set_adapter(adapter: iddcx::IDDCX_ADAPTER) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Sendable(adapter));
 }
 
-/// Forget the cached adapter. Called on a D0 re-entry from a REAL low-power state
-/// (`callbacks::device_d0_entry`): the handle belongs to the pre-power-cycle incarnation, and
-/// clearing is what lets `init_adapter` run again instead of short-circuiting on it.
-pub fn clear_adapter() {
-    *ADAPTER
+/// Take the cached adapter, leaving none, so `init_adapter` runs again instead of short-circuiting.
+/// `callbacks::device_d0_entry` does this on a resume and puts the handle back when IddCx kept it.
+pub fn take_adapter() -> Option<iddcx::IDDCX_ADAPTER> {
+    ADAPTER
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .map(|a| a.0)
 }
 
 /// The created adapter handle, once `EvtIddCxAdapterInitFinished` has fired — for `create_monitor`
