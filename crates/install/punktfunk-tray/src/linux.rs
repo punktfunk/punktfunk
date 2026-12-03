@@ -6,8 +6,8 @@
 //! start all three. KDE renders SNI natively; GNOME needs the AppIndicator extension
 //! or the icon is missing. `--autostart` then exits silently instead of failing every login.
 //!
-//! "Start at log-in" edits the per-user autostart entry the host writes from its
-//! `tray_autostart` setting ([`pf_paths::tray_autostart`]); the host records the change.
+//! "Start at log-in" enables or disables the host unit, without starting or stopping it. The
+//! tray's own autostart entry follows the host's `tray_autostart` setting, set in the console.
 //!
 //! One instance per session (`flock` on `$XDG_RUNTIME_DIR/punktfunk-tray.lock`).
 //! Status model and poller: `status.rs`. Service-vs-machine restart wording:
@@ -18,13 +18,15 @@ use std::sync::{Arc, OnceLock};
 
 use pf_l10n::tools;
 
-use crate::status::{self, Poller, TrayStatus, Unit};
+use crate::status::{self, AtLogin, Poller, TrayStatus, Unit};
 
 /// The poller writes the state fields through `Handle::update`, which re-emits SNI props.
 struct HostTray {
     status: TrayStatus,
     /// The units after the host in `status::UNITS`; empty until the first poll.
     companions: Vec<TrayStatus>,
+    /// The host's log-in start; `None` until the first poll.
+    at_login: Option<AtLogin>,
     web_port: u16,
     /// Loopback probe of the console. Labels the always-present "Open web console" row; never hides it.
     web_console: bool,
@@ -164,8 +166,17 @@ impl ksni::Tray for HostTray {
             MenuItem::Separator,
             CheckmarkItem {
                 label: tools::tray_start_at_login().into(),
-                checked: pf_paths::tray_autostart::read() == Some(true),
-                activate: Box::new(|_: &mut Self| toggle_autostart()),
+                checked: matches!(self.at_login, Some(AtLogin::User | AtLogin::System)),
+                // Only the system's own configuration can undo a system-wide enable.
+                enabled: self.at_login != Some(AtLogin::System),
+                visible: self.at_login.is_some() && self.status != TrayStatus::NotInstalled,
+                activate: Box::new(|t: &mut Self| {
+                    let verb = match t.at_login {
+                        Some(AtLogin::User) => "disable",
+                        _ => "enable",
+                    };
+                    t.systemctl(verb, &[status::UNITS[0].0]);
+                }),
                 ..Default::default()
             }
             .into(),
@@ -231,15 +242,6 @@ fn dot_icon(size: i32, (r, g, b): (u8, u8, u8)) -> ksni::Icon {
     }
 }
 
-/// "Start at log-in": flips the per-user entry the host also writes, naming this binary.
-fn toggle_autostart() {
-    let on = pf_paths::tray_autostart::read() != Some(true);
-    let written = std::env::current_exe().and_then(|exe| pf_paths::tray_autostart::write(on, &exe));
-    if let Err(e) = written {
-        eprintln!("punktfunk-tray: autostart entry not written: {e}");
-    }
-}
-
 /// One tray per session. The `flock` is held for the process lifetime.
 fn acquire_instance_lock() -> Option<std::fs::File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -276,6 +278,7 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
     let tray = HostTray {
         status: TrayStatus::Stopped, // placeholder until the first poll
         companions: Vec::new(),
+        at_login: None,
         web_port: args.web_port,
         web_console: false, // live-probed on the first poll
         poller: poller_slot.clone(),
@@ -301,10 +304,11 @@ pub fn run(args: crate::Args) -> anyhow::Result<()> {
         args.mgmt_addr.clone(),
         args.mgmt_port,
         args.web_port,
-        Box::new(move |st, console_up, companions| {
+        Box::new(move |st, console_up, companions, at_login| {
             let updated = update_handle.update(|t: &mut HostTray| {
                 t.status = st;
                 t.companions = companions;
+                t.at_login = Some(at_login);
                 t.web_console = console_up;
             });
             if updated.is_none() {

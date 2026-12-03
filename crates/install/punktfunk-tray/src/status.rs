@@ -55,6 +55,18 @@ pub struct SessionInfo {
     pub fps: u32,
 }
 
+/// Whether systemd starts the host at log-in, and whose unit folder decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum AtLogin {
+    Off,
+    /// Enabled in the user's own unit folder: `systemctl --user disable` undoes it.
+    User,
+    /// Enabled for every user in a system unit folder (the NixOS module does this). A user's
+    /// `disable` leaves that link, so the host still starts.
+    System,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayStatus {
     NotInstalled,
@@ -190,14 +202,15 @@ struct Shared {
 }
 
 impl Poller {
-    /// `on_change(status, console_up, companions)` from the poll thread. `console_up` is a
-    /// loopback probe of `web_port`; it annotates "Open web console" rather than
-    /// hiding the entry. `companions` follow the host in `UNITS` order; Windows has none.
+    /// `on_change(status, console_up, companions, at_login)` from the poll thread.
+    /// `console_up` is a loopback probe of `web_port`; it annotates "Open web console" rather
+    /// than hiding the entry. `companions` follow the host in `UNITS` order. Windows has no
+    /// companions and passes `AtLogin::Off`: its service starts at boot.
     pub fn spawn(
         mgmt_addr: String,
         mgmt_port: Option<u16>,
         web_port: u16,
-        on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>) + Send>,
+        on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>, AtLogin) + Send>,
     ) -> Poller {
         let shared = Arc::new(Shared {
             poked: Mutex::new(false),
@@ -223,7 +236,7 @@ fn poll_loop(
     mgmt_addr: &str,
     mgmt_port: Option<u16>,
     web_port: u16,
-    on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>) + Send>,
+    on_change: Box<dyn Fn(TrayStatus, bool, Vec<TrayStatus>, AtLogin) + Send>,
 ) {
     // Per tick, not once: a captured port misses a republished
     // `PUNKTFUNK_MGMT_BIND` after restart.
@@ -245,7 +258,7 @@ fn poll_loop(
     let mut mgmt_agent = agent(pin);
     // Unpinned: the console is a different server and may present a different cert.
     let console_agent = agent(None);
-    let mut last: Option<(TrayStatus, bool, Vec<TrayStatus>)> = None;
+    let mut last: Option<(TrayStatus, bool, Vec<TrayStatus>, AtLogin)> = None;
     // Grace timer for an unreachable summary while Running.
     let mut unreachable_since: Option<Instant> = None;
     // One miss is not down: a cold SSR can outrun the 2 s timeout.
@@ -258,7 +271,7 @@ fn poll_loop(
             pin = fresh;
             mgmt_agent = agent(pin);
         }
-        let (svc, companions) = probe_services();
+        let (svc, companions, at_login) = probe_services();
         let summary = if svc == ServiceState::Running {
             let s = fetch_summary(&mgmt_agent, &summary_url(), tray_token().as_deref());
             match s {
@@ -285,13 +298,13 @@ fn poll_loop(
             .iter()
             .map(|c| map_status(c, None, true))
             .collect();
-        let snapshot = (status, console_up, companions);
+        let snapshot = (status, console_up, companions, at_login);
         if last.as_ref() != Some(&snapshot) {
-            let (status, console_up, companions) = snapshot.clone();
-            on_change(status, console_up, companions);
+            let (status, console_up, companions, at_login) = snapshot.clone();
+            on_change(status, console_up, companions, at_login);
             last = Some(snapshot);
         }
-        let cadence = match last.as_ref().map(|(s, _, _)| s) {
+        let cadence = match last.as_ref().map(|(s, _, _, _)| s) {
             Some(TrayStatus::Stopped) | Some(TrayStatus::NotInstalled) => Duration::from_secs(10),
             _ => Duration::from_secs(3),
         };
@@ -377,10 +390,11 @@ fn agent(pin: Option<[u8; 32]>) -> ureq::Agent {
 #[cfg(windows)]
 pub const SERVICE_NAME: &str = "PunktfunkHost";
 
-/// The host's state and its companions'. Windows has none: the service runs the console itself.
+/// The host's state, its companions' and its log-in start. Windows has no companions (the
+/// service runs the console itself) and no log-in start (the service starts at boot).
 #[cfg(windows)]
-fn probe_services() -> (ServiceState, Vec<ServiceState>) {
-    (probe_service(), Vec::new())
+fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
+    (probe_service(), Vec::new(), AtLogin::Off)
 }
 
 #[cfg(windows)]
@@ -463,14 +477,15 @@ pub const UNITS: [(&str, Unit); 3] = [
     ("punktfunk-scripting.service", Unit::Runner),
 ];
 
-/// The host's state and its companions', from one `systemctl show` over [`UNITS`].
+/// The host's state, its companions' and its log-in start, from one `systemctl show` over
+/// [`UNITS`] and the system unit folders.
 #[cfg(target_os = "linux")]
-fn probe_services() -> (ServiceState, Vec<ServiceState>) {
+fn probe_services() -> (ServiceState, Vec<ServiceState>, AtLogin) {
     let out = std::process::Command::new("systemctl")
         .args([
             "--user",
             "show",
-            "--property=LoadState,ActiveState,SubState",
+            "--property=LoadState,ActiveState,SubState,UnitFileState",
         ])
         .args(UNITS.map(|(unit, _)| unit))
         .output();
@@ -480,7 +495,49 @@ fn probe_services() -> (ServiceState, Vec<ServiceState>) {
         .unwrap_or_default();
     let mut states = parse_show(&text);
     let host = states.remove(0);
-    (host, states)
+    let at_login = if wanted_system_wide(&SYSTEM_UNIT_DIRS.map(std::path::Path::new)) {
+        AtLogin::System
+    } else if starts_at_login(&text) {
+        AtLogin::User
+    } else {
+        AtLogin::Off
+    };
+    (host, states, at_login)
+}
+
+/// The user manager's system-wide unit folders, where `systemctl --global enable` and the NixOS
+/// module put their `.wants` links.
+#[cfg(target_os = "linux")]
+const SYSTEM_UNIT_DIRS: [&str; 4] = [
+    "/etc/systemd/user",
+    "/run/systemd/user",
+    "/usr/local/lib/systemd/user",
+    "/usr/lib/systemd/user",
+];
+
+/// A `<target>.wants/` link to the host in any of `dirs`.
+#[cfg(target_os = "linux")]
+fn wanted_system_wide(dirs: &[&std::path::Path]) -> bool {
+    dirs.iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name().to_string_lossy().ends_with(".wants")
+                && e.path().join(UNITS[0].0).exists()
+        })
+}
+
+/// The first block is the host. `enabled-runtime` lasts until reboot but still starts it.
+#[cfg(target_os = "linux")]
+fn starts_at_login(text: &str) -> bool {
+    let host = text.split("\n\n").next().unwrap_or("");
+    host.lines().any(|l| {
+        matches!(
+            l.strip_prefix("UnitFileState="),
+            Some("enabled" | "enabled-runtime")
+        )
+    })
 }
 
 /// One blank-line-separated block per unit, in argument order. `systemctl show` exits 0 for
@@ -644,6 +701,41 @@ mod tests {
             parse_show("LoadState=loaded\nActiveState=activating\n"),
             [S::StartPending, S::NotInstalled, S::NotInstalled]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_host_block_decides_the_log_in_start() {
+        let block = |state: &str| format!("LoadState=loaded\nUnitFileState={state}\n\n");
+        for (host, on) in [
+            ("enabled", true),
+            ("enabled-runtime", true),
+            ("disabled", false),
+            ("masked", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                starts_at_login(&(block(host) + &block("enabled"))),
+                on,
+                "{host}"
+            );
+        }
+        assert!(!starts_at_login(""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wants_link_in_a_system_folder_is_system_wide() {
+        let root = std::env::temp_dir().join(format!("pf-tray-wants-{}", std::process::id()));
+        let wants = root.join("graphical-session.target.wants");
+        std::fs::create_dir_all(&wants).unwrap();
+        assert!(!wanted_system_wide(&[&root]));
+        std::fs::write(wants.join(UNITS[0].0), "").unwrap();
+        assert!(wanted_system_wide(&[
+            &root,
+            std::path::Path::new("/nonexistent")
+        ]));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

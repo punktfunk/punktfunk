@@ -3,8 +3,8 @@
 //! Linux: the host user's `~/.config/autostart` entry ([`pf_paths::tray_autostart`]). Windows:
 //! the machine `Run` value, which the SYSTEM host may write. `<config_dir>/tray-autostart` holds
 //! the value last applied, so [`decide`] can tell a changed setting from an entry someone changed
-//! in the desktop's startup settings or the tray menu. That change becomes the setting and is
-//! never undone. A seat or door host has no tray and leaves the entry alone.
+//! in the desktop's startup settings. That change becomes the setting and is never undone. A seat
+//! or door host has no tray and leaves the entry alone.
 
 use pf_host_config::Source;
 use pf_paths::seat::HostRole;
