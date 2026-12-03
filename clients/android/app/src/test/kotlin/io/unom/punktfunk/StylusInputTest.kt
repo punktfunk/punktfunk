@@ -296,4 +296,13 @@ class StylusInputTest {
         assertTrue(states().none { it == 0 })
         assertEquals(3, states().last())
     }
+
+    @Test
+    fun distanceReadsAcrossTheDeviceRange() {
+        assertEquals(0.317f, wireDistance(20f, 0f, 63f), 0.001f)
+        assertEquals(0f, wireDistance(0f, 0f, 63f))
+        assertEquals(1f, wireDistance(63f, 0f, 63f))
+        assertEquals(0.5f, wireDistance(30f, 10f, 40f))
+        assertEquals(-1f, wireDistance(5f, 0f, 0f)) // no range: unknown
+    }
 }

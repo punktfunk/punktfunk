@@ -1,6 +1,7 @@
 package io.unom.punktfunk
 
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -29,6 +30,11 @@ private const val LEAVE_GRACE_MS = 150L
  *  is where its tip points (0 up, π/2 right), the opposite way. */
 internal fun wireAzimuth(orientRad: Float): Float =
     (Math.toDegrees(orientRad.toDouble()) + 180.0).roundToInt().mod(360).toFloat()
+
+/** AXIS_DISTANCE across the device's own [min]..[min]+[span], 0..1; -1, the wire's unknown, when
+ *  the device reports none. */
+internal fun wireDistance(value: Float, min: Float, span: Float): Float =
+    if (span > 0f) ((value - min) / span).coerceIn(0f, 1f) else -1f
 
 /** The stylus lane's own pointer handler: it sees every event on this layer, whatever a finger
  *  gesture waits for. When it ends, the pen starts to [StylusStream.leave] unless another layer
@@ -201,8 +207,14 @@ internal class StylusStream(
     }
 
     /** Historical (coalesced) samples oldest-first, then the current one — one emit; the JNI
-     * layer splits runs longer than the wire's 8-sample batch cap into consecutive sends. */
+     *  layer splits runs longer than the wire's 8-sample batch cap into consecutive sends. Tilt,
+     *  azimuth and distance read against the device's own ranges; an axis the device does not
+     *  report goes out as unknown. */
     private fun emitSamples(me: MotionEvent, idx: Int, rect: FrameMap) {
+        val dev = me.device
+        // AOSP reports AXIS_ORIENTATION as a pointing direction only on a device with tilt.
+        val tilted = dev?.getMotionRange(MotionEvent.AXIS_TILT, me.source) != null
+        val dist = dev?.getMotionRange(MotionEvent.AXIS_DISTANCE, me.source)
         val history = minOf(me.historySize, MAX_SAMPLES - 1)
         var count = 0
         var prevT = if (history > 0) me.getHistoricalEventTime(0) else me.eventTime
@@ -215,6 +227,7 @@ internal class StylusStream(
                 tiltRad = me.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, h),
                 orientRad = me.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, h),
                 distance = me.getHistoricalAxisValue(MotionEvent.AXIS_DISTANCE, idx, h),
+                tilted = tilted, dist = dist,
                 buttons = me.buttonState, tool = me.getToolType(idx),
                 dtUs = ((t - prevT) * 1000).coerceIn(0, 65535).toFloat(),
             )
@@ -227,6 +240,7 @@ internal class StylusStream(
             tiltRad = me.getAxisValue(MotionEvent.AXIS_TILT, idx),
             orientRad = me.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx),
             distance = me.getAxisValue(MotionEvent.AXIS_DISTANCE, idx),
+            tilted = tilted, dist = dist,
             buttons = me.buttonState, tool = me.getToolType(idx),
             dtUs = ((me.eventTime - prevT) * 1000).coerceIn(0, 65535).toFloat(),
         )
@@ -245,6 +259,8 @@ internal class StylusStream(
         tiltRad: Float,
         orientRad: Float,
         distance: Float,
+        tilted: Boolean,
+        dist: InputDevice.MotionRange?,
         buttons: Int,
         tool: Int,
         dtUs: Float,
@@ -261,11 +277,9 @@ internal class StylusStream(
         out[off + 2] = rect.nx(x + origin.first)
         out[off + 3] = rect.ny(y + origin.second)
         out[off + 4] = if (touching) pressure.coerceIn(0f, 1f) else 0f
-        // AXIS_DISTANCE units are device-arbitrary; 0..1 covers real hardware, and 0 while
-        // hovering legitimately means "at the hover floor".
-        out[off + 5] = if (touching) 0f else distance.coerceIn(0f, 1f)
-        out[off + 6] = Math.toDegrees(tiltRad.toDouble()).toFloat().coerceIn(0f, 90f)
-        out[off + 7] = wireAzimuth(orientRad)
+        out[off + 5] = if (touching) 0f else wireDistance(distance, dist?.min ?: 0f, dist?.range ?: 0f)
+        out[off + 6] = if (tilted) Math.toDegrees(tiltRad.toDouble()).toFloat().coerceIn(0f, 90f) else -1f
+        out[off + 7] = if (tilted) wireAzimuth(orientRad) else -1f
         out[off + 8] = -1f // no barrel-roll axis on Android
         out[off + 9] = dtUs
     }
