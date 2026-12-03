@@ -9,7 +9,7 @@
 
 use punktfunk_core::quic::{
     tilt_xy_deg, PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
-    PEN_DISTANCE_UNKNOWN,
+    PEN_DISTANCE_UNKNOWN, PEN_TOUCHING,
 };
 
 // `linux/input-event-codes.h`. `uinput_abi` holds the same event types, but only on Linux.
@@ -34,6 +34,11 @@ pub(crate) const BTN_STYLUS2: u16 = 0x14c;
 
 /// Full-scale wire pressure (u16) → the declared 0..4095 axis.
 const PRESSURE_SHIFT: u32 = 4;
+pub(crate) const PRESSURE_MAX: i32 = 4095;
+/// Just past libinput's tip-down threshold, 5 % of the axis truncated.
+const TIP_DOWN_FLOOR: i32 = PRESSURE_MAX * 5 / 100 + 1;
+/// Just past libinput's tip-up threshold, 1 % of the axis truncated.
+const TIP_HOLD_FLOOR: i32 = PRESSURE_MAX / 100 + 1;
 /// Wire hover distance (u16, 0xFFFF = unknown) → the declared 0..1023 axis.
 const DISTANCE_SHIFT: u32 = 6;
 const ABS_RANGE: f32 = 65535.0;
@@ -61,6 +66,8 @@ pub(crate) struct PenFrames {
     /// The open frame already has a Motion; a second Motion starts a new frame.
     frame_has_motion: bool,
     frame_dirty: bool,
+    /// Between `TipDown` and `TipUp`: a touching sample is past the contact's start.
+    touching: bool,
 }
 
 impl PenFrames {
@@ -81,7 +88,10 @@ impl PenFrames {
                     self.motion(sample, out);
                     self.frame_has_motion = true;
                 }
-                PenTransition::TipDown => self.push(out, EV_KEY, BTN_TOUCH, 1),
+                PenTransition::TipDown => {
+                    self.touching = true;
+                    self.push(out, EV_KEY, BTN_TOUCH, 1);
+                }
                 PenTransition::ButtonsChanged { pressed, released } => {
                     for (bit, key) in [(PEN_BARREL1, BTN_STYLUS), (PEN_BARREL2, BTN_STYLUS2)] {
                         if pressed & bit != 0 {
@@ -93,6 +103,7 @@ impl PenFrames {
                     }
                 }
                 PenTransition::TipUp => {
+                    self.touching = false;
                     // Pressure first: when it closes a frame, BTN_TOUCH 0 joins the zero.
                     self.push(out, EV_ABS, ABS_PRESSURE, 0);
                     self.push(out, EV_KEY, BTN_TOUCH, 0);
@@ -125,15 +136,19 @@ impl PenFrames {
         }
     }
 
+    /// Writes a sample's axes. libinput sets the tip by pressure, not `BTN_TOUCH`: down at 5 % of
+    /// the axis, up at 1 %. The sample that starts a contact posts at least the 5 %, later
+    /// touching samples at least past the 1 %.
     fn motion(&mut self, s: &PenSample, out: &mut Vec<Event>) {
         self.push(out, EV_ABS, ABS_X, (s.x * ABS_RANGE) as i32);
         self.push(out, EV_ABS, ABS_Y, (s.y * ABS_RANGE) as i32);
-        self.push(
-            out,
-            EV_ABS,
-            ABS_PRESSURE,
-            (s.pressure >> PRESSURE_SHIFT) as i32,
-        );
+        // Hover posts 0. A touching sample posts at least the floor that starts or holds contact.
+        let pressure = match (s.state & PEN_TOUCHING != 0, self.touching) {
+            (false, _) => 0,
+            (true, false) => i32::from(s.pressure >> PRESSURE_SHIFT).max(TIP_DOWN_FLOOR),
+            (true, true) => i32::from(s.pressure >> PRESSURE_SHIFT).max(TIP_HOLD_FLOOR),
+        };
+        self.push(out, EV_ABS, ABS_PRESSURE, pressure);
         if s.distance != PEN_DISTANCE_UNKNOWN {
             self.push(
                 out,
@@ -324,6 +339,35 @@ mod tests {
         assert_eq!(tilt(200, 90), (Some(90), Some(0)));
         assert_eq!(tilt(90, 0), (Some(0), Some(-90)));
         assert_eq!(tilt(90, 90), (Some(90), Some(0)));
+    }
+
+    /// The `ABS_PRESSURE` the batch's first frame posts last.
+    fn pressure(pen: &mut Pen, samples: &[PenSample]) -> Option<i32> {
+        value(&pen.send(samples)[0], EV_ABS, ABS_PRESSURE)
+    }
+
+    fn pressed(state: u8, pressure: u16) -> PenSample {
+        PenSample {
+            state,
+            pressure,
+            ..hover(0.5)
+        }
+    }
+
+    /// A contact enters past libinput's 5 % trigger, then passes unchanged above its 1 % release.
+    #[test]
+    fn a_contact_starts_at_the_trigger_and_keeps_its_light_end() {
+        let touching = PEN_IN_RANGE | PEN_TOUCHING;
+        let mut pen = Pen::default();
+        assert_eq!(pressure(&mut pen, &[pressed(PEN_IN_RANGE, 9000)]), Some(0));
+        assert!(pressure(&mut pen, &[pressed(touching, 16)]) >= Some(204));
+        assert_eq!(pressure(&mut pen, &[pressed(touching, 82 << 4)]), Some(82));
+        assert_eq!(pressure(&mut pen, &[pressed(touching, 30 << 4)]), Some(41));
+        assert_eq!(pressure(&mut pen, &[pressed(touching, 40000)]), Some(2500));
+        assert_eq!(pressure(&mut pen, &[pressed(PEN_IN_RANGE, 9000)]), Some(0));
+        // A tap inside one batch presses at the trigger too.
+        let tap = [pressed(touching, 16), PenSample::default()];
+        assert!(pressure(&mut pen, &tap) >= Some(204));
     }
 
     #[test]

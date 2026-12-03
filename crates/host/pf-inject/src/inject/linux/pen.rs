@@ -14,7 +14,7 @@
 
 use crate::pen_frames::{
     Event, PenFrames, ABS_DISTANCE, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_X, ABS_Y, ABS_Z,
-    BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, ROLL_ZERO,
+    BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, PRESSURE_MAX, ROLL_ZERO,
 };
 use crate::uinput_abi::{
     AbsInfo, InputId, UinputDevice, EV_ABS, EV_KEY, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_PROPBIT,
@@ -75,7 +75,7 @@ impl VirtualPen {
                 ABS_PRESSURE,
                 AbsInfo {
                     minimum: 0,
-                    maximum: 4095,
+                    maximum: PRESSURE_MAX,
                     ..Default::default()
                 },
             ),

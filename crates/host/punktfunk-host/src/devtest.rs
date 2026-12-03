@@ -119,8 +119,9 @@ pub fn pen_test() -> Result<()> {
                 tool,
                 x: 0.15 + 0.7 * t,
                 y: 0.5 + 0.2 * (t * std::f32::consts::TAU * 2.0).sin(),
-                // 6553..65535 (10 %→100 %): a pressure brush must visibly widen.
-                pressure: (6553.0 + 58982.0 * t) as u16,
+                // 655..65535 (1 %→100 %): ink starts at the first touching sample, under
+                // libinput's 5 % trigger, and a pressure brush must visibly widen.
+                pressure: (655.0 + 64880.0 * t) as u16,
                 distance: 0,
                 tilt_deg: 25 + (20.0 * t) as u8,
                 azimuth_deg: ((90.0 + 180.0 * t) as u16) % 360,
