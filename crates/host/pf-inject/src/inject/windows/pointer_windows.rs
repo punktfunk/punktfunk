@@ -9,16 +9,14 @@
 //! while in range / held.
 //! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it.
 //!
-//! Frame grouping matches Linux uinput: proximity-enter lands with its position, tip
-//! edges own DOWN/UP frames, range-leave is a final frame without `INRANGE`.
+//! [`crate::pointer_plan`] groups the pen's transitions into frames, as Linux uinput does.
 
+use crate::pointer_plan::{plan_batch, Edge, PenState};
 use anyhow::{Context, Result};
 use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::quic::{
-    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_TILT_UNKNOWN,
-};
+use punktfunk_core::quic::{PenTransition, PEN_ANGLE_UNKNOWN, PEN_TILT_UNKNOWN};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
@@ -163,18 +161,26 @@ pub fn synthetic_pen_available() -> bool {
     }
 }
 
-#[derive(Default)]
-struct PenState {
-    in_range: bool,
-    touching: bool,
-    barrel: bool,
-    eraser: bool,
-    x: f32,
-    y: f32,
-    pressure: u16,
-    tilt_deg: u8,
-    azimuth_deg: u16,
-    roll_deg: u16,
+impl PenState {
+    /// The pointer flags of a frame carrying this state: `edge`, `NEW` if it brings the pointer
+    /// in, `INRANGE` and `INCONTACT` from the state.
+    fn flags(&self, edge: Edge, is_new: bool) -> POINTER_FLAGS {
+        let mut flags = match edge {
+            Edge::Down => POINTER_FLAG_DOWN,
+            Edge::Up => POINTER_FLAG_UP,
+            Edge::Update => POINTER_FLAG_UPDATE,
+        };
+        if self.in_range {
+            flags |= POINTER_FLAG_INRANGE;
+        }
+        if self.touching {
+            flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
+        }
+        if is_new {
+            flags |= POINTER_FLAG_NEW;
+        }
+        flags
+    }
 }
 
 struct PenShared {
@@ -190,12 +196,6 @@ pub struct VirtualPen {
     shared: Arc<Mutex<PenShared>>,
     stop: Arc<AtomicBool>,
     refresher: Option<std::thread::JoinHandle<()>>,
-    // Batch-local frame grouping (single-threaded within apply_batch).
-    edge_down: bool,
-    edge_up: bool,
-    is_new: bool,
-    frame_dirty: bool,
-    frame_has_motion: bool,
 }
 
 impl VirtualPen {
@@ -219,9 +219,15 @@ impl VirtualPen {
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
                         std::thread::sleep(std::time::Duration::from_millis(REFRESH_MS));
-                        let s = &mut *shared.lock().unwrap();
-                        if s.state.in_range {
-                            inject_pen(s, POINTER_FLAG_UPDATE, false);
+                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        let PenShared {
+                            dev,
+                            state,
+                            fail_warned,
+                        } = &mut *guard;
+                        if state.in_range {
+                            let flags = state.flags(Edge::Update, false);
+                            inject_pen(dev, fail_warned, state, flags);
                         }
                     }
                 })
@@ -232,96 +238,21 @@ impl VirtualPen {
             shared,
             stop,
             refresher: Some(refresher),
-            edge_down: false,
-            edge_up: false,
-            is_new: false,
-            frame_dirty: false,
-            frame_has_motion: false,
         })
     }
 
-    /// Apply one batch of tracker transitions — same grouping as the Linux backend:
-    /// `[ProxIn, Motion, TipDown]` is ONE frame, consecutive `Motion`s split, tip
-    /// edges own their frames, range-leave is a final no-`INRANGE` frame.
+    /// Applies one batch of tracker transitions ([`plan_batch`]) under one lock, so the
+    /// refresher never re-asserts a state half applied.
     pub fn apply_batch(&mut self, transitions: &[PenTransition]) {
-        for t in transitions {
-            match t {
-                PenTransition::ProximityIn { tool } => {
-                    self.flush();
-                    let mut s = self.shared.lock().unwrap();
-                    s.state.in_range = true;
-                    s.state.eraser = *tool == PenTool::Eraser;
-                    drop(s);
-                    self.is_new = true;
-                    self.frame_dirty = true;
-                }
-                PenTransition::Motion { sample } => {
-                    if self.frame_has_motion {
-                        self.flush();
-                    }
-                    self.set_axes(sample);
-                    self.frame_dirty = true;
-                    self.frame_has_motion = true;
-                }
-                PenTransition::TipDown => {
-                    self.shared.lock().unwrap().state.touching = true;
-                    self.edge_down = true;
-                    self.frame_dirty = true;
-                }
-                PenTransition::ButtonsChanged { pressed, released } => {
-                    let mut s = self.shared.lock().unwrap();
-                    if pressed & PEN_BARREL1 != 0 {
-                        s.state.barrel = true;
-                    }
-                    if released & PEN_BARREL1 != 0 {
-                        s.state.barrel = false;
-                    }
-                    drop(s);
-                    self.frame_dirty = true;
-                }
-                PenTransition::TipUp => {
-                    self.shared.lock().unwrap().state.touching = false;
-                    self.edge_up = true;
-                    self.frame_dirty = true;
-                    self.flush(); // UP owns its frame (still INRANGE)
-                }
-                PenTransition::ProximityOut => {
-                    self.shared.lock().unwrap().state.in_range = false;
-                    self.frame_dirty = true;
-                    self.flush(); // final frame without INRANGE
-                }
-            }
-        }
-        self.flush();
-    }
-
-    fn set_axes(&mut self, s: &PenSample) {
-        let mut sh = self.shared.lock().unwrap();
-        sh.state.x = s.x;
-        sh.state.y = s.y;
-        sh.state.pressure = s.pressure;
-        sh.state.tilt_deg = s.tilt_deg;
-        sh.state.azimuth_deg = s.azimuth_deg;
-        sh.state.roll_deg = s.roll_deg;
-    }
-
-    fn flush(&mut self) {
-        if !self.frame_dirty {
-            return;
-        }
-        let edge = if self.edge_down {
-            POINTER_FLAG_DOWN
-        } else if self.edge_up {
-            POINTER_FLAG_UP
-        } else {
-            POINTER_FLAG_UPDATE
-        };
-        inject_pen(&mut self.shared.lock().unwrap(), edge, self.is_new);
-        self.edge_down = false;
-        self.edge_up = false;
-        self.is_new = false;
-        self.frame_dirty = false;
-        self.frame_has_motion = false;
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let PenShared {
+            dev,
+            state,
+            fail_warned,
+        } = &mut *guard;
+        plan_batch(state, transitions, |st, edge, is_new| {
+            inject_pen(dev, fail_warned, st, st.flags(edge, is_new))
+        });
     }
 }
 
@@ -335,20 +266,9 @@ impl Drop for VirtualPen {
     }
 }
 
-/// Build + inject one pen frame from tracked state. `edge` is DOWN/UP/UPDATE;
-/// `INRANGE`/`INCONTACT` derive from the state itself.
-fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
-    let st = &sh.state;
-    let mut flags = edge;
-    if st.in_range {
-        flags |= POINTER_FLAG_INRANGE;
-    }
-    if st.touching {
-        flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
-    }
-    if is_new {
-        flags |= POINTER_FLAG_NEW;
-    }
+/// Builds and injects one pen frame with `flags` from `st`. The first failure warns; repeats
+/// stay at trace until a frame lands.
+fn inject_pen(dev: &Device, fail_warned: &mut bool, st: &PenState, flags: POINTER_FLAGS) {
     let mut pen_flags = PEN_FLAG_NONE;
     if st.barrel {
         pen_flags |= PEN_FLAG_BARREL;
@@ -403,9 +323,9 @@ fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
     };
     // Best-effort like every injector write — a transient failure (desktop switch) is healed
     // by the next refresh tick re-asserting state.
-    if let Err(e) = inject_following_desktop(&sh.dev, &[info]) {
-        if !sh.fail_warned {
-            sh.fail_warned = true;
+    if let Err(e) = inject_following_desktop(dev, &[info]) {
+        if !*fail_warned {
+            *fail_warned = true;
             tracing::warn!(
                 error = %e,
                 flags = format!("{:#x}", flags.0),
@@ -423,7 +343,7 @@ fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
             tracing::trace!(error = %e, "pen inject failed (transient)");
         }
     } else {
-        sh.fail_warned = false;
+        *fail_warned = false;
     }
 }
 

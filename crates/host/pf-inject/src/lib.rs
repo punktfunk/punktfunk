@@ -1308,6 +1308,9 @@ pub mod pen;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/pointer_windows.rs"]
 pub mod pen;
+#[cfg(any(target_os = "windows", test))]
+#[path = "inject/windows/pointer_plan.rs"]
+mod pointer_plan;
 /// Streamed output's desktop rect that every absolute coordinate (pen, touch, absolute
 /// mouse) maps into — published at capture bring-up, resolved through the CCD source rect
 /// (cursor-readback poller's resolver, so both directions agree). Mapping over the whole
