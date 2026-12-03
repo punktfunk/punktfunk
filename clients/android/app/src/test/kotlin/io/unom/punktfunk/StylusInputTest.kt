@@ -155,4 +155,15 @@ class StylusInputTest {
         assertTrue(states().none { it == 0 })
         assertEquals(1, states().last())
     }
+
+    @Test
+    fun orientationTurnsHalfRoundIntoTheWireAzimuth() {
+        val pi = Math.PI.toFloat()
+        assertEquals(180f, wireAzimuth(0f)) // top toward the user
+        assertEquals(90f, wireAzimuth(-pi / 2)) // top leans right
+        assertEquals(270f, wireAzimuth(pi / 2))
+        assertEquals(135f, wireAzimuth(-pi / 4)) // a right-hander's lean
+        assertEquals(0f, wireAzimuth(pi))
+        assertEquals(0f, wireAzimuth(-pi))
+    }
 }

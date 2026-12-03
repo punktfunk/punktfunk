@@ -7,6 +7,7 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 // Wire PEN_* state bits (punktfunk_core::quic::pen; mirrored, asserted by the Rust shim's docs).
 private const val PEN_IN_RANGE = 1f
@@ -22,10 +23,15 @@ private const val MAX_SAMPLES = 64
 // Room for the first hover event after a lift; a stylus that sends none has gone.
 private const val LIFT_GRACE_MS = 150L
 
+/** Wire azimuth, 0..359: where the pen's top leans, clockwise from screen-up. AXIS_ORIENTATION
+ *  is where its tip points (0 up, π/2 right), the opposite way. */
+internal fun wireAzimuth(orientRad: Float): Float =
+    (Math.toDegrees(orientRad.toDouble()) + 180.0).roundToInt().mod(360).toFloat()
+
 /**
  * Android stylus → the state-full pen plane (design/pen-tablet-input.md §7): pressure, tilt
- * (`AXIS_TILT`, radians from the surface normal), azimuth (`AXIS_ORIENTATION` — Android's 0 =
- * "pointed away from the user" IS the wire's north, no offset needed), hover with
+ * (`AXIS_TILT`, radians from the surface normal), azimuth ([wireAzimuth]: `AXIS_ORIENTATION` is
+ * where the tip points, the wire wants where the top leans, half a turn round), hover with
  * `AXIS_DISTANCE`, the eraser tool, both stylus barrel buttons, and historical (coalesced)
  * samples batched oldest-first for full capture-rate fidelity. Android has no barrel-roll
  * axis — roll stays unknown on this client.
@@ -220,8 +226,7 @@ internal class StylusStream(
         // hovering legitimately means "at the hover floor".
         out[off + 5] = if (touching) 0f else distance.coerceIn(0f, 1f)
         out[off + 6] = Math.toDegrees(tiltRad.toDouble()).toFloat().coerceIn(0f, 90f)
-        // AXIS_ORIENTATION: 0 = pointed away from the user (= wire north), clockwise, −π..π.
-        out[off + 7] = ((Math.toDegrees(orientRad.toDouble()) + 360.0) % 360.0).toFloat()
+        out[off + 7] = wireAzimuth(orientRad)
         out[off + 8] = -1f // no barrel-roll axis on Android
         out[off + 9] = dtUs
     }
