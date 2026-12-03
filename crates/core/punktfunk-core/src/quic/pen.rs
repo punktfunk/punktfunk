@@ -80,7 +80,8 @@ pub struct PenSample {
     pub tilt_deg: u8,
     pub azimuth_deg: u16,
     pub roll_deg: u16,
-    /// `0` for the first sample in a batch. Preserves coalesced capture spacing for paced injectors.
+    /// µs since the previous sample in this batch, `0` for the first: the capture spacing.
+    /// Injectors post a batch as it arrives.
     pub dt_us: u16,
 }
 
