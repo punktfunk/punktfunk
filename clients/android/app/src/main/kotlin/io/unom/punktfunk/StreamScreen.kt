@@ -830,8 +830,9 @@ fun StreamScreen(
                 // keyboard gesture: its fingers belong to the host verbatim (a swipe there may BE a
                 // host-OS gesture), so intercepting three fingers would corrupt real multi-touch.
                 // Stylus lane (design/pen-tablet-input.md §7): against a HOST_CAP_PEN host a stylus
-                // splits out of BOTH touch models onto the pen plane; its heartbeat coroutine keeps a
-                // stationary held stroke alive (and its cancellation lifts everything on teardown).
+                // goes to the pen plane through its own pointer handler, beside the finger one, in
+                // every touch mode; its heartbeat coroutine keeps a stationary held stroke alive
+                // (and its cancellation lifts everything on teardown).
                 // The POINTER grant gates the whole touch/stylus capture layer — "don't capture what
                 // can't land": ungranted, no gesture handler is installed at all (and no pen lane opens),
                 // rather than fingers being read into events the host will drop. Keyed on the grant so an
@@ -847,7 +848,9 @@ fun StreamScreen(
                     LaunchedEffect(stylus) { stylus.heartbeatLoop() }
                 }
                 Box(
-                    Modifier.fillMaxSize().pointerInput(handle, touchMode, pointerOk) {
+                    Modifier.fillMaxSize().then(
+                        if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, frame) } else Modifier,
+                    ).pointerInput(handle, touchMode, pointerOk) {
                         when {
                             !pointerOk -> {} // no capture — the Access chip is what says why
                             touchMode == TouchMode.TOUCH ->

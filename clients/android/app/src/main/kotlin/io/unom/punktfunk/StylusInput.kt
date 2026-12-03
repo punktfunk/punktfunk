@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -28,6 +29,12 @@ private const val LIFT_GRACE_MS = 150L
 internal fun wireAzimuth(orientRad: Float): Float =
     (Math.toDegrees(orientRad.toDouble()) + 180.0).roundToInt().mod(360).toFloat()
 
+/** The stylus lane's own pointer handler: it sees every event on this layer, whatever a finger
+ *  gesture waits for. */
+internal suspend fun PointerInputScope.streamStylus(stylus: StylusStream, video: () -> VideoFrame) {
+    awaitPointerEventScope { while (true) stylus.intercept(awaitPointerEvent(), video().at(size)) }
+}
+
 /**
  * Android stylus → the state-full pen plane (design/pen-tablet-input.md §7): pressure, tilt
  * (`AXIS_TILT`, radians from the surface normal), azimuth ([wireAzimuth]: `AXIS_ORIENTATION` is
@@ -36,8 +43,9 @@ internal fun wireAzimuth(orientRad: Float): Float =
  * samples batched oldest-first for full capture-rate fidelity. Android has no barrel-roll
  * axis — roll stays unknown on this client.
  *
- * Both touch loops call [intercept] first; stylus/eraser pointers are consumed here (against a
- * pen-capable host) and never reach the finger paths, independent of the touch-input mode.
+ * [streamStylus], the layer's own pointer handler, feeds [intercept] every event in every
+ * touch-input mode; the finger paths skip stylus/eraser pointers by type, so a finger gesture
+ * never holds back the pen.
  * [heartbeatLoop] implements the ≤100 ms keepalive wire contract: a stationary held stylus is
  * silent in Android's input pipeline, and the host force-releases a stroke after 200 ms
  * without samples.
@@ -69,24 +77,21 @@ internal class StylusStream(
         idle(last)
     }
 
-    /**
-     * Consume the event's stylus pointers into pen samples. Returns true when this event
-     * carried any (the caller's finger/gesture handling must then skip those changes).
-     */
+    /** Consumes the event's stylus pointers into pen samples; an event without one is left alone. */
     @OptIn(ExperimentalComposeUiApi::class)
-    fun intercept(ev: PointerEvent, rect: FrameMap): Boolean {
+    fun intercept(ev: PointerEvent, rect: FrameMap) {
         val stylusChanges = ev.changes.filter {
             it.type == PointerType.Stylus || it.type == PointerType.Eraser
         }
-        if (stylusChanges.isEmpty()) return false
+        if (stylusChanges.isEmpty()) return
         stylusChanges.forEach { it.consume() }
-        val me = ev.motionEvent ?: return true
-        if (rect.isEmpty) return true
+        val me = ev.motionEvent ?: return
+        if (rect.isEmpty) return
         // At most one stylus exists — find its pointer index by tool type.
         val idx = (0 until me.pointerCount).firstOrNull {
             me.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS ||
                 me.getToolType(it) == MotionEvent.TOOL_TYPE_ERASER
-        } ?: return true
+        } ?: return
         // The MotionEvent is in root-view pixels; `rect` is this layer's, which a cutout inset
         // moves. The change's own position says by how much.
         val at = stylusChanges.first().position
@@ -121,7 +126,6 @@ internal class StylusStream(
             else -> {}
         }
         if (wasOut && (inRange || touching)) cameInRange.trySend(Unit)
-        return true
     }
 
     /** Session/composition teardown: leave range so the host lifts anything still inked. */

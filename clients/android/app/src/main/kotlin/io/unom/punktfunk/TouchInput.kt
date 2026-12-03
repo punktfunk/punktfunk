@@ -149,15 +149,11 @@ internal data class FrameMap(
 private fun isStylus(c: PointerInputChange, stylus: StylusStream?): Boolean =
     stylus != null && (c.type == PointerType.Stylus || c.type == PointerType.Eraser)
 
-/** [awaitFirstDown] with the stylus lane split out: pen events feed [stylus] and never start a
- *  mouse/touch gesture. Toward a pen-less host ([stylus] == null) a stylus stays a finger. */
-private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(
-    stylus: StylusStream?,
-    video: () -> VideoFrame,
-): PointerInputChange {
+/** [awaitFirstDown] that skips the pen lane's pointers: a pen never starts a mouse or touch
+ *  gesture. Toward a pen-less host ([stylus] == null) a stylus stays a finger. */
+private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(stylus: StylusStream?): PointerInputChange {
     while (true) {
         val ev = awaitPointerEvent()
-        stylus?.intercept(ev, video().at(size))
         val down = ev.changes.firstOrNull {
             it.changedToDownIgnoreConsumed() && !isStylus(it, stylus)
         }
@@ -171,7 +167,8 @@ private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(
  * drags and multi-finger input mean whatever the remote app decides. Coordinates are frame
  * pixels ([FrameMap]) with the frame size as the surface, exactly like the absolute-mouse path
  * (the host normalizes and maps into the output). On teardown (stream leaves composition) every
- * still-held contact is lifted so nothing stays stuck on the host.
+ * still-held contact is lifted so nothing stays stuck on the host. A non-null [stylus] only marks
+ * the pen pointers skipped here; [streamStylus] carries them.
  */
 internal suspend fun PointerInputScope.streamTouchPassthrough(
     sink: TouchSink,
@@ -190,7 +187,6 @@ internal suspend fun PointerInputScope.streamTouchPassthrough(
             while (true) {
                 val ev = awaitPointerEvent()
                 val r = video().at(size)
-                stylus?.intercept(ev, r)
                 if (r.isEmpty) continue
                 val sw = r.width
                 val sh = r.height
@@ -245,7 +241,8 @@ internal suspend fun PointerInputScope.streamTouchPassthrough(
  * two-finger drag = scroll; tap-then-press-and-drag OR press-and-hold-then-drag = left-drag
  * (text selection / moving windows); three-finger tap = [onCycleStats] (cycle the stats-HUD tier);
  * three-finger swipe up/down = [onKeyboard] (summon/dismiss the local soft keyboard, for
- * typing on the host).
+ * typing on the host). A non-null [stylus] only marks the pen pointers skipped here;
+ * [streamStylus] carries them.
  */
 internal suspend fun PointerInputScope.streamTouchInput(
     sink: TouchSink,
@@ -269,7 +266,7 @@ internal suspend fun PointerInputScope.streamTouchInput(
     var lastTapX = 0f
     var lastTapY = 0f
     awaitEachGesture {
-        val down = awaitFirstFingerDown(stylus, video)
+        val down = awaitFirstFingerDown(stylus)
         val feed = frames()?.takeIf { it !== refused }?.let { SurfaceFeed(it, stylus, sink) }
         val wire = feed?.wire ?: sink
         // A touch landing just after a quick tap nearby = tap-and-drag: hold the left
@@ -301,7 +298,6 @@ internal suspend fun PointerInputScope.streamTouchInput(
                     g.holdButton()
                     continue
                 }
-                stylus?.intercept(ev, video().at(size))
                 // A new decision mid-gesture: the rest of it takes the path without frames.
                 if (feed != null && frames() !== feed.frames) feed.wire.framing = false
                 val pressed = ev.changes.filter { it.pressed && !isStylus(it, stylus) }

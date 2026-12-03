@@ -16,8 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.IntSize
 import io.unom.punktfunk.kit.VideoFit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,18 +51,32 @@ class StylusInputTest {
     // 360 x 800 dp at xxhdpi is 1080 x 2400 px, so this frame fills the window.
     private val frame = { VideoFrame(VideoFit.FIT, 1080, 2400) }
     private lateinit var view: View
+    private var layer = IntSize.Zero
     private var downTime = 0L
 
     private class Ptr(val id: Int, val tool: Int, val x: Float, val y: Float, val pressure: Float)
 
     private fun pen(x: Float, pressure: Float = 0f) = Ptr(0, MotionEvent.TOOL_TYPE_STYLUS, x, 1200f, pressure)
 
+    private fun finger(x: Float) = Ptr(1, MotionEvent.TOOL_TYPE_FINGER, x, 1600f, 1f)
+
     @Composable
     private fun PenLayer(modifier: Modifier = Modifier.fillMaxSize()) {
+        Box(modifier.onSizeChanged { layer = it }.pointerInput(stylus) { streamStylus(stylus, frame) })
+    }
+
+    /** The pen lane beside the finger gestures, as the stream's gesture layer has them. */
+    @Composable
+    private fun FingerAndPenLayer() {
         Box(
-            modifier.pointerInput(stylus) {
-                awaitPointerEventScope { while (true) stylus.intercept(awaitPointerEvent(), frame().at(size)) }
-            },
+            Modifier.fillMaxSize().onSizeChanged { layer = it }
+                .pointerInput(stylus) { streamStylus(stylus, frame) }
+                .pointerInput(Unit) {
+                    streamTouchInput(
+                        DroppedTouchSink, stylus, frame, trackpad = true,
+                        onCycleStats = {}, onKeyboard = {}, onDial = {},
+                    )
+                },
         )
     }
 
@@ -117,6 +133,9 @@ class StylusInputTest {
 
     private fun states() = sent.map { it[0].toInt() }
 
+    /** Where a layer x lands on the wire. */
+    private fun nx(x: Float) = frame().at(layer).nx(x)
+
     @Test
     fun hoverDownMoveUpHoverSendsTheStateBits() {
         compose()
@@ -165,5 +184,16 @@ class StylusInputTest {
         assertEquals(135f, wireAzimuth(-pi / 4)) // a right-hander's lean
         assertEquals(0f, wireAzimuth(pi))
         assertEquals(0f, wireAzimuth(-pi))
+    }
+
+    @Test
+    fun aFingerLiftMidStrokeLeavesThePenStroking() {
+        compose { FingerAndPenLayer() }
+        hoverThenTouch(200f)
+        send(MotionEvent.ACTION_POINTER_DOWN, pen(220f, 0.5f), finger(600f), index = 1)
+        send(MotionEvent.ACTION_POINTER_UP, pen(240f, 0.5f), finger(600f), index = 1)
+        send(ACTION_MOVE, pen(300f, 0.5f))
+        send(ACTION_MOVE, pen(400f, 0.5f))
+        assertTrue(sent.any { it[0].toInt() == 3 && it[2] == nx(400f) })
     }
 }
