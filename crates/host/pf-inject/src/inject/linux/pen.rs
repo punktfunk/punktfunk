@@ -17,10 +17,15 @@ use crate::pen_frames::{
     BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, PRESSURE_MAX, ROLL_ZERO,
 };
 use crate::uinput_abi::{
-    AbsInfo, InputId, UinputDevice, EV_ABS, EV_KEY, UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_PROPBIT,
+    AbsInfo, InputId, UinputDevice, EV_ABS, EV_KEY, EV_MSC, MSC_SCAN, UI_SET_EVBIT, UI_SET_KEYBIT,
+    UI_SET_MSCBIT, UI_SET_PROPBIT,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use punktfunk_core::quic::PenTransition;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// A screen tablet: the compositor maps the whole ABS range onto one output or the whole layout.
 const INPUT_PROP_DIRECT: u16 = 0x01;
@@ -28,18 +33,32 @@ const INPUT_PROP_DIRECT: u16 = 0x01;
 /// The tablet's name, as a compositor announces it.
 pub(crate) const PEN_NAME: &str = "Punktfunk Pen";
 
-/// Per-session uinput tablet.
-pub struct VirtualPen {
+/// Half of libinput's 50 ms range timeout, so a late wake still lands inside it.
+const KEEPALIVE: Duration = Duration::from_millis(25);
+
+/// The device and its frame state. A batch holds the lock from plan to last write, so a
+/// keepalive never lands inside a half-written frame.
+struct Tablet {
     dev: UinputDevice,
     frames: PenFrames,
     /// One batch's events, kept to reuse the allocation.
     events: Vec<Event>,
 }
 
+/// Per-session uinput tablet. While the pen is in range, a thread writes
+/// [`PenFrames::keepalive`] every [`KEEPALIVE`]. Drop stops the thread before the device goes.
+pub struct VirtualPen {
+    tablet: Arc<Mutex<Tablet>>,
+    stop: Arc<AtomicBool>,
+    keepalive: Option<JoinHandle<()>>,
+}
+
 impl VirtualPen {
+    /// Makes the tablet and starts its keepalive thread.
     pub fn create() -> Result<VirtualPen> {
         let dev = UinputDevice::open()?;
-        dev.set_bits(UI_SET_EVBIT, "UI_SET_EVBIT", &[EV_KEY, EV_ABS])?;
+        dev.set_bits(UI_SET_EVBIT, "UI_SET_EVBIT", &[EV_KEY, EV_ABS, EV_MSC])?;
+        dev.set_bits(UI_SET_MSCBIT, "UI_SET_MSCBIT", &[MSC_SCAN])?;
         dev.set_bits(
             UI_SET_KEYBIT,
             "UI_SET_KEYBIT",
@@ -113,24 +132,65 @@ impl VirtualPen {
         dev.create(id, PEN_NAME.as_bytes(), 0)?;
         tracing::info!("virtual tablet created (Punktfunk Pen, uinput)");
 
-        Ok(VirtualPen {
+        let tablet = Arc::new(Mutex::new(Tablet {
             dev,
             frames: PenFrames::default(),
             events: Vec::new(),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        // The kernel drops a repeated sample, so a still pen sends no frame; libinput takes it
+        // out of range after 50 ms.
+        let keepalive = std::thread::Builder::new()
+            .name("pf-pen-keepalive".into())
+            .spawn({
+                let (tablet, stop) = (tablet.clone(), stop.clone());
+                move || loop {
+                    std::thread::park_timeout(KEEPALIVE);
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let t = &mut *lock(&tablet);
+                    if let Some(frame) = t.frames.keepalive() {
+                        for (ty, code, value) in frame {
+                            t.dev.emit(ty, code, value);
+                        }
+                    }
+                }
+            })
+            .context("spawn pf-pen-keepalive")?;
+        Ok(VirtualPen {
+            tablet,
+            stop,
+            keepalive: Some(keepalive),
         })
     }
 
     /// The tablet's `/dev/input/eventN`.
     pub(crate) fn event_node(&self) -> Option<std::path::PathBuf> {
-        self.dev.event_node()
+        lock(&self.tablet).dev.event_node()
     }
 
     /// Writes one batch of tracker transitions as SYN frames ([`PenFrames::plan`]).
     pub fn apply_batch(&mut self, transitions: &[PenTransition]) {
-        self.events.clear();
-        self.frames.plan(transitions, &mut self.events);
-        for &(ty, code, value) in &self.events {
-            self.dev.emit(ty, code, value);
+        let t = &mut *lock(&self.tablet);
+        t.events.clear();
+        t.frames.plan(transitions, &mut t.events);
+        for &(ty, code, value) in &t.events {
+            t.dev.emit(ty, code, value);
         }
     }
+}
+
+impl Drop for VirtualPen {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(keepalive) = self.keepalive.take() {
+            keepalive.thread().unpark();
+            let _ = keepalive.join();
+        }
+    }
+}
+
+fn lock(tablet: &Mutex<Tablet>) -> MutexGuard<'_, Tablet> {
+    tablet.lock().unwrap_or_else(PoisonError::into_inner)
 }

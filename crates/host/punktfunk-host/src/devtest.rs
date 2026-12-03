@@ -67,10 +67,11 @@ fn meter_split_quad(
 /// Scripted stylus through [`PenTracker`](punktfunk_core::quic::PenTracker) → the "Punktfunk Pen"
 /// uinput tablet. No client.
 ///
-/// Hover in, tip down, sine stroke with pressure ramp + tilt, tip up, hover out. Twice: the
-/// second tablet hovers in as the pen, switches to the eraser in range, then draws.
-/// Watch a pressure brush, or `sudo libinput debug-events` (`TABLET_TOOL_PROXIMITY`
-/// / `TIP` / `AXIS`). `design/pen-tablet-input.md`.
+/// Hover in, a 400 ms still hover, tip down, sine stroke with pressure ramp + tilt, tip up,
+/// hover out. Twice: the second tablet hovers in as the pen, switches to the eraser in range,
+/// then draws. Watch a pressure brush, or `sudo libinput debug-events --verbose`
+/// (`TABLET_TOOL_PROXIMITY` / `TIP` / `AXIS`): the still hover must show no forced proximity
+/// out. `design/pen-tablet-input.md`.
 #[cfg(target_os = "linux")]
 pub fn pen_test() -> Result<()> {
     use punktfunk_core::quic::{
@@ -110,6 +111,11 @@ pub fn pen_test() -> Result<()> {
             let t = if i < 10 { PenTool::Pen } else { tool };
             send(hover(0.05 + i as f32 * 0.005, t));
             std::thread::sleep(Duration::from_millis(10));
+        }
+        tracing::info!("pen-test: hold the hover still, as a client's heartbeat repeats it");
+        for _ in 0..5 {
+            send(hover(0.15, tool));
+            std::thread::sleep(Duration::from_millis(80));
         }
         const STEPS: u32 = 360;
         for i in 0..=STEPS {

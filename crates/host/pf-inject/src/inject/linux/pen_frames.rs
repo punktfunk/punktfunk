@@ -6,17 +6,24 @@
 //! second `Motion`: `[ProxIn, Motion, TipDown]` is one frame, `[Motion, Motion]` is two. A code
 //! written again with another value opens a new frame, so a tap inside one batch presses before
 //! it lifts, and a contact's last sample keeps its pressure.
+//!
+//! libinput takes a pen out of range after 50 ms without a frame, and the kernel drops a
+//! repeated sample, so a still pen sends none. [`PenFrames::keepalive`] is a frame that changes
+//! nothing and keeps the pen in range.
 
 use punktfunk_core::quic::{
     tilt_xy_deg, PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
     PEN_DISTANCE_UNKNOWN, PEN_TOUCHING,
 };
 
-// `linux/input-event-codes.h`. `uinput_abi` holds the same event types, but only on Linux.
+// `linux/input-event-codes.h`. `uinput_abi` holds the same codes, but only on Linux.
 const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
+const EV_MSC: u16 = 0x04;
 const SYN_REPORT: u16 = 0;
+/// Carries no state: libinput's tablet ignores it.
+const MSC_SCAN: u16 = 0x04;
 
 pub(crate) const ABS_X: u16 = 0x00;
 pub(crate) const ABS_Y: u16 = 0x01;
@@ -71,6 +78,13 @@ pub(crate) struct PenFrames {
 }
 
 impl PenFrames {
+    /// The frame that keeps a still pen in range, `None` out of range. The frame resets
+    /// libinput's 50 ms range timer and reports nothing.
+    pub(crate) fn keepalive(&self) -> Option<[Event; 2]> {
+        self.tool
+            .map(|_| [(EV_MSC, MSC_SCAN, 0), (EV_SYN, SYN_REPORT, 0)])
+    }
+
     /// Appends one batch of tracker transitions to `out` as SYN frames, the last one closed.
     pub(crate) fn plan(&mut self, transitions: &[PenTransition], out: &mut Vec<Event>) {
         for t in transitions {
@@ -395,5 +409,18 @@ mod tests {
 
         let frames = pen.send(&[PenSample::default()]);
         assert_eq!(frames, [vec![(EV_KEY, BTN_TOOL_RUBBER, 0)]]);
+    }
+
+    #[test]
+    fn only_a_pen_in_range_gets_keepalive_frames() {
+        let mut pen = Pen::default();
+        assert_eq!(pen.frames.keepalive(), None);
+        pen.send(&[hover(0.5)]);
+        assert_eq!(
+            pen.frames.keepalive(),
+            Some([(EV_MSC, MSC_SCAN, 0), (EV_SYN, SYN_REPORT, 0)])
+        );
+        pen.send(&[PenSample::default()]);
+        assert_eq!(pen.frames.keepalive(), None);
     }
 }
