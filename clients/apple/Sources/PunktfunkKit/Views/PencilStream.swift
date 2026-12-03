@@ -35,6 +35,8 @@ struct PencilState {
     /// When a lift left range held with no contact; a hover or contact claims it. A Pencil
     /// pulled straight off the glass starts no hover, so no recognizer `.ended` ends that range.
     private(set) var unclaimedSince: TimeInterval?
+    /// The Pencil has reported a roll other than 0. A model without barrel roll reports only 0.
+    private(set) var rollSeen = false
 
     var stateBits: UInt8 {
         var bits: UInt8 = 0
@@ -79,6 +81,13 @@ struct PencilState {
         leave()
         sawHover = false
         squeezeHeld = false
+        rollSeen = false
+    }
+
+    /// Roll in wire degrees, unknown until the Pencil reports one other than 0.
+    mutating func roll(_ radians: CGFloat) -> UInt16 {
+        if radians != 0 { rollSeen = true }
+        return rollSeen ? Self.rollDeg(radians) : UInt16(PUNKTFUNK_PEN_ANGLE_UNKNOWN)
     }
 
     /// Altitude (π/2 = perpendicular) → wire tilt-from-normal in degrees, 0...90.
@@ -94,7 +103,7 @@ struct PencilState {
     }
 
     /// Pencil Pro roll (radians, −π...π) → wire barrel roll 0...359°.
-    static func rollDeg(_ roll: CGFloat) -> UInt16 {
+    private static func rollDeg(_ roll: CGFloat) -> UInt16 {
         let deg = (roll * 180 / .pi).truncatingRemainder(dividingBy: 360)
         return UInt16(((deg + 360).truncatingRemainder(dividingBy: 360)).rounded()) % 360
     }
@@ -172,7 +181,7 @@ final class PencilStream: NSObject {
             s.distance = UInt16((r.zOffset.clamped(to: 0...1) * 65534).rounded())
             s.tilt_deg = PencilState.tiltDeg(altitude: r.altitudeAngle)
             s.azimuth_deg = PencilState.azimuthDeg(r.azimuthAngle(in: view))
-            if #available(iOS 17.5, *) { s.roll_deg = PencilState.rollDeg(r.rollAngle) }
+            if #available(iOS 17.5, *) { s.roll_deg = state.roll(r.rollAngle) }
             emit([s])
         case .ended, .cancelled, .failed:
             // A hover that ends on contact leaves the stroke alone.
@@ -218,7 +227,7 @@ final class PencilStream: NSObject {
         s.distance = 0
         s.tilt_deg = PencilState.tiltDeg(altitude: t.altitudeAngle)
         s.azimuth_deg = PencilState.azimuthDeg(t.azimuthAngle(in: view))
-        if #available(iOS 17.5, *) { s.roll_deg = PencilState.rollDeg(t.rollAngle) }
+        if #available(iOS 17.5, *) { s.roll_deg = state.roll(t.rollAngle) }
         if let prevTs {
             s.dt_us = UInt16(((t.timestamp - prevTs) * 1_000_000).clamped(to: 0...65535))
         }

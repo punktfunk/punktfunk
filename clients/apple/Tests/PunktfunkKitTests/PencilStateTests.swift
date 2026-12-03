@@ -45,6 +45,18 @@ final class PencilStateTests: XCTestCase {
         XCTAssertFalse(pen.squeezeHeld)
     }
 
+    /// A Pencil without barrel roll reports 0, so roll stays unknown until a reading leaves 0,
+    /// then stays known until reset.
+    func testRollIsUnknownUntilItLeavesZero() {
+        let unknown = UInt16(PUNKTFUNK_PEN_ANGLE_UNKNOWN)
+        var pen = PencilState()
+        XCTAssertEqual(pen.roll(0), unknown)
+        XCTAssertEqual(pen.roll(.pi / 2), 90)
+        XCTAssertEqual(pen.roll(0), 0)
+        pen.reset()
+        XCTAssertEqual(pen.roll(0), unknown)
+    }
+
     /// Apple's azimuth is 0 with the cap end along +x and grows clockwise; the wire's 0 is the
     /// cap end toward screen-up. Tilt is measured from the screen's normal.
     func testAzimuthIsTheCapEndClockwiseFromUp() {
