@@ -32,8 +32,9 @@ impl PenSink {
     }
 
     /// Builds the tablet on the first batch, unless withheld, then presents its transitions.
-    /// While the desk is another user's, the pen lifts and the tablet goes; a pen still in
-    /// range enters again on a new tablet once the desk is ours.
+    /// While the desk is another user's, the pen lifts, the tablet goes and the tracker starts
+    /// over, so its seq gate cannot hold back the client's later batches. A pen still in range
+    /// enters again on a new tablet once the desk is ours.
     pub(crate) fn apply(&mut self, batch: &PenBatch) {
         if self.withheld {
             return;
@@ -41,6 +42,7 @@ impl PenSink {
         if !crate::inject::desk_is_ours() {
             self.force_release();
             self.dev = None;
+            self.tracker = PenTracker::default();
             return;
         }
         if self.dev.is_none() && !self.create_failed {
