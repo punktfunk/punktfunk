@@ -14,8 +14,7 @@
 
 use crate::cgevent_plan::{clamp_to, ty, Post, Rect, CLICK_SLOP};
 use punktfunk_core::quic::{
-    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
-    PEN_TILT_UNKNOWN,
+    tilt_xy_deg, PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
 };
 use std::time::{Duration, Instant};
 
@@ -153,14 +152,11 @@ impl PenPlanner {
         let (x, y) = (f64::from(s.x), f64::from(s.y));
         self.at = clamp_to(b, (b.0 + x * b.2, b.1 + y * b.3));
         self.pressure = f64::from(s.pressure) / f64::from(u16::MAX);
-        self.tilt = if s.tilt_deg != PEN_TILT_UNKNOWN && s.azimuth_deg != PEN_ANGLE_UNKNOWN {
-            let (sin, cos) = f64::from(s.azimuth_deg).to_radians().sin_cos();
-            let axis = |v: f64| (v * f64::from(s.tilt_deg) / FULL_TILT_DEG).clamp(-1.0, 1.0);
-            // The azimuth runs clockwise from north. macOS reads tilt y up, the other pens down.
-            (axis(sin), axis(cos))
-        } else {
-            (0.0, 0.0)
-        };
+        // macOS reads tilt y up, as Qt and Chromium do; the plane angles' +Y is toward the user.
+        self.tilt = tilt_xy_deg(s.tilt_deg, s.azimuth_deg).map_or((0.0, 0.0), |(x, y)| {
+            let axis = |deg: f32| (f64::from(deg) / FULL_TILT_DEG).clamp(-1.0, 1.0);
+            (axis(x), axis(-y))
+        });
         self.roll = (s.roll_deg != PEN_ANGLE_UNKNOWN).then(|| f64::from(s.roll_deg % 360));
     }
 
@@ -228,7 +224,9 @@ fn barrels(wire: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
+    use punktfunk_core::quic::{
+        PenBatch, PenTracker, PEN_IN_RANGE, PEN_TILT_UNKNOWN, PEN_TOUCHING,
+    };
 
     const DISPLAY: Rect = (1920.0, 0.0, 2560.0, 1440.0);
 
@@ -349,7 +347,7 @@ mod tests {
         assert_eq!(points(&posts)[1], (ty::LEFT_DOWN, tablet::TIP, MIN_INK));
     }
 
-    /// 60° is full tilt; east is +x and north +y; past 60° clamps.
+    /// 60° of plane angle is full tilt; east is +x and north +y; past 60° clamps.
     #[test]
     fn tilt_is_a_sixtieth_of_a_degree_per_unit() {
         let tilt = |tilt_deg, azimuth_deg| {
@@ -372,6 +370,12 @@ mod tests {
         near(tilt(30, 180), (0.0, -0.5));
         near(tilt(90, 270), (-1.0, 0.0));
         near(tilt(PEN_TILT_UNKNOWN, 90), (0.0, 0.0));
+        // A linear split gives 0.4714 on each axis.
+        let (x, y) = tilt(40, 45);
+        assert!(
+            (x - 0.51137).abs() < 1e-4 && (y - 0.51137).abs() < 1e-4,
+            "{x},{y}"
+        );
     }
 
     /// A pen that reports roll says so on entry and posts it in degrees.

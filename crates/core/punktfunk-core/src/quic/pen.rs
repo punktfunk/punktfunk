@@ -76,7 +76,8 @@ pub struct PenSample {
     pub pressure: u16,
     /// `0` = hover floor. `0xFFFF` is unknown, so the live range is `0..=65534`.
     pub distance: u16,
-    /// Polar form (what capture produces). Injectors that need tiltX/tiltY convert.
+    /// Degrees from the surface normal. With `azimuth_deg` the polar form capture produces;
+    /// [`tilt_xy_deg`] turns it into the tiltX/tiltY injectors post.
     pub tilt_deg: u8,
     pub azimuth_deg: u16,
     pub roll_deg: u16,
@@ -138,6 +139,26 @@ impl PenSample {
             dt_us: u16at(19),
         })
     }
+}
+
+/// Polar tilt as the plane angles HID, Windows and libinput call tiltX and tiltY, in degrees
+/// `-90..=90`: +X is the top leaning right, +Y the top leaning toward the user. Tilt past 90
+/// reads as 90. `None` when either angle is unknown.
+pub fn tilt_xy_deg(tilt_deg: u8, azimuth_deg: u16) -> Option<(f32, f32)> {
+    if tilt_deg == PEN_TILT_UNKNOWN || azimuth_deg == PEN_ANGLE_UNKNOWN {
+        return None;
+    }
+    // Whole degrees: zero the float residue at multiples of 90 so a pen lying flat along an
+    // axis reads 90 on that axis and 0 on the other.
+    let sin_cos = |deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        let exact = |v: f64| if v.abs() < 1e-9 { 0.0 } else { v };
+        (exact(s), exact(c))
+    };
+    let (r, z) = sin_cos(f64::from(tilt_deg.min(90)));
+    let (s, c) = sin_cos(f64::from(azimuth_deg));
+    let angle = |v: f64| v.atan2(z).to_degrees() as f32;
+    Some((angle(s * r), angle(-c * r)))
 }
 
 /// `[0xCC][0x05][flags][count][u16 seq LE]` + `count` × [`PEN_SAMPLE_WIRE_LEN`] samples, oldest first.
@@ -437,6 +458,28 @@ mod tests {
         let mut out = Vec::new();
         t.apply(&PenBatch::new(seq, samples), &mut out);
         out
+    }
+
+    #[test]
+    fn tilt_xy_is_the_plane_angle_of_the_tops_lean() {
+        let near = |(tilt, az): (u8, u16), (wx, wy): (f32, f32)| {
+            let (x, y) = tilt_xy_deg(tilt, az).unwrap();
+            assert!(
+                (x - wx).abs() < 1e-3 && (y - wy).abs() < 1e-3,
+                "({tilt},{az}) gave {x},{y}"
+            );
+        };
+        near((45, 90), (45.0, 0.0));
+        near((45, 180), (0.0, 45.0));
+        near((45, 0), (0.0, -45.0));
+        // A linear split gives 42.43 on each axis.
+        near((60, 45), (50.7685, -50.7685));
+        // Without the snap the off axis reads 71.6.
+        near((90, 270), (-90.0, 0.0));
+        near((200, 90), (90.0, 0.0));
+        near((0, 123), (0.0, 0.0));
+        assert_eq!(tilt_xy_deg(PEN_TILT_UNKNOWN, 90), None);
+        assert_eq!(tilt_xy_deg(30, PEN_ANGLE_UNKNOWN), None);
     }
 
     #[test]

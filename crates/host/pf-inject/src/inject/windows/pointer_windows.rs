@@ -15,7 +15,7 @@
 use crate::pointer_plan::{plan_batch, Edge, PenState};
 use anyhow::{Context, Result};
 use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::quic::{PenTransition, PEN_ANGLE_UNKNOWN, PEN_TILT_UNKNOWN};
+use punktfunk_core::quic::{tilt_xy_deg, PenTransition, PEN_ANGLE_UNKNOWN};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::POINT;
@@ -278,8 +278,8 @@ impl Drop for VirtualPen {
     }
 }
 
-/// Builds and injects one pen frame with `flags` from `st`. The first failure warns; repeats
-/// stay at trace until a frame lands.
+/// Builds and injects one pen frame with `flags` from `st`, tilt from [`tilt_xy_deg`]. The
+/// first failure warns; repeats stay at trace until a frame lands.
 fn inject_pen(dev: &Device, fail_warned: &mut bool, st: &PenState, flags: POINTER_FLAGS) {
     let mut pen_flags = PEN_FLAG_NONE;
     if st.barrel {
@@ -299,11 +299,8 @@ fn inject_pen(dev: &Device, fail_warned: &mut bool, st: &PenState, flags: POINTE
         0
     };
     let (mut tilt_x, mut tilt_y) = (0i32, 0i32);
-    if st.tilt_deg != PEN_TILT_UNKNOWN && st.azimuth_deg != PEN_ANGLE_UNKNOWN {
-        let az = (st.azimuth_deg as f32).to_radians();
-        let tilt = st.tilt_deg as f32;
-        tilt_x = (tilt * az.sin()).round() as i32;
-        tilt_y = (-tilt * az.cos()).round() as i32;
+    if let Some((x, y)) = tilt_xy_deg(st.tilt_deg, st.azimuth_deg) {
+        (tilt_x, tilt_y) = (x.round() as i32, y.round() as i32);
         pen_mask |= PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
     }
     let mut rotation = 0u32;
