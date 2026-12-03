@@ -727,15 +727,16 @@ public final class StreamViewController: StreamViewControllerBase {
 
     /// The app, scene, pointer-lock, ring and keyboard notifications a session follows.
     private func observeScene(_ connection: PunktfunkConnection) {
-        // GC only delivers while active; everything held is flushed by InputCapture's
-        // own resign observer — here we just mirror the capture state for the HUD and
-        // the pointer lock.
+        // GC only delivers while active; InputCapture's own resign observer flushes what it
+        // holds. Here the capture state is mirrored for the HUD and the lock, and the Pencil
+        // leaves range.
         observers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             self.wasCapturedOnResign = self.captured
             self.setCaptured(false)
+            self.streamView.releasePencil()
         })
         // Returning to the foreground restores the capture the user had before leaving —
         // without this the mouse/keyboard stay released and nothing re-grabs them (touch
@@ -1682,6 +1683,9 @@ final class StreamLayerUIView: UIView {
         padPresses = []
         setSoftKeyboardVisible(false) // a stream that's gone takes its keyboard with it
     }
+
+    /// The app leaves the foreground: the Pencil leaves range, since UIKit may end no hover.
+    func releasePencil() { pencil.reset() }
 
     /// First responder raises the soft keyboard, and the UIKeyInput conformance below turns
     /// what it types into wire key events. On iOS the view takes it only for a keyboard the
