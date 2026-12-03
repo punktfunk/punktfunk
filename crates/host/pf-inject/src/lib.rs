@@ -578,11 +578,11 @@ pub fn pen_supported() -> bool {
     pen::synthetic_pen_available()
 }
 
-/// CoreGraphics tablet events, posted with the Accessibility grant the mouse needs. Same
-/// `PUNKTFUNK_PEN` kill-switch.
+/// CoreGraphics tablet events, offered with the Accessibility grant the pen's create needs,
+/// read at each offer, and under the same `PUNKTFUNK_PEN` kill-switch.
 #[cfg(target_os = "macos")]
 pub fn pen_supported() -> bool {
-    pf_host_config::row_bool("PUNKTFUNK_PEN")
+    pf_host_config::row_bool("PUNKTFUNK_PEN") && post_event_access()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
