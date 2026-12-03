@@ -929,3 +929,7 @@ mod tests;
 #[cfg(test)]
 #[path = "videotoolbox_exp.rs"]
 mod exp;
+
+#[cfg(test)]
+#[path = "videotoolbox_real.rs"]
+mod real;

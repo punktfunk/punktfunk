@@ -128,7 +128,7 @@ fn pixel_frame(
     }
 }
 
-fn apply(enc: &VtEncoder, spec: &str) {
+pub(super) fn apply(enc: &VtEncoder, spec: &str) {
     use objc2_video_toolbox::*;
     for item in spec.split(',').filter(|s| !s.is_empty()) {
         let (k, v) = item.split_once('=').unwrap_or((item, ""));
@@ -209,10 +209,38 @@ fn exp_pointer_trail() {
             new_pixel_buffer(XW, XH, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange).expect("pb")
         })
         .collect();
+    // (source frame, pts). `rep`: each fresh frame is followed by a repeat tick, as 60 Hz pointer
+    // updates on a 120 Hz loop give; `repts` gives the repeat the tick's time instead of the
+    // fresh frame's.
+    let rep = spec.contains("rep");
+    let tick = 8_333_333u64;
+    let mut schedule = Vec::new();
+    for n in 0..frames {
+        let base = if rep {
+            u64::from(n) * 2 * tick
+        } else {
+            u64::from(n) * tick
+        };
+        schedule.push((n, base));
+        if rep && n > 0 {
+            let t = if spec.contains("repts") {
+                base + tick
+            } else {
+                base
+            };
+            schedule.push((n, t));
+        }
+    }
     let mut aus = Vec::new();
     let mut took = Vec::new();
-    for n in 0..frames {
-        let f = pixel_frame(&pool, &planes(&desk, white, n), n);
+    let mut last_src = u32::MAX;
+    let mut f = pixel_frame(&pool, &planes(&desk, white, 0), 0);
+    for &(n, pts) in &schedule {
+        if n != last_src {
+            f = pixel_frame(&pool, &planes(&desk, white, n), n);
+            last_src = n;
+        }
+        f.pts_ns = pts;
         let t0 = std::time::Instant::now();
         let before = aus.len();
         enc.submit(&f).expect("submit");
@@ -241,7 +269,7 @@ fn exp_pointer_trail() {
     while let Some(au) = enc.poll().expect("poll") {
         aus.push(au);
     }
-    assert_eq!(aus.len(), frames as usize);
+    assert_eq!(aus.len(), schedule.len());
     let dir = std::env::var("PF_VT_EXP_DIR").unwrap_or_else(|_| "/tmp".into());
     let path = format!("{dir}/trail.h265");
     let bytes: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
@@ -264,8 +292,9 @@ fn exp_pointer_trail() {
     let out = ff.stdout.as_mut().unwrap();
     let mut buf = vec![0u8; XW * XH * 3];
     let mut visited = vec![false; XW * XH];
-    let (mut bad_moving, mut bad_still, mut kb_total) = (0u64, 0u64, 0usize);
-    for n in 0..frames {
+    let (mut bad_moving, mut bad_still, mut ghost_total, mut kb_total) = (0u64, 0u64, 0u64, 0usize);
+    let mut still_n = 0u64;
+    for (k, &(n, _)) in schedule.iter().enumerate() {
         out.read_exact(&mut buf).expect("decoded frame");
         let (sy, _) = planes(&desk, white, n);
         let (cx, cy) = cursor_at(n);
@@ -277,27 +306,34 @@ fn exp_pointer_trail() {
         let near = |x: usize, y: usize| {
             x + 16 >= cx && x < cx + CUR_W + 16 && y + 16 >= cy && y < cy + CUR_H + 16
         };
+        // The last four positions' box, less the pointer's own box: where a ghost trails.
+        let (gx, gy) = cursor_at(n.saturating_sub(4));
+        let ghost_zone = |x: usize, y: usize| {
+            x >= gx
+                && x < cx + CUR_W
+                && y >= gy
+                && y < cy + CUR_H
+                && !(x >= cx && x < cx + CUR_W && y >= cy && y < cy + CUR_H)
+        };
         let (mut tse, mut tn, mut tbad, mut tmax) = (0f64, 0u64, 0u64, 0i32);
-        let (mut wse, mut wn, mut wbad) = (0f64, 0u64, 0u64);
-        let (mut ose, mut on) = (0f64, 0u64);
+        let (mut ose, mut on, mut ghost, mut gmax) = (0f64, 0u64, 0u64, 0i32);
         for yy in 0..XH {
             for xx in 0..XW {
                 let i = yy * XW + xx;
                 let d =
                     i32::from(u16::from_le_bytes([buf[i * 2], buf[i * 2 + 1]])) - i32::from(sy[i]);
+                if ghost_zone(xx, yy) {
+                    gmax = gmax.max(d.abs());
+                    if d.abs() > thr {
+                        ghost += 1;
+                    }
+                }
                 if visited[i] && !near(xx, yy) {
                     tse += f64::from(d * d);
                     tn += 1;
                     tmax = tmax.max(d.abs());
                     if d.abs() > thr {
                         tbad += 1;
-                    }
-                    if xx > XW * 2 / 3 + 8 {
-                        wse += f64::from(d * d);
-                        wn += 1;
-                        if d.abs() > thr {
-                            wbad += 1;
-                        }
                     }
                 } else if !visited[i] {
                     ose += f64::from(d * d);
@@ -307,26 +343,27 @@ fn exp_pointer_trail() {
         }
         let psnr =
             |se: f64, n: u64| 10.0 * (876f64 * 876.0 / (se / n.max(1) as f64).max(1e-9)).log10();
-        let kb = aus[n as usize].data.len() / 1024;
+        let kb = aus[k].data.len() / 1024;
         kb_total += kb;
         if (1..=120).contains(&n) {
             bad_moving += tbad;
+            ghost_total += ghost;
         } else if n > 120 {
             bad_still += tbad;
+            still_n += 1;
         }
-        if n % 10 == 0 || (118..=126).contains(&n) || n == frames - 1 {
+        if (n % 20 == 0 || (40..=43).contains(&n)) && (k == 0 || schedule[k - 1].0 != n) {
             eprintln!(
-                "f{n:3} kb={kb:4} rest_psnr={:5.1} trail_psnr={:5.1} trail_bad={tbad:6} trail_max={tmax} wall_psnr={:5.1} wall_bad={wbad}",
+                "f{n:3} kb={kb:4} rest_psnr={:5.1} trail_psnr={:5.1} trail_bad={tbad:6} trail_max={tmax} ghost={ghost:5} ghost_max={gmax}",
                 psnr(ose, on),
-                psnr(tse, tn),
-                psnr(wse, wn)
+                psnr(tse, tn)
             );
         }
     }
-    let _ = ff.wait();
     eprintln!(
-        "SUMMARY spec={spec:?} kbps={kbps} avg_kb={} bad_moving={bad_moving} bad_still_avg={}",
-        kb_total / frames as usize,
-        bad_still / u64::from(frames - 121)
+        "SUMMARY spec={spec:?} kbps={kbps} avg_kb={} ghost_moving={ghost_total} bad_moving={bad_moving} bad_still_avg={}",
+        kb_total / schedule.len(),
+        bad_still / still_n.max(1)
     );
+    let _ = ff.wait();
 }

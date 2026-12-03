@@ -77,6 +77,10 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Reads the VideoToolbox live tests' access units back (IDR, parameter sets, colour, depth).
 pf-bitstream = { path = "../../codec/pf-bitstream" }
+# EXPERIMENT: the pointer-smear harness runs the real capture into the encoder.
+pf-capture = { path = "../pf-capture" }
+pf-vdisplay = { path = "../pf-vdisplay" }
+objc2-core-graphics = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # VideoToolbox encode.
