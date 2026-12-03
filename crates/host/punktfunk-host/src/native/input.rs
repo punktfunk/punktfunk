@@ -1263,7 +1263,8 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task. Ends with the connection.
+/// feedback goes to the control task. A 0xCC datagram no decoder takes warns once with its
+/// bytes and is counted at the end. Ends with the connection.
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -1278,6 +1279,7 @@ pub(super) fn spawn_datagram_reader(
         let n = &*counters;
         let mut denied = crate::session_status::GrantDrops::new(conn.plane());
         let mic_source = crate::audio::mic_source_id();
+        let mut undecoded = 0u64;
         // Full queue: drop, never block (would stall mic + this reader). Disconnected ends the loop.
         let offer = |tx: &std::sync::mpsc::SyncSender<ClientInput>, item: ClientInput| match tx
             .try_send(item)
@@ -1357,12 +1359,25 @@ pub(super) fn spawn_datagram_reader(
                 if !offer(&input_tx, ClientInput::Event(ev)) {
                     break;
                 }
+            } else if d.first() == Some(&punktfunk_core::quic::RICH_INPUT_MAGIC) {
+                // No decoder took it: a pen batch with a coordinate that is not finite, a torn
+                // frame, or a kind this build does not know.
+                if undecoded == 0 {
+                    tracing::warn!(
+                        kind = ?d.get(1),
+                        len = d.len(),
+                        bytes = %hex::encode(&d),
+                        "rich input did not decode"
+                    );
+                }
+                undecoded += 1;
             }
         }
         tracing::info!(
             input = n.input_events.load(Ordering::Relaxed),
             mic = n.input_mic.load(Ordering::Relaxed),
             rich = n.input_rich.load(Ordering::Relaxed),
+            undecoded,
             dropped = n.input_dropped.load(Ordering::Relaxed),
             denied = denied.summary().as_deref().unwrap_or("none"),
             "client datagram stream ended"

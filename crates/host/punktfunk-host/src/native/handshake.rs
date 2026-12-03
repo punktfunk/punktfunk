@@ -1466,9 +1466,20 @@ async fn admit_mode(
     Ok((joined, reservation))
 }
 
-/// `Welcome::host_caps`: what this host does for this session. `0x80` is the last bit; the next
-/// capability goes in [`welcome_host_caps2`].
+/// `Welcome::host_caps`: what this host does for this session, with the pen offer logged.
+/// `0x80` is the last bit; the next capability goes in [`welcome_host_caps2`].
 fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
+    // `injector` is the `PUNKTFUNK_PEN` row and the platform's `pen_supported` check; a failed
+    // Windows probe logs its own error.
+    let injector = crate::inject::pen_supported();
+    let reaches = uinput_reaches(t.compositor);
+    tracing::info!(
+        offered = injector && reaches,
+        row = pf_host_config::row_bool("PUNKTFUNK_PEN"),
+        injector,
+        compositor_reads = reaches,
+        "welcome pen offer"
+    );
     // Sequence-gated gamepad snapshots; capable clients send those, not per-transition events.
     punktfunk_core::quic::HOST_CAP_GAMEPAD_STATE
         // Clipboard only when operator policy and a platform backend both exist, and never to a
@@ -1500,9 +1511,9 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
         } else {
             0
         }
-        // Pen batches → per-session uinput tablet. Without the bit, clients fold pen into
+        // Pen batches go to the session's tablet. Without the bit, clients fold pen into
         // touch/pointer and `NativeClient::send_pen` refuses.
-        | if crate::inject::pen_supported() && uinput_reaches(t.compositor) {
+        | if injector && reaches {
             punktfunk_core::quic::HOST_CAP_PEN
         } else {
             0
