@@ -129,10 +129,11 @@ impl GsPointer {
             y: p.y.clamp(0.0, 1.0),
             dt_us: 0,
             roll_deg: PEN_ANGLE_UNKNOWN, // the GameStream wire has no barrel-roll axis
+            // Moonlight's rotation is where the tip points; the wire's azimuth is where the top leans.
             azimuth_deg: if p.rotation == LI_ROT_UNKNOWN {
                 PEN_ANGLE_UNKNOWN
             } else {
-                p.rotation % 360
+                (p.rotation % 360 + 180) % 360
             },
             tilt_deg: if p.tilt == LI_TILT_UNKNOWN {
                 PEN_TILT_UNKNOWN
@@ -288,7 +289,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.state, PEN_IN_RANGE | PEN_TOUCHING);
         assert_eq!(s.pressure, 32767);
-        assert_eq!((s.tilt_deg, s.azimuth_deg), (40, 270));
+        assert_eq!((s.tilt_deg, s.azimuth_deg), (40, 90));
         assert_eq!(s.roll_deg, PEN_ANGLE_UNKNOWN);
         let s = g
             .pen_sample(&pen(LI_TOUCH_EVENT_MOVE, 0.3, 0.5, 0.0))
@@ -298,6 +299,31 @@ mod tests {
             .pen_sample(&pen(LI_TOUCH_EVENT_UP, 0.3, 0.5, 0.0))
             .unwrap();
         assert_eq!(s.state, 0);
+    }
+
+    /// A Moonlight packet tilts the way Sunshine, the protocol's reference host, tilts it.
+    #[test]
+    fn moonlight_rotation_tilts_as_sunshine_tilts_it() {
+        let mut g = GsPointer::new();
+        for rotation in (0..360).step_by(15) {
+            for tilt in [0u8, 30, 60, 89] {
+                let p = SsPen {
+                    rotation,
+                    tilt,
+                    ..pen(LI_TOUCH_EVENT_HOVER, 0.5, 0.5, 0.5)
+                };
+                let s = g.pen_sample(&p).unwrap();
+                let (x, y) = punktfunk_core::quic::tilt_xy_deg(s.tilt_deg, s.azimuth_deg).unwrap();
+                let rot = -f64::from(rotation).to_radians();
+                let t = f64::from(tilt).to_radians();
+                let want = |v: f64| v.atan2(t.cos()).to_degrees() as f32;
+                let (wx, wy) = (want(rot.sin() * t.sin()), want(rot.cos() * t.sin()));
+                assert!(
+                    (x - wx).abs() < 1e-3 && (y - wy).abs() < 1e-3,
+                    "rotation {rotation} tilt {tilt}: {x},{y} against {wx},{wy}"
+                );
+            }
+        }
     }
 
     #[test]

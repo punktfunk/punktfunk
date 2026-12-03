@@ -79,6 +79,8 @@ pub struct PenSample {
     /// Degrees from the surface normal. With `azimuth_deg` the polar form capture produces;
     /// [`tilt_xy_deg`] turns it into the tiltX/tiltY injectors post.
     pub tilt_deg: u8,
+    /// The direction the pen's top (cap end) leans, `0..=359` degrees clockwise from screen-up.
+    /// A source that reports where the tip points adds 180.
     pub azimuth_deg: u16,
     pub roll_deg: u16,
     /// µs since the previous sample in this batch, `0` for the first: the capture spacing.
