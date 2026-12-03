@@ -925,3 +925,7 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
 #[cfg(test)]
 #[path = "videotoolbox_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "videotoolbox_exp.rs"]
+mod exp;
