@@ -7,7 +7,8 @@
 //! Windows cancels a synthetic pointer interaction that is not refreshed (Apollo sees that
 //! within about a second), so each device re-asserts the last frame every [`REFRESH_MS`]
 //! while in range / held.
-//! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it.
+//! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it until
+//! one probe succeeds.
 //!
 //! [`crate::pointer_plan`] groups the pen's transitions into frames.
 
@@ -146,16 +147,29 @@ impl Drop for Device {
     }
 }
 
-/// Probe: can this Windows build create a synthetic pen device (Win10 1809+)?
+/// Whether this process can create a synthetic pen device. The probe makes and destroys a real
+/// `PT_PEN`, which apps see arrive and go, so a success holds for the process. A failure makes
+/// no device, warns with its error, and is probed again at the next call.
 pub fn synthetic_pen_available() -> bool {
+    static AVAILABLE: AtomicBool = AtomicBool::new(false);
+    if AVAILABLE.load(Ordering::Relaxed) {
+        return true;
+    }
     // SAFETY: FFI create with by-value args; on success the returned handle is destroyed
     // immediately by the `Device` wrapper, exactly once.
     match unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) } {
         Ok(h) => {
             drop(Device(h));
+            AVAILABLE.store(true, Ordering::Relaxed);
             true
         }
-        Err(_) => false,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "synthetic pen device not created, so pen and touch are not offered"
+            );
+            false
+        }
     }
 }
 
