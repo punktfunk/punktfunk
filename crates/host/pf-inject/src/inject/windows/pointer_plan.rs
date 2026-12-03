@@ -16,6 +16,9 @@ pub(crate) struct PenState {
     pub in_range: bool,
     pub touching: bool,
     pub barrel: bool,
+    /// The barrel was held in the frame with the tip's DOWN: the contact is the second button
+    /// until UP.
+    pub second_button: bool,
     pub eraser: bool,
     pub x: f32,
     pub y: f32,
@@ -59,13 +62,14 @@ struct Frame {
 
 impl Frame {
     /// Writes the frame's sample into `st` and hands the frame to `emit` if it holds anything,
-    /// then starts the next one.
+    /// then starts the next one. A DOWN latches the contact's button from the barrel.
     fn flush(&mut self, st: &mut PenState, emit: &mut impl FnMut(&PenState, Edge, bool)) {
         if self.dirty {
             if let Some(m) = &self.motion {
                 st.set_axes(m);
             }
             let edge = if self.down {
+                st.second_button = st.barrel;
                 Edge::Down
             } else if self.up {
                 Edge::Up
@@ -155,7 +159,7 @@ pub(crate) fn plan_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
+    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE};
     use Edge::{Down, Up, Update};
 
     /// The `POINTER_FLAGS` bits `pointer_windows.rs` adds to a frame's edge, by name.
@@ -189,20 +193,101 @@ mod tests {
     }
 
     impl Pen {
-        /// `(edge, flags, x)` of each frame the batch injects.
-        fn send(&mut self, samples: &[PenSample]) -> Vec<(Edge, u8, f32)> {
+        /// What `frame` reads from each frame the batch injects.
+        fn plan<T>(
+            &mut self,
+            samples: &[PenSample],
+            mut frame: impl FnMut(&PenState, Edge, bool) -> T,
+        ) -> Vec<T> {
             let mut t = Vec::new();
             self.tracker
                 .apply(&PenBatch::new(self.seq, samples), &mut t);
             self.seq += 1;
             let mut frames = Vec::new();
             plan_batch(&mut self.st, &t, |st, edge, is_new| {
-                let bit = |on: bool, b: u8| if on { b } else { 0 };
-                let flags = bit(st.in_range, INRANGE) | bit(st.touching, INCONTACT);
-                frames.push((edge, flags | bit(is_new, NEW), st.x));
+                frames.push(frame(st, edge, is_new))
             });
             frames
         }
+
+        /// `(edge, flags, x)` of each frame the batch injects.
+        fn send(&mut self, samples: &[PenSample]) -> Vec<(Edge, u8, f32)> {
+            self.plan(samples, |st, edge, is_new| {
+                let flags = bit(st.in_range, INRANGE) | bit(st.touching, INCONTACT);
+                (edge, flags | bit(is_new, NEW), st.x)
+            })
+        }
+
+        /// `(edge, buttons)` of each frame: the contact's button and `PEN_FLAG_BARREL`.
+        fn buttons(&mut self, samples: &[PenSample]) -> Vec<(Edge, u8)> {
+            self.plan(samples, |st, edge, _| {
+                let contact = if st.second_button { SECOND } else { FIRST };
+                (edge, bit(st.touching, contact) | bit(st.barrel, BARREL))
+            })
+        }
+    }
+
+    fn bit(on: bool, b: u8) -> u8 {
+        if on {
+            b
+        } else {
+            0
+        }
+    }
+
+    fn barrel(s: PenSample) -> PenSample {
+        PenSample {
+            state: s.state | PEN_BARREL1,
+            ..s
+        }
+    }
+
+    /// The button bits a frame carries: `POINTER_FLAG_FIRSTBUTTON`, `_SECONDBUTTON` and the
+    /// pen's `PEN_FLAG_BARREL`.
+    const FIRST: u8 = 8;
+    const SECOND: u8 = 16;
+    const BARREL: u8 = 32;
+
+    /// A barrel held at DOWN makes the whole contact the second button, even once released.
+    #[test]
+    fn a_barrel_held_at_down_is_the_second_button_until_up() {
+        let mut pen = Pen::default();
+        assert_eq!(pen.buttons(&[hover(0.2)]), [(Update, 0)]);
+        assert_eq!(pen.buttons(&[barrel(hover(0.2))]), [(Update, BARREL)]);
+        assert_eq!(
+            pen.buttons(&[barrel(touch(0.2))]),
+            [(Down, SECOND | BARREL)]
+        );
+        assert_eq!(pen.buttons(&[touch(0.25)]), [(Update, SECOND)]);
+        assert_eq!(pen.buttons(&[hover(0.3)]), [(Up, 0), (Update, 0)]);
+    }
+
+    /// A contact that arrives with the barrel held, from out of range, is the second button.
+    #[test]
+    fn a_contact_arriving_with_the_barrel_is_the_second_button() {
+        let mut pen = Pen::default();
+        assert_eq!(
+            pen.buttons(&[barrel(touch(0.2))]),
+            [(Down, SECOND | BARREL)]
+        );
+        // A release later in the same batch does not reach back into the contact's DOWN.
+        let mut pen = Pen::default();
+        assert_eq!(
+            pen.buttons(&[barrel(touch(0.2)), PenSample::default()]),
+            [(Down, SECOND | BARREL), (Up, 0), (Update, 0)]
+        );
+    }
+
+    /// A barrel pressed after DOWN keeps the first button; the barrel flag follows the barrel.
+    #[test]
+    fn a_barrel_pressed_mid_stroke_keeps_the_first_button() {
+        let mut pen = Pen::default();
+        assert_eq!(pen.buttons(&[touch(0.2)]), [(Down, FIRST)]);
+        assert_eq!(
+            pen.buttons(&[barrel(touch(0.25))]),
+            [(Update, FIRST | BARREL)]
+        );
+        assert_eq!(pen.buttons(&[touch(0.3)]), [(Update, FIRST)]);
     }
 
     /// Entering range with a contact is one DOWN frame; the next motion owns the next frame.

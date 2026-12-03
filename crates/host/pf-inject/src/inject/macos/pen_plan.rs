@@ -8,8 +8,8 @@
 //! - Each sample is a mouse event with the tablet-point subtype: moved in hover; left down,
 //!   dragged and up for the tip. Pressure is 0 in hover. A move carries its delta, as a mouse
 //!   move does.
-//! - Barrel buttons are bits of the tablet event, as the Linux and Windows pens keep them; none
-//!   makes a right click.
+//! - Barrel buttons are bits of the tablet event, as the Linux pen keeps them; none makes a
+//!   right click.
 //! - Leaving range lifts the tip first. `PenTracker` re-enters on a tool switch and after a
 //!   silence, so both arrive here as transitions.
 

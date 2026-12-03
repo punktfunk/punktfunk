@@ -30,8 +30,8 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON,
-    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_NEW, POINTER_FLAG_UP,
-    POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_NEW, POINTER_FLAG_SECONDBUTTON,
+    POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_NONE, PEN_MASK_PRESSURE,
@@ -175,7 +175,8 @@ pub fn synthetic_pen_available() -> bool {
 
 impl PenState {
     /// The pointer flags of a frame carrying this state: `edge`, `NEW` if it brings the pointer
-    /// in, `INRANGE` and `INCONTACT` from the state.
+    /// in, `INRANGE` from the state. A pen in contact is the first button, or the second when
+    /// the barrel was held at DOWN, as `POINTER_FLAGS` documents for a barrel-held pen.
     fn flags(&self, edge: Edge, is_new: bool) -> POINTER_FLAGS {
         let mut flags = match edge {
             Edge::Down => POINTER_FLAG_DOWN,
@@ -186,7 +187,12 @@ impl PenState {
             flags |= POINTER_FLAG_INRANGE;
         }
         if self.touching {
-            flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
+            let button = if self.second_button {
+                POINTER_FLAG_SECONDBUTTON
+            } else {
+                POINTER_FLAG_FIRSTBUTTON
+            };
+            flags |= POINTER_FLAG_INCONTACT | button;
         }
         if is_new {
             flags |= POINTER_FLAG_NEW;
