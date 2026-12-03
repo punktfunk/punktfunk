@@ -2130,7 +2130,8 @@ final class StreamLayerUIView: UIView {
     }
 
     /// A hovering Pencil → in-range pen samples (distance, tilt, azimuth) on a pen-capable
-    /// host. Toward any other host it moves the cursor, like a pointer. The session's first
+    /// host. Toward a host without pen support it moves the cursor only while input is
+    /// captured and the pointer unlocked; otherwise the hover is dropped. The session's first
     /// hover is logged with its route.
     @objc private func handlePencilHover(_ recognizer: UIHoverGestureRecognizer) {
         if recognizer.state == .began { notePencil(contact: false) }
