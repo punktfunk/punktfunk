@@ -637,6 +637,7 @@ final class SessionModel: ObservableObject {
             + "audio=\(conn.resolvedAudioChannels)ch/\(conn.resolvedAudioRateHz)Hz/\(conn.resolvedAudioBits)bit "
             + "shard=\(conn.shardPayload) compositor=\(conn.resolvedCompositor.rawValue) "
             + "gamepad=\(conn.resolvedGamepad.rawValue) mgmt=\(conn.hostMgmtPort)"
+            + " pen=\(conn.hostSupportsPen)"
         sessionLog.info("\(landed, privacy: .public)")
         redial = nil
         if trusted {

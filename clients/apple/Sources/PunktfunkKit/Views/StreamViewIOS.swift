@@ -1666,6 +1666,8 @@ final class StreamLayerUIView: UIView {
         }
         return stream
     }()
+    /// Whether this session has logged its first Pencil hover and first Pencil contact.
+    private var pencilNoted = (hover: false, contact: false)
 
     /// Release anything the touch-driven mouse holds and forget gesture state — session stop.
     /// The touch mouse resets first, while frame mode still filters what it releases.
@@ -1673,6 +1675,7 @@ final class StreamLayerUIView: UIView {
         touchMouse.reset()
         mutedMouse.reset()
         pencil.reset() // leaves range → the host lifts anything still inked
+        pencilNoted = (false, false)
         #if os(iOS)
         endTouchpadPinch()
         touchTrusted = false
@@ -1872,8 +1875,11 @@ final class StreamLayerUIView: UIView {
     /// the host cursor as an absolute mouse; a Pencil goes to the pen plane when the host
     /// supports it; everything else (direct finger — and the Pencil toward a pen-less host)
     /// is a host touch. Mixed batches are possible, so partition rather than branch on the
-    /// first touch.
+    /// first touch. The session's first Pencil contact is logged with its route.
     private func route(_ touches: Set<UITouch>, event: UIEvent?, kind: TouchKind) {
+        if kind == .down, touches.contains(where: { $0.type == .pencil }) {
+            notePencil(contact: true)
+        }
         var fingers: Set<UITouch> = []
         var pencilTouches: Set<UITouch> = []
         for touch in touches {
@@ -2124,13 +2130,31 @@ final class StreamLayerUIView: UIView {
     }
 
     /// A hovering Pencil → in-range pen samples (distance, tilt, azimuth) on a pen-capable
-    /// host. Toward any other host it moves the cursor, like a pointer.
+    /// host. Toward any other host it moves the cursor, like a pointer. The session's first
+    /// hover is logged with its route.
     @objc private func handlePencilHover(_ recognizer: UIHoverGestureRecognizer) {
+        if recognizer.state == .began { notePencil(contact: false) }
         if penEnabled {
             pencil.hover(recognizer, in: self)
         } else {
             handleHover(recognizer)
         }
+    }
+
+    /// Log the session's first Pencil hover, or first contact, once, with the route it takes.
+    /// A hover UIKit never delivered then reads apart from a host that withheld the pen. On the
+    /// pen plane the contact line also says whether the hover ended before the contact.
+    private func notePencil(contact: Bool) {
+        if contact ? pencilNoted.contact : pencilNoted.hover { return }
+        if contact { pencilNoted.contact = true } else { pencilNoted.hover = true }
+        let locked = window?.windowScene?.pointerLockState?.isLocked
+        let ended = contact && penEnabled ? (pencil.hoverEnded ? "yes" : "no") : nil
+        iosInputLog.info(
+            """
+            first Pencil \(contact ? "contact" : "hover"): pen plane \(penEnabled ? "on" : "off"), \
+            pointer lock \(locked.map { $0 ? "on" : "off" } ?? "none")\
+            \(ended.map { ", hover ended first: \($0)" } ?? "")
+            """)
     }
 
     /// Button-less mouse/trackpad movement (no lock) → absolute cursor move.

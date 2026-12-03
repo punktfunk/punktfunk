@@ -65,6 +65,10 @@ struct PencilState {
         unclaimedSince = nil
     }
 
+    /// This device has hovered, and no hover holds range now. Read at a contact, it says the
+    /// hover ended before the contact began.
+    var hoverEnded: Bool { sawHover && (!inRange || unclaimedSince != nil) }
+
     /// Range went unclaimed for `grace`: the heartbeat leaves it.
     func graceOver(at now: TimeInterval) -> Bool {
         unclaimedSince.map { now - $0 >= Self.grace } ?? false
@@ -128,6 +132,8 @@ final class PencilStream: NSObject {
     var videoNorm: ((CGPoint) -> (Float, Float)?)?
 
     private var state = PencilState()
+    /// See `PencilState.hoverEnded`: the first-contact log line reads it.
+    var hoverEnded: Bool { state.hoverEnded }
     private var last = PencilStream.idleSample()
     private var heartbeat: Timer?
     /// When the last batch (event or keepalive) went out — the heartbeat tick's idle test.

@@ -28,6 +28,22 @@ final class PencilStateTests: XCTestCase {
         XCTAssertFalse(pen.graceOver(at: 20))
     }
 
+    /// A hover that ended, or range a lift left unclaimed, reads as ended; a live hover does not.
+    func testAHoverThatEndedReadsAsEnded() {
+        var pen = PencilState()
+        XCTAssertFalse(pen.hoverEnded)
+        pen.hover()
+        XCTAssertFalse(pen.hoverEnded)
+        pen.leave()
+        XCTAssertTrue(pen.hoverEnded)
+        pen.hover()
+        pen.contact()
+        pen.lift(at: 10)
+        XCTAssertTrue(pen.hoverEnded)
+        pen.hover()
+        XCTAssertFalse(pen.hoverEnded)
+    }
+
     /// Squeeze rides on the range bits; reset clears them and forgets the device.
     func testStateBitsAndReset() {
         let inRange = UInt8(PUNKTFUNK_PEN_IN_RANGE)
