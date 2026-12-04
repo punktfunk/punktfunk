@@ -2115,7 +2115,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hermir"
 version = "0.1.0"
-source = "git+https://github.com/unom-io/hermir?rev=9db45a6be243335d4a46b9bae8d6586cf0d96c9c#9db45a6be243335d4a46b9bae8d6586cf0d96c9c"
+source = "git+https://github.com/unom-io/hermir?rev=f002c642b2d1dff1b7fdac3b8eeebccc51bc34d2#f002c642b2d1dff1b7fdac3b8eeebccc51bc34d2"
 dependencies = [
  "flate2",
  "lzma-rust2 0.22.0",
@@ -2997,18 +2997,6 @@ dependencies = [
  "cfg_aliases 0.2.2",
  "libc",
  "memoffset",
-]
-
-[[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases 0.2.2",
- "libc",
 ]
 
 [[package]]
@@ -7756,7 +7744,7 @@ dependencies = [
  "libc",
  "lzma-rust2 0.25.0",
  "memchr",
- "nix 0.32.0",
+ "nix 0.31.4",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
