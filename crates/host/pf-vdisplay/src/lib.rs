@@ -99,8 +99,9 @@ pub use routing::{
 pub use routing::{
     claim_workspace, dedicated_game_exited, focus_streamed_output, gamescope_presenting,
     gamescope_xwayland_cursor_targets, held_managed_session, launch_into_gamescope_session,
-    launch_is_nested, launch_is_steam, release_managed_session, steam_appid_from_launch,
-    steam_owns_desk, watch_steam_game_exit, GamescopeHdrContent, WorkspaceClaim,
+    launch_is_nested, launch_is_steam, pin_tablet_to_streamed_head, release_managed_session,
+    steam_appid_from_launch, steam_owns_desk, watch_steam_game_exit, GamescopeHdrContent,
+    TabletIdentity, WorkspaceClaim,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

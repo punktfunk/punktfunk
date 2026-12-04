@@ -468,8 +468,9 @@ struct OutputKeepalive {
     _output: OutputGuard,
 }
 
-/// Reads the event socket: puts the streamed head's monitor rule back after a
-/// `hyprctl reload`, and bumps [`WINDOW_GEN`] when the window list moves.
+/// Reads the event socket: puts the streamed head's monitor rule and the tablet pin
+/// ([`map_tablet`]) back after a `hyprctl reload`, and bumps [`WINDOW_GEN`] when the window
+/// list moves.
 ///
 /// A reload drops every runtime `hyprctl keyword` (see [`restore_heads`]),
 /// including [`set_monitor_rule`]'s mode. The compositor does not re-apply it.
@@ -522,6 +523,7 @@ fn watch_config_reloads(
             if !is_config_reload(&line) {
                 continue;
             }
+            repin_tablet();
             tracing::info!(
                 output = %name, w = mode.width, h = mode.height,
                 "hyprland: config reloaded — re-applying the streamed head's monitor rule"
@@ -647,6 +649,49 @@ pub(crate) fn focus_output(name: &str) {
 /// the shape: quoting and the `monitor =` key are the whole trick.
 fn lua_focus_expr(name: &str) -> String {
     format!("hl.dsp.focus({{ monitor = \"{name}\" }})")
+}
+
+/// The last tablet pin, `(name, head)`: a config reload drops a runtime device rule.
+static TABLET_PIN: std::sync::Mutex<Option<(&'static str, String)>> = std::sync::Mutex::new(None);
+
+/// Maps the tablet `name` onto `head`, both config eras: `keyword device[...]:output` on
+/// hyprlang, else `hl.device{...}` under Lua. Either form takes a device added later.
+pub(crate) fn map_tablet(name: &'static str, head: &str) -> Result<Option<String>> {
+    *TABLET_PIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, head.to_owned()));
+    let device = hypr_device_name(name);
+    let selector = format!("device[{device}]:output");
+    let lua = lua_tablet_expr(&device, head);
+    match hyprctl_dispatch(&tablet_keyword_argv(&selector, head)) {
+        Ok(()) => {}
+        Err(e) => hyprctl_dispatch(&["eval", &lua])
+            .map_err(|lua_err| anyhow::anyhow!("hyprlang: {e:#}; lua: {lua_err:#}"))?,
+    }
+    Ok(Some(head.to_owned()))
+}
+
+/// Sends [`TABLET_PIN`] again, after a config reload.
+fn repin_tablet() {
+    let pin = TABLET_PIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((name, head)) = pin else { return };
+    if let Err(e) = map_tablet(name, &head) {
+        tracing::warn!(
+            tablet = name, head = %head, error = %format!("{e:#}"),
+            "hyprland: tablet not pinned again after a config reload"
+        );
+    }
+}
+
+/// Hyprland's name for an input device: lowercase, a space or comma as `-`.
+fn hypr_device_name(name: &str) -> String {
+    name.to_lowercase().replace([' ', ','], "-")
+}
+
+fn tablet_keyword_argv<'a>(selector: &'a str, head: &'a str) -> [&'a str; 3] {
+    ["keyword", selector, head]
+}
+
+fn lua_tablet_expr(device: &str, head: &str) -> String {
+    format!("hl.device({{ name = \"{device}\", output = \"{head}\" }})")
 }
 
 /// `hyprctl` argv that focuses `name`, split so a test pins its shape.
@@ -1905,6 +1950,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// Hyprland names the tablet `punktfunk-pen`; both config eras key the rule on that name.
+    #[test]
+    fn a_tablet_maps_by_its_hyprland_device_name() {
+        let device = hypr_device_name("Punktfunk Pen");
+        assert_eq!(device, "punktfunk-pen");
+        assert_eq!(
+            tablet_keyword_argv("device[punktfunk-pen]:output", "PF-1-0"),
+            ["keyword", "device[punktfunk-pen]:output", "PF-1-0"]
+        );
+        assert_eq!(
+            lua_tablet_expr(&device, "PF-1-0"),
+            r#"hl.device({ name = "punktfunk-pen", output = "PF-1-0" })"#
+        );
+    }
 
     /// The re-apply hangs off this one-line match. Too strict and a reload
     /// still resets the stream; too loose (`contains`) and a window titled
