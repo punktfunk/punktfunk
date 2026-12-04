@@ -223,6 +223,11 @@ pub(crate) fn aim_head() -> (u64, Option<(u16, u16)>) {
     (aim.generation, aim.target.extent)
 }
 
+/// Capture bring-ups so far: a new one may stream another head.
+pub fn aim_generation() -> u64 {
+    AIM.read().unwrap_or_else(|e| e.into_inner()).generation
+}
+
 /// `f` on the aim under its read lock: a reader on every motion takes the fields it needs
 /// without cloning the rest.
 #[cfg(target_os = "linux")]

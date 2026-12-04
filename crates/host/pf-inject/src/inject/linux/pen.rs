@@ -3,8 +3,8 @@
 //!
 //! Compositors have no virtual-tablet protocol; they consume evdev tablets via
 //! libinput and forward `zwp_tablet_v2`. udev's `input_id` builtin classifies
-//! `BTN_TOOL_PEN` + `ABS_X/Y` as `ID_INPUT_TABLET`. A stable vendor:product lets
-//! compositor mapping rules pin this device.
+//! `BTN_TOOL_PEN` + `ABS_X/Y` as `ID_INPUT_TABLET`. Where the compositor maps tablets, the host
+//! pins this device to the streamed head (`pen_sink`) by its stable name and ids.
 //!
 //! [`PenTracker`](punktfunk_core::quic::PenTracker) feeds [`PenTransition`]s.
 //! [`crate::pen_frames`] turns them into SYN frames; this file declares the device
@@ -31,7 +31,11 @@ use std::time::Duration;
 const INPUT_PROP_DIRECT: u16 = 0x01;
 
 /// The tablet's name, as a compositor announces it.
-pub(crate) const PEN_NAME: &str = "Punktfunk Pen";
+pub const PEN_NAME: &str = "Punktfunk Pen";
+/// pid.codes' vendor id, so compositor tablet mapping can target this device.
+pub const PEN_VENDOR: u16 = 0x1209;
+/// "PF".
+pub const PEN_PRODUCT: u16 = 0x5046;
 
 /// Half of libinput's 50 ms range timeout, so a late wake still lands inside it.
 const KEEPALIVE: Duration = Duration::from_millis(25);
@@ -123,11 +127,10 @@ impl VirtualPen {
             dev.abs(code, info)?;
         }
 
-        // pid.codes VID + "PF" PID so compositor tablet-mapping can target this device.
         let id = InputId {
             bustype: 0x0006, // BUS_VIRTUAL
-            vendor: 0x1209,
-            product: 0x5046, // "PF"
+            vendor: PEN_VENDOR,
+            product: PEN_PRODUCT,
             version: 1,
         };
         dev.create(id, PEN_NAME.as_bytes(), 0)?;
@@ -178,7 +181,7 @@ impl VirtualPen {
     }
 
     /// The tablet's `/dev/input/eventN`.
-    pub(crate) fn event_node(&self) -> Option<std::path::PathBuf> {
+    pub fn event_node(&self) -> Option<std::path::PathBuf> {
         lock(&self.tablet).dev.event_node()
     }
 

@@ -1,7 +1,9 @@
 //! One session's stylus: [`PenTracker`] diffs batches into transitions on a lazily
 //! created [`VirtualPen`]. No ink, no device. The pen lifts before its tablet goes: at session
 //! end, and while another user's session holds the desk ([`crate::inject::desk_is_ours`]).
-//! Both planes feed it; the stroke timeout is the native plane's own.
+//! Both planes feed it; the stroke timeout is the native plane's own. On Linux each new tablet,
+//! and each new capture bring-up, pins the tablet to the streamed head where the compositor
+//! maps tablets.
 
 use crate::inject::pen::VirtualPen;
 use punktfunk_core::quic::{PenBatch, PenTracker, PenTransition};
@@ -17,6 +19,9 @@ pub(crate) struct PenSink {
     out: Vec<PenTransition>,
     /// A native session whose Welcome left out `HOST_CAP_PEN`: batches drop, no tablet is built.
     withheld: bool,
+    /// The aim generation the tablet was last pinned for.
+    #[cfg(target_os = "linux")]
+    pinned: Option<u64>,
 }
 
 impl PenSink {
@@ -28,6 +33,8 @@ impl PenSink {
             create_failed: false,
             out: Vec::new(),
             withheld: !offered,
+            #[cfg(target_os = "linux")]
+            pinned: None,
         }
     }
 
@@ -43,6 +50,10 @@ impl PenSink {
             self.force_release();
             self.dev = None;
             self.tracker = PenTracker::default();
+            #[cfg(target_os = "linux")]
+            {
+                self.pinned = None;
+            }
             return;
         }
         if self.dev.is_none() && !self.create_failed {
@@ -59,9 +70,29 @@ impl PenSink {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        self.pin();
         self.out.clear();
         self.tracker.apply(batch, &mut self.out);
         self.flush();
+    }
+
+    /// Pins the tablet to the streamed head once per tablet and capture bring-up.
+    #[cfg(target_os = "linux")]
+    fn pin(&mut self) {
+        use crate::inject::pen::{PEN_NAME, PEN_PRODUCT, PEN_VENDOR};
+        let Some(dev) = &self.dev else { return };
+        let generation = crate::inject::aim_generation();
+        if self.pinned != Some(generation) {
+            self.pinned = Some(generation);
+            let tablet = crate::vdisplay::TabletIdentity {
+                vendor: PEN_VENDOR,
+                product: PEN_PRODUCT,
+                name: PEN_NAME,
+                node: dev.event_node(),
+            };
+            crate::vdisplay::pin_tablet_to_streamed_head(tablet, crate::inject::stream_output);
+        }
     }
 
     /// Lift buttons, then tip, then proximity.
