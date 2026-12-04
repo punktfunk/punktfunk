@@ -23,21 +23,23 @@ use crate::worker::Worker;
 static SEAT_PRESENTER: Mutex<Option<Worker>> = Mutex::new(None);
 
 use crate::{
-    STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_NOT_FOUND, STATUS_NOT_IMPLEMENTED,
-    STATUS_SUCCESS,
+    STATUS_ALREADY_REGISTERED, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_NOT_FOUND,
+    STATUS_NOT_IMPLEMENTED, STATUS_SUCCESS,
 };
 
 /// PnP `EvtDeviceD0Entry` (not an IddCx config callback). Adapter creation is deferred to the first D0
 /// (the adapter object is only valid after D0), not driver_add.
+///
+/// A resume from D1/D2/D3 (sleep, hibernate, a Fast Startup boot; a first start reports D3Final)
+/// asks for the adapter again and always succeeds: a failed D0 entry ends the device and its
+/// WUDFHost, and the host then finds no control interface. IddCx keeps the adapter across the
+/// power cycle and refuses the second init with `STATUS_ALREADY_REGISTERED`, so the cached handle
+/// stays. An ADD that finds no adapter re-issues the init.
 pub unsafe extern "C" fn device_d0_entry(
     device: WDFDEVICE,
     previous_state: wdk_sys::WDF_POWER_DEVICE_STATE,
 ) -> NTSTATUS {
     dbglog!("[pf-vd] device_d0_entry (previous_state={previous_state})");
-    // A resume from a REAL low-power state (D1/D2/D3; the initial start reports D3Final): the
-    // cached adapter handle is from the pre-power-cycle incarnation, and `init_adapter` would
-    // short-circuit on it forever, leaving later IOCTL_ADDs on a stale adapter. Clear-and-reinit
-    // only on genuine resumes: a re-entrant D0 stays the cheap no-op `init_adapter` makes it.
     if matches!(
         previous_state,
         wdk_sys::_WDF_POWER_DEVICE_STATE::WdfPowerDeviceD1
@@ -45,10 +47,19 @@ pub unsafe extern "C" fn device_d0_entry(
             | wdk_sys::_WDF_POWER_DEVICE_STATE::WdfPowerDeviceD3
     ) {
         dbglog!("[pf-vd] device_d0_entry: power-cycle resume — re-initializing the adapter");
-        // The monitors belong to the incarnation being retired: kept, they hold its ids (a
-        // re-ADD is refused its stable id) and their departure would hit a dead handle.
+        // The host re-adds its monitors after a resume. One kept here would hold its stable id,
+        // and the re-ADD would be refused it.
         crate::monitor::cleanup_for_device_removal();
-        crate::adapter::clear_adapter();
+        let kept = crate::adapter::take_adapter();
+        // SAFETY: `device` is the framework's live WDFDEVICE for this D0 entry.
+        let status = unsafe { crate::adapter::init_adapter(device) };
+        if status == STATUS_ALREADY_REGISTERED
+            && let Some(adapter) = kept
+        {
+            crate::adapter::set_adapter(adapter);
+            dbglog!("[pf-vd] device_d0_entry: IddCx kept the adapter — reusing it");
+        }
+        return STATUS_SUCCESS;
     }
     // SAFETY: `device` is the framework's live WDFDEVICE for this D0 entry.
     unsafe { crate::adapter::init_adapter(device) }
