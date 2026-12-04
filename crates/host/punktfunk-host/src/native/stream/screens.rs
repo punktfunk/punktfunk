@@ -14,6 +14,7 @@ use super::*;
 use crate::native::bitrate::{EncDerive, SHARE_ALL};
 use crate::native::geometry::Picture;
 use crate::native::wiring::{ScreenTell, ScreenWire};
+use crate::vdisplay::client_screens::{self, ScreenAsk};
 use punktfunk_core::quic::v2::msg::{Screen, StreamConfig, SCREENS_MAX};
 use std::sync::atomic::AtomicU16;
 
@@ -70,8 +71,13 @@ fn place(
     _display_gen: Option<u64>,
 ) -> (i32, i32) {
     let first = *base.first.lock().unwrap_or_else(|e| e.into_inner());
-    crate::vdisplay::manager::place_beside(fp, base.params.client_fp, offset_of(&first, ask))
-        .unwrap_or((0, 0))
+    let asks = base
+        .screens
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let at = offset_of(&first, ask).map(|_| (ask.index, asks.as_slice()));
+    crate::vdisplay::manager::place_beside(fp, base.params.client_fp, at).unwrap_or((0, 0))
 }
 
 /// [`place`] by the backend's own move, in the compositor's desktop units; one that cannot
@@ -154,6 +160,9 @@ pub(super) struct ScreenBase {
     pub(super) life: crate::lifecycle::Lifecycle,
     /// Kept current by [`ScreenSet::poll`].
     pub(super) first: Arc<std::sync::Mutex<FirstScreen>>,
+    /// The client's screens as its newest list names them, screen 0 first; kept by
+    /// [`ScreenSet::apply`].
+    pub(super) screens: Arc<std::sync::Mutex<Vec<ScreenAsk>>>,
 }
 
 /// Where a screen slot's stream stands across the loops that run it: the epoch and frame index
@@ -218,7 +227,7 @@ struct ScreenPlan {
     first: Option<Screen>,
     /// The running loops to stop, by index.
     stop: Vec<u8>,
-    /// The screens to start, in the list's order.
+    /// The screens to start, outward from screen 0 ([`client_screens::screen_order`]).
     start: Vec<Screen>,
     /// The screens whose index still has a loop ending: each starts once that loop has.
     wait: Vec<Screen>,
@@ -320,6 +329,7 @@ impl ScreenSet {
     /// What `want` asks of the loops `running`: a further screen that fits `codec`, the first
     /// of its index in the list, keeps the loop at its index, mode and view or starts one; every
     /// other loop stops. A start waits while its index has a loop `retiring` or stopping.
+    /// Starts go outward from screen 0, so each screen's neighbour toward it stands first.
     fn plan(
         want: &[Screen],
         running: &[Screen],
@@ -338,12 +348,16 @@ impl ScreenSet {
             .filter(|r| !fits.iter().any(|w| same(w, r)))
             .map(|r| r.index)
             .collect();
-        let (wait, start) = fits
+        let (wait, mut start): (Vec<Screen>, Vec<Screen>) = fits
             .into_iter()
             .filter(|w| !running.iter().any(|r| same(r, w)))
             .partition(|w| retiring.contains(&w.index) || stop.contains(&w.index));
+        let first = want.iter().find(|s| s.index == 0).copied();
+        let asks = screen_asks(first.as_ref(), want);
+        let order = client_screens::screen_order(&asks);
+        start.sort_by_key(|w| order.iter().position(|&i| asks[i].index == w.index));
         ScreenPlan {
-            first: want.iter().find(|s| s.index == 0).copied(),
+            first,
             stop,
             start,
             wait,
@@ -375,6 +389,8 @@ impl ScreenSet {
             self.first = first;
             base.first.lock().unwrap_or_else(|e| e.into_inner()).asked = first;
         }
+        *base.screens.lock().unwrap_or_else(|e| e.into_inner()) =
+            screen_asks(Some(&self.first), &list);
         let (stopped, kept) = std::mem::take(&mut self.loops)
             .into_iter()
             .partition::<Vec<_>, _>(|h| plan.stop.contains(&h.ask.index));
@@ -545,6 +561,27 @@ impl Drop for ScreenSet {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// `list` as [`client_screens`] reads it: `first` (screen 0's record), then each further
+/// screen the first time the list names its index.
+fn screen_asks(first: Option<&Screen>, list: &[Screen]) -> Vec<ScreenAsk> {
+    let mut asks: Vec<ScreenAsk> = Vec::new();
+    for s in first
+        .into_iter()
+        .chain(list.iter().filter(|s| s.index != 0))
+    {
+        if !asks.iter().any(|a| a.index == s.index) {
+            asks.push(ScreenAsk {
+                index: s.index,
+                x: s.x,
+                y: s.y,
+                w: s.mode.width,
+                h: s.mode.height,
+            });
+        }
+    }
+    asks
 }
 
 /// A further screen's intent: a display of its own at the record's mode and view, framed at
@@ -1154,6 +1191,7 @@ mod tests {
             wire: wire.clone(),
             life: crate::lifecycle::Lifecycle::new(),
             first: Arc::default(),
+            screens: Arc::default(),
         };
         (base, frames, told, wire)
     }
@@ -1521,6 +1559,24 @@ mod tests {
             };
             assert_eq!(plan, expect, "{}", row.name);
         }
+    }
+
+    /// A Mac lists its screens in its own order. The 4K beside screen 0 builds before the
+    /// MacBook beyond it, so the MacBook is placed against a screen that stands.
+    #[test]
+    fn screens_start_outward_from_screen_0() {
+        let at = |index, x, mode| Screen {
+            x,
+            ..asked(index, mode)
+        };
+        let want = [
+            at(0, 0, mode(2560, 1440, 60)),
+            at(1, 5120, mode(3024, 1964, 60)),
+            at(2, 2560, mode(3840, 2160, 60)),
+        ];
+        let plan = ScreenSet::plan(&want, &[], &[], crate::encode::Codec::H265);
+        let order: Vec<u8> = plan.start.iter().map(|s| s.index).collect();
+        assert_eq!(order, [2, 1]);
     }
 
     /// Every row, as the set applies it.

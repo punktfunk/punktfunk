@@ -831,6 +831,12 @@ pub mod registry;
 pub(crate) mod layout;
 pub use layout::desktop_extent;
 
+// A client's screens on the desktop as its monitors sit. The Windows manager places a session's
+// further screens with it; elsewhere only the build order is read.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[path = "vdisplay/client_screens.rs"]
+pub mod client_screens;
+
 // The scale that fits a client's screen. Only the Linux backends call it; its tests run anywhere.
 #[cfg(any(target_os = "linux", test))]
 #[path = "vdisplay/panel_scale.rs"]
