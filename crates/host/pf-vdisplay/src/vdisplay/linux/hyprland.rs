@@ -27,7 +27,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -158,23 +158,22 @@ pub struct HyprlandDisplay {
     client_hdr: Option<pf_frame::HdrMeta>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
-    /// The last `create`'s head and its rule, which [`apply_position`] re-issues at a place.
-    ///
-    /// [`apply_position`]: VirtualDisplay::apply_position
-    placed: Option<Placed>,
 }
 
-/// One head's monitor rule: name, mode, scale, colour, and the place a reload re-applies.
-struct Placed {
-    name: String,
+/// One streamed head's monitor rule, which a config reload and a move re-issue.
+#[derive(Clone, Copy)]
+struct Rule {
     mode: Mode,
     scale: f64,
     colour: Option<HdrRule>,
-    at: Position,
+    /// `None` lets Hyprland place it (`auto`).
+    at: Option<(i32, i32)>,
 }
 
-/// Where a head sits on the desktop; `None` lets Hyprland place it (`auto`).
-type Position = std::sync::Arc<std::sync::Mutex<Option<(i32, i32)>>>;
+/// Each streamed head's rule by head name. The head's keepalive holds the rule, so an entry
+/// lives as long as its head.
+static RULES: Mutex<std::collections::BTreeMap<String, Weak<Mutex<Rule>>>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 impl Drop for HyprlandDisplay {
     fn drop(&mut self) {
@@ -202,7 +201,6 @@ impl HyprlandDisplay {
             hdr: false,
             client_hdr: None,
             display_mm: None,
-            placed: None,
         })
     }
 
@@ -269,14 +267,47 @@ pub fn probe() -> Result<()> {
 }
 
 impl VirtualDisplay for HyprlandDisplay {
-    /// Re-issue the last head's rule at `(x, y)`; a config reload keeps the place.
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(p) = self.placed.as_ref() else {
-            return;
-        };
-        *p.at.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
-        if let Err(e) = set_monitor_rule(&p.name, p.mode, p.scale, p.colour, Some((x, y))) {
-            tracing::warn!(output = %p.name, x, y, error = %format!("{e:#}"), "hyprland: head did not move");
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    /// Re-issue each head's rule at its place, at the scale the head shows now: a scale set by
+    /// hand since the create stays. A config reload keeps both. A monitor of the player's is
+    /// left where Hyprland puts it: a rule for it would replace the player's whole rule.
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        let live = list_monitors().unwrap_or_default();
+        for (name, x, y) in moves {
+            let rule = RULES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(name)
+                .and_then(Weak::upgrade);
+            let Some(rule) = rule else {
+                anyhow::ensure!(
+                    !is_managed_output(name),
+                    "move head {name}: not one of ours"
+                );
+                continue;
+            };
+            let r = {
+                let mut r = rule.lock().unwrap_or_else(|e| e.into_inner());
+                let shown = live.iter().find(|h| h.connector == *name).map(|h| h.scale);
+                r.scale = kept_scale(r.scale, shown);
+                r.at = Some((*x, *y));
+                *r
+            };
+            set_monitor_rule(name, r.mode, r.scale, r.colour, r.at)?;
+        }
+        Ok(())
+    }
+
+    /// A config reload re-issues each rule at the place a pass left its head, not at `auto`.
+    fn note_places(&mut self, places: &[(String, i32, i32)]) {
+        let rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, x, y) in places {
+            if let Some(rule) = rules.get(name).and_then(Weak::upgrade) {
+                rule.lock().unwrap_or_else(|e| e.into_inner()).at = Some((*x, *y));
+            }
         }
     }
 
@@ -288,6 +319,10 @@ impl VirtualDisplay for HyprlandDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
@@ -471,16 +506,19 @@ impl VirtualDisplay for HyprlandDisplay {
         if let Some(prev) = self.replace_output(&name) {
             adopt_active_workspace(&prev, &name);
         }
-        let at = Position::default();
-        self.placed = Some(Placed {
-            name: name.clone(),
+        let rule = Arc::new(Mutex::new(Rule {
             mode,
             scale,
             colour,
-            at: at.clone(),
-        });
+            at: None,
+        }));
+        let mut rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
+        rules.retain(|_, r| r.strong_count() > 0);
+        rules.insert(name.clone(), Arc::downgrade(&rule));
+        drop(rules);
         let output_keepalive = OutputKeepalive {
-            _reload: watch_config_reloads(name.clone(), mode, scale, colour, at),
+            _reload: watch_config_reloads(name.clone(), rule.clone()),
+            _rule: rule,
             _output: output,
         };
         let keepalive: Box<dyn Send> = match direct_cast {
@@ -517,6 +555,8 @@ struct OutputKeepalive {
     /// First so the watcher is gone before the output is removed — it must
     /// never re-apply a rule onto a head this teardown deletes.
     _reload: Option<ReloadWatcher>,
+    /// The rule [`RULES`] points at: the entry lives as long as this does.
+    _rule: Arc<Mutex<Rule>>,
     _output: OutputGuard,
 }
 
@@ -557,13 +597,7 @@ fn start_cast(name: &str, hw_cursor: bool) -> Result<CastParts> {
 /// `topology: exclusive` head disables, but re-disabling them here races teardown's
 /// [`restore_heads`] (`hyprctl reload` to re-light): the watcher and that restore do not
 /// share a lifetime.
-fn watch_config_reloads(
-    name: String,
-    mode: Mode,
-    scale: f64,
-    colour: Option<HdrRule>,
-    at: Position,
-) -> Option<ReloadWatcher> {
+fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWatcher> {
     let path = event_socket_path()?;
     let sock = match UnixStream::connect(&path) {
         Ok(s) => s,
@@ -599,12 +633,12 @@ fn watch_config_reloads(
             if !is_config_reload(&line) {
                 continue;
             }
+            let r = *rule.lock().unwrap_or_else(|e| e.into_inner());
             tracing::info!(
-                output = %name, w = mode.width, h = mode.height,
+                output = %name, w = r.mode.width, h = r.mode.height,
                 "hyprland: config reloaded — re-applying the streamed head's monitor rule"
             );
-            let place = *at.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = set_monitor_rule(&name, mode, scale, colour, place) {
+            if let Err(e) = set_monitor_rule(&name, r.mode, r.scale, r.colour, r.at) {
                 // Errors only when the head has no framebuffer — gone after a
                 // reload (teardown, or compositor restart). Stop.
                 tracing::warn!(
@@ -1409,23 +1443,29 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                 "",
                 &connector,
             );
+            let scale = printed_scale(m.get("scale").and_then(|v| v.as_f64()));
+            let (width, height) = (num("width").max(0) as u32, num("height").max(0) as u32);
+            // `width` and `height` are the mode's; an odd transform turns the head a quarter.
+            let side = |px: u32| (f64::from(px) / scale).round() as i32;
+            let extent = if num("transform") % 2 == 1 {
+                (side(height), side(width))
+            } else {
+                (side(width), side(height))
+            };
             Some(crate::monitors::PhysicalMonitor {
                 connector,
                 description,
-                width: num("width").max(0) as u32,
-                height: num("height").max(0) as u32,
+                width,
+                height,
                 // `refreshRate` is Hz as a float; we store millihertz.
                 refresh_mhz: (m.get("refreshRate").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0)
                     as u32,
                 x: num("x") as i32,
                 y: num("y") as i32,
-                scale: m
-                    .get("scale")
-                    .and_then(|v| v.as_f64())
-                    .filter(|s| *s > 0.0)
-                    .unwrap_or(1.0),
+                scale,
                 primary: m.get("focused").and_then(|v| v.as_bool()).unwrap_or(false),
                 enabled: !m.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                extent: Some(extent),
                 // Ours by shape ([`is_managed_output`]), not by prefix alone, so a
                 // user's `PF-office` stays theirs.
                 managed: m
@@ -1437,6 +1477,20 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         .collect();
     out.sort_by_key(|m| (m.x, m.y, m.connector.clone()));
     Ok(out)
+}
+
+/// The scale to re-issue a head's rule at: `shown`, the scale the head shows now, when the
+/// player changed it since the rule set `rule`. A scale within 0.01 is the rule's, rounded.
+fn kept_scale(rule: f64, shown: Option<f64>) -> f64 {
+    shown.filter(|s| (s - rule).abs() > 0.01).unwrap_or(rule)
+}
+
+/// The scale `hyprctl` printed, as Hyprland holds it: a whole number of 120ths. Some releases
+/// print two decimals, so a 5/3 scale reads 1.67 and a 2560-pixel side 1533 wide.
+fn printed_scale(printed: Option<f64>) -> f64 {
+    printed
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(1.0, |s| (s * 120.0).round() / 120.0)
 }
 
 /// Run a `hyprctl` dispatch (`output …`, `keyword …`, `eval …`) that reports
@@ -2317,6 +2371,7 @@ mod tests {
             enabled,
             // Real `list_monitors` derives this with `is_managed_output`;
             // mirror it so the fixture cannot drift from the backend's rule.
+            extent: None,
             managed: is_managed_output(connector),
         }
     }
@@ -2617,6 +2672,25 @@ mod tests {
         assert_eq!(clean_scale(Some(1.5), at(1366, 768)), 1.0);
         // 250/120 divides 850 on paper, but 850 / (250.0 / 120.0) is 407.99999999999994.
         assert_eq!(clean_scale(Some(2.25), at(850, 600)), 2.0);
+    }
+
+    /// A move keeps a scale the player set by hand, and the rule's own when the head shows it.
+    #[test]
+    fn a_move_keeps_the_scale_the_head_shows() {
+        let fitted = 200.0 / 120.0;
+        assert_eq!(kept_scale(fitted, Some(printed_scale(Some(1.67)))), fitted);
+        assert_eq!(kept_scale(fitted, Some(1.0)), 1.0);
+        assert_eq!(kept_scale(1.5, None), 1.5);
+    }
+
+    /// A scale printed to two decimals or as a float reads as the 120ths Hyprland holds.
+    #[test]
+    fn a_printed_scale_reads_as_hyprland_holds_it() {
+        for (printed, side) in [(1.67, 1536.0), (1.33, 1920.0), (1.3333334, 1920.0)] {
+            assert_eq!((2560.0 / printed_scale(Some(printed))).round(), side);
+        }
+        assert_eq!(printed_scale(Some(0.0)), 1.0);
+        assert_eq!(printed_scale(None), 1.0);
     }
 
     #[test]

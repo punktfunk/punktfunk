@@ -273,7 +273,8 @@ pub(crate) async fn get_display_settings() -> Json<DisplaySettingsState> {
 /// Set the display-management policy
 ///
 /// Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps
-/// the display it opened on. `keep_alive: forever` pins until `POST /display/release`.
+/// the display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching
+/// the layout from manual to automatic arranges the screens on a Linux desktop again at once.
 #[utoipa::path(
     put,
     path = "/display/settings",
@@ -311,11 +312,30 @@ pub(crate) async fn set_display_settings(ApiJson(body): ApiJson<serde_json::Valu
              with the host policy.",
         );
     }
+    // The layout in effect: a named preset decides it over the stored field.
+    let manual = || {
+        (crate::vdisplay::policy::prefs().configured_effective())
+            .is_some_and(|e| e.layout.mode == crate::vdisplay::policy::LayoutMode::Manual)
+    };
+    let was_manual = manual();
     if let Some(refused) = write(body) {
         return refused;
     }
     tracing::info!("management API: display policy updated");
+    if was_manual && !manual() {
+        arrange_live(true).await;
+    }
     Json(display_settings_state()).into_response()
+}
+
+/// Arrange the displays that are up after a layout change, off the async worker: a pass reads
+/// and moves outputs over compositor IPC. Answered once done, so the console's next read of
+/// `/display/state` shows the result.
+async fn arrange_live(fresh: bool) {
+    let done = tokio::task::spawn_blocking(move || crate::vdisplay::registry::arrange_all(fresh));
+    if let Err(e) = done.await {
+        tracing::warn!(error = %e, "display layout not applied to live screens");
+    }
 }
 
 /// A contract seat has no display settings of its own: every write is the box's to make.
@@ -1166,10 +1186,10 @@ pub(crate) struct DisplayLayoutRequest {
 
 /// Arrange virtual displays
 ///
-/// Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Applies on the next
-/// connect (a live group re-applies on its next acquire). Locks current effective behavior into
-/// explicit fields so arranging never silently changes keep-alive/topology/conflict/identity.
-/// See `design/display-management.md`.
+/// Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens on a Linux
+/// desktop move at once; on Windows the layout applies at the group's next change. Locks current
+/// effective behavior into explicit fields so arranging never silently changes
+/// keep-alive/topology/conflict/identity. See `design/display-management.md`.
 #[utoipa::path(
     put,
     path = "/display/layout",
@@ -1203,6 +1223,7 @@ pub(crate) async fn set_display_layout(ApiJson(req): ApiJson<DisplayLayoutReques
         positions = display_settings_state().settings.layout.positions.len(),
         "management API: display layout updated"
     );
+    arrange_live(false).await;
     Json(display_settings_state()).into_response()
 }
 

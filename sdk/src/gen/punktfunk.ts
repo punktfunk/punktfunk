@@ -66,7 +66,7 @@ export const SetBy = Schema.Literals(["device", "console"]).annotate({ "descript
 export type Topology = "auto" | "extend" | "primary" | "exclusive"
 export const Topology = Schema.Literals(["auto", "extend", "primary", "exclusive"]).annotate({ "description": "Host topology while managed virtual displays are up.", "identifier": "Topology" })
 export type LayoutMode = "auto-row" | "manual"
-export const LayoutMode = Schema.Literals(["auto-row", "manual"]).annotate({ "description": "Arrangement in desktop space. Computed only in `layout::arrange`: `/display/state`, the\nWindows manager and Linux position apply (KWin, Hyprland, sway, niri) consume it.", "identifier": "LayoutMode" })
+export const LayoutMode = Schema.Literals(["auto-row", "manual"]).annotate({ "description": "Arrangement in desktop space. On Linux the registry's pass places each display and\n`/display/state` reads where it put them; the Windows manager applies `layout::arrange`.", "identifier": "LayoutMode" })
 export type Position = { readonly "x": number, readonly "y": number } & { readonly [x: string]: Schema.Json }
 export const Position = Schema.StructWithRest(Schema.Struct({ "x": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "y": Schema.Number.annotate({ "format": "int32" }).check(Schema.isInt().annotate({ "expected": "an integer" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Desktop-space offset (top-left origin).", "identifier": "Position" })
 export type WorkspacePlacement = "own" | "current"
@@ -4597,10 +4597,10 @@ readonly "deleteDisplayClient": {
     <Config extends OperationConfig | undefined = undefined>(fingerprint: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<typeof DeleteDisplayClient200.Type, Config | undefined>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"DeleteDisplayClient401", typeof DeleteDisplayClient401.Type> | PunktfunkError<"DeleteDisplayClient500", typeof DeleteDisplayClient500.Type>>;
   }
   /**
-* Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Applies on the next
-* connect (a live group re-applies on its next acquire). Locks current effective behavior into
-* explicit fields so arranging never silently changes keep-alive/topology/conflict/identity.
-* See `design/display-management.md`.
+* Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens on a Linux
+* desktop move at once; on Windows the layout applies at the group's next change. Locks current
+* effective behavior into explicit fields so arranging never silently changes
+* keep-alive/topology/conflict/identity. See `design/display-management.md`.
 */
 readonly "setDisplayLayout": {
     <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetDisplayLayoutRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof SetDisplayLayout200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetDisplayLayout401", typeof SetDisplayLayout401.Type> | PunktfunkError<"SetDisplayLayout500", typeof SetDisplayLayout500.Type>>;
@@ -4662,7 +4662,8 @@ readonly "getDisplaySettings": {
   }
   /**
 * Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps
-* the display it opened on. `keep_alive: forever` pins until `POST /display/release`.
+* the display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching
+* the layout from manual to automatic arranges the screens on a Linux desktop again at once.
 */
 readonly "setDisplaySettings": {
     <Config extends OperationConfig | undefined = undefined>(options: { readonly payload: typeof SetDisplaySettingsRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<typeof SetDisplaySettings200.Type, Config>, HttpClientError.HttpClientError | SchemaError | PunktfunkError<"SetDisplaySettings400", typeof SetDisplaySettings400.Type> | PunktfunkError<"SetDisplaySettings401", typeof SetDisplaySettings401.Type> | PunktfunkError<"SetDisplaySettings500", typeof SetDisplaySettings500.Type>>;

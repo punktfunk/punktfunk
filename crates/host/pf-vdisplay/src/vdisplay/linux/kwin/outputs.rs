@@ -97,9 +97,13 @@ pub(crate) fn gate(op: Op, seen: Option<(u32, bool)>) -> Result<(), Declined> {
 
 /// Whether `kscreen-doctor` runs after the in-process half declined `op`. Not for a custom
 /// mode on a bind below v18: `addCustomMode` needs the same request, so its 6–9 spawns
-/// only delay the create's recreate at 60 Hz.
+/// only delay the create's recreate at 60 Hz. Not for a move when a name was found twice:
+/// `kscreen-doctor` addresses by name alone and can move the wrong output.
 fn falls_back(op: Op, why: &Declined) -> bool {
-    !matches!((op, why), (Op::CustomMode, Declined::Version { .. }))
+    !matches!(
+        (op, why),
+        (Op::CustomMode, Declined::Version { .. }) | (Op::Position, Declined::Unresolved(_))
+    )
 }
 
 /// `in_process`'s answer, else `kscreen` once when [`falls_back`] allows it. The decline is
@@ -176,7 +180,8 @@ impl Plan {
 /// promotes when it goes. Ours takes the origin [`crate::layout::origin_for`] gives beside
 /// the outputs that stay lit: KWin parks a new output right of the row and never
 /// re-normalizes, and Plasma places popups off a lone screen whose origin is not zero.
-/// Rows without ours (an unreadable `kscreen-doctor -j`) place nothing.
+/// Beside a sibling the registry places the group ([`crate::arrangement`]): no origin. Rows
+/// without ours (an unreadable `kscreen-doctor -j`) place nothing.
 pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
     let ours = rows.iter().find(|r| r.ours);
     let our_name = ours.and_then(|r| r.name.as_deref());
@@ -185,9 +190,8 @@ pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
             .as_deref()
             .is_some_and(|n| n.starts_with(MANAGED_PREFIX))
     };
-    let sibling_is_primary = rows.iter().any(|r| {
-        r.enabled && r.priority == Some(1) && !r.ours && r.name.as_deref() != our_name && managed(r)
-    });
+    let sibling = |r: &Row| r.enabled && !r.ours && r.name.as_deref() != our_name && managed(r);
+    let sibling_is_primary = rows.iter().any(|r| sibling(r) && r.priority == Some(1));
     let disable: Vec<usize> = match kind {
         TopologyKind::Exclusive => (0..rows.len())
             .filter(|&i| {
@@ -208,7 +212,8 @@ pub(crate) fn plan(rows: &[Row], kind: TopologyKind, keep: &[String]) -> Plan {
     others.sort_by_key(|&i| (dark(i), rows[i].priority.unwrap_or(u32::MAX)));
     Plan {
         take_primary: kind != TopologyKind::Extend && !sibling_is_primary,
-        origin: ours.and_then(|r| crate::layout::origin_for(&lit, r.rect)),
+        origin: (ours.filter(|_| !rows.iter().any(sibling)))
+            .and_then(|r| crate::layout::origin_for(&lit, r.rect)),
         disable,
         others,
     }
@@ -242,20 +247,21 @@ pub(crate) fn topology(
     })
 }
 
-/// Place our output `ours` at `(x, y)`: in-process on the create's kept `watch`, else at the
-/// kscreen address the create resolved.
-pub(crate) fn position(
-    watch: Option<&mut mgmt::Session>,
-    ours: &str,
-    uuid: Option<&str>,
-    kscreen_addr: Option<&str>,
-    x: i32,
-    y: i32,
-) -> Resolved<()> {
-    let in_process = mgmt::set_position(watch, ours, uuid, x, y);
-    resolve(Op::Position, in_process, || {
-        kscreen::set_position(kscreen_addr?, x, y).then_some(())
-    })
+/// Move each output named to its `(x, y)`: in one configuration in-process, else by
+/// `kscreen-doctor`, one output at a time. A name in-process finds twice is not handed to
+/// `kscreen-doctor`, which addresses by name alone.
+pub(crate) fn place(moves: &[(String, i32, i32)]) -> anyhow::Result<()> {
+    let in_process = mgmt::place_outputs(moves);
+    let kscreen = || {
+        let all = moves
+            .iter()
+            .all(|(name, x, y)| kscreen::set_position(name, *x, *y));
+        all.then_some(())
+    };
+    match resolve(Op::Position, in_process, kscreen) {
+        Resolved::Neither(why) => Err(anyhow::anyhow!("place outputs {moves:?}: {why}")),
+        _ => Ok(()),
+    }
 }
 
 /// `(width, height, refresh in millihertz)` of an output's mode.
@@ -308,8 +314,9 @@ mod tests {
     use super::*;
 
     /// Each operation runs in-process on a connection that is bound, caught up and new enough
-    /// for it, and otherwise runs `kscreen-doctor` exactly once, except a custom mode below
-    /// v18, which `kscreen-doctor` cannot install either.
+    /// for it, and otherwise runs `kscreen-doctor` exactly once. Two declines run it never: a
+    /// custom mode below v18, which `kscreen-doctor` cannot install either, and a move whose
+    /// name was found twice.
     #[test]
     fn each_operation_runs_in_process_then_kscreen_once() {
         use Op::*;
@@ -347,6 +354,13 @@ mod tests {
             assert_eq!(&got, want, "{op:?} {seen:?}");
             assert_eq!(ran, usize::from(runs), "{op:?} {seen:?}: kscreen runs");
         }
+        let twice = Declined::Unresolved("two outputs named Virtual-punktfunk".into());
+        let mut ran = 0;
+        let got = resolve(Position, Err::<(), _>(twice.clone()), || {
+            ran += 1;
+            Some(())
+        });
+        assert_eq!((got, ran), (Resolved::Neither(twice), 0));
     }
 
     /// A decline past the gate (our output missing, an unconfirmed apply) falls back the same.
@@ -455,6 +469,13 @@ mod tests {
             (
                 vec![sibling.clone(), ours_at(3840)],
                 Primary,
+                false,
+                (false, vec![], None),
+            ),
+            // Beside a sibling the registry places ours, even off the top of it.
+            (
+                vec![sibling.clone(), ours_at(1920)],
+                Extend,
                 false,
                 (false, vec![], None),
             ),

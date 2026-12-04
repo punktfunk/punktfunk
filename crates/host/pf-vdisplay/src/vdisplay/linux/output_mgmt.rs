@@ -71,6 +71,8 @@ pub(crate) enum Set {
     Listed(Option<(u32, u32, u32)>),
     /// Enabled at `(w, h, millihertz)` as a custom mode.
     Custom(u32, u32, u32),
+    /// Enabled as it is: no mode is sent, so the head keeps its own.
+    Keep,
     Off,
 }
 
@@ -155,6 +157,15 @@ pub(crate) fn enable(name: &str, want: Option<(u32, u32, u32)>) -> Result<()> {
     configure(name, Set::Listed(want), None)
 }
 
+/// Move each head named to its `(x, y)`, its mode kept, one apply each and in this order.
+pub(crate) fn place(moves: &[(String, i32, i32)]) -> Result<()> {
+    for (name, x, y) in moves {
+        configure(name, Set::Keep, Some((*x, *y)))
+            .with_context(|| format!("move output {name} to {x},{y}"))?;
+    }
+    Ok(())
+}
+
 /// Send `set` for `name` alone, enabled at `at` when given. `Ok` once the compositor answers
 /// `succeeded`. A head list that changed between the read and the apply answers `cancelled`; it
 /// is read again, twice at most.
@@ -198,6 +209,10 @@ fn configure_once(name: &str, set: Set, at: Option<(i32, i32)>) -> Result<(confi
         Set::Off => {
             cfg.disable_head(&head.proxy);
             "off".to_string()
+        }
+        Set::Keep => {
+            place(&cfg.enable_head(&head.proxy, &qh, ()));
+            "its mode".to_string()
         }
         Set::Custom(w, h, mhz) => {
             let i = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);

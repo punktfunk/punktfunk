@@ -38,7 +38,7 @@ pub(crate) enum Call {
     SetDisplayMm(Option<(u16, u16)>),
     SetHdr(bool),
     SetHwCursor(bool),
-    ApplyPosition(i32, i32),
+    PlaceHeads(Vec<(String, i32, i32)>),
     TakeTopologyRestore,
     Undo(crate::topology_journal::Undo),
     SetFirstInGroup(bool),
@@ -69,8 +69,15 @@ pub(crate) struct Script {
     pub(crate) fail_undo: Option<crate::topology_journal::Undo>,
     /// The next `undo` logs its call, then blocks until this gate's sender sends or drops.
     pub(crate) undo_gate: Option<std::sync::mpsc::Receiver<()>>,
-    /// `heads`.
+    /// `heads`. `place_heads` moves the heads it names.
     pub(crate) heads: Vec<crate::monitors::PhysicalMonitor>,
+    /// After each `place_heads`, every head it never named goes in a row right of the named
+    /// ones, at y 0, as niri places an output with no position.
+    pub(crate) auto_place: bool,
+    /// The heads `place_heads` named.
+    pub(crate) placed: Vec<String>,
+    /// `placing`.
+    pub(crate) placing: crate::Placing,
     /// `isolation_key`.
     pub(crate) isolation: Option<String>,
     /// `sole_instance`.
@@ -145,6 +152,9 @@ impl FakeDisplay {
                     fail_undo: None,
                     undo_gate: None,
                     heads: Vec::new(),
+                    auto_place: false,
+                    placed: Vec::new(),
+                    placing: crate::Placing::Compositor,
                     isolation: None,
                     sole_instance: false,
                     alive: true,
@@ -327,8 +337,37 @@ impl VirtualDisplay for FakeDisplay {
         self.log(Call::SetHwCursor(on));
     }
 
-    fn apply_position(&mut self, x: i32, y: i32) {
-        self.log(Call::ApplyPosition(x, y));
+    fn placing(&self) -> crate::Placing {
+        self.answer(|s| s.placing)
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        let mut s = self.shared();
+        s.calls.push(Call::PlaceHeads(moves.to_vec()));
+        for (name, x, y) in moves {
+            for h in s.script.heads.iter_mut().filter(|h| h.connector == *name) {
+                (h.x, h.y) = (*x, *y);
+            }
+            s.script.placed.push(name.clone());
+        }
+        if s.script.auto_place {
+            let script = &mut s.script;
+            let placed =
+                |h: &crate::monitors::PhysicalMonitor| script.placed.contains(&h.connector);
+            let right = (script.heads.iter().filter(|h| placed(h)))
+                .map(|h| h.x + h.desktop_size().0)
+                .max();
+            let mut x = right.unwrap_or(0).max(0);
+            let auto: Vec<usize> = (0..script.heads.len())
+                .filter(|&i| !placed(&script.heads[i]))
+                .collect();
+            for i in auto {
+                let h = &mut script.heads[i];
+                (h.x, h.y) = (x, 0);
+                x += h.desktop_size().0;
+            }
+        }
+        Ok(())
     }
 
     fn take_topology_restore(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
@@ -370,6 +409,10 @@ impl VirtualDisplay for FakeDisplay {
 
     fn last_identity_slot(&self) -> Option<u32> {
         self.answer(|s| s.identity_slot)
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.answer(|s| s.client_fp)
     }
 
     fn sole_instance(&self) -> bool {
@@ -561,7 +604,7 @@ mod tests {
             screen: None,
             topology: Some(crate::policy::Topology::Extend),
             client_fp: Some([0xa7; 32]),
-            screen_of: Some([0xa8; 32]),
+            screen_of: Some(([0xa8; 32], 3)),
             client_hdr: Some(pf_frame::HdrMeta::default()),
             display_mm: Some((598, 336)),
             hdr: true,
@@ -594,6 +637,8 @@ mod tests {
         }
         let hex = |b: u8| crate::policy::fp_hex(Some([b; 32]));
         assert_eq!(crate::identity::device_of(hex(0xa7)), hex(0xa8));
+        let screen = crate::identity::screen_of(hex(0xa7));
+        assert_eq!(screen, hex(0xa8).map(|d| (d, 3)));
         assert_eq!(crate::identity::device_of(hex(0xa9)), hex(0xa9));
     }
 }

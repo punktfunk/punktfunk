@@ -173,6 +173,8 @@ struct DeviceState {
     /// Top-left in compositor logical space, from `geometry` — identifies a head when
     /// two share a size (`monitors::PhysicalMonitor`).
     position: (i32, i32),
+    /// `wl_output`'s transform, from `geometry`: an odd one turns the output a quarter.
+    transform: i32,
     make: Option<String>,
     model: Option<String>,
     /// `None` ⇒ the protocol's documented default of 1.
@@ -400,9 +402,15 @@ impl Dispatch<OutputDevice, u32> for State {
             DeviceEvent::Name { name } => entry.name = Some(name),
             DeviceEvent::Uuid { uuid } => entry.uuid = Some(uuid),
             DeviceEvent::Geometry {
-                x, y, make, model, ..
+                x,
+                y,
+                make,
+                model,
+                transform,
+                ..
             } => {
                 entry.position = (x, y);
+                entry.transform = transform;
                 entry.make = Some(make);
                 entry.model = Some(model);
             }
@@ -738,6 +746,12 @@ fn mode_spec(dims: (u32, u32, u32)) -> String {
     format!("{}x{}@{}", dims.0, dims.1, hz)
 }
 
+/// The desktop size of a `(width, height)` mode at `scale` on an output turned a quarter.
+pub(super) fn turned((w, h): (u32, u32), scale: f64) -> (i32, i32) {
+    let side = |px: u32| crate::layout::desktop_extent(px.into(), scale);
+    (side(h), side(w))
+}
+
 /// Every head KWin reports, for [`crate::monitors::list`].
 ///
 /// Enumerate-only: no configuration is built. A device that never completed its
@@ -753,6 +767,9 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>, D
             let connector = d.name.clone()?;
             let dims = session.current_dims(d);
             Some(crate::monitors::PhysicalMonitor {
+                extent: dims
+                    .filter(|_| d.transform % 2 != 0)
+                    .map(|(w, h, _)| turned((w, h), d.scale.unwrap_or(1.0))),
                 managed: connector.starts_with(MANAGED_PREFIX),
                 description: crate::monitors::describe(
                     d.make.as_deref().unwrap_or(""),
@@ -968,23 +985,6 @@ fn repair_candidate<'a>(
 ) -> Option<&'a DeviceState> {
     let (dark, lit): (Vec<_>, Vec<_>) = devices.into_iter().partition(|d| !d.enabled);
     newest_named(dark, name).or_else(|| newest_named(lit, name))
-}
-
-/// The output [`set_position`] moves: the one carrying `uuid` when exactly one does, else
-/// [`newest_named`] `name`. A same-named predecessor shares our UUID while it lives.
-fn position_target<'a>(
-    devices: impl IntoIterator<Item = &'a DeviceState>,
-    name: &str,
-    uuid: Option<&str>,
-) -> Option<&'a DeviceState> {
-    let devices: Vec<&DeviceState> = devices.into_iter().collect();
-    let mut carrying = devices
-        .iter()
-        .filter(|d| uuid.is_some() && d.uuid.as_deref() == uuid);
-    match (carrying.next(), carrying.next()) {
-        (Some(only), None) => Some(only),
-        _ => newest_named(devices, name),
-    }
 }
 
 /// Install and select a `want_w`×`want_h` custom mode at `want_mhz` on the virtual output
@@ -1277,35 +1277,64 @@ pub(crate) fn enable_disabled_output(ours: &str) -> Option<String> {
     Some(name)
 }
 
-/// Position our output `ours` at `(x, y)` on `sess`, the create's [`watch`]
-/// ([`position_target`]). A fresh connection could not tell ours from a predecessor:
-/// KWin ≥ 6.7 announces existing outputs in hash order.
-pub(crate) fn set_position(
-    sess: Option<&mut Session>,
-    ours: &str,
-    uuid: Option<&str>,
-    x: i32,
-    y: i32,
-) -> Result<(), Declined> {
-    let deadline = Instant::now() + OP_BUDGET;
-    let sess = ready(sess, Op::Position, deadline)?;
-    let proxy = position_target(sess.state.devices.values(), ours, uuid)
-        .and_then(|d| d.proxy.clone())
-        .ok_or_else(|| Declined::Unresolved(ours.to_string()))?;
-    let config = sess.new_config();
-    config.position(&proxy, x, y);
-    let ok = sess.apply(&config, deadline);
-    config.destroy();
-    if !ok {
-        return Err(Declined::Unconfirmed(sess.state.failure_reason.clone()));
+/// `moves`, plus every other output of `outputs` (each enabled output's name and place now)
+/// when the desktop must shift so that none sits left of or above 0. KWin refuses a negative
+/// position; the shift keeps every output's place relative to the others.
+fn non_negative(
+    outputs: &[(String, i32, i32)],
+    moves: &[(String, i32, i32)],
+) -> Vec<(String, i32, i32)> {
+    let moved = |n: &str| moves.iter().any(|(m, ..)| m == n);
+    let stay = outputs.iter().filter(|(n, ..)| !moved(n));
+    let all: Vec<&(String, i32, i32)> = moves.iter().chain(stay).collect();
+    let dx = all.iter().map(|o| o.1).min().unwrap_or(0).min(0);
+    let dy = all.iter().map(|o| o.2).min().unwrap_or(0).min(0);
+    if (dx, dy) == (0, 0) {
+        return moves.to_vec();
     }
-    tracing::info!(
-        ours,
-        x,
-        y,
-        "KWin output management: placed output (in-process)"
-    );
-    Ok(())
+    (all.into_iter())
+        .map(|(n, x, y)| (n.clone(), x.saturating_sub(dx), y.saturating_sub(dy)))
+        .collect()
+}
+
+/// Move each output named to its `(x, y)`, in one configuration on a fresh connection, the
+/// whole desktop shifted when one would sit at a negative place ([`non_negative`]). A name
+/// that is not on exactly one output there stays put, and the answer is `Unresolved` once the
+/// rest moved: two outputs share a name while a mode switch replaces one, and a fresh
+/// connection cannot tell them apart.
+pub(crate) fn place_outputs(moves: &[(String, i32, i32)]) -> Result<(), Declined> {
+    let mut sess = Session::connect()?;
+    let deadline = Instant::now() + OP_BUDGET;
+    let outputs: Vec<(String, i32, i32)> = (sess.state.devices.values())
+        .filter(|d| d.enabled)
+        .filter_map(|d| Some((d.name.clone()?, d.position.0, d.position.1)))
+        .collect();
+    let moves = non_negative(&outputs, moves);
+    let mut proxies = Vec::with_capacity(moves.len());
+    let mut unresolved = None;
+    for (name, x, y) in &moves {
+        let mut named = (sess.state.devices.values()).filter(|d| d.name.as_deref() == Some(name));
+        match (named.next(), named.next()) {
+            (Some(DeviceState { proxy: Some(p), .. }), None) => proxies.push((p.clone(), *x, *y)),
+            _ => unresolved = Some(name.clone()),
+        }
+    }
+    if !proxies.is_empty() {
+        let config = sess.new_config();
+        for (proxy, x, y) in &proxies {
+            config.position(proxy, *x, *y);
+        }
+        let ok = sess.apply(&config, deadline);
+        config.destroy();
+        if !ok {
+            return Err(Declined::Unconfirmed(sess.state.failure_reason.clone()));
+        }
+        tracing::info!(
+            ?moves,
+            "KWin output management: placed outputs (in-process)"
+        );
+    }
+    unresolved.map_or(Ok(()), |name| Err(Declined::Unresolved(name)))
 }
 
 /// Put our output `ours` at `scale` on `sess`, the create's [`watch`]. KWin files the scale
@@ -1348,6 +1377,28 @@ fn find_mode(sess: &Session, dev: &DeviceState, spec: &str) -> Option<DeviceMode
 
 #[cfg(test)]
 mod tests {
+    /// A place left of or above 0 shifts the whole desktop; otherwise only the moves are sent.
+    #[test]
+    fn a_negative_place_shifts_the_whole_desktop() {
+        let o = |n: &str, x, y| (n.to_string(), x, y);
+        let outputs = [
+            o("DP-1", 0, 0),
+            o("Virtual-a", 2560, 0),
+            o("Virtual-b", 4480, 0),
+        ];
+        let right = [o("Virtual-b", 2560, 1440)];
+        assert_eq!(super::non_negative(&outputs, &right), right);
+        let left = [o("Virtual-b", -1920, 200)];
+        assert_eq!(
+            super::non_negative(&outputs, &left),
+            [
+                o("Virtual-b", 0, 200),
+                o("DP-1", 1920, 0),
+                o("Virtual-a", 4480, 0)
+            ]
+        );
+    }
+
     /// KWin < 6.7 announces each output as its own global and never sends `removed`; the
     /// registry's `global_remove` is the only word that the output is gone.
     #[test]
@@ -1494,33 +1545,6 @@ mod tests {
         assert_eq!(ours.seq, 4);
 
         assert!(newest_named(&classic, "Virtual-punktfunk").is_none());
-    }
-
-    fn with_uuid(mut d: DeviceState, uuid: &str) -> DeviceState {
-        d.uuid = Some(uuid.to_string());
-        d
-    }
-
-    /// Mid-supersede the predecessor shares our name and UUID: the newest named moves. A
-    /// UUID one output alone carries addresses that one.
-    #[test]
-    fn a_shared_uuid_positions_the_newest_named_output() {
-        let shared = [
-            with_uuid(device("Virtual-punktfunk-1", 41, 1), "u"),
-            with_uuid(device("Virtual-punktfunk-1", 52, 2), "u"),
-            with_uuid(device("Virtual-punktfunk-12", 57, 3), "w"),
-        ];
-        let at = |uuid| position_target(&shared, "Virtual-punktfunk-1", uuid).map(|d| d.global);
-        assert_eq!(at(Some("u")), Some(52));
-        assert_eq!(at(None), Some(52));
-        assert_eq!(at(Some("gone")), Some(52));
-
-        let unique = [
-            with_uuid(device("Virtual-punktfunk-1", 0, 1), "u"),
-            with_uuid(device("Virtual-punktfunk-1", 0, 2), "v"),
-        ];
-        let ours = position_target(&unique, "Virtual-punktfunk-1", Some("u")).expect("resolved");
-        assert_eq!(ours.seq, 1);
     }
 
     fn disabled(mut d: DeviceState) -> DeviceState {

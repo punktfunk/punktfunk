@@ -8,6 +8,36 @@
 //! screen's size in screen 0's pixels comes from the near edge of the screen beyond it.
 
 use crate::layout::{Placement, Rect};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// Each device's newest screen list (fingerprint hex), screen 0 first, as its session last
+/// named it. The Linux registry arranges the device's displays from it.
+static NOTED: Mutex<BTreeMap<String, Arc<[ScreenAsk]>>> = Mutex::new(BTreeMap::new());
+
+/// Note device `fp`'s screen list in index order, whatever order the session holds it in: a
+/// session that restarts its screens lists them in build order. A list without screen 0
+/// forgets the device's screen list: that session shows one screen.
+pub fn note(fp: [u8; 32], asks: &[ScreenAsk]) {
+    let mut asks = asks.to_vec();
+    asks.sort_by_key(|a| a.index);
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.first().is_some_and(|a| a.index == 0) {
+        noted.insert(hex::encode(fp), asks.into());
+    } else {
+        noted.remove(&hex::encode(fp));
+    }
+}
+
+/// Device `fp`'s noted screen list (fingerprint hex).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn noted(fp: &str) -> Option<Arc<[ScreenAsk]>> {
+    NOTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(fp)
+        .cloned()
+}
 
 /// Two edges this close, in screen 0's pixels, touch. The clients round each edge once.
 const TOUCH: f64 = 2.0;
@@ -277,44 +307,67 @@ fn along(d: f64, desk: i32, wire: f64) -> i32 {
     ((d * f64::from(desk) / wire.max(1.0) + 1e-6).floor() as i32).clamp(-FAR, FAR)
 }
 
-/// Desktop rects for a client's screens: `asks` (screen 0 first), the desktop size of each built
-/// one (`None` while unbuilt), screen 0's desktop rect `first`, and the rects of everything else
-/// on the desktop (`others`). Each built screen sits flush against the one it touches on the
-/// client, outward from screen 0; along that edge its offset converts at that screen's own
-/// ratio. One that would overlap, or land on the wrong side of a screen it touches on the
-/// client, slides along the edge, else steps away. One that touches no placed screen converts
-/// at screen 0's ratio and is pushed clear. `None` for unbuilt screens.
+/// One screen of a client's list as the desktop has it, for [`place_screens`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// Not built: placed nowhere.
+    Unbuilt,
+    /// Built at this desktop size, to be placed.
+    Size(i32, i32),
+    /// Stays at this rect. Screen 0 always does.
+    At(Rect),
+}
+
+/// Desktop rects for a client's screens: `asks` (screen 0 first), the [`Spot`] of each screen
+/// (screen 0's spot is always a [`Spot::At`]), and the rects of everything else on the desktop
+/// (`others`).
+/// Each screen to place sits flush against the one it touches on the client, outward from
+/// screen 0; along that edge its offset converts at that screen's own ratio. One that would
+/// overlap, or land on the wrong side of a screen it touches on the client, slides along the
+/// edge, else steps away. One that touches no placed screen converts at screen 0's ratio and
+/// is pushed clear. A screen [`Spot::At`] a rect answers that rect; an unbuilt one `None`.
 pub(crate) fn place_screens(
     asks: &[ScreenAsk],
-    extents: &[Option<(i32, i32)>],
-    first: Rect,
+    spots: &[Spot],
     others: &[Rect],
 ) -> Vec<Option<Placement>> {
-    place_sized(asks, &factors(asks), extents, first, others)
+    place_sized(asks, &factors(asks), spots, others)
 }
 
 /// [`place_screens`] with each screen's size in screen 0's pixels over its own mode given.
 fn place_sized(
     asks: &[ScreenAsk],
     f: &[f64],
-    extents: &[Option<(i32, i32)>],
-    first: Rect,
+    spots: &[Spot],
     others: &[Rect],
 ) -> Vec<Option<Placement>> {
     let n = asks.len();
-    let mut out: Vec<Option<Rect>> = vec![None; n];
+    let spot = |c: usize| spots.get(c).copied().unwrap_or(Spot::Unbuilt);
     let near = |v: i32| v.unsigned_abs() < FAR as u32;
     let sane = |r: &Rect| [r.x, r.y, r.w, r.h].into_iter().all(near);
-    let sized = |e: &Option<(i32, i32)>| e.is_none_or(|(w, h)| near(w) && near(h));
-    if n == 0 || !sane(&first) || !others.iter().all(sane) || !extents.iter().all(sized) {
+    let sane_spot = |s: &Spot| match s {
+        Spot::Unbuilt => true,
+        Spot::Size(w, h) => near(*w) && near(*h),
+        Spot::At(r) => sane(r),
+    };
+    let (Some(Spot::At(first)), true) = (spots.first(), spots.iter().all(sane_spot)) else {
+        return vec![None; n];
+    };
+    let first = *first;
+    if n == 0 || !others.iter().all(sane) {
         return vec![None; n];
     }
-    out[0] = Some(first);
+    let mut out: Vec<Option<Rect>> = (0..n)
+        .map(|c| match spot(c) {
+            Spot::At(r) => Some(r),
+            _ => None,
+        })
+        .collect();
     let wire = wires(asks, f);
     let mut taken: Vec<Rect> = others.to_vec();
-    taken.push(first);
+    taken.extend(out.iter().flatten());
     for (c, parent) in walk(&wire) {
-        let Some((w, h)) = extents.get(c).copied().flatten() else {
+        let Spot::Size(w, h) = spot(c) else {
             continue;
         };
         // Each placed screen this one touches on the client, and which side of it this one is on.
@@ -534,6 +587,7 @@ fn past_everything(rect: Rect, taken: &[Rect]) -> Rect {
 }
 
 /// A further screen's record, as the display that shows it holds it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) struct Beside<'a> {
     /// The device whose first screen this one sits beside.
     pub anchor: Option<[u8; 32]>,
@@ -544,6 +598,7 @@ pub(crate) struct Beside<'a> {
 }
 
 /// A display in a desktop's group, as [`place_groups`] reads it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) struct Shown<'a> {
     /// Where the layout puts it, at its desktop size.
     pub rect: Rect,
@@ -557,7 +612,8 @@ pub(crate) struct Shown<'a> {
 
 /// A new origin for each further screen in `shown`, beside its device's first screen as the
 /// client's monitors sit ([`place_screens`]), clear of everything else; `None` for the rest,
-/// and for a further screen whose first screen or record is not there.
+/// for a pinned one, and for a further screen whose first screen or record is not there.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn place_groups(shown: &[Shown]) -> Vec<Option<Placement>> {
     let n = shown.len();
     let first_of = |anchor: Option<[u8; 32]>| {
@@ -605,10 +661,11 @@ pub(crate) fn place_groups(shown: &[Shown]) -> Vec<Option<Placement>> {
                 .position(|a| a.index == index)
                 .filter(|&i| i != 0)
         };
-        let mut extents = vec![None; b.asks.len()];
+        let mut spots = vec![Spot::Unbuilt; b.asks.len()];
+        spots[0] = Spot::At(shown[j].rect);
         for &m in &group {
-            if let Some(e) = pos(m).and_then(|i| extents.get_mut(i)) {
-                *e = Some((shown[m].rect.w, shown[m].rect.h));
+            if let Some(spot) = pos(m).and_then(|i| spots.get_mut(i)) {
+                *spot = Spot::Size(shown[m].rect.w, shown[m].rect.h);
             }
         }
         // Everything else where it stands now; a later group's screens move after this one.
@@ -624,7 +681,7 @@ pub(crate) fn place_groups(shown: &[Shown]) -> Vec<Option<Placement>> {
                 (None, None) => Some(shown[m].rect),
             })
             .collect();
-        let placed = place_screens(b.asks, &extents, shown[j].rect, &others);
+        let placed = place_screens(b.asks, &spots, &others);
         for &m in &group {
             out[m] = pos(m).and_then(|i| placed.get(i).copied().flatten());
         }

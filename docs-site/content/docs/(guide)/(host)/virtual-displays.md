@@ -5,7 +5,8 @@ description: Choose what happens to your screens when a device connects — pres
 
 When a device connects, Punktfunk creates a virtual display at that device's resolution and
 refresh rate and streams it. The **Displays** page of the [web console](/docs/web-console) decides
-what happens around it. A change applies to the next connection.
+what happens around it. A change applies to the next connection; moving a screen on the map can
+apply sooner (see [Up to this many screens at once](#up-to-this-many-screens-at-once)).
 
 The page shows your monitors and streamed screens to scale, with a dashed **Next device** where the
 next device's screen lands. Under the map, **Screens** lists every monitor and streamed screen;
@@ -110,7 +111,14 @@ identity each device gets: see [Persistent scaling](#persistent-scaling).
 
 Under **Advanced**: 1 to 16 (default 4). Several devices become monitors of one desktop, side by
 side. Drag a streamed screen on the map to place it; the host then keeps each device where you put
-it. **Arrange automatically**, under **Advanced**, puts them back in a row.
+it. On Linux the screen moves at once, on Windows when the next screen connects or leaves, and a Mac
+host does not move streamed screens from the map. **Arrange automatically**, under **Advanced**,
+places them again: devices side by side, each device's screens as its monitors sit.
+
+A device that streams several screens gets them side by side as its own monitors sit. On KDE
+Plasma, screens you rearrange in System Settings stay there until the device's monitors move or
+it streams a different number of screens. Gamescope shows one screen, so there the device's other
+screens wait until it streams a desktop.
 
 ## Per-device settings
 

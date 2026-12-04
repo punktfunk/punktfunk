@@ -26,38 +26,19 @@ const BUILD_SPACING: std::time::Duration = std::time::Duration::from_millis(1500
 /// Lost captures in a row before a screen gives up and leaves the layout.
 const MAX_REBUILDS: u32 = 4;
 
-/// The first screen, as the further screens place themselves against it.
+/// The first screen, as the Windows manager places the further screens against it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Copy, Default)]
 pub(super) struct FirstScreen {
     /// The client's screen 0 record: its monitors sit relative to this one.
     asked: Screen,
-    /// What the first screen delivers now, and its display's registry generation.
-    mode: punktfunk_core::Mode,
-    display_gen: Option<u64>,
 }
 
-/// Where the client's screen `ask` sits from its first, scaled from the client's pixels to what
-/// the host delivers on the first. `None` when the client named no offset. The client picks
-/// `x` and `y`, so the difference is taken in `i64`.
-fn offset_of(first: &FirstScreen, ask: &Screen) -> Option<(i32, i32)> {
-    if (ask.x, ask.y) == (first.asked.x, first.asked.y) {
-        return None;
-    }
-    let scale = |d: i64, host: u32, client: u32| {
-        (d * i64::from(host.max(1)) / i64::from(client.max(1))) as i32
-    };
-    Some((
-        scale(
-            i64::from(ask.x) - i64::from(first.asked.x),
-            first.mode.width,
-            first.asked.mode.width,
-        ),
-        scale(
-            i64::from(ask.y) - i64::from(first.asked.y),
-            first.mode.height,
-            first.asked.mode.height,
-        ),
-    ))
+/// Whether the client placed its screen `ask` off its first. One at the first's own corner
+/// names no place, and the host places it.
+#[cfg(target_os = "windows")]
+fn placed_off(first: &FirstScreen, ask: &Screen) -> bool {
+    (ask.x, ask.y) != (first.asked.x, first.asked.y)
 }
 
 /// Put the display of the client's screen `ask` beside the first as its monitors sit, and say
@@ -69,6 +50,7 @@ fn place(
     base: &ScreenBase,
     ask: &Screen,
     _display_gen: Option<u64>,
+    _moved: bool,
 ) -> (i32, i32) {
     let first = *base.first.lock().unwrap_or_else(|e| e.into_inner());
     let asks = base
@@ -76,66 +58,50 @@ fn place(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let at = offset_of(&first, ask).map(|_| (ask.index, asks.as_slice()));
+    let at = placed_off(&first, ask).then_some((ask.index, asks.as_slice()));
     crate::vdisplay::manager::place_beside(fp, base.params.client_fp, at).unwrap_or((0, 0))
 }
 
-/// [`place`] by the backend's own move, in the compositor's desktop units; one that cannot
-/// move an output keeps the compositor's.
+/// [`place`] from the screens the client last named ([`client_screens::note`]): the create
+/// arranged a new display, so only a screen the client `moved` is arranged again here, by the
+/// registry on Linux and beside the device's first screen on macOS. Answers where the display
+/// is now, in desktop units.
 #[cfg(not(target_os = "windows"))]
 fn place(
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
     _fp: [u8; 32],
     base: &ScreenBase,
-    ask: &Screen,
+    _ask: &Screen,
     display_gen: Option<u64>,
+    moved: bool,
 ) -> (i32, i32) {
-    let first = *base.first.lock().unwrap_or_else(|e| e.into_inner());
-    let own = desk_of(display_gen);
-    let at = offset_of(&first, ask)
-        .zip(desk_of(first.display_gen))
-        .map(|((dx, dy), f)| {
-            let reach = |px: u32, host: u32, client: u32| {
-                i64::from(px) * i64::from(host.max(1)) / i64::from(client.max(1))
-            };
-            let (own_size, own_scale) = own.map_or(((ask.mode.width, ask.mode.height), 1.0), |o| {
-                (o.size, o.scale)
-            });
-            (
-                f.at.0
-                    + desktop_axis(
-                        dx,
-                        reach(ask.mode.width, first.mode.width, first.asked.mode.width),
-                        f.scale,
-                        (own_size.0, own_scale),
-                    ),
-                f.at.1
-                    + desktop_axis(
-                        dy,
-                        reach(ask.mode.height, first.mode.height, first.asked.mode.height),
-                        f.scale,
-                        (own_size.1, own_scale),
-                    ),
-            )
-        });
-    if let Some((x, y)) = at {
-        vd.apply_position(x, y);
+    #[cfg(target_os = "linux")]
+    if let Some(generation) = display_gen.filter(|_| moved) {
+        crate::vdisplay::registry::arrange(vd, generation);
     }
-    at.or_else(|| own.map(|o| o.at)).unwrap_or((0, 0))
+    #[cfg(target_os = "macos")]
+    if let Some(device) = base.params.client_fp.filter(|_| moved) {
+        crate::vdisplay::place_further(&hex::encode(device));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (vd, moved);
+    #[cfg(not(target_os = "macos"))]
+    let _ = base;
+    let display = |generation| {
+        let snap = crate::vdisplay::registry::snapshot();
+        snap.displays
+            .iter()
+            .find(|d| d.slot == generation)
+            .map(|d| d.position)
+    };
+    display_gen.and_then(display).unwrap_or((0, 0))
 }
 
-/// One axis of `d`, a screen's offset from the first in the first's pixels, in desktop units.
-/// Right of or below the first, `d` counts the first's pixels at its `scale`. Left of or
-/// above, the client sent its far edge less `reach`, its own size in the first's pixels: the
-/// edge converts at the first's scale, and the screen reaches back its own extent.
-#[cfg(not(target_os = "windows"))]
-fn desktop_axis(d: i32, reach: i64, scale: f64, (own_px, own_scale): (u32, f64)) -> i32 {
-    use crate::vdisplay::desktop_extent;
-    if d >= 0 {
-        desktop_extent(d.into(), scale)
-    } else {
-        desktop_extent(i64::from(d) + reach, scale) - desktop_extent(own_px.into(), own_scale)
-    }
+/// Note the screens `list` names for device `fp`, screen 0 first, for the arrangement of its
+/// displays. A list without screen 0 forgets the device's screen list.
+pub(super) fn note_screens(fp: [u8; 32], list: &[Screen]) {
+    let first = list.iter().find(|s| s.index == 0);
+    client_screens::note(fp, &screen_asks(first, list));
 }
 
 /// What every screen loop of a session starts from.
@@ -290,17 +256,11 @@ impl ScreenSet {
 
     /// Each turn of the first screen's loop: the client's newest list, ended loops, the starts
     /// they held back, the layout when it moved or the client asked. `first_mode` is what the
-    /// first screen delivers now, on the display of registry generation `first_gen`, and
-    /// `first_picture` the size its encoder takes that to. Never waits on a loop.
-    pub(super) fn poll(
-        &mut self,
-        first_mode: punktfunk_core::Mode,
-        first_picture: Picture,
-        first_gen: Option<u64>,
-    ) {
+    /// first screen delivers now, and `first_picture` the size its encoder takes that to. Never
+    /// waits on a loop.
+    pub(super) fn poll(&mut self, first_mode: punktfunk_core::Mode, first_picture: Picture) {
         if let Some(base) = self.base.as_ref() {
-            let mut f = base.first.lock().unwrap_or_else(|e| e.into_inner());
-            (f.asked, f.mode, f.display_gen) = (self.first, first_mode, first_gen);
+            base.first.lock().unwrap_or_else(|e| e.into_inner()).asked = self.first;
         }
         // Shares go by the pixels each screen encodes, so a first picture that is new or changed
         // size moves them as a screen joining or leaving does.
@@ -389,8 +349,11 @@ impl ScreenSet {
             self.first = first;
             base.first.lock().unwrap_or_else(|e| e.into_inner()).asked = first;
         }
-        *base.screens.lock().unwrap_or_else(|e| e.into_inner()) =
-            screen_asks(Some(&self.first), &list);
+        let asks = screen_asks(Some(&self.first), &list);
+        if let Some(fp) = base.params.client_fp {
+            client_screens::note(fp, &asks);
+        }
+        *base.screens.lock().unwrap_or_else(|e| e.into_inner()) = asks;
         let (stopped, kept) = std::mem::take(&mut self.loops)
             .into_iter()
             .partition::<Vec<_>, _>(|h| plan.stop.contains(&h.ask.index));
@@ -665,7 +628,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
     let fp = screen_identity(base.params.client_fp, run.index);
     let mut params = base.params.clone();
     params.client_fp = Some(fp);
-    params.screen_of = base.params.client_fp;
+    params.screen_of = base.params.client_fp.map(|device| (device, run.index));
     // The compositor draws the pointer into this picture; the client's cursor is the first's.
     params.hw_cursor = false;
     params.launch = None;
@@ -733,7 +696,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
             }
         };
         let delivered = pipe.geometry.delivered();
-        let (x, y) = place(&mut *vd, fp, &base, &run.ask, pipe.display_gen);
+        let (x, y) = place(&mut *vd, fp, &base, &run.ask, pipe.display_gen, false);
         let mut cfg = StreamConfig {
             stream: run.stream,
             epoch,
@@ -840,32 +803,6 @@ fn held_against(
     held.count() as u32
 }
 
-/// A display on the desktop, as the registry the console reads has it.
-#[cfg(not(target_os = "windows"))]
-#[derive(Clone, Copy)]
-struct Desk {
-    at: (i32, i32),
-    /// The compositor's scale for it: desktop units are its pixels over this.
-    scale: f64,
-    /// What it delivers, in pixels.
-    size: (u32, u32),
-}
-
-/// Display `display_gen` as the registry has it.
-#[cfg(not(target_os = "windows"))]
-fn desk_of(display_gen: Option<u64>) -> Option<Desk> {
-    let generation = display_gen?;
-    crate::vdisplay::registry::snapshot()
-        .displays
-        .iter()
-        .find(|d| d.slot == generation)
-        .map(|d| Desk {
-            at: d.position,
-            scale: d.scale,
-            size: (d.mode.0, d.mode.1),
-        })
-}
-
 /// The rate derivation at this screen's share and the FEC in force.
 fn enc_of(base: &ScreenBase, run: &ScreenRun) -> EncDerive {
     EncDerive::new(
@@ -908,7 +845,7 @@ fn stream_screen(
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
             run.ask = ask;
-            let (x, y) = place(vd, fp, base, &ask, display_gen);
+            let (x, y) = place(vd, fp, base, &ask, display_gen, true);
             if let Some(b) = run.built.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 (b.x, b.y) = (x, y);
             }
@@ -1214,7 +1151,7 @@ mod tests {
         let one = mode(1920, 1080, 60);
         let mut set = ScreenSet::new(base, screens_rx, vec![asked(0, one), asked(1, one)]);
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 500);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         let Ok(ScreenTell::Layout(layout)) = told.try_recv() else {
             panic!("a layout is told at once");
         };
@@ -1224,14 +1161,14 @@ mod tests {
             (0, 0, one)
         );
         screens_tx.send(vec![asked(0, one)]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(set.loops.is_empty(), "screen 1's loop stopped");
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), SHARE_ALL);
         let Ok(ScreenTell::Layout(again)) = told.try_recv() else {
             panic!("an ask is answered with a layout");
         };
         assert_eq!(again, layout);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(
             told.try_recv().is_err(),
             "no ask and no change, nothing told"
@@ -1249,22 +1186,23 @@ mod tests {
         let one = mode(1920, 1080, 60);
         let mut set = ScreenSet::new(base, screens_rx, Vec::new());
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), SHARE_ALL);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         let Ok(ScreenTell::Layout(layout)) = told.try_recv() else {
             panic!("screen 0 is told at once");
         };
         assert_eq!((layout.len(), layout[0].index, layout[0].mode), (1, 0, one));
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(told.try_recv().is_err(), "nothing moved, nothing told");
         screens_tx.send(vec![asked(0, one), asked(1, one)]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert_eq!(set.loops.len(), 1, "screen 1's loop started");
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 500);
         set.shutdown();
     }
 
-    /// A screen sits where the client's monitor does beside its first, scaled to what the host
-    /// delivers on the first; one the client placed on top of the first is left to the host.
+    /// A screen the client placed off its first is placed as the client's monitors sit; one on
+    /// top of the first is left to the host.
+    #[cfg(target_os = "windows")]
     #[test]
     fn a_screen_sits_where_the_clients_monitor_does() {
         let first = FirstScreen {
@@ -1272,8 +1210,6 @@ mod tests {
                 mode: mode(2560, 1440, 60),
                 ..Default::default()
             },
-            mode: mode(1920, 1080, 60),
-            display_gen: Some(1),
         };
         let left = Screen {
             index: 1,
@@ -1282,22 +1218,9 @@ mod tests {
             y: 240,
             ..Default::default()
         };
-        assert_eq!(offset_of(&first, &left), Some((-1440, 180)));
+        assert!(placed_off(&first, &left));
         let unplaced = Screen { x: 0, y: 0, ..left };
-        assert_eq!(offset_of(&first, &unplaced), None);
-    }
-
-    /// A compositor positions in desktop units: at 150% the screen right of a 2560-pixel
-    /// first starts 1706 on, not 2560. One left of the first reaches back its own extent,
-    /// whatever the first's scale.
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn a_screen_is_placed_in_desktop_units() {
-        assert_eq!(desktop_axis(2560, 2560, 1.5, (2560, 1.5)), 1706);
-        assert_eq!(desktop_axis(0, 1440, 1.5, (1440, 1.5)), 0);
-        assert_eq!(desktop_axis(-2560, 2560, 1.0, (2560, 1.5)), -1706);
-        assert_eq!(desktop_axis(-1920, 1920, 1.5, (1920, 1.0)), -1920);
-        assert_eq!(desktop_axis(1920, 1920, 1.0, (2560, 2.0)), 1920);
+        assert!(!placed_off(&first, &unplaced));
     }
 
     /// Each screen of a client has one identity, apart from its other screens' and from
@@ -1604,12 +1527,12 @@ mod tests {
         let (handle, gate) = building(asked(1, one));
         set.loops.push(handle);
         screens_tx.send(vec![asked(0, one)]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(set.loops.is_empty(), "screen 1 still runs");
         assert_eq!(set.retiring.len(), 1, "screen 1 was joined on the tick");
         let next_build = set.next_build;
         screens_tx.send(vec![asked(0, one), asked(1, one)]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(set.loops.is_empty(), "screen 1 started beside its old loop");
         assert_eq!(set.pending, vec![asked(1, one)]);
         assert_eq!(
@@ -1624,7 +1547,7 @@ mod tests {
                 "screen 1 never started"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
-            set.poll(one, Picture::of(one), None);
+            set.poll(one, Picture::of(one));
         }
         assert!(set.retiring.is_empty() && set.pending.is_empty());
         assert_eq!(set.loops[0].ask, asked(1, one));
@@ -1652,7 +1575,7 @@ mod tests {
             ..asked(1, one)
         };
         screens_tx.send(vec![asked(0, one), right]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(!stop.load(Ordering::SeqCst), "a move stopped the loop");
         assert_eq!(moved.lock().unwrap().take(), Some(right));
         let primary = Screen {
@@ -1660,7 +1583,7 @@ mod tests {
             ..right
         };
         screens_tx.send(vec![asked(0, one), primary]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert_eq!(*moved.lock().unwrap(), None, "a primary flag placed it");
         let mut layout = None;
         while let Ok(tell) = told.try_recv() {
@@ -1674,7 +1597,7 @@ mod tests {
             ..asked(0, one)
         };
         screens_tx.send(vec![first_left, primary]).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert_eq!(*moved.lock().unwrap(), Some(primary), "the first moved");
         let first = set.base.as_ref().unwrap().first.lock().unwrap().asked;
         assert_eq!(first, first_left, "the loop places against the old first");
@@ -1743,21 +1666,21 @@ mod tests {
         let mut set = ScreenSet::new(base, screens_rx, three.clone());
         assert!(set.loops.is_empty(), "a screen started on gamescope");
         assert_eq!(set.pending, three[1..]);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         let Ok(ScreenTell::Layout(layout)) = told.try_recv() else {
             panic!("a layout is told at once");
         };
         assert_eq!(layout.len(), 1, "only screen 0 runs on gamescope");
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), SHARE_ALL);
         screens_tx.send(three[..2].to_vec()).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert!(
             set.loops.is_empty(),
             "a new list started a screen on gamescope"
         );
         assert_eq!(set.pending, three[1..2]);
         screens_tx.send(three.clone()).unwrap();
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         set.rebase(|b| b.compositor = Kwin);
         let running: Vec<Screen> = set.loops.iter().map(|h| h.ask).collect();
         assert_eq!(
@@ -1843,7 +1766,7 @@ mod tests {
             let list = vec![asked(0, first_mode), further];
             let mut set = ScreenSet::new(base, screens_rx, list);
             *set.loops[0].encodes.lock().unwrap() = encodes.map(Picture::of);
-            set.poll(first_mode, Picture::of(first_picture), None);
+            set.poll(first_mode, Picture::of(first_picture));
             let share = wire.primary_share.load(Ordering::Relaxed);
             set.shutdown();
             assert_eq!(share, r.first_share, "{} ({:?})", r.name, r.verdict);
@@ -1864,10 +1787,10 @@ mod tests {
             ..asked(1, qhd)
         };
         let mut set = ScreenSet::new(base, screens_rx, vec![asked(0, one), further]);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         let asked_share = wire.primary_share.load(Ordering::Relaxed);
         *set.loops[0].encodes.lock().unwrap() = Some(Picture::of(qhd));
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         let share = wire.primary_share.load(Ordering::Relaxed);
         set.shutdown();
         assert_eq!((asked_share, share), (500, 360), "{verdict:?}");
@@ -1880,13 +1803,13 @@ mod tests {
         let (_screens_tx, screens_rx) = std::sync::mpsc::channel();
         let one = mode(1920, 1080, 60);
         let mut set = ScreenSet::new(base, screens_rx, vec![asked(0, one), asked(1, one)]);
-        set.poll(one, Picture::of(one), None);
+        set.poll(one, Picture::of(one));
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 500);
         let uhd = mode(3840, 2160, 60);
-        set.poll(uhd, Picture::of(uhd), None);
+        set.poll(uhd, Picture::of(uhd));
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 800);
         // Shown at 1080p, the first screen weighs what it encodes.
-        set.poll(uhd, Picture::of(one), None);
+        set.poll(uhd, Picture::of(one));
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 500);
         set.shutdown();
     }
@@ -1908,7 +1831,7 @@ mod tests {
                 "screen 1 never restarted"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
-            set.poll(one, Picture::of(one), None);
+            set.poll(one, Picture::of(one));
         }
         assert_eq!(
             Arc::strong_count(&old),

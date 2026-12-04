@@ -72,6 +72,16 @@ fn extents(asks: &[ScreenAsk], scales: &[f64]) -> Vec<Option<(i32, i32)>> {
         .collect()
 }
 
+/// Screen 0 at the origin, every built screen to place.
+fn spots(ext: &[Option<(i32, i32)>]) -> Vec<Spot> {
+    let mut spots: Vec<Spot> = ext
+        .iter()
+        .map(|e| e.map_or(Spot::Unbuilt, |(w, h)| Spot::Size(w, h)))
+        .collect();
+    spots[0] = Spot::At(first_at(ext));
+    spots
+}
+
 fn first_at(ext: &[Option<(i32, i32)>]) -> Rect {
     let (w, h) = ext[0].unwrap();
     Rect { x: 0, y: 0, w, h }
@@ -117,14 +127,14 @@ fn a_mixed_row_sits_flush_at_any_host_scale() {
         }
     );
     let ext = extents(&a, &[1.0, 1.0, 1.0]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(
         at(&out),
         [(0, 0), (2560, 0), (6400, 0)],
         "past the 4K, not inside it"
     );
     let ext = extents(&a, &[1.0, 1.5, 1.5]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(
         at(&out),
         [(0, 0), (2560, 0), (5120, 0)],
@@ -143,7 +153,7 @@ fn screens_build_outward_whatever_order_the_client_lists_them_in() {
         "the 4K before the MacBook beyond it"
     );
     let ext = extents(&a, &[1.0, 1.0, 1.0]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out), [(0, 0), (6400, 0), (2560, 0)]);
 }
 
@@ -158,10 +168,10 @@ fn screens_either_side_of_screen_0_meet_its_edges() {
     let a = asks(&m);
     assert_eq!((a[1].x, a[2].x), (-2560, 3840));
     let ext = extents(&a, &[1.5, 1.0, 1.0]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out), [(0, 0), (-2560, 0), (2560, 0)]);
     let ext = extents(&a, &[1.5, 1.5, 1.5]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out), [(0, 0), (-1706, 0), (2560, 0)]);
 }
 
@@ -174,14 +184,14 @@ fn a_laptop_below_slides_along_screen_0_clear_of_a_taller_neighbour() {
     ];
     let a = asks(&m);
     let ext = extents(&a, &[1.0, 1.0, 1.0]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(
         at(&out),
         [(0, 0), (2560, 0), (-464, 1440)],
         "the 4K reaches down to 2160"
     );
     let ext = extents(&a, &[1.0, 1.5, 1.5]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(
         at(&out),
         [(0, 0), (2560, 0), (524, 1440)],
@@ -199,7 +209,7 @@ fn a_grid_and_a_stack_keep_their_rows_and_columns() {
     ];
     let a = asks(&grid);
     let ext = extents(&a, &[1.0; 4]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out), [(0, 0), (2560, 0), (0, 1440), (2560, 2160)]);
 
     let stack = [
@@ -209,7 +219,7 @@ fn a_grid_and_a_stack_keep_their_rows_and_columns() {
     ];
     let a = asks(&stack);
     let ext = extents(&a, &[1.0; 3]);
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out), [(0, 0), (0, -2160), (0, -4124)]);
 }
 
@@ -228,7 +238,7 @@ fn a_screen_beside_screen_0_keeps_the_plain_conversion() {
         let a = asks(&m);
         let ext = extents(&a, &[1.5, scale]);
         let first = first_at(&ext);
-        let out = place_screens(&a, &ext, first, &[]);
+        let out = place_screens(&a, &spots(&ext), &[]);
         let (w, h) = ext[1].unwrap();
         let ratio_x = f64::from(first.w) / f64::from(a[0].w);
         let ratio_y = f64::from(first.h) / f64::from(a[0].h);
@@ -249,10 +259,7 @@ fn a_screen_beside_screen_0_keeps_the_plain_conversion() {
     let m = [mon(0, 0, 2560, 1440, 1.5), mon(2700, 0, 1920, 1080, 1.0)];
     let a = asks(&m);
     let ext = extents(&a, &[1.5, 1.0]);
-    assert_eq!(
-        at(&place_screens(&a, &ext, first_at(&ext), &[]))[1],
-        (2560, 0)
-    );
+    assert_eq!(at(&place_screens(&a, &spots(&ext), &[]))[1], (2560, 0));
 }
 
 #[test]
@@ -261,9 +268,22 @@ fn lit_monitors_and_unbuilt_screens_never_overlap() {
     let mut ext = extents(&a, &[1.0, 1.0, 1.0]);
     // The 4K is not built yet: the MacBook takes the client's spot at screen 0's ratio.
     ext[1] = None;
-    let out = place_screens(&a, &ext, first_at(&ext), &[]);
+    let out = place_screens(&a, &spots(&ext), &[]);
     assert_eq!(at(&out)[1], (i32::MIN, i32::MIN));
     assert_eq!(at(&out)[2], (5120, 0));
+    // Built later, the 4K lands clear of the MacBook placed before it.
+    let full = extents(&a, &[1.0, 1.0, 1.0]);
+    let ((mw, mh), (kw, kh)) = (full[2].unwrap(), full[1].unwrap());
+    let mut later = full.clone();
+    later[2] = None;
+    let mac = Rect {
+        x: 5120,
+        y: 0,
+        w: mw,
+        h: mh,
+    };
+    let (x, y) = at(&place_screens(&a, &spots(&later), &[mac]))[1];
+    assert!(x + kw <= mac.x || x >= mac.x + mw || y + kh <= mac.y || y >= mac.y + mh);
     // A lit monitor where the 4K would go: it slides past.
     let ext = extents(&a, &[1.0, 1.0, 1.0]);
     let lit = Rect {
@@ -272,7 +292,7 @@ fn lit_monitors_and_unbuilt_screens_never_overlap() {
         w: 1920,
         h: 1080,
     };
-    let out = place_screens(&a, &ext, first_at(&ext), &[lit]);
+    let out = place_screens(&a, &spots(&ext), &[lit]);
     assert_eq!(at(&out)[1], (2560, 1080));
 }
 
@@ -408,9 +428,8 @@ fn random_arrangements_never_overlap_and_keep_touching_order() {
         let mixed: Vec<f64> = (0..n).map(|_| rng.pick(&scales)).collect();
         for (k, scale) in [following, mixed].iter().enumerate() {
             let ext = extents(&a, scale);
-            let first = first_at(&ext);
-            let sized = rects_of(&place_sized(&a, &truth, &ext, first, &[]), &ext);
-            let inferred = rects_of(&place_screens(&a, &ext, first, &[]), &ext);
+            let sized = rects_of(&place_sized(&a, &truth, &spots(&ext), &[]), &ext);
+            let inferred = rects_of(&place_screens(&a, &spots(&ext), &[]), &ext);
             for (m, rects) in [sized, inferred].iter().enumerate() {
                 for i in 0..n {
                     for j in i + 1..n {
@@ -475,7 +494,7 @@ fn a_row_above_screen_0_sits_on_its_bottom_edge() {
     ] {
         let ext = extents(&a, &scales);
         assert_eq!(
-            at(&place_screens(&a, &ext, first_at(&ext), &[])),
+            at(&place_screens(&a, &spots(&ext), &[])),
             want,
             "{scales:?}"
         );
@@ -489,7 +508,7 @@ fn a_row_above_screen_0_sits_on_its_bottom_edge() {
     let a = asks(&m);
     let ext = extents(&a, &[2.0, 1.0, 1.0]);
     assert_eq!(
-        at(&place_screens(&a, &ext, first_at(&ext), &[])),
+        at(&place_screens(&a, &spots(&ext), &[])),
         [(0, 0), (-1048, -1440), (1512, -1080)]
     );
 }

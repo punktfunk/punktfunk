@@ -375,7 +375,7 @@ impl StreamState {
     pub(super) fn on_screens(&mut self) {
         let g = &self.live.geometry;
         if let Some(set) = self.screens.as_mut() {
-            set.poll(g.delivered(), g.picture(), self.live.cur_display_gen);
+            set.poll(g.delivered(), g.picture());
         }
         let share = self
             .shared
@@ -922,6 +922,9 @@ fn display_request(
             "no cursor channel — compositing the metadata cursor into the video (this \
              compositor never embeds a pointer on a virtual stream)"
         );
+    }
+    if let Some(fp) = ctx.conn.peer_fingerprint() {
+        super::screens::note_screens(fp, ctx.screens.as_deref().unwrap_or_default());
     }
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),

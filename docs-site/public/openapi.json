@@ -1176,7 +1176,7 @@
           "display"
         ],
         "summary": "Arrange virtual displays",
-        "description": "Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Applies on the next\nconnect (a live group re-applies on its next acquire). Locks current effective behavior into\nexplicit fields so arranging never silently changes keep-alive/topology/conflict/identity.\nSee `design/display-management.md`.",
+        "description": "Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens on a Linux\ndesktop move at once; on Windows the layout applies at the group's next change. Locks current\neffective behavior into explicit fields so arranging never silently changes\nkeep-alive/topology/conflict/identity. See `design/display-management.md`.",
         "operationId": "setDisplayLayout",
         "requestBody": {
           "content": {
@@ -1571,7 +1571,7 @@
           "display"
         ],
         "summary": "Set the display-management policy",
-        "description": "Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps\nthe display it opened on. `keep_alive: forever` pins until `POST /display/release`.",
+        "description": "Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps\nthe display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching\nthe layout from manual to automatic arranges the screens on a Linux desktop again at once.",
         "operationId": "setDisplaySettings",
         "requestBody": {
           "content": {
@@ -17406,7 +17406,7 @@
       },
       "LayoutMode": {
         "type": "string",
-        "description": "Arrangement in desktop space. Computed only in `layout::arrange`: `/display/state`, the\nWindows manager and Linux position apply (KWin, Hyprland, sway, niri) consume it.",
+        "description": "Arrangement in desktop space. On Linux the registry's pass places each display and\n`/display/state` reads where it put them; the Windows manager applies `layout::arrange`.",
         "enum": [
           "auto-row",
           "manual"

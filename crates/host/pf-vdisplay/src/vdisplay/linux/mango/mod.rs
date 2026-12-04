@@ -7,6 +7,8 @@
 //! take a user's own with ours. Teardown disables ours, the next `create` re-enables a disabled
 //! `PF-*` output before it makes another, and the last teardown destroys them all when no other
 //! headless output exists. Names are Hyprland's ([`head_name`]).
+//! mango places the outputs itself, in a row: it ignores a place that does not change, so the
+//! registry cannot hold one output still while it moves another.
 //! The desk around the output (tags, `exclusive`, the darken, windows) is [`desktop`].
 
 pub(crate) mod desktop;
@@ -351,6 +353,10 @@ impl VirtualDisplay for MangoDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {

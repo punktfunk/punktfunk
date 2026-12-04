@@ -65,14 +65,13 @@ fn pin_of(m: &Member, layout: &Layout) -> Option<Placement> {
         .map(|p| Placement { x: p.x, y: p.y })
 }
 
-/// Whether `layout` holds `m` on a console pin: a manual layout with a pin for its slot.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn pinned(m: &Member, layout: &Layout) -> bool {
-    matches!(layout.mode, LayoutMode::Manual) && pin_of(m, layout).is_some()
+/// The console pin `layout` holds `m` on: a manual layout's pin for its slot.
+pub fn pin(m: &Member, layout: &Layout) -> Option<Placement> {
+    pin_of(m, layout).filter(|_| matches!(layout.mode, LayoutMode::Manual))
 }
 
-/// One [`Placement`] per member, same order. Shared by the state readout and the
-/// position apply (the Linux pool, the Windows group layout).
+/// One [`Placement`] per member, same order: the Windows group layout, and the state readout
+/// for a display no Linux pass has placed.
 pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
     match layout.mode {
         LayoutMode::AutoRow => (0..members.len())
@@ -88,10 +87,9 @@ pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
 /// Pins verbatim; unpinned members row out past the rightmost pinned edge.
 ///
 /// The cursor is seeded from every pin, so an already-placed unpinned `x`
-/// shifts when a pinned sibling arrives later in acquire order. On Linux nothing
-/// re-applies: `registry::position_for_new` takes only `.last()` and moves the new
-/// display, so a Manual membership change leaves earlier members where they were.
-/// Windows' `apply_group_layout` (`windows/manager.rs`) re-applies the whole group.
+/// shifts when a pinned sibling arrives later in acquire order. Linux reads only the pins
+/// ([`pin`]): its registry arranges the rest ([`crate::arrangement`]). Windows'
+/// `apply_group_layout` (`windows/manager.rs`) re-applies the whole group.
 /// Seeding from preceding pins only restores incremental stability by
 /// bringing the overlap back — the wrong trade.
 fn arrange_manual(members: &[Member], layout: &Layout) -> Vec<Placement> {
@@ -116,7 +114,7 @@ fn arrange_manual(members: &[Member], layout: &Layout) -> Vec<Placement> {
 }
 
 /// One lit output in compositor-logical space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -259,15 +257,19 @@ mod tests {
     #[test]
     fn only_a_manual_layout_pins() {
         let layout = manual(&[("1", 1920, 0)]);
-        assert!(pinned(&m(Some(1), 2560), &layout));
-        assert!(!pinned(&m(Some(7), 2560), &layout));
-        assert!(!pinned(&m(None, 2560), &layout));
+        assert_eq!(
+            pin(&m(Some(1), 2560), &layout),
+            Some(Placement { x: 1920, y: 0 })
+        );
+        assert_eq!(pin(&m(Some(7), 2560), &layout), None);
+        assert_eq!(pin(&m(None, 2560), &layout), None);
         let auto = Layout {
             mode: LayoutMode::AutoRow,
             ..layout
         };
-        assert!(
-            !pinned(&m(Some(1), 2560), &auto),
+        assert_eq!(
+            pin(&m(Some(1), 2560), &auto),
+            None,
             "a stored pin waits for manual"
         );
     }

@@ -10,6 +10,19 @@
 
 use super::*;
 
+/// Who places a backend's outputs on its desktop ([`VirtualDisplay::placing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Placing {
+    /// The compositor, or nobody: one output, or a compositor that arranges its own.
+    #[default]
+    Compositor,
+    /// The registry. A new output comes up wherever the compositor puts it.
+    Registry,
+    /// The registry. The compositor brings a new output back where it last had it among the
+    /// same set of outputs (KWin).
+    RegistryRestored,
+}
+
 /// Who owns the session an output lives in, and so who may pool or tear it down. The registry
 /// keep-alives [`Self::Owned`] and [`Self::Spawned`]; [`Self::External`] and
 /// [`Self::SessionManaged`] pass through because their lifecycle lives elsewhere (gamescope
@@ -210,9 +223,9 @@ pub struct SessionParams {
     pub topology: Option<crate::policy::Topology>,
     /// [`VirtualDisplay::set_client_identity`]: per-device topology, KWin slot, Mutter scale.
     pub client_fp: Option<[u8; 32]>,
-    /// The device whose further screen this is, when `client_fp` is a screen's derived
-    /// identity. `None` for a device's first screen.
-    pub screen_of: Option<[u8; 32]>,
+    /// The device whose further screen this is, and the client's index for the screen, when
+    /// `client_fp` is a screen's derived identity. `None` for a device's first screen.
+    pub screen_of: Option<([u8; 32], u8)>,
     /// [`VirtualDisplay::set_client_hdr`].
     pub client_hdr: Option<pf_frame::HdrMeta>,
     /// [`VirtualDisplay::set_display_mm`].
@@ -237,8 +250,8 @@ impl SessionParams {
     /// Hand every field to `vd`'s setter, and record whose further screen this is. Call it
     /// before `vd`'s next `create`.
     pub fn apply(&self, vd: &mut dyn VirtualDisplay) {
-        if let (Some(screen), Some(device)) = (self.client_fp, self.screen_of) {
-            crate::identity::remember_screen_of(screen, device);
+        if let (Some(screen), Some((device, index))) = (self.client_fp, self.screen_of) {
+            crate::identity::remember_screen_of(screen, device, index);
         }
         vd.set_client_identity(self.client_fp);
         vd.set_topology(self.topology);
@@ -391,11 +404,26 @@ pub trait VirtualDisplay: Send {
     fn last_identity_slot(&self) -> Option<u32> {
         None
     }
-    /// Place the last [`create`](Self::create) at `(x, y)` in desktop space. Registry owns the
-    /// group and calls this after `create` (auto-row or console arrangement). Never called for
-    /// origin `(0, 0)`. Default no-op; KWin, Hyprland, sway and niri position. Best-effort:
-    /// failure keeps compositor default. See `design/display-management.md`.
-    fn apply_position(&mut self, _x: i32, _y: i32) {}
+    /// The identity [`set_client_identity`](Self::set_client_identity) last set. The registry
+    /// keeps it on each display it hands out, to tell which client screen the display shows
+    /// under any identity policy. Default `None`: the arrangement pass places none of its own.
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        None
+    }
+    /// Who places this backend's outputs on its desktop. Default: the compositor.
+    fn placing(&self) -> Placing {
+        Placing::Compositor
+    }
+    /// Move each named head to its `(x, y)` in desktop units, in this order. The registry calls
+    /// it unless [`placing`](Self::placing) is [`Placing::Compositor`]. A name may be a monitor
+    /// of the player's, held where it is; a backend that cannot move one leaves it. Default:
+    /// moves nothing.
+    fn place_heads(&mut self, _moves: &[(String, i32, i32)]) -> Result<()> {
+        Ok(())
+    }
+    /// Where each named head sits once a pass is done, moved or not, for a backend that
+    /// re-issues its heads' places later. Default: nothing to keep.
+    fn note_places(&mut self, _places: &[(String, i32, i32)]) {}
     /// Topology restore this [`create`](Self::create) prepared, for the one backend that does not
     /// journal it (gamescope's darken hold). Registry lifts it into the group so it runs once,
     /// when the last display in the group tears down. Called after `create`; the backend must not

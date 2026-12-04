@@ -1975,7 +1975,7 @@ impl VirtualDisplayManager {
     /// for a single member.
     fn apply_group_layout(&self, inner: &mut MgrInner) {
         use crate::client_screens::{place_groups, Beside as Record, Shown};
-        use crate::layout::{arrange, pinned, Member, Rect};
+        use crate::layout::{arrange, pin, Member, Rect};
         if inner.slots.len() < 2 {
             return;
         }
@@ -2015,7 +2015,7 @@ impl VirtualDisplayManager {
                         h,
                     },
                     fp: m.client_fp,
-                    pinned: pinned(member, &layout_policy),
+                    pinned: pin(member, &layout_policy).is_some(),
                     beside: m.beside.as_ref().map(|b| Record {
                         anchor: b.anchor,
                         index: b.index,

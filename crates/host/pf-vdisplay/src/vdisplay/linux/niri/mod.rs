@@ -99,6 +99,9 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                     .unwrap_or(1.0),
                 primary: focused.as_deref() == Some(o.name.as_str()),
                 enabled: logical.is_some(),
+                extent: (logical.as_ref())
+                    .filter(|l| l.width > 0 && l.height > 0)
+                    .map(|l| (l.width as i32, l.height as i32)),
                 managed: is_managed_output(&o.name),
                 connector: o.name,
             }
@@ -252,7 +255,7 @@ pub struct NiriDisplay {
     /// create that never reached the pool left.
     pending_undo: Vec<u64>,
     /// The output the last `create` or recast used: the next `create` carries its workspace
-    /// over, and `apply_position` places it.
+    /// over.
     prev_output: Option<String>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
@@ -315,6 +318,10 @@ impl VirtualDisplay for NiriDisplay {
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
     }
 
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
+    }
+
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
         self.topology = topology;
     }
@@ -374,15 +381,18 @@ impl VirtualDisplay for NiriDisplay {
         Ok(Some((node_id, None, keepalive)))
     }
 
-    /// Where the console's arrangement puts this output, in niri's logical space.
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(name) = self.prev_output.as_deref() else {
-            return;
-        };
-        let at = json!({ "Position": { "position": { "Specific": { "x": x, "y": y } } } });
-        if let Err(e) = ipc::output_action(name, at) {
-            tracing::warn!(output = %name, x, y, error = %format!("{e:#}"), "niri: output not positioned");
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    /// One output at a time, in niri's logical space: niri moves an output that would overlap.
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        for (name, x, y) in moves {
+            let at = json!({ "Position": { "position": { "Specific": { "x": x, "y": y } } } });
+            ipc::output_action(name, at)
+                .with_context(|| format!("move output {name} to {x},{y}"))?;
         }
+        Ok(())
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {

@@ -512,6 +512,7 @@ mod tests {
             scale: 1.0,
             primary: false,
             enabled,
+            extent: None,
             managed: crate::hyprland::is_managed_output(connector),
         }
     }

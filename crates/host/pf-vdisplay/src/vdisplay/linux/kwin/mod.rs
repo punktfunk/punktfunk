@@ -96,17 +96,6 @@ pub struct KwinDisplay {
     /// Slot the last [`create`](VirtualDisplay::create) resolved, so the registry keys
     /// arrangement and `/display/state` to the same id this backend named the output with.
     last_slot: Option<u32>,
-    /// Resolved kscreen address of the last `create` (numeric id, else `Virtual-<name>`).
-    /// [`apply_position`](VirtualDisplay::apply_position) must use this, not the shared name:
-    /// a superseded sibling is still alive and would take a name-addressed command.
-    last_name: Option<String>,
-    /// `kde_output_device_v2` UUID of the last `create`, when in-process topology resolved it.
-    /// A same-named predecessor can carry it too, so it addresses ours only while it is unique.
-    our_uuid: Option<String>,
-    /// The last `create`'s [`mgmt::watch`] connection, kept for
-    /// [`apply_position`](VirtualDisplay::apply_position): on it the newest output with our
-    /// name is ours, even while a predecessor shares that name and UUID.
-    watch: Option<mgmt::Session>,
     /// Journal seqs of the heads `exclusive` disabled, across every `create` of this instance.
     /// The registry takes them after a pooled `create` and runs them when the group empties;
     /// [`Drop`] runs what a create that never reached the pool left.
@@ -116,7 +105,7 @@ pub struct KwinDisplay {
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
     /// `wl_output.name` of the last `create` (`Virtual-<name>`): what a joiner streams and
-    /// what [`apply_position`](VirtualDisplay::apply_position) resolves.
+    /// what the registry's arrangement pass moves.
     join_name: Option<String>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
@@ -135,10 +124,8 @@ impl KwinDisplay {
     }
 
     /// Apply topology for the just-created output `our_prefix` (size `dims`) through the
-    /// seam ([`outputs::topology`]), recording the UUID or kscreen address the half that
-    /// answered resolved for [`apply_position`](VirtualDisplay::apply_position). `Exclusive`
-    /// journals the heads it darkens onto `pending_undo` before the disable; the other
-    /// topologies darken nothing.
+    /// seam ([`outputs::topology`]). `Exclusive` journals the heads it darkens onto
+    /// `pending_undo` before the disable; the other topologies darken nothing.
     ///
     /// `pre_enabled` is the non-managed outputs lit before create ([`enabled_physicals`]).
     /// KWin may apply a stored setup for the new monitor set that already has physicals
@@ -163,11 +150,7 @@ impl KwinDisplay {
         let mut seqs = Vec::new();
         let journal_plan =
             |plan: &[(String, String)]| seqs.extend(journal_heads(plan, pre_enabled));
-        match outputs::topology(sess, name, our_prefix, dims, kind, journal_plan) {
-            Resolved::InProcess(uuid) => self.our_uuid = uuid,
-            Resolved::Kscreen(addr) => self.last_name = Some(addr),
-            Resolved::Neither(_) => {}
-        }
+        outputs::topology(sess, name, our_prefix, dims, kind, journal_plan);
         // Extend and Primary promise the physicals stay lit; undo KWin switching them off
         // in reaction to our output appearing.
         if kind != TopologyKind::Exclusive {
@@ -193,6 +176,10 @@ impl VirtualDisplay for KwinDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
@@ -279,42 +266,41 @@ impl VirtualDisplay for KwinDisplay {
         ))
     }
 
-    // In-process on the kept watch; kscreen-doctor by the kscreen id the create resolved.
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(ours) = self.join_name.as_deref() else {
-            return;
-        };
-        let uuid = self.our_uuid.as_deref();
-        let kscreen_addr = self.last_name.as_deref();
-        outputs::position(self.watch.as_mut(), ours, uuid, kscreen_addr, x, y);
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::RegistryRestored
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        outputs::place(moves)
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
-        // One create at a time: a shared identity names every output `Virtual-punktfunk`, and
-        // resolving by name and size would otherwise hand a concurrent sibling's output to us.
+        // One create at a time: a shared identity names every device's screen 0
+        // `Virtual-punktfunk`, and resolving by name and size would otherwise hand a concurrent
+        // sibling's output to us.
         let _create = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Per-slot name: a resolved identity becomes `punktfunk-<id>` (KWin exposes
         // `Virtual-punktfunk-<id>` and keys config by name). Shared/anonymous stays
-        // `punktfunk`. Two concurrent sessions must not share one name.
+        // `punktfunk` for screen 0 and `punktfunk-s<index>` for a further screen, so the
+        // arrangement tells a device's screens apart. Two concurrent sessions must not share
+        // one name.
         let slot = crate::identity::resolve_slot(
             self.client_fp,
             (mode.width, mode.height),
             crate::policy::Identity::Shared,
         );
         self.last_slot = slot;
-        let name = match slot {
-            Some(id) => format!("{VOUT_NAME}-{id}"),
-            None => VOUT_NAME.to_string(),
+        let name = match (
+            slot,
+            crate::identity::screen_of(crate::policy::fp_hex(self.client_fp)),
+        ) {
+            (Some(id), _) => format!("{VOUT_NAME}-{id}"),
+            (None, Some((_, k))) if k != 0 => format!("{VOUT_NAME}-s{k}"),
+            (None, _) => VOUT_NAME.to_string(),
         };
-        // Seed `last_name` with `Virtual-<name>` — the only spelling kscreen-doctor
-        // resolves. The bare `name` we give KWin matches no output.
+        // KWin shows the output as `Virtual-<name>`, the spelling kscreen-doctor resolves too.
         let our_prefix = format!("Virtual-{name}");
-        self.last_name = Some(our_prefix.clone());
         self.join_name = Some(our_prefix.clone());
-        // A supersede keeps this `KwinDisplay` while the predecessor is still alive: a stale
-        // UUID or watch would move the old output. Both are re-set below for this create.
-        self.our_uuid = None;
-        self.watch = None;
         let (width, height) = (mode.width, mode.height);
         let pointer_mode = if self.hw_cursor {
             POINTER_METADATA
@@ -399,14 +385,11 @@ impl VirtualDisplay for KwinDisplay {
                 );
             }
             // Install+select the high-refresh custom mode; the kscreen half addresses ours
-            // by the kscreen id it resolved, which later position applies reuse.
+            // by the kscreen id it resolves.
             let want = (width, height, mode.millihz());
             let active = match outputs::custom_mode(mgmt.as_mut(), &name, &our_prefix, at, want) {
                 Resolved::InProcess(active) => Some(active),
-                Resolved::Kscreen((addr, active)) => {
-                    self.last_name = Some(addr);
-                    active
-                }
+                Resolved::Kscreen((_, active)) => active,
                 Resolved::Neither(_) => None,
             };
             // Accept only our custom mode (exact height, width at or just below). That
@@ -432,8 +415,6 @@ impl VirtualDisplay for KwinDisplay {
                     let (nid, st) = spawn_vout(width, height)?;
                     node_id = nid;
                     stop = st;
-                    // The kscreen id the custom mode resolved named the retired output.
-                    self.last_name = Some(our_prefix.clone());
                     tracing::info!(
                         node_id,
                         width,
@@ -463,7 +444,6 @@ impl VirtualDisplay for KwinDisplay {
         // Before the topology: it places outputs by their scaled size.
         fit_scale(mgmt.as_mut(), &our_prefix, final_dims, self.display_mm);
         self.apply_topology(mgmt.as_mut(), &name, &our_prefix, final_dims, &pre_enabled);
-        self.watch = mgmt;
         let mut out = VirtualOutput::owned(
             node_id,
             Some((final_dims.0, final_dims.1, achieved_hz)),

@@ -95,6 +95,7 @@ fn heads_under(base: &Path, argvs: &[Vec<String>], lit: &LitMode) -> Vec<Physica
                 primary: true,
                 enabled: c.enabled,
                 // Headless gamescopes this crate spawns never reach here (`drives_drm`).
+                extent: None,
                 managed: false,
             }
         })

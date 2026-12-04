@@ -546,6 +546,7 @@ mod linux {
                 scale: 1.0,
                 primary: false,
                 enabled,
+                extent: None,
                 managed: name.starts_with("PF-"),
             }
         }

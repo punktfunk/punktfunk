@@ -111,8 +111,6 @@ pub struct WlrootsDisplay {
     handoff_cast: bool,
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
-    /// The last `create`'s head, which [`apply_position`](VirtualDisplay::apply_position) moves.
-    last_output: Option<String>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
 }
@@ -163,7 +161,6 @@ impl WlrootsDisplay {
             pending_cast: None,
             handoff_cast: false,
             join_live: false,
-            last_output: None,
             display_mm: None,
         })
     }
@@ -187,13 +184,16 @@ pub fn is_available() -> bool {
 }
 
 impl VirtualDisplay for WlrootsDisplay {
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(name) = self.last_output.as_deref() else {
-            return;
-        };
-        if let Err(e) = swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()]) {
-            tracing::warn!(output = %name, x, y, error = %format!("{e:#}"), "sway: head did not move");
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        for (name, x, y) in moves {
+            swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()])
+                .with_context(|| format!("move output {name} to {x},{y}"))?;
         }
+        Ok(())
     }
 
     /// Called before every `create`, so the per-device topology resolves inside it (§6.1). Also
@@ -204,6 +204,10 @@ impl VirtualDisplay for WlrootsDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
@@ -353,7 +357,6 @@ impl VirtualDisplay for WlrootsDisplay {
             }
         };
         let name = output.name.clone();
-        self.last_output = Some(name.clone());
 
         // Client mode is also the refresh clock; without it the output produces no frames.
         // sway reads the rate as a decimal, so a 59.94 Hz session gets a 59.94 Hz clock.
@@ -1004,6 +1007,8 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                     .or_else(|| o.get("focused").and_then(|v| v.as_bool()))
                     .unwrap_or(false),
                 enabled: o.get("active").and_then(|v| v.as_bool()).unwrap_or(true),
+                extent: Some((rect("width") as i32, rect("height") as i32))
+                    .filter(|&(w, h)| w > 0 && h > 0),
                 managed: is_managed_output(&connector),
                 connector,
             })
@@ -1332,6 +1337,7 @@ mod tests {
             primary: false,
             enabled,
             // The rule the real `list_monitors` applies, so the fixture cannot drift from it.
+            extent: None,
             managed: is_managed_output(connector),
         }
     }

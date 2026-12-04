@@ -46,7 +46,7 @@ pub(crate) mod backend;
 #[cfg(target_os = "linux")]
 pub use backend::SessionCastParts;
 pub use backend::{
-    DisplayOwnership, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
+    DisplayOwnership, Placing, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
 };
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
@@ -806,7 +806,7 @@ mod mirror;
 #[path = "vdisplay/macos.rs"]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{creates_displays, display_hdr, hdr_displays};
+pub use macos::{creates_displays, display_hdr, hdr_displays, place_further};
 
 // The private CoreGraphics classes behind a macOS virtual display, and nothing else.
 #[cfg(target_os = "macos")]
@@ -831,11 +831,16 @@ pub mod registry;
 pub(crate) mod layout;
 pub use layout::desktop_extent;
 
-// A client's screens on the desktop as its monitors sit. The Windows manager places a session's
-// further screens with it; elsewhere only the build order is read.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+// A client's screens on the desktop as its monitors sit. The Windows manager, the Linux
+// registry and the macOS backend place a session's further screens with it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[path = "vdisplay/client_screens.rs"]
 pub mod client_screens;
+
+// One arrangement pass over a Linux desktop's group of displays.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "vdisplay/arrangement.rs"]
+pub(crate) mod arrangement;
 
 // The scale that fits a client's screen. Only the Linux backends call it; its tests run anywhere.
 #[cfg(any(target_os = "linux", test))]
