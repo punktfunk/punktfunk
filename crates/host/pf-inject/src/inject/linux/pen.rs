@@ -46,7 +46,8 @@ struct Tablet {
 }
 
 /// Per-session uinput tablet. While the pen is in range, a thread writes
-/// [`PenFrames::keepalive`] every [`KEEPALIVE`]. Drop stops the thread before the device goes.
+/// [`PenFrames::keepalive`] every [`KEEPALIVE`]; out of range it sleeps until a batch brings the
+/// pen in. Drop stops the thread before the device goes.
 pub struct VirtualPen {
     tablet: Arc<Mutex<Tablet>>,
     stop: Arc<AtomicBool>,
@@ -139,15 +140,26 @@ impl VirtualPen {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         // The kernel drops a repeated sample, so a still pen sends no frame; libinput takes it
-        // out of range after 50 ms.
+        // out of range after 50 ms. Out of range the thread sleeps until a batch brings the pen
+        // in, and it writes only after a full period, never right behind that batch's frame.
         let keepalive = std::thread::Builder::new()
             .name("pf-pen-keepalive".into())
             .spawn({
                 let (tablet, stop) = (tablet.clone(), stop.clone());
                 move || loop {
-                    std::thread::park_timeout(KEEPALIVE);
+                    let in_range = lock(&tablet).frames.keepalive().is_some();
+                    let parked = std::time::Instant::now();
+                    if in_range {
+                        std::thread::park_timeout(KEEPALIVE);
+                    } else {
+                        std::thread::park();
+                    }
                     if stop.load(Ordering::Relaxed) {
                         return;
+                    }
+                    // A batch's wake can cut the timed wait short: that wake writes nothing.
+                    if !in_range || parked.elapsed() < KEEPALIVE {
+                        continue;
                     }
                     let t = &mut *lock(&tablet);
                     if let Some(frame) = t.frames.keepalive() {
@@ -170,13 +182,17 @@ impl VirtualPen {
         lock(&self.tablet).dev.event_node()
     }
 
-    /// Writes one batch of tracker transitions as SYN frames ([`PenFrames::plan`]).
+    /// Writes one batch of tracker transitions as SYN frames ([`PenFrames::plan`]). A batch that
+    /// brings the pen into range wakes the keepalive thread.
     pub fn apply_batch(&mut self, transitions: &[PenTransition]) {
         let t = &mut *lock(&self.tablet);
         t.events.clear();
-        t.frames.plan(transitions, &mut t.events);
+        let entered = t.frames.plan(transitions, &mut t.events);
         for &(ty, code, value) in &t.events {
             t.dev.emit(ty, code, value);
+        }
+        if entered && let Some(keepalive) = &self.keepalive {
+            keepalive.thread().unpark();
         }
     }
 }

@@ -86,7 +86,9 @@ impl PenFrames {
     }
 
     /// Appends one batch of tracker transitions to `out` as SYN frames, the last one closed.
-    pub(crate) fn plan(&mut self, transitions: &[PenTransition], out: &mut Vec<Event>) {
+    /// Returns whether the batch brought the pen into range.
+    pub(crate) fn plan(&mut self, transitions: &[PenTransition], out: &mut Vec<Event>) -> bool {
+        let was_in_range = self.tool.is_some();
         for t in transitions {
             match t {
                 PenTransition::ProximityIn { tool } => {
@@ -129,6 +131,7 @@ impl PenFrames {
             }
         }
         self.flush(out);
+        !was_in_range && self.tool.is_some()
     }
 
     fn push(&mut self, out: &mut Vec<Event>, ty: u16, code: u16, value: i32) {
@@ -215,6 +218,8 @@ mod tests {
         tracker: PenTracker,
         frames: PenFrames,
         seq: u16,
+        /// What the last batch's `plan` returned.
+        entered: bool,
     }
 
     impl Pen {
@@ -225,7 +230,7 @@ mod tests {
                 .apply(&PenBatch::new(self.seq, samples), &mut t);
             self.seq += 1;
             let mut events = Vec::new();
-            self.frames.plan(&t, &mut events);
+            self.entered = self.frames.plan(&t, &mut events);
             assert_eq!(events.last(), Some(&(EV_SYN, SYN_REPORT, 0)));
             events
                 .split(|e| *e == (EV_SYN, SYN_REPORT, 0))
@@ -422,5 +427,25 @@ mod tests {
         );
         pen.send(&[PenSample::default()]);
         assert_eq!(pen.frames.keepalive(), None);
+    }
+
+    #[test]
+    fn only_the_batch_that_brings_the_pen_in_range_wakes_the_keepalive() {
+        let mut pen = Pen::default();
+        let mut entered = |samples: &[PenSample]| {
+            pen.send(samples);
+            pen.entered
+        };
+        assert!(entered(&[hover(0.5)]));
+        assert!(!entered(&[hover(0.6)]));
+        assert!(!entered(&[touch(0.6)]));
+        // A tool switch leaves and enters inside one batch: the pen stays in range.
+        let eraser = PenSample {
+            tool: PenTool::Eraser,
+            ..hover(0.6)
+        };
+        assert!(!entered(&[eraser]));
+        assert!(!entered(&[PenSample::default()]));
+        assert!(entered(&[hover(0.5)]));
     }
 }
