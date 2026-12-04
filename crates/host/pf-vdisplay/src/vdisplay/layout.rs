@@ -65,6 +65,12 @@ fn pin_of(m: &Member, layout: &Layout) -> Option<Placement> {
         .map(|p| Placement { x: p.x, y: p.y })
 }
 
+/// Whether `layout` holds `m` on a console pin: a manual layout with a pin for its slot.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn pinned(m: &Member, layout: &Layout) -> bool {
+    matches!(layout.mode, LayoutMode::Manual) && pin_of(m, layout).is_some()
+}
+
 /// One [`Placement`] per member, same order. Shared by the state readout and the
 /// position apply (the Linux pool, the Windows group layout).
 pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
@@ -248,6 +254,22 @@ mod tests {
         let out = arrange(&members, &layout);
         assert_eq!(out[0], Placement { x: 1920, y: 0 });
         assert_eq!(out[1], Placement { x: 0, y: 0 });
+    }
+
+    #[test]
+    fn only_a_manual_layout_pins() {
+        let layout = manual(&[("1", 1920, 0)]);
+        assert!(pinned(&m(Some(1), 2560), &layout));
+        assert!(!pinned(&m(Some(7), 2560), &layout));
+        assert!(!pinned(&m(None, 2560), &layout));
+        let auto = Layout {
+            mode: LayoutMode::AutoRow,
+            ..layout
+        };
+        assert!(
+            !pinned(&m(Some(1), 2560), &auto),
+            "a stored pin waits for manual"
+        );
     }
 
     #[test]

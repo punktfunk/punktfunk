@@ -1971,10 +1971,11 @@ impl VirtualDisplayManager {
 
     /// Arrange live slots' desktop origins (`auto-row` default, console `manual`
     /// pins win), put each further screen beside its client's first as the client's monitors
-    /// sit, and commit them in one CCD apply. No-ops for a single member.
+    /// sit, and commit them in one CCD apply. A pinned further screen stays on its pin. No-ops
+    /// for a single member.
     fn apply_group_layout(&self, inner: &mut MgrInner) {
         use crate::client_screens::{place_groups, Beside as Record, Shown};
-        use crate::layout::{arrange, Member, Rect};
+        use crate::layout::{arrange, pinned, Member, Rect};
         if inner.slots.len() < 2 {
             return;
         }
@@ -2003,7 +2004,8 @@ impl VirtualDisplayManager {
         let shown: Vec<Shown> = ordered
             .iter()
             .zip(&placements)
-            .filter_map(|(&(slot, _, _, w, h), p)| {
+            .zip(&members)
+            .filter_map(|((&(slot, _, _, w, h), p), member)| {
                 let m = &inner.slots.get(&slot)?.mon;
                 Some(Shown {
                     rect: Rect {
@@ -2013,6 +2015,7 @@ impl VirtualDisplayManager {
                         h,
                     },
                     fp: m.client_fp,
+                    pinned: pinned(member, &layout_policy),
                     beside: m.beside.as_ref().map(|b| Record {
                         anchor: b.anchor,
                         index: b.index,

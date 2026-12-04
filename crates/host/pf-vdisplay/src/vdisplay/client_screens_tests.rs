@@ -499,6 +499,7 @@ fn shown(rect: (i32, i32, i32, i32), fp: u8, beside: Option<(u8, u8, &[ScreenAsk
     Shown {
         rect: Rect { x, y, w, h },
         fp: Some([fp; 32]),
+        pinned: false,
         beside: beside.map(|(anchor, index, asks)| Beside {
             anchor: Some([anchor; 32]),
             index,
@@ -531,6 +532,26 @@ fn a_group_sits_beside_its_first_screen_clear_of_another_device() {
     ];
     let out = place_groups(&crowded);
     assert_eq!(out[2].map(|p| (p.x, p.y)), Some((2560, 1080)));
+}
+
+/// A further screen the console pins stays at its pin; the rest of its group still moves.
+#[test]
+fn a_pinned_further_screen_stays_at_its_pin() {
+    let m = mixed_row();
+    let a = asks(&[m[0], m[2], m[1]]);
+    let row = [
+        shown((0, 0, 2560, 1440), 1, None),
+        Shown {
+            pinned: true,
+            ..shown((-3024, 500, 3024, 1964), 7, Some((1, 1, &a)))
+        },
+        shown((5584, 0, 3840, 2160), 8, Some((1, 2, &a))),
+    ];
+    let at: Vec<_> = place_groups(&row)
+        .iter()
+        .map(|p| p.map(|p| (p.x, p.y)))
+        .collect();
+    assert_eq!(at, [None, None, Some((2560, 0))]);
 }
 
 #[test]

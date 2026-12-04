@@ -549,6 +549,8 @@ pub(crate) struct Shown<'a> {
     pub rect: Rect,
     /// The identity it was made for: the device's own identity for a device's first screen.
     pub fp: Option<[u8; 32]>,
+    /// The console pins it: it stays where the layout puts it.
+    pub pinned: bool,
     /// Set for a further screen.
     pub beside: Option<Beside<'a>>,
 }
@@ -565,7 +567,7 @@ pub(crate) fn place_groups(shown: &[Shown]) -> Vec<Option<Placement>> {
     let at: Vec<Option<usize>> = shown
         .iter()
         .map(|s| {
-            let b = s.beside.as_ref()?;
+            let b = s.beside.as_ref().filter(|_| !s.pinned)?;
             first_of(b.anchor)?;
             b.asks
                 .iter()
