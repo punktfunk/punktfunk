@@ -778,7 +778,7 @@ struct Hid {
 
 /// SDL's bus numbers.
 const USB: u16 = 0x03;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(not(any(target_os = "macos", windows)))]
 const BLUETOOTH: u16 = 0x05;
 
 /// SDL's GUID for a pad its HIDAPI driver drives: the bus, a CRC, the USB ids, hidapi's release,
@@ -861,11 +861,12 @@ fn hid_of(sys: &Path, sysfs: &str) -> Option<Hid> {
     })
 }
 
-/// The pad a macOS or Windows session of `kind` makes first: a HID device of its pad-kind row.
-/// On macOS it is an `IOHIDUserDevice`, which SDL drives through HIDAPI; an Xbox pad is Bluetooth
-/// there, the rest USB, and a kind with no macOS pad of its own, Xbox 360 among them, is the Xbox
-/// Wireless pad. On Windows it is a UMDF HID device on no bus SDL knows, so USB to SDL, and SDL 2
-/// reads an Xbox pad through RawInput: the same GUID with `r` for the driver.
+/// The pad a macOS or Windows session of `kind` makes first: a HID device of its pad-kind row,
+/// on USB to SDL. On macOS it is an `IOHIDUserDevice`, which SDL drives through HIDAPI; macOS 27
+/// shows SDL its transport as `Virtual`, which SDL files under USB. A kind with no macOS pad of
+/// its own, Xbox 360 among them, is the Xbox Wireless pad. On Windows it is a UMDF HID device on
+/// no bus SDL knows, and SDL 2 reads an Xbox pad through RawInput: the same GUID with `r` for the
+/// driver.
 #[cfg(any(target_os = "macos", windows))]
 fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
     use pf_driver_proto::gamepad as g;
@@ -889,19 +890,14 @@ fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
         _ => g::DEVTYPE_XBOX,
     };
     let row = pf_driver_proto::pad_kind::served_kind(devtype);
-    let xbox = row.vid == 0x045e;
-    let bus = if xbox && cfg!(target_os = "macos") {
-        BLUETOOTH
-    } else {
-        USB
-    };
+    let bus = USB;
     let hid = Hid {
         manufacturer: row.manufacturer.into(),
         product: row.product.into(),
         release: row.version,
     };
     let mut guid = hidapi_guid(bus, row.vid, row.pid, &hid);
-    if xbox && cfg!(windows) {
+    if row.vid == 0x045e && cfg!(windows) {
         guid.replace_range(28..30, "72");
     }
     hermir::PadRef {
@@ -2804,8 +2800,8 @@ mod tests {
         assert_eq!(pad_ref(SteamDeck, 0).sdl_name(), "Steam Deck Controller");
     }
 
-    /// SDL reads a Mac's pads through HIDAPI: an Xbox pad on Bluetooth with its GUID's CRC of
-    /// hidapi's strings, a DualSense on USB with the CRC of the name SDL renames it to.
+    /// SDL reads a Mac's pads through HIDAPI on USB: an Xbox pad with its GUID's CRC of hidapi's
+    /// strings, a DualSense with the CRC of the name SDL renames it to.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_mac_session_seats_its_iohid_pads_as_sdl_reads_them() {
@@ -2815,11 +2811,10 @@ mod tests {
         };
         let xbox = pad_ref(GamepadPref::Xbox360, 0);
         let guid = xbox.guid.clone().unwrap();
-        assert_eq!((xbox.bus, xbox.vendor, xbox.product), (5, 0x045e, 0x0b13));
-        assert_eq!(&guid[..4], "0500");
+        assert_eq!((xbox.bus, xbox.vendor, xbox.product), (3, 0x045e, 0x0b13));
         assert_eq!(&guid[4..8], crc("Microsoft Xbox Wireless Controller"));
-        assert_eq!(&guid[8..24], "5e040000130b0000");
-        assert!(guid.ends_with("6800"));
+        // What SDL 2.30.3 reported for that pad on a macOS 27.2 host.
+        assert_eq!(guid, "0300c6515e040000130b000007046800");
         // What SDL 3.4 reported for a USB DualSense of the same strings and release.
         let ds = pad_ref(GamepadPref::DualSense, 0).guid;
         assert_eq!(ds.as_deref(), Some("030057564c050000e60c000000016800"));
