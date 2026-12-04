@@ -963,6 +963,13 @@ pub(crate) fn actual_dims(
     Some((w, h, mhz, ours.scale.filter(|s| *s > 0.0).unwrap_or(1.0)))
 }
 
+/// Whether `sess` shows an output of ours besides `ours`; `None` when the list is unread.
+pub(crate) fn others_of_ours(sess: Option<&mut Session>, ours: &str) -> Option<bool> {
+    let sess = ready(sess, Op::List, Instant::now() + OP_BUDGET).ok()?;
+    let other = |n: &str| n != ours && n.starts_with(MANAGED_PREFIX);
+    Some((sess.state.devices.values()).any(|d| d.name.as_deref().is_some_and(other)))
+}
+
 /// The newest output named exactly `name`. On a connection opened before the create
 /// ([`watch`]) this is the one just created, even when a predecessor shares its name
 /// and, after KWin restored the stored mode, its size.

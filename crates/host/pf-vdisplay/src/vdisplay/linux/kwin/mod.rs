@@ -460,6 +460,10 @@ impl VirtualDisplay for KwinDisplay {
 /// Scale-map key of the scale the host set last on any KWin output.
 const LAST_SCALE_KEY: &str = "kwin";
 
+/// Scale-map key set to 1 once two outputs of ours were seen at once. From then on KWin keeps
+/// a stored setup per output name, so [`LAST_SCALE_KEY`] no longer comes back on a lone one.
+const APART_KEY: &str = "kwin-apart";
+
 /// Start our output at the scale that fits the client's glass, unless the player scaled it.
 /// KWin files a scale under an output's name and brings it back, the host's own included,
 /// so the scale map keeps what the host set: any other scale on the output is the player's.
@@ -472,10 +476,18 @@ fn fit_scale(
     let Some((.., at)) = mgmt::actual_dims(sess.as_deref_mut(), ours) else {
         return;
     };
+    let others = mgmt::others_of_ours(sess.as_deref_mut(), ours);
     let key = format!("kwin:{ours}");
     let (here, last) = {
-        let scales = crate::identity::scales().lock().unwrap();
-        (scales.get(&key), scales.get(LAST_SCALE_KEY))
+        let mut scales = crate::identity::scales().lock().unwrap();
+        if others == Some(true) && scales.get(APART_KEY).is_none() {
+            scales.set(APART_KEY, 1.0);
+        }
+        let apart = scales.get(APART_KEY).is_some();
+        (
+            scales.get(&key),
+            last_for(others, apart, scales.get(LAST_SCALE_KEY)),
+        )
     };
     let fits = crate::panel_scale::for_panel(dims, display_mm);
     let Some(want) = scale_to_set(at, here, last, fits) else {
@@ -492,12 +504,18 @@ fn fit_scale(
     scales.set(LAST_SCALE_KEY, want);
 }
 
+/// The scale the host set last on any output, `last`, when KWin can have given it to this
+/// one. KWin files one stored setup for all its virtual outputs until two exist at once, so
+/// that happens only on a lone output (`others` is `Some(false)`) before two were ever seen
+/// together (`apart`).
+fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64> {
+    last.filter(|_| others == Some(false) && !apart)
+}
+
 /// The scale to put our output at, or `None` to leave it. `at` is the scale KWin gave the
 /// output, `fits` the scale the client's glass wants. `here` is the scale the host set last
-/// on an output of this name (`None`: never, so KWin's own 1). `last` is the scale it set
-/// last on any output: KWin files one scale for all its virtual outputs until two exist at
-/// once, so another output's scale can come back on this one. Any other scale is the
-/// player's and stays.
+/// on an output of this name (`None`: never, so KWin's own 1). `last` is [`last_for`]. Any
+/// other scale is the player's and stays.
 fn scale_to_set(at: f64, here: Option<f64>, last: Option<f64>, fits: Option<f64>) -> Option<f64> {
     use crate::panel_scale::same;
     let want = fits.unwrap_or(1.0);
@@ -1376,7 +1394,19 @@ fn await_created(
 
 #[cfg(test)]
 mod tests {
-    use super::{mode_satisfies, scale_to_set, to_relight, union_restore, MANAGED_PREFIX};
+    use super::{
+        last_for, mode_satisfies, scale_to_set, to_relight, union_restore, MANAGED_PREFIX,
+    };
+
+    /// `last` counts only on a lone output, before two outputs of ours were ever seen at once.
+    #[test]
+    fn the_last_scale_counts_only_while_kwin_shares_one_setup() {
+        let l = Some(1.25);
+        assert_eq!(last_for(Some(false), false, l), l);
+        assert_eq!(last_for(Some(true), false, l), None);
+        assert_eq!(last_for(None, false, l), None);
+        assert_eq!(last_for(Some(false), true, l), None);
+    }
 
     #[test]
     fn the_host_scales_only_an_output_it_or_kwin_scaled_last() {
