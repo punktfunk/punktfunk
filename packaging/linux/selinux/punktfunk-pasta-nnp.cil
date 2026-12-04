@@ -1,0 +1,6 @@
+; The plugin runner starts pasta with no_new_privs set. passt's policy moves pasta into pasta_t
+; but grants no nnp_transition, so pasta stays unconfined_t and every start audits a denial.
+; pasta_t holds less than unconfined_t. The block is off where passt's policy is not loaded.
+; Installers key on the module name (this filename): rename it when the rule changes.
+(optional punktfunk_pasta_nnp
+    (allow unconfined_t pasta_t (process2 (nnp_transition))))

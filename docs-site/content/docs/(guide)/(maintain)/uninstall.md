@@ -90,6 +90,7 @@ sudo rm -f /etc/modules-load.d/punktfunk.conf /etc/udev/rules.d/60-punktfunk.rul
 `remove` deletes the image, `/etc/punktfunk-sysext.conf` and the gamescope session drop-in
 unless you edited it. The two files above it leaves. On a Bazzite with Steam's
 session manager it may also have added an SELinux module: `sudo semodule -r punktfunk-ds-inhibit`.
+The script runner's SELinux module goes the same way: `sudo semodule -r punktfunk-pasta-nnp`.
 Then do steps 3 and 4.
 
 ### SteamOS / Steam Deck host (on-device build)

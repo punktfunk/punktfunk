@@ -75,6 +75,7 @@ on:
       - 'packaging/linux/*.generator'
       - 'packaging/linux/*.pam'
       - 'packaging/linux/apparmor/**'
+      - 'packaging/linux/selinux/**'
       - 'packaging/linux/punktfunk-scripting-apparmor-confined'
       - 'packaging/linux/*.rules'
       - 'packaging/linux/*.service'
