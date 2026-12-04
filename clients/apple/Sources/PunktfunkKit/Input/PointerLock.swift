@@ -17,7 +17,8 @@ struct PointerLock: Equatable {
 
     /// What the controller reads live at each event.
     struct Facts: Equatable {
-        /// Captured, ring down, pointer capture on, an iPad, and the session's pointer grant.
+        /// Captured, ring down, a mouse connected, pointer capture on, an iPad, and the
+        /// session's pointer grant.
         var wanted: Bool
         /// The scene's lock right now; nil while there is no scene.
         var granted: Bool?

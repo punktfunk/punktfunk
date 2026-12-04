@@ -240,6 +240,9 @@ public final class StreamViewController: StreamViewControllerBase {
     /// button above the video. Only the lock yields. The keyboard stays captured, or ⌃⌥⇧O
     /// could not close the ring.
     private var ringHoldsPointer = false
+    /// A GCMouse is connected. Under the lock only a GCMouse moves the host pointer, so the lock
+    /// is wanted only while one is: a mouse arriving mid-stream is the false→true edge that asks.
+    private var mouseConnected = false
     #endif
     #if os(visionOS)
     /// The scene `fitWindowToPicture` restricted; `stop()` hands it back free-resizing.
@@ -350,15 +353,15 @@ public final class StreamViewController: StreamViewControllerBase {
     }
 
     /// Whether the pointer should be CAPTURED right now: iPad, capture engaged, the quick-action
-    /// ring down, and the user hasn't opted into the absolute (desktop) pointer. The system
-    /// additionally requires full-screen + frontmost and may drop the lock (Slide Over/Stage
-    /// Manager/backgrounding) — syncPointerLock() handles the actual grant/drop and falls back
-    /// to absolute when unlocked.
+    /// ring down, a mouse connected, and the user hasn't opted into the absolute (desktop)
+    /// pointer. The system additionally requires full-screen + frontmost and may drop the lock
+    /// (Slide Over/Stage Manager/backgrounding) — syncPointerLock() handles the actual
+    /// grant/drop and falls back to absolute when unlocked.
     private var wantsPointerLock: Bool {
         // The trailing grant test is per-client access §7 — no pointer lock without the
         // POINTER bit (a Controller-only guest's trackpad stays a normal local pointer);
         // read live, so a mid-session re-grant lets the next resolve pass lock.
-        captured && !ringHoldsPointer && pointerCaptureEnabled
+        captured && !ringHoldsPointer && mouseConnected && pointerCaptureEnabled
             && UIDevice.current.userInterfaceIdiom == .pad
             && connection?.canSendPointer == true
     }
@@ -388,6 +391,13 @@ public final class StreamViewController: StreamViewControllerBase {
         } else {
             PointerLockChain.disengage(self)
         }
+    }
+
+    /// `wantsPointerLock` changed: a false→true flip is the ask, a true→false one lets go.
+    private func pointerWantChanged() {
+        setNeedsUpdateOfPrefersPointerLocked()
+        updatePointerLockChain()
+        syncPointerLock()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -789,10 +799,22 @@ public final class StreamViewController: StreamViewControllerBase {
             if open, self.view.window?.windowScene?.activationState != .foregroundActive { return }
             guard self.ringHoldsPointer != open else { return }
             self.ringHoldsPointer = open
-            self.setNeedsUpdateOfPrefersPointerLocked()
-            self.updatePointerLockChain()
-            self.syncPointerLock()
+            self.pointerWantChanged()
         })
+        // Read before the first ask; the observers keep it current.
+        mouseConnected = !GCMouse.mice().isEmpty
+        for name in [Notification.Name.GCMouseDidConnect, .GCMouseDidDisconnect] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self else { return }
+                // Leave the departing mouse out: it may still be listed while this posts.
+                let leaving = note.object as? GCMouse
+                self.mouseConnected = note.name == .GCMouseDidConnect
+                    || GCMouse.mice().contains { $0 !== leaving }
+                self.pointerWantChanged()
+            })
+        }
         // The ring's Keyboard slot shows the soft keyboard, and hides it when it is up. iPhone's
         // keyboard has no dismiss key, and passthrough has no three-finger swipe. The slot names
         // its session: every visionOS window is foreground-active at once. A trackpad half's
