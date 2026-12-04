@@ -861,28 +861,49 @@ fn hid_of(sys: &Path, sysfs: &str) -> Option<Hid> {
     })
 }
 
-/// The pad a macOS session of `kind` makes first: an `IOHIDUserDevice` of its pad-kind row,
-/// which SDL drives through HIDAPI. An Xbox pad is Bluetooth there, the rest USB to SDL; a kind
-/// with no macOS pad of its own, Xbox 360 among them, is the Xbox Wireless pad.
-#[cfg(target_os = "macos")]
+/// The pad a macOS or Windows session of `kind` makes first: a HID device of its pad-kind row.
+/// On macOS it is an `IOHIDUserDevice`, which SDL drives through HIDAPI; an Xbox pad is Bluetooth
+/// there, the rest USB, and a kind with no macOS pad of its own, Xbox 360 among them, is the Xbox
+/// Wireless pad. On Windows it is a UMDF HID device on no bus SDL knows, so USB to SDL, and SDL 2
+/// reads an Xbox pad through RawInput: the same GUID with `r` for the driver.
+#[cfg(any(target_os = "macos", windows))]
 fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
     use pf_driver_proto::gamepad as g;
+    use GamepadPref as K;
     let devtype = match kind {
-        GamepadPref::XboxOne => g::DEVTYPE_XBOX_ONE_S,
-        GamepadPref::XboxElite => g::DEVTYPE_XBOX_ELITE,
-        GamepadPref::DualSense => g::DEVTYPE_DUALSENSE,
-        GamepadPref::DualSenseEdge => g::DEVTYPE_DUALSENSE_EDGE,
-        GamepadPref::DualShock4 => g::DEVTYPE_DUALSHOCK4,
-        GamepadPref::SwitchPro => g::DEVTYPE_SWITCH_PRO,
+        K::XboxOne => g::DEVTYPE_XBOX_ONE_S,
+        K::XboxElite => g::DEVTYPE_XBOX_ELITE,
+        K::DualSense => g::DEVTYPE_DUALSENSE,
+        K::DualSenseEdge => g::DEVTYPE_DUALSENSE_EDGE,
+        K::DualShock4 => g::DEVTYPE_DUALSHOCK4,
+        K::SwitchPro => g::DEVTYPE_SWITCH_PRO,
+        // Pads only a Windows host builds; macOS folds these kinds onto the ones above.
+        K::Switch2Pro | K::Switch2GameCube if cfg!(windows) => g::DEVTYPE_SWITCH_PRO,
+        K::SteamDeck if cfg!(windows) => g::DEVTYPE_STEAMDECK,
+        K::SteamController if cfg!(windows) => g::DEVTYPE_STEAMCONTROLLER,
+        K::SteamController2 | K::SteamController2Puck if cfg!(windows) => g::DEVTYPE_TRITON,
+        K::EightBitDoUltimate2 if cfg!(windows) => g::DEVTYPE_8BITDO_ULTIMATE2,
+        K::EightBitDoPro2 if cfg!(windows) => g::DEVTYPE_8BITDO_PRO2,
+        K::EightBitDoPro3 if cfg!(windows) => g::DEVTYPE_8BITDO_PRO3,
+        K::HoripadSteam if cfg!(windows) => g::DEVTYPE_HORIPAD_STEAM,
         _ => g::DEVTYPE_XBOX,
     };
     let row = pf_driver_proto::pad_kind::served_kind(devtype);
-    let bus = if row.vid == 0x045e { BLUETOOTH } else { USB };
+    let xbox = row.vid == 0x045e;
+    let bus = if xbox && cfg!(target_os = "macos") {
+        BLUETOOTH
+    } else {
+        USB
+    };
     let hid = Hid {
         manufacturer: row.manufacturer.into(),
         product: row.product.into(),
         release: row.version,
     };
+    let mut guid = hidapi_guid(bus, row.vid, row.pid, &hid);
+    if xbox && cfg!(windows) {
+        guid.replace_range(28..30, "72");
+    }
     hermir::PadRef {
         name: row.product.into(),
         bus,
@@ -891,7 +912,7 @@ fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
         version: row.version,
         index: 0,
         evdev: None,
-        guid: Some(hidapi_guid(bus, row.vid, row.pid, &hid)),
+        guid: Some(guid),
         gamepad_name: sdl_name(row.vid, row.pid).map(Into::into),
     }
 }
@@ -900,7 +921,7 @@ fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
 /// it (each row read off Lichii's SDL on Bazzite). The Xbox pads are evdev; the rest HIDAPI,
 /// over usbip with the USB release or over uhid with release 0. A Joy-Con pair and the Switch 2
 /// pads reach no SDL joystick there, and seat as an Xbox 360 pad.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn pad_ref(kind: GamepadPref, slot: u8) -> hermir::PadRef {
     use GamepadPref as K;
     #[cfg(target_os = "linux")]
@@ -1004,7 +1025,7 @@ fn pad_ref(kind: GamepadPref, slot: u8) -> hermir::PadRef {
 
 /// SDL 3's name for a HIDAPI pad [`sdl_name`] has no row for: its own name for the Valve pads,
 /// else the HID name.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn sdl_pad_name(kind: GamepadPref, hid_name: &str) -> String {
     match kind {
         GamepadPref::SteamDeck => "Steam Deck Controller".into(),
@@ -2453,7 +2474,7 @@ mod tests {
         let crc = crc16(b"Punktfunk Switch Pro Controller 0");
         let guid = named_hidapi_guid(0x057e, 0x2009, &want).unwrap();
         assert_eq!(&guid[4..8], format!("{:02x}{:02x}", crc & 0xff, crc >> 8));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         assert_eq!(pad_ref(GamepadPref::SwitchPro, 0).guid, Some(guid));
         assert_eq!(hid_of(sys.path(), "/devices/virtual/input/input3"), None);
     }
@@ -2601,7 +2622,7 @@ mod tests {
 
     /// The seven pads the host names are the kinds it makes; off USB, or a HIDAPI pad without
     /// its GUID, they are not named, and nothing else is.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn only_the_seven_modelled_pads_are_named() {
         use GamepadPref::*;
@@ -2802,6 +2823,15 @@ mod tests {
         // What SDL 3.4 reported for a USB DualSense of the same strings and release.
         let ds = pad_ref(GamepadPref::DualSense, 0).guid;
         assert_eq!(ds.as_deref(), Some("030057564c050000e60c000000016800"));
+    }
+
+    /// What SDL 2.30.3 reported, with Cemu 2.6's hints, for the Xbox pad a Windows 11 host built.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_session_seats_its_xbox_pad_as_sdl_reads_it() {
+        let xbox = pad_ref(GamepadPref::Xbox360, 0);
+        let guid = xbox.guid.as_deref();
+        assert_eq!(guid, Some("0300c6515e040000130b000007047200"));
     }
 
     #[test]
