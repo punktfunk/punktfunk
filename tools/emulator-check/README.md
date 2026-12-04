@@ -5,10 +5,15 @@ client, then scores what reached the stream with ffmpeg:
 
 - **Picture** passes when at least 120 frames (`PF_MOVING`) have contrast and differ from the
   frame before. The host's splash, a black screen, a frozen window and a static desktop all fail.
-- **Sound** passes when the loudest decoded sample is above −50 dB.
+- **Sound** passes when at least 10 seconds (`PF_LOUD`) of decoded audio are above −50 dB RMS.
+  One chime of the OS fails.
 
-Pads, quitting and relaunching are not scored. It runs wherever the probe runs; the host can be
-another machine.
+The probe declares an Xbox 360 pad that presses A and B in turn, one a second, and sweeps its
+sticks, so a title gets past a screen that waits for a button. A Nintendo binding by position puts
+its A on the pad's B. Before and after each title the script ends it
+through the management API (`PF_MGMT`, the host's address on port 47990 by default): the host
+would otherwise hand the next launch the copy still running. Quitting and relaunching are not
+scored. It runs wherever the probe runs; the host can be another machine.
 
 ## Pair once
 

@@ -59,6 +59,7 @@ struct Args {
     /// `--pads N` — how many pads `--pad-audio-test` declares, 1 to 4.
     pads: u8,
     /// `--pad-soak SECS` — drive pad 0 with moving snapshots for SECS; RT carries a frame counter.
+    /// A and B are pressed in turn, one press a second.
     pad_soak: Option<u64>,
     /// `--pad-hz N` — `--pad-soak` send rate, default 125.
     pad_hz: u32,
@@ -1765,7 +1766,8 @@ fn spawn_touch_test(conn: &Wire, mode: Mode) {
 fn spawn_pad_soak(conn: &Wire, secs: u64, hz: u32, kind: Option<GamepadPref>) {
     let conn2 = conn.clone();
     tokio::spawn(async move {
-        use punktfunk_core::input::{encode_gamepad_arrival, gamepad::BTN_A, GamepadSnapshot};
+        use punktfunk_core::input::gamepad::{BTN_A, BTN_B};
+        use punktfunk_core::input::{encode_gamepad_arrival, GamepadSnapshot};
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         // A client's arrival leads its first frame, and repeats.
         for _ in 0..3 {
@@ -1796,7 +1798,12 @@ fn spawn_pad_soak(conn: &Wire, secs: u64, hz: u32, kind: Option<GamepadPref>) {
             let snap = GamepadSnapshot {
                 pad: 0,
                 seq,
-                buttons: if t % 1.0 < 0.1 { BTN_A } else { 0 },
+                // A Nintendo binding by position puts its A on B, so both get pressed.
+                buttons: match (t % 1.0 < 0.1, t % 2.0 < 1.0) {
+                    (false, _) => 0,
+                    (true, true) => BTN_A,
+                    (true, false) => BTN_B,
+                },
                 left_trigger: (127.0 + 127.0 * (w / 0.7).sin()) as u8,
                 right_trigger: sent as u8,
                 ls_x: stick((w / 2.0).sin()),
