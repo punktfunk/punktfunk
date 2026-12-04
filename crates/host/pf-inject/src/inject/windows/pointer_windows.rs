@@ -6,7 +6,7 @@
 //!
 //! Windows cancels a synthetic pointer interaction that is not refreshed (Apollo sees that
 //! within about a second), so each device re-asserts the last frame every [`REFRESH_MS`]
-//! while in range / held.
+//! while in range / held, and sleeps otherwise.
 //! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it until
 //! one probe succeeds.
 //!
@@ -42,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Re-inject cadence while state is held (in-range pen / touching contacts). Apollo uses
 /// 50 ms; 40 ms stays under it.
 const REFRESH_MS: u64 = 40;
+const REFRESH: std::time::Duration = std::time::Duration::from_millis(REFRESH_MS);
 
 /// `GENERIC_ALL` for the desktop open — the `windows` crate models desktop rights as their own
 /// flag type and doesn't re-export the generic ones (same constant `sendinput.rs` uses).
@@ -227,26 +228,42 @@ impl VirtualPen {
             fail_warned: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
-        // Re-assert the last frame while in range so a stationary pen never hovers out
-        // (native plane: between 100 ms heartbeats; GameStream: indefinitely).
+        // Re-assert the last frame while in range so a still pen never hovers out. Out of range
+        // the thread sleeps until a batch brings the pen in. It writes only after a full period,
+        // never under 0.1 ms behind that batch's frame.
         let refresher = {
             let shared = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("pf-pen-refresh".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(REFRESH_MS));
-                        let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        let PenShared {
-                            dev,
-                            state,
-                            fail_warned,
-                        } = &mut *guard;
-                        if state.in_range {
-                            let flags = state.flags(Edge::Update, false);
-                            inject_pen(dev, fail_warned, state, flags);
-                        }
+                .spawn(move || loop {
+                    let in_range = shared
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .state
+                        .in_range;
+                    let parked = std::time::Instant::now();
+                    if in_range {
+                        std::thread::park_timeout(REFRESH);
+                    } else {
+                        std::thread::park();
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    // A batch's wake can cut the timed wait short: that wake writes nothing.
+                    if !in_range || parked.elapsed() < REFRESH {
+                        continue;
+                    }
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let PenShared {
+                        dev,
+                        state,
+                        fail_warned,
+                    } = &mut *guard;
+                    if state.in_range {
+                        let flags = state.flags(Edge::Update, false);
+                        inject_pen(dev, fail_warned, state, flags);
                     }
                 })
                 .context("spawn pen refresh thread")?
@@ -260,7 +277,8 @@ impl VirtualPen {
     }
 
     /// Applies one batch of tracker transitions ([`plan_batch`]) under one lock, so the
-    /// refresher never re-asserts a state half applied.
+    /// refresher never re-asserts a state half applied. A batch that brings the pen into range
+    /// wakes the refresher.
     pub fn apply_batch(&mut self, transitions: &[PenTransition]) {
         let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         let PenShared {
@@ -268,9 +286,12 @@ impl VirtualPen {
             state,
             fail_warned,
         } = &mut *guard;
-        plan_batch(state, transitions, |st, edge, is_new| {
+        let entered = plan_batch(state, transitions, |st, edge, is_new| {
             inject_pen(dev, fail_warned, st, st.flags(edge, is_new))
         });
+        if entered && let Some(h) = &self.refresher {
+            h.thread().unpark();
+        }
     }
 }
 
@@ -278,6 +299,7 @@ impl Drop for VirtualPen {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.refresher.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
         // The device dies with `shared`. The session's pen sink lifts the pen before this runs.
@@ -396,7 +418,7 @@ struct TouchShared {
 
 /// `PT_TOUCH` for wire `TouchDown/Move/Up` — `SendInput` touch is a no-op. Contacts
 /// keyed by wire finger id; every frame re-injects the FULL active set, and a refresh
-/// thread re-asserts held contacts before Windows cancels them.
+/// thread re-asserts held contacts before Windows cancels them and sleeps while none is held.
 pub struct SyntheticTouch {
     shared: Arc<Mutex<TouchShared>>,
     stop: Arc<AtomicBool>,
@@ -421,13 +443,24 @@ impl SyntheticTouch {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("pf-touch-refresh".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(REFRESH_MS));
-                        let s = &mut *shared.lock().unwrap();
-                        if !s.contacts.is_empty() {
-                            inject_touch_frame(s, None);
-                        }
+                // Writes only after a full period, as the pen's refresher does.
+                .spawn(move || loop {
+                    let held = !shared.lock().unwrap().contacts.is_empty();
+                    let parked = std::time::Instant::now();
+                    if held {
+                        std::thread::park_timeout(REFRESH);
+                    } else {
+                        std::thread::park();
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if !held || parked.elapsed() < REFRESH {
+                        continue;
+                    }
+                    let s = &mut *shared.lock().unwrap();
+                    if !s.contacts.is_empty() {
+                        inject_touch_frame(s, None);
                     }
                 })
                 .context("spawn touch refresh thread")?
@@ -441,7 +474,8 @@ impl SyntheticTouch {
     }
 
     /// Apply one wire touch event (`code` = finger id, pixel x/y against the
-    /// `flags = (w << 16) | h` reference extent, exactly like `MouseMoveAbs`).
+    /// `flags = (w << 16) | h` reference extent, exactly like `MouseMoveAbs`). A first contact
+    /// wakes the refresher.
     pub fn apply(&mut self, ev: &InputEvent) {
         let (w, h) = ((ev.flags >> 16) as f32, (ev.flags & 0xFFFF) as f32);
         if (w < 1.0 || h < 1.0) && ev.kind != InputKind::TouchUp {
@@ -449,6 +483,7 @@ impl SyntheticTouch {
         }
         let (x, y) = (ev.x as f32 / w.max(1.0), ev.y as f32 / h.max(1.0));
         let s = &mut *self.shared.lock().unwrap();
+        let was_empty = s.contacts.is_empty();
         match ev.kind {
             InputKind::TouchDown => {
                 match s.contacts.iter().position(|c| c.id == ev.code) {
@@ -504,6 +539,12 @@ impl SyntheticTouch {
             }
             _ => {}
         }
+        if was_empty
+            && !s.contacts.is_empty()
+            && let Some(refresher) = &self.refresher
+        {
+            refresher.thread().unpark();
+        }
     }
 }
 
@@ -511,6 +552,7 @@ impl Drop for SyntheticTouch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.refresher.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }
