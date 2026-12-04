@@ -524,6 +524,29 @@ fn a_client_cycling_modes_keeps_one_display() {
     });
 }
 
+/// A device's own kept further screen holds no place against the device: it comes back.
+#[test]
+fn a_devices_further_screen_does_not_count_against_it() {
+    in_child(
+        "a_devices_further_screen_does_not_count_against_it",
+        &[],
+        || {
+            std::fs::write(
+                pf_paths::config_dir().join("display-settings.json"),
+                br#"{"keep_alive":{"mode":"forever"},"max_displays":1}"#,
+            )
+            .unwrap();
+            crate::identity::remember_screen_of([9; 32], [1; 32]);
+            drop(acquire(&owned_by(1), MODE, false));
+            drop(acquire(&owned_by(9), MODE, false));
+            let (owner, _owner) = crate::admission::admit(Some([1; 32]), (2560, 1440, 60), stop());
+            assert!(matches!(owner, crate::admission::Admission::Separate));
+            let (other, _other) = crate::admission::admit(Some([2; 32]), (1920, 1080, 60), stop());
+            assert!(matches!(other, crate::admission::Admission::Reject(_)));
+        },
+    );
+}
+
 /// A pinned display holds its place against the cap with nobody streaming: a client alone on
 /// the host is refused rather than created past `max_displays`. The owner is admitted.
 #[test]
@@ -633,6 +656,30 @@ fn the_monitors_are_off_by_a_group_with_an_exclusive_display() {
                 ("kwin", lifecycle::State::Lingering { .. }),
             ]
         ));
+    });
+}
+
+/// A device's kept further screen holds a screen as that device, so the device's next session
+/// keeps the topology it wants; another device's screen still holds as its own.
+#[test]
+fn a_further_screen_holds_as_its_device() {
+    let name = "a_further_screen_holds_as_its_device";
+    in_child(name, KEPT, || {
+        use crate::policy::{first_session_rule, Topology};
+        let (first, further, other) = (owned_by(1), owned_by(9), owned_by(2));
+        crate::identity::remember_screen_of([9; 32], [1; 32]);
+        drop(acquire(&first, MODE, false));
+        drop(acquire(&further, MODE, false));
+        let hex = |n: u8| crate::policy::fp_hex(Some([n; 32]));
+        let holders = crate::screen_holders();
+        assert_eq!(holders, [hex(1), hex(1)]);
+        let me = hex(1);
+        let rule = first_session_rule(Topology::Exclusive, me.as_deref(), &holders, true);
+        assert_eq!(rule, None, "its own screens decide nothing");
+        drop(acquire(&other, MODE, false));
+        let holders = crate::screen_holders();
+        let rule = first_session_rule(Topology::Exclusive, me.as_deref(), &holders, true);
+        assert_eq!(rule, Some((Topology::Primary, hex(2))));
     });
 }
 

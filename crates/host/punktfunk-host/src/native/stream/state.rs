@@ -926,6 +926,7 @@ fn display_request(
         screen: terms.wanted.clone(),
         topology: terms.topology,
         client_fp: ctx.conn.peer_fingerprint(),
+        screen_of: None,
         client_hdr: terms.client_hdr(),
         display_mm: terms.display_mm,
         hdr: terms.verdict.display_hdr,

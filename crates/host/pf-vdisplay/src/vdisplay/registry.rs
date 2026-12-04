@@ -1858,20 +1858,20 @@ mod linux {
             .collect()
     }
 
-    /// [`budget_count`] of the pool for `req`, whose own displays their slot owner names. `0`
-    /// before the first acquire (registry not initialised).
+    /// [`budget_count`] of the pool for `req`. A display is `req`'s own when its slot's device
+    /// is `req`, a further screen's display included. `0` before the first acquire (registry not initialised).
     pub(super) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
         let req = policy::fp_hex(req);
-        let own = |slot| req.is_some() && crate::identity::slot_owner(slot) == req;
+        let own = |slot| crate::identity::belongs_to(slot, req.as_deref());
         REG.get()
             .map(|r| budget_count(&r.entries.lock().unwrap(), own))
             .unwrap_or(0)
     }
 
-    /// Linger for the device that owns this display. A slot with no recorded owner is shared
-    /// or anonymous and follows the host.
+    /// Linger for the device this display belongs to; a further screen's display follows its
+    /// device. A slot with no recorded owner is shared or anonymous and follows the host.
     fn linger_for(identity_slot: Option<u32>) -> Linger {
-        policy::prefs().linger(crate::identity::slot_owner(identity_slot).as_deref())
+        policy::prefs().linger(crate::identity::slot_device(identity_slot).as_deref())
     }
 
     /// The linger reaper. It parks while no display is registered; [`acquire`] unparks it.

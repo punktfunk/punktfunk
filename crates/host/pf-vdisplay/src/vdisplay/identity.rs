@@ -438,6 +438,40 @@ pub(crate) fn slot_owner(slot: Option<u32>) -> Option<String> {
         .cloned()
 }
 
+/// The device behind each further screen's identity (both hex). A session's further screens
+/// carry identities derived from its device's, so each keeps its own slot and output name; this
+/// map tells whose they are. One entry per device and screen index, rewritten on each session.
+static SCREEN_OF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Record that identity `screen` is one of `device`'s further screens.
+pub(crate) fn remember_screen_of(screen: [u8; 32], device: [u8; 32]) {
+    SCREEN_OF
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hex::encode(screen), hex::encode(device));
+}
+
+/// The device (hex) behind identity `fp` (hex): the device a further screen belongs to, else
+/// `fp` itself.
+pub(crate) fn device_of(fp: Option<String>) -> Option<String> {
+    let fp = fp?;
+    let map = SCREEN_OF.lock().unwrap_or_else(|e| e.into_inner());
+    Some(map.get(&fp).cloned().unwrap_or(fp))
+}
+
+/// Whether the display with identity slot `slot` shows a screen of `device`, a further screen
+/// included. Never for no device: a shared or anonymous slot belongs to no device.
+pub(crate) fn belongs_to(slot: Option<u32>, device: Option<&str>) -> bool {
+    device.is_some() && slot_device(slot).as_deref() == device
+}
+
+/// The device a display with this slot belongs to: [`slot_owner`], with a further screen
+/// answered by its device. Policy and "another device holds a screen" read this; handing a
+/// kept display back reads the exact [`slot_owner`].
+pub(crate) fn slot_device(slot: Option<u32>) -> Option<String> {
+    device_of(slot_owner(slot))
+}
+
 /// Whether device `fp` may take a kept display carrying `slot`. A display with a slot goes back
 /// to the device that owns it; one with none (shared, anonymous) to whoever asks first. Every
 /// pooled backend's `accepts_kept` answers through here. Takes only the leaf owner lock.

@@ -547,7 +547,8 @@ mod tests {
         assert!(fake.calls().is_empty(), "take_calls empties the log");
     }
 
-    /// A setter `SessionParams::apply` forgot would leave a session on another one's value.
+    /// A setter `SessionParams::apply` forgot would leave a session on another one's value, and a
+    /// further screen it did not record would count as another device.
     #[test]
     fn session_params_reach_every_setter_once() {
         let iso = crate::SessionIsolation {
@@ -559,7 +560,8 @@ mod tests {
         let params = crate::SessionParams {
             screen: None,
             topology: Some(crate::policy::Topology::Extend),
-            client_fp: Some([7; 32]),
+            client_fp: Some([0xa7; 32]),
+            screen_of: Some([0xa8; 32]),
             client_hdr: Some(pf_frame::HdrMeta::default()),
             display_mm: Some((598, 336)),
             hdr: true,
@@ -574,7 +576,7 @@ mod tests {
         params.apply(&mut *fake.boxed());
         let calls = fake.take_calls();
         let want = [
-            Call::SetClientIdentity(Some([7; 32])),
+            Call::SetClientIdentity(Some([0xa7; 32])),
             Call::SetTopology(Some(crate::policy::Topology::Extend)),
             Call::SetJoinLive(true),
             Call::SetClientHdr(Some(pf_frame::HdrMeta::default())),
@@ -590,5 +592,8 @@ mod tests {
         for call in want {
             assert!(calls.contains(&call), "{call:?} missing from {calls:?}");
         }
+        let hex = |b: u8| crate::policy::fp_hex(Some([b; 32]));
+        assert_eq!(crate::identity::device_of(hex(0xa7)), hex(0xa8));
+        assert_eq!(crate::identity::device_of(hex(0xa9)), hex(0xa9));
     }
 }

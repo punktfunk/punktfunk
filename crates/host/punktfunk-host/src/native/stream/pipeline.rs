@@ -160,6 +160,7 @@ pub(in crate::native) fn prepare_display(
         screen: terms.wanted.clone(),
         topology: terms.topology,
         client_fp: client_identity,
+        screen_of: None,
         client_hdr: terms.client_hdr(),
         display_mm: terms.display_mm,
         hdr: terms.verdict.hdr,

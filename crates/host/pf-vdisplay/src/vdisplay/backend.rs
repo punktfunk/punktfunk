@@ -210,6 +210,9 @@ pub struct SessionParams {
     pub topology: Option<crate::policy::Topology>,
     /// [`VirtualDisplay::set_client_identity`]: per-device topology, KWin slot, Mutter scale.
     pub client_fp: Option<[u8; 32]>,
+    /// The device whose further screen this is, when `client_fp` is a screen's derived
+    /// identity. `None` for a device's first screen.
+    pub screen_of: Option<[u8; 32]>,
     /// [`VirtualDisplay::set_client_hdr`].
     pub client_hdr: Option<pf_frame::HdrMeta>,
     /// [`VirtualDisplay::set_display_mm`].
@@ -231,8 +234,12 @@ pub struct SessionParams {
 }
 
 impl SessionParams {
-    /// Hand every field to `vd`'s setter. Call it before `vd`'s next `create`.
+    /// Hand every field to `vd`'s setter, and record whose further screen this is. Call it
+    /// before `vd`'s next `create`.
     pub fn apply(&self, vd: &mut dyn VirtualDisplay) {
+        if let (Some(screen), Some(device)) = (self.client_fp, self.screen_of) {
+            crate::identity::remember_screen_of(screen, device);
+        }
         vd.set_client_identity(self.client_fp);
         vd.set_topology(self.topology);
         vd.set_join_live(self.join_live);

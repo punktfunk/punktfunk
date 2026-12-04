@@ -628,6 +628,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
     let fp = screen_identity(base.params.client_fp, run.index);
     let mut params = base.params.clone();
     params.client_fp = Some(fp);
+    params.screen_of = base.params.client_fp;
     // The compositor draws the pointer into this picture; the client's cursor is the first's.
     params.hw_cursor = false;
     params.launch = None;
@@ -640,7 +641,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         gamescope_cursor: false,
         ..base.plan
     };
-    if let Some(why) = over_budget() {
+    if let Some(why) = over_budget(base.params.client_fp) {
         tracing::warn!(screen = run.index, "{why} — the screen is left out");
         return;
     }
@@ -772,19 +773,34 @@ fn losses_in_a_row(lost: u32, delivered: bool) -> u32 {
     }
 }
 
-/// Over the host's `max_displays` with this screen, live and pinned displays counted.
-fn over_budget() -> Option<String> {
+/// Over the host's `max_displays` with this screen of `device`, by [`held_against`].
+fn over_budget(device: Option<[u8; 32]>) -> Option<String> {
     let max = crate::vdisplay::policy::prefs()
         .get()
         .effective()
         .max_displays;
-    let held = crate::vdisplay::registry::snapshot()
-        .displays
-        .iter()
-        .filter(|d| d.state != "lingering")
-        .count() as u32;
+    let displays = crate::vdisplay::registry::snapshot().displays;
+    let me = crate::vdisplay::policy::fp_hex(device);
+    let held = held_against(&displays, crate::vdisplay::slot_device, me.as_deref());
     (held >= max)
         .then(|| format!("host display budget exhausted: {held} live, max_displays = {max}"))
+}
+
+/// The displays that count against `max_displays` for a screen of device `me`: live and
+/// pinned, less the pinned ones of `me`, which the screen's create takes back. `device_of`
+/// names the device behind an identity slot.
+fn held_against(
+    displays: &[crate::vdisplay::registry::DisplayInfo],
+    device_of: impl Fn(Option<u32>) -> Option<String>,
+    me: Option<&str>,
+) -> u32 {
+    let own = |d: &crate::vdisplay::registry::DisplayInfo| {
+        d.state == "pinned" && me.is_some() && device_of(d.identity_slot).as_deref() == me
+    };
+    let held = displays
+        .iter()
+        .filter(|d| d.state != "lingering" && !own(d));
+    held.count() as u32
 }
 
 /// A display on the desktop, as the registry the console reads has it.
@@ -980,6 +996,41 @@ fn hand_to_send(base: &ScreenBase, run: &ScreenRun, msg: FrameMsg) -> bool {
 mod tests {
     use super::*;
 
+    /// A device's own pinned displays leave room for its screens; another's do not.
+    #[test]
+    fn a_devices_own_pinned_screens_leave_room() {
+        let row = |state: &str, slot| crate::vdisplay::registry::DisplayInfo {
+            slot: 0,
+            backend: "kwin".into(),
+            mode: (1920, 1080, 60),
+            state: state.into(),
+            expires_in_ms: None,
+            sessions: 0,
+            client: None,
+            group: 1,
+            display_index: 0,
+            position: (0, 0),
+            scale: 1.0,
+            identity_slot: Some(slot),
+            topology: "exclusive".into(),
+        };
+        let rows = [
+            row("active", 1),
+            row("pinned", 2),
+            row("pinned", 3),
+            row("pinned", 4),
+            row("lingering", 5),
+        ];
+        let device_of = |slot: Option<u32>| match slot {
+            Some(1..=3) => Some("aa".to_string()),
+            Some(_) => Some("bb".to_string()),
+            None => None,
+        };
+        assert_eq!(held_against(&rows, device_of, Some("aa")), 2);
+        assert_eq!(held_against(&rows, device_of, Some("bb")), 3);
+        assert_eq!(held_against(&rows, device_of, None), 4);
+    }
+
     /// A further screen is held to the first screen's mode rules before any display is made.
     #[test]
     fn a_further_screen_asks_a_mode_the_first_would_get() {
@@ -1064,6 +1115,7 @@ mod tests {
                 screen: None,
                 topology: None,
                 client_fp: Some([3; 32]),
+                screen_of: None,
                 client_hdr: None,
                 display_mm: None,
                 hdr: false,
