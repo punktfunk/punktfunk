@@ -231,16 +231,20 @@ pub(crate) fn is_steam_launch(cmd: &str) -> bool {
 /// window never reaches the composite. Either way the stream keeps the splash.
 pub(super) const GDK_X11: (&str, &str) = ("GDK_BACKEND", "x11");
 
+/// Pins Qt to gamescope's Xwayland. A Qt flatpak takes the Wayland socket it is given, and its
+/// window there never reaches the composite.
+const QT_X11: (&str, &str) = ("QT_QPA_PLATFORM", "xcb");
+
 /// Points a flatpak at gamescope's socket under a `wayland-` name. Flatpak reads an unset
 /// `WAYLAND_DISPLAY` as `wayland-0`, the desktop's; from 1.19 it reads any other name that way too.
 pub(super) const FLATPAK_WAYLAND: &str = "ln -sfn \"$GAMESCOPE_WAYLAND_DISPLAY\" \
     \"$XDG_RUNTIME_DIR/wayland-$GAMESCOPE_WAYLAND_DISPLAY\" 2>/dev/null; \
     export WAYLAND_DISPLAY=\"wayland-$GAMESCOPE_WAYLAND_DISPLAY\"; ";
 
-/// `cmd` with gamescope's Wayland socket ([`FLATPAK_WAYLAND`]), `--socket=x11` and [`GDK_X11`]
-/// on its `flatpak run`; `None` when it runs no flatpak. Flatpak withholds X11 from a
+/// `cmd` with gamescope's Wayland socket ([`FLATPAK_WAYLAND`]), `--socket=x11`, [`GDK_X11`] and
+/// [`QT_X11`] on its `flatpak run`; `None` when it runs no flatpak. Flatpak withholds X11 from a
 /// `fallback-x11` app once any Wayland socket is there, and drops `GDK_BACKEND` from the caller's
-/// env, so the pin rides `--env`.
+/// env, so the pins ride `--env`.
 ///
 /// Every other launch keeps `WAYLAND_DISPLAY` unset, as gamescope does: pressure-vessel rewrites
 /// any value to `wayland-0`, which Proton's Wayland switch and the WSI layer both act on.
@@ -256,10 +260,12 @@ pub(super) fn shape_flatpak_command(cmd: &str) -> Option<String> {
     // `run` is a subslice of `cmd`, so its end is a char boundary of `cmd`.
     let at = run.as_ptr() as usize - cmd.as_ptr() as usize + run.len();
     Some(format!(
-        "{FLATPAK_WAYLAND}{} --socket=x11 --env={}={}{}",
+        "{FLATPAK_WAYLAND}{} --socket=x11 --env={}={} --env={}={}{}",
         &cmd[..at],
         GDK_X11.0,
         GDK_X11.1,
+        QT_X11.0,
+        QT_X11.1,
         &cmd[at..]
     ))
 }
@@ -541,7 +547,7 @@ mod tests {
     fn only_flatpak_gets_gamescopes_wayland_socket() {
         let shaped = |cmd| shape_flatpak_command(cmd);
         let socket = FLATPAK_WAYLAND;
-        let gdk = "--env=GDK_BACKEND=x11";
+        let pins = "--env=GDK_BACKEND=x11 --env=QT_QPA_PLATFORM=xcb";
         assert_eq!(shaped("steam -gamepadui steam://rungameid/1145350"), None);
         assert_eq!(shaped("lutris lutris:rungameid/42"), None);
         assert_eq!(shaped("flatpak-spawn --host mygame"), None);
@@ -549,14 +555,14 @@ mod tests {
         assert_eq!(
             shaped("flatpak run com.heroicgameslauncher.hgl"),
             Some(format!(
-                "{socket}flatpak run --socket=x11 {gdk} com.heroicgameslauncher.hgl"
+                "{socket}flatpak run --socket=x11 {pins} com.heroicgameslauncher.hgl"
             ))
         );
         // The export reaches the whole compound command, not only its first word.
         assert_eq!(
             shaped("cd '/mnt/games' && 'flatpak' 'run' 'net.rpcs3.RPCS3' '--no-gui'"),
             Some(format!(
-                "{socket}cd '/mnt/games' && 'flatpak' 'run' --socket=x11 {gdk} \
+                "{socket}cd '/mnt/games' && 'flatpak' 'run' --socket=x11 {pins} \
                  'net.rpcs3.RPCS3' '--no-gui'"
             ))
         );
@@ -564,7 +570,7 @@ mod tests {
         assert_eq!(
             shaped("/usr/bin/flatpak --user run --branch=stable org.xonotic.Xonotic"),
             Some(format!(
-                "{socket}/usr/bin/flatpak --user run --socket=x11 {gdk} \
+                "{socket}/usr/bin/flatpak --user run --socket=x11 {pins} \
                  --branch=stable org.xonotic.Xonotic"
             ))
         );
