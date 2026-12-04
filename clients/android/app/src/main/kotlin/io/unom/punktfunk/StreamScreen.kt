@@ -713,10 +713,11 @@ fun StreamScreen(
         val panel = (rootSize.height - s.hingePx).coerceAtLeast(1)
         return (h.toLong() * s.videoPx / panel).toInt().coerceIn(0, h)
     }
-    fun upperFrame(): VideoFrame =
-        videoFrame().let { if (spanned) VideoFrame(it.fit, it.width, it.height, 0, splitRow()) else it }
-    fun lowerFrame(): VideoFrame =
-        videoFrame().let { val top = splitRow(); VideoFrame(it.fit, it.width, it.height, top, it.height - top) }
+    // A fold's two halves share this window and its touch surface, so a pointer pressed in one
+    // and dragged over the other maps through that half. A second display's halves do not.
+    fun halves() = spannedHalves(videoFrame(), splitRow(), split?.takeIf { companionDisplay == null }, rootSize.height)
+    fun upperFrame(): VideoFrame = if (spanned) halves().first else videoFrame()
+    fun lowerFrame(): VideoFrame = halves().second
     // One pen lane per session, whichever box the pen is over (design/pen-tablet-input.md §7),
     // against a HOST_CAP_PEN host with the POINTER grant. Its heartbeat keeps a still stroke
     // alive; cancelling it lifts the pen.

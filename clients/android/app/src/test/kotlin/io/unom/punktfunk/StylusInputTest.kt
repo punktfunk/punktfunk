@@ -11,9 +11,11 @@ import android.view.MotionEvent.ACTION_MOVE
 import android.view.MotionEvent.ACTION_UP
 import android.view.View
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,6 +29,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import io.unom.punktfunk.kit.VideoFit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -304,6 +307,22 @@ class StylusInputTest {
         elapse(300)
         assertTrue(states().none { it == 0 })
         assertEquals(3, states().last())
+    }
+
+    /** A fold's two halves of one picture, 1200 px each: a stroke from the upper one goes on below. */
+    @Test
+    fun aStrokeCarriesOnPastTheHinge() {
+        val (upper, lower) = spannedHalves(VideoFrame(VideoFit.FIT, 1080, 2400), 1200, FoldSplit(1200, 0), 2400)
+        compose {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().height(400.dp).pointerInput(stylus) { streamStylus(stylus) { upper } })
+                Box(Modifier.fillMaxWidth().height(400.dp).pointerInput(stylus) { streamStylus(stylus) { lower } })
+            }
+        }
+        send(ACTION_DOWN, Ptr(0, MotionEvent.TOOL_TYPE_STYLUS, 500f, 1000f, 0.5f))
+        send(ACTION_MOVE, Ptr(0, MotionEvent.TOOL_TYPE_STYLUS, 500f, 1800f, 0.5f))
+        assertEquals(3, states().last())
+        assertEquals(1800f / 2399, sent.last()[3], 1e-3f)
     }
 
     @Test

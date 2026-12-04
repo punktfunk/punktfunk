@@ -272,10 +272,13 @@ internal class StylusStream(
         if (buttons and MotionEvent.BUTTON_STYLUS_SECONDARY != 0) state += PEN_BARREL2
         out[off + 0] = state
         out[off + 1] = if (tool == MotionEvent.TOOL_TYPE_ERASER) 1f else 0f
-        // Normalised across the visible frame (a contact on a bar clamps to its edge), in this
-        // layer's coordinates.
-        out[off + 2] = rect.nx(x + origin.first)
-        out[off + 3] = rect.ny(y + origin.second)
+        // Normalised across the frame through the half the point is over (a contact on a bar
+        // clamps to its edge), in this layer's coordinates.
+        val lx = x + origin.first
+        val ly = y + origin.second
+        val m = rect.forY(ly)
+        out[off + 2] = m.nx(lx)
+        out[off + 3] = m.ny(ly)
         out[off + 4] = if (touching) pressure.coerceIn(0f, 1f) else 0f
         out[off + 5] = if (touching) 0f else wireDistance(distance, dist?.min ?: 0f, dist?.range ?: 0f)
         out[off + 6] = if (tilted) Math.toDegrees(tiltRad.toDouble()).toFloat().coerceIn(0f, 90f) else -1f
