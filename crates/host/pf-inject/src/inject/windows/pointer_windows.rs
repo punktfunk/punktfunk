@@ -1,5 +1,5 @@
-//! Windows synthetic-pointer injection (`design/pen-tablet-input.md`): a per-session
-//! `PT_PEN` device with the pen plane's full fidelity — pressure (Windows 0..1024),
+//! Windows synthetic-pointer injection (`design/pen-tablet-input.md`): a `PT_PEN` device that
+//! sessions take in turn, with the pen plane's full fidelity — pressure (Windows 0..1024),
 //! polar tilt → tiltX/tiltY, barrel roll on `rotation` (0..359), barrel button, eraser
 //! (`PEN_FLAG_INVERTED`/`ERASER`), hover — plus a `PT_TOUCH` device for wire touches
 //! (`SendInput` touch is a no-op).
@@ -209,7 +209,13 @@ struct PenShared {
     fail_warned: bool,
 }
 
-/// Per-session virtual pen (Linux uinput tablet sibling — same [`PenTransition`] API).
+/// Pens whose session ended with the pen out of range, for the next session to take. Windows
+/// names each new device by a rising instance number, and GTK apps such as GIMP key a pen's
+/// settings on that name, so a new device per session reads as a new pen. Windows removes them
+/// at process exit.
+static IDLE_PENS: Mutex<Vec<Arc<Mutex<PenShared>>>> = Mutex::new(Vec::new());
+
+/// A session's virtual pen (Linux uinput tablet sibling — same [`PenTransition`] API).
 /// Wire barrel button 2 has no Windows equivalent (one barrel + eraser) and is ignored.
 pub struct VirtualPen {
     shared: Arc<Mutex<PenShared>>,
@@ -218,15 +224,27 @@ pub struct VirtualPen {
 }
 
 impl VirtualPen {
+    /// Takes the pen an earlier session returned, else creates one.
     pub fn create() -> Result<VirtualPen> {
-        // SAFETY: FFI create with by-value args; the handle's sole owner becomes `Device`.
-        let dev = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
-            .context("CreateSyntheticPointerDevice(PT_PEN) — needs Windows 10 1809+")?;
-        let shared = Arc::new(Mutex::new(PenShared {
-            dev: Device(dev),
-            state: PenState::default(),
-            fail_warned: false,
-        }));
+        let idle = IDLE_PENS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        let reused = idle.is_some();
+        let shared = match idle {
+            Some(shared) => shared,
+            None => {
+                // SAFETY: FFI create with by-value args; the handle's sole owner becomes `Device`.
+                let dev =
+                    unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
+                        .context("CreateSyntheticPointerDevice(PT_PEN) — needs Windows 10 1809+")?;
+                Arc::new(Mutex::new(PenShared {
+                    dev: Device(dev),
+                    state: PenState::default(),
+                    fail_warned: false,
+                }))
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
         // Re-assert the last frame while in range so a still pen never hovers out. Out of range
         // the thread sleeps until a batch brings the pen in. It writes only after a full period,
@@ -268,7 +286,10 @@ impl VirtualPen {
                 })
                 .context("spawn pen refresh thread")?
         };
-        tracing::info!("virtual pen created (Windows synthetic pointer, PT_PEN)");
+        tracing::info!(
+            reused,
+            "virtual pen created (Windows synthetic pointer, PT_PEN)"
+        );
         Ok(VirtualPen {
             shared,
             stop,
@@ -302,7 +323,18 @@ impl Drop for VirtualPen {
             h.thread().unpark();
             let _ = h.join();
         }
-        // The device dies with `shared`. The session's pen sink lifts the pen before this runs.
+        // The session's pen sink lifts the pen first. A pen out of range whose last frame landed
+        // goes back for the next session; any other dies with `shared`.
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.state.in_range || guard.fail_warned {
+            return;
+        }
+        guard.state = PenState::default();
+        drop(guard);
+        IDLE_PENS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(&self.shared));
     }
 }
 
@@ -607,5 +639,30 @@ fn inject_touch_frame(sh: &mut TouchShared, edge: Option<(u32, POINTER_FLAGS)>) 
         }
     } else {
         sh.fail_warned = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that ends out of range hands its device to the next one; a pen left in range
+    /// is not reused. One test, because the pool is shared across the process.
+    #[test]
+    #[ignore = "needs an interactive desktop (CreateSyntheticPointerDevice)"]
+    fn a_finished_sessions_pen_is_the_next_sessions_pen() {
+        let first = VirtualPen::create().expect("create");
+        let kept = Arc::clone(&first.shared);
+        drop(first);
+        let second = VirtualPen::create().expect("create");
+        assert!(Arc::ptr_eq(&kept, &second.shared), "the idle pen is taken");
+        second.shared.lock().unwrap().state.in_range = true;
+        let held = Arc::clone(&second.shared);
+        drop(second);
+        let third = VirtualPen::create().expect("create");
+        assert!(
+            !Arc::ptr_eq(&held, &third.shared),
+            "a pen left in range is not reused"
+        );
     }
 }
