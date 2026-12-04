@@ -634,6 +634,9 @@ install -Dm0755 packaging/linux/punktfunk-scripting-apparmor-confined \
   %{buildroot}%{_prefix}/lib/punktfunk-scripting/apparmor-confined
 install -Dm0755 packaging/linux/punktfunk-scripting-apparmor-confined \
   %{buildroot}%{_prefix}/lib/punktfunk-scripting/apparmor-confined-seat
+# Lets the runner's pasta enter its own SELinux domain under no_new_privs. See the file's header.
+install -Dm0644 packaging/linux/selinux/punktfunk-pasta-nnp.cil \
+  %{buildroot}%{_datadir}/punktfunk-scripting/selinux/punktfunk-pasta-nnp.cil
 %endif
 
 %if %{with web} || %{with scripting}
@@ -805,6 +808,8 @@ install -Dm0755 "$(command -v bun)" %{buildroot}%{_libexecdir}/punktfunk-bun/bun
 %dir %{_prefix}/lib/punktfunk-scripting
 %{_prefix}/lib/punktfunk-scripting/apparmor-confined
 %{_prefix}/lib/punktfunk-scripting/apparmor-confined-seat
+%dir %{_datadir}/punktfunk-scripting/selinux
+%{_datadir}/punktfunk-scripting/selinux/punktfunk-pasta-nnp.cil
 %endif
 
 %if %{with web} || %{with scripting}
@@ -893,6 +898,10 @@ fi
 if command -v apparmor_parser >/dev/null 2>&1 && aa-enabled --quiet 2>/dev/null; then
     apparmor_parser -r -T -W %{_sysconfdir}/apparmor.d/punktfunk-scripting || :
 fi
+# pasta's SELinux domain under the runner's no_new_privs. Keyed on the module name, like post-install.
+if command -v semodule >/dev/null 2>&1 && ! semodule -l 2>/dev/null | grep -qx punktfunk-pasta-nnp; then
+    semodule -i %{_datadir}/punktfunk-scripting/selinux/punktfunk-pasta-nnp.cil || :
+fi
 echo "punktfunk-scripting installed and enabled for all users."
 echo "It runs your automation — game-library sources, scripts in"
 echo "    ~/.config/punktfunk/scripts/  (loose .ts/.js files)"
@@ -900,6 +909,12 @@ echo "and plugins under ~/.config/punktfunk/plugins/."
 echo "It starts with your next login; start it now with:"
 echo "    systemctl --user start punktfunk-scripting"
 echo "Don't want it? systemctl --user mask punktfunk-scripting"
+
+%postun scripting
+# An erase ($1 is 0), not an upgrade, takes the runner's SELinux module with it.
+if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then
+    semodule -r punktfunk-pasta-nnp >/dev/null 2>&1 || :
+fi
 %endif
 
 %changelog
