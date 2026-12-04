@@ -11,7 +11,9 @@ plugins {
 
 android {
     namespace = "io.unom.punktfunk"
-    compileSdk = 37 // Android 17 — the minCompileSdk core-ktx declares.
+    // Android 17 QPR (37.1): the floor Compose 1.13 declares.
+    compileSdk = 37
+    compileSdkMinor = 1
     // The NDK whose llvm-strip strips the packaged .so. Unset, AGP looks for its own default
     // NDK and packages the library unstripped when that one is not installed.
     ndkVersion = providers.gradleProperty("punktfunk.ndkVersion").get()
@@ -118,7 +120,7 @@ androidComponents {
 dependencies {
     implementation(project(":kit"))
 
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.19.1")

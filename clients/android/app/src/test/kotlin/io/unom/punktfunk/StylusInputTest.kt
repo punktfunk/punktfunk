@@ -160,6 +160,15 @@ class StylusInputTest {
     }
 
     @Test
+    fun aStillPenPressingHarderSendsTheNewPressure() {
+        compose()
+        hoverThenTouch(200f)
+        send(ACTION_MOVE, pen(210f, 0.9f))
+        assertEquals(3, states().last())
+        assertEquals(0.9f, sent.last()[4])
+    }
+
+    @Test
     fun aLiftNoHoverClaimsLeavesRangeAfterTheGrace() {
         compose()
         hoverThenTouch(200f)

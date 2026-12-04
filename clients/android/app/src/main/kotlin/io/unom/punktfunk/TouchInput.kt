@@ -285,7 +285,7 @@ internal suspend fun PointerInputScope.streamTouchInput(
         var upTime = down.uptimeMillis
         try {
             while (true) {
-                // A still finger raises no event, so the long press is a timeout: while one finger
+                // A still finger may raise no event, so the long press is a timeout: while one finger
                 // is down and nothing has moved, wait at most until the hold time; running out
                 // means "held still that long" and picks up the drag.
                 val ev = if (g.awaitingLongPress()) {
