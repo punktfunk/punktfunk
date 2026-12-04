@@ -28,6 +28,17 @@ final class PencilStateTests: XCTestCase {
         XCTAssertFalse(pen.graceOver(at: 20))
     }
 
+    /// A hover while the Pencil touches leaves the stroke alone.
+    func testAHoverDuringContactIsIgnored() {
+        var pen = PencilState()
+        XCTAssertTrue(pen.hover())
+        pen.contact()
+        XCTAssertFalse(pen.hover())
+        XCTAssertTrue(pen.touching)
+        XCTAssertEqual(
+            pen.stateBits, UInt8(PUNKTFUNK_PEN_IN_RANGE) | UInt8(PUNKTFUNK_PEN_TOUCHING))
+    }
+
     /// A hover that ended, or range a lift left unclaimed, reads as ended; a live hover does not.
     func testAHoverThatEndedReadsAsEnded() {
         var pen = PencilState()

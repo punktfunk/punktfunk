@@ -58,11 +58,16 @@ struct PencilState {
         unclaimedSince = sawHover ? now : nil
     }
 
-    mutating func hover() {
+    /// A hover takes range and returns true. While the Pencil touches, a hover changes nothing
+    /// and returns false: UIKit can send one hover just before a contact ends, at the spot the
+    /// Pencil hovered before the contact began.
+    @discardableResult
+    mutating func hover() -> Bool {
+        guard !touching else { return false }
         sawHover = true
         inRange = true
-        touching = false
         unclaimedSince = nil
+        return true
     }
 
     /// This device has hovered, and no hover holds range now. Read at a contact, it says the
@@ -180,11 +185,12 @@ final class PencilStream: NSObject {
     // MARK: - Hover path (the view's Pencil-only hover recognizer)
 
     /// The recognizer admits `.pencil` only, so every event is the Pencil. `zOffset` is just
-    /// the distance: it never decides whose hover this is.
+    /// the distance: it never decides whose hover this is. A hover while the Pencil touches
+    /// sends nothing; the contact's own end lifts the tip.
     func hover(_ r: UIHoverGestureRecognizer, in view: UIView) {
         switch r.state {
         case .began, .changed:
-            state.hover()
+            guard state.hover() else { return }
             guard let (x, y) = videoNorm?(r.location(in: view)) else { return }
             var s = PencilStream.idleSample()
             s.state = state.stateBits
