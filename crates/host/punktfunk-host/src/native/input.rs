@@ -1543,10 +1543,11 @@ impl InputLoop {
 
     /// A grant withdrawn mid-session filters that class's releases from here on: let go of
     /// what it holds now, or a key, button or stick stays down for the session. A regained
-    /// gamepad grant opens the seq gate. The held set first follows a moved route. Pads are
-    /// marked gamepad-only without the pointer grant or while another user's session holds
-    /// the desk. Runs before the first input and on every wake, so a session builds marked
-    /// pads from the start and rebuilds them when the desk changes hands.
+    /// gamepad or pointer grant opens that class's seq gates: the client stamps seqs while its
+    /// sends are filtered. The held set first follows a moved route. Pads are marked
+    /// gamepad-only without the pointer grant or while another user's session holds the desk.
+    /// Runs before the first input and on every wake, so a session builds marked pads from the
+    /// start and rebuilds them when the desk changes hands.
     fn on_grants(&mut self) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
         let now_granted = self.grants.load(Ordering::Relaxed);
@@ -1555,6 +1556,10 @@ impl InputLoop {
         self.granted = now_granted;
         if gained & GRANT_GAMEPAD != 0 {
             self.wire.forget_seqs();
+        }
+        if gained & GRANT_POINTER != 0 {
+            self.pen.sink.restart();
+            self.touchpad.restart();
         }
         self.held.follow_route();
         if lost != 0 {

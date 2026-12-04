@@ -97,6 +97,14 @@ impl<D: PadDevice> TouchpadSink<D> {
         self.tracker.is_active()
     }
 
+    /// Opens the seq gate of an idle sink: the next frame applies whatever its `seq`. A sink
+    /// that took a frame since the grant returned already follows the client.
+    pub(crate) fn restart(&mut self) {
+        if !self.active() {
+            self.tracker = TouchpadTracker::default();
+        }
+    }
+
     pub(crate) fn check_timeout(&mut self) {
         self.check_timeout_at(Instant::now());
     }
@@ -250,6 +258,30 @@ mod tests {
         let n = applied(&s).len();
         s.force_release();
         assert_eq!(applied(&s).len(), n, "nothing left to lift");
+    }
+
+    /// A live contact stays down through a restart. Once the timeout lifts it, a restart lets a
+    /// frame from half the seq space ahead through.
+    #[test]
+    fn a_restart_takes_a_frame_from_half_the_seq_space_ahead() {
+        let mut s = sink(false);
+        let t0 = Instant::now();
+        s.apply_at(&frame(0, &[finger(0)]), t0);
+        s.restart();
+        assert!(s.active(), "a live contact stays down");
+        assert_eq!(applied(&s).len(), 1);
+        s.check_timeout_at(t0 + Duration::from_secs(1));
+        assert_eq!(applied(&s).len(), 2, "the grant's gap lifts it");
+        s.apply(&frame(0x8000, &[finger(5)]));
+        assert_eq!(applied(&s).len(), 2, "reads as stale");
+        s.restart();
+        s.apply(&frame(0x8000, &[finger(5)]));
+        let pad = frame(0x8000, &[finger(5)]).to_pad();
+        assert_eq!(
+            applied(&s).last().unwrap().contacts()[0].x,
+            pad.contacts()[0].x
+        );
+        assert!(s.active());
     }
 
     /// The backend sees the doubted finger, then the lift, and never a contact that is not

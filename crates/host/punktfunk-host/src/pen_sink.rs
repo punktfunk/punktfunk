@@ -75,6 +75,14 @@ impl PenSink {
         self.tracker.is_active()
     }
 
+    /// Opens the seq gate of an idle sink: the next batch applies whatever its `seq`. A sink
+    /// that took a batch since the grant returned already follows the client.
+    pub(crate) fn restart(&mut self) {
+        if !self.active() {
+            self.tracker = PenTracker::default();
+        }
+    }
+
     fn flush(&mut self) {
         if let Some(dev) = self.dev.as_mut() {
             dev.apply_batch(&self.out);
@@ -104,5 +112,25 @@ mod tests {
         s.apply(&PenBatch::new(0, &[tip]));
         assert!(s.dev.is_none() && !s.create_failed, "no create was tried");
         assert!(!s.active(), "the batch drops");
+    }
+
+    /// A pen in range keeps its stroke through a restart. Once lifted, a restart lets a batch
+    /// from half the seq space ahead through.
+    #[test]
+    fn a_restart_opens_the_seq_gate_of_an_idle_pen() {
+        let mut s = PenSink::new(false);
+        let mut out = Vec::new();
+        let hover = PenSample {
+            state: PEN_IN_RANGE,
+            ..Default::default()
+        };
+        s.tracker.apply(&PenBatch::new(10, &[hover]), &mut out);
+        s.restart();
+        assert!(s.active(), "a pen in range keeps its stroke");
+        s.force_release();
+        s.restart();
+        let ahead = PenBatch::new(10u16.wrapping_add(0x8000), &[hover]);
+        s.tracker.apply(&ahead, &mut out);
+        assert!(s.active(), "the batch applies");
     }
 }
