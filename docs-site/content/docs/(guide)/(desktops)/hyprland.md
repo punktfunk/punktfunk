@@ -34,8 +34,10 @@ Nothing is required: the host finds Hyprland on every connect.
 Don't set `PUNKTFUNK_COMPOSITOR`: a pin turns off detection and session following. Every other
 option is in [Configuration](/docs/configuration).
 
-The host adds its picker to `~/.config/hypr/xdph.conf` and restarts xdph when that changes. A
-picker you configured there still runs for every share the host didn't ask for.
+The host leaves `~/.config/hypr/xdph.conf` alone while it captures Hyprland directly. When it
+falls back to xdph (a software encoder, or a Hyprland it can't capture directly), it adds its
+picker there and restarts xdph. A picker you configured there still runs for every share the
+host didn't ask for, and comes back when the host stops.
 
 ## Start the host
 

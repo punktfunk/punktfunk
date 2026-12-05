@@ -34,8 +34,9 @@ Nothing is required: the host finds sway on every connect, so you don't export `
 Don't set `PUNKTFUNK_COMPOSITOR`: a pin turns off detection and session following. Every other
 option is in [Configuration](/docs/configuration).
 
-The host writes its own chooser into `~/.config/xdg-desktop-portal-wlr/config` and restarts xdpw
-when that changes. When the host stops, it puts your previous chooser back.
+The host leaves `~/.config/xdg-desktop-portal-wlr/config` alone while it captures the compositor
+directly. When it falls back to xdpw, it writes its own chooser there and restarts xdpw. When the
+host stops, it puts your previous chooser back.
 
 ## Start the host
 

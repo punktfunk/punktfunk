@@ -285,7 +285,16 @@ pub struct VirtualOutputOpts {
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
     pub direct: Option<DirectOutput>,
+    /// The cast that gives a node-less output its node when direct capture refuses.
+    pub deferred_cast: Option<DeferredCast>,
 }
+
+/// A ScreenCast started on request: its PipeWire node, remote fd and closer. The host steers
+/// Hyprland's and sway's portals through the user's config, so they start only when direct
+/// capture refuses.
+#[cfg(target_os = "linux")]
+pub type DeferredCast =
+    Box<dyn FnOnce() -> Result<(u32, Option<std::os::fd::OwnedFd>, Box<dyn Send>)> + Send>;
 
 /// A virtual output with no PipeWire node (`node_id` 0, no remote) that direct capture could
 /// not open. Retrying cannot help: the backend has nothing else to offer.
@@ -319,7 +328,7 @@ impl std::fmt::Display for SharedCaptureTaken {
 /// encoder imports) and hands the keepalive back for it. `want_hdr` there needs the output lit
 /// in BT.2020 PQ; on the node, a [`Producer::Gamescope`]. `policy` is the node's zero-copy
 /// facts, resolved only when it opens: the encoder's modifier probe is not free. An output
-/// with no node fails here as [`NoPipeWireNode`].
+/// with no node starts its [`DeferredCast`], or fails here as [`NoPipeWireNode`].
 #[cfg(target_os = "linux")]
 pub fn open_virtual_output(
     remote_fd: Option<std::os::fd::OwnedFd>,
@@ -359,6 +368,14 @@ pub fn open_virtual_output(
             }
         }
     }
+    let (remote_fd, node_id, keepalive) = match opts.deferred_cast.take() {
+        Some(start) if node_id == 0 && remote_fd.is_none() => {
+            let (node_id, fd, cast) = start()?;
+            // A tuple drops in field order: the cast closes before the output goes.
+            (fd, node_id, Box::new((cast, keepalive)) as Box<dyn Send>)
+        }
+        _ => (remote_fd, node_id, keepalive),
+    };
     if node_id == 0 && remote_fd.is_none() {
         return Err(refused.context(NoPipeWireNode));
     }
@@ -434,4 +451,41 @@ pub fn open_idd_push(
 ) -> std::result::Result<Box<dyn Capturer>, (anyhow::Error, Box<dyn Send>)> {
     crate::windows::idd_push::IddPushCapturer::open(target, preferred, keepalive, opts)
         .map(|c| Box::new(c) as Box<dyn Capturer>)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn open(deferred_cast: Option<DeferredCast>) -> anyhow::Error {
+        let opts = VirtualOutputOpts {
+            deferred_cast,
+            ..Default::default()
+        };
+        let opened =
+            open_virtual_output(None, 0, None, Box::new(()), opts, ZeroCopyPolicy::default);
+        opened
+            .err()
+            .expect("a node-less output with no working cast opens nothing")
+    }
+
+    /// Without zero-copy there is no direct capture: a node-less output starts its deferred
+    /// cast, and fails as [`NoPipeWireNode`] only without one.
+    #[test]
+    fn a_node_less_output_starts_its_deferred_cast() {
+        let started = Arc::new(AtomicBool::new(false));
+        let flag = started.clone();
+        let start: DeferredCast = Box::new(move || {
+            flag.store(true, Ordering::SeqCst);
+            anyhow::bail!("scripted: the portal refused")
+        });
+        let e = open(Some(start));
+        assert!(started.load(Ordering::SeqCst), "the cast started");
+        assert!(e.downcast_ref::<NoPipeWireNode>().is_none(), "{e:#}");
+
+        let e = open(None);
+        assert!(e.downcast_ref::<NoPipeWireNode>().is_some(), "{e:#}");
+    }
 }

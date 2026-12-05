@@ -44,7 +44,7 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
 #[path = "vdisplay/backend.rs"]
 pub(crate) mod backend;
 #[cfg(target_os = "linux")]
-pub use backend::SessionCastParts;
+pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 pub use backend::{
     DisplayOwnership, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
 };

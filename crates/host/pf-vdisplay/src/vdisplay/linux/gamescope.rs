@@ -237,7 +237,7 @@ impl VirtualDisplay for GamescopeDisplay {
         self.ownership() == DisplayOwnership::Spawned
     }
 
-    fn kept_display_alive(&mut self, node_id: u32) -> bool {
+    fn kept_display_alive(&mut self, node_id: u32, _output_name: Option<&str>) -> bool {
         // Nested gamescope dies with its game. `false` makes the registry recreate instead of a ~10 s
         // first-frame retry on a dead node.
         gamescope_node_present(node_id)
@@ -280,8 +280,9 @@ impl VirtualDisplay for GamescopeDisplay {
         &mut self,
         _name: &str,
         node_id: u32,
-    ) -> Result<Option<crate::backend::SessionCastParts>> {
-        Ok(Some((node_id, None, Box::new(()))))
+    ) -> Result<Option<crate::backend::SessionCast>> {
+        let cast = (node_id, None, Box::new(()) as Box<dyn Send>);
+        Ok(Some(crate::backend::SessionCast::Live(cast)))
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
@@ -497,6 +498,7 @@ fn attach_output(node_id: u32, mode: Mode, own: bool) -> VirtualOutput {
         input_output: None,
         seat: None,
         pid: None,
+        deferred_cast: None,
     }
 }
 
@@ -661,6 +663,7 @@ fn managed_output(node_id: u32, mode: Mode) -> VirtualOutput {
         input_output: None,
         seat: None,
         pid: None,
+        deferred_cast: None,
     }
 }
 
@@ -1278,6 +1281,7 @@ pub(crate) fn stream_existing_output(
         // the node either way — nothing to report.
         cursor_mode: None,
         keepalive: Box::new(()),
+        deferred: None,
     })
 }
 

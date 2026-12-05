@@ -2,6 +2,8 @@
 //! its source from a per-user file: Hyprland (xdph's custom picker) and
 //! wlroots (xdpw's chooser). Neither has a headless source-selection API.
 //!
+//! Backends hand the cast out [`deferred`]: it starts only when the capture cannot read the
+//! output directly, so the portal's picker key stays out of the user's config until then.
 //! [`cast`] writes the file, runs the handshake under [`SELECTION_LOCK`] and
 //! removes the file when the handshake is over. The returned [`StopGuard`]
 //! closes the ScreenCast session. Every cast is registered under its output, so
@@ -135,15 +137,10 @@ fn hold(output: &str, closer: Closer) -> StopGuard {
     StopGuard(id)
 }
 
-/// Point `sel`'s portal at `output` and run the ScreenCast handshake. The
-/// cursor mode is the one negotiated against what the portal advertises;
-/// `hw_cursor` is only the request. The cast is registered under `output` for
-/// [`stop_casts`].
-pub(crate) fn cast(
-    sel: &Selector,
-    output: &str,
-    hw_cursor: bool,
-) -> Result<(OwnedFd, u32, Mode, StopGuard)> {
+/// Point `sel`'s portal at `output` and run the ScreenCast handshake, asking for an
+/// `Embedded` cursor. The returned mode is what the portal granted. The cast is registered
+/// under `output` for [`stop_casts`].
+fn cast(sel: &Selector, output: &str) -> Result<(OwnedFd, u32, Mode, StopGuard)> {
     let _lock = SELECTION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     (sel.ensure_config)()?;
     let path = (sel.file)();
@@ -158,7 +155,7 @@ pub(crate) fn cast(
     let portal = sel.portal;
     std::thread::Builder::new()
         .name(sel.thread.into())
-        .spawn(move || portal_thread(portal, setup_tx, closed_tx, stop_thread, hw_cursor))
+        .spawn(move || portal_thread(portal, setup_tx, closed_tx, stop_thread))
         .with_context(|| format!("spawn {portal} portal thread"))?;
     // Built before the wait so every error arm sets `stop`: the thread's send can
     // land after `recv_timeout` gives up, then park forever on a live ScreenCast.
@@ -174,20 +171,34 @@ pub(crate) fn cast(
     }
 }
 
-/// Stream a head the compositor already has. The keepalive stops the cast only;
-/// the head is the compositor's, not ours.
-pub(crate) fn stream_existing_output(
-    sel: &Selector,
-    connector: &str,
-    hw_cursor: bool,
-) -> Result<crate::mirror::MirrorStream> {
-    let (fd, node_id, cursor_mode, stop) = cast(sel, connector, hw_cursor)?;
-    Ok(crate::mirror::MirrorStream {
-        node_id,
-        remote_fd: Some(fd),
-        cursor_mode: Some(cursor_mode),
-        keepalive: Box::new(stop),
+/// A [`cast`] of `output` that runs when the capture asks for it. It asks for `Embedded`, the
+/// cursor mode its backend reports before any cast starts.
+pub(crate) fn deferred(sel: &'static Selector, output: &str) -> crate::DeferredCast {
+    let output = output.to_string();
+    Box::new(move || {
+        let (fd, node_id, cursor_mode, stop) = cast(sel, &output)?;
+        tracing::info!(
+            portal = sel.portal, %output, node_id, cursor = cursor_mode.name(),
+            "ScreenCast portal started"
+        );
+        Ok((node_id, Some(fd), Box::new(stop) as Box<dyn Send>))
     })
+}
+
+/// Stream a head the compositor already has, its cast [`deferred`]. The head is the
+/// compositor's, not ours.
+pub(crate) fn stream_existing_output(
+    sel: &'static Selector,
+    connector: &str,
+) -> crate::mirror::MirrorStream {
+    crate::mirror::MirrorStream {
+        node_id: 0,
+        remote_fd: None,
+        // Direct capture paints the pointer, and the deferred cast asks for `Embedded`.
+        cursor_mode: Some(Mode::Embedded),
+        keepalive: Box::new(()),
+        deferred: Some(deferred(sel, connector)),
+    }
 }
 
 /// Handshake under [`HANDSHAKE_BUDGET`], report fd + node id + cursor mode, park
@@ -198,7 +209,6 @@ fn portal_thread(
     setup_tx: Sender<Result<(OwnedFd, u32, Mode), String>>,
     closed_tx: Sender<()>,
     stop: Arc<AtomicBool>,
-    hw_cursor: bool,
 ) {
     use ashpd::desktop::screencast::{Screencast, SelectSourcesOptions, SourceType};
     use ashpd::desktop::PersistMode;
@@ -230,7 +240,7 @@ fn portal_thread(
             let steps = async {
                 // Negotiated against what the portal advertises: an unadvertised
                 // mode fails the call. Neither xdph 1.5.0 nor xdpw 0.9.0 advertises Metadata.
-                let cursor_mode = crate::portal_cursor::negotiate(&proxy, hw_cursor, portal).await;
+                let cursor_mode = crate::portal_cursor::negotiate(&proxy, false, portal).await;
                 proxy
                     .select_sources(
                         &session,

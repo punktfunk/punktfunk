@@ -148,11 +148,27 @@ pub struct VirtualOutput {
     /// dies with it, so a kept one is reused only while it lives. `None` for every other backend.
     #[cfg(target_os = "linux")]
     pub pid: Option<u32>,
+    /// The cast the capture starts when it cannot read `output_name` directly. `None`
+    /// wherever the node is already live, or there is none to start.
+    #[cfg(target_os = "linux")]
+    pub deferred_cast: Option<DeferredCast>,
 }
 
 /// PipeWire node, optional remote fd, and the RAII that closes ScreenCast.
 #[cfg(target_os = "linux")]
 pub type SessionCastParts = (u32, Option<OwnedFd>, Box<dyn Send>);
+
+/// A ScreenCast that starts only when the capture asks for it. Hyprland's and sway's portals
+/// are steered through a key in the user's own config, which only this start writes.
+#[cfg(target_os = "linux")]
+pub type DeferredCast = Box<dyn FnOnce() -> Result<SessionCastParts> + Send>;
+
+/// The cast a session gets on an output: running now, or started on the capture's request.
+#[cfg(target_os = "linux")]
+pub enum SessionCast {
+    Live(SessionCastParts),
+    Deferred(DeferredCast),
+}
 
 /// Compositor name a `mode_conflict: join` session casts
 /// ([`VirtualDisplay::join_cast`]). Set once, possibly after `create` returns: Mutter
@@ -191,6 +207,8 @@ impl VirtualOutput {
             seat: None,
             #[cfg(target_os = "linux")]
             pid: None,
+            #[cfg(target_os = "linux")]
+            deferred_cast: None,
         }
     }
 }
@@ -260,15 +278,16 @@ pub trait VirtualDisplay: Send {
     /// Create a virtual output of the given mode. Teardown is RAII: drop the returned
     /// [`VirtualOutput`]'s `keepalive`.
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput>;
-    /// Let the registry take a successful create's session-scoped ScreenCast.
-    /// Hyprland then returns the named head without its portal fd; direct
-    /// callers retain both the fd and cast in their [`VirtualOutput`].
+    /// Let the registry take a successful create's session-scoped cast. niri then returns
+    /// the named output without its cast; direct callers keep the cast on their
+    /// [`VirtualOutput`].
     #[cfg(target_os = "linux")]
     fn set_session_cast_handoff(&mut self, _enabled: bool) {}
-    /// Session-scoped ScreenCast for a named output the registry is lingering.
-    /// Hyprland, sway and niri recast by name; default `None` (the pooled node is already live).
+    /// Session-scoped cast for a named output the registry is lingering. niri casts by
+    /// name; Hyprland and sway defer theirs to the capture. Default `None` (the pooled node
+    /// is already live).
     #[cfg(target_os = "linux")]
-    fn session_cast_for(&mut self, _name: &str) -> Result<Option<SessionCastParts>> {
+    fn session_cast_for(&mut self, _name: &str) -> Result<Option<SessionCast>> {
         let _ = _name;
         Ok(None)
     }
@@ -276,7 +295,7 @@ pub trait VirtualDisplay: Send {
     /// shares it (`mode_conflict: join`). It runs beside the owner's, so neither ends the other.
     /// Default `None`: this backend cannot share, and the registry creates instead.
     #[cfg(target_os = "linux")]
-    fn join_cast(&mut self, _name: &str, _node_id: u32) -> Result<Option<SessionCastParts>> {
+    fn join_cast(&mut self, _name: &str, _node_id: u32) -> Result<Option<SessionCast>> {
         let _ = (_name, _node_id);
         Ok(None)
     }
@@ -360,19 +379,18 @@ pub trait VirtualDisplay: Send {
     fn hw_cursor(&self) -> bool {
         false
     }
-    /// Portal-negotiated ScreenCast cursor mode of the last [`create`](Self::create) — the answer
-    /// to [`set_hw_cursor`](Self::set_hw_cursor), which is only a request.
+    /// ScreenCast cursor mode this backend's capture gets — the answer to
+    /// [`set_hw_cursor`](Self::set_hw_cursor), which is only a request.
     ///
     /// wlr (xdph, xdpw) advertises `Hidden|Embedded`, so a metadata request is served `Embedded`:
     /// the pointer is painted into frames and `SPA_META_Cursor` never arrives. Reading "no overlay"
     /// as "pointer is off the recorded view" is noise there (true on Mutter). See
     /// [`PortalCursorMode::delivers_metadata`](crate::PortalCursorMode::delivers_metadata).
     ///
-    /// `None` (default, and before first `create`) means nothing was negotiated through xdg
-    /// ScreenCast: KWin/Mutter/gamescope/Windows use their own protocols. wlr, Hyprland and
-    /// [`mirror`](crate::open_mirror) report the negotiated mode; niri and Umbriel capture
-    /// directly and always report `Embedded`. A pooled reuse or a join casts again on this
-    /// instance, which sets it again, so the answer is never stale.
+    /// `None` (default) means nothing goes through xdg ScreenCast: KWin/Mutter/gamescope/Windows
+    /// use their own protocols. sway, Hyprland, niri, Umbriel and mango report `Embedded` from
+    /// the start: direct capture paints the pointer, and no cast they fall back to carries
+    /// metadata. [`mirror`](crate::open_mirror) reports its stream's once `create` ran.
     fn last_portal_cursor_mode(&self) -> Option<crate::PortalCursorMode> {
         None
     }
@@ -440,11 +458,13 @@ pub trait VirtualDisplay: Send {
     fn sole_instance(&self) -> bool {
         false
     }
-    /// Is this kept `node_id` still live? Registry checks before reuse; `false` tears it down and
-    /// creates fresh. Default `true` — [`mark_failed`](crate::registry::mark_failed) is the backstop
-    /// if it dies between this check and first frame. Only gamescope overrides (nested session dies
-    /// with the game); KWin/Mutter nodes die with the compositor, already reaped by session-epoch.
-    fn kept_display_alive(&mut self, _node_id: u32) -> bool {
+    /// Is this kept display, `node_id` on the head `output_name`, still live? Registry checks
+    /// before reuse; `false` tears it down and creates fresh. Default `true` —
+    /// [`mark_failed`](crate::registry::mark_failed) is the backstop if it dies between this
+    /// check and first frame. gamescope checks its node (a nested session dies with the game);
+    /// Hyprland and sway check the compositor still lists the head. KWin/Mutter nodes die with
+    /// the compositor, already reaped by session-epoch.
+    fn kept_display_alive(&mut self, _node_id: u32, _output_name: Option<&str>) -> bool {
         true
     }
     /// May the registry hand this acquire a kept display that already matched every generic
