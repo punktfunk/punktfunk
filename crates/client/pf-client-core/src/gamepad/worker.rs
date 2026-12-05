@@ -386,6 +386,17 @@ fn press(reading: &mut PadReading, two_pads: bool, b: sdl3::gamepad::Button) {
     }
 }
 
+/// A two-trackpad Steam pad's stick touch: SDL maps the left as `misc3`, the right as `misc4`.
+/// Other pads put real buttons there, with no wire bit.
+fn stick_touch_bit(two_pads: bool, b: sdl3::gamepad::Button) -> Option<u32> {
+    use sdl3::gamepad::Button;
+    match (two_pads, b) {
+        (true, Button::Misc3) => Some(wire::BTN_LS_TOUCH),
+        (true, Button::Misc4) => Some(wire::BTN_RS_TOUCH),
+        _ => None,
+    }
+}
+
 /// Finger 0 on `touchpad`, −1…1 each, +y down; `None` while it is up.
 fn finger(pad: &sdl3::gamepad::Gamepad, touchpad: u16) -> Option<(f32, f32)> {
     let (mut down, mut x, mut y, mut pressure) = (false, 0.0f32, 0.0f32, 0.0f32);
@@ -1560,13 +1571,18 @@ impl Worker {
         }
     }
 
-    /// A button as a wire bit, or a Steam pad's trackpad click. `None` for a button with no
-    /// wire bit.
+    /// A button as a wire bit, or a Steam pad's trackpad click or stick touch. `None` for a
+    /// button with no wire bit.
     fn pad_input(slot: &Slot, event: &sdl3::event::Event) -> Option<PadInput> {
         use sdl3::event::Event;
-        let button = |button, down| match Self::steam_click_surface(slot, button) {
-            Some(surface) => Some(PadInput::Click { surface, down }),
-            None => button_bit(button).map(|bit| PadInput::Button { bit, down }),
+        let button = |button, down| {
+            if let Some(surface) = Self::steam_click_surface(slot, button) {
+                return Some(PadInput::Click { surface, down });
+            }
+            if let Some(bit) = stick_touch_bit(slot.is_multi_touchpad(), button) {
+                return Some(PadInput::Touch { bit, down });
+            }
+            button_bit(button).map(|bit| PadInput::Button { bit, down })
         };
         match *event {
             Event::GamepadButtonDown { button: b, .. } => button(b, true),
@@ -2080,6 +2096,23 @@ mod slot_tests {
         press(&mut one, false, Button::Misc2);
         assert!(!one.left_pad);
         assert_eq!(one.buttons, wire::BTN_TOUCHPAD | wire::BTN_MISC2);
+    }
+
+    /// A Deck's stick touch reaches the wire; a GameCube pad's `misc3` trigger click does not.
+    #[test]
+    fn only_a_two_pad_misc3_and_misc4_are_stick_touch() {
+        use sdl3::gamepad::Button;
+        assert_eq!(
+            stick_touch_bit(true, Button::Misc3),
+            Some(wire::BTN_LS_TOUCH)
+        );
+        assert_eq!(
+            stick_touch_bit(true, Button::Misc4),
+            Some(wire::BTN_RS_TOUCH)
+        );
+        assert_eq!(stick_touch_bit(true, Button::Misc2), None);
+        assert_eq!(stick_touch_bit(false, Button::Misc3), None);
+        assert_eq!(button_bit(Button::Misc3), None);
     }
 
     #[test]

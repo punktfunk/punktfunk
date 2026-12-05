@@ -180,6 +180,12 @@ pub(super) enum PadInput {
         surface: u8,
         down: bool,
     },
+    /// A thumb on a Steam pad's stick, as its wire bit. A resting thumb is never a shortcut's
+    /// chord partner, so it skips the shortcuts.
+    Touch {
+        bit: u32,
+        down: bool,
+    },
     /// A stick, trigger, touch or motion sample.
     Analog,
 }
@@ -361,7 +367,8 @@ fn is_system(bit: u32) -> bool {
 
 /// Where one transition on a forwarded pad goes. A Guide or Quick Access the local shell keeps
 /// goes to the shell; every other button goes through the shortcuts, which forward what is the
-/// game's. Under the mask or a local Guide nothing reaches the host but what a shortcut sends.
+/// game's. A stick touch goes straight out. Under the mask or a local Guide nothing reaches the
+/// host but what a shortcut sends.
 pub(super) fn route(
     input: PadInput,
     gates: &Gates,
@@ -372,7 +379,14 @@ pub(super) fn route(
     match input {
         PadInput::Analog if !off => vec![Action::Forward],
         PadInput::Click { surface, down } if !off => vec![Action::Click { surface, down }],
-        PadInput::Analog | PadInput::Click { .. } => Vec::new(),
+        PadInput::Touch { bit, down } if !off => {
+            pad.held.retain(|&b| b != bit);
+            if down {
+                pad.held.push(bit);
+            }
+            vec![Action::Wire { bit, down }]
+        }
+        PadInput::Analog | PadInput::Click { .. } | PadInput::Touch { .. } => Vec::new(),
         // The host never saw this Guide go down: its lift only hands the pad back.
         PadInput::Button {
             bit: wire::BTN_GUIDE,
@@ -411,7 +425,8 @@ mod tests {
     use crate::shortcuts::{defaults, Client, Trigger, HOLD, KEY_TAP};
     use wire::{
         BTN_A as A, BTN_B as B, BTN_BACK as SELECT, BTN_GUIDE as GUIDE, BTN_LB as LB,
-        BTN_MISC1 as QAM, BTN_RB as RB, BTN_START as START, BTN_X as X, BTN_Y as Y,
+        BTN_LS_TOUCH as LS_TOUCH, BTN_MISC1 as QAM, BTN_RB as RB, BTN_RS_TOUCH as RS_TOUCH,
+        BTN_START as START, BTN_X as X, BTN_Y as Y,
     };
     use Action::{Forward, Readopt};
 
@@ -453,6 +468,9 @@ mod tests {
     }
     fn click(down: bool) -> PadInput {
         PadInput::Click { surface: 1, down }
+    }
+    fn touch(bit: u32, down: bool) -> PadInput {
+        PadInput::Touch { bit, down }
     }
     fn on(bit: u32) -> Action {
         Action::Wire { bit, down: true }
@@ -754,6 +772,29 @@ mod tests {
                     In(down(SELECT), vec![]),
                     Wait(HOLD, vec![on(GUIDE)]),
                     In(up(SELECT), vec![off(GUIDE)]),
+                ],
+            ),
+            (
+                "a stick touch goes out and never breaks the Select hold",
+                deck(),
+                vec![
+                    In(touch(LS_TOUCH, true), vec![on(LS_TOUCH)]),
+                    In(down(SELECT), vec![]),
+                    In(touch(RS_TOUCH, true), vec![on(RS_TOUCH)]),
+                    Wait(HOLD, vec![on(GUIDE)]),
+                    In(up(SELECT), vec![off(GUIDE)]),
+                    In(touch(RS_TOUCH, false), vec![off(RS_TOUCH)]),
+                ],
+            ),
+            (
+                "the mask lifts a stick touch and holds the next one back",
+                desktop(),
+                vec![
+                    In(touch(LS_TOUCH, true), vec![on(LS_TOUCH)]),
+                    Set(masked()),
+                    Release(vec![(LS_TOUCH, false)]),
+                    In(touch(LS_TOUCH, false), vec![]),
+                    In(touch(RS_TOUCH, true), vec![]),
                 ],
             ),
             (
