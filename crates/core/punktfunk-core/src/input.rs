@@ -392,6 +392,11 @@ pub mod gamepad {
     pub const BTN_MISC1: u32 = 0x0020_0000;
     /// SDL `Misc2`: the Switch 2 pads' C button. GameStream has no such bit.
     pub const BTN_MISC2: u32 = 0x0040_0000;
+    /// A thumb on the left stick: the Steam Deck and Steam Controller 2 capacitive sticks.
+    /// GameStream has no such bit; backends without stick touch ignore it.
+    pub const BTN_LS_TOUCH: u32 = 0x0080_0000;
+    /// A thumb on the right stick, as [`BTN_LS_TOUCH`].
+    pub const BTN_RS_TOUCH: u32 = 0x0100_0000;
 
     /// What a synthetic Quick Access tap presses, in order. A pad with the button
     /// ([`GamepadPref::has_quick_access`](crate::config::GamepadPref::has_quick_access)) takes
@@ -1157,6 +1162,8 @@ mod tests {
             ("TOUCHPAD", BTN_TOUCHPAD),
             ("MISC1", BTN_MISC1),
             ("MISC2", BTN_MISC2),
+            ("LS_TOUCH", BTN_LS_TOUCH),
+            ("RS_TOUCH", BTN_RS_TOUCH),
         ];
         let raw = include_str!("../testdata/gamepad-button-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");

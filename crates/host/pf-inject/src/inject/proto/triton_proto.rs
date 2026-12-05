@@ -68,9 +68,11 @@ pub mod tbtn {
     pub const L4: u32 = 0x0002_0000;
     pub const L5: u32 = 0x0004_0000;
     pub const LB: u32 = 0x0008_0000;
+    pub const RJOY_TOUCH: u32 = 0x0010_0000;
     pub const RPAD_TOUCH: u32 = 0x0020_0000;
     pub const RPAD_CLICK: u32 = 0x0040_0000;
     pub const RT_CLICK: u32 = 0x0080_0000;
+    pub const LJOY_TOUCH: u32 = 0x0100_0000;
     pub const LPAD_TOUCH: u32 = 0x0200_0000;
     pub const LPAD_CLICK: u32 = 0x0400_0000;
     pub const LT_CLICK: u32 = 0x0800_0000;
@@ -121,7 +123,8 @@ impl TritonState {
     }
 
     /// Deck paddle order: PADDLE1/2/3/4 → R4/L4/R5/L5, MISC1 → QAM, DualSense touchpad-click →
-    /// right-pad click. Sticks already +y up; triggers 0..255 → 0..32767.
+    /// right-pad click, stick touch → joystick touch. Sticks already +y up; triggers 0..255 →
+    /// 0..32767.
     pub fn from_gamepad(
         buttons: u32,
         lx: i16,
@@ -160,6 +163,8 @@ impl TritonState {
         set(&mut b, on(gs::BTN_PADDLE3), tbtn::R5);
         set(&mut b, on(gs::BTN_PADDLE4), tbtn::L5);
         set(&mut b, on(gs::BTN_MISC1), tbtn::QAM);
+        set(&mut b, on(gs::BTN_LS_TOUCH), tbtn::LJOY_TOUCH);
+        set(&mut b, on(gs::BTN_RS_TOUCH), tbtn::RJOY_TOUCH);
         // 240 ≈ a hard pull, not first contact — the physical pad's LT_CLICK/RT_CLICK threshold.
         set(&mut b, lt >= 240, tbtn::LT_CLICK);
         set(&mut b, rt >= 240, tbtn::RT_CLICK);
@@ -653,6 +658,14 @@ mod tests {
                 row["name"]
             );
         }
+    }
+
+    /// SDL `TRITON_LEFT_JOYSTICK_TOUCH` and `TRITON_RIGHT_JOYSTICK_TOUCH`.
+    #[test]
+    fn fallback_stick_touch() {
+        let st = |wire| TritonState::from_gamepad(wire, 0, 0, 0, 0, 0, 0).buttons;
+        assert_eq!(st(gs::BTN_LS_TOUCH), 0x0100_0000);
+        assert_eq!(st(gs::BTN_RS_TOUCH), 0x0010_0000);
     }
 
     #[test]

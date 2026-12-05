@@ -33,6 +33,8 @@ export const BIT = {
 	TOUCHPAD: 0x0010_0000,
 	MISC1: 0x0020_0000,
 	MISC2: 0x0040_0000,
+	LS_TOUCH: 0x0080_0000,
+	RS_TOUCH: 0x0100_0000,
 } as const;
 
 /** A drawing's control id (`assets/pads/README.md`) → the wire bit that lights it. */
@@ -85,6 +87,8 @@ export const BUTTON_NAMES: readonly (readonly [number, string])[] = [
 	[BIT.TOUCHPAD, "BTN_TOUCHPAD"],
 	[BIT.MISC1, "BTN_MISC1"],
 	[BIT.MISC2, "BTN_MISC2"],
+	[BIT.LS_TOUCH, "BTN_LS_TOUCH"],
+	[BIT.RS_TOUCH, "BTN_RS_TOUCH"],
 ];
 
 /** The six analogue axes, named as the virtual pad reports them. */
