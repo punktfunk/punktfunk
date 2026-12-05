@@ -12,7 +12,7 @@ final class PencilStateTests: XCTestCase {
         pen.contact()
         pen.lift(at: 10)
         XCTAssertFalse(pen.inRange)
-        XCTAssertFalse(pen.graceOver(at: 11))
+        XCTAssertFalse(pen.rangeExpired(at: 11))
     }
 
     /// Hover hardware keeps range for the grace after a lift; a hover claims it (#2543).
@@ -22,10 +22,59 @@ final class PencilStateTests: XCTestCase {
         pen.contact()
         pen.lift(at: 10)
         XCTAssertTrue(pen.inRange)
-        XCTAssertFalse(pen.graceOver(at: 10.1))
-        XCTAssertTrue(pen.graceOver(at: 10 + PencilState.grace))
+        XCTAssertFalse(pen.rangeExpired(at: 10.1))
+        XCTAssertTrue(pen.rangeExpired(at: 10 + PencilState.grace))
         pen.hover()
-        XCTAssertFalse(pen.graceOver(at: 20))
+        XCTAssertFalse(pen.rangeExpired(at: 20))
+    }
+
+    /// A window hover holds range for `lapse` unless another hover renews it, and reads as live
+    /// until then. A recognizer's hover holds until it ends.
+    func testAWindowHoverLapsesUnlessRenewed() {
+        var pen = PencilState()
+        pen.hover(lapsesAt: 10 + PencilState.lapse)
+        XCTAssertFalse(pen.hoverEnded)
+        XCTAssertFalse(pen.rangeExpired(at: 10.1))
+        pen.hover(lapsesAt: 10.2 + PencilState.lapse)
+        XCTAssertFalse(pen.rangeExpired(at: 10 + PencilState.lapse))
+        XCTAssertTrue(pen.rangeExpired(at: 10.2 + PencilState.lapse))
+        pen.hover()
+        XCTAssertFalse(pen.rangeExpired(at: 1000))
+    }
+
+    /// No timer ends a stroke: a contact clears the lapse, and a hover during the contact sets
+    /// none. The lift's grace still runs, and a window hover claims it.
+    func testAContactClearsTheLapse() {
+        var pen = PencilState()
+        pen.hover(lapsesAt: 10)
+        pen.contact()
+        XCTAssertFalse(pen.hover(lapsesAt: 15))
+        XCTAssertFalse(pen.rangeExpired(at: 20))
+        pen.lift(at: 20)
+        XCTAssertTrue(pen.rangeExpired(at: 20.2))
+        pen.hover(lapsesAt: 20.1 + PencilState.lapse)
+        XCTAssertFalse(pen.rangeExpired(at: 20.2))
+        XCTAssertTrue(pen.inRange)
+    }
+
+    /// A recognizer's hover that falls silent lapses. A stroke, a lift's grace and a lapse
+    /// already set are left alone, and an idle Pencil gains no range.
+    func testASilentRecognizerHoverLapses() {
+        var pen = PencilState()
+        pen.lapseHover(at: 5)
+        XCTAssertFalse(pen.inRange)
+        XCTAssertFalse(pen.rangeExpired(at: 6))
+        pen.hover()
+        pen.lapseHover(at: 10)
+        pen.lapseHover(at: 20)
+        XCTAssertFalse(pen.rangeExpired(at: 9.9))
+        XCTAssertTrue(pen.rangeExpired(at: 10))
+        pen.contact()
+        pen.lapseHover(at: 30)
+        XCTAssertFalse(pen.rangeExpired(at: 40))
+        pen.lift(at: 40)
+        pen.lapseHover(at: 40.01)
+        XCTAssertFalse(pen.rangeExpired(at: 40.1))
     }
 
     /// A hover while the Pencil touches leaves the stroke alone.

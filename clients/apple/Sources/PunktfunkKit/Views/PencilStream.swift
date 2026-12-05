@@ -3,10 +3,12 @@
 // Every sample carries the COMPLETE pen state (in-range/touching/buttons + all axes) — the
 // host diffs consecutive samples and synthesizes down/up/button transitions itself, so a lost
 // datagram self-heals and this file never sends edge events. Three sources feed one stream:
-// UITouch contacts (with coalesced samples for full 240 Hz fidelity), the view's Pencil-only
-// hover recognizer, and UIPencilInteraction (squeeze held → barrel 1, double-tap → a momentary
-// barrel 2 — Apple Pencil has no hardware eraser end or barrel buttons, so these mappings are
-// how host-side apps get their stylus button/eraser affordances). `PencilState` holds the range
+// UITouch contacts (with coalesced samples for full 240 Hz fidelity), hover (the view's
+// Pencil-only recognizer, or under the pointer lock, where no recognizer fires, the window's
+// own hover events, which carry no hover height), and UIPencilInteraction (squeeze held →
+// barrel 1, double-tap → a momentary barrel 2 — Apple Pencil has no hardware eraser end or
+// barrel buttons, so these mappings are how host-side apps get their stylus button/eraser
+// affordances). `PencilState` holds the range
 // and axis rules; it is pure, so `swift test` runs it on macOS.
 //
 // HEARTBEAT (wire contract — see `PUNKTFUNK_PEN_TOUCH_TIMEOUT_MS` in punktfunk_core.h): while
@@ -25,6 +27,10 @@ struct PencilState {
     /// How long range held with neither contact nor hover waits to be claimed. A Pencil that
     /// sends neither in that time has gone.
     static let grace: TimeInterval = 0.15
+    /// How long a hover from the window holds range without another hover. UIKit sends the
+    /// window a hovering Pencil's position about 60 times a second and may send no exit:
+    /// 0.25 s is 15 missed events.
+    static let lapse: TimeInterval = 0.25
     private(set) var inRange = false
     private(set) var touching = false
     /// Squeeze held (wire BARREL1).
@@ -37,6 +43,9 @@ struct PencilState {
     private(set) var unclaimedSince: TimeInterval?
     /// The Pencil has reported a roll other than 0. A model without barrel roll reports only 0.
     private(set) var rollSeen = false
+    /// When the current hover leaves range unless another hover renews it. nil for a hover from
+    /// the recognizer, which ends on its own.
+    private(set) var lapsesAt: TimeInterval?
 
     var stateBits: UInt8 {
         var bits: UInt8 = 0
@@ -50,6 +59,7 @@ struct PencilState {
         touching = true
         inRange = true
         unclaimedSince = nil
+        lapsesAt = nil
     }
 
     mutating func lift(at now: TimeInterval) {
@@ -58,31 +68,41 @@ struct PencilState {
         unclaimedSince = sawHover ? now : nil
     }
 
-    /// A hover takes range and returns true. While the Pencil touches, a hover changes nothing
-    /// and returns false: UIKit can send one hover just before a contact ends, at the spot the
-    /// Pencil hovered before the contact began.
+    /// A hover takes range until `lapsesAt`, or until its end when nil, and returns true. While
+    /// the Pencil touches, a hover changes nothing and returns false: UIKit can send one hover
+    /// just before a contact ends, at the spot the Pencil hovered before the contact began.
     @discardableResult
-    mutating func hover() -> Bool {
+    mutating func hover(lapsesAt: TimeInterval? = nil) -> Bool {
         guard !touching else { return false }
         sawHover = true
         inRange = true
         unclaimedSince = nil
+        self.lapsesAt = lapsesAt
         return true
+    }
+
+    /// A hover whose source fell silent without an end now lapses at `at` unless another hover
+    /// renews it. A stroke, a lift's grace or a lapse already set is left alone.
+    mutating func lapseHover(at: TimeInterval) {
+        guard inRange, !touching, unclaimedSince == nil, lapsesAt == nil else { return }
+        lapsesAt = at
     }
 
     /// This device has hovered, and no hover holds range now. Read at a contact, it says the
     /// hover ended before the contact began.
     var hoverEnded: Bool { sawHover && (!inRange || unclaimedSince != nil) }
 
-    /// Range went unclaimed for `grace`: the heartbeat leaves it.
-    func graceOver(at now: TimeInterval) -> Bool {
-        unclaimedSince.map { now - $0 >= Self.grace } ?? false
+    /// Range went unclaimed for `grace`, or a hover lapsed: the heartbeat leaves it.
+    func rangeExpired(at now: TimeInterval) -> Bool {
+        if let lapsesAt, now >= lapsesAt { return true }
+        return unclaimedSince.map { now - $0 >= Self.grace } ?? false
     }
 
     mutating func leave() {
         touching = false
         inRange = false
         unclaimedSince = nil
+        lapsesAt = nil
     }
 
     /// Session stop: out of range, and the device forgotten.
@@ -182,31 +202,72 @@ final class PencilStream: NSObject {
         }
     }
 
-    // MARK: - Hover path (the view's Pencil-only hover recognizer)
+    // MARK: - Hover path (the view's Pencil-only recognizer, or the window's hover events)
 
     /// The recognizer admits `.pencil` only, so every event is the Pencil. `zOffset` is just
-    /// the distance: it never decides whose hover this is. A hover while the Pencil touches
-    /// sends nothing; the contact's own end lifts the tip.
+    /// the distance: it never decides whose hover this is.
     func hover(_ r: UIHoverGestureRecognizer, in view: UIView) {
         switch r.state {
         case .began, .changed:
-            guard state.hover() else { return }
-            guard let (x, y) = videoNorm?(r.location(in: view)) else { return }
-            var s = PencilStream.idleSample()
-            s.state = state.stateBits
-            s.x = x
-            s.y = y
-            s.distance = UInt16((r.zOffset.clamped(to: 0...1) * 65534).rounded())
-            s.tilt_deg = PencilState.tiltDeg(altitude: r.altitudeAngle)
-            s.azimuth_deg = PencilState.azimuthDeg(r.azimuthAngle(in: view))
-            if #available(iOS 17.5, *) { s.roll_deg = state.roll(r.rollAngle) }
-            emit([s])
+            var roll: CGFloat?
+            if #available(iOS 17.5, *) { roll = r.rollAngle }
+            hover(
+                at: r.location(in: view), zOffset: r.zOffset, altitude: r.altitudeAngle,
+                azimuth: r.azimuthAngle(in: view), roll: roll, lapsesAt: nil)
         case .ended, .cancelled, .failed:
             // A hover that ends on contact leaves the stroke alone.
             if state.inRange, !state.touching { release() }
         default:
             break
         }
+    }
+
+    #if os(iOS)
+    /// A Pencil hover from the window that the view's Pencil recognizer did not act on, as under
+    /// the pointer lock. `phase` is the touch's phase as the window received it. UITouch has no
+    /// hover height, so the distance stays unknown. UIKit may send the window no exit, so each
+    /// hover holds range for `PencilState.lapse` only.
+    func hover(_ t: UITouch, phase: UITouch.Phase, in view: UIView) {
+        switch phase {
+        case .regionEntered, .regionMoved:
+            // No altitude leaves both angles unknown rather than flat on the glass.
+            let angled = t.altitudeAngle > 0
+            var roll: CGFloat?
+            if #available(iOS 17.5, *) { roll = t.rollAngle }
+            hover(
+                at: t.location(in: view), zOffset: nil,
+                altitude: angled ? t.altitudeAngle : nil,
+                azimuth: angled ? t.azimuthAngle(in: view) : nil, roll: roll,
+                lapsesAt: CACurrentMediaTime() + PencilState.lapse)
+        case .regionExited, .cancelled:
+            if state.inRange, !state.touching { release() }
+        default:
+            break
+        }
+    }
+    #endif
+
+    /// The recognizer fell silent without an end, as when the scene takes the pointer lock: its
+    /// hover lapses unless the window renews it.
+    func lapseHover() { state.lapseHover(at: CACurrentMediaTime() + PencilState.lapse) }
+
+    /// One hover reading → an in-range sample, once a mode is negotiated. A hover while the
+    /// Pencil touches sends nothing; the contact's own end lifts the tip. A nil reading goes out
+    /// as unknown.
+    private func hover(
+        at point: CGPoint, zOffset: CGFloat?, altitude: CGFloat?, azimuth: CGFloat?,
+        roll: CGFloat?, lapsesAt: TimeInterval?
+    ) {
+        guard let (x, y) = videoNorm?(point), state.hover(lapsesAt: lapsesAt) else { return }
+        var s = PencilStream.idleSample()
+        s.state = state.stateBits
+        s.x = x
+        s.y = y
+        if let zOffset { s.distance = UInt16((zOffset.clamped(to: 0...1) * 65534).rounded()) }
+        if let altitude { s.tilt_deg = PencilState.tiltDeg(altitude: altitude) }
+        if let azimuth { s.azimuth_deg = PencilState.azimuthDeg(azimuth) }
+        if let roll { s.roll_deg = state.roll(roll) }
+        emit([s])
     }
 
     // MARK: - Lifecycle
@@ -276,7 +337,8 @@ final class PencilStream: NSObject {
     /// scheduling pauses during run-loop tracking, where a stationary pen would silently cross
     /// the host's `PUNKTFUNK_PEN_TOUCH_TIMEOUT_MS` force-release mid-stroke. The tick resends
     /// only after ≥50 ms of send silence, so an active stroke costs nothing and the worst-case
-    /// gap stays ≈100 ms — the wire bound. The tick also ends a lift no hover claimed.
+    /// gap stays ≈100 ms — the wire bound. The tick also ends a lift no hover claimed, and a
+    /// hover that lapsed.
     private func syncHeartbeat() {
         guard state.inRange || state.touching else {
             heartbeat?.invalidate()
@@ -290,7 +352,7 @@ final class PencilStream: NSObject {
                 self?.heartbeat = nil
                 return
             }
-            if self.state.graceOver(at: CACurrentMediaTime()) {
+            if self.state.rangeExpired(at: CACurrentMediaTime()) {
                 self.release()
                 return
             }

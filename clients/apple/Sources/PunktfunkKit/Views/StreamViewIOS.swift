@@ -11,7 +11,8 @@
 // motion and buttons for every connected mouse and the system hides the cursor. Unlocked (Stage
 // Manager, not frontmost, iPhone): UIKit hover and indirect touches forward an absolute cursor
 // plus buttons. `gcMouseForwarding` (== locked) keeps the two apart, so a pointer reporting on both
-// never double-sends. Scroll always comes from UIKit's pan recognizers, locked or not.
+// never double-sends. Scroll always comes from UIKit's pan recognizers, locked or not. Locked,
+// UIKit fires no hover recognizer, so the Pencil's hover comes from the window (`WindowHover`).
 //
 // Hardware keyboards share InputCapture with macOS: engaged at stream start, and ⌘⎋ or the
 // ⌃⌥⇧Q shortcut toggle it, both read from the HID stream.
@@ -1380,6 +1381,7 @@ public final class StreamViewController: StreamViewControllerBase {
             inputCapture?.releaseMouseButtons()
         }
         inputCapture?.gcMouseForwarding = useGCMouse
+        if locked { streamView.lapsePencilHover() }
         pointerInteraction?.invalidate() // re-resolve the hidden/visible cursor for the state
         if iosInputDebug {
             iosInputLog.debug(
@@ -1668,6 +1670,8 @@ final class StreamLayerUIView: UIView {
     }()
     /// Whether this session has logged its first Pencil hover and first Pencil contact.
     private var pencilNoted = (hover: false, contact: false)
+    /// When the Pencil's hover recognizer last called its action.
+    fileprivate var pencilHoverAt: TimeInterval = -.infinity
 
     /// Release anything the touch-driven mouse holds and forget gesture state — session stop.
     /// The touch mouse resets first, while frame mode still filters what it releases.
@@ -1689,6 +1693,10 @@ final class StreamLayerUIView: UIView {
 
     /// The app leaves the foreground: the Pencil leaves range, since UIKit may end no hover.
     func releasePencil() { pencil.reset() }
+
+    /// The scene holds the pointer lock, where the Pencil's recognizer falls silent: a hover it
+    /// started lapses unless the window renews it.
+    func lapsePencilHover() { pencil.lapseHover() }
 
     /// First responder raises the soft keyboard, and the UIKeyInput conformance below turns
     /// what it types into wire key events. On iOS the view takes it only for a keyboard the
@@ -1815,6 +1823,9 @@ final class StreamLayerUIView: UIView {
         pencilHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         pencilHover.delegate = self // runs beside a pointer that is already hovering
         addGestureRecognizer(pencilHover)
+        #if os(iOS)
+        WindowHover.install() // the Pencil's hover under the pointer lock
+        #endif
         // Trackpad two-finger / wheel scroll → scroll-ONLY pans: allowedTouchTypes = []
         // rejects finger drags (those stay host touches). One recognizer per scroll type so
         // UIKit itself says which device this is: a continuous trackpad delta is a measured
@@ -2132,8 +2143,10 @@ final class StreamLayerUIView: UIView {
     /// A hovering Pencil → in-range pen samples (distance, tilt, azimuth) on a pen-capable
     /// host. Toward a host without pen support it moves the cursor only while input is
     /// captured and the pointer unlocked; otherwise the hover is dropped. The session's first
-    /// hover is logged with its route.
+    /// hover is logged with its route. Under the pointer lock this recognizer stays silent and
+    /// the window brings the hover (`windowHover`).
     @objc private func handlePencilHover(_ recognizer: UIHoverGestureRecognizer) {
+        pencilHoverAt = CACurrentMediaTime()
         if recognizer.state == .began { notePencil(contact: false) }
         if penEnabled {
             pencil.hover(recognizer, in: self)
@@ -2141,6 +2154,17 @@ final class StreamLayerUIView: UIView {
             handleHover(recognizer)
         }
     }
+
+    #if os(iOS)
+    /// A Pencil hover the window delivered while this view's Pencil recognizer stayed silent, as
+    /// under the pointer lock. On the pen plane an entry or move is an in-range sample without
+    /// hover height, and an exit leaves range. Toward a host without pen support it is dropped:
+    /// under the lock the host cursor follows GCMouse alone.
+    fileprivate func windowHover(_ touch: UITouch, phase: UITouch.Phase) {
+        notePencil(contact: false)
+        if penEnabled { pencil.hover(touch, phase: phase, in: self) }
+    }
+    #endif
 
     /// Log the session's first Pencil hover, or first contact, once, with the route it takes.
     /// A hover UIKit never delivered then reads apart from a host that withheld the pen. On the
@@ -2395,6 +2419,46 @@ extension StreamLayerUIView: UIKeyInput {
         onTouchEvent?(.key(0x08, down: true)) // VK_BACK
         onTouchEvent?(.key(0x08, down: false))
         hostKeyLifted()
+    }
+}
+#endif
+
+#if os(iOS)
+/// UIKit sends Pencil hover to the window under the pointer lock but fires no hover recognizer
+/// there. After `UIWindow.sendEvent` delivers a Pencil hover as usual, the stream view under the
+/// Pencil gets it, unless that view's Pencil recognizer acted on the event. Installed once, on
+/// UIWindow's own method; it retains no view, event or touch.
+private enum WindowHover {
+    static func install() { _ = installed }
+
+    private static let installed: Void = {
+        let selector = #selector(UIWindow.sendEvent(_:))
+        guard let method = class_getInstanceMethod(UIWindow.self, selector) else { return }
+        typealias Send = @convention(c) (UIWindow, Selector, UIEvent) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Send.self)
+        let tap: @convention(block) (UIWindow, UIEvent) -> Void = { window, event in
+            MainActor.assumeIsolated {
+                guard event.type == .hover,
+                      let touch = event.touches(for: window)?.first(where: { $0.type == .pencil }),
+                      let view = streamView(under: touch, in: window, event: event)
+                else { return original(window, selector, event) }
+                let phase = touch.phase
+                let acted = view.pencilHoverAt
+                original(window, selector, event)
+                if view.pencilHoverAt == acted { view.windowHover(touch, phase: phase) }
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(tap))
+    }()
+
+    /// The stream view under the touch, by the hit test UIKit uses to pick a hover's views.
+    @MainActor
+    private static func streamView(
+        under touch: UITouch, in window: UIWindow, event: UIEvent
+    ) -> StreamLayerUIView? {
+        var view = window.hitTest(touch.location(in: window), with: event)
+        while let hit = view, !(hit is StreamLayerUIView) { view = hit.superview }
+        return view as? StreamLayerUIView
     }
 }
 #endif
