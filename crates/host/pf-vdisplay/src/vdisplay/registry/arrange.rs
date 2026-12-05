@@ -2,7 +2,8 @@
 //! each output, ask [`arrangement::sighted_plan`], move what it answers, and keep the places for
 //! `/display/state`. A pass runs after each display joins its group, after a client moves a
 //! screen, and once more [`RECHECK_AFTER`] later, for a compositor that rearranged since. A
-//! display that leaves queues one pass [`RECHECK_AFTER`] later.
+//! display that leaves queues one pass [`RECHECK_AFTER`] later. After a compositor reloads its
+//! config, a pass puts the group back as the last pass left it ([`reloaded`]).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -34,6 +35,31 @@ struct Recheck {
 
 /// The passes [`arrange`] asked for, one per backend and group.
 static RECHECK: Mutex<Vec<Recheck>> = Mutex::new(Vec::new());
+
+/// Backends whose compositor reloaded its config since the reaper last restored them.
+static RELOADED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// What a pass keeps of the desktop it reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// Every valid place.
+    Keep,
+    /// Nothing: each display as if it had just connected, no place arranged by hand.
+    Afresh,
+    /// The places, scales and switched-off monitors the last passes left: a config reload
+    /// dropped what the host set at runtime.
+    Restore,
+}
+
+/// The compositor of `backend` reloaded its config and dropped what the host set at runtime.
+/// Until the reaper's next tick restores the desktop group, every pass over it restores too,
+/// so none takes the reload's places for places made by hand.
+pub(in crate::registry) fn reloaded(backend: &'static str) {
+    let mut r = RELOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if !r.contains(&backend) {
+        r.push(backend);
+    }
+}
 
 /// KWin brings back an arrangement it stored for a set of outputs when that set appears, and
 /// relights a monitor its stored setup switched off 2 s after a create.
@@ -88,6 +114,9 @@ struct Seen {
     active: bool,
     /// The device (fingerprint hex) and the client's index of the screen it shows.
     screen: Option<(String, u8)>,
+    /// Where the last pass left it, and the scale it read.
+    place: Option<(i32, i32)>,
+    scale: f64,
 }
 
 /// Arrange `group`, then once more a little later. `made` is the display this acquire just
@@ -98,13 +127,13 @@ pub(in crate::registry) fn arrange(
     made: Option<u64>,
     leaving: Option<u64>,
 ) {
-    run(vd, group, made, leaving, false);
+    run(vd, group, made, leaving, How::Keep);
 }
 
 /// Arrange `group` as if each display had just connected and nothing had been arranged by
 /// hand: the operator asked the host to arrange automatically.
 pub(in crate::registry) fn arrange_afresh(vd: &mut dyn VirtualDisplay, group: &str) {
-    run(vd, group, None, None, true);
+    run(vd, group, None, None, How::Afresh);
 }
 
 fn run(
@@ -112,7 +141,7 @@ fn run(
     group: &str,
     made: Option<u64>,
     leaving: Option<u64>,
-    fresh: bool,
+    how: How,
 ) {
     if vd.placing() == Placing::Compositor {
         return;
@@ -121,7 +150,7 @@ fn run(
         generation,
         was: None,
     });
-    let unread = pass(vd, group, made, leaving, fresh);
+    let unread = pass(vd, group, made, leaving, how);
     let backend = vd.name();
     let mut due = RECHECK.lock().unwrap_or_else(|e| e.into_inner());
     let earlier = (due.iter()).position(|r| r.backend == backend && r.group == group);
@@ -144,8 +173,25 @@ pub(in crate::registry) fn carried(group: &str) -> Option<u64> {
         .map(|m| m.generation)
 }
 
-/// The reaper's tick: each pass [`arrange`] asked for, once due.
+/// The reaper's tick: the desktop group of each backend [`reloaded`] put back, then each pass
+/// [`arrange`] asked for, once due.
 pub(in crate::registry) fn recheck() {
+    let reloaded = RELOADED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for backend in reloaded {
+        let Some(mut vd) = crate::backend_by_id(backend) else {
+            RELOADED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|b| *b != backend);
+            continue;
+        };
+        if vd.placing() != Placing::Compositor {
+            // A desktop backend's group is its name.
+            pass(&mut *vd, backend, None, None, How::Restore);
+            // A player's monitor the reload put on a recorded place is moved off later.
+            after_leave(backend, backend.to_string());
+        }
+    }
     let due: Vec<Recheck> = {
         let mut r = RECHECK.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -160,13 +206,13 @@ pub(in crate::registry) fn recheck() {
             continue;
         };
         if vd.placing() != Placing::Compositor {
-            pass(&mut *vd, &c.group, c.made, None, false);
+            pass(&mut *vd, &c.group, c.made, None, How::Keep);
         }
     }
 }
 
 /// One pass. Answers `made` when the read could not show it (KWin names a mode switch's new
-/// output as it names the old one), with the place it takes, for the recheck. A `fresh` pass
+/// output as it names the old one), with the place it takes, for the recheck. An afresh pass
 /// takes every display as new, every client's arrangement as changed, and no place as brought
 /// back by the compositor.
 fn pass(
@@ -174,15 +220,25 @@ fn pass(
     group: &str,
     made: Option<Made>,
     leaving: Option<u64>,
-    fresh: bool,
+    how: How,
 ) -> Option<Made> {
     let _one = ARRANGE.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = how == How::Afresh;
+    // Taken under ARRANGE: no pass between the reload and its restore keeps the reload's places.
+    let restore = {
+        let mut reloaded = RELOADED.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = reloaded.contains(&vd.name());
+        if pending && how != How::Afresh {
+            reloaded.retain(|b| *b != vd.name());
+        }
+        how == How::Restore || (pending && how == How::Keep)
+    };
     let layout_policy = policy::prefs()
         .configured_effective()
         .map(|e| e.layout)
         .unwrap_or_default();
     let name_of = |e: &Entry| e.join_name.as_ref().and_then(|n| n.get().cloned());
-    let (seen, left, left_place) = {
+    let (seen, left, left_place, undo) = {
         let es = super::reg().entries.lock().unwrap();
         let seen: Vec<Seen> = (es.iter().filter(|e| in_group(e, group, leaving)))
             .map(|e| {
@@ -196,23 +252,49 @@ fn pass(
                     pin: crate::layout::pin(&member, &layout_policy),
                     active: matches!(e.life, lifecycle::State::Active { .. }),
                     screen: crate::identity::screen_of(policy::fp_hex(e.client)),
+                    place: e.place,
+                    scale: e.scale,
                 }
             })
             .collect();
         let leaver = es.iter().find(|e| Some(e.generation) == leaving);
         let left: Vec<String> = leaver.and_then(name_of).into_iter().collect();
-        (seen, left, leaver.and_then(|e| e.place))
+        let undo: Vec<u64> = (es.iter().filter(|e| in_group(e, group, leaving)))
+            .flat_map(|e| e.undo_seqs.iter().copied())
+            .collect();
+        (seen, left, leaver.and_then(|e| e.place), undo)
     };
     if seen.is_empty() {
         return None;
     }
-    let heads = match vd.heads() {
+    if restore {
+        crate::topology_journal::redo(&undo, vd);
+    }
+    let mut heads = match vd.heads() {
         Ok(heads) => heads,
         Err(e) => {
             tracing::debug!(group, error = %format!("{e:#}"), "display group not arranged: no head list");
             return made;
         }
     };
+    // A reload puts a scale the compositor had at 1 back to 1; put back the one recorded.
+    let reset: Vec<(String, f64)> = (seen.iter())
+        .filter(|_| restore)
+        .filter_map(|s| {
+            let name = s.name.clone()?;
+            let shown = heads.iter().find(|h| h.connector == name)?.scale;
+            let one = |v: f64| (v - 1.0).abs() < 1e-6;
+            (one(shown) && !one(s.scale)).then_some((name, s.scale))
+        })
+        .collect();
+    if !reset.is_empty() {
+        match vd.scale_heads(&reset) {
+            Ok(()) => heads = vd.heads().unwrap_or(heads),
+            Err(e) => {
+                tracing::warn!(group, error = %format!("{e:#}"), "scales not put back after a config reload")
+            }
+        }
+    }
     // A name the read shows twice (a mode switch in flight, a shared identity) is left alone.
     let read = |name: &str| {
         let mut named = heads.iter().filter(|h| h.connector == name);
@@ -293,7 +375,10 @@ fn pass(
                 new: fresh || is_made(s),
                 unused: !s.active && screen.is_some_and(|(d, _)| device_active(d)),
                 screen,
-                was: was.filter(|_| is_made(s)),
+                was: was.filter(|_| is_made(s)).or_else(|| {
+                    let recorded = s.place.filter(|_| restore);
+                    recorded.map(|(x, y)| Placement { x, y })
+                }),
             }
         })
         .collect();

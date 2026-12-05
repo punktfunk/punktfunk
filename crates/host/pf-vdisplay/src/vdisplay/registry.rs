@@ -128,6 +128,13 @@ pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: u64) {
     linux::arrange_again(vd, generation);
 }
 
+/// The compositor of `backend` reloaded its config: the reaper puts its desktop group back as
+/// the last pass left it, and switches off again what `topology: exclusive` switched off.
+#[cfg(target_os = "linux")]
+pub(crate) fn reloaded(backend: &'static str) {
+    linux::reloaded(backend);
+}
+
 /// Arrange every desktop group in the pool again, after the operator changed the layout: a
 /// saved place applies to the screens already up. `fresh` places each display as if it had
 /// just connected, dropping places made by hand. Elsewhere a layout applies at the next change.
@@ -2840,6 +2847,10 @@ mod linux {
         if let Some(group) = group {
             arrange::arrange(vd, &group, None, None);
         }
+    }
+
+    pub(super) fn reloaded(backend: &'static str) {
+        arrange::reloaded(backend);
     }
 
     /// Arrange each group in the pool once, through the backend it lives on.

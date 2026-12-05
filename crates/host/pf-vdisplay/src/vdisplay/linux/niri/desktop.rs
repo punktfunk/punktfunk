@@ -238,7 +238,7 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
 }
 
 /// `Off`, read back: the listing drops the head's logical geometry once it is dark.
-fn disable_head(name: &str) -> Result<()> {
+pub(crate) fn disable_head(name: &str) -> Result<()> {
     ipc::output_action(name, head_power(false))?;
     if wait_head(name, false) {
         return Ok(());

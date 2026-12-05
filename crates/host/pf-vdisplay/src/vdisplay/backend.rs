@@ -451,6 +451,15 @@ pub trait VirtualDisplay: Send {
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         anyhow::bail!("{} lists no heads", self.name())
     }
+    /// Switch head `name` off, confirmed by read-back: a config reload lit a monitor that
+    /// `topology: exclusive` switched off. Default: this backend switches none off.
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        anyhow::bail!("{} switches no head off ({name})", self.name())
+    }
+    /// Set each named head's scale: a config reload put the default back. Default: nothing.
+    fn scale_heads(&mut self, _scales: &[(String, f64)]) -> Result<()> {
+        Ok(())
+    }
     /// Whether this [`create`](Self::create) is the first display in its group. Mutter exclusive
     /// `ApplyMonitorsConfig` applies only on first; a later sibling extends, because a fresh
     /// sole-monitor config would disable the first virtual. Registry sets this before `create`.

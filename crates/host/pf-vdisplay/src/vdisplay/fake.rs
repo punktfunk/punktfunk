@@ -39,6 +39,9 @@ pub(crate) enum Call {
     SetHdr(bool),
     SetHwCursor(bool),
     PlaceHeads(Vec<(String, i32, i32)>),
+    DisableHead(String),
+    /// The heads `scale_heads` set, by name.
+    ScaleHeads(Vec<String>),
     TakeTopologyRestore,
     Undo(crate::topology_journal::Undo),
     SetFirstInGroup(bool),
@@ -365,6 +368,28 @@ impl VirtualDisplay for FakeDisplay {
                 let h = &mut script.heads[i];
                 (h.x, h.y) = (x, 0);
                 x += h.desktop_size().0;
+            }
+        }
+        Ok(())
+    }
+
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        let mut s = self.shared();
+        s.calls.push(Call::DisableHead(name.to_string()));
+        for h in s.script.heads.iter_mut().filter(|h| h.connector == name) {
+            h.enabled = false;
+        }
+        Ok(())
+    }
+
+    fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
+        let mut s = self.shared();
+        s.calls.push(Call::ScaleHeads(
+            scales.iter().map(|(n, _)| n.clone()).collect(),
+        ));
+        for (name, scale) in scales {
+            for h in s.script.heads.iter_mut().filter(|h| h.connector == *name) {
+                h.scale = *scale;
             }
         }
         Ok(())

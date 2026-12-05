@@ -488,6 +488,31 @@ impl VirtualDisplay for HyprlandDisplay {
         list_monitors()
     }
 
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        release_hold_of(name);
+        disable_head(name)
+    }
+
+    /// A reload put a head at scale 1 before its own watcher re-issued its rule: the rule takes
+    /// the recorded scale again, so a later pass does not read 1 as a scale set by hand.
+    fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
+        for (name, scale) in scales {
+            let rule = (RULES.lock().unwrap_or_else(|e| e.into_inner()))
+                .get(name)
+                .and_then(Weak::upgrade);
+            let Some(rule) = rule else {
+                continue;
+            };
+            let r = {
+                let mut r = rule.lock().unwrap_or_else(|e| e.into_inner());
+                r.scale = *scale;
+                *r
+            };
+            set_monitor_rule(name, r.mode, r.scale, r.colour, r.at)?;
+        }
+        Ok(())
+    }
+
     /// Heads come back through `hyprctl reload`, run only when one is disabled, then out of
     /// DPMS. The output goes only if this Hyprland named it: another instance may have reused
     /// the name.
@@ -684,9 +709,8 @@ fn start_cast(name: &str, hw_cursor: bool) -> Result<CastParts> {
 /// socket, so the window list rides this reader rather than opening a second.
 ///
 /// The head's own rule only: mode, scale, colour and place. A reload also undoes
-/// `topology: exclusive` head disables, but re-disabling them here races teardown's
-/// [`restore_heads`] (`hyprctl reload` to re-light): the watcher and that restore do not
-/// share a lifetime.
+/// `topology: exclusive` head disables; the registry switches those off again, never once
+/// teardown's [`restore_heads`] has started to light them.
 fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWatcher> {
     let path = event_socket_path()?;
     let sock = match UnixStream::connect(&path) {
@@ -738,6 +762,7 @@ fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWa
                 );
                 return;
             }
+            crate::registry::reloaded("hyprland");
         }
     });
     Some(ReloadWatcher(stopper))

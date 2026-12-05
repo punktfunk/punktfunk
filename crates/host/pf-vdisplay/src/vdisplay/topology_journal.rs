@@ -12,7 +12,8 @@
 //! An undo that fails, whose heads do not read back lit, or that names a head the compositor
 //! no longer lists stays, and this host runs it again while it lives ([`apply`]): a head may
 //! come back still disabled. Past a few looks it stays for the next pass. A file this version
-//! cannot read is left alone.
+//! cannot read is left alone. A config reload that lit a head again is answered by [`redo`],
+//! never for an entry whose undo has started.
 //! Pin the contract with the tests below.
 
 use serde::{Deserialize, Serialize};
@@ -66,7 +67,7 @@ pub struct Head {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::crash;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{apply, done, push, reclaim};
+pub(crate) use linux::{apply, done, push, reclaim, redo};
 
 /// Journal re-enabling the heads `names` (the plan an `exclusive` create is about to darken)
 /// for `backend`. Names only: sway and Hyprland keep a disabled head's mode themselves.
@@ -173,6 +174,15 @@ mod linux {
 
     static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
 
+    /// Seqs whose undo has started: [`redo`] never switches off what they put back. Held by
+    /// [`redo`] for its whole run, so an undo starts either before it or after it.
+    static RELEASED: Mutex<std::collections::BTreeSet<u64>> =
+        Mutex::new(std::collections::BTreeSet::new());
+
+    fn release(seqs: &[u64]) {
+        (RELEASED.lock().unwrap_or_else(|e| e.into_inner())).extend(seqs.iter().copied());
+    }
+
     fn dir() -> PathBuf {
         pf_paths::state_dir().join("topology-journal")
     }
@@ -232,7 +242,50 @@ mod linux {
 
     /// The teardown that owns `seq` did the undo itself.
     pub(crate) fn done(seq: u64) {
+        release(&[seq]);
         with(|j| j.settle(&[seq]))
+    }
+
+    /// Switch off again each head that a config reload lit, of the `EnableHeads` entries of
+    /// `backend` that `seqs` name: what `topology: exclusive` switched off for a group still
+    /// streaming. An entry whose undo has started is left alone.
+    pub(crate) fn redo(seqs: &[u64], backend: &mut dyn VirtualDisplay) {
+        let released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
+        let name = backend.name();
+        let named: Vec<String> = with(|j| {
+            let live = |e: &&Entry| {
+                e.backend == name && seqs.contains(&e.seq) && !released.contains(&e.seq)
+            };
+            (j.doc.entries.iter().filter(live))
+                .flat_map(|e| match &e.undo {
+                    Undo::EnableHeads { heads } => heads.iter().map(|h| h.name.clone()).collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        });
+        if named.is_empty() {
+            return;
+        }
+        let lit: Vec<String> = match backend.heads() {
+            Ok(heads) => (heads.into_iter())
+                .filter(|h| h.enabled && named.contains(&h.connector))
+                .map(|h| h.connector)
+                .collect(),
+            Err(e) => {
+                tracing::warn!(backend = name, error = %format!("{e:#}"), "heads not read after a config reload");
+                return;
+            }
+        };
+        for head in lit {
+            match backend.disable_head(&head) {
+                Ok(()) => {
+                    tracing::info!(backend = name, head = %head, "monitor switched off again after a config reload")
+                }
+                Err(e) => {
+                    tracing::warn!(backend = name, head = %head, error = %format!("{e:#}"), "monitor left lit after a config reload")
+                }
+            }
+        }
     }
 
     /// Run the entries of `backend` that `seqs` name, newest first, with the journal unlocked:
@@ -245,6 +298,7 @@ mod linux {
         if seqs.is_empty() {
             return;
         }
+        release(seqs);
         let name = backend.name();
         let picked: Vec<Entry> = with(|j| {
             let mine = |e: &&Entry| seqs.contains(&e.seq) && e.backend == name;
@@ -754,6 +808,38 @@ mod linux {
                 undoing.join().unwrap();
                 assert_eq!(fake.take_calls(), [Call::Undo(heads(&["DP-1"]))]);
                 assert_eq!(seqs(), [other]);
+            });
+        }
+
+        /// A reload's redo switches off a lit head of an entry still owed.
+        #[test]
+        fn a_redo_switches_off_a_relit_head() {
+            in_child("a_redo_switches_off_a_relit_head", || {
+                let seq = push("fake", heads(&["DP-1"]));
+                let fake = lit_desk("fake");
+                redo(&[seq], &mut *fake.boxed());
+                assert_eq!(fake.take_calls(), [Call::DisableHead("DP-1".into())]);
+            });
+        }
+
+        /// A redo never switches off what an undo already started to light: the undo of a
+        /// group that left blocks, and a reload's redo in between does nothing.
+        #[test]
+        fn a_redo_never_follows_an_undo_that_started() {
+            in_child("a_redo_never_follows_an_undo_that_started", || {
+                let seq = push("fake", heads(&["DP-1"]));
+                let fake = lit_desk("fake");
+                let (release, gate) = std::sync::mpsc::channel();
+                fake.script(|s| s.undo_gate = Some(gate));
+                let mut vd = fake.boxed();
+                let undoing = std::thread::spawn(move || apply(&[seq], &mut *vd));
+                while fake.calls().is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                redo(&[seq], &mut *fake.boxed());
+                release.send(()).unwrap();
+                undoing.join().unwrap();
+                assert_eq!(fake.take_calls(), [Call::Undo(heads(&["DP-1"]))]);
             });
         }
 

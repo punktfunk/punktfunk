@@ -1,8 +1,8 @@
 //! One `EventStream` reader per host process: window and workspace events move
 //! [`desktop::window_gen`], so an idle session asks niri nothing.
 //!
-//! A config reload needs no handler: output changes made over IPC (mode, scale, position,
-//! off) survive it.
+//! A config reload that changes the `outputs` section drops the output changes made over IPC
+//! (mode, scale, position, off), so each loaded config asks the registry to put them back.
 
 use super::{desktop, ipc};
 use anyhow::{Context, Result};
@@ -44,12 +44,31 @@ fn read_events() -> Result<()> {
     desktop::set_window_reader_live(true);
     // Anything may have changed while no reader ran.
     desktop::bump_window_gen();
+    let mut replayed = false;
     for line in lines {
-        if moves_windows(&line?) {
+        let line = line?;
+        if moves_windows(&line) {
             desktop::bump_window_gen();
+        }
+        if reloaded(&line, &mut replayed) {
+            crate::registry::reloaded("niri");
         }
     }
     Ok(())
+}
+
+/// Whether an event is a config reload that loaded. The stream opens with niri's last load,
+/// failed or not: that first `ConfigLoaded` is state, not a reload.
+fn reloaded(line: &str, replayed: &mut bool) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    let Some(failed) = v["ConfigLoaded"]["failed"].as_bool() else {
+        return false;
+    };
+    let reload = *replayed && !failed;
+    *replayed = true;
+    reload
 }
 
 /// Whether an event (`{"<Kind>": …}`) can change a window list or a window's workspace.
@@ -65,7 +84,28 @@ fn moves_windows(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::moves_windows;
+    use super::{moves_windows, reloaded};
+
+    const LOADED: &str = r#"{"ConfigLoaded":{"failed":false}}"#;
+    const FAILED: &str = r#"{"ConfigLoaded":{"failed":true}}"#;
+
+    #[test]
+    fn a_loaded_config_after_the_replayed_one_is_a_reload() {
+        let mut replayed = false;
+        assert!(!reloaded(r#"{"WindowClosed":{"id":3}}"#, &mut replayed));
+        assert!(!reloaded("not json", &mut replayed));
+        assert!(!reloaded(LOADED, &mut replayed), "the replayed load");
+        assert!(reloaded(LOADED, &mut replayed));
+        assert!(!reloaded(FAILED, &mut replayed));
+        assert!(reloaded(LOADED, &mut replayed));
+    }
+
+    #[test]
+    fn a_failed_replayed_load_still_counts_as_the_replay() {
+        let mut replayed = false;
+        assert!(!reloaded(FAILED, &mut replayed));
+        assert!(reloaded(LOADED, &mut replayed));
+    }
 
     #[test]
     fn window_and_workspace_events_move_the_token() {

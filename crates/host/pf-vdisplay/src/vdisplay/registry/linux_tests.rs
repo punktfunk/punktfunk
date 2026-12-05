@@ -331,6 +331,135 @@ fn a_saved_layout_moves_the_screens_already_up() {
     });
 }
 
+/// Two displays in a row on a fake sway, which places nothing back itself, and their leases.
+fn sway_two_in_a_row() -> (FakeDisplay, [VirtualOutput; 2]) {
+    let fake = FakeDisplay::new("wlroots");
+    fake.serve_by_name();
+    let up = |name: &'static str, x: i32| {
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.output_name = Some(name);
+            s.heads.push(head(name, x, 0));
+        });
+        acquire(&fake, MODE, false)
+    };
+    let leases = [up("HEADLESS-a", 0), up("HEADLESS-b", 1920)];
+    assert_eq!(places(), [(0, 0), (1920, 0)]);
+    fake.take_calls();
+    (fake, leases)
+}
+
+/// The places a config reload left: the two displays swapped, a valid row of their own.
+fn swapped_by_a_reload(fake: &FakeDisplay) {
+    fake.script(|s| {
+        for h in s.heads.iter_mut() {
+            h.x = if h.connector == "HEADLESS-a" { 1920 } else { 0 };
+        }
+    });
+}
+
+/// After a config reload the reaper puts each display back where the last pass left it,
+/// though the reload's places are valid.
+#[test]
+fn a_reload_puts_each_display_back_where_the_last_pass_left_it() {
+    let name = "a_reload_puts_each_display_back_where_the_last_pass_left_it";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        swapped_by_a_reload(&fake);
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        assert!(fake.take_calls().iter().any(moved));
+    });
+}
+
+/// A pass that runs before the reaper has restored a reload restores too, rather than keep
+/// the reload's places as places made by hand.
+#[test]
+fn a_pass_during_a_pending_reload_restores_too() {
+    let name = "a_pass_during_a_pending_reload_restores_too";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        swapped_by_a_reload(&fake);
+        registry::reloaded("wlroots");
+        registry::arrange_all(false);
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+        fake.take_calls();
+        arrange::recheck();
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        assert!(!fake.take_calls().iter().any(moved));
+    });
+}
+
+/// A monitor that `topology: exclusive` switched off and a reload lit is switched off again,
+/// once; a dark one is left alone.
+#[test]
+fn a_reload_switches_off_again_what_exclusive_switched_off() {
+    let name = "a_reload_switches_off_again_what_exclusive_switched_off";
+    in_child(name, &[], || {
+        let fake = FakeDisplay::new("wlroots");
+        fake.serve_by_name();
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.output_name = Some("HEADLESS-a");
+            s.heads.push(head("HEADLESS-a", 0, 0));
+            let monitor = head("DP-1", 1920, 0);
+            s.heads.push(crate::monitors::PhysicalMonitor {
+                managed: false,
+                ..monitor
+            });
+            s.undo = Some(Undo::EnableHeads {
+                heads: vec![Head {
+                    name: "DP-1".into(),
+                    mode: None,
+                    at: None,
+                }],
+            });
+        });
+        let _up = acquire(&fake, MODE, false);
+        fake.take_calls();
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        let off = |c: &Call| matches!(c, Call::DisableHead(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(off).collect();
+        assert_eq!(calls, [Call::DisableHead("DP-1".into())]);
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        assert!(!fake.take_calls().iter().any(off));
+    });
+}
+
+/// A reload that put a display back at scale 1 gets the scale the last pass read; a scale
+/// other than 1 is the config's and stays.
+#[test]
+fn a_reload_puts_back_the_scale_the_last_pass_read() {
+    let name = "a_reload_puts_back_the_scale_the_last_pass_read";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        let scale = |fake: &FakeDisplay, a: f64, b: f64| {
+            fake.script(|s| {
+                for h in s.heads.iter_mut() {
+                    h.scale = if h.connector == "HEADLESS-a" { a } else { b };
+                }
+            })
+        };
+        scale(&fake, 2.0, 2.0);
+        registry::arrange_all(false);
+        scale(&fake, 1.0, 1.5);
+        fake.take_calls();
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        let scaled = |c: &Call| matches!(c, Call::ScaleHeads(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(scaled).collect();
+        assert_eq!(calls, [Call::ScaleHeads(vec!["HEADLESS-a".into()])]);
+        let scales: Vec<f64> = (registry::snapshot().displays.iter())
+            .map(|d| d.scale)
+            .collect();
+        assert_eq!(scales, [2.0, 1.5]);
+    });
+}
+
 /// `/display/state` shows the scale the compositor gives a display, a scale set by hand too.
 #[test]
 fn a_pass_reads_the_scale_into_the_snapshot() {

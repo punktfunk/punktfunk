@@ -302,6 +302,17 @@ impl VirtualDisplay for NiriDisplay {
         list_monitors()
     }
 
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        desktop::disable_head(name)
+    }
+
+    fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
+        for (name, scale) in scales {
+            desktop::apply_scale(name, *scale);
+        }
+        Ok(())
+    }
+
     /// The pointer is always niri's own, painted into the frames: direct capture has no cursor
     /// metadata to give, so the cast matches it and the host composites nothing.
     fn last_portal_cursor_mode(&self) -> Option<crate::PortalCursorMode> {
