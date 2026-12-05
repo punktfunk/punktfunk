@@ -159,6 +159,8 @@ final class PencilStream: NSObject {
     private var state = PencilState()
     /// See `PencilState.hoverEnded`: the first-contact log line reads it.
     var hoverEnded: Bool { state.hoverEnded }
+    /// In range or touching on the pen plane.
+    var inRange: Bool { state.inRange || state.touching }
     private var last = PencilStream.idleSample()
     private var heartbeat: Timer?
     /// When the last batch (event or keepalive) went out — the heartbeat tick's idle test.
