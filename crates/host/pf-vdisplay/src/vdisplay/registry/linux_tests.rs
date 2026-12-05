@@ -331,6 +331,26 @@ fn a_saved_layout_moves_the_screens_already_up() {
     });
 }
 
+/// `/display/state` shows the scale the compositor gives a display, a scale set by hand too.
+#[test]
+fn a_pass_reads_the_scale_into_the_snapshot() {
+    let name = "a_pass_reads_the_scale_into_the_snapshot";
+    in_child(name, &[], || {
+        let (fake, _up) = two_in_a_row();
+        fake.script(|s| {
+            let b = s.heads.iter_mut().find(|h| h.connector == "Virtual-b");
+            if let Some(b) = b {
+                b.scale = 1.5;
+            }
+        });
+        registry::arrange_all(false);
+        let scales: Vec<f64> = (registry::snapshot().displays.iter())
+            .map(|d| d.scale)
+            .collect();
+        assert_eq!(scales, [1.0, 1.5]);
+    });
+}
+
 /// A place made by hand stays through a pass, and arranging afresh puts the row back.
 #[test]
 fn arranging_afresh_drops_a_place_made_by_hand() {

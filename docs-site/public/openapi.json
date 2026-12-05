@@ -12469,6 +12469,7 @@
           "display_index",
           "x",
           "y",
+          "scale",
           "topology"
         ],
         "properties": {
@@ -12516,6 +12517,11 @@
             "type": "string",
             "description": "`WIDTHxHEIGHT@HZ`."
           },
+          "scale": {
+            "type": "number",
+            "format": "double",
+            "description": "The compositor's scale for it: its desktop size is `mode` over this. 1 where positions\nare pixels (Windows) or a point is a pixel (macOS)."
+          },
           "sessions": {
             "type": "integer",
             "format": "int32",
@@ -12538,7 +12544,7 @@
           "x": {
             "type": "integer",
             "format": "int32",
-            "description": "Desktop-space top-left (auto-row or manual layout)."
+            "description": "Desktop-space top-left. On Linux and macOS where the compositor has it, in\n`/display/monitors`' space; on Windows and gamescope where the host computes it, in the\ngroup's own space."
           },
           "y": {
             "type": "integer",

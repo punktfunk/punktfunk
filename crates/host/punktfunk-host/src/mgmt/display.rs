@@ -699,9 +699,14 @@ pub(crate) struct ApiDisplayInfo {
     group: u32,
     /// Ordinal within the group, acquire order, 0-based.
     display_index: u32,
-    /// Desktop-space top-left (auto-row or manual layout).
+    /// Desktop-space top-left. On Linux and macOS where the compositor has it, in
+    /// `/display/monitors`' space; on Windows and gamescope where the host computes it, in the
+    /// group's own space.
     x: i32,
     y: i32,
+    /// The compositor's scale for it: its desktop size is `mode` over this. 1 where positions
+    /// are pixels (Windows) or a point is a pixel (macOS).
+    scale: f64,
     /// Per-client identity slot (absent = shared/anonymous). Keys persistent config and manual layout.
     identity_slot: Option<u32>,
     /// Group topology: `extend` | `primary` | `exclusive`.
@@ -1093,6 +1098,7 @@ pub(crate) async fn get_display_state() -> Json<DisplayStateResponse> {
         display_index: d.display_index,
         x: d.position.0,
         y: d.position.1,
+        scale: d.scale,
         identity_slot: d.identity_slot,
         topology: d.topology,
     });
@@ -1132,6 +1138,7 @@ fn held_game_mode() -> Option<ApiDisplayInfo> {
         display_index: 0,
         x: 0,
         y: 0,
+        scale: 1.0,
         identity_slot: None,
         topology: crate::vdisplay::registry::topology_str(),
     })
