@@ -149,10 +149,21 @@ export const SectionDisplays: FC = () => {
 		// along or an offline device's saved placement is deleted.
 		const positions = { ...(policy?.layout?.positions ?? {}) };
 		positions[String(d.identity_slot)] = { x, y };
+		// The box stays where it was dropped while the host arranges; the refetch confirms it.
+		qc.setQueryData(getGetDisplayStateQueryKey(), (old: typeof state.data) =>
+			old
+				? {
+						...old,
+						displays: old.displays.map((it) =>
+							it.slot === slot ? { ...it, x, y } : it,
+						),
+					}
+				: old,
+		);
 		saveLayout.mutate(
 			{ data: { positions } },
 			{
-				onSuccess: () => {
+				onSettled: () => {
 					invalidate();
 					qc.invalidateQueries({ queryKey: getGetDisplayStateQueryKey() });
 				},
