@@ -125,6 +125,10 @@ public final class InputCapture {
     /// GCMouse off and enabling the absolute path, the two never double-sending. macOS installs
     /// no GCMouse handlers and leaves this false. Main-queue.
     public var gcMouseForwarding = false
+    /// While this returns true, GCMouse motion with no button held is dropped; buttons and
+    /// drags still go out. The iOS stream view answers whether the Pencil holds the host cursor
+    /// (`pencilHoldsCursor`). Main-queue.
+    var dropsMotion: (() -> Bool)?
 
     /// Fired on ⌘⎋ (the capture toggle — detected here so it works in both states; the
     /// event itself is swallowed). Main queue.
@@ -802,7 +806,9 @@ public final class InputCapture {
         else { return }
         mice.append(mouse)
         input.mouseMovedHandler = { [weak self] _, dx, dy in
-            guard let self, self.gcMouseForwarding else { return }
+            guard let self, self.gcMouseForwarding,
+                  !self.pressedButtons.isEmpty || self.dropsMotion?() != true
+            else { return }
             self.sendMotion(dx: dx, dy: -dy) // GC gives +y up; the host expects +y down
         }
         // Buttons take the GCMouse path only while the scene is pointer-locked; when it

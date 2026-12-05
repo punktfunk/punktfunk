@@ -379,6 +379,73 @@ pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
     }
 }
 
+/// A uinput tablet as compositors name it: USB ids, device name and `/dev/input/eventN`.
+#[cfg(target_os = "linux")]
+pub struct TabletIdentity {
+    pub vendor: u16,
+    pub product: u16,
+    pub name: &'static str,
+    pub node: Option<std::path::PathBuf>,
+}
+
+/// Pins `tablet` to the head the session streams, through the compositor's own tablet
+/// mapping, on a thread of its own. `head` reads the streamed head's name there. Without a
+/// pin a tablet spans the whole layout, or on KWin follows the active output.
+#[cfg(target_os = "linux")]
+pub fn pin_tablet_to_streamed_head(tablet: TabletIdentity, head: fn() -> Option<String>) {
+    let pin = move || {
+        let Some(compositor) = crate::in_use() else {
+            return;
+        };
+        let head = head();
+        match map_tablet(compositor, &tablet, head.as_deref()) {
+            Ok(Some(pinned)) => tracing::info!(
+                tablet = tablet.name, head = %pinned, "tablet pinned to the streamed head"
+            ),
+            Ok(None) => tracing::debug!(
+                tablet = tablet.name, compositor = compositor.id(), head = ?head,
+                "tablet spans the layout: no runtime tablet mapping"
+            ),
+            Err(e) => tracing::warn!(
+                tablet = tablet.name, head = ?head, error = %format!("{e:#}"),
+                "tablet not pinned to the streamed head"
+            ),
+        }
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("pf-pen-pin".into())
+        .spawn(pin)
+    {
+        tracing::warn!(error = %e, "tablet pin thread did not start");
+    }
+}
+
+/// The head `tablet` was pinned to, or `None` where the compositor has no runtime tablet
+/// mapping or no head is named. Mutter falls back to its first session's monitor.
+#[cfg(target_os = "linux")]
+fn map_tablet(
+    compositor: Compositor,
+    tablet: &TabletIdentity,
+    head: Option<&str>,
+) -> Result<Option<String>> {
+    match (compositor, head) {
+        (Compositor::Mutter, head) => mutter::map_tablet(tablet.vendor, tablet.product, head),
+        (Compositor::Hyprland, Some(head)) => hyprland::map_tablet(tablet.name, head),
+        (Compositor::Wlroots, Some(head)) => {
+            wlroots::map_tablet(tablet.vendor, tablet.product, tablet.name, head)
+        }
+        (Compositor::Kwin, Some(head)) => match &tablet.node {
+            Some(node) => kwin::map_tablet(node, head),
+            None => anyhow::bail!("the tablet has no event node"),
+        },
+        (Compositor::Hyprland | Compositor::Wlroots | Compositor::Kwin, None) => Ok(None),
+        // No runtime per-device tablet mapping: the pen spans the layout.
+        (Compositor::Niri | Compositor::Umbriel | Compositor::Mango, _) => Ok(None),
+        // No pen is offered there.
+        (Compositor::Gamescope | Compositor::Windows, _) => Ok(None),
+    }
+}
+
 /// A launch's own workspace on the streamed head.
 ///
 /// Owned by the launch, not by the session: a keep-alive reconnect re-focuses
@@ -1013,6 +1080,30 @@ mod tests {
         assert!(claim_workspace(Compositor::Umbriel, "DP-1", None).is_none());
         assert!(!focus_streamed_output(Compositor::Mango, "DP-1"));
         assert!(claim_workspace(Compositor::Mango, "DP-1", None).is_none());
+    }
+
+    /// A compositor with no runtime tablet mapping leaves the tablet alone, and so does one
+    /// that maps by name when no head is named.
+    #[test]
+    fn a_tablet_is_pinned_only_where_the_compositor_maps_one() {
+        let pen = TabletIdentity {
+            vendor: 0x1209,
+            product: 0x5046,
+            name: "Punktfunk Pen",
+            node: None,
+        };
+        for c in [
+            Compositor::Niri,
+            Compositor::Umbriel,
+            Compositor::Mango,
+            Compositor::Gamescope,
+            Compositor::Windows,
+        ] {
+            assert_eq!(map_tablet(c, &pen, Some("PF-1-0")).unwrap(), None, "{c:?}");
+        }
+        for c in [Compositor::Hyprland, Compositor::Wlroots, Compositor::Kwin] {
+            assert_eq!(map_tablet(c, &pen, None).unwrap(), None, "{c:?}");
+        }
     }
 
     /// The console's Force managed switch is a next-session row: a toggle reaches the next

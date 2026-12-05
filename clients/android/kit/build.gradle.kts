@@ -15,7 +15,8 @@ val ndkVer = providers.gradleProperty("punktfunk.ndkVersion").get() // gradle.pr
 
 android {
     namespace = "io.unom.punktfunk.kit"
-    compileSdk = 37 // Android 17 — align with :app, whose androidx.core requires it
+    compileSdk = 37 // Android 17 QPR (37.1): align with :app, whose Compose requires it
+    compileSdkMinor = 1
     ndkVersion = ndkVer
 
     defaultConfig {

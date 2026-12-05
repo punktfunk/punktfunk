@@ -223,6 +223,11 @@ pub(crate) fn aim_head() -> (u64, Option<(u16, u16)>) {
     (aim.generation, aim.target.extent)
 }
 
+/// Capture bring-ups so far: a new one may stream another head.
+pub fn aim_generation() -> u64 {
+    AIM.read().unwrap_or_else(|e| e.into_inner()).generation
+}
+
 /// `f` on the aim under its read lock: a reader on every motion takes the fields it needs
 /// without cloning the rest.
 #[cfg(target_os = "linux")]
@@ -578,11 +583,11 @@ pub fn pen_supported() -> bool {
     pen::synthetic_pen_available()
 }
 
-/// CoreGraphics tablet events, posted with the Accessibility grant the mouse needs. Same
-/// `PUNKTFUNK_PEN` kill-switch.
+/// CoreGraphics tablet events, offered with the Accessibility grant the pen's create needs,
+/// read at each offer, and under the same `PUNKTFUNK_PEN` kill-switch.
 #[cfg(target_os = "macos")]
 pub fn pen_supported() -> bool {
-    pf_host_config::row_bool("PUNKTFUNK_PEN")
+    pf_host_config::row_bool("PUNKTFUNK_PEN") && post_event_access()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -1308,6 +1313,13 @@ pub mod pen;
 #[cfg(target_os = "windows")]
 #[path = "inject/windows/pointer_windows.rs"]
 pub mod pen;
+/// The Linux pen's transitions → evdev events. Pure, so its tests run on any OS.
+#[cfg(any(target_os = "linux", test))]
+#[path = "inject/linux/pen_frames.rs"]
+mod pen_frames;
+#[cfg(any(target_os = "windows", test))]
+#[path = "inject/windows/pointer_plan.rs"]
+mod pointer_plan;
 /// Streamed output's desktop rect that every absolute coordinate (pen, touch, absolute
 /// mouse) maps into — published at capture bring-up, resolved through the CCD source rect
 /// (cursor-readback poller's resolver, so both directions agree). Mapping over the whole

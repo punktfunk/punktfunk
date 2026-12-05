@@ -661,8 +661,8 @@ impl InputEvent {
         self
     }
 
-    /// The screen an absolute pointer, touch or pen event lands on, `0` the first. It rides
-    /// `_pad[0]`, which an embedder showing one screen leaves zero.
+    /// The screen an absolute pointer or touch event lands on, `0` the first. It rides
+    /// `_pad[0]`, which an embedder showing one screen leaves zero. Pen batches carry no screen.
     pub fn screen(&self) -> u8 {
         self._pad[0]
     }

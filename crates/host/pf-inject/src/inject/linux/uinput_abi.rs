@@ -31,6 +31,8 @@ pub(crate) const UI_ABS_SETUP: libc::c_ulong = 0x401c_5504;
 pub(crate) const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
 pub(crate) const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
 pub(crate) const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
+/// `_IOW('U', 104, int)`.
+pub(crate) const UI_SET_MSCBIT: libc::c_ulong = 0x4004_5568;
 pub(crate) const UI_SET_FFBIT: libc::c_ulong = 0x4004_556b;
 /// `_IOW('U', 108, char*)`: the device's `phys`, read as a C string.
 const UI_SET_PHYS: libc::c_ulong = 0x4008_556c;
@@ -50,9 +52,11 @@ pub(crate) const EV_SYN: u16 = 0x00;
 pub(crate) const EV_KEY: u16 = 0x01;
 pub(crate) const EV_REL: u16 = 0x02;
 pub(crate) const EV_ABS: u16 = 0x03;
+pub(crate) const EV_MSC: u16 = 0x04;
 pub(crate) const EV_FF: u16 = 0x15;
 const EV_UINPUT: u16 = 0x0101;
 pub(crate) const SYN_REPORT: u16 = 0;
+pub(crate) const MSC_SCAN: u16 = 0x04;
 const UI_FF_UPLOAD: u16 = 1;
 const UI_FF_ERASE: u16 = 2;
 pub(crate) const FF_RUMBLE: u16 = 0x50;

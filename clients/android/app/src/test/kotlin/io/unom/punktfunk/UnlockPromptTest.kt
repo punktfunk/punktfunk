@@ -26,7 +26,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowViewRootImpl
 
 /**
  * The prompt driven by a remote or a pad alone: focus in the field, Enter signs in, B cancels, and
@@ -43,6 +45,10 @@ class UnlockPromptTest {
         shadowOf(compose.activity.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         compose.setContent { UnlockPromptDialog(ask) }
+        compose.waitForIdle()
+        // A device focuses a shown dialog's window. A text field opens its input session only then.
+        val root = ShadowDialog.getLatestDialog().window!!.decorView.parent
+        Shadow.extract<ShadowViewRootImpl>(root).callWindowFocusChanged(true)
         compose.waitForIdle()
     }
 

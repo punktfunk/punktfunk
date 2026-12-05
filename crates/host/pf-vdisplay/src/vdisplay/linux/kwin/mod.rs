@@ -38,8 +38,10 @@ pub(crate) use kscreen::kscreen_verdict;
 
 // The seam: which half answers each output operation.
 pub(crate) mod outputs;
+mod tablet;
 use mgmt::TopologyKind;
 use outputs::Resolved;
+pub(crate) use tablet::map_tablet;
 
 // Bindings for the vendored protocol XML, generated inline (no build.rs). Path is relative
 // to CARGO_MANIFEST_DIR.

@@ -50,6 +50,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -712,19 +713,34 @@ fun StreamScreen(
         val panel = (rootSize.height - s.hingePx).coerceAtLeast(1)
         return (h.toLong() * s.videoPx / panel).toInt().coerceIn(0, h)
     }
-    fun upperFrame(): VideoFrame =
-        videoFrame().let { if (spanned) VideoFrame(it.fit, it.width, it.height, 0, splitRow()) else it }
-    fun lowerFrame(): VideoFrame =
-        videoFrame().let { val top = splitRow(); VideoFrame(it.fit, it.width, it.height, top, it.height - top) }
+    // A fold's two halves share this window and its touch surface, so a pointer pressed in one
+    // and dragged over the other maps through that half. A second display's halves do not.
+    fun halves() = spannedHalves(videoFrame(), splitRow(), split?.takeIf { companionDisplay == null }, rootSize.height)
+    fun upperFrame(): VideoFrame = if (spanned) halves().first else videoFrame()
+    fun lowerFrame(): VideoFrame = halves().second
+    // One pen lane per session, whichever box the pen is over (design/pen-tablet-input.md §7),
+    // against a HOST_CAP_PEN host with the POINTER grant. Its heartbeat keeps a still stroke
+    // alive; cancelling it lifts the pen.
+    val stylus = remember(handle, pointerOk) {
+        if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) {
+            StylusStream { s, n -> NativeBridge.nativeSendPen(handle, s, n) }
+        } else {
+            null
+        }
+    }
+    if (stylus != null) LaunchedEffect(stylus) { stylus.heartbeatLoop() }
     /**
      * The picture in one box: [surface] at [frame]'s placement, the gesture layer over it, and
      * with [chrome] everything else drawn on it or read off it — the HUD and hints, the pad, the
-     * ring. [frame] is the whole picture, or the half this box shows when it spans two screens.
-     * The box with the chrome is the one the mouse and the ring measure against.
+     * ring. [frame] is the whole picture, or the half this box shows when it spans two screens;
+     * the pointer handlers read the latest one, so a layout switch remaps a running stroke. The
+     * box with the chrome is the one the mouse and the ring measure against.
      */
     val picture: @Composable (Modifier, () -> VideoFrame, @Composable (FrameMap) -> Unit, Boolean) -> Unit =
         { modifier, frame, surface, chrome ->
             var size by remember { mutableStateOf(IntSize.Zero) }
+            // A pointer handler keeps the lambda it started with; this one reads the newest frame.
+            val liveFrame = rememberLive(frame)
             Box(
                 modifier = modifier
                     .then(
@@ -829,25 +845,20 @@ fun StreamScreen(
                 // put), or real multi-touch passthrough — see TouchInput.kt. Passthrough gets no
                 // keyboard gesture: its fingers belong to the host verbatim (a swipe there may BE a
                 // host-OS gesture), so intercepting three fingers would corrupt real multi-touch.
-                // Stylus lane (design/pen-tablet-input.md §7): against a HOST_CAP_PEN host a stylus
-                // splits out of BOTH touch models onto the pen plane; its heartbeat coroutine keeps a
-                // stationary held stroke alive (and its cancellation lifts everything on teardown).
+                // A stylus goes to the session's pen lane through its own pointer handler, beside the
+                // finger one, in every touch mode.
                 // The POINTER grant gates the whole touch/stylus capture layer — "don't capture what
                 // can't land": ungranted, no gesture handler is installed at all (and no pen lane opens),
                 // rather than fingers being read into events the host will drop. Keyed on the grant so an
                 // AccessUpdate flipping it mid-session swaps the layer live.
-                val stylus = remember(handle, pointerOk) {
-                    if (pointerOk && NativeBridge.nativeHostSupportsPen(handle)) StylusStream(handle) else null
-                }
-                if (stylus != null) {
-                    LaunchedEffect(stylus) { stylus.heartbeatLoop() }
-                }
                 Box(
-                    Modifier.fillMaxSize().pointerInput(handle, touchMode, pointerOk) {
+                    Modifier.fillMaxSize().then(
+                        if (stylus != null) Modifier.pointerInput(stylus) { streamStylus(stylus, liveFrame) } else Modifier,
+                    ).pointerInput(handle, touchMode, pointerOk) {
                         when {
                             !pointerOk -> {} // no capture — the Access chip is what says why
                             touchMode == TouchMode.TOUCH ->
-                                streamTouchPassthrough(NativeTouchSink(handle), stylus, frame)
+                                streamTouchPassthrough(NativeTouchSink(handle), stylus, liveFrame)
                             else -> streamTouchInput(
                                 if (touchMode == TouchMode.OFF) {
                                     DroppedTouchSink
@@ -855,7 +866,7 @@ fun StreamScreen(
                                     NativeTouchSink(handle, peripherals::handBack)
                                 },
                                 stylus,
-                                frame,
+                                liveFrame,
                                 trackpad = touchMode != TouchMode.POINTER,
                                 frames = { liveFrames },
                                 onCycleStats = { ui.statsVerbosity = ui.statsVerbosity.next() },
@@ -1480,3 +1491,15 @@ private class HostTextConnection(
 /** The wire pads the controller-mouse toggle acts on: the ring's opener, else every open pad. */
 private fun padMouseTarget(ring: RingState, router: GamepadRouter?): Int =
     ring.opener?.let { 1 shl it } ?: (router?.padMask() ?: 0)
+
+/**
+ * A lambda that calls the newest [f] this composition passed in, for a pointer handler that keeps
+ * the lambda it started with. Two references to one local function are equal whatever they
+ * captured, so the state compares by instance; an equality check would keep the first one.
+ */
+@Composable
+internal fun <T> rememberLive(f: () -> T): () -> T {
+    val latest = remember { mutableStateOf(f, referentialEqualityPolicy()) }
+    latest.value = f
+    return remember { { latest.value() } }
+}

@@ -62,6 +62,10 @@ const CURSOR_EMBEDDED: u32 = 1;
 /// `RecordVirtual` take the lock while the doomed session still stands.
 static TOPOLOGY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The connector of the first session's virtual monitor, once identified. `None` while a new
+/// first session brings its monitor up. A tablet pin ([`map_tablet`]) maps onto it.
+static STREAMED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Mutter virtual-display driver. Each `create` spins a keepalive thread
 /// that owns the D-Bus sessions behind the virtual monitor.
 pub struct MutterDisplay {
@@ -232,6 +236,9 @@ impl VirtualDisplay for MutterDisplay {
         let topology = self.topology;
         let join_name = crate::backend::JoinName::default();
         self.join_name = Some(join_name.clone());
+        if first_in_group {
+            *streamed() = None;
+        }
         thread::Builder::new()
             .name("punktfunk-mutter-vout".into())
             .spawn(move || {
@@ -461,6 +468,9 @@ fn session_thread(
                         }
                     }
                     let _ = join_name.set(vconn.clone());
+                    if first_in_group {
+                        *streamed() = Some(vconn.clone());
+                    }
                     tracked = Some((dc, pre, vconn));
                 }
                 Err(e) => tracing::warn!(
@@ -509,6 +519,11 @@ fn session_thread(
         let _topology_guard = TOPOLOGY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = session.rd_session.call_method("Stop", &()).await;
         let vconn = tracked.as_ref().map(|(_, _, v)| v.clone());
+        let mut current = streamed();
+        if current.is_some() && *current == vconn {
+            *current = None;
+        }
+        drop(current);
         // APPLY_TEMPORARY revert waits on this DisplayConfig proxy
         // closing. Drop ours, then observe settle on a fresh connection.
         drop(tracked);
@@ -1275,22 +1290,7 @@ fn keep_head_layout(
 /// is logical-monitor space (`state.2`); a monitor absent from every
 /// logical monitor is disabled and reported at the origin, not dropped.
 pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
-    // On its own thread: a caller inside the host's async runtime (the console's settings
-    // save re-aims the input anchor) cannot `block_on` where it stands.
-    let state = std::thread::scope(|s| {
-        s.spawn(|| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("build tokio runtime (monitor enumeration)")?;
-            rt.block_on(async {
-                let dc = display_config().await?;
-                get_state(&dc).await
-            })
-        })
-        .join()
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("monitor enumeration thread panicked")))
-    })?;
+    let state = current_state()?;
     let mut out: Vec<_> = state
         .1
         .iter()
@@ -1321,6 +1321,94 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         .collect();
     out.sort_by_key(|m| (m.x, m.y, m.connector.clone()));
     Ok(out)
+}
+
+/// GetCurrentState on a short-lived connection. On its own thread: a caller inside the host's
+/// async runtime (the console's settings save re-aims the input anchor) cannot `block_on`
+/// where it stands.
+fn current_state() -> Result<CurrentState> {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("build tokio runtime (monitor enumeration)")?;
+            rt.block_on(async {
+                let dc = display_config().await?;
+                get_state(&dc).await
+            })
+        })
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("monitor enumeration thread panicked")))
+    })
+}
+
+fn streamed() -> std::sync::MutexGuard<'static, Option<String>> {
+    STREAMED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Maps the tablet `vendor:product` onto the monitor `head` names, else onto [`STREAMED`],
+/// waiting as long as a session waits for its connector. Writes GNOME's tablet `output` key:
+/// Mutter follows it live, for a device added later too, and keeps it in dconf.
+pub(crate) fn map_tablet(vendor: u16, product: u16, head: Option<&str>) -> Result<Option<String>> {
+    let connector = match head {
+        Some(head) => head.to_owned(),
+        None => {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                if let Some(c) = streamed().clone() {
+                    break c;
+                }
+                if Instant::now() >= deadline {
+                    bail!("no streamed monitor was identified within 6s");
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let state = current_state()?;
+    let spec = state
+        .1
+        .iter()
+        .map(|m| &m.0)
+        .find(|spec| spec.0 == connector)
+        .with_context(|| format!("Mutter lists no monitor {connector}"))?;
+    let schema = tablet_settings(vendor, product);
+    let value = output_value(spec);
+    let out = crate::proc::output_within(
+        std::process::Command::new("gsettings").args(["set", &schema, "output", &value]),
+        Duration::from_secs(5),
+    )
+    .context("run gsettings")?;
+    if !out.status.success() {
+        bail!(
+            "gsettings set {schema} output {value}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(Some(connector))
+}
+
+/// GNOME's settings for the tablet `vendor:product`: the relocatable schema at its path.
+fn tablet_settings(vendor: u16, product: u16) -> String {
+    format!(
+        "org.gnome.desktop.peripherals.tablet:/org/gnome/desktop/peripherals/tablets/\
+         {vendor:04x}:{product:04x}/"
+    )
+}
+
+/// The `output` key's GVariant text: `[vendor, product, serial, connector]`. Mutter matches
+/// the first three; the connector tells identical monitors apart.
+fn output_value(spec: &MonitorSpec) -> String {
+    let (connector, vendor, product, serial) = spec;
+    let quote = |s: &str| format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"));
+    format!(
+        "[{}, {}, {}, {}]",
+        quote(vendor),
+        quote(product),
+        quote(serial),
+        quote(connector)
+    )
 }
 
 /// The scale the keepalive counts as already persisted: what Mutter shows once setup has
@@ -1559,8 +1647,9 @@ mod tests {
     }
 
     use super::{
-        keep_head_layout, pick_keep_mode, pick_virtual, scale_baseline, shell_pins_modes,
-        snap_integral_scale, HashMap, LogicalMonitor, Mode, MonitorInfo, OwnedValue, Value,
+        keep_head_layout, output_value, pick_keep_mode, pick_virtual, scale_baseline,
+        shell_pins_modes, snap_integral_scale, tablet_settings, HashMap, LogicalMonitor, Mode,
+        MonitorInfo, OwnedValue, Value,
     };
 
     // (id, w, h, refresh, is_current, is_preferred)
@@ -1573,6 +1662,22 @@ mod tests {
         pref: bool,
     ) -> (String, i32, i32, f64, bool, bool) {
         (id.to_string(), w, h, hz, cur, pref)
+    }
+
+    #[test]
+    fn a_tablet_maps_through_its_gnome_settings() {
+        assert_eq!(
+            tablet_settings(0x1209, 0x5046),
+            "org.gnome.desktop.peripherals.tablet:/org/gnome/desktop/peripherals/tablets/1209:5046/"
+        );
+        assert!(tablet_settings(0x0abc, 0x5046).ends_with("/0abc:5046/"));
+        let spec = (
+            "Meta-0".to_string(),
+            "O'B".to_string(),
+            "P\\Q".to_string(),
+            "0x01".to_string(),
+        );
+        assert_eq!(output_value(&spec), r"['O\'B', 'P\\Q', '0x01', 'Meta-0']");
     }
 
     #[test]

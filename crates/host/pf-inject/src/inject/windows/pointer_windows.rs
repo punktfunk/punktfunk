@@ -1,24 +1,23 @@
-//! Windows synthetic-pointer injection (`design/pen-tablet-input.md`): a per-session
-//! `PT_PEN` device with the pen plane's full fidelity — pressure (Windows 0..1024),
+//! Windows synthetic-pointer injection (`design/pen-tablet-input.md`): a `PT_PEN` device that
+//! sessions take in turn, with the pen plane's full fidelity — pressure (Windows 0..1024),
 //! polar tilt → tiltX/tiltY, barrel roll on `rotation` (0..359), barrel button, eraser
 //! (`PEN_FLAG_INVERTED`/`ERASER`), hover — plus a `PT_TOUCH` device for wire touches
 //! (`SendInput` touch is a no-op).
 //!
 //! Windows cancels a synthetic pointer interaction that is not refreshed (Apollo sees that
 //! within about a second), so each device re-asserts the last frame every [`REFRESH_MS`]
-//! while in range / held.
-//! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it.
+//! while in range / held, and sleeps otherwise.
+//! `CreateSyntheticPointerDevice` needs Win10 1809+; [`crate::pen_supported`] probes it until
+//! one probe succeeds.
 //!
-//! Frame grouping matches Linux uinput: proximity-enter lands with its position, tip
-//! edges own DOWN/UP frames, range-leave is a final frame without `INRANGE`.
+//! [`crate::pointer_plan`] groups the pen's transitions into frames.
 
+use crate::pointer_plan::{plan_batch, Edge, PenState};
 use anyhow::{Context, Result};
 use punktfunk_core::input::{InputEvent, InputKind};
-use punktfunk_core::quic::{
-    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_TILT_UNKNOWN,
-};
+use punktfunk_core::quic::{tilt_xy_deg, PenTransition, PEN_ANGLE_UNKNOWN};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS,
@@ -31,8 +30,8 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAGS, POINTER_FLAG_DOWN, POINTER_FLAG_FIRSTBUTTON,
-    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_NEW, POINTER_FLAG_UP,
-    POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_NEW, POINTER_FLAG_SECONDBUTTON,
+    POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_FLAG_NONE, PEN_MASK_PRESSURE,
@@ -43,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Re-inject cadence while state is held (in-range pen / touching contacts). Apollo uses
 /// 50 ms; 40 ms stays under it.
 const REFRESH_MS: u64 = 40;
+const REFRESH: std::time::Duration = std::time::Duration::from_millis(REFRESH_MS);
 
 /// `GENERIC_ALL` for the desktop open — the `windows` crate models desktop rights as their own
 /// flag type and doesn't re-export the generic ones (same constant `sendinput.rs` uses).
@@ -97,12 +97,11 @@ impl Drop for InputDesktopBinding {
     }
 }
 
-/// Inject one synthetic-pointer frame, following the input desktop on ACCESS_DENIED.
-///
-/// A UAC / lock / logon desktop owns input; injection from `WinSta0\Default`
-/// returns `ERROR_ACCESS_DENIED`. The synthetic device is not desktop-affine, so
-/// rebinding the thread is enough — recreating the device would drop in-flight
-/// contacts and pen in-range state.
+/// Inject one synthetic-pointer frame. A frame that fails is injected once more with this
+/// thread on the input desktop, whatever the error: a UAC, lock or logon desktop refuses
+/// injection from `WinSta0\Default`, and touch injection documents `ERROR_NOT_READY`, to be
+/// retried, for a frame under 0.1 ms after the last. The device is not desktop-affine, so
+/// rebinding the thread is enough; recreating it would drop held contacts and pen range.
 fn inject_following_desktop(
     dev: &Device,
     frame: &[POINTER_TYPE_INFO],
@@ -112,7 +111,6 @@ fn inject_following_desktop(
     match unsafe { InjectSyntheticPointerInput(dev.0, frame) } {
         Ok(()) => Ok(()),
         Err(first) => {
-            // Only a desktop switch is worth a rebind; anything else would just fail identically.
             let Some(_binding) = InputDesktopBinding::bind() else {
                 return Err(first);
             };
@@ -150,31 +148,58 @@ impl Drop for Device {
     }
 }
 
-/// Probe: can this Windows build create a synthetic pen device (Win10 1809+)?
+/// Whether this process can create a synthetic pen device. The probe makes and destroys a real
+/// `PT_PEN`, which apps see arrive and go, so a success holds for the process. A failure makes
+/// no device, warns with its error, and is probed again at the next call.
 pub fn synthetic_pen_available() -> bool {
+    static AVAILABLE: AtomicBool = AtomicBool::new(false);
+    if AVAILABLE.load(Ordering::Relaxed) {
+        return true;
+    }
     // SAFETY: FFI create with by-value args; on success the returned handle is destroyed
     // immediately by the `Device` wrapper, exactly once.
     match unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) } {
         Ok(h) => {
             drop(Device(h));
+            AVAILABLE.store(true, Ordering::Relaxed);
             true
         }
-        Err(_) => false,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "synthetic pen device not created, so pen and touch are not offered"
+            );
+            false
+        }
     }
 }
 
-#[derive(Default)]
-struct PenState {
-    in_range: bool,
-    touching: bool,
-    barrel: bool,
-    eraser: bool,
-    x: f32,
-    y: f32,
-    pressure: u16,
-    tilt_deg: u8,
-    azimuth_deg: u16,
-    roll_deg: u16,
+impl PenState {
+    /// The pointer flags of a frame carrying this state: `edge`, `NEW` if it brings the pointer
+    /// in, `INRANGE` from the state. A pen in contact is the first button, or the second when
+    /// the barrel was held at DOWN, as `POINTER_FLAGS` documents for a barrel-held pen.
+    fn flags(&self, edge: Edge, is_new: bool) -> POINTER_FLAGS {
+        let mut flags = match edge {
+            Edge::Down => POINTER_FLAG_DOWN,
+            Edge::Up => POINTER_FLAG_UP,
+            Edge::Update => POINTER_FLAG_UPDATE,
+        };
+        if self.in_range {
+            flags |= POINTER_FLAG_INRANGE;
+        }
+        if self.touching {
+            let button = if self.second_button {
+                POINTER_FLAG_SECONDBUTTON
+            } else {
+                POINTER_FLAG_FIRSTBUTTON
+            };
+            flags |= POINTER_FLAG_INCONTACT | button;
+        }
+        if is_new {
+            flags |= POINTER_FLAG_NEW;
+        }
+        flags
+    }
 }
 
 struct PenShared {
@@ -184,144 +209,110 @@ struct PenShared {
     fail_warned: bool,
 }
 
-/// Per-session virtual pen (Linux uinput tablet sibling — same [`PenTransition`] API).
+/// Pens whose session ended with the pen out of range, for the next session to take. Windows
+/// names each new device by a rising instance number, and GTK apps such as GIMP key a pen's
+/// settings on that name, so a new device per session reads as a new pen. Windows removes them
+/// at process exit.
+static IDLE_PENS: Mutex<Vec<Arc<Mutex<PenShared>>>> = Mutex::new(Vec::new());
+
+/// A session's virtual pen (Linux uinput tablet sibling — same [`PenTransition`] API).
 /// Wire barrel button 2 has no Windows equivalent (one barrel + eraser) and is ignored.
 pub struct VirtualPen {
     shared: Arc<Mutex<PenShared>>,
     stop: Arc<AtomicBool>,
     refresher: Option<std::thread::JoinHandle<()>>,
-    // Batch-local frame grouping (single-threaded within apply_batch).
-    edge_down: bool,
-    edge_up: bool,
-    is_new: bool,
-    frame_dirty: bool,
-    frame_has_motion: bool,
 }
 
 impl VirtualPen {
+    /// Takes the pen an earlier session returned, else creates one.
     pub fn create() -> Result<VirtualPen> {
-        // SAFETY: FFI create with by-value args; the handle's sole owner becomes `Device`.
-        let dev = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
-            .context("CreateSyntheticPointerDevice(PT_PEN) — needs Windows 10 1809+")?;
-        let shared = Arc::new(Mutex::new(PenShared {
-            dev: Device(dev),
-            state: PenState::default(),
-            fail_warned: false,
-        }));
+        let idle = IDLE_PENS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        let reused = idle.is_some();
+        let shared = match idle {
+            Some(shared) => shared,
+            None => {
+                // SAFETY: FFI create with by-value args; the handle's sole owner becomes `Device`.
+                let dev =
+                    unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT) }
+                        .context("CreateSyntheticPointerDevice(PT_PEN) — needs Windows 10 1809+")?;
+                Arc::new(Mutex::new(PenShared {
+                    dev: Device(dev),
+                    state: PenState::default(),
+                    fail_warned: false,
+                }))
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
-        // Re-assert the last frame while in range so a stationary pen never hovers out
-        // (native plane: between 100 ms heartbeats; GameStream: indefinitely).
+        // Re-assert the last frame while in range so a still pen never hovers out. Out of range
+        // the thread sleeps until a batch brings the pen in. It writes only after a full period,
+        // never under 0.1 ms behind that batch's frame.
         let refresher = {
             let shared = Arc::clone(&shared);
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("pf-pen-refresh".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(REFRESH_MS));
-                        let s = &mut *shared.lock().unwrap();
-                        if s.state.in_range {
-                            inject_pen(s, POINTER_FLAG_UPDATE, false);
-                        }
+                .spawn(move || loop {
+                    let in_range = shared
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .state
+                        .in_range;
+                    let parked = std::time::Instant::now();
+                    if in_range {
+                        std::thread::park_timeout(REFRESH);
+                    } else {
+                        std::thread::park();
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    // A batch's wake can cut the timed wait short: that wake writes nothing.
+                    if !in_range || parked.elapsed() < REFRESH {
+                        continue;
+                    }
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    let PenShared {
+                        dev,
+                        state,
+                        fail_warned,
+                    } = &mut *guard;
+                    if state.in_range {
+                        let flags = state.flags(Edge::Update, false);
+                        inject_pen(dev, fail_warned, state, flags);
                     }
                 })
                 .context("spawn pen refresh thread")?
         };
-        tracing::info!("virtual pen created (Windows synthetic pointer, PT_PEN)");
+        tracing::info!(
+            reused,
+            "virtual pen created (Windows synthetic pointer, PT_PEN)"
+        );
         Ok(VirtualPen {
             shared,
             stop,
             refresher: Some(refresher),
-            edge_down: false,
-            edge_up: false,
-            is_new: false,
-            frame_dirty: false,
-            frame_has_motion: false,
         })
     }
 
-    /// Apply one batch of tracker transitions — same grouping as the Linux backend:
-    /// `[ProxIn, Motion, TipDown]` is ONE frame, consecutive `Motion`s split, tip
-    /// edges own their frames, range-leave is a final no-`INRANGE` frame.
+    /// Applies one batch of tracker transitions ([`plan_batch`]) under one lock, so the
+    /// refresher never re-asserts a state half applied. A batch that brings the pen into range
+    /// wakes the refresher.
     pub fn apply_batch(&mut self, transitions: &[PenTransition]) {
-        for t in transitions {
-            match t {
-                PenTransition::ProximityIn { tool } => {
-                    self.flush();
-                    let mut s = self.shared.lock().unwrap();
-                    s.state.in_range = true;
-                    s.state.eraser = *tool == PenTool::Eraser;
-                    drop(s);
-                    self.is_new = true;
-                    self.frame_dirty = true;
-                }
-                PenTransition::Motion { sample } => {
-                    if self.frame_has_motion {
-                        self.flush();
-                    }
-                    self.set_axes(sample);
-                    self.frame_dirty = true;
-                    self.frame_has_motion = true;
-                }
-                PenTransition::TipDown => {
-                    self.shared.lock().unwrap().state.touching = true;
-                    self.edge_down = true;
-                    self.frame_dirty = true;
-                }
-                PenTransition::ButtonsChanged { pressed, released } => {
-                    let mut s = self.shared.lock().unwrap();
-                    if pressed & PEN_BARREL1 != 0 {
-                        s.state.barrel = true;
-                    }
-                    if released & PEN_BARREL1 != 0 {
-                        s.state.barrel = false;
-                    }
-                    drop(s);
-                    self.frame_dirty = true;
-                }
-                PenTransition::TipUp => {
-                    self.shared.lock().unwrap().state.touching = false;
-                    self.edge_up = true;
-                    self.frame_dirty = true;
-                    self.flush(); // UP owns its frame (still INRANGE)
-                }
-                PenTransition::ProximityOut => {
-                    self.shared.lock().unwrap().state.in_range = false;
-                    self.frame_dirty = true;
-                    self.flush(); // final frame without INRANGE
-                }
-            }
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let PenShared {
+            dev,
+            state,
+            fail_warned,
+        } = &mut *guard;
+        let entered = plan_batch(state, transitions, |st, edge, is_new| {
+            inject_pen(dev, fail_warned, st, st.flags(edge, is_new))
+        });
+        if entered && let Some(h) = &self.refresher {
+            h.thread().unpark();
         }
-        self.flush();
-    }
-
-    fn set_axes(&mut self, s: &PenSample) {
-        let mut sh = self.shared.lock().unwrap();
-        sh.state.x = s.x;
-        sh.state.y = s.y;
-        sh.state.pressure = s.pressure;
-        sh.state.tilt_deg = s.tilt_deg;
-        sh.state.azimuth_deg = s.azimuth_deg;
-        sh.state.roll_deg = s.roll_deg;
-    }
-
-    fn flush(&mut self) {
-        if !self.frame_dirty {
-            return;
-        }
-        let edge = if self.edge_down {
-            POINTER_FLAG_DOWN
-        } else if self.edge_up {
-            POINTER_FLAG_UP
-        } else {
-            POINTER_FLAG_UPDATE
-        };
-        inject_pen(&mut self.shared.lock().unwrap(), edge, self.is_new);
-        self.edge_down = false;
-        self.edge_up = false;
-        self.is_new = false;
-        self.frame_dirty = false;
-        self.frame_has_motion = false;
     }
 }
 
@@ -329,26 +320,27 @@ impl Drop for VirtualPen {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.refresher.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
-        // Device dies with `shared` — Windows releases held in-range/contact on destroy.
+        // The session's pen sink lifts the pen first. A pen out of range whose last frame landed
+        // goes back for the next session; any other dies with `shared`.
+        let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.state.in_range || guard.fail_warned {
+            return;
+        }
+        guard.state = PenState::default();
+        drop(guard);
+        IDLE_PENS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::clone(&self.shared));
     }
 }
 
-/// Build + inject one pen frame from tracked state. `edge` is DOWN/UP/UPDATE;
-/// `INRANGE`/`INCONTACT` derive from the state itself.
-fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
-    let st = &sh.state;
-    let mut flags = edge;
-    if st.in_range {
-        flags |= POINTER_FLAG_INRANGE;
-    }
-    if st.touching {
-        flags |= POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON;
-    }
-    if is_new {
-        flags |= POINTER_FLAG_NEW;
-    }
+/// Builds and injects one pen frame with `flags` from `st`, tilt from [`tilt_xy_deg`]. The
+/// first failure warns; repeats stay at trace until a frame lands.
+fn inject_pen(dev: &Device, fail_warned: &mut bool, st: &PenState, flags: POINTER_FLAGS) {
     let mut pen_flags = PEN_FLAG_NONE;
     if st.barrel {
         pen_flags |= PEN_FLAG_BARREL;
@@ -367,11 +359,8 @@ fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
         0
     };
     let (mut tilt_x, mut tilt_y) = (0i32, 0i32);
-    if st.tilt_deg != PEN_TILT_UNKNOWN && st.azimuth_deg != PEN_ANGLE_UNKNOWN {
-        let az = (st.azimuth_deg as f32).to_radians();
-        let tilt = st.tilt_deg as f32;
-        tilt_x = (tilt * az.sin()).round() as i32;
-        tilt_y = (-tilt * az.cos()).round() as i32;
+    if let Some((x, y)) = tilt_xy_deg(st.tilt_deg, st.azimuth_deg) {
+        (tilt_x, tilt_y) = (x.round() as i32, y.round() as i32);
         pen_mask |= PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
     }
     let mut rotation = 0u32;
@@ -403,9 +392,9 @@ fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
     };
     // Best-effort like every injector write — a transient failure (desktop switch) is healed
     // by the next refresh tick re-asserting state.
-    if let Err(e) = inject_following_desktop(&sh.dev, &[info]) {
-        if !sh.fail_warned {
-            sh.fail_warned = true;
+    if let Err(e) = inject_following_desktop(dev, &[info]) {
+        if !*fail_warned {
+            *fail_warned = true;
             tracing::warn!(
                 error = %e,
                 flags = format!("{:#x}", flags.0),
@@ -423,7 +412,7 @@ fn inject_pen(sh: &mut PenShared, edge: POINTER_FLAGS, is_new: bool) {
             tracing::trace!(error = %e, "pen inject failed (transient)");
         }
     } else {
-        sh.fail_warned = false;
+        *fail_warned = false;
     }
 }
 
@@ -461,7 +450,7 @@ struct TouchShared {
 
 /// `PT_TOUCH` for wire `TouchDown/Move/Up` — `SendInput` touch is a no-op. Contacts
 /// keyed by wire finger id; every frame re-injects the FULL active set, and a refresh
-/// thread re-asserts held contacts before Windows cancels them.
+/// thread re-asserts held contacts before Windows cancels them and sleeps while none is held.
 pub struct SyntheticTouch {
     shared: Arc<Mutex<TouchShared>>,
     stop: Arc<AtomicBool>,
@@ -486,13 +475,24 @@ impl SyntheticTouch {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("pf-touch-refresh".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(REFRESH_MS));
-                        let s = &mut *shared.lock().unwrap();
-                        if !s.contacts.is_empty() {
-                            inject_touch_frame(s, None);
-                        }
+                // Writes only after a full period, as the pen's refresher does.
+                .spawn(move || loop {
+                    let held = !shared.lock().unwrap().contacts.is_empty();
+                    let parked = std::time::Instant::now();
+                    if held {
+                        std::thread::park_timeout(REFRESH);
+                    } else {
+                        std::thread::park();
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if !held || parked.elapsed() < REFRESH {
+                        continue;
+                    }
+                    let s = &mut *shared.lock().unwrap();
+                    if !s.contacts.is_empty() {
+                        inject_touch_frame(s, None);
                     }
                 })
                 .context("spawn touch refresh thread")?
@@ -506,7 +506,8 @@ impl SyntheticTouch {
     }
 
     /// Apply one wire touch event (`code` = finger id, pixel x/y against the
-    /// `flags = (w << 16) | h` reference extent, exactly like `MouseMoveAbs`).
+    /// `flags = (w << 16) | h` reference extent, exactly like `MouseMoveAbs`). A first contact
+    /// wakes the refresher.
     pub fn apply(&mut self, ev: &InputEvent) {
         let (w, h) = ((ev.flags >> 16) as f32, (ev.flags & 0xFFFF) as f32);
         if (w < 1.0 || h < 1.0) && ev.kind != InputKind::TouchUp {
@@ -514,6 +515,7 @@ impl SyntheticTouch {
         }
         let (x, y) = (ev.x as f32 / w.max(1.0), ev.y as f32 / h.max(1.0));
         let s = &mut *self.shared.lock().unwrap();
+        let was_empty = s.contacts.is_empty();
         match ev.kind {
             InputKind::TouchDown => {
                 match s.contacts.iter().position(|c| c.id == ev.code) {
@@ -569,6 +571,12 @@ impl SyntheticTouch {
             }
             _ => {}
         }
+        if was_empty
+            && !s.contacts.is_empty()
+            && let Some(refresher) = &self.refresher
+        {
+            refresher.thread().unpark();
+        }
     }
 }
 
@@ -576,6 +584,7 @@ impl Drop for SyntheticTouch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(h) = self.refresher.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }
@@ -630,5 +639,30 @@ fn inject_touch_frame(sh: &mut TouchShared, edge: Option<(u32, POINTER_FLAGS)>) 
         }
     } else {
         sh.fail_warned = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that ends out of range hands its device to the next one; a pen left in range
+    /// is not reused. One test, because the pool is shared across the process.
+    #[test]
+    #[ignore = "needs an interactive desktop (CreateSyntheticPointerDevice)"]
+    fn a_finished_sessions_pen_is_the_next_sessions_pen() {
+        let first = VirtualPen::create().expect("create");
+        let kept = Arc::clone(&first.shared);
+        drop(first);
+        let second = VirtualPen::create().expect("create");
+        assert!(Arc::ptr_eq(&kept, &second.shared), "the idle pen is taken");
+        second.shared.lock().unwrap().state.in_range = true;
+        let held = Arc::clone(&second.shared);
+        drop(second);
+        let third = VirtualPen::create().expect("create");
+        assert!(
+            !Arc::ptr_eq(&held, &third.shared),
+            "a pen left in range is not reused"
+        );
     }
 }

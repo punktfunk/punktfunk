@@ -437,6 +437,33 @@ fn focus_argv(name: &str) -> [&str; 3] {
     ["focus", "output", name]
 }
 
+/// Maps the tablet `vendor:product` named `name` onto `head` with sway's `map_to_output`. sway
+/// keeps the rule for a device added later. River has no sway socket and no such rule.
+pub(crate) fn map_tablet(
+    vendor: u16,
+    product: u16,
+    name: &str,
+    head: &str,
+) -> Result<Option<String>> {
+    if crate::session::sway_socket().is_none() {
+        return Ok(None);
+    }
+    swaymsg(&map_tablet_argv(
+        &sway_identifier(vendor, product, name),
+        head,
+    ))?;
+    Ok(Some(head.to_owned()))
+}
+
+/// sway's input identifier: `vendor:product:name`, decimal ids, spaces as `_`.
+fn sway_identifier(vendor: u16, product: u16, name: &str) -> String {
+    format!("{vendor}:{product}:{}", name.replace(' ', "_"))
+}
+
+fn map_tablet_argv<'a>(identifier: &'a str, head: &'a str) -> [&'a str; 4] {
+    ["input", identifier, "map_to_output", head]
+}
+
 /// Windows on output `name`, or on every output when `name` is `None`.
 ///
 /// Empty on any failure — this list is never worth an error. The tree already
@@ -1212,6 +1239,22 @@ mod tests {
     #[test]
     fn focus_names_the_output_after_the_verb() {
         assert_eq!(focus_argv("HEADLESS-2"), ["focus", "output", "HEADLESS-2"]);
+    }
+
+    /// sway names an input `vendor:product:name` in decimal, a space in the name as `_`.
+    #[test]
+    fn a_tablet_maps_by_its_sway_identifier() {
+        let id = sway_identifier(0x1209, 0x5046, "Punktfunk Pen");
+        assert_eq!(id, "4617:20550:Punktfunk_Pen");
+        assert_eq!(
+            map_tablet_argv(&id, "HEADLESS-2"),
+            [
+                "input",
+                "4617:20550:Punktfunk_Pen",
+                "map_to_output",
+                "HEADLESS-2"
+            ]
+        );
     }
 
     /// Topology verbs are `output <name> <verb>` (noun first), unlike [`focus_argv`].
