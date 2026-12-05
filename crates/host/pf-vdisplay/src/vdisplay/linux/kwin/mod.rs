@@ -273,7 +273,7 @@ impl VirtualDisplay for KwinDisplay {
         &mut self,
         name: &str,
         _node_id: u32,
-    ) -> Result<Option<crate::backend::SessionCastParts>> {
+    ) -> Result<Option<crate::backend::SessionCast>> {
         Ok(Some(
             stream_existing_output(name, self.hw_cursor)?.into_cast(),
         ))
@@ -966,6 +966,7 @@ pub(crate) fn stream_existing_output(
         // KWin directly, so the request is the answer.
         cursor_mode: None,
         keepalive: Box::new(stop),
+        deferred: None,
     })
 }
 

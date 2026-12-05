@@ -153,6 +153,7 @@ pub(crate) fn stream_existing_output(connector: &str) -> crate::mirror::MirrorSt
         remote_fd: None,
         cursor_mode: None,
         keepalive: Box::new(()),
+        deferred: None,
     }
 }
 

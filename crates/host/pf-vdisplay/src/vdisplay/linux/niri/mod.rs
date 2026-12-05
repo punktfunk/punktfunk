@@ -15,7 +15,7 @@ pub(crate) mod desktop;
 mod events;
 pub(crate) mod ipc;
 
-use super::{Mode, SessionCastParts, VirtualDisplay, VirtualOutput};
+use super::{Mode, SessionCast, VirtualDisplay, VirtualOutput};
 use crate::hyprland::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
@@ -121,6 +121,7 @@ pub(crate) fn stream_existing_output(
         // Not a portal: niri honours the cursor mode it was asked for.
         cursor_mode: None,
         keepalive,
+        deferred: None,
     })
 }
 
@@ -348,9 +349,9 @@ impl VirtualDisplay for NiriDisplay {
     }
 
     /// A second cast of the owner's output; the owner's keeps running.
-    fn join_cast(&mut self, name: &str, _node_id: u32) -> Result<Option<SessionCastParts>> {
+    fn join_cast(&mut self, name: &str, _node_id: u32) -> Result<Option<SessionCast>> {
         let (node_id, keepalive) = cast::start(name, false)?;
-        Ok(Some((node_id, None, keepalive)))
+        Ok(Some(SessionCast::Live((node_id, None, keepalive))))
     }
 
     /// A keep-alive reconnect recasts the kept output by name, for the device that owns it.
@@ -362,16 +363,17 @@ impl VirtualDisplay for NiriDisplay {
         self.handoff_cast = enabled;
     }
 
-    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCastParts>> {
+    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCast>> {
         if let Some(pending) = self.pending_cast.take() {
             if pending.name == name {
-                return Ok(Some((pending.node_id, None, pending.keepalive)));
+                let parts = (pending.node_id, None, pending.keepalive);
+                return Ok(Some(SessionCast::Live(parts)));
             }
         }
         let (node_id, keepalive) = cast::start(name, false)?;
         // A recast output is the workspace source for the next `create`, as on Hyprland.
         self.prev_output = Some(name.to_string());
-        Ok(Some((node_id, None, keepalive)))
+        Ok(Some(SessionCast::Live((node_id, None, keepalive))))
     }
 
     /// Where the console's arrangement puts this output, in niri's logical space.
