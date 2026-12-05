@@ -424,6 +424,9 @@ pub trait VirtualDisplay: Send {
     /// Where each named head sits once a pass is done, moved or not, for a backend that
     /// re-issues its heads' places later. Default: nothing to keep.
     fn note_places(&mut self, _places: &[(String, i32, i32)]) {}
+    /// No session streams this backend's desktop group any more: its displays linger, are
+    /// pinned, or are gone. Default: nothing to end.
+    fn group_idle(&mut self) {}
     /// Topology restore this [`create`](Self::create) prepared, for the one backend that does not
     /// journal it (gamescope's darken hold). Registry lifts it into the group so it runs once,
     /// when the last display in the group tears down. Called after `create`; the backend must not

@@ -175,6 +175,72 @@ struct Rule {
 static RULES: Mutex<std::collections::BTreeMap<String, Weak<Mutex<Rule>>>> =
     Mutex::new(std::collections::BTreeMap::new());
 
+/// The player's monitors held at their places while a head of ours lives: each head's
+/// keepalive holds the slot.
+static HELD: Mutex<Weak<Mutex<Option<crate::output_mgmt::Hold>>>> = Mutex::new(Weak::new());
+
+/// End the hold on `name` alone: a held monitor is held lit, so it cannot be switched off while
+/// held. The rest are held again where they were.
+fn release_hold_of(name: &str) {
+    let Some(slot) = HELD.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else {
+        return;
+    };
+    let mut hold = slot.lock().unwrap_or_else(|e| e.into_inner());
+    // A hold made again leaves the monitors free for a moment: only a held name ends it.
+    if !(hold.as_ref()).is_some_and(|h| h.at.iter().any(|(n, ..)| n == name)) {
+        return;
+    }
+    let Some(old) = hold.take() else {
+        return;
+    };
+    let rest: Vec<(String, i32, i32)> = (old.at.iter())
+        .filter(|(n, ..)| n != name)
+        .cloned()
+        .collect();
+    // Hyprland takes the first client's held place, so the old hold ends first.
+    drop(old);
+    if !rest.is_empty() {
+        match crate::output_mgmt::hold(&rest) {
+            Ok(h) => *hold = Some(h),
+            Err(e) => tracing::warn!(
+                error = %format!("{e:#}"),
+                "hyprland: the player's other monitors not held again"
+            ),
+        }
+    }
+}
+
+fn held() -> Arc<Mutex<Option<crate::output_mgmt::Hold>>> {
+    let mut slot = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    slot.upgrade().unwrap_or_else(|| {
+        let fresh = Arc::new(Mutex::new(None));
+        *slot = Arc::downgrade(&fresh);
+        fresh
+    })
+}
+
+/// Our heads' moves, then the lit monitors of the player's to hold. A name that looks like
+/// ours with no rule is an error; anything else is left alone.
+type Split = (Vec<(String, i32, i32)>, Vec<(String, i32, i32)>);
+
+fn split_moves(
+    moves: &[(String, i32, i32)],
+    ours: impl Fn(&str) -> bool,
+    lit: impl Fn(&str) -> bool,
+) -> Result<Split> {
+    let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+    for m in moves {
+        if ours(&m.0) {
+            mine.push(m.clone());
+        } else if is_managed_output(&m.0) {
+            bail!("move head {}: not one of ours", m.0);
+        } else if lit(&m.0) {
+            theirs.push(m.clone());
+        }
+    }
+    Ok((mine, theirs))
+}
+
 impl Drop for HyprlandDisplay {
     fn drop(&mut self) {
         // A registry create that never completed its handoff still owns this cast: close it
@@ -272,21 +338,34 @@ impl VirtualDisplay for HyprlandDisplay {
     }
 
     /// Re-issue each head's rule at its place, at the scale the head shows now: a scale set by
-    /// hand since the create stays. A config reload keeps both. A monitor of the player's is
-    /// left where Hyprland puts it: a rule for it would replace the player's whole rule.
+    /// hand since the create stays. A config reload keeps both. Hyprland puts a monitor on
+    /// `auto` right of every placed one, so a lit monitor of the player's is held at its place
+    /// first, its own rule otherwise kept.
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        let held = held();
+        let mut hold = held.lock().unwrap_or_else(|e| e.into_inner());
         let live = list_monitors().unwrap_or_default();
-        for (name, x, y) in moves {
-            let rule = RULES
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+        let rule_of = |name: &str| {
+            (RULES.lock().unwrap_or_else(|e| e.into_inner()))
                 .get(name)
-                .and_then(Weak::upgrade);
-            let Some(rule) = rule else {
-                anyhow::ensure!(
-                    !is_managed_output(name),
-                    "move head {name}: not one of ours"
-                );
+                .and_then(Weak::upgrade)
+        };
+        let lit = |name: &str| live.iter().any(|h| h.connector == name && h.enabled);
+        let (mine, theirs) = split_moves(moves, |n| rule_of(n).is_some(), lit)?;
+        if !theirs.is_empty() && hold.as_ref().is_none_or(|h| h.at != theirs || !h.alive()) {
+            // Hyprland takes the first client's held place, so the old hold ends first. Without
+            // a hold the player's monitors may move, and our screens are placed all the same.
+            *hold = None;
+            match crate::output_mgmt::hold(&theirs) {
+                Ok(h) => *hold = Some(h),
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "hyprland: the player's monitors not held while ours are placed"
+                ),
+            }
+        }
+        for (name, x, y) in &mine {
+            let Some(rule) = rule_of(name) else {
                 continue;
             };
             let r = {
@@ -308,6 +387,14 @@ impl VirtualDisplay for HyprlandDisplay {
             if let Some(rule) = rules.get(name).and_then(Weak::upgrade) {
                 rule.lock().unwrap_or_else(|e| e.into_inner()).at = Some((*x, *y));
             }
+        }
+    }
+
+    /// The player's monitors are theirs again once nothing streams: the hold ends.
+    fn group_idle(&mut self) {
+        let slot = HELD.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(slot) = slot {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 
@@ -520,6 +607,7 @@ impl VirtualDisplay for HyprlandDisplay {
             _reload: watch_config_reloads(name.clone(), rule.clone()),
             _rule: rule,
             _output: output,
+            _held: held(),
         };
         let keepalive: Box<dyn Send> = match direct_cast {
             Some(cast) => Box::new(DirectKeepalive {
@@ -558,6 +646,8 @@ struct OutputKeepalive {
     /// The rule [`RULES`] points at: the entry lives as long as this does.
     _rule: Arc<Mutex<Rule>>,
     _output: OutputGuard,
+    /// Last: the player's monitors stay held until the output is gone.
+    _held: Arc<Mutex<Option<crate::output_mgmt::Hold>>>,
 }
 
 /// Standalone `create`: close ScreenCast before removing its named output.
@@ -1219,7 +1309,10 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         list_monitors(),
         ours,
         &keep,
-        disable_head,
+        |name| {
+            release_hold_of(name);
+            disable_head(name)
+        },
         focus_output,
         |plan| pending.push(journal::push_heads("hyprland", plan)),
     );
@@ -1988,6 +2081,25 @@ fn restart_xdph() {
 
 #[cfg(test)]
 mod tests {
+    /// A pass's list splits into our heads' rules and the player's lit monitors to hold. A
+    /// switched-off monitor is neither, and a name that looks like ours with no rule fails.
+    #[test]
+    fn a_pass_holds_the_players_lit_monitors_and_moves_ours() {
+        let at = |n: &str, x: i32| (n.to_string(), x, 0);
+        let moves = [
+            at("DP-1", 0),
+            at("PF-5", 2560),
+            at("HDMI-A-1", 5120),
+            at("PF-6", 0),
+        ];
+        let ours = |n: &str| n == "PF-5" || n == "PF-6";
+        let lit = |n: &str| n == "DP-1";
+        let (mine, theirs) = super::split_moves(&moves, ours, lit).unwrap();
+        assert_eq!(mine, [at("PF-5", 2560), at("PF-6", 0)]);
+        assert_eq!(theirs, [at("DP-1", 0)]);
+        assert!(super::split_moves(&[at("PF-9", 0)], ours, lit).is_err());
+    }
+
     /// The slot the registry keys owner reuse and the budget on comes from the identity map
     /// here as on KWin: peeked at `set_client_identity`, none for a device with no identity.
     #[test]

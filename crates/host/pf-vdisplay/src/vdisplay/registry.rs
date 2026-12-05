@@ -2508,11 +2508,12 @@ mod linux {
     fn release(generation: u64, force_immediate: bool, slept: Duration) {
         let Some(r) = REG.get() else { return };
         let mut undo = Vec::new();
-        let (torn_down, restore) = {
+        let (torn_down, restore, idle) = {
             let mut es = r.entries.lock().unwrap();
             let Some(idx) = es.iter().position(|e| e.generation == generation) else {
                 return; // stale lease (entry reused + re-stamped, or already gone) — no-op
             };
+            let (backend, group) = (es[idx].backend, es[idx].group());
             let seat_keeps = !force_immediate
                 && is_seat_game_mode(&es[idx], super::SEAT_GAME_MODE.load(Ordering::Relaxed));
             // Resolved here, not before the lookup: the answer belongs to the display's
@@ -2525,7 +2526,7 @@ mod linux {
                 ),
                 slept,
             );
-            match es[idx].life.release(Instant::now(), linger) {
+            let (torn_down, restore) = match es[idx].life.release(Instant::now(), linger) {
                 Release::Teardown => {
                     let mut e = es.remove(idx);
                     let group = e.group();
@@ -2564,8 +2565,15 @@ mod linux {
                 }
                 // A JOIN session left a shared display; another session still holds it.
                 Release::Decref => (None, None),
-            }
+            };
+            let streams =
+                |e: &Entry| e.group() == group && matches!(e.life, lifecycle::State::Active { .. });
+            let idle = (!es.iter().any(streams)).then_some(backend);
+            (torn_down, restore, idle)
         };
+        if let Some(mut vd) = idle.and_then(crate::backend_by_id) {
+            vd.group_idle();
+        }
         // Restore physicals (group emptied) before dropping the output, outside the lock.
         if let Some(restore) = restore {
             restore();

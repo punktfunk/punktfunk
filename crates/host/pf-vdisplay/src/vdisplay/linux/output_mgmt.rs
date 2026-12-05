@@ -1,4 +1,5 @@
-//! One head's configuration over `zwlr_output_manager_v1`, and the list of every head.
+//! One head's configuration over `zwlr_output_manager_v1`, the list of every head, and a
+//! [`Hold`] that keeps heads at their places on Hyprland.
 //!
 //! Only the target head is sent. The protocol forbids omitting a head; wlroots 0.20 does not
 //! enforce that, and Umbriel and mango apply only the heads named, leaving the rest as they are.
@@ -8,6 +9,8 @@
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -257,6 +260,82 @@ fn configure_once(name: &str, set: Set, at: Option<(i32, i32)>) -> Result<(confi
         Some(answer) => Ok((answer, what)),
         None => bail!("{name}: no answer in time"),
     }
+}
+
+/// Heads held at the places [`hold`] gave them, for as long as this lives. Hyprland lays a
+/// client's applied position over the head's own rule, field by field, and forgets it when that
+/// client disconnects: dropping this closes the connection and ends the hold.
+pub(crate) struct Hold {
+    pub at: Vec<(String, i32, i32)>,
+    /// Cleared when the connection ends, from either side.
+    alive: Arc<AtomicBool>,
+    /// The connection's socket: shut down on drop, which ends the reader thread.
+    socket: std::os::unix::net::UnixStream,
+}
+
+impl Hold {
+    pub(crate) fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Hold each named head at its `(x, y)`: one configuration that sends a position and nothing
+/// else. The connection stays open, read on a thread, until the [`Hold`] drops. Only a refusal
+/// fails it: Hyprland answers `succeeded` only at its next render of its fastest monitor.
+pub(crate) fn hold(at: &[(String, i32, i32)]) -> Result<Hold> {
+    let Listed {
+        conn,
+        mut queue,
+        mut st,
+        deadline,
+        _registry,
+    } = list()?;
+    let qh = queue.handle();
+    let (Some(manager), Some(serial)) = (st.manager.clone(), st.serial) else {
+        bail!("head list not read");
+    };
+    let cfg = manager.create_configuration(serial, &qh, ());
+    for (name, x, y) in at {
+        let head = (st.heads.values())
+            .find(|h| h.name == *name)
+            .with_context(|| format!("{name} not listed"))?;
+        cfg.enable_head(&head.proxy, &qh, ()).set_position(*x, *y);
+    }
+    cfg.apply();
+    let pumped = crate::wl_pump::sync_barrier(&conn, &mut queue, &mut st, 2, deadline, None)?;
+    if !matches!(pumped, crate::wl_pump::Pumped::Done) {
+        bail!("hold not answered in time");
+    }
+    if let Some(answer @ (config::Event::Failed | config::Event::Cancelled)) = &st.answer {
+        bail!("hold refused: {answer:?}");
+    }
+    let socket = std::os::unix::net::UnixStream::from(
+        (conn.backend().poll_fd())
+            .try_clone_to_owned()
+            .context("dup the connection")?,
+    );
+    let alive = Arc::new(AtomicBool::new(true));
+    let reading = Arc::clone(&alive);
+    std::thread::Builder::new()
+        .name("pf-output-hold".into())
+        .spawn(move || {
+            // The compositor keeps sending head events; an unread connection would stall it.
+            let _keep = (conn, _registry, cfg);
+            while queue.blocking_dispatch(&mut st).is_ok() {}
+            reading.store(false, Ordering::Relaxed);
+        })
+        .context("spawn the output hold reader")?;
+    Ok(Hold {
+        at: at.to_vec(),
+        alive,
+        socket,
+    })
 }
 
 /// The mode to enable: `want` when listed, else the preferred one, else the first.
