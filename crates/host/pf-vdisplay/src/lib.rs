@@ -1178,6 +1178,13 @@ mod output_mgmt;
 #[path = "vdisplay/linux/wl_pump.rs"]
 mod wl_pump;
 
+/// A plain wlr-screencopy copy that makes the compositor render one output once.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/render_request.rs"]
+mod render_request;
+#[cfg(target_os = "linux")]
+pub use render_request::{renders_on_request, request_render};
+
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/kwin/mod.rs"]
 mod kwin;

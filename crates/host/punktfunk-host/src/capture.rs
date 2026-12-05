@@ -318,6 +318,16 @@ pub fn capture_virtual_output(
                 )
             }),
         });
+    // A compositor that sends a new cast's first frame only once the output renders is asked
+    // to render it while that frame is late.
+    let asks = pf_vdisplay::renders_on_request();
+    let render_request = vout.output_name.clone().filter(|_| asks).map(|name| {
+        Box::new(move || {
+            if let Err(e) = pf_vdisplay::request_render(&name) {
+                tracing::debug!(output = %name, error = %format!("{e:#}"), "render not requested");
+            }
+        }) as Box<dyn Fn() + Send>
+    });
     let seat = vout.seat.clone();
     let gamescope_cursor = gamescope_cursor.then(|| {
         std::sync::Arc::new(move || pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref()))
@@ -347,6 +357,7 @@ pub fn capture_virtual_output(
             stream_hz,
             gamescope_cursor,
             direct,
+            render_request,
             // gamescope has one stream for every session on its screen.
             share: gamescope && crate::vdisplay::policy::prefs().get().any_join(),
             ..Default::default()

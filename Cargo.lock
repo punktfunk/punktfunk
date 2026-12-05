@@ -4195,6 +4195,7 @@ dependencies = [
  "pf-portal",
  "pf-win-display",
  "punktfunk-core",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",

@@ -728,8 +728,8 @@ pub(crate) fn window_gen() -> Option<u64> {
 /// New windows open on the focused monitor's active workspace, and
 /// `output create headless` does not focus what it creates. The client's
 /// pointer is confined to the streamed output, so focus-follows-mouse cannot
-/// reach it. An unfocused headless output stays empty, empty produces no
-/// damage, and no damage means no PipeWire frames.
+/// reach it. The first frame does not depend on focus: the capture asks
+/// Hyprland to render the output while that frame is late.
 ///
 /// Classic `hyprctl dispatch focusmonitor <name>` for hyprlang. Under the Lua
 /// config manager `dispatch` is `hl.dispatch(...)`, so those bare words die
@@ -747,9 +747,8 @@ pub(crate) fn focus_output(name: &str) {
         None => tracing::info!(output = %name, "focused the streamed headless output"),
         Some(why) => tracing::warn!(
             output = %name, error = %why,
-            "could not focus the streamed headless output — apps this session launches may open on \
-             a physical monitor instead of on the stream, and an unfocused headless output can \
-             produce no frames at all"
+            "streamed headless output not focused: apps this session launches may open on a \
+             physical monitor instead of on the stream"
         ),
     }
 }
