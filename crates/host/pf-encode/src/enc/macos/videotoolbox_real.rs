@@ -21,7 +21,7 @@ use objc2_core_video::{
 use pf_frame::PixelBufferFrame;
 use pf_vdisplay::policy::Topology;
 use pf_vdisplay::{Compositor, Mode};
-use std::io::{BufRead, Read as _, Write as _};
+use std::io::{BufRead, Read as _, Seek as _, Write as _};
 use std::time::Instant;
 
 const W: usize = 2752;
@@ -225,15 +225,136 @@ fn exp_real_encode() {
     };
     let mut enc = VtEncoder::open(&p).expect("open");
     super::exp::apply(&enc, &spec);
+    avg_below_cap(&enc, 127_734_000);
+    set_by_name(&enc, "PF_VT_EXP_SET");
+    // `PF_VT_EXP_ERATE=<fps>` states another ExpectedFrameRate before the first frame.
+    if let Some(fps) = std::env::var("PF_VT_EXP_ERATE")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+    {
+        // SAFETY: an immutable property key VideoToolbox exports; a live session.
+        let key = unsafe { kVTCompressionPropertyKey_ExpectedFrameRate };
+        assert_eq!(set(&enc.session.vt, key, &number(fps)), 0);
+    }
+    // `PF_VT_EXP_PIPE=1`: frames in flight, as the host runs with an AU wake set.
+    let pipe = std::env::var_os("PF_VT_EXP_PIPE").is_some();
+    if pipe {
+        enc.set_au_wake(Some(Arc::new(|| {})));
+    }
     let pool: Vec<_> = (0..4)
         .map(|_| new_pixel_buffer(W, H, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange).unwrap())
         .collect();
     let mut src = std::fs::File::open(format!("{}/src.yuv", dir())).unwrap();
     let mut raw = vec![0u8; FRAME_BYTES];
     let mut aus: Vec<EncodedFrame> = Vec::new();
+    // A still desk before the recording: the first frame LEAD times, one buffer. `ns` stamps
+    // the copies as the host stamps repeats (the encoder adds 1 ns each); `tick` spaces them
+    // one frame interval apart.
+    let lead: usize = std::env::var("PF_VT_EXP_LEAD")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let lead_ticks = std::env::var("PF_VT_EXP_LEAD_PTS").as_deref() == Ok("tick");
+    if lead > 0 {
+        let buf = new_pixel_buffer(W, H, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange).unwrap();
+        src.read_exact(&mut raw).unwrap();
+        src.seek(std::io::SeekFrom::Start(0)).unwrap();
+        copy_into(
+            &buf,
+            &[
+                (&raw[..W * H * 2], W * 2, H),
+                (&raw[W * H * 2..], W * 2, H / 2),
+            ],
+        )
+        .unwrap();
+        let interval = 1_000_000_000 / u64::from(HZ);
+        let start = ticks[0].1 - lead as u64 * interval;
+        // `PF_VT_EXP_LEAD_RETARGET=k:kbps` sets the rate before lead frame k.
+        let lead_retarget = std::env::var("PF_VT_EXP_LEAD_RETARGET").ok().and_then(|s| {
+            let (a, b) = s.split_once(':')?;
+            Some((a.parse::<usize>().ok()?, b.parse::<u64>().ok()?))
+        });
+        for k in 0..lead {
+            if let Some((at, kbps)) = lead_retarget
+                && at == k
+            {
+                // `PF_VT_EXP_RT_MODE`: avg = AverageBitRate alone, limits = DataRateLimits alone,
+                // same = both at the open rate; otherwise both at `kbps`.
+                let bps = kbps * 1000;
+                let window = crate::vbv_frames_env() / f64::from(HZ);
+                let limits = CFArray::<CFType>::from_retained_objects(&[
+                    number((bps as f64 / 8.0 * window).round() as i64).into(),
+                    CFNumber::new_f64(window).into(),
+                ]);
+                // SAFETY: immutable property keys VideoToolbox exports.
+                let (avg, lim) = unsafe {
+                    (
+                        kVTCompressionPropertyKey_AverageBitRate,
+                        kVTCompressionPropertyKey_DataRateLimits,
+                    )
+                };
+                match std::env::var("PF_VT_EXP_RT_MODE").as_deref() {
+                    Ok("avg") => assert_eq!(set(&enc.session.vt, avg, &number(bps as i64)), 0),
+                    Ok("limits") => assert_eq!(set(&enc.session.vt, lim, &limits), 0),
+                    Ok("same") => assert!(enc.reconfigure_bitrate(127_734_000)),
+                    Ok("clear") => {
+                        let none = CFArray::<CFType>::from_retained_objects(&[]);
+                        assert_eq!(set(&enc.session.vt, lim, &none), 0);
+                        assert_eq!(set(&enc.session.vt, lim, &limits), 0);
+                        assert_eq!(set(&enc.session.vt, avg, &number(bps as i64)), 0);
+                    }
+                    Ok("twice") => {
+                        assert!(enc.reconfigure_bitrate(bps));
+                        assert!(enc.reconfigure_bitrate(bps));
+                    }
+                    Ok("lim_avg") => {
+                        assert_eq!(set(&enc.session.vt, lim, &limits), 0);
+                        assert_eq!(set(&enc.session.vt, avg, &number(bps as i64)), 0);
+                    }
+                    _ => assert!(enc.reconfigure_bitrate(bps)),
+                }
+            }
+            let f = CapturedFrame {
+                width: W as u32,
+                height: H as u32,
+                pts_ns: if lead_ticks {
+                    start + k as u64 * interval
+                } else {
+                    start
+                },
+                format: PixelFormat::P010,
+                payload: FramePayload::PixelBuffer(PixelBufferFrame(buf.clone())),
+                cursor: None,
+                provenance: Default::default(),
+            };
+            let before = aus.len();
+            let t0 = Instant::now();
+            enc.submit(&f).unwrap();
+            while aus.len() == before && t0.elapsed() < Duration::from_millis(100) {
+                while let Some(au) = enc.poll().unwrap() {
+                    aus.push(au);
+                }
+            }
+        }
+    }
     let mut pts_last = 0u64;
+    // `PF_VT_EXP_PACE=1` submits each tick in its own 1/HZ slot of wall time, as the host does.
+    let pace = std::env::var_os("PF_VT_EXP_PACE").is_some();
+    let paced_from = Instant::now();
+    // `PF_VT_EXP_FRESH_ONLY=1` submits fresh frames only, as the frame-driven host loop does.
+    let fresh_only = std::env::var_os("PF_VT_EXP_FRESH_ONLY").is_some();
+    // `PF_VT_EXP_HEAL=1`: the frame after the rate change goes in twice, the copy 1 ns later.
+    let (mut heal_now, mut extra) = (false, 0usize);
+    let mut snap = None;
     for (i, &(fresh, pts, _, _)) in ticks.iter().enumerate() {
         src.read_exact(&mut raw).unwrap();
+        if fresh_only && !fresh {
+            continue;
+        }
+        if pace {
+            let slot = paced_from + Duration::from_nanos(i as u64 * 1_000_000_000 / u64::from(HZ));
+            std::thread::sleep(slot.saturating_duration_since(Instant::now()));
+        }
         let buf = pool[i % pool.len()].clone();
         copy_into(
             &buf,
@@ -244,7 +365,55 @@ fn exp_real_encode() {
         )
         .unwrap();
         // The host repeats the last frame at its own time; VideoToolbox gets one that grows.
+        // `PF_VT_EXP_RETARGET=tick:kbps` sets the rate mid-stream, as an FEC move does.
+        if let Some((at, kbps)) = std::env::var("PF_VT_EXP_RETARGET")
+            .ok()
+            .and_then(|s| {
+                s.split_once(':')
+                    .map(|(a, b)| (a.parse::<usize>(), b.parse::<u64>()))
+            })
+            .and_then(|(a, b)| Some((a.ok()?, b.ok()?)))
+            && at == i
+        {
+            let before = props(&enc);
+            if std::env::var_os("PF_VT_EXP_PROPS").is_some() {
+                for (k, v) in &before {
+                    eprintln!("PROPS at {i}: {k} = {v}");
+                }
+            }
+            retarget(&mut enc, kbps * 1000);
+            diff_props("after change", &before, &props(&enc));
+            snap = Some(props(&enc));
+            heal_now = std::env::var_os("PF_VT_EXP_HEAL").is_some();
+        }
         let pts = if fresh { pts } else { pts_last };
+        // `PF_VT_EXP_GRID=1`: every submitted frame one interval after the one before.
+        // `PF_VT_EXP_REP_TICK=1`: a repeat at its own tick's time, not 1 ns after the last.
+        let pts = if !fresh && std::env::var_os("PF_VT_EXP_REP_TICK").is_some() {
+            ticks[0].1 + i as u64 * (1_000_000_000 / u64::from(HZ))
+        } else {
+            pts
+        };
+        let pts = if std::env::var_os("PF_VT_EXP_GRID").is_some() {
+            ticks[0].1
+                + (aus.len() - lead) as u64
+                    * (1_000_000_000
+                        / std::env::var("PF_VT_EXP_GRID")
+                            .ok()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .filter(|&r| r > 1)
+                            .unwrap_or(u64::from(HZ)))
+        } else {
+            pts
+        };
+        // `PF_VT_EXP_REBASE=<ns>`: stamps counted from the first tick, plus this offset.
+        let pts = match std::env::var("PF_VT_EXP_REBASE")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            Some(off) => pts - ticks[0].1 + off,
+            None => pts,
+        };
         pts_last = pts;
         let f = CapturedFrame {
             width: W as u32,
@@ -258,7 +427,24 @@ fn exp_real_encode() {
         let before = aus.len();
         let t0 = Instant::now();
         enc.submit(&f).unwrap();
-        while aus.len() == before && t0.elapsed() < Duration::from_millis(100) {
+        // Pipelined, the host collects what is ready and moves on.
+        while (pipe || aus.len() == before) && t0.elapsed() < Duration::from_millis(100) {
+            let Some(au) = enc.poll().unwrap() else {
+                if pipe {
+                    break;
+                }
+                continue;
+            };
+            aus.push(au);
+        }
+        if let Some(s) = &snap
+            && aus.len() == lead + 60
+        {
+            diff_props("20 frames on", s, &props(&enc));
+        }
+        if std::mem::take(&mut heal_now) {
+            enc.submit(&f).unwrap();
+            extra += 1;
             while let Some(au) = enc.poll().unwrap() {
                 aus.push(au);
             }
@@ -268,7 +454,8 @@ fn exp_real_encode() {
     while let Some(au) = enc.poll().unwrap() {
         aus.push(au);
     }
-    assert_eq!(aus.len(), ticks.len());
+    let sent = ticks.iter().filter(|t| t.0 || !fresh_only).count();
+    assert_eq!(aus.len(), lead + sent + extra);
     let path = format!("{}/{tag}.h265", dir());
     std::fs::write(
         &path,
@@ -277,6 +464,10 @@ fn exp_real_encode() {
             .collect::<Vec<u8>>(),
     )
     .unwrap();
+    if extra > 0 {
+        eprintln!("SUMMARY tag={tag} healed: scoring skipped");
+        return;
+    }
     let mut ff = std::process::Command::new("ffmpeg")
         .args([
             "-v", "error", "-i", &path, "-f", "rawvideo", "-pix_fmt", "p010le", "-",
@@ -287,10 +478,17 @@ fn exp_real_encode() {
     let out = ff.stdout.as_mut().unwrap();
     let mut src = std::fs::File::open(format!("{}/src.yuv", dir())).unwrap();
     let mut dec = vec![0u8; FRAME_BYTES];
+    for _ in 0..lead {
+        out.read_exact(&mut dec).unwrap();
+    }
     let (mut sum_bad, mut sum_near, mut kb) = (0u64, 0u64, 0usize);
     let mut worst = (0u64, 0usize);
+    let mut j = lead;
     for (i, &(fresh, _, px, py)) in ticks.iter().enumerate() {
         src.read_exact(&mut raw).unwrap();
+        if fresh_only && !fresh {
+            continue;
+        }
         out.read_exact(&mut dec).unwrap();
         let (mut se, mut bad, mut near_bad, mut maxd) = (0f64, 0u64, 0u64, 0i32);
         for y in 0..H {
@@ -311,7 +509,8 @@ fn exp_real_encode() {
             }
         }
         let psnr = 10.0 * (876f64 * 876.0 / (se / (W * H) as f64).max(1e-9)).log10();
-        let size = aus[i].data.len();
+        let size = aus[j].data.len();
+        j += 1;
         kb += size;
         sum_bad += bad;
         sum_near += near_bad;
@@ -333,4 +532,267 @@ fn exp_real_encode() {
         worst.1,
         worst.0
     );
+}
+
+/// `exp_real_live`: the captured buffers straight into VideoToolbox, fresh frames only, as the
+/// frame-driven host loop sends them. Still for a second, then the zig-zag. Writes
+/// `<dir>/<PF_VT_EXP_TAG>.h265`; `PF_VT_EXP_STRIP=1` removes each buffer's attachments first.
+#[test]
+#[ignore = "experiment: adds a display and moves the pointer"]
+fn exp_real_live() {
+    let secs: f64 = std::env::var("PF_VT_EXP_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4.0);
+    let strip = std::env::var_os("PF_VT_EXP_STRIP").is_some();
+    let tag = std::env::var("PF_VT_EXP_TAG").unwrap_or_else(|_| "live_direct".into());
+    let spec = std::env::var("PF_VT_EXP").unwrap_or_default();
+    let home = pointer();
+    let mut vd = pf_vdisplay::open(Compositor::MacOs).expect("virtual display backend");
+    vd.set_hdr(true);
+    vd.set_topology(Some(Topology::Exclusive));
+    let out = vd
+        .create(Mode {
+            width: W as u32,
+            height: H as u32,
+            refresh_hz: HZ,
+            refresh_mhz: HZ * 1000,
+        })
+        .expect("create the display");
+    let id = out.cg_display.expect("a CoreGraphics display");
+    std::thread::sleep(Duration::from_millis(1500));
+    let bounds = CGDisplayBounds(id);
+    let mut cap = pf_capture::open_display(pf_capture::DisplayCaptureOpts {
+        display_id: id,
+        width: W as u32,
+        height: H as u32,
+        stream_hz: HZ,
+        output: pf_frame::OutputFormat {
+            gpu: true,
+            hdr: true,
+            ten_bit_sdr: false,
+            sdr10_native: false,
+            chroma_444: false,
+            pyrowave: false,
+            nv12_native: false,
+            hw_cursor: false,
+            full_range: false,
+        },
+        metadata_cursor: false,
+        keepalive: Box::new(()),
+    })
+    .expect("capture");
+    let first = cap
+        .next_frame(pf_capture::FirstFrame::Default)
+        .expect("first frame");
+    let FramePayload::PixelBuffer(b) = &first.payload else {
+        panic!("not a pixel buffer")
+    };
+    for mode in [
+        objc2_core_video::CVAttachmentMode::ShouldPropagate,
+        objc2_core_video::CVAttachmentMode::ShouldNotPropagate,
+    ] {
+        eprintln!("attachments {mode:?}: {:?}", b.0.attachments(mode));
+    }
+    let mut enc = VtEncoder::open(&OpenParams {
+        codec: Codec::H265,
+        format: first.format,
+        width: W as u32,
+        height: H as u32,
+        fps: HZ,
+        bitrate_bps: 127_734_000,
+        cuda: false,
+        bit_depth: 10,
+        hdr: true,
+        chroma: ChromaFormat::Yuv420,
+        cursor_blend: false,
+        slices: 1,
+        full_range: false,
+    })
+    .expect("open");
+    super::exp::apply(&enc, &spec);
+    let (ox, oy, bw, bh) = (
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    );
+    let path = |t: f64| -> CGPoint {
+        let t = (t - 1.0).max(0.0);
+        let span = bw * 0.6;
+        let d = (t * 1200.0) % (2.0 * span);
+        let x = if d < span { d } else { 2.0 * span - d };
+        CGPoint::new(ox + bw * 0.2 + x, oy + bh * 0.3 + (t * 90.0) % (bh * 0.4))
+    };
+    let mut aus: Vec<EncodedFrame> = Vec::new();
+    let mut send = |enc: &mut VtEncoder, f: &CapturedFrame| {
+        if strip && let FramePayload::PixelBuffer(b) = &f.payload {
+            b.0.remove_all_attachments();
+        }
+        enc.submit(f).unwrap();
+        while let Some(au) = enc.poll().unwrap() {
+            aus.push(au);
+        }
+    };
+    send(&mut enc, &first);
+    let period = Duration::from_secs(1) / HZ;
+    let start = Instant::now();
+    let mut tick = 0u32;
+    while start.elapsed().as_secs_f64() < secs {
+        move_to(path(f64::from(tick) / f64::from(HZ)));
+        tick += 1;
+        std::thread::sleep((start + period * tick).saturating_duration_since(Instant::now()));
+        if let Some(f) = cap.try_latest().expect("capture") {
+            send(&mut enc, &f);
+        }
+    }
+    move_to(home);
+    enc.flush().unwrap();
+    while let Some(au) = enc.poll().unwrap() {
+        aus.push(au);
+    }
+    drop(cap);
+    drop(out);
+    drop(vd);
+    let path = format!("{}/{tag}.h265", dir());
+    std::fs::write(
+        &path,
+        aus.iter()
+            .flat_map(|a| a.data.iter().copied())
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    eprintln!("wrote {} AUs to {path}", aus.len());
+}
+
+/// One mid-stream rate change, the way `PF_VT_EXP_FIX` says: unset is `reconfigure_bitrate`;
+/// `erate` also re-sets ExpectedFrameRate, `prep` prepares the session again, `two` sets a
+/// second hard limit of one second.
+fn retarget(enc: &mut VtEncoder, bps: u64) {
+    assert!(enc.reconfigure_bitrate(bps));
+    avg_below_cap(enc, bps);
+    // SAFETY: immutable property keys VideoToolbox exports; a live session.
+    unsafe {
+        match std::env::var("PF_VT_EXP_FIX").as_deref() {
+            Ok("erate") => assert_eq!(
+                set(
+                    &enc.session.vt,
+                    kVTCompressionPropertyKey_ExpectedFrameRate,
+                    &number(i64::from(HZ))
+                ),
+                0
+            ),
+            Ok("prep") => assert_eq!(enc.session.vt.prepare_to_encode_frames(), 0),
+            Ok("kf") => enc.request_keyframe(),
+            Ok("two") => {
+                let frame = (bps as f64 / 8.0 / f64::from(HZ)).round() as i64;
+                let limits = CFArray::<CFType>::from_retained_objects(&[
+                    number(frame).into(),
+                    CFNumber::new_f64(1.0 / f64::from(HZ)).into(),
+                    number((bps / 8) as i64).into(),
+                    CFNumber::new_f64(1.0).into(),
+                ]);
+                assert_eq!(
+                    set(
+                        &enc.session.vt,
+                        kVTCompressionPropertyKey_DataRateLimits,
+                        &limits
+                    ),
+                    0
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every property the session supports, by key, with its current value; `-` when unreadable.
+fn props(enc: &VtEncoder) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut dict: *const CFDictionary = std::ptr::null();
+    // SAFETY: a live session; the out pointer receives a +1 dictionary.
+    let st = unsafe {
+        objc2_video_toolbox::VTSessionCopySupportedPropertyDictionary(
+            &enc.session.vt,
+            std::ptr::NonNull::from(&mut dict),
+        )
+    };
+    assert_eq!(st, 0);
+    // SAFETY: non-null on success, owned.
+    let dict = unsafe { CFRetained::from_raw(std::ptr::NonNull::new(dict.cast_mut()).unwrap()) };
+    let n = dict.count() as usize;
+    let mut keys = vec![std::ptr::null::<c_void>(); n];
+    // SAFETY: room for every key; values not asked for.
+    unsafe { dict.keys_and_values(keys.as_mut_ptr(), std::ptr::null_mut()) };
+    for k in keys {
+        // SAFETY: the dictionary's keys are CFStrings, alive while `dict` is.
+        let key = unsafe { &*(k as *const CFString) };
+        let mut v: *const CFType = std::ptr::null();
+        // SAFETY: a live session and key; the out pointer receives a +1 value or nothing.
+        let st = unsafe {
+            objc2_video_toolbox::VTSessionCopyProperty(
+                &enc.session.vt,
+                key,
+                None,
+                (&mut v as *mut *const CFType).cast(),
+            )
+        };
+        let shown = if st != 0 || v.is_null() {
+            "-".to_string()
+        } else {
+            // SAFETY: non-null, owned.
+            let v = unsafe { CFRetained::from_raw(std::ptr::NonNull::new(v.cast_mut()).unwrap()) };
+            format!("{v:?}").replace('\n', " ")
+        };
+        out.insert(key.to_string(), shown);
+    }
+    out
+}
+
+/// What changed between two `props` snapshots.
+fn diff_props(
+    label: &str,
+    a: &std::collections::BTreeMap<String, String>,
+    b: &std::collections::BTreeMap<String, String>,
+) {
+    for (k, v) in b {
+        if a.get(k) != Some(v) {
+            eprintln!(
+                "PROPS {label}: {k}: {} -> {v}",
+                a.get(k).map_or("(none)", String::as_str)
+            );
+        }
+    }
+}
+
+/// `PF_VT_EXP_AVG=<factor>`: AverageBitRate at `factor` x `bps`, the cap left at `bps`.
+fn avg_below_cap(enc: &VtEncoder, bps: u64) {
+    let Some(f) = std::env::var("PF_VT_EXP_AVG")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    else {
+        return;
+    };
+    // SAFETY: an immutable property key VideoToolbox exports; a live session.
+    let key = unsafe { kVTCompressionPropertyKey_AverageBitRate };
+    assert_eq!(
+        set(&enc.session.vt, key, &number((bps as f64 * f) as i64)),
+        0
+    );
+}
+
+/// Session properties by name from env `var`: `Key=value,...`; true/false, integers or decimals.
+fn set_by_name(enc: &VtEncoder, var: &str) {
+    let Ok(spec) = std::env::var(var) else { return };
+    for item in spec.split(',').filter(|s| !s.is_empty()) {
+        let (k, v) = item.split_once('=').expect("Key=value");
+        let value: CFRetained<CFType> = match v {
+            "true" => CFBoolean::new(true).retain().into(),
+            "false" => CFBoolean::new(false).retain().into(),
+            _ if v.contains('.') => CFNumber::new_f64(v.parse().unwrap()).into(),
+            _ => number(v.parse().unwrap()).into(),
+        };
+        let st = set(&enc.session.vt, &CFString::from_str(k), &value);
+        eprintln!("SET {k}={v}: OSStatus {st}");
+    }
 }
