@@ -359,9 +359,16 @@ fn handler_exe(scheme: &str) -> Option<std::path::PathBuf> {
         .filter(|p| on_local_disk(p) && p.is_file())
 }
 
-/// The Epic launcher registers `com.epicgames.launcher://` machine-wide.
+/// The Epic launcher's exe. The classic one registers `com.epicgames.launcher://` machine-wide;
+/// the new one installs and registers it for its user.
 fn epic_launcher_exe() -> Option<std::path::PathBuf> {
-    handler_exe("com.epicgames.launcher")
+    handler_exe("com.epicgames.launcher").or_else(|| {
+        player_handler_exe(
+            "com.epicgames.launcher",
+            r"AppData\Local\Epic Games\Launcher",
+            "EpicGamesLauncher.exe",
+        )
+    })
 }
 
 /// GOG Galaxy's exe from its HKLM install paths, on a local disk. Its `goggalaxy://` handler is
@@ -626,19 +633,20 @@ fn playnite_install_dirs(whose: Whose) -> Vec<std::path::PathBuf> {
     dirs
 }
 
-/// Hydra's exe for the session's player. Hydra registers `hydralauncher://` for its user on
-/// every start, wherever it is installed; the per-user installer default is the fallback.
-fn hydra_exe() -> Option<std::path::PathBuf> {
+/// `exe` in the folder of the session player's `scheme` handler: the machine's registration, the
+/// player's own, then `default` under their profile. A per-user launcher registers its link in
+/// its user's hive, which the host's own HKCR does not show.
+fn player_handler_exe(scheme: &str, default: &str, exe: &str) -> Option<std::path::PathBuf> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ};
     use winreg::RegKey;
 
-    const URI_COMMAND: &str = r"hydralauncher\shell\open\command";
-    const CLASSES_URI_COMMAND: &str = r"Software\Classes\hydralauncher\shell\open\command";
+    let uri_command = format!(r"{scheme}\shell\open\command");
+    let classes_uri_command = format!(r"Software\Classes\{uri_command}");
 
     let mut dirs = Vec::new();
     uri_handler_dir(
         &RegKey::predef(HKEY_LOCAL_MACHINE),
-        CLASSES_URI_COMMAND,
+        &classes_uri_command,
         &mut dirs,
     );
     let users = RegKey::predef(HKEY_USERS);
@@ -646,22 +654,29 @@ fn hydra_exe() -> Option<std::path::PathBuf> {
     for sid in hives {
         if let Ok(hive) = users.open_subkey_with_flags(&sid, KEY_READ) {
             let path = if sid.ends_with("_Classes") {
-                URI_COMMAND
+                &uri_command
             } else {
-                CLASSES_URI_COMMAND
+                &classes_uri_command
             };
             uri_handler_dir(&hive, path, &mut dirs);
         }
     }
     for profile in profiles {
-        push_unique(
-            &mut dirs,
-            profile.join(r"AppData\Local\Programs\hydralauncher"),
-        );
+        push_unique(&mut dirs, profile.join(default));
     }
     dirs.into_iter()
-        .map(|dir| dir.join("Hydra.exe"))
+        .map(|dir| dir.join(exe))
         .find(|p| p.is_file())
+}
+
+/// Hydra's exe for the session's player. Hydra registers `hydralauncher://` for its user on
+/// every start, wherever it is installed.
+fn hydra_exe() -> Option<std::path::PathBuf> {
+    player_handler_exe(
+        "hydralauncher",
+        r"AppData\Local\Programs\hydralauncher",
+        "Hydra.exe",
+    )
 }
 
 /// `InstallLocation` from Playnite-looking uninstall entries under `root\path`, on a local disk.
