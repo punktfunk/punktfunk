@@ -177,6 +177,21 @@ object VideoDecoders {
         return DecoderChoice(best.name, best.lowLatency, video?.let(::pixelRate) ?: 0)
     }
 
+    /**
+     * Whether a stream that shows no picture should say this device can't decode [mime] at
+     * [width]×[height] and [fps]: no usable hardware decoder fits it ([sizeNoticeDue]). The
+     * decoders are read as the connect's census reads them. `false` when the codec list can't be
+     * read. Enumerates `MediaCodecList`, so keep it off the main thread.
+     */
+    fun sizeNoticeDue(mime: String, width: Int, height: Int, fps: Int): Boolean {
+        if (mime.isEmpty()) return false
+        val infos = codecInfos() ?: return false
+        val need = DecodeNeed(width, height, fps, tenBit = false)
+        val trust = pointsTrusted(infos)
+        val facts = decoders(infos, mime).map { (info, caps) -> facts(info, caps, mime, need, trust) }
+        return sizeNoticeDue(facts, Build.VERSION.SDK_INT)
+    }
+
     private val MIMES = listOf("video/avc", "video/hevc", "video/av01")
 
     /** The most pixels a second [video] declares: its largest size at the rate it takes there. */
@@ -410,6 +425,15 @@ internal fun codecCaps(decoders: List<DecoderFacts>, tenBit: Boolean, api: Int):
     val deep = if (tenBit) bits(true) else 0
     return if (deep != 0) DecodeCaps(1 or deep, true) else DecodeCaps(1 or bits(false), false)
 }
+
+/**
+ * Whether a stream whose decoder accepted it but showed no picture should say this device can't
+ * decode its size: no usable hardware decoder among [decoders] fits the size they were read at.
+ * Only a hardware decoder counts, as in [codecCaps]. Where one claims the size, the cause of the
+ * black picture is unknown and nothing is said.
+ */
+internal fun sizeNoticeDue(decoders: List<DecoderFacts>, api: Int): Boolean =
+    decoders.none { it.usable() && it.isHardware(api) && it.fits }
 
 /**
  * A Qualcomm display HAL older than kalama's (SM8550) converts every BT.709 YUV layer with the

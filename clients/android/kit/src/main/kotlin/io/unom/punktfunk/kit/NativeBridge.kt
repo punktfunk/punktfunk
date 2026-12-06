@@ -573,6 +573,14 @@ object NativeBridge {
     external fun nativeVideoDecoderStuck(handle: Long): Boolean
 
     /**
+     * Whether the stream's current mode has shown no picture: `0` it has, or it is too soon to
+     * say; `1` frames have arrived at it for 5 s and none decoded; `2` every decoder configuration
+     * at it was refused. A new mode starts over. Only the MediaCodec lane reports it, so a
+     * PyroWave session reads `0`, as does a `0` handle.
+     */
+    external fun nativeVideoNoPicture(handle: Long): Int
+
+    /**
      * The background keep-alive's video drain: pop access units and discard them while no decode
      * thread runs. Without it the frame queue stands, the client jumps to live and asks the host
      * for a keyframe every two seconds for as long as the app is away. Idempotent; no-op on `0`.

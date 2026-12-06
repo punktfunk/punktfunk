@@ -1293,6 +1293,7 @@
 	"notice_shared_screen": "Estás compartiendo esta pantalla. Su tamaño lo fijó el primer dispositivo que se conectó.",
 	"notice_falling_behind": "Este dispositivo no puede seguir el ritmo de esta transmisión a {width}×{height}. Baja la resolución o la frecuencia de actualización.",
 	"notice_decoder_stuck": "El decodificador de vídeo de este dispositivo dejó de responder. Reinicia el dispositivo y vuelve a transmitir.",
+	"notice_size_too_large": "Este dispositivo no puede decodificar una transmisión a {width}×{height}. Elige una resolución más baja.",
 	"hosts_error_name_empty": "Introduce un nombre para el host.",
 	"dial_session_not_started": "La sesión no se inició. Revisa el registro del cliente."
 }

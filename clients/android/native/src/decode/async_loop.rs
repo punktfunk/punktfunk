@@ -362,7 +362,8 @@ pub(super) fn run_async(
 /// presented leaves its own layer there. `last_gap_ns`: where the feeder stamps each loss gap,
 /// for the rebuild log. `floor`: the ladder rung bring-up starts at. `memory`: told of every
 /// presented frame, so a settled floor is written mid-run. `carry`: the first frame of a new
-/// format, which ended the last run and is fed first.
+/// format, which ended the last run and is fed first. `stats` learns of each decoder output and
+/// of a bring-up with no codec ([`crate::stats::VideoStats::no_picture`]).
 #[allow(clippy::too_many_arguments)]
 fn run_codec(
     client: &Arc<NativeClient>,
@@ -389,6 +390,11 @@ fn run_codec(
         backend,
     }) = bring_up(client, window, opts, &ev_tx, stats, floor)
     else {
+        // Only a first codec's refusal says the size: a rebuild's can be the hung codec still
+        // holding the decoder hardware ([`no_codec`]).
+        if !rebuilt {
+            stats.note_refused(client.mode());
+        }
         return no_codec(rebuilt, shutdown);
     };
     // ASC votes the rate on its own layer instead (the SurfaceView window shows nothing there).
@@ -545,6 +551,9 @@ fn run_codec(
             state.dispatch(client, ev, &mut pass);
         }
         let had_output = !state.ready.is_empty();
+        if let Some(pts_us) = state.ready.iter().map(|o| o.pts_us).max() {
+            stats.note_output(client.mode(), pts_us);
+        }
         let rendered_before = state.rendered;
         state.apply(&ctx, &mut pass);
         state.pump(&ctx, aux.clock(), pass.lost);
@@ -1972,10 +1981,10 @@ impl Feeder {
 
 /// The `pf-decode-feed` thread: block on the connector for the next access unit so the async loop
 /// never has to. Drops what core refuses, and what passes the loop's backlog ([`Handoff`]), a
-/// loss the next AU sent carries; stamps `last_gap_ns` on a loss gap, stamps receipt for the
-/// decode stage (the connector already noted it for the overlay), then hands the AU to the loop
-/// via the event channel. Registers with ADPF: a stall here is a late frame. Exits when
-/// `shutdown` is set, the session closes, or the loop's receiver is gone.
+/// loss the next AU sent carries; stamps each arrival's stream mode in `stats`, `last_gap_ns` on
+/// a loss gap, receipt for the decode stage (the connector already noted it for the overlay), then
+/// hands the AU to the loop via the event channel. Registers with ADPF: a stall here is a late
+/// frame. Exits when `shutdown` is set, the session closes, or the loop's receiver is gone.
 #[allow(clippy::too_many_arguments)]
 fn feeder_loop(
     client: Arc<NativeClient>,
@@ -1992,6 +2001,7 @@ fn feeder_loop(
     while !shutdown.load(Ordering::Relaxed) {
         match client.next_frame(Duration::from_millis(5)) {
             Ok(frame) => {
+                stats.note_au(client.mode(), frame.pts_ns / 1000);
                 // Reported here so core asks for a lost range the moment it shows. Parts repeat
                 // their AU's index: once, on the first. A refused straggler would rewind the
                 // decoder's references; it never reaches the loop and is no loss.

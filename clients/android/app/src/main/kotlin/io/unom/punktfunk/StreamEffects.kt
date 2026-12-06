@@ -24,6 +24,7 @@ import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.VideoDecoders
 import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.IdentityLoad
@@ -170,14 +171,16 @@ internal fun rememberStatsLines(
 /**
  * The 1 Hz session watch: the access level and its countdown, the operator's mute, and the end
  * of the session. At start it says once that the screen is another device's, else why the
- * preset's [hostScreen] was not applied ([DisplayTargets.startLine]); a device decoder that stops
- * answering is said once too. A host that
- * sleeps, crashes or drops off the network stops answering the QUIC keep-alive, and the
- * connection idle-times out (core's `DEFAULT_IDLE_TIMEOUT`). The moment the session is dead this
- * drops back to the menu, so the user can wake the host instead of being stranded on a frozen
- * picture.
- * The keep-alive holds a merely quiet connection open, so this fires only on a dead peer. Keyed on
- * [handle], so it stops the moment the screen goes (the handle is freed later, in onDispose).
+ * preset's [hostScreen] was not applied ([DisplayTargets.startLine]). It also says once that a
+ * device decoder stopped answering, and once that this device can't decode the stream's size:
+ * when every decoder configuration at the live mode was refused, or when that mode shows no
+ * picture and no hardware decoder takes its size ([VideoDecoders.sizeNoticeDue]).
+ * A host that sleeps, crashes or drops off the network stops answering the QUIC keep-alive, and
+ * the connection idle-times out (core's `DEFAULT_IDLE_TIMEOUT`). The moment the session is dead
+ * this drops back to the menu, so the user can wake the host instead of being stranded on a
+ * frozen picture. The keep-alive holds a merely quiet connection open, so this fires only on a
+ * dead peer. Keyed on [handle], so it stops the moment the screen goes (the handle is freed
+ * later, in onDispose).
  */
 @Composable
 internal fun SessionWatchEffect(
@@ -193,6 +196,9 @@ internal fun SessionWatchEffect(
     LaunchedEffect(handle) {
         var lastAccessSeq = initialAccess?.getOrNull(2) ?: 0
         var decoderStuckShown = false
+        var sizeNoticeShown = false
+        // The no-picture state, codec and mode last checked: each change is checked once more.
+        var sizeChecked: List<Any>? = null
         DisplayTargets.startLine(
             NativeBridge.nativeSharesScreen(handle),
             hostScreen,
@@ -236,6 +242,24 @@ internal fun SessionWatchEffect(
             if (!decoderStuckShown && NativeBridge.nativeVideoDecoderStuck(handle)) {
                 decoderStuckShown = true
                 Toast.makeText(context, context.getString(R.string.notice_decoder_stuck), Toast.LENGTH_LONG).show()
+            }
+            val noPicture = if (sizeNoticeShown) 0 else NativeBridge.nativeVideoNoPicture(handle)
+            if (noPicture != 0) {
+                val mime = NativeBridge.nativeVideoMime(handle)
+                val mode = NativeBridge.nativeVideoSize(handle)?.takeIf { it.size >= 3 }
+                val asked = mode?.let { listOf(noPicture, mime, it[0], it[1], it[2]) }
+                if (mode != null && asked != sizeChecked) {
+                    sizeChecked = asked
+                    val (w, h, hz) = mode
+                    // A refused configuration is the decoder's own answer; a silent one needs the
+                    // declared limits to name the size before the size is blamed.
+                    sizeNoticeShown = noPicture == 2 || withContext(Dispatchers.IO) {
+                        VideoDecoders.sizeNoticeDue(mime, w, h, hz)
+                    }
+                    if (sizeNoticeShown) {
+                        Toast.makeText(context, context.getString(R.string.notice_size_too_large, w, h), Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             if (NativeBridge.nativeSessionEnded(handle)) {
                 // WHY it ended decides what the user is told: only a connection that actually
