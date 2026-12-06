@@ -49,7 +49,7 @@ pub(crate) use discovery::{
 };
 pub(crate) use heads::list_monitors;
 pub(crate) use splash::run as splash_run;
-pub(crate) use steam_launch::{is_steam_launch, launch_into_session};
+pub(crate) use steam_launch::{flatpak_with_args, is_steam_launch, launch_into_session};
 pub(crate) use takeover::{
     box_left_idled_session, cancel_pending_restore, held_takeover, preflight_takeover_privilege,
     release_autologin_mask, release_takeover, restore_takeover_now, restore_takeover_on_startup,

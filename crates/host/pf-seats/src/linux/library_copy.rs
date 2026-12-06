@@ -13,6 +13,7 @@
 //! limit; a link or an oversized entry is skipped. A walk of a folder tree another account fills
 //! also stops at its [`Budget`].
 
+use super::adoptions;
 use super::layout::{box_library_dir, io_err, trust_dir};
 use super::safe_open;
 use super::trust_copy::{open_copy, sync_file, unlink, Reader, MAX_TRUST_BYTES};
@@ -125,21 +126,27 @@ pub(super) fn refresh_box_library(
 
 /// Brings the box's library in a seat's trust copy level with [`box_library_dir`]: the seat's
 /// `PUNKTFUNK_LIBRARY_DIR`. Of [`LIBRARY_PROFILES`] it holds only the folder of the profile the
-/// door's `profiles.json` in `box_dir` puts on this seat ([`seat_profile`]). Never the owner's
-/// row, whose host writes the library it reads.
+/// door's `profiles.json` in `box_dir` puts on this seat ([`seat_profile`]). Only a `made` seat
+/// gets the owner's adopted emulators ([`adoptions::LIST`]): a person runs their own. Never the
+/// owner's row, whose host writes the library it reads.
 pub(super) fn refresh_seat_library(
     box_dir: &Path,
     state: &Path,
     id: &SeatId,
     reader: Reader,
+    made: bool,
 ) -> Result<bool, BackendError> {
     let io = |what: &str, e| io_err("trust_copy", what, e);
     let (dst, reader) =
         open_copy(&trust_dir(state, id), reader).map_err(|e| io("open the trust copy", e))?;
     let src = open_source(&box_library_dir(state)).map_err(|e| io("open the box library", e))?;
     let own = seat_profile(box_dir, id);
-    sync_library(src.as_ref(), &dst, reader, &|p| own.as_deref() == Some(p))
-        .map_err(|e| io("copy the box library", e))
+    let library = sync_library(src.as_ref(), &dst, reader, &|p| own.as_deref() == Some(p))
+        .map_err(|e| io("copy the box library", e));
+    let list = src.as_ref().filter(|_| made);
+    let adopted = sync_file(list, &dst, adoptions::LIST, reader, MAX_TRUST_BYTES)
+        .map_err(|e| io("copy the adoptions list", e));
+    Ok(library? | adopted?)
 }
 
 /// The profile seat `id` plays: the first in `box_dir`'s `profiles.json` whose `os_account` is
@@ -556,8 +563,13 @@ pub(super) mod tests {
             "unchanged is a no-op"
         );
 
-        assert!(refresh_seat_library(&home, &state, &id(), reader).unwrap());
+        // Only a made seat gets the owner's adopted emulators; a person's copy loses them.
+        std::fs::write(copy.join(adoptions::LIST), "[]").unwrap();
+        assert!(refresh_seat_library(&home, &state, &id(), reader, true).unwrap());
         let trust = trust_dir(&state, &id());
+        assert!(trust.join(adoptions::LIST).exists());
+        assert!(refresh_seat_library(&home, &state, &id(), reader, false).unwrap());
+        assert!(!trust.join(adoptions::LIST).exists());
         assert!(trust.join("library.json").exists());
         assert!(trust.join("library-metadata/sgdb.json").exists());
         let state_copy = trust.join("plugin-state");
@@ -604,7 +616,7 @@ pub(super) mod tests {
         std::fs::remove_dir_all(romm.join("firmware/psx")).unwrap();
         std::fs::remove_file(run.join("plugin-grants.json")).unwrap();
         assert!(refresh_box_library(&home, &state, reader).unwrap());
-        assert!(refresh_seat_library(&home, &state, &id(), reader).unwrap());
+        assert!(refresh_seat_library(&home, &state, &id(), reader, true).unwrap());
         assert!(!trust.join("library-metadata/sgdb.json").exists());
         assert!(!trust.join("plugin-state/romm/firmware/psx").exists());
         assert!(!trust.join("plugin-run/plugin-grants.json").exists());
@@ -620,7 +632,7 @@ pub(super) mod tests {
 
         remove_box_library(&state).unwrap();
         assert!(!copy.exists());
-        assert!(refresh_seat_library(&home, &state, &id(), reader).unwrap());
+        assert!(refresh_seat_library(&home, &state, &id(), reader, true).unwrap());
         assert!(!trust.join("library.json").exists());
         assert!(!state_copy.exists());
     }
@@ -694,7 +706,7 @@ pub(super) mod tests {
 
         let me = std::fs::metadata(&home).unwrap();
         let seat = Reader::person(me.uid(), me.gid());
-        let seat_copy = |box_dir: &Path| refresh_seat_library(box_dir, &state, &id(), seat);
+        let seat_copy = |box_dir: &Path| refresh_seat_library(box_dir, &state, &id(), seat, true);
         assert!(seat_copy(&box_dir).unwrap());
         let trust = trust_dir(&state, &id()).join(LIBRARY_PROFILES);
         assert_eq!(listing(&trust), [ANNA]);
@@ -777,7 +789,7 @@ pub(super) mod tests {
         assert_eq!(listing(&copy.join(ANNA)), ["library-scanners.json"]);
 
         profiles_on(&box_dir, id().as_str(), OTHER_SEAT);
-        assert!(refresh_seat_library(&box_dir, &state, &id(), door).unwrap());
+        assert!(refresh_seat_library(&box_dir, &state, &id(), door, true).unwrap());
         let trust = trust_dir(&state, &id()).join(LIBRARY_PROFILES);
         assert_eq!(listing(&trust.join(ANNA)), ["library-scanners.json"]);
 

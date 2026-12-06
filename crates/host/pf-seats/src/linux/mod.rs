@@ -21,6 +21,7 @@
 
 mod accounts;
 mod acl;
+pub mod adoptions;
 mod checks;
 mod copy_lock;
 mod devices;
@@ -377,12 +378,12 @@ impl Inner {
         self.copy_lock.with(held, |guard| match kind {
             SeatAccount::Made => {
                 trust_copy::refresh_trust(box_dir, state, id, reader)?;
-                library_copy::refresh_seat_library(box_dir, state, id, reader)?;
+                library_copy::refresh_seat_library(box_dir, state, id, reader, true)?;
                 Ok(false)
             }
             SeatAccount::Person => {
                 person_trust(self, guard, id, reader)?;
-                library_copy::refresh_seat_library(box_dir, state, id, reader)?;
+                library_copy::refresh_seat_library(box_dir, state, id, reader, false)?;
                 Ok(false)
             }
             SeatAccount::Owner => {

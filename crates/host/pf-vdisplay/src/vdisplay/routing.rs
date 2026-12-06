@@ -648,6 +648,12 @@ pub fn launch_is_steam(cmd: &str) -> bool {
     gamescope::is_steam_launch(cmd)
 }
 
+/// `cmd` with `--no-documents-portal` on its `flatpak run`; `None` when it runs no flatpak.
+#[cfg(target_os = "linux")]
+pub fn flatpak_without_document_portal(cmd: &str) -> Option<String> {
+    gamescope::flatpak_with_args(cmd, " --no-documents-portal")
+}
+
 /// Steam owns the box's own session (Game Mode): only what Steam starts is shown there.
 /// Blocking: a `/proc` scan and X round trips.
 #[cfg(target_os = "linux")]

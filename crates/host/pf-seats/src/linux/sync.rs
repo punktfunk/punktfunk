@@ -122,7 +122,8 @@ fn sync_seat(inner: &Inner, id: &SeatId, tracked: &Tracked, failing: &mut HashSe
 ///    the devices that the row or the profile's lock still lets on, so it shrinks as presence
 ///    runs out.
 /// 2. The environment file, for a row on the owner's or a person's own account.
-/// 3. The box's library in the seat's trust copy, for every seat but the owner's.
+/// 3. The box's library in the seat's trust copy, for every seat but the owner's. A made seat's
+///    also gets the owner's adopted emulators.
 fn refresh_copies(
     inner: &Inner,
     guard: &mut CopyGuard<'_>,
@@ -139,7 +140,7 @@ fn refresh_copies(
         rewrite_env(inner, seat, tracked.kind, passwd)?;
     }
     if tracked.kind != SeatAccount::Owner {
-        library_copy::refresh_seat_library(box_dir, state, id, reader)?;
+        library_copy::refresh_seat_library(box_dir, state, id, reader, tracked.kind.made())?;
     }
     Ok(())
 }
