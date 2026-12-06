@@ -66,6 +66,7 @@
 	"android_keycapture_body_why": "Android behält Alt+Tab, die Windows-Taste und die Sprachtaste deiner Tastatur für sich. Um sie an den Computer zu senden, von dem du streamst, nutzt Punktfunk die AccessibilityService-API von Android.",
 	"android_keycapture_body_what": "Ist es an, empfängt Punktfunk die Tasten, die du auf einer echten Tastatur drückst. Solange ein Stream zu sehen ist, sendet es sie über die verschlüsselte Verbindung an diesen Computer. Außerhalb eines Streams gehen alle Tasten unverändert durch. Es sieht den Bildschirm nicht, speichert nichts und sendet nichts anderswohin.",
 	"android_keycapture_body_how": "„Zustimmen“ öffnet die Bedienungshilfen von Android, wo du „Punktfunk-Tastenkürzel“ einschaltest. Dort kannst du es jederzeit wieder ausschalten.",
+	"android_keycapture_body_esc_back": "Bei dieser Tastatur kommt die Esc-Taste in Punktfunk als „Zurück“ an. Schalte „Punktfunk-Tastenkürzel“ ein, dann erreicht sie den Computer als Esc.",
 	"android_keycapture_service_label": "Punktfunk-Tastenkürzel",
 	"android_keycapture_service_description": "Lässt einen Stream jedes Tastenkürzel übernehmen, auch Alt+Tab und die Windows-Taste. Tasten gehen nur an den Computer, von dem du streamst, und nur solange ein Stream zu sehen ist; außerhalb eines Streams gehen alle Tasten unverändert durch. Nichts wird gespeichert.",
 	"android_remote_pointer_hint": "Fernbedienungszeiger – {select}: Klick · {play_pause}: Rechtsklick · {select} halten: Beenden",

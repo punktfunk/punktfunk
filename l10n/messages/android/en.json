@@ -66,6 +66,7 @@
 	"android_keycapture_body_why": "Android keeps Alt+Tab, the Windows key and your keyboard's language key for itself. To send them to the computer you stream from, Punktfunk uses Android's AccessibilityService API.",
 	"android_keycapture_body_what": "With it on, Punktfunk receives the keys you press on a hardware keyboard. While a stream is on screen, it sends them to that computer over the encrypted connection. Outside a stream, every key passes through untouched. It can't see the screen, stores nothing and sends nothing anywhere else.",
 	"android_keycapture_body_how": "Agree opens Android's Accessibility settings, where you turn on Punktfunk keyboard shortcuts. You can turn it off there at any time.",
+	"android_keycapture_body_esc_back": "This keyboard's Esc key reaches Punktfunk as Back. Turn on Punktfunk keyboard shortcuts to send it to the computer as Esc.",
 	"android_keycapture_service_label": "Punktfunk keyboard shortcuts",
 	"android_keycapture_service_description": "Lets a stream take every keyboard shortcut, Alt+Tab and the Windows key included. Keys go only to the computer you stream from, and only while a stream is on screen; outside a stream every key passes through untouched. Nothing is stored.",
 	"android_remote_pointer_hint": "Remote pointer — {select} click · {play_pause} right-click · hold {select} to exit",

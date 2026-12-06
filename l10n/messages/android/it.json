@@ -66,6 +66,7 @@
 	"android_keycapture_body_why": "Android tiene per sé Alt+Tab, il tasto Windows e il tasto della lingua della tastiera. Per inviarli al computer da cui fai streaming, Punktfunk usa l’API AccessibilityService di Android.",
 	"android_keycapture_body_what": "Quando è attivo, Punktfunk riceve i tasti che premi su una tastiera fisica. Mentre uno streaming è visualizzato sullo schermo, li invia a quel computer tramite la connessione cifrata. Fuori da uno streaming, ogni tasto passa senza modifiche. Non può vedere lo schermo, non memorizza nulla e non invia nulla altrove.",
 	"android_keycapture_body_how": "“Accetta” apre le impostazioni di Accessibilità di Android, dove attivi “Scorciatoie da tastiera di Punktfunk”. Puoi disattivarlo lì in qualsiasi momento.",
+	"android_keycapture_body_esc_back": "Con questa tastiera, il tasto Esc arriva a Punktfunk come “Indietro”. Attiva “Scorciatoie da tastiera di Punktfunk” perché arrivi al computer come Esc.",
 	"android_keycapture_service_label": "Scorciatoie da tastiera di Punktfunk",
 	"android_keycapture_service_description": "Consente a uno streaming di catturare ogni scorciatoia da tastiera, inclusi Alt+Tab e il tasto Windows. I tasti vanno solo al computer da cui fai streaming e solo mentre uno streaming è visualizzato sullo schermo; fuori da uno streaming ogni tasto passa senza modifiche. Nulla viene memorizzato.",
 	"android_remote_pointer_hint": "Puntatore remoto — {select} clic · {play_pause} clic destro · tieni premuto {select} per uscire",
