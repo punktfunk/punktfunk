@@ -1886,6 +1886,16 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// One shown frame's Moonlight display time: the decoder returned, rendering started, the
+    /// render call returned (all client `CLOCK_REALTIME`).
+    public func hudRendered(returnedNs: Int64, startedNs: Int64, presentedNs: Int64) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_hud_rendered(
+                h, UInt64(max(0, returnedNs)), UInt64(max(0, startedNs)),
+                UInt64(max(0, presentedNs)))
+        }
+    }
+
     /// One sample of the OS present pipeline's depth (the display link's vend lead), ns.
     public func hudOsFloor(ns: Int64) {
         guard ns > 0 else { return }
