@@ -397,11 +397,18 @@ fn pass(
         .filter(|h| !names.contains(&h.connector.as_str()))
         .map(rect_of)
         .collect();
+    // A screen still to build, at the scale this backend starts it at.
+    let unbuilt = |a: &ScreenAsk| {
+        let scale = vd.start_scale((a.w, a.h), a.panel_mm);
+        let side = |px: u32| crate::layout::desktop_extent(i64::from(px), scale);
+        (side(a.w), side(a.h))
+    };
     let desktop = Desktop {
         members: &members,
         clients: &clients,
         lit: &lit,
         restores,
+        unbuilt: &unbuilt,
     };
     let sighted = arrangement::sighted_plan(&desktop);
     let targets = sighted.clone().unwrap_or_else(|| vec![None; members.len()]);

@@ -59,6 +59,8 @@ pub(crate) struct Desktop<'a> {
     /// The compositor brings a new output back where it last had it for this set of outputs
     /// ([`Client::restored`] says whether it had one).
     pub restores: bool,
+    /// The size a screen still to build takes on this desktop.
+    pub unbuilt: &'a dyn Fn(&ScreenAsk) -> (i32, i32),
 }
 
 /// `r`'s span on each axis, in `i64`: a pin is any number a settings file holds.
@@ -212,13 +214,16 @@ pub(crate) fn sighted_plan(desktop: &Desktop) -> Option<Vec<Option<Placement>>> 
                 });
             }
         }
-        // The screens still to build, each at its own mode, so the origin rule below leaves
-        // room for one left of or above screen 0 before it is built.
+        // The screens still to build, each at the size it will take, so the origin rule below
+        // leaves room for one left of or above screen 0 before it is built.
         if desktop.lit.is_empty() {
             let mut est: Vec<Spot> = (c.asks.iter())
                 .map(|a| match member_of(c, a.index).and_then(|i| at[i]) {
                     Some(r) => Spot::At(r),
-                    None => Spot::Size(a.w as i32, a.h as i32),
+                    None => {
+                        let (w, h) = (desktop.unbuilt)(a);
+                        Spot::Size(w, h)
+                    }
                 })
                 .collect();
             est[0] = Spot::At(first);

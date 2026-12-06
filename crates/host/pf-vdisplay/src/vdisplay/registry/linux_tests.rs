@@ -521,6 +521,7 @@ fn a_stacked_further_screen_goes_where_the_client_has_it() {
             y,
             w: MODE.width,
             h: MODE.height,
+            ..Default::default()
         });
         crate::client_screens::note([1; 32], &asks);
         let fake = owned_by(1);
@@ -1349,6 +1350,7 @@ fn note_two(x: i32, y: i32) {
         y,
         w: MODE.width,
         h: MODE.height,
+        ..Default::default()
     });
     crate::client_screens::note([1; 32], &asks);
 }

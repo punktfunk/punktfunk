@@ -54,6 +54,7 @@ fn asks(mons: &[Monitor]) -> Vec<ScreenAsk> {
                 y,
                 w,
                 h,
+                ..Default::default()
             }
         })
         .collect()
@@ -113,7 +114,8 @@ fn a_mixed_row_sits_flush_at_any_host_scale() {
             x: 2560,
             y: 0,
             w: 3840,
-            h: 2160
+            h: 2160,
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -123,7 +125,8 @@ fn a_mixed_row_sits_flush_at_any_host_scale() {
             x: 5120,
             y: 0,
             w: 3024,
-            h: 1964
+            h: 1964,
+            ..Default::default()
         }
     );
     let ext = extents(&a, &[1.0, 1.0, 1.0]);
@@ -611,4 +614,64 @@ fn absurd_numbers_never_reach_past_the_desktop() {
         shown((0, 0, 3840, 2160), 7, Some((1, 1, &a))),
     ];
     assert_eq!(place_groups(&wide), [None, None]);
+}
+
+/// With areas, each screen goes where its area puts it, whatever its record says: these
+/// records alone would stack all three.
+#[test]
+fn an_area_places_a_screen_whatever_its_record_says() {
+    let area = |x, y, w, h| Some(Rect { x, y, w, h });
+    let asks = [
+        ScreenAsk {
+            index: 0,
+            w: 2560,
+            h: 1440,
+            ..Default::default()
+        },
+        ScreenAsk {
+            index: 1,
+            w: 3840,
+            h: 2160,
+            area: area(-2560, 0, 2560, 1440),
+            ..Default::default()
+        },
+        ScreenAsk {
+            index: 2,
+            w: 3024,
+            h: 1964,
+            area: area(0, 1440, 1512, 982),
+            ..Default::default()
+        },
+    ];
+    let ext = extents(&asks, &[1.0, 1.5, 2.0]);
+    let out = place_screens(&asks, &spots(&ext), &[]);
+    assert_eq!(at(&out), [(0, 0), (-2560, 0), (0, 1440)]);
+}
+
+/// An area no desktop can hold is left out: the record places the screen as before.
+#[test]
+fn an_area_out_of_bounds_falls_back_to_the_record() {
+    let mut a = asks(&mixed_row());
+    let ext = extents(&a, &[1.0, 1.5, 1.5]);
+    let plain = at(&place_screens(&a, &spots(&ext), &[]));
+    a[1].area = Some(Rect {
+        x: i32::MIN,
+        y: 0,
+        w: 2560,
+        h: 1440,
+    });
+    a[2].area = Some(Rect {
+        x: 1 << 30,
+        y: 0,
+        w: 1512,
+        h: 982,
+    });
+    assert_eq!(at(&place_screens(&a, &spots(&ext), &[])), plain);
+    a[2].area = Some(Rect {
+        x: 5120,
+        y: 0,
+        w: 0,
+        h: 982,
+    });
+    assert_eq!(at(&place_screens(&a, &spots(&ext), &[])), plain);
 }

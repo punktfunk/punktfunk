@@ -7,7 +7,14 @@ fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
 }
 
 fn ask(index: u8, x: i32, y: i32, w: u32, h: u32) -> ScreenAsk {
-    ScreenAsk { index, x, y, w, h }
+    ScreenAsk {
+        index,
+        x,
+        y,
+        w,
+        h,
+        ..Default::default()
+    }
 }
 
 /// A Mac's screens as its records give them: a 2560×1440 monitor, a 4K that looks like
@@ -18,6 +25,12 @@ fn mixed_row() -> Vec<ScreenAsk> {
         ask(1, 2560, 0, 3840, 2160),
         ask(2, 5120, 0, 3024, 1964),
     ]
+}
+
+/// A screen still to build at its own mode, as on a desktop where a position is a pixel.
+fn at_mode(a: &ScreenAsk) -> (i32, i32) {
+    let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    (side(a.w), side(a.h))
 }
 
 fn screen(index: u8, live: Rect) -> Member<'static> {
@@ -57,6 +70,7 @@ fn run_on(
         clients: &clients,
         lit,
         restores,
+        unbuilt: &at_mode,
     };
     let got = plan(&desktop);
     // The recheck runs the plan again on its result, and moves nothing.
@@ -260,6 +274,46 @@ fn a_screen_left_of_screen_0_never_reaches_past_the_origin() {
             "{w}"
         );
     }
+}
+
+/// A 4K screen left of screen 0 whose panel fits 150 % takes 2560 units once built, so screen
+/// 0 leaves that much room for it, not the 3840 of its mode.
+#[test]
+fn an_unbuilt_screen_left_of_screen_0_reserves_its_fitted_size() {
+    let asks = [
+        ask(0, 0, 0, 2560, 1440),
+        ScreenAsk {
+            panel_mm: Some((597, 336)),
+            ..ask(1, -3840, 0, 3840, 2160)
+        },
+    ];
+    let first = [Member {
+        new: true,
+        ..screen(0, r(0, 0, 2560, 1440))
+    }];
+    let clients = [Client {
+        device: DEV,
+        asks: &asks,
+        changed: true,
+        restored: true,
+    }];
+    let place = |unbuilt: &dyn Fn(&ScreenAsk) -> (i32, i32)| {
+        let desktop = Desktop {
+            members: &first,
+            clients: &clients,
+            lit: &[],
+            restores: false,
+            unbuilt,
+        };
+        plan(&desktop)[0].map(|p| (p.x, p.y))
+    };
+    let fitted: fn(&ScreenAsk) -> (i32, i32) = |a| {
+        let s = crate::panel_scale::for_panel((a.w, a.h), a.panel_mm).unwrap_or(1.0);
+        let side = |px: u32| crate::layout::desktop_extent(px.into(), s);
+        (side(a.w), side(a.h))
+    };
+    assert_eq!(place(&at_mode), Some((3840, 0)));
+    assert_eq!(place(&fitted), Some((2560, 0)));
 }
 
 /// A lone display sits at the origin: Plasma before KWin 6.7 places popups off any other.

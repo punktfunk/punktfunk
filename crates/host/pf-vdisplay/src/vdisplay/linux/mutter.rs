@@ -186,6 +186,10 @@ impl VirtualDisplay for MutterDisplay {
         self.topology = topology;
     }
 
+    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
+    }
+
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
         self.display_mm = mm;
     }

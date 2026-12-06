@@ -427,6 +427,12 @@ pub trait VirtualDisplay: Send {
     /// No session streams this backend's desktop group any more: its displays linger, are
     /// pinned, or are gone. Default: nothing to end.
     fn group_idle(&mut self) {}
+    /// The scale a display of `px` pixels that is `mm` large on the client starts at here,
+    /// before any scale set by hand: the room a pass keeps for a screen still to build.
+    /// Default: 1, for a backend that fits no scale.
+    fn start_scale(&self, _px: (u32, u32), _mm: Option<(u16, u16)>) -> f64 {
+        1.0
+    }
     /// Topology restore this [`create`](Self::create) prepared, for the one backend that does not
     /// journal it (gamescope's darken hold). Registry lifts it into the group so it runs once,
     /// when the last display in the group tears down. Called after `create`; the backend must not

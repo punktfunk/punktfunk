@@ -459,6 +459,16 @@ impl VirtualDisplay for HyprlandDisplay {
         self.hw_cursor
     }
 
+    fn start_scale(&self, (width, height): (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        let mode = Mode {
+            width,
+            height,
+            refresh_hz: 0,
+            refresh_mhz: 0,
+        };
+        clean_scale(crate::panel_scale::for_panel((width, height), mm), mode)
+    }
+
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
         self.display_mm = mm;
     }

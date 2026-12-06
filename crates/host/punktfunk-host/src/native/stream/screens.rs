@@ -302,7 +302,10 @@ impl ScreenSet {
                 fits.push(*s);
             }
         }
-        let same = |a: &Screen, b: &Screen| (a.index, a.mode, a.view) == (b.index, b.mode, b.view);
+        // A screen's display is built for its mode, view and panel: a change to any rebuilds it.
+        let same = |a: &Screen, b: &Screen| {
+            (a.index, a.mode, a.view, a.panel_mm) == (b.index, b.mode, b.view, b.panel_mm)
+        };
         let stop: Vec<u8> = running
             .iter()
             .filter(|r| !fits.iter().any(|w| same(w, r)))
@@ -535,12 +538,20 @@ fn screen_asks(first: Option<&Screen>, list: &[Screen]) -> Vec<ScreenAsk> {
         .chain(list.iter().filter(|s| s.index != 0))
     {
         if !asks.iter().any(|a| a.index == s.index) {
+            let area = s.area.map(|a| crate::vdisplay::client_screens::Rect {
+                x: a.x,
+                y: a.y,
+                w: i32::try_from(a.width).unwrap_or(i32::MAX),
+                h: i32::try_from(a.height).unwrap_or(i32::MAX),
+            });
             asks.push(ScreenAsk {
                 index: s.index,
                 x: s.x,
                 y: s.y,
                 w: s.mode.width,
                 h: s.mode.height,
+                area,
+                panel_mm: s.panel_mm,
             });
         }
     }
@@ -633,8 +644,8 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
     params.hw_cursor = false;
     params.launch = None;
     params.join_live = false;
-    // The hello's size is screen 0's.
-    params.display_mm = None;
+    // The hello's size is screen 0's; this screen's own rides beside its record.
+    params.display_mm = run.ask.panel_mm;
     let plan = crate::session_plan::SessionPlan {
         cursor_forward: false,
         cursor_blend: false,

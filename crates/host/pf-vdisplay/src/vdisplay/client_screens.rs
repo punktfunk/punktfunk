@@ -1,13 +1,16 @@
 //! A client's screens on the host's desktop, arranged as its own monitors sit. Pure: no I/O.
 //!
 //! A client describes each further screen by where it sits beside its screen 0, in screen 0's
-//! picture pixels, and by its own mode. It does not send how wide a screen is in those pixels,
-//! and a host shows each screen at its own scale, so a plain conversion at screen 0's ratio
-//! overlaps or gaps a screen past another one. Client OSes keep their monitors touching, so
-//! each screen is placed flush against the screen it touches, outward from screen 0, and a
-//! screen's size in screen 0's pixels comes from the near edge of the screen beyond it.
+//! picture pixels, and by its own mode. A newer client also sends the screen's area, both
+//! edges; for one that does not, a screen's size in screen 0's pixels comes from the near edge
+//! of the screen beyond it. A host shows each screen at its own scale, so a plain conversion at
+//! screen 0's ratio overlaps or gaps a screen past another one. Client OSes keep their monitors
+//! touching, so each screen is placed flush against the screen it touches, outward from
+//! screen 0.
 
-use crate::layout::{Placement, Rect};
+use crate::layout::Placement;
+/// A screen's rect: what [`ScreenAsk::area`] holds.
+pub use crate::layout::Rect;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -55,6 +58,11 @@ pub struct ScreenAsk {
     pub y: i32,
     pub w: u32,
     pub h: u32,
+    /// Where the screen sits, both edges, in screen 0's picture pixels with screen 0's top-left
+    /// at the origin. `None` from a client that sends only the record.
+    pub area: Option<Rect>,
+    /// The size the screen's picture has on the client's glass, in millimetres.
+    pub panel_mm: Option<(u16, u16)>,
 }
 
 /// A screen's rect in screen 0's picture pixels, screen 0 at the origin.
@@ -67,6 +75,15 @@ struct Wire {
     /// Which edge the client sent on each axis: the left (top) one, else the right (bottom) one.
     sent_left: bool,
     sent_top: bool,
+    /// The client sent both edges ([`ScreenAsk::area`]).
+    both: bool,
+}
+
+/// `a`'s area when the client sent one a desktop can hold.
+fn area_of(a: &ScreenAsk) -> Option<Rect> {
+    let fits = |v: i32| v.unsigned_abs() < FAR.unsigned_abs();
+    a.area
+        .filter(|r| r.w > 0 && r.h > 0 && [r.x, r.y, r.w, r.h].into_iter().all(fits))
 }
 
 impl Wire {
@@ -101,8 +118,21 @@ impl Wire {
         )
     }
 
-    /// `a` at `f` times its own mode, its record giving the edges [`Self::sent`] reads.
+    /// `a` where its area puts it, else at `f` times its own mode, its record giving the edges
+    /// [`Self::sent`] reads.
     fn of(a: &ScreenAsk, first: &ScreenAsk, f: f64) -> Wire {
+        if let Some(r) = area_of(a) {
+            let (l, t) = (f64::from(r.x), f64::from(r.y));
+            return Wire {
+                l,
+                t,
+                r: l + f64::from(r.w),
+                b: t + f64::from(r.h),
+                sent_left: true,
+                sent_top: true,
+                both: true,
+            };
+        }
         let (sent_left, sent_top) = Self::sent(a, first);
         let (x, y) = (
             f64::from(a.x) - f64::from(first.x),
@@ -134,6 +164,7 @@ impl Wire {
             b,
             sent_left,
             sent_top,
+            both: false,
         }
     }
 
@@ -157,7 +188,7 @@ fn wires(asks: &[ScreenAsk], f: &[f64]) -> Vec<Wire> {
 /// definition. When screen B lies past screen A's edge on the client, B's factor is the one
 /// that puts B flush against that edge. It counts only if, at that size, A and B still share a
 /// row (column); the smallest that does wins, as two of a client's screens never overlap. A
-/// screen with no such factor keeps 1, as dense as screen 0.
+/// screen with no such factor keeps 1, as dense as screen 0; one with an area needs none.
 fn factors(asks: &[ScreenAsk]) -> Vec<f64> {
     let mut f = vec![1.0; asks.len()];
     // Each round sharpens the rows and columns the next one reads.
@@ -165,16 +196,19 @@ fn factors(asks: &[ScreenAsk]) -> Vec<f64> {
         let wire = wires(asks, &f);
         let mut next = f.clone();
         for (i, a) in asks.iter().enumerate().skip(1) {
+            if area_of(a).is_some() {
+                continue;
+            }
             let me = &wire[i];
             let mut best: Option<f64> = None;
             for (j, o) in wire.iter().enumerate() {
                 if j == i {
                     continue;
                 }
-                let exact_l = j == 0 || o.sent_left;
-                let exact_r = j == 0 || !o.sent_left;
-                let exact_t = j == 0 || o.sent_top;
-                let exact_b = j == 0 || !o.sent_top;
+                let exact_l = j == 0 || o.both || o.sent_left;
+                let exact_r = j == 0 || o.both || !o.sent_left;
+                let exact_t = j == 0 || o.both || o.sent_top;
+                let exact_b = j == 0 || o.both || !o.sent_top;
                 let across = if me.sent_left && exact_l && o.l > me.l + TOUCH {
                     Some(o.l - me.l)
                 } else if !me.sent_left && exact_r && o.r < me.r - TOUCH {
