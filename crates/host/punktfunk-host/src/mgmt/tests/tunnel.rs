@@ -685,3 +685,35 @@ async fn a_device_moves_to_its_next_key_over_the_exchange() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "the old key is retired");
     assert_eq!(np.list()[0].key_algorithm.as_deref(), Some("p384"));
 }
+
+/// Once P-256 is refused (1.0.0), a browser on a P-256 key hears that it pairs again, whether
+/// it is paired or not. One that moved to P-384 signs in as before.
+#[tokio::test]
+async fn a_refused_p256_browser_key_is_told_to_pair_again() {
+    use rcgen::{KeyPair, PublicKeyData as _};
+
+    let path = crate::test_support::scratch().join("pf-mgmt-refuse-p256.json");
+    let _ = std::fs::remove_file(&path);
+    let np =
+        Arc::new(crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap());
+    let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    np.add(
+        "Browser",
+        &hex::encode(crate::https::sha256(&old.subject_public_key_info())),
+    )
+    .unwrap();
+    let app = test_app_native(test_state(), np.clone());
+    let (status, grant) = device_exchange(&app, &old, Some(&next)).await;
+    assert_eq!((status, &grant["next_key"]), (StatusCode::OK, &true.into()));
+
+    np.refuse_p256();
+    let stranger = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    for key in [&old, &stranger] {
+        let (status, body) = device_exchange(&app, key, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["code"], "device_key_retired", "{body}");
+    }
+    let (status, grant) = device_exchange(&app, &next, None).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+}

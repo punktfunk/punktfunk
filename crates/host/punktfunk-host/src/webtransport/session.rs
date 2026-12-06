@@ -190,6 +190,9 @@ async fn admit_session(
             )
         })?;
         let (key, alg) = verify(&auth, &nonce, serving)?;
+        if serving.plane.pairing.refuses(Some(alg)) {
+            return Err(rejected(RejectReason::IdentityRequired));
+        }
         // The session is keyed by the record's name, whichever key of the device signed. A key
         // the device moved away from opens nothing; the browser pairs again.
         let Some(fp_hex) = serving
@@ -637,6 +640,42 @@ mod tests {
         let record = &np.list()[0];
         assert_eq!(record.pin, Some(hex::encode(next_fp)));
         assert_eq!(record.key_algorithm.as_deref(), Some("p384"));
+    }
+
+    /// Once P-256 is refused (1.0.0), a browser that signs in with a P-256 key is refused with
+    /// the code that says to pair. One on a P-384 key is admitted.
+    #[tokio::test]
+    async fn a_refused_p256_browser_key_is_told_to_pair() {
+        use punktfunk_core::quic::v2::{io, msg};
+        let np = store("refuse-p256");
+        np.refuse_p256();
+        let s = serving(np.clone());
+        let old = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let first = hello("Safari on Mac", None);
+        let (server, dial) = loopback();
+        let browser = async {
+            let (conn, mut tx, mut rx) = dial.await;
+            tx.write_all(&first).await.unwrap();
+            let (ty, body) = rx.read_frame().await.unwrap();
+            let nonce = msg::decode::<AuthChallenge>(ty, &body).unwrap().nonce;
+            io::send(&mut tx, &respond(&old, &s.cert_hash, &nonce))
+                .await
+                .unwrap();
+            conn
+        };
+        let host = async {
+            let conn = server.accept().await.await.unwrap().accept().await.unwrap();
+            let Err(e) = admit_session(&conn, &s, &Arc::new(Via::DIRECT)).await else {
+                panic!("a P-256 key must be refused");
+            };
+            e.downcast_ref::<Refusal>().expect("a typed refusal").code
+        };
+        let code = tokio::join!(browser, host).1;
+        assert_eq!(code, RejectReason::IdentityRequired.close_code());
+
+        let next = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let (_browser, _rx, admitted) = admit_over_loopback(&s, &next, &first, Via::DIRECT).await;
+        assert!(admitted.link.is_web());
     }
 
     /// An ML-DSA-87 key and its signature are far larger than ECDSA's, and still fit the one

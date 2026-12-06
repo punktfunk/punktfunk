@@ -8,7 +8,7 @@
 //! The set follows `plugin-run/plugin-tokens.json`. A store job rewrites it and notifies
 //! [`TOKENS_CHANGED`]; a CLI `plugins add` only rewrites it, so the set is re-read on a tick as well.
 
-use crate::https::{serve_conn, PeerAddr, PeerCertFingerprint, PipePlugin};
+use crate::https::{serve_conn, PeerAddr, PipePlugin};
 use crate::plugin_host::TOKENS_CHANGED;
 use crate::windows::app_container::{package_sid, pipe_client_package_sid};
 use crate::windows::plugin_pipe::create_plugin_pipe;
@@ -152,15 +152,7 @@ async fn serve_one(app: Router, id: String) {
         let plugin = stamped.then(|| PipePlugin(id.clone()));
         tokio::spawn(async move {
             let _permit = permit;
-            serve_conn(
-                server,
-                app,
-                PeerCertFingerprint(None),
-                PeerAddr(PIPE_PEER),
-                None,
-                plugin,
-            )
-            .await;
+            serve_conn(server, app, None, PeerAddr(PIPE_PEER), None, plugin).await;
         });
     }
 }

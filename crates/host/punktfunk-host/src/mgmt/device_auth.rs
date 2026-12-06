@@ -263,8 +263,19 @@ pub(crate) async fn post_device_token(
     State(st): State<Arc<MgmtState>>,
     Json(req): Json<TokenRequest>,
 ) -> Response {
-    // One error for every failure, deliberately. Telling "this key is not paired" apart from
-    // "that signature is wrong" would let an unauthenticated caller enumerate paired devices.
+    // A key this host refuses is told so whether or not it is paired, which reveals nothing.
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let spki = b64.decode(&req.device_key).unwrap_or_default();
+    let alg = crate::https::DeviceKey::parse(&spki).map(|k| k.alg);
+    if st.native.as_ref().is_some_and(|n| n.refuses(alg)) {
+        return api_error_coded(
+            StatusCode::UNAUTHORIZED,
+            "device_key_retired",
+            "This host no longer accepts this browser's key — pair this browser with the host again.",
+        );
+    }
+    // One error for every other failure, deliberately. Telling "this key is not paired" apart
+    // from "that signature is wrong" would let an unauthenticated caller enumerate paired devices.
     let Some(proven) = proven_device(&st, &req) else {
         return api_error(
             StatusCode::UNAUTHORIZED,

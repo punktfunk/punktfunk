@@ -301,6 +301,7 @@
 	"devices_last_seen": "Zuletzt verbunden {when}",
 	"devices_platform_web": "Browser",
 	"devices_key_algorithm": "{algorithm}-Schlüssel",
+	"devices_key_p256_hint": "Nutzt noch P-256, bis es sich mit einer aktualisierten App verbindet. Sonst muss es ab Punktfunk 1.0 erneut gekoppelt werden.",
 	"devices_col_display": "Bildschirm",
 	"pairing_native_empty": "Noch keine Geräte gekoppelt.",
 	"pairing_native_unpair_confirm": "Dieses Gerät entkoppeln?",

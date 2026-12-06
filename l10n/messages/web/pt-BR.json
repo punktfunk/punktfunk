@@ -305,6 +305,7 @@
 	"devices_last_seen": "Última conexão {when}",
 	"devices_platform_web": "Navegador",
 	"devices_key_algorithm": "Chave {algorithm}",
+	"devices_key_p256_hint": "Ainda usa P-256 até se conectar com um app atualizado. Do contrário, precisará parear de novo a partir do Punktfunk 1.0.",
 	"devices_col_display": "Tela",
 	"pairing_native_empty": "Nenhum dispositivo pareado ainda.",
 	"pairing_native_unpair_confirm": "Desparear este dispositivo?",
