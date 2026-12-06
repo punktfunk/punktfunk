@@ -3,9 +3,11 @@
 //! close from the host is [`PunktfunkError::Rejected`], not a transport error; a host that
 //! answers no `pkf2` is the wire-version rejection. A host may answer with a `Redirect`
 //! instead: the session runs on another host of the same box, and the dial repeats there, once.
-//! A profile unlock rides the first dial only, right after its `ClientHello`.
+//! A profile unlock rides the first dial only, right after its `ClientHello`. A client that
+//! holds a host's ML-DSA-87 pin dials it on ML-DSA-87; until then its P-256 dials offer one.
 
 use super::*;
+use crate::client::PqPin;
 use crate::crypto::MediaSuite;
 use crate::quic::v2::msg::{ProfileUnlock, Redirect};
 
@@ -36,7 +38,16 @@ enum Step {
     Redirected(Redirect),
 }
 
-/// `unlock` goes to the first dial; the one a `Redirect` sends gets `None`.
+/// The certificates one dial uses: the host's pin, and whether both ends show their ML-DSA-87
+/// certificates. Otherwise both show P-256.
+#[derive(Clone, Copy)]
+struct Certs {
+    pin: Option<[u8; 32]>,
+    pq: bool,
+}
+
+/// `unlock` goes to the first dial that reaches the host; the one a `Redirect` sends gets none.
+/// A held ML-DSA-87 pin is dialed first; a redirect keeps the certificates the box was dialed on.
 pub(super) async fn connect_and_handshake(
     args: &WorkerArgs,
     mut unlock: Option<ProfileUnlock>,
@@ -44,15 +55,45 @@ pub(super) async fn connect_and_handshake(
     let p = &args.params;
     // One connect budget covers a redirect's second dial.
     let deadline = tokio::time::Instant::now() + p.timeout;
-    let (mut host, mut port, mut pin) = (p.host.clone(), p.port, p.pin);
-    let mut redirected = false;
+    let held =
+        p.pq.as_ref()
+            .and_then(|t| t.host_pin)
+            .filter(|_| p.pin.is_some());
+    let (mut host, mut port) = (p.host.clone(), p.port);
+    let pq_pin = held.map(PqPin::fingerprint);
+    let mut certs = Certs {
+        pin: pq_pin.or(p.pin),
+        pq: pq_pin.is_some(),
+    };
+    let (mut redirected, mut news) = (false, None);
     loop {
-        match dial(args, &host, port, pin, deadline, unlock.take()).await? {
-            Dialed::Session(out) => return Ok(*out),
+        let pending = matches!(held, Some(PqPin::Pending(_))) && certs.pq && !redirected;
+        let dialed = match dial(args, (&host, port), certs, deadline, &mut unlock).await {
+            // A pin the host never confirmed may be gone from it: its P-256 certificate, once.
+            Err(PunktfunkError::Crypto | PunktfunkError::Io(_)) if pending => {
+                tracing::info!("the host's ML-DSA-87 pin failed before it was confirmed");
+                certs = Certs {
+                    pin: p.pin,
+                    pq: false,
+                };
+                continue;
+            }
+            r => r?,
+        };
+        if pending {
+            news = held.map(|pin| PqPin::Confirmed(pin.fingerprint()));
+        }
+        match dialed {
+            Dialed::Session(mut out) => {
+                out.negotiated.pq_pin = news.or(out.negotiated.pq_pin);
+                return Ok(*out);
+            }
             // A redirect refused at once ends the connect before any await: wait out the
             // drain, or the runtime's drop takes the close with it.
             Dialed::Redirected(to, drain) => {
-                if let Err(e) = follow(&mut redirected, (&mut host, &mut port, &mut pin), &to) {
+                news = news.or(crate::fp::parse_hex32(&to.rollover).map(PqPin::Pending));
+                let at = (&mut host, &mut port, &mut certs.pin);
+                if let Err(e) = follow(&mut redirected, at, &to) {
                     let _ = drain.await;
                     return Err(e);
                 }
@@ -132,16 +173,17 @@ fn follow(
     Ok(())
 }
 
-/// One connection's handshake. `unlock` follows the `ClientHello`, which announces it, and is
-/// wiped once written. An unlock without a `pin` is `InvalidArg` before anything is dialed.
+/// One connection's handshake. `unlock` is taken once the host answers, follows the
+/// `ClientHello`, which announces it, and is wiped once written. An unlock without a pin is
+/// `InvalidArg` before anything is dialed. A P-256 dial offers the ML-DSA-87 identity.
 async fn dial(
     args: &WorkerArgs,
-    host: &str,
-    port: u16,
-    pin: Option<[u8; 32]>,
+    (host, port): (&str, u16),
+    certs: Certs,
     deadline: tokio::time::Instant,
-    unlock: Option<ProfileUnlock>,
+    unlock: &mut Option<ProfileUnlock>,
 ) -> Result<Dialed> {
+    let pin = certs.pin;
     // A password or key proof goes only to a host whose identity this client already pinned.
     if unlock.is_some() && pin.is_none() {
         return Err(PunktfunkError::InvalidArg(
@@ -151,7 +193,13 @@ async fn dial(
     let p = &args.params;
     let shutdown = &args.shared.shutdown;
     let remote = dial_addr(host, port).await?;
-    let identity = p.identity.as_ref().map(|(c, k)| (c.as_str(), k.as_str()));
+    let pq = p.pq.as_ref().filter(|_| certs.pq).map(|t| &t.identity);
+    let identity = pq
+        .or(p.identity.as_ref())
+        .map(|(c, k)| (c.as_str(), k.as_str()));
+    // A P-256 dial that presents this client's name offers its ML-DSA-87 certificate.
+    let offer = p.pq.as_ref().filter(|_| !certs.pq && p.identity.is_some());
+    let offer = offer.and_then(|t| endpoint::fingerprint_of_pem(&t.identity.0).ok());
     let io_err = |e: endpoint::anyhow_result::Error| {
         PunktfunkError::Io(std::io::Error::other(e.to_string()))
     };
@@ -215,7 +263,8 @@ async fn dial(
         tracing::debug!(%remote, "host silent — re-dialing (wake/resume tolerant connect)");
     };
     let fingerprint = observed.lock().unwrap().unwrap_or([0u8; 32]);
-    tracing::info!("connected");
+    tracing::info!(pq = certs.pq, "connected");
+    let unlock = unlock.take();
     // The host streams as soon as it has `Start`, so its address is whitelisted for media
     // before the handshake. Later is the opening IDR.
     media.set_host(conn.remote_address());
@@ -251,6 +300,7 @@ async fn dial(
         let mut recv = CtlRecv::new(recv);
 
         let hello = ClientHello {
+            rollover: offer,
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,
@@ -433,6 +483,7 @@ async fn dial(
             Negotiated {
                 welcome,
                 host_fingerprint: fingerprint,
+                pq_pin: server.rollover.map(PqPin::Pending),
                 clock_offset_ns,
                 clock_rtt_ns,
                 profile: server.profile.clone(),

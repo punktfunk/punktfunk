@@ -56,6 +56,8 @@ pub struct DeepLink {
     pub host_ref: String,
     /// Expected host cert pin; lowercase hex, 64 chars.
     pub fp: Option<String>,
+    /// The host's ML-DSA-87 certificate fingerprint (`pq=`); lowercase hex, 64 chars.
+    pub pq: Option<String>,
     /// Dial this when the stable id no longer resolves (wiped store).
     pub host: Option<(String, u16)>,
     /// Store-qualified library id (`steam:570`).
@@ -199,6 +201,13 @@ pub fn parse(url: &str) -> Result<DeepLink, ParseError> {
                 }
                 link.fp = Some(fp);
             }
+            "pq" if link.pq.is_none() => {
+                let pq = value.to_ascii_lowercase();
+                if pq.len() != 64 || !pq.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(ParseError::BadFingerprint);
+                }
+                link.pq = Some(pq);
+            }
             "host" if link.host.is_none() => {
                 link.host = Some(parse_addr_port(&value).ok_or(ParseError::BadHostParam)?);
             }
@@ -263,6 +272,9 @@ impl DeepLink {
         if let Some(fp) = &self.fp {
             push(&mut s, "fp", fp);
         }
+        if let Some(pq) = &self.pq {
+            push(&mut s, "pq", pq);
+        }
         if let Some((addr, port)) = &self.host {
             let host = if *port == DEFAULT_PORT {
                 addr.clone()
@@ -300,6 +312,7 @@ impl DeepLink {
                 punktfunk_core::discovery::join_host_port(&host.addr, host.port)
             }),
             fp: (!host.fp_hex.is_empty()).then(|| host.fp_hex.clone()),
+            pq: (!host.pq_pin.is_empty()).then(|| host.pq_pin.clone()),
             host: Some((host.addr.clone(), host.port)),
             launch: launch
                 .filter(|id| *id != crate::library::DESKTOP_ID)
@@ -310,12 +323,14 @@ impl DeepLink {
         }
     }
 
-    /// `fp` contradicts the pinned host cert; the only safe answer is a hard refusal.
+    /// `fp` or `pq` contradicts the host cert the record pins; the only safe answer is a hard
+    /// refusal.
     pub fn pin_conflict(&self, host: &KnownHost) -> bool {
-        match (&self.fp, host.fp_hex.is_empty()) {
-            (Some(fp), false) => !fp.eq_ignore_ascii_case(&host.fp_hex),
-            _ => false,
-        }
+        let differs = |link: &Option<String>, pin: &str| {
+            link.as_deref()
+                .is_some_and(|l| !pin.is_empty() && !l.eq_ignore_ascii_case(pin))
+        };
+        differs(&self.fp, &host.fp_hex) || differs(&self.pq, &host.pq_pin)
     }
 }
 
@@ -551,7 +566,8 @@ mod tests {
             cases.len() > 20,
             "the vector file is the contract; keep it rich"
         );
-        for case in cases {
+        let rollover = file["rollover"].as_array().expect("rollover array");
+        for case in cases.iter().chain(rollover) {
             let name = case["name"].as_str().unwrap();
             let url = case["url"].as_str().unwrap();
             let got = parse(url);
@@ -571,6 +587,7 @@ mod tests {
                     assert_eq!(link.host_ref, want["host_ref"].as_str().unwrap(), "{name}");
                     let opt = |k: &str| want.get(k).and_then(|v| v.as_str()).map(str::to_string);
                     assert_eq!(link.fp, opt("fp"), "{name} fp");
+                    assert_eq!(link.pq, opt("pq"), "{name} pq");
                     assert_eq!(link.launch, opt("launch"), "{name} launch");
                     assert_eq!(link.preset, opt("preset"), "{name} preset");
                     assert_eq!(link.name, opt("name"), "{name} name");

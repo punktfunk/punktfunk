@@ -131,8 +131,12 @@ pub struct DiscoveredHost {
     pub name: String,
     pub addr: String,
     pub port: u16,
-    /// Certificate fingerprint to pin (lowercase hex). Empty if not advertised.
+    /// Certificate fingerprint to pin (lowercase hex). Empty if not advertised. It names the
+    /// host for good, also once the host's pin has moved to [`Self::pq_hex`].
     pub fp_hex: String,
+    /// The host's ML-DSA-87 certificate fingerprint from mDNS `pq` (lowercase hex): the pin a
+    /// client that rolled over holds. Empty from an older host.
+    pub pq_hex: String,
     /// `"required"` or `"optional"`.
     pub pair: String,
     /// Management API port from mDNS `mgmt`. `None` if absent or `0`; the library
@@ -191,6 +195,7 @@ pub fn advert_from_txt<'a>(
         addr,
         port,
         fp_hex: val("fp").to_string(),
+        pq_hex: val("pq").to_string(),
         pair: val("pair").to_string(),
         // Absent, unparsable and `0` all mean "not advertised".
         mgmt_port: val("mgmt").parse().ok().filter(|&p| p != 0),

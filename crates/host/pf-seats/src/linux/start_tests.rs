@@ -41,6 +41,7 @@ fn row(account: &str, id: &str, owner: bool, adopted_uid: Option<u32>) -> Seat {
         (false, None) => RowKind::made(),
     };
     Seat {
+        pq_fingerprint: None,
         id: SeatId::parse(id).unwrap(),
         name: "Desk".into(),
         account: account.into(),

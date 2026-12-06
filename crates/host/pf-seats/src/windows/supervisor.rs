@@ -858,6 +858,7 @@ mod tests {
             runtime: RuntimeStatus::stopped(),
             kind: RowKind::made(),
             fingerprint: None,
+            pq_fingerprint: None,
             lent: Vec::new(),
         }
     }

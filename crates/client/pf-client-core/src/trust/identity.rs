@@ -6,7 +6,7 @@
 use super::{config_dir, same_pin, save_paired, KnownHost, KnownHosts, Paired, StoreLock};
 use crate::connect::{CardKey, HostTarget};
 use anyhow::{anyhow, Context as _, Result};
-use punktfunk_core::client::NativeClient;
+use punktfunk_core::client::{NativeClient, PqPin, PqTrust};
 use punktfunk_core::quic::endpoint;
 use punktfunk_core::PunktfunkError;
 
@@ -21,11 +21,88 @@ use punktfunk_core::PunktfunkError;
 /// A file that exists but can't be read is an error, and the pair stays. One process at a
 /// time reads or writes the pair, so none sees another's half-written key.
 pub fn load_or_create_identity() -> Result<(String, String)> {
-    identity_in(&config_dir()?)
+    identity_in(&config_dir()?, P256)
 }
 
-fn identity_in(dir: &std::path::Path) -> Result<(String, String)> {
-    let (cp, kp) = (dir.join("client-cert.pem"), dir.join("client-key.pem"));
+/// This client's ML-DSA-87 identity, made once beside [`load_or_create_identity`]'s and kept the
+/// same way. A host holds it as this client's pin once it answered the offer. Read once a process.
+pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
+    static PQ: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    if let Some(pq) = PQ.get() {
+        return Ok(pq);
+    }
+    let pq = identity_in(&config_dir()?, MLDSA87)?;
+    Ok(PQ.get_or_init(|| pq))
+}
+
+/// An identity's certificate file, key file, and how a missing pair is made.
+type Pair = (
+    &'static str,
+    &'static str,
+    fn() -> endpoint::anyhow_result::Result<(String, String)>,
+);
+const P256: Pair = (
+    "client-cert.pem",
+    "client-key.pem",
+    endpoint::generate_identity,
+);
+const MLDSA87: Pair = (
+    "client-mldsa87-cert.pem",
+    "client-mldsa87-key.pem",
+    endpoint::generate_identity_mldsa87,
+);
+
+/// The ML-DSA-87 pin this client holds for the host named `name`, and its own ML-DSA-87
+/// identity, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). `None` when no
+/// record has that name or the identity can't be made: the connect stays on P-256.
+pub fn pq_trust(name: &[u8; 32]) -> Option<PqTrust> {
+    let identity = load_or_create_pq_identity()
+        .inspect_err(
+            |e| tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable"),
+        )
+        .ok()?;
+    let known = KnownHosts::load();
+    let host = known.find_by_fp(&super::hex(name))?;
+    let host_pin = super::parse_hex32(&host.pq_pin).map(|pin| match host.pq_confirmed {
+        true => PqPin::Confirmed(pin),
+        false => PqPin::Pending(pin),
+    });
+    Some(PqTrust {
+        identity: identity.clone(),
+        host_pin,
+    })
+}
+
+/// Keep what a connect to the host named `name` changed of its ML-DSA-87 pin
+/// ([`NativeClient::pq_pin`]). A failed save is logged: the next connect offers again.
+pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) {
+    let name = super::hex(name);
+    let kept = KnownHosts::update_if(|known| {
+        let host = known.hosts.iter_mut().find(|h| h.fp_hex == name)?;
+        host.pq_pin = super::hex(&pin.fingerprint());
+        host.pq_confirmed = matches!(pin, PqPin::Confirmed(_));
+        Some(())
+    });
+    if let Err(e) = kept {
+        tracing::warn!(error = %format!("{e:#}"), "host's ML-DSA-87 pin not saved");
+    }
+}
+
+/// The identity and pin a management call to the host named `name` goes out with: this
+/// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once a connect confirmed it, else
+/// `identity` and `name`.
+pub fn mgmt_certs(identity: &(String, String), name: [u8; 32]) -> (&(String, String), [u8; 32]) {
+    match pq_trust(&name).and_then(|t| t.host_pin) {
+        Some(PqPin::Confirmed(pin)) => match load_or_create_pq_identity() {
+            Ok(pq) => (pq, pin),
+            Err(_) => (identity, name),
+        },
+        _ => (identity, name),
+    }
+}
+
+fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(String, String)> {
+    let (cp, kp) = (dir.join(cert), dir.join(key));
     std::fs::create_dir_all(dir)?;
     let _lock = StoreLock::take(&kp);
     if let (Some(c), Some(k)) = (read_pem(&cp)?, read_pem(&kp)?) {
@@ -39,7 +116,7 @@ fn identity_in(dir: &std::path::Path) -> Result<(String, String)> {
         }
         tracing::warn!(cert = %cp.display(), "client identity is incomplete — generating a new one");
     }
-    let (c, k) = endpoint::generate_identity().map_err(|e| anyhow!("generate identity: {e}"))?;
+    let (c, k) = generate().map_err(|e| anyhow!("generate identity: {e}"))?;
     // Unix: the directory is 0700 before the key is written. Windows locks the key
     // file alone in `write_private_key`; the directory keeps the ACL it came with.
     #[cfg(unix)]
@@ -316,16 +393,34 @@ mod tests {
     fn a_torn_key_is_replaced_not_returned() {
         let dir = std::env::temp_dir().join(format!("pf-client-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let first = identity_in(&dir).unwrap();
-        assert_eq!(identity_in(&dir).unwrap(), first, "a whole pair is kept");
+        let first = identity_in(&dir, P256).unwrap();
+        assert_eq!(
+            identity_in(&dir, P256).unwrap(),
+            first,
+            "a whole pair is kept"
+        );
         std::fs::write(dir.join("client-key.pem"), "").unwrap();
-        let second = identity_in(&dir).unwrap();
+        let second = identity_in(&dir, P256).unwrap();
         assert_ne!(second, first);
         assert_eq!(
-            identity_in(&dir).unwrap(),
+            identity_in(&dir, P256).unwrap(),
             second,
             "and the new pair is whole"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ML-DSA-87 pair has files of its own beside the P-256 pair, and making one leaves the
+    /// other as it was: hosts name this client by the P-256 certificate.
+    #[test]
+    fn the_ml_dsa_pair_lives_beside_the_p256_pair() {
+        let dir = crate::presets::tests::scratch_dir("identity-pq");
+        let p256 = identity_in(&dir, P256).unwrap();
+        let pq = identity_in(&dir, MLDSA87).unwrap();
+        assert_ne!(pq, p256);
+        assert_eq!(identity_in(&dir, P256).unwrap(), p256);
+        assert_eq!(identity_in(&dir, MLDSA87).unwrap(), pq);
+        assert!(dir.join("client-mldsa87-key.pem").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -336,7 +431,7 @@ mod tests {
         let dir = crate::presets::tests::scratch_dir("identity-unreadable");
         std::fs::create_dir_all(dir.join("client-key.pem")).unwrap();
         std::fs::write(dir.join("client-cert.pem"), "cert").unwrap();
-        assert!(identity_in(&dir).is_err());
+        assert!(identity_in(&dir, P256).is_err());
         let cert = std::fs::read_to_string(dir.join("client-cert.pem")).unwrap();
         assert_eq!(cert, "cert");
         let _ = std::fs::remove_dir_all(&dir);

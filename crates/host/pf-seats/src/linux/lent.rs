@@ -780,6 +780,7 @@ mod tests {
 
     fn seat(n: u8, runtime: RuntimeStatus, keys: &[&str]) -> Seat {
         Seat {
+            pq_fingerprint: None,
             id: SeatId::parse(format!("0123456789abcdef0123456789abcd{n:02x}")).unwrap(),
             name: format!("Seat {n}"),
             account: format!("pf-seat-{n}"),

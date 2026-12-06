@@ -9,18 +9,22 @@
 //! behind its JNI poll.
 
 use crate::connect::{CardKey, HostTarget};
-use crate::trust::{same_pin, KnownHost, KnownHosts};
+use crate::trust::{KnownHost, KnownHosts};
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeMap;
 
-/// Is this advert that saved host? Two known fingerprints settle it ([`same_pin`]) — the
-/// address there would treat whoever inherits a sleeping host's DHCP lease AS that host, and
-/// read the other OS of a dual-boot box as the OS already saved, so it never reaches the
-/// discovered shelf. The address decides only when a side has no pin.
+/// Is this advert that saved host? Two known fingerprints settle it ([`KnownHost::names`]):
+/// the names, or the ML-DSA-87 pins. The address there would treat whoever inherits a
+/// sleeping host's DHCP lease AS that host, and read the other OS of a dual-boot box as the OS
+/// already saved, so it never reaches the discovered shelf. The address decides only when no
+/// fingerprint pair has both sides.
 pub fn same_host(k: &crate::trust::KnownHost, d: &DiscoveredHost) -> bool {
-    same_pin(&k.fp_hex, &d.fp_hex).unwrap_or(k.addr == d.addr && k.port == d.port)
+    k.names(&d.fp_hex, &d.pq_hex)
+        .unwrap_or(k.addr == d.addr && k.port == d.port)
 }
 
+// Unboxed: an event is one mDNS change, seconds apart.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum DiscoveryEvent {
     /// Appeared or refreshed (new address, pairing, …).
@@ -131,6 +135,7 @@ pub(crate) mod tests {
 
     pub(crate) fn host(key: &str, fullname: &str, addr: &str) -> DiscoveredHost {
         DiscoveredHost {
+            pq_hex: String::new(),
             key: key.into(),
             fullname: fullname.into(),
             name: fullname.split('.').next().unwrap_or("?").into(),
@@ -210,6 +215,36 @@ pub(crate) mod tests {
                 case["same"].as_bool().unwrap(),
                 "{name}"
             );
+        }
+    }
+
+    /// The match once a host's pin has moved, from the shared vector file: a saved record holds
+    /// the host's name and its ML-DSA-87 pin, an advert carries both.
+    #[test]
+    fn shared_rollover_vectors_agree_on_who_is_who() {
+        let raw = include_str!("../../../../clients/shared/advert-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let cases = file["rollover"].as_array().expect("rollover cases");
+        assert!(cases.len() >= 8, "the vector file is the contract");
+        let s = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap().to_string();
+        for case in cases {
+            let (saved, advert) = (&case["saved"], &case["advert"]);
+            let saved = crate::trust::KnownHost {
+                addr: s(saved, "addr"),
+                port: saved["port"].as_u64().unwrap() as u16,
+                fp_hex: s(saved, "fp"),
+                pq_pin: s(saved, "pq"),
+                ..Default::default()
+            };
+            let advert = DiscoveredHost {
+                addr: s(advert, "addr"),
+                port: advert["port"].as_u64().unwrap() as u16,
+                fp_hex: s(advert, "fp"),
+                pq_hex: s(advert, "pq"),
+                ..host("id", "desk._punktfunk._udp.local.", "")
+            };
+            let same = case["same"].as_bool().unwrap();
+            assert_eq!(same_host(&saved, &advert), same, "{}", s(case, "name"));
         }
     }
 

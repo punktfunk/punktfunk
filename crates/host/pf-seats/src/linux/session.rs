@@ -687,6 +687,7 @@ mod tests {
 
     fn seat(name: &str) -> Seat {
         Seat {
+            pq_fingerprint: None,
             id: SeatId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             name: name.into(),
             account: "pf-seat-1".into(),

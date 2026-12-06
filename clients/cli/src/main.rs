@@ -653,6 +653,8 @@ from the config directory for a true factory reset."
                         "addr": d.addr,
                         "port": d.port,
                         "fp": d.fp_hex,
+                        // The host's ML-DSA-87 fingerprint; "" from an older host.
+                        "pq": d.pq_hex,
                         "pair": d.pair,
                         "id": d.advertised_id(),
                         // 0 = not advertised, which is what a consumer's own "no mgmt port"
@@ -967,6 +969,8 @@ from the config directory for a true factory reset."
             "addr": h.addr,
             "port": h.port,
             "fp_hex": h.fp_hex,
+            // The host's ML-DSA-87 pin once a connect learned it; "" before.
+            "pq_pin": h.pq_pin,
             "paired": h.paired,
             "mac": h.mac,
             "os": h.os,
@@ -2276,6 +2280,7 @@ from the config directory for a true factory reset."
                 addr: "192.168.1.9".into(),
                 port: 9777,
                 fp_hex: "bb".into(),
+                pq_hex: String::new(),
                 pair: "required".into(),
                 mgmt_port: None,
                 mac: vec![],

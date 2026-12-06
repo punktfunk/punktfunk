@@ -270,6 +270,9 @@ pub struct Seat {
     /// with, carried by the box's `Redirect`. Learned while the seat runs; `None` before its
     /// host has minted an identity.
     pub fingerprint: Option<String>,
+    /// SHA-256 of the seat host's ML-DSA-87 certificate DER, lowercase hex: the pin for a client
+    /// that dialed the box with its own ML-DSA-87 identity. Learned as `fingerprint` is.
+    pub pq_fingerprint: Option<String>,
     /// The desk pads lent to this seat, at most [`MAX_LENT_PADS`]. A key is on one row only.
     pub lent: Vec<LentPad>,
 }
@@ -459,6 +462,8 @@ struct SeatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pq_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     adopted_sid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     adopted_uid: Option<u32>,
@@ -508,6 +513,7 @@ impl TryFrom<SeatRecord> for Seat {
             runtime: record.runtime,
             kind,
             fingerprint: record.fingerprint,
+            pq_fingerprint: record.pq_fingerprint,
             lent: record.lent,
         })
     }
@@ -534,6 +540,7 @@ impl From<Seat> for SeatRecord {
             owner,
             owner_uid,
             fingerprint: seat.fingerprint,
+            pq_fingerprint: seat.pq_fingerprint,
             adopted_sid,
             adopted_uid,
             rdp_granted: adopted.rdp_granted,
@@ -770,6 +777,7 @@ impl Ledger {
         ports_with_native.insert(native_port);
         let mgmt_port = first_free(&DEFAULT_MGMT_PORTS, &ports_with_native, "mgmt port")?;
         let seat = Seat {
+            pq_fingerprint: None,
             id,
             name: request.name,
             account: request.account,
@@ -1464,6 +1472,7 @@ mod tests {
         ledger.seats.clear();
         ledger.seats = (0..=MAX_SEATS)
             .map(|n| Seat {
+                pq_fingerprint: None,
                 id: SeatId::random(),
                 name: format!("seat {n}"),
                 account: format!("seat-{n}"),

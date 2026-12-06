@@ -238,6 +238,7 @@ pub(super) mod tests {
         let backend = backend(box_dir.path(), state.path());
         let uid = rustix::process::getuid().as_raw();
         let seat = Seat {
+            pq_fingerprint: None,
             id: SeatId::parse("0123456789abcdef0123456789abcd0b").unwrap(),
             name: "Desk".into(),
             account: "pfperson".into(),
@@ -317,6 +318,7 @@ pub(super) mod tests {
     /// A made seat as the sync thread holds it, its copies for this process's group.
     fn made_tracked() -> (SeatId, Tracked) {
         let seat = Seat {
+            pq_fingerprint: None,
             id: SeatId::parse("0123456789abcdef0123456789abcd0a").unwrap(),
             name: "Desk".into(),
             account: "pf-seat-9".into(),

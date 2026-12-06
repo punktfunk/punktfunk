@@ -302,6 +302,8 @@ mod tests {
             addr: addr.into(),
             port: 9777,
             fp_hex: "ab".repeat(32),
+            pq_pin: String::new(),
+            pq_confirmed: false,
             paired: true,
             last_used: None,
             mac: if mac {

@@ -280,8 +280,8 @@ fn hosts_list_prints_one_line_per_saved_host() {
 
 /// `hosts list --json`: the keys a panel reads, the preset and its pins resolved against the
 /// catalog (a dangling pin drops out), the pre-rename `profile` keys mirroring them,
-/// `online` null when nothing was probed, and `local` false for a host loopback never
-/// answers as.
+/// `online` null when nothing was probed, `local` false for a host loopback never answers as,
+/// and `pq_pin` empty until a connect learns the host's ML-DSA-87 pin.
 #[test]
 fn hosts_list_json_resolves_presets_and_keeps_the_old_keys() {
     let store = scratch_store(
@@ -307,6 +307,7 @@ fn hosts_list_json_resolves_presets_and_keeps_the_old_keys() {
             "addr": "10.0.0.5",
             "port": 9777,
             "fp_hex": "aa",
+            "pq_pin": "",
             "paired": true,
             "mac": ["aa:bb:cc:dd:ee:ff"],
             "os": "linux",

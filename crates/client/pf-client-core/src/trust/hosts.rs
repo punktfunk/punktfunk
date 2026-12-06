@@ -20,8 +20,16 @@ pub struct KnownHost {
     pub name: String,
     pub addr: String,
     pub port: u16,
-    /// SHA-256 of the host certificate, lowercase hex — the pin for later connects.
+    /// SHA-256 of the host certificate, lowercase hex — the pin for later connects. It names the
+    /// record for good, also once the host's pin has moved to [`Self::pq_pin`].
     pub fp_hex: String,
+    /// SHA-256 of the host's ML-DSA-87 certificate, lowercase hex, from the host's answer to
+    /// this client's offer. Empty before.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pq_pin: String,
+    /// A connect succeeded on `pq_pin`: the host is dialed on nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pq_confirmed: bool,
     /// True if trust came from the SPAKE2 PIN ceremony (vs. trust-on-first-use).
     pub paired: bool,
     /// Unix seconds of the last successful connect. `default` so older stores load.
@@ -135,6 +143,8 @@ impl Default for KnownHost {
             addr: String::new(),
             port: 9777,
             fp_hex: String::new(),
+            pq_pin: String::new(),
+            pq_confirmed: false,
             paired: false,
             last_used: None,
             mac: Vec::new(),
@@ -376,6 +386,18 @@ impl HostEdit {
     /// The Wake-on-LAN field: a list, or empty to clear it.
     pub fn parse_macs(text: &str) -> Result<Vec<String>, String> {
         crate::wol::parse_mac_list(text).map_err(pf_l10n::client::hosts_error_mac_invalid)
+    }
+}
+
+impl KnownHost {
+    /// Whether a host showing `fp`, its name, and `pq`, its ML-DSA-87 fingerprint, is this
+    /// record: the names agree or the ML-DSA-87 pins do ([`same_pin`]). `None` when neither
+    /// pair has both sides, and then only the address may decide.
+    pub fn names(&self, fp: &str, pq: &str) -> Option<bool> {
+        match (same_pin(&self.fp_hex, fp), same_pin(&self.pq_pin, pq)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (name, pin) => name.or(pin),
+        }
     }
 }
 
@@ -712,6 +734,10 @@ impl KnownHosts {
                 h.port = entry.port;
             }
             h.paired |= entry.paired;
+            // Pairing again starts the host's pin over, as the host does with this client's.
+            if entry.paired {
+                (h.pq_pin, h.pq_confirmed) = (entry.pq_pin, entry.pq_confirmed);
+            }
             // A refresh without a timestamp must not erase the stored one.
             if entry.last_used.is_some() {
                 h.last_used = entry.last_used;
@@ -1375,6 +1401,8 @@ mod tests {
         let fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let mut k = KnownHosts {
             hosts: vec![KnownHost {
+                pq_pin: String::new(),
+                pq_confirmed: false,
                 name: "Desk".into(),
                 addr: "192.168.1.50".into(),
                 port: 9777,
@@ -1548,6 +1576,8 @@ mod tests {
         let (first, second) = (fp('c'), fp('a'));
         let mut k = KnownHosts {
             hosts: vec![KnownHost {
+                pq_pin: String::new(),
+                pq_confirmed: false,
                 name: "ENRICOS-DESKTOP (local)".into(),
                 addr: "127.0.0.1".into(),
                 port: 9777,
