@@ -495,6 +495,9 @@ impl rustls::server::danger::ClientCertVerifier for AcceptAnyClientCert {
 }
 
 #[cfg(test)]
+mod handshake_cost;
+
+#[cfg(test)]
 mod tests {
     use crate::quic::endpoint;
 
