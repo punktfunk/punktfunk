@@ -144,6 +144,15 @@ fn refute_on_dead_windows(
     }
 }
 
+/// A report window that showed loss: an ask landed in it, a frame died in it, or its lost
+/// shards fell at the frames' heads or tails. A client whose frames lean on confirmed
+/// references asks for nothing when one dies, so the dead frame's own share has to count.
+fn window_shows_loss(unrecovered_run: u32, fb: &Feedback) -> bool {
+    unrecovered_run > 0
+        || fb.dead_ppm > 0
+        || punktfunk_core::abr::shows_loss_shape(fb.head, fb.mid, fb.tail, fb.sock_drops)
+}
+
 /// A probe's target, the bring-up ramp's steps included, under 0.9 `L_hard` when a port is
 /// known. The result reports what was offered, so a bounded round says so itself.
 fn probe_bound(target_kbps: u32, ports: crate::send_pacing::Ports) -> u32 {
@@ -673,8 +682,8 @@ impl ControlTask {
 
     /// A report window, newly closed: the offload guard, the dead-window refutation, the loss
     /// and link notes, adaptive FEC, the delivery count, then the share of the path this
-    /// session is on. Link health reads the dead frames' share too; the guard and FEC read
-    /// `loss_ppm` alone ([`Feedback::dead_ppm`]).
+    /// session is on. Link health and the hold on confirmed references read the dead frames'
+    /// share too; the guard and FEC read `loss_ppm` alone ([`Feedback::dead_ppm`]).
     async fn on_report_window(&mut self, fb: &Feedback) -> Step {
         // Before FEC: the send mode is not FEC's business, pinned or adaptive.
         if let Some(g) = self.offload_guard.as_mut() {
@@ -683,9 +692,7 @@ impl ControlTask {
         let unrecovered_run = self.unrecovered.report(std::time::Instant::now());
         let shared = &self.task.shared;
         refute_on_dead_windows(&shared.refuted, unrecovered_run, fb);
-        if unrecovered_run > 0
-            || punktfunk_core::abr::shows_loss_shape(fb.head, fb.mid, fb.tail, fb.sock_drops)
-        {
+        if window_shows_loss(unrecovered_run, fb) {
             shared.lossy_window.store(true, Ordering::Relaxed);
         }
         let lost_ppm = fb.loss_ppm.saturating_add(fb.dead_ppm).min(1_000_000);
@@ -1226,6 +1233,25 @@ pub(crate) mod tests {
         assert_eq!(probe_bound(1_200_000, gbe), 900_000);
         assert_eq!(probe_bound(50_000, gbe), 50_000);
         assert_eq!(probe_bound(1_200_000, Default::default()), 1_200_000);
+    }
+
+    /// A frame that died counts with or without an ask: on confirmed references the client
+    /// skips it and asks for nothing. Loss that parity repaired does not count.
+    #[test]
+    fn a_dead_frame_makes_a_lossy_window_without_an_ask() {
+        let dead = Feedback {
+            dead_ppm: 1_000,
+            ..Feedback::default()
+        };
+        let repaired = Feedback {
+            loss_ppm: 5_000,
+            mid: 6,
+            ..Feedback::default()
+        };
+        assert!(window_shows_loss(0, &dead));
+        assert!(window_shows_loss(1, &Feedback::default()), "an ask landed");
+        assert!(!window_shows_loss(0, &repaired));
+        assert!(!window_shows_loss(0, &Feedback::default()));
     }
 
     /// Two report windows running with an RFI ask in each refute an unmeasured link; one
