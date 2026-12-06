@@ -1,7 +1,7 @@
 //! Certificate-fingerprint hash, the fingerprint-pinning
 //! [`ServerCertVerifier`](rustls::client::danger::ServerCertVerifier) (`PinVerify`), the host's
-//! choice between its two certificates ([`HostCerts`]), and the check of a host's signature over
-//! its browser plane's certificate hash.
+//! choice between its two certificates ([`HostCerts`]), and the checks of a host's signatures over
+//! its browser plane's certificate hash and over the keys a paired browser pins next.
 //! Trust is the SHA-256 of the host's self-signed leaf (TOFU-pinned), not a CA
 //! chain. QUIC connect, game-library HTTP, and the tray status poll share this
 //! verifier, and the key exchange in [`kx`]. Behind the light `tls` feature (rustls, webpki and
@@ -120,33 +120,81 @@ pub fn cert_fingerprint(cert_der: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(cert_der).into()
 }
 
-/// Domain separation for the host's signature over its browser plane's certificate hash. The host
-/// key also signs X.509, so this signature must not pass for one over anything else.
+/// Domain separation for a host key's signature over its browser plane's certificate hash. Host
+/// keys also sign X.509, so this signature must not pass for one over anything else. Every key
+/// that attests a plane signs the same message: the P-256 identity, the P-384 browser key and
+/// the ML-DSA-87 identity.
 pub const PLANE_ATTESTATION_CONTEXT: &str = "punktfunk-wt-cert-v1:";
 
-/// Check that the host holding `host_cert_der` vouches for the browser plane whose certificate
-/// hashes to `cert_hash_hex`, and return that host's fingerprint ([`cert_fingerprint`]).
-///
-/// `sig_der` is ECDSA P-256 SHA-256, ASN.1 DER, over [`PLANE_ATTESTATION_CONTEXT`] followed by
-/// `cert_hash_hex` as the host published it (lowercase hex). The caller still compares the
-/// fingerprint with the host it trusts, and `cert_hash_hex` with the certificate the plane shows.
-pub fn verify_plane_attestation(
-    cert_hash_hex: &str,
-    sig_der: &[u8],
-    host_cert_der: &[u8],
+/// Domain separation for the P-256 identity's statement that names the browser key and the
+/// ML-DSA-87 identity ([`verify_plane_rollover`]).
+pub const PLANE_ROLLOVER_CONTEXT: &str = "punktfunk-wt-pin-v1:";
+
+/// The algorithms a plane attestation or a rollover statement is signed in. Each is matched
+/// against the key type in the certificate, so a key of any other type verifies nothing.
+const PLANE_ALGS: [&dyn rustls::pki_types::SignatureVerificationAlgorithm; 3] = [
+    webpki::aws_lc_rs::ECDSA_P256_SHA256,
+    webpki::aws_lc_rs::ECDSA_P384_SHA384,
+    webpki::aws_lc_rs::ML_DSA_87,
+];
+
+/// Check `sig` over `msg` with the key in `cert_der`, in that key's algorithm, and return the
+/// certificate's fingerprint ([`cert_fingerprint`]). An ECDSA signature is ASN.1 DER.
+fn verify_by_certificate(
+    cert_der: &[u8],
+    msg: &[u8],
+    sig: &[u8],
 ) -> Result<[u8; 32], rustls::Error> {
     use rustls::{CertificateError, Error};
-    let der = rustls::pki_types::CertificateDer::from(host_cert_der);
+    let der = rustls::pki_types::CertificateDer::from(cert_der);
     let cert = webpki::EndEntityCert::try_from(&der)
         .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    PLANE_ALGS
+        .iter()
+        .any(|alg| cert.verify_signature(*alg, msg, sig).is_ok())
+        .then(|| cert_fingerprint(cert_der))
+        .ok_or(Error::InvalidCertificate(CertificateError::BadSignature))
+}
+
+/// Check that the key in `cert_der` vouches for the browser plane whose certificate hashes to
+/// `cert_hash_hex`, and return that certificate's fingerprint ([`cert_fingerprint`]).
+///
+/// `sig` is over [`PLANE_ATTESTATION_CONTEXT`] followed by `cert_hash_hex` as the host published
+/// it (lowercase hex), in the algorithm of the certificate's key: ECDSA P-256 with SHA-256 or
+/// P-384 with SHA-384 (ASN.1 DER), or ML-DSA-87. The caller still compares the fingerprint with
+/// the key it trusts, and `cert_hash_hex` with the certificate the plane shows.
+pub fn verify_plane_attestation(
+    cert_hash_hex: &str,
+    sig: &[u8],
+    cert_der: &[u8],
+) -> Result<[u8; 32], rustls::Error> {
     let msg = format!("{PLANE_ATTESTATION_CONTEXT}{cert_hash_hex}");
-    cert.verify_signature(
-        webpki::aws_lc_rs::ECDSA_P256_SHA256,
-        msg.as_bytes(),
-        sig_der,
+    verify_by_certificate(cert_der, msg.as_bytes(), sig)
+}
+
+/// What a rollover statement signs: [`PLANE_ROLLOVER_CONTEXT`], then the fingerprints of the
+/// P-384 browser certificate and of the ML-DSA-87 identity, each as 64 lowercase hex characters.
+pub fn plane_rollover_message(browser_fp: &[u8; 32], mldsa_fp: &[u8; 32]) -> Vec<u8> {
+    let hex = |fp: &[u8; 32]| fp.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!(
+        "{PLANE_ROLLOVER_CONTEXT}{}{}",
+        hex(browser_fp),
+        hex(mldsa_fp)
     )
-    .map_err(|_| Error::InvalidCertificate(CertificateError::BadSignature))?;
-    Ok(cert_fingerprint(host_cert_der))
+    .into_bytes()
+}
+
+/// Check the statement in which the host's P-256 identity (`host_cert_der`) names the browser
+/// key and the ML-DSA-87 identity a paired browser pins next, and return the identity's
+/// fingerprint. The caller compares it with the pin it holds before it trusts either new key.
+pub fn verify_plane_rollover(
+    sig: &[u8],
+    host_cert_der: &[u8],
+    browser_fp: &[u8; 32],
+    mldsa_fp: &[u8; 32],
+) -> Result<[u8; 32], rustls::Error> {
+    let msg = plane_rollover_message(browser_fp, mldsa_fp);
+    verify_by_certificate(host_cert_der, &msg, sig)
 }
 
 /// Fingerprint-pinning verifier. `pin = Some(sha256)` rejects a leaf that does
@@ -313,5 +361,68 @@ mod tests {
         let v = PinVerify::with_observed(None, slot.clone());
         assert!(verify(&v, cert).is_ok());
         assert_eq!(*slot.lock().unwrap(), Some(cert_fingerprint(cert)));
+    }
+
+    /// A self-signed certificate on `alg`, with the key that signs as it.
+    #[cfg(feature = "quic")]
+    fn signer(alg: &'static rcgen::SignatureAlgorithm) -> (Vec<u8>, rcgen::KeyPair) {
+        let key = rcgen::KeyPair::generate_for(alg).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["punktfunk".into()]).unwrap();
+        (params.self_signed(&key).unwrap().der().to_vec(), key)
+    }
+
+    /// Each key that attests a plane verifies in its own algorithm, under the shared context,
+    /// and names its own certificate.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_plane_attestation_verifies_in_the_certificate_s_algorithm() {
+        use rcgen::SigningKey as _;
+        let hash = "ab".repeat(32);
+        let msg = format!("{PLANE_ATTESTATION_CONTEXT}{hash}");
+        for alg in [
+            &rcgen::PKCS_ECDSA_P256_SHA256,
+            &rcgen::PKCS_ECDSA_P384_SHA384,
+            &rcgen::PKCS_ML_DSA_87,
+        ] {
+            let (der, key) = signer(alg);
+            let sig = key.sign(msg.as_bytes()).unwrap();
+            assert_eq!(
+                verify_plane_attestation(&hash, &sig, &der).unwrap(),
+                cert_fingerprint(&der)
+            );
+            assert!(verify_plane_attestation(&"cd".repeat(32), &sig, &der).is_err());
+            let bare = key.sign(hash.as_bytes()).unwrap();
+            assert!(verify_plane_attestation(&hash, &bare, &der).is_err());
+            let (other, _) = signer(alg);
+            assert!(verify_plane_attestation(&hash, &sig, &other).is_err());
+        }
+        // P-521 is no plane key, whatever it signs.
+        let (der, key) = signer(&rcgen::PKCS_ECDSA_P521_SHA512);
+        let sig = key.sign(msg.as_bytes()).unwrap();
+        assert!(verify_plane_attestation(&hash, &sig, &der).is_err());
+    }
+
+    /// The statement names both new keys, in order. A plane attestation by the same key is not
+    /// a statement, and a statement is not an attestation.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_rollover_statement_binds_both_new_keys() {
+        use rcgen::SigningKey as _;
+        let (host, key) = signer(&rcgen::PKCS_ECDSA_P256_SHA256);
+        let (browser, mldsa) = ([1u8; 32], [2u8; 32]);
+        let sig = key.sign(&plane_rollover_message(&browser, &mldsa)).unwrap();
+        assert_eq!(
+            verify_plane_rollover(&sig, &host, &browser, &mldsa).unwrap(),
+            cert_fingerprint(&host)
+        );
+        assert!(verify_plane_rollover(&sig, &host, &mldsa, &browser).is_err());
+        assert!(verify_plane_rollover(&sig, &host, &browser, &[3; 32]).is_err());
+        let hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let fps = format!("{}{}", hex(&browser), hex(&mldsa));
+        assert!(verify_plane_attestation(&fps, &sig, &host).is_err());
+        let attested = key
+            .sign(format!("{PLANE_ATTESTATION_CONTEXT}{fps}").as_bytes())
+            .unwrap();
+        assert!(verify_plane_rollover(&attested, &host, &browser, &mldsa).is_err());
     }
 }
