@@ -302,6 +302,34 @@ async fn display_next_needs_a_live_session_and_the_screen_grant() {
     );
 }
 
+/// A device whose pin moved to its ML-DSA-87 certificate is the same device on the certificate
+/// lane. Once a handshake confirmed the pin, the name's certificate is refused.
+#[tokio::test]
+async fn cert_auth_follows_a_moved_pin() {
+    let store = crate::test_support::scratch().join("pf-mgmt-cert-pin.json");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(
+        crate::native_pairing::NativePairing::load_with(Some(store), None, false).unwrap(),
+    );
+    let (name, pin) = ([0xa1; 32], [0xb2; 32]);
+    np.add("desk", &hex::encode(name)).unwrap();
+    assert!(np.hold_pin(&name, &pin));
+    let app = test_app_native(test_state(), np);
+    let (name, pin) = (hex::encode(name), hex::encode(pin));
+    let host = |fp| send_cert(&app, get_req("/api/v1/host"), fp);
+    assert_ne!(
+        host(&name).await,
+        StatusCode::UNAUTHORIZED,
+        "pending: the name admits"
+    );
+    assert_ne!(host(&pin).await, StatusCode::UNAUTHORIZED, "the pin admits");
+    assert_eq!(
+        host(&name).await,
+        StatusCode::UNAUTHORIZED,
+        "the name is retired"
+    );
+}
+
 /// A paired streaming cert reaches only the read-only allowlist; PIN and mutating routes need the operator bearer.
 #[tokio::test]
 async fn cert_auth_is_a_read_only_allowlist() {

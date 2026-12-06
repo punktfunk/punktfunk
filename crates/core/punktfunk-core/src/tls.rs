@@ -44,6 +44,28 @@ pub fn pinned_builder(
     )
 }
 
+/// A client config for a Punktfunk host that presents `identity` (PEM cert, PKCS#8 key) and
+/// checks the host by `verify`. An ML-DSA-87 identity offers the host only ML-DSA-87: a client
+/// shows its ML-DSA-87 certificate exactly when it pins the host's, and the host relies on it.
+pub fn client_auth_config(
+    verify: PinVerify,
+    (cert, key): (&str, &str),
+) -> Result<rustls::ClientConfig, rustls::Error> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let pem = |e| rustls::Error::General(format!("client identity pem: {e}"));
+    let cert = CertificateDer::from_pem_slice(cert.as_bytes()).map_err(pem)?;
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(pem)?;
+    let mldsa87 = rustls::SignatureScheme::ML_DSA_87;
+    let signer = peer_provider()
+        .key_provider
+        .load_private_key(key.clone_key())?;
+    let verify = match signer.choose_scheme(&[mldsa87]) {
+        Some(_) => verify.offering(&[mldsa87]),
+        None => verify,
+    };
+    pinned_builder(verify)?.with_client_auth_cert(vec![cert], key)
+}
+
 /// The certificates a host serves to its peers: ECDSA P-256 to a client that offers
 /// `ECDSA_NISTP256_SHA256`, ML-DSA-87 to any other.
 ///

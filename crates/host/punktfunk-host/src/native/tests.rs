@@ -1853,6 +1853,7 @@ fn plain_hello(
         audio_bitstreams: 0,
     };
     ClientHello {
+        rollover: None,
         hello,
         client_label: None,
         abr_features: 0,
@@ -2185,6 +2186,96 @@ fn launch_refused_without_grant_but_session_admitted() {
     })
     .expect("controller-only session without a launch must be admitted");
     drop(client);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
+/// A paired device's pin moves to its ML-DSA-87 certificate over a P-256 session. Its P-256
+/// dial offers the pin and hears the host's own. A pin the host no longer serves falls back to
+/// P-256 once. The first dial on the ML-DSA-87 pins confirms both ends, and from then the
+/// device's P-256 certificate is told to update.
+#[test]
+fn a_device_pin_rolls_over_to_ml_dsa_87() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::client::{ConnectParams, NativeClient, PqPin, PqTrust};
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::reject::RejectReason;
+
+    let store = access_store_path("rollover");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let p256 = endpoint::generate_identity().unwrap();
+    let pq = endpoint::generate_identity_mldsa87().unwrap();
+    let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
+    let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+    np.add_with_access("Desk", &name, None).unwrap();
+    let host = spawn_access_host(19816, 5, np.clone());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let dial = |pin: Option<[u8; 32]>, host_pin: Option<Option<PqPin>>| {
+        NativeClient::connect(ConnectParams {
+            pin,
+            identity: Some(p256.clone()),
+            pq: host_pin.map(|host_pin| PqTrust {
+                identity: pq.clone(),
+                host_pin,
+            }),
+            ..ConnectParams::new("127.0.0.1", 19816, mode, std::time::Duration::from_secs(10))
+        })
+    };
+
+    // 1: the P-256 dial offers the device's pin; the host holds it pending and answers.
+    let first = dial(None, Some(None)).expect("a paired device on P-256 is admitted");
+    let host_name = first.host_fingerprint;
+    let Some(PqPin::Pending(host_pq)) = first.pq_pin else {
+        panic!("the host answers the offer with its ML-DSA-87 pin");
+    };
+    drop(first);
+    let record = |np: &NativePairing| {
+        np.list()
+            .into_iter()
+            .find(|c| c.fingerprint == name)
+            .unwrap()
+    };
+    let held = record(&np);
+    assert_eq!(held.next_pin.as_deref(), Some(hex::encode(pq_fp).as_str()));
+    assert_eq!(held.pin, None);
+
+    // 2: a pending pin the host doesn't serve fails, and the dial falls back to P-256 once.
+    let gone = Some(Some(PqPin::Pending([0x11; 32])));
+    let fell_back = dial(Some(host_name), gone).expect("a stale pending pin falls back");
+    assert_eq!(fell_back.host_fingerprint, host_name);
+    assert_eq!(fell_back.pq_pin, Some(PqPin::Pending(host_pq)));
+    drop(fell_back);
+
+    // 3: the dial on both ML-DSA-87 certificates confirms the pin at both ends.
+    let confirmed = dial(Some(host_name), Some(Some(PqPin::Pending(host_pq))))
+        .expect("the device is admitted on its ML-DSA-87 certificate");
+    assert_eq!(confirmed.host_fingerprint, host_pq);
+    assert_eq!(confirmed.pq_pin, Some(PqPin::Confirmed(host_pq)));
+    drop(confirmed);
+    assert_eq!(record(&np).pin, Some(hex::encode(pq_fp)));
+
+    // 4: the P-256 certificate admits nothing now; an older build is told to update.
+    match dial(Some(host_name), None) {
+        Ok(_) => panic!("a retired P-256 certificate must be refused"),
+        Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
+            assert_eq!(r, RejectReason::WireVersionMismatch)
+        }
+        Err(other) => panic!("expected a typed refusal, got {other:?}"),
+    }
+
+    // 5: a confirmed pin keeps working and reports nothing new.
+    let again = dial(Some(host_name), Some(Some(PqPin::Confirmed(host_pq))))
+        .expect("a confirmed pin dials");
+    assert_eq!(again.pq_pin, None);
+    drop(again);
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }

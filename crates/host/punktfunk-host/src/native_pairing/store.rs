@@ -60,6 +60,26 @@ pub struct PairedClient {
     /// client states it, so never an authorization input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// Hex SHA-256 of the credential the device proves itself with once it moved off the one
+    /// `fingerprint` names: its ML-DSA-87 certificate. `fingerprint` stays the record's name,
+    /// and its credential proves nothing from then on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+    /// Hex SHA-256 of a credential the device offered over a session it proved. Its first proof
+    /// makes it `pin`. Until then the credential the device moves off proves it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_pin: Option<String>,
+}
+
+/// What a certificate a device presents is to the store ([`TrustStore::device`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Device {
+    /// A record's name or its pin. Holds the record's name, the key every other store uses.
+    Known(String),
+    /// The name of a record whose pin is confirmed: that certificate admits nothing.
+    Retired,
+    /// No record names or pins it.
+    Unknown,
 }
 
 /// The vocabulary this host writes `grants` in, where [`GRANT_ALL`] is `0x1FF`.
@@ -135,6 +155,14 @@ fn try_read(path: &Path) -> Option<PairedClients> {
 }
 
 /// Owner-only so a local user cannot inject a fingerprint.
+/// The record whose live credential is `hex`: its name while it has no pin, else its pin.
+fn live(state: &PairedState, hex: &str) -> Option<usize> {
+    state.clients.clients.iter().position(|c| match &c.pin {
+        None => c.fingerprint.eq_ignore_ascii_case(hex),
+        Some(pin) => pin.eq_ignore_ascii_case(hex),
+    })
+}
+
 fn save(state: &PairedState) -> Result<()> {
     if state.read_only {
         anyhow::bail!("the pairing store is the box's; a seat host never writes it");
@@ -222,6 +250,72 @@ impl TrustStore {
         Some(stored_grants(c))
     }
 
+    /// What `presented_hex`, the credential a device proved, is to the store. A next pin that
+    /// shows up becomes the record's pin: the device just proved it. A seat host's read-only
+    /// store never confirms; the box does on the device's next dial there.
+    pub(super) fn device(&self, presented_hex: &str) -> Device {
+        let mut p = self.lock();
+        let next = |c: &PairedClient| {
+            c.next_pin
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(presented_hex))
+        };
+        let Some(i) = live(&p, presented_hex).or_else(|| p.clients.clients.iter().position(next))
+        else {
+            let named = |c: &PairedClient| c.fingerprint.eq_ignore_ascii_case(presented_hex);
+            return match p.clients.clients.iter().any(named) {
+                true => Device::Retired,
+                false => Device::Unknown,
+            };
+        };
+        let name = p.clients.clients[i].fingerprint.clone();
+        if p.read_only || !next(&p.clients.clients[i]) {
+            return Device::Known(name);
+        }
+        let before = p.clients.clients[i].clone();
+        let c = &mut p.clients.clients[i];
+        c.pin = c.next_pin.take();
+        match save(&p) {
+            Ok(()) => tracing::info!(device = %name, "device pin confirmed"),
+            Err(e) => {
+                p.clients.clients[i] = before;
+                tracing::warn!(error = %format!("{e:#}"), "device pin not confirmed");
+            }
+        }
+        Device::Known(name)
+    }
+
+    /// Hold `pin_hex` as the next pin of the record whose live credential is `proven_hex`, the
+    /// one the device just proved. `false`, writing nothing, when no record's live credential is
+    /// `proven_hex`, the store is the box's on a seat host, or a record already knows `pin_hex`
+    /// as a name, pin or another next pin. Persist failure rolls back RAM.
+    pub(super) fn hold_pin(&self, proven_hex: &str, pin_hex: &str) -> Result<bool> {
+        let mut p = self.lock();
+        let pin_hex = pin_hex.to_ascii_lowercase();
+        let Some(i) = live(&p, proven_hex).filter(|_| !p.read_only) else {
+            return Ok(false);
+        };
+        if p.clients.clients[i].next_pin.as_deref() == Some(pin_hex.as_str()) {
+            return Ok(true);
+        }
+        let knows = |c: &PairedClient| {
+            [Some(&c.fingerprint), c.pin.as_ref(), c.next_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|k| k.eq_ignore_ascii_case(&pin_hex))
+        };
+        if p.clients.clients.iter().any(knows) {
+            return Ok(false);
+        }
+        let before = p.clients.clients[i].clone();
+        p.clients.clients[i].next_pin = Some(pin_hex);
+        if let Err(e) = save(&p) {
+            p.clients.clients[i] = before;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     /// Stored record, verbatim: no expiry check and no grant mask.
     pub(super) fn get(&self, fp_hex: &str) -> Option<PairedClient> {
         self.lock()
@@ -260,6 +354,8 @@ impl TrustStore {
         {
             Some(existing) => {
                 existing.name = name;
+                // Pairing again with the name's certificate starts the rollover over.
+                (existing.pin, existing.next_pin) = (None, None);
                 if let Some(a) = access {
                     existing.grants = Some(a.grants);
                     existing.grants_rev = Some(GRANTS_REV);
@@ -280,6 +376,8 @@ impl TrustStore {
                 origin: None,
                 last_seen_unix: None,
                 platform: None,
+                pin: None,
+                next_pin: None,
             }),
         }
         if let Err(e) = save(&p) {
@@ -458,6 +556,64 @@ mod tests {
         );
     }
 
+    /// A next pin is held, becomes the pin when it proves the device, and then retires the
+    /// name. Only a live credential holds a next pin, no record's credential can be held, a
+    /// seat's read-only store confirms nothing, and pairing again starts over.
+    #[test]
+    fn a_pin_is_held_then_confirmed_then_retires_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("punktfunk1-paired.json");
+        let store = TrustStore::at(path.clone(), false);
+        store.add("TV", "aa").unwrap();
+        store.add("Phone", "bb").unwrap();
+        let known = |n: &str| Device::Known(n.to_string());
+
+        assert!(
+            !store.hold_pin("aa", "bb").unwrap(),
+            "another record's name"
+        );
+        assert!(!store.hold_pin("cc", "dd").unwrap(), "no such record");
+        assert!(store.hold_pin("aa", "PQ").unwrap());
+        assert!(store.hold_pin("aa", "pq").unwrap(), "held already");
+        assert!(
+            !store.hold_pin("bb", "pq").unwrap(),
+            "another record's next pin"
+        );
+        assert_eq!(
+            store.device("aa"),
+            known("aa"),
+            "pending: the name still proves"
+        );
+        assert_eq!(store.device("zz"), Device::Unknown);
+
+        let seat = TrustStore::at(path.clone(), true);
+        assert_eq!(seat.device("pq"), known("aa"));
+        assert_eq!(seat.get("aa").unwrap().pin, None, "a seat confirms nothing");
+        assert!(!seat.hold_pin("bb", "qq").unwrap(), "a seat holds nothing");
+
+        assert_eq!(store.device("pq"), known("aa"));
+        let record = store.get("aa").unwrap();
+        assert_eq!((record.pin.as_deref(), record.next_pin), (Some("pq"), None));
+        assert_eq!(store.device("aa"), Device::Retired);
+        assert!(
+            !store.hold_pin("aa", "rr").unwrap(),
+            "a retired name holds nothing"
+        );
+
+        // A device moves again: its pin proves it until the next pin does.
+        assert!(store.hold_pin("pq", "rr").unwrap());
+        assert_eq!(store.device("pq"), known("aa"));
+        assert_eq!(store.device("rr"), known("aa"));
+        assert_eq!(store.device("pq"), Device::Unknown);
+        assert_eq!(store.device("aa"), Device::Retired);
+
+        store.add("TV", "aa").unwrap();
+        let record = store.get("aa").unwrap();
+        assert_eq!((record.pin, record.next_pin), (None, None));
+        assert_eq!(store.device("aa"), known("aa"));
+        assert_eq!(store.device("rr"), Device::Unknown);
+    }
+
     /// Only an unmarked record lifts `0xFF`; both kinds lift the two older Fulls.
     #[test]
     fn a_marked_full_minus_the_screen_choice_reads_as_written() {
@@ -476,6 +632,8 @@ mod tests {
             origin: None,
             last_seen_unix: None,
             platform: None,
+            pin: None,
+            next_pin: None,
         };
         let marked = Some(GRANTS_REV);
         assert_eq!(stored_grants(&record(None, None)), GRANT_ALL);

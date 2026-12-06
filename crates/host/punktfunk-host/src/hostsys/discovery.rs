@@ -7,7 +7,8 @@
 //!   drop an advert with another value, and 0.43 ones accept only `punktfunk/1`; the Apple
 //!   client does not read it. `wire` names the protocols answered.
 //! - `fp` — host cert SHA-256 (lowercase hex). mDNS is unauthenticated, so this is advisory;
-//!   TOFU still verifies on connect.
+//!   TOFU still verifies on connect. It stays the host's name after a client's pin moves.
+//! - `pq` — the ML-DSA-87 cert's SHA-256: the pin a client holds once it rolled over.
 //! - `pair` — `required` or `optional`.
 //! - `id` — stable uniqueid (dedup across IPs / re-advertises).
 //! - `mgmt` — management API TCP port when served; omitted otherwise.
@@ -149,6 +150,7 @@ pub fn advertise_native(
     hostname: &str,
     port: u16,
     fingerprint: &str,
+    pq_fingerprint: &str,
     require_pairing: bool,
     uniqueid: &str,
     mgmt_port: Option<u16>,
@@ -163,6 +165,7 @@ pub fn advertise_native(
     let mut fixed: HashMap<String, String> = HashMap::new();
     fixed.insert("proto".into(), NATIVE_PROTO.into());
     fixed.insert("fp".into(), fingerprint.to_string());
+    fixed.insert("pq".into(), pq_fingerprint.to_string());
     fixed.insert(
         "pair".into(),
         if require_pairing {

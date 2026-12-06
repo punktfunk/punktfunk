@@ -154,6 +154,7 @@ mod tests {
             addr: "192.168.1.70".into(),
             port: 9777,
             fp_hex: "ab".repeat(32),
+            pq_hex: String::new(),
             pair: "required".into(),
             mgmt_port: Some(47991),
             mac: vec!["aa:bb:cc:dd:ee:ff".into(), "11:22:33:44:55:66".into()],

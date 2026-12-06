@@ -429,6 +429,7 @@ mod tests {
             audio_bitstreams: 0,
         };
         ClientHello {
+            rollover: None,
             hello,
             client_label: None,
             abr_features: 0,
@@ -994,6 +995,7 @@ mod tests {
         let (browser, mut rx, admitted) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
         let Admitted { link, mut tx, .. } = admitted;
         let to = Redirect {
+            rollover: String::new(),
             addr: "192.168.1.20".into(),
             port: 9778,
             profile: "9a3f1c2b7e40".into(),

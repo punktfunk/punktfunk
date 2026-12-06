@@ -554,6 +554,7 @@ mod tests {
         };
         let round = |welcome: Welcome| {
             let sh = ServerHello {
+                rollover: None,
                 welcome,
                 session_id: [0; 16],
                 clock_origin_ns: 0,

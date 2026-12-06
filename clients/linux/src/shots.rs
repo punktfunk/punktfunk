@@ -51,6 +51,7 @@ pub fn run_shot(ctx: &ShotCtx, scene: &str) {
             addr: addr.to_string(),
             port: 9777,
             fp_hex: fp.to_string(),
+            pq_hex: String::new(),
             pair: "required".to_string(),
             mgmt_port: None,
             mac: Vec::new(),

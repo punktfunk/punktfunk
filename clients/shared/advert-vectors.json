@@ -1,5 +1,5 @@
 {
-  "$comment": "What a client makes of an mDNS advert, replayed by pf-client-core (discovery::same_host, os::sanitize_os, os::os_icon_tokens), the Apple AdvertVectorTests and the Android AdvertVectorTest. `match`: a saved host and an advert are one machine when both carry a fingerprint and the two agree without regard to case, whatever their addresses; when either has none, when address and port agree. `os_chain`: the untrusted `os` TXT value cut to at most five lowercase [a-z0-9._-] tokens of 32 characters; a token with nothing left is dropped before the cap counts. `os_icon_tokens`: the sanitized chain most-specific-first, with macos read as apple and steamos as steam.",
+  "$comment": "What a client makes of an mDNS advert, replayed by pf-client-core (discovery::same_host, os::sanitize_os, os::os_icon_tokens), the Apple AdvertVectorTests and the Android AdvertVectorTest. `match`: a saved host and an advert are one machine when both carry a fingerprint and the two agree without regard to case, whatever their addresses; when either has none, when address and port agree. `rollover`: the saved host also holds the host's ML-DSA-87 pin `pq` once its pin moved, and the advert carries the host's `pq`; they are one machine when the `fp` pair or the `pq` pair agree, two when a pair with both sides disagrees and none agrees, and when neither pair has both sides, address and port decide. `os_chain`: the untrusted `os` TXT value cut to at most five lowercase [a-z0-9._-] tokens of 32 characters; a token with nothing left is dropped before the cap counts. `os_icon_tokens`: the sanitized chain most-specific-first, with macos read as apple and steamos as steam.",
   "version": 1,
   "match": [
     { "name": "same pin, same address", "saved": { "fp": "ab12", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "addr": "10.0.0.2", "port": 9777 }, "same": true },
@@ -13,6 +13,17 @@
     { "name": "no pin to go on and another port", "saved": { "fp": "", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "", "addr": "10.0.0.2", "port": 9800 }, "same": false },
     { "name": "no pin to go on and another address", "saved": { "fp": "", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "", "addr": "10.0.0.3", "port": 9777 }, "same": false },
     { "name": "one side unpinned and another address", "saved": { "fp": "ab12", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "", "addr": "10.0.0.3", "port": 9777 }, "same": false }
+  ],
+  "rollover": [
+    { "name": "rolled-over host, both pins agree", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "same": true },
+    { "name": "saved before the host's pin moved", "saved": { "fp": "ab12", "pq": "", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "same": true },
+    { "name": "names differ, ML-DSA pins agree", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ef56", "pq": "cd34", "addr": "10.0.0.9", "port": 9777 }, "same": true },
+    { "name": "names agree, ML-DSA pins differ", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "pq": "9a9a", "addr": "10.0.0.2", "port": 9777 }, "same": true },
+    { "name": "ML-DSA pins differ in case only", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ef56", "pq": "CD34", "addr": "10.0.0.9", "port": 9777 }, "same": true },
+    { "name": "second OS of a dual-boot box", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ef56", "pq": "7878", "addr": "10.0.0.2", "port": 9777 }, "same": false },
+    { "name": "older host advertises no ML-DSA pin", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "pq": "", "addr": "10.0.0.9", "port": 9777 }, "same": true },
+    { "name": "older host, another name, same address", "saved": { "fp": "ab12", "pq": "cd34", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ef56", "pq": "", "addr": "10.0.0.2", "port": 9777 }, "same": false },
+    { "name": "no fingerprint on either side", "saved": { "fp": "", "pq": "", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "", "pq": "", "addr": "10.0.0.2", "port": 9777 }, "same": true }
   ],
   "os_chain": [
     { "raw": "windows", "expect": "windows" },

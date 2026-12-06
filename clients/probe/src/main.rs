@@ -1037,6 +1037,8 @@ async fn handshake(
         view: args.view,
         screen_wish: None,
         display_mm: args.display_mm,
+        // A measurement tool keeps its pin; it offers no ML-DSA-87 one.
+        rollover: None,
     };
     v2io::send(send, &hello).await?;
     // `Pending` repeats while the host asks its console about this probe.
