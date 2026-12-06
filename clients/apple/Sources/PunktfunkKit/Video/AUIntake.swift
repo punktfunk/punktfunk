@@ -42,6 +42,14 @@ struct AUIntake {
         self.screen = screen
         concealer = connection.videoCodec == .hevc && screen == 0 ? HevcConcealer() : nil
         av1Concealer = connection.videoCodec == .av1 && screen == 0 ? Av1Concealer() : nil
+        if screen == 0 { announceWaveHeals() }
+    }
+
+    /// Tell the host whether a wave heals this decoder: only where a concealer can put the
+    /// wave's pictures on references the decoder holds. Without one the receiver rule keeps
+    /// a wave off VideoToolbox, so the host answers with a keyframe at once.
+    private func announceWaveHeals() {
+        connection.setWaveHeals(concealer != nil || av1Concealer != nil)
     }
 
     /// Pull and vet the next AU (100 ms poll); nil when this iteration has nothing for the sink.
@@ -77,6 +85,7 @@ struct AUIntake {
             // format's own IDR, which this AU usually is.
             concealer = connection.videoCodec == .hevc ? HevcConcealer() : nil
             av1Concealer = connection.videoCodec == .av1 ? Av1Concealer() : nil
+            announceWaveHeals()
             pump.requireIDR()
             awaitingSince = Date()
             intakeLog.notice(

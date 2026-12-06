@@ -476,7 +476,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 79
+#define PUNKTFUNK_ABI_VERSION 80
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4279,6 +4279,16 @@ PunktfunkStatus punktfunk_connection_recovery_lost(const PunktfunkConnection *c)
 // # Safety
 // `c` is a valid connection handle.
 PunktfunkStatus punktfunk_connection_recovery_reset(const PunktfunkConnection *c);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Whether an intra-refresh wave heals the decoder in use; `true` until told otherwise.
+// `false` for a decoder the embedder keeps a wave's pictures off: the host then answers a
+// loss it cannot anchor with a keyframe. Say it for each decoder opened.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_set_wave_heals(const PunktfunkConnection *c, bool heals);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
