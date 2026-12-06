@@ -660,7 +660,7 @@ pub(crate) fn snapshot() -> Vec<crate::registry::DisplayInfo> {
                 group: 1,
                 display_index: idx as u32,
                 position: (origin.x as i32, origin.y as i32),
-                scale: 1.0,
+                scale: read(l.id, 0).scale,
                 identity_slot: l.slot,
                 topology: topology.clone(),
             }
@@ -1143,5 +1143,51 @@ mod tests {
         drop(joined);
         assert!(!listed(id2));
         assert!(live().is_empty());
+    }
+
+    /// Makes a display for a 12.9-inch tablet, changes its mode in place twice, then makes one
+    /// for a 27-inch 1080p monitor: a dense mode draws two pixels to a point, the others one.
+    /// Needs the SkyLight route. Changes the desktop for a few seconds.
+    #[test]
+    #[ignore = "adds a display to this Mac's desktop"]
+    fn a_dense_panel_gets_two_pixels_to_a_point() {
+        if !creates_displays() {
+            return;
+        }
+        let own = |mm| OwnScreen {
+            topology: Some(Topology::Extend),
+            mm,
+            ..OwnScreen::default()
+        };
+        // `screen`'s output at `width`x`height`, its pixels to a point and its points.
+        let head = |screen: &mut OwnScreen, width, height| {
+            let mode = Mode {
+                width,
+                height,
+                refresh_hz: 60,
+                refresh_mhz: 60_000,
+            };
+            let out = screen.create(mode).expect("create");
+            let id = out.cg_display.expect("display id");
+            assert_eq!(
+                out.preferred_mode.map(|m| (m.0, m.1)),
+                Some((width, height))
+            );
+            let points = CGDisplayBounds(id).size;
+            let points = (points.width as u32, points.height as u32);
+            (out, read(id, 0).scale, points)
+        };
+        let mut tablet = own(Some((262, 197)));
+        let (first, scale, points) = head(&mut tablet, 2732, 2048);
+        assert_eq!((scale, points), (2.0, (1366, 1024)));
+        let (smaller, scale, points) = head(&mut tablet, 2048, 1536);
+        assert_eq!(smaller.cg_display, first.cg_display, "changed in place");
+        assert_eq!((scale, points), (2.0, (1024, 768)));
+        let (coarse, scale, points) = head(&mut tablet, 1366, 1024);
+        assert_eq!(coarse.cg_display, first.cg_display, "changed in place");
+        assert_eq!((scale, points), (1.0, (1366, 1024)));
+        drop((first, smaller, coarse));
+        let (_desk, scale, points) = head(&mut own(Some((598, 336))), 1920, 1080);
+        assert_eq!((scale, points), (1.0, (1920, 1080)));
     }
 }

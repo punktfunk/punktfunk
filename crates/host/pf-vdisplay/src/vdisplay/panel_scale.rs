@@ -1,6 +1,7 @@
 //! The desktop scale that fits the client's glass. A Linux compositor's virtual output takes a
-//! scale and no physical size, so the host works the scale out here. Windows and macOS are
-//! handed the size instead and pick their own.
+//! scale and no physical size, so the host works the scale out here. Windows is handed the
+//! size instead and picks its own. macOS is handed the size and picks nothing from it: its
+//! display mode carries the pixels to a point, [`backing_for_panel`].
 //!
 //! The rule is the one Mutter and niri apply to a real monitor: the picture's density over
 //! the density that reads as 100 %, to the nearest quarter. A 27-inch 4K panel gets 1.5.
@@ -31,6 +32,21 @@ pub(crate) fn for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
         .filter(|scale| w * h / (scale * scale) >= MIN_LOGICAL_AREA)
         .min_by(|a, b| (a - ideal).abs().total_cmp(&(b - ideal).abs()))
         .filter(|scale| *scale > 1.0)
+}
+
+/// Pixels to a point for a macOS display of `px` on a `mm` panel: 1 or 2, the two macOS draws
+/// at. 2 from a fitted scale of 1.5 up, as macOS sets a 27-inch 4K monitor, while both sides
+/// halve to whole points and the desktop keeps [`MIN_LOGICAL_AREA`].
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn backing_for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> u32 {
+    let dense = for_panel(px, mm).is_some_and(|scale| scale >= 1.5);
+    let halves = px.0 % 2 == 0 && px.1 % 2 == 0;
+    let roomy = f64::from(px.0) * f64::from(px.1) / 4.0 >= MIN_LOGICAL_AREA;
+    if dense && halves && roomy {
+        2
+    } else {
+        1
+    }
 }
 
 /// Whether two scales are the same setting. Compositors report a scale in 1/120 or 1/256 steps.
@@ -68,6 +84,23 @@ mod tests {
         let panel = Some((598, 336));
         assert_eq!(for_panel((3840, 2160), panel), Some(1.5));
         assert_eq!(for_panel((1920, 1080), panel), None);
+    }
+
+    #[test]
+    fn macos_draws_two_pixels_to_a_point_on_dense_glass() {
+        let cases = [
+            ((262, 197), (2732, 2048), 2), // 12.9-inch iPad Pro
+            ((598, 336), (3840, 2160), 2), // 27-inch 4K, fitted 1.5
+            ((286, 179), (2560, 1600), 2), // 13-inch MacBook
+            ((708, 398), (3840, 2160), 1), // 32-inch 4K, fitted 1.25
+            ((598, 336), (1920, 1080), 1), // 27-inch 1080p
+            ((65, 129), (720, 1440), 1),   // Librem 5: 360x720 points is too little desktop
+            ((262, 197), (2731, 2048), 1), // an odd side has no whole half
+        ];
+        for (mm, px, want) in cases {
+            assert_eq!(backing_for_panel(px, Some(mm)), want, "{px:?} on {mm:?}");
+        }
+        assert_eq!(backing_for_panel((3840, 2160), None), 1);
     }
 
     #[test]

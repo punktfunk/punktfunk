@@ -843,8 +843,9 @@ pub mod client_screens;
 #[path = "vdisplay/arrangement.rs"]
 pub(crate) mod arrangement;
 
-// The scale that fits a client's screen. Only the Linux backends call it; its tests run anywhere.
-#[cfg(any(target_os = "linux", test))]
+// The scale that fits a client's screen. The Linux and macOS backends call it; its tests run
+// anywhere.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[path = "vdisplay/panel_scale.rs"]
 pub(crate) mod panel_scale;
 
