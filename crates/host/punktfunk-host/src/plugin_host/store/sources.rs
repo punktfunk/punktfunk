@@ -268,5 +268,28 @@ mod tests {
             s.sig_url(Alg::MlDsa65),
             "https://e.org/v1/index.json.mldsa65.sig"
         );
+        assert_eq!(
+            s.sig_url(Alg::SlhDsaSha2_256s),
+            "https://e.org/v1/index.json.slhdsa256s.sig"
+        );
+    }
+
+    /// A source pinned to an SLH-DSA key asks for that signature file and no other.
+    #[test]
+    fn slhdsa_pinned_source_needs_its_signature() {
+        let key = format!("slhdsa256s:{}", "A".repeat(86) + "==");
+        let s = Source {
+            name: "pq".into(),
+            url: "https://e.org/v1/index.json".into(),
+            public_key: Some(key),
+        };
+        s.validate().unwrap();
+        let algs = super::super::index::pinned_algs(&s.keys());
+        assert_eq!(algs, [Alg::SlhDsaSha2_256s]);
+        let short = Source {
+            public_key: Some("slhdsa256s:AAAA".into()),
+            ..s
+        };
+        assert!(short.validate().is_err());
     }
 }

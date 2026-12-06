@@ -54,6 +54,9 @@ jobs:
         env:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           UPDATE_MANIFEST_KEY: ${{ secrets.UPDATE_MANIFEST_KEY }}
+          # Post-quantum signers. Unset signs Ed25519 alone; set needs OpenSSL 3.5+ on the runner.
+          UPDATE_MANIFEST_MLDSA65_KEY: ${{ secrets.UPDATE_MANIFEST_MLDSA65_KEY }}
+          UPDATE_MANIFEST_SLHDSA256S_KEY: ${{ secrets.UPDATE_MANIFEST_SLHDSA256S_KEY }}
           # The Azure Artifact Signing certificate's subject CN — the publisher identity every
           # stable manifest binds (security-review 2026-08-31 H-3). A repo VARIABLE, not a
           # secret: it is public knowledge (it is in every signed installer).
