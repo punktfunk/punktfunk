@@ -970,6 +970,11 @@ impl Session {
         self.reassembler.frame_in_flight(frame_index)
     }
 
+    /// See [`Reassembler::flags_in_flight`].
+    pub fn flags_in_flight(&self, frame_index: u32) -> Option<u32> {
+        self.reassembler.flags_in_flight(frame_index)
+    }
+
     /// See [`Reassembler::missing_shards`].
     pub fn missing_shards(&self, frame_index: u32, max: usize) -> Option<Vec<u16>> {
         self.reassembler.missing_shards(frame_index, max)

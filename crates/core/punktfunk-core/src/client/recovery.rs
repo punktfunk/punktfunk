@@ -790,6 +790,12 @@ impl FeedbackOut {
         self.open.is_some()
     }
 
+    /// An RFI or keyframe ask is open and nothing answered it yet. A NACK would replace it,
+    /// and its copies would stop before the host has it.
+    pub(crate) fn recovery_unanswered(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.nack.is_none())
+    }
+
     /// The open ask's next copy, when one is due. An ask nothing answered closes at
     /// [`ASK_GIVE_UP`].
     pub(crate) fn resend(&mut self, now: Instant) -> Option<Feedback> {
@@ -1274,6 +1280,21 @@ mod feedback_out_tests {
             (rfi.ask, rfi.nack, rfi.invalidate),
             (2, None, Some((40, 40)))
         );
+    }
+
+    /// An RFI ask stays unanswered until its anchor is handed on. A NACK is no recovery ask.
+    #[test]
+    fn a_recovery_ask_is_unanswered_until_its_anchor() {
+        let t0 = Instant::now();
+        let mut out = FeedbackOut::default();
+        assert!(!out.recovery_unanswered());
+        out.ask(Some((5, 5)), false, t0);
+        out.on_frame(6, FLAG_PIC.into());
+        assert!(out.recovery_unanswered(), "a plain frame answers nothing");
+        out.on_frame(7, USER_FLAG_RECOVERY_ANCHOR);
+        assert!(!out.recovery_unanswered());
+        out.nack(crate::quic::v2::dgram::Nack::new(8, &[1]).unwrap(), t0);
+        assert!(!out.recovery_unanswered());
     }
 
     /// Every other datagram lost: the copy one interval later still carries the ask. A

@@ -1044,6 +1044,67 @@ mod tests {
         }
     }
 
+    /// A short frame asks for no shards while an RFI nothing answered is open, so the RFI
+    /// keeps its copies. The answer itself, an anchor, still asks for its shards.
+    #[test]
+    fn a_short_frame_leaves_an_unanswered_rfi_open() {
+        use crate::transport::Transport;
+        let mode = crate::config::Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let origin = crate::quic::wall_clock_ns();
+        let (host_tp, session) = idle_client_session(origin);
+        let shared = Arc::new(ClientShared::new(mode));
+        let _ = shared.frames.pop(Duration::ZERO); // a decoder is attached
+        shared.rtt_us.store(10_000, Ordering::Relaxed);
+        let (mut pump, _ctrl_rx, fb_rx) =
+            test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        pump.nack = true;
+        let pump_thread = std::thread::spawn(move || pump.run());
+        let (spare, _) = crate::transport::loopback_pair(0, 0);
+        let mut host = Session::new(
+            loopback_config(crate::config::Role::Host),
+            loopback_media(origin),
+            Box::new(spare),
+        )
+        .unwrap();
+        // 32 data and 8 parity shards; 16 lost is what a NACK covers.
+        let frame = vec![7u8; 32 * 1024];
+        let mut send_short = |flags: u32| {
+            let wires = host
+                .seal_frame(&frame, crate::quic::wall_clock_ns(), flags)
+                .unwrap();
+            for w in &wires[16..] {
+                host_tp.send(w).unwrap();
+            }
+        };
+        let nacked = |wait_ms: u64| {
+            let deadline = Instant::now() + Duration::from_millis(wait_ms);
+            let mut rfis = 0;
+            while Instant::now() < deadline {
+                match fb_rx.recv_timeout(Duration::from_millis(1)) {
+                    Ok(fb) if fb.nack.is_some() => return (true, rfis),
+                    Ok(fb) => rfis += usize::from(fb.ask != 0 && fb.invalidate.is_some()),
+                    Err(_) => {}
+                }
+            }
+            (false, rfis)
+        };
+
+        shared.ask_rfi(5, 5);
+        send_short(0);
+        let (nack, rfis) = nacked(100);
+        assert!(!nack && rfis > 1, "the RFI repeats: {rfis} copies");
+        send_short(crate::packet::USER_FLAG_RECOVERY_ANCHOR);
+        assert!(nacked(500).0, "the anchor asks for its shards");
+
+        shared.shutdown.store(true, Ordering::SeqCst);
+        pump_thread.join().unwrap();
+    }
+
     /// Every report lost, and every other datagram after it: the acks a 60 Hz decoder sends
     /// still bring each window to the host, gap-free and in order.
     #[test]

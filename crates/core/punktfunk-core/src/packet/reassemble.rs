@@ -864,6 +864,11 @@ impl Reassembler {
         self.video.frames.contains_key(&frame_index)
     }
 
+    /// The wire flags of in-flight video frame `frame_index`.
+    pub fn flags_in_flight(&self, frame_index: u32) -> Option<u32> {
+        self.video.frames.get(&frame_index).map(|f| f.user_flags)
+    }
+
     /// The shards an in-flight video frame still lacks, at most `max`: its missing data
     /// shards by AU index, then its missing parity, numbered after all the data in block
     /// order. `None` for a frame not in flight, or when a block never showed a shard (its
