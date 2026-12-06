@@ -490,8 +490,7 @@ final class SessionModel: ObservableObject {
         let displayMM = NSScreen.main.map {
             $0.pictureSizeMM(
                 mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
-                fullscreen: effective.fullscreenWhileStreaming, matchWindow: effective.matchWindow,
-                window: NSApp.keyWindow)
+                fullscreen: effective.fullscreenWhileStreaming, window: NSApp.keyWindow)
         } ?? (0, 0)
         #else
         let showsScreens = false
@@ -500,7 +499,7 @@ final class SessionModel: ObservableObject {
         // The picture's size on this device's own screen. A monitor's is unknown.
         let displayMM = DevicePanel.pictureSizeMM(
             mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
-            matchWindow: effective.matchWindow, onExternal: ExternalDisplay.nativeMode != nil)
+            onExternal: ExternalDisplay.nativeMode != nil)
         #else
         let displayMM: (width: UInt16, height: UInt16) = (0, 0)
         #endif

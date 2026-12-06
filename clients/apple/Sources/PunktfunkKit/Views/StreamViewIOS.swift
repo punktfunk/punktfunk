@@ -1316,8 +1316,8 @@ public final class StreamViewController: StreamViewControllerBase {
     ) -> (width: UInt16, height: UInt16) {
         guard let connection else { return (0, 0) }
         return DevicePanel.pictureSizeMM(
-            mode: mode, fit: VideoFit(name: connection.settings.videoFit), matchWindow: false,
-            onExternal: onExternal, covered: streamView.bounds.size)
+            mode: mode, fit: VideoFit(name: connection.settings.videoFit), onExternal: onExternal,
+            covered: streamView.bounds.size)
     }
     #endif
 

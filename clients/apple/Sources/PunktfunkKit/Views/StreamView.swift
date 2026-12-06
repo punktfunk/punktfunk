@@ -1341,7 +1341,7 @@ public final class StreamLayerView: NSView {
         guard let window, let screen = window.screen, let connection else { return (0, 0) }
         return screen.pictureSizeMM(
             mode: mode, fit: VideoFit(name: connection.settings.videoFit),
-            fullscreen: window.styleMask.contains(.fullScreen), matchWindow: false, window: window)
+            fullscreen: window.styleMask.contains(.fullScreen), window: window)
     }
 
     /// A session that runs its old screen's Native takes the new screen's, at that screen's

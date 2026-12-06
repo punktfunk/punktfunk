@@ -61,13 +61,12 @@ extension DevicePanel {
     }
 
     /// The size a stream of `mode` has on this device's own screen, shown at `fit` over
-    /// `covered` points of it; nil is the app's whole window. Under `matchWindow` the mode
-    /// follows the window while the host keeps one size until a resize sends another, so it is
-    /// the whole panel. `(0, 0)` is unknown: the picture is on a monitor (`onExternal`), or
-    /// the app runs on a Mac or a headset, whose screen is no iPhone's or iPad's.
+    /// `covered` points of it; nil is the app's whole window. `(0, 0)` is unknown: the picture
+    /// is on a monitor (`onExternal`), or the app runs on a Mac or a headset, whose screen is
+    /// no iPhone's or iPad's.
     @MainActor
     public static func pictureSizeMM(
-        mode: (width: UInt32, height: UInt32), fit: VideoFit, matchWindow: Bool, onExternal: Bool,
+        mode: (width: UInt32, height: UInt32), fit: VideoFit, onExternal: Bool,
         covered: CGSize? = nil
     ) -> (width: UInt16, height: UInt16) {
         let kind: Kind
@@ -86,10 +85,9 @@ extension DevicePanel {
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow)
         let points = covered ?? window?.bounds.size ?? screen.bounds.size
-        var pixels = (
+        let pixels = (
             width: Int((points.width * screen.nativeScale).rounded()),
             height: Int((points.height * screen.nativeScale).rounded()))
-        if matchWindow { pixels = panel }
         // Within two pixels of the panel either way up: the picture has the whole screen.
         let whole = abs(max(pixels.width, pixels.height) - max(panel.width, panel.height)) <= 2
             && abs(min(pixels.width, pixels.height) - min(panel.width, panel.height)) <= 2

@@ -281,7 +281,7 @@ fn resized_picture_mm(
     let panel = window_panel_mm(window)?;
     let desktop = super::shell::native_mode_of(window)?;
     let desktop = (desktop.width, desktop.height);
-    crate::display_size::picture_mm(mode, window.size_in_pixels(), desktop, panel, fit, false)
+    crate::display_size::picture_mm(mode, window.size_in_pixels(), desktop, panel, fit)
 }
 
 /// Fire the debounced `Reconfigure` once [`resize_decision`] settles. Physical pixels × the
@@ -852,8 +852,8 @@ impl Shell {
     }
 
     /// The size `p.mode` has on the window's panel, as `p.video_fit` places it over the size
-    /// the client asked for ([`crate::display_size::shown_px`]); the whole panel under
-    /// Match-window, where each resize sends the size its picture has ([`resize_tick`]).
+    /// the client asked for ([`crate::display_size::shown_px`]). Under Match-window that is
+    /// the window's own size, and each resize sends the next ([`resize_tick`]).
     fn display_mm(&self, p: &SessionParams, asked: Option<(u32, u32)>) -> Option<(u16, u16)> {
         let panel = window_panel_mm(&self.window);
         let desktop = super::shell::native_mode_of(&self.window).unwrap_or(self.native);
@@ -871,7 +871,6 @@ impl Shell {
                 desktop,
                 panel,
                 p.video_fit,
-                self.opts.match_window,
             )
         });
         tracing::info!(?panel, ?mm, "picture size for the host's display");

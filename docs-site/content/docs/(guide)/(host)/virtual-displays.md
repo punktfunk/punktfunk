@@ -210,9 +210,8 @@ at two pixels to a point, like a Retina display, where the picture is dense enou
 iPad, or filling a 27-inch 4K monitor. A device that does not report its screen's size gets a
 screen sized at 96 DPI, which keeps a TV at its couch scale.
 
-With **Match window** on, the size is the device's whole screen at first. Once you resize the
-window, the host takes the size the picture has in it. A Windows host keeps the scale the
-screen already has.
+With **Match window** on, the size is the window's, and each resize sends the new one. A Windows
+host keeps the scale the screen already has.
 
 A Linux desktop takes a scale, not a size. A KDE Plasma, GNOME, niri, Hyprland or Sway host
 starts the streamed screen at the scale that fits your device's screen: 150% for a 27-inch 4K
