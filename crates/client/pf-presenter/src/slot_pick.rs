@@ -6,13 +6,17 @@
 //! the latch clock and the frame store.
 //!
 //! The lead is half a period plus a margin: as far from the previous latch as from the
-//! next. Missed slots widen the margin; frames landing a slot before their aim narrow it.
+//! next. Slots missed by frames that went out on time widen the margin; frames landing a
+//! slot before their aim narrow it.
 //!
 //! Pinned by the table test below.
 
 /// Slot-pick margin: 0.5 ms step, 8 ms cap (KWin on NVIDIA wants a period and a half).
 pub(crate) const MARGIN_STEP_NS: u64 = 500_000;
 pub(crate) const MARGIN_MAX_NS: u64 = 8_000_000;
+/// How far past its instant a frame still went out on time. The loop wakes for an instant
+/// in half-millisecond slices; an eighth of a period is the arrival jitter a window may have.
+const ON_TIME_FLOOR_NS: u64 = 1_000_000;
 
 #[derive(Default)]
 pub(crate) struct SlotPick {
@@ -45,6 +49,14 @@ impl SlotPick {
     /// learned compositor need could cut that to a few ms on a fast compositor.
     pub(crate) fn lead_ns(&self, period_ns: u64) -> u64 {
         period_ns / 2 + self.margin_ns
+    }
+
+    /// Whether a frame aimed at `aim_ns` went out on time at `now_ns`. A frame that arrives
+    /// past its instant goes out at once: where it lands says when it arrived, nothing about
+    /// the lead, and no margin makes it earlier. `false` for an unaimed frame.
+    pub(crate) fn on_time(&self, now_ns: u64, aim_ns: u64, period_ns: u64) -> bool {
+        let slack = (period_ns / 8).max(ON_TIME_FLOOR_NS);
+        aim_ns > 0 && now_ns <= aim_ns.saturating_sub(self.lead_ns(period_ns)) + slack
     }
 
     /// The latch a frame due at `due_ns` is aimed at: the first at least a lead after
@@ -97,12 +109,12 @@ impl SlotPick {
         self.last_slot_ns = mark;
     }
 
-    /// A window closed: `misses` frames landed past their aimed latch — or were replaced
-    /// before a latch took them, which is how a missed latch reads under MAILBOX — and
-    /// `early` a slot before it. Two or more misses, outnumbering the early landings two to
-    /// one, widen the margin a step; early landings outnumbering the misses two to one narrow
-    /// it. A window split between the two says the stamps straddle a latch; nothing moves.
-    /// `true` when it widened.
+    /// A window closed: `misses` frames went out on time and landed past their aimed latch
+    /// — or were replaced before a latch took them, which is how a missed latch reads under
+    /// MAILBOX — and `early` a slot before it. Two or more misses, outnumbering the early
+    /// landings two to one, widen the margin a step; early landings outnumbering the misses
+    /// two to one narrow it. A window split between the two says the stamps straddle a
+    /// latch; nothing moves. `true` when it widened.
     pub(crate) fn note_window(&mut self, misses: u32, early: u32) -> bool {
         if misses > 1 && misses > early.saturating_mul(2) {
             let before = self.margin_ns;
@@ -239,6 +251,25 @@ mod tests {
         assert_eq!(s.lead_ns(PERIOD), PERIOD / 2 + MARGIN_MAX_NS);
         s.reset_margin();
         assert_eq!(s.lead_ns(PERIOD), PERIOD / 2);
+    }
+
+    /// A frame is on time up to a millisecond or an eighth of a period past its instant,
+    /// whichever is longer; an unaimed frame never is.
+    #[test]
+    fn a_frame_past_its_instant_is_not_on_time() {
+        let mut s = SlotPick::default();
+        let aim = 10 * PERIOD;
+        let instant = aim - PERIOD / 2;
+        assert!(s.on_time(instant, aim, PERIOD));
+        assert!(s.on_time(instant + PERIOD / 8, aim, PERIOD));
+        assert!(!s.on_time(instant + PERIOD / 8 + 1, aim, PERIOD));
+        assert!(!s.on_time(0, 0, PERIOD), "unaimed");
+        // A 240 Hz panel: the floor, not the eighth.
+        let fast = 4_166_666;
+        assert!(s.on_time(10 * fast - fast / 2 + 1_000_000, 10 * fast, fast));
+        // A wider margin moves the instant earlier.
+        s.note_window(2, 0);
+        assert!(!s.on_time(instant + PERIOD / 8, aim, PERIOD));
     }
 
     /// A frame the gate parks is picked again on the next pass; given its mark back, the

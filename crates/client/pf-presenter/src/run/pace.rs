@@ -112,7 +112,9 @@ impl Shell {
             self.presenter.note_presented(pts_ns, decoded_ns);
             st.gate.note_present(now_ns);
             st.win.out_max = st.win.out_max.max(self.presenter.presents_outstanding());
-            st.aimed.push_back((pts_ns, aim_ns));
+            let on_time = st.slots.on_time(now_ns, aim_ns, st.clock.period_ns());
+            st.win.late_out += u32::from(aim_ns > 0 && !on_time);
+            st.aimed.push_back((pts_ns, aim_ns, on_time));
             while st.aimed.len() > 16 {
                 st.aimed.pop_front();
             }
@@ -185,8 +187,8 @@ impl Shell {
                 )
             });
         st.win.start = Instant::now();
-        // Under MAILBOX a missed latch leaves no stamp: the successor replaces the frame and
-        // the engine reports it unshown. Both feed the margin, for either intent on a grid.
+        // Under MAILBOX a missed latch leaves no stamp: the successor replaces the frame.
+        // `fold_glass` counts those among the misses, for either intent on a grid.
         let on_grid =
             (st.store.is_smoothing() || st.pacer.paces_latency()) && !st.pacer.free_running();
         // From a settled window only: a stream still ramping, or arrival jitter past an
@@ -195,7 +197,7 @@ impl Shell {
         let shown: u64 = st.win.steps.iter().map(|&n| u64::from(n)).sum();
         let settled = shown.saturating_mul(st.source_interval_ns.max(0) as u64) >= 800_000_000
             && st.pacer.health().jitter_ns < st.clock.period_ns() as i64 / 8;
-        if on_grid && settled && st.slots.note_window(st.win.misses + unshown, st.win.early) {
+        if on_grid && settled && st.slots.note_window(st.win.misses, st.win.early) {
             tracing::info!(
                 margin_us = st.slots.margin_ns() / 1000,
                 misses = st.win.misses,
@@ -244,6 +246,8 @@ impl Shell {
                 gated,
                 forced,
                 misses = st.win.misses,
+                // Aimed frames that went out past their instant: they arrived late.
+                late_out = st.win.late_out,
                 // Frames shown before the latch they were aimed at: the lead is long.
                 early = st.win.early,
                 out_max = st.win.out_max,
@@ -318,21 +322,27 @@ impl StreamState {
                     s.displayed_ns,
                 );
             }
-            // Latch miss: the frame landed past the slot it was aimed at (half a period
-            // of stamp slack). Smoothing without an aim: past one period plus the margin from
-            // submit. Store evictions happen whenever the stream out-runs the panel and say
-            // nothing about the latch.
-            let target_ns = self
-                .aimed
-                .iter()
-                .position(|&(pts, _)| pts == s.pts_ns)
-                .and_then(|i| self.aimed.remove(i))
-                .map_or(0, |(_, t)| t);
+            // Stamps come back in present order: an older aim still waiting never got one.
+            // Its successor replaced it before a latch took it. That is a missed latch when
+            // the successor was aimed a slot later, not when both went out for one slot.
+            let at = self.aimed.iter().position(|&(pts, ..)| pts == s.pts_ns);
+            for i in 0..at.unwrap_or(0) {
+                let ((_, aim, on_time), next) = (self.aimed[i], self.aimed[i + 1].1);
+                self.win.misses += u32::from(on_time && next >= aim + period / 2);
+            }
+            self.aimed.drain(..at.unwrap_or(0));
+            let (target_ns, on_time) = at
+                .and_then(|_| self.aimed.pop_front())
+                .map_or((0, false), |(_, aim, on_time)| (aim, on_time));
+            // Latch miss: the frame went out on time and landed past the slot it was aimed at
+            // (half a period of stamp slack). Smoothing without an aim: past one period plus
+            // the margin from submit. Store evictions happen whenever the stream out-runs
+            // the panel and say nothing about the latch.
             self.cadence
                 .note_aimed(s.displayed_ns, target_ns, s.exact, self.mode_period_ns);
             if target_ns > 0 || self.store.is_smoothing() {
                 let missed = if target_ns > 0 {
-                    s.displayed_ns > target_ns + period / 2
+                    on_time && s.displayed_ns > target_ns + period / 2
                 } else {
                     s.displayed_ns.saturating_sub(s.submitted_ns) > period + self.slots.margin_ns()
                 };
@@ -654,6 +664,8 @@ pub(super) struct PresentWindow {
     /// This window's latch misses, as `fold_glass` counts them. Adaptive margin's error
     /// signal.
     misses: u32,
+    /// This window's aimed frames that went out past their instant.
+    late_out: u32,
     /// This window's frames shown before the latch they were aimed at.
     early: u32,
     out_max: usize,
@@ -685,6 +697,7 @@ impl PresentWindow {
             present_us: Vec::with_capacity(256),
             start: Instant::now(),
             misses: 0,
+            late_out: 0,
             early: 0,
             out_max: 0,
             steps: [0; 6],
@@ -726,6 +739,7 @@ impl PresentWindow {
 
     fn reset_counts(&mut self) {
         self.misses = 0;
+        self.late_out = 0;
         self.early = 0;
         self.out_max = 0;
         self.steps = [0; 6];

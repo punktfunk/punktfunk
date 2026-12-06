@@ -445,8 +445,9 @@ struct StreamState {
     mode_period_ns: u64,
     /// Smoothing: one present per latch slot, aimed a measured margin ahead.
     slots: crate::slot_pick::SlotPick,
-    /// `(pts, aimed latch)` of presents awaiting their glass stamp; 0 = not slot-aimed.
-    aimed: std::collections::VecDeque<(u64, u64)>,
+    /// `(pts, aimed latch, went out on time)` of presents awaiting their glass stamp, in
+    /// present order; 0 = not slot-aimed.
+    aimed: std::collections::VecDeque<(u64, u64, bool)>,
     /// The pace step's memory: the slot mark and what holds the front frame.
     pace: pace_step::PaceState,
     last_displayed_ns: u64,
