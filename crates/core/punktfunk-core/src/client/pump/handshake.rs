@@ -612,10 +612,11 @@ mod tests {
     /// seat.
     fn one_box_on(ip: std::net::IpAddr) -> ([quinn::Endpoint; 2], [u8; 32]) {
         let (cert, key) = endpoint::generate_identity().unwrap();
+        let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
         let host = || {
             let addr = (ip, 0).into();
             let alpns = [crate::quic::v2::registry::ALPN];
-            endpoint::server_shared(addr, &cert, &key, Duration::from_secs(10), &alpns)
+            endpoint::server_shared(addr, certs.clone(), Duration::from_secs(10), &alpns)
                 .unwrap()
                 .0
         };

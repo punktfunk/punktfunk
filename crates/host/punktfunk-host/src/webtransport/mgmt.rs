@@ -870,8 +870,7 @@ mod tests {
         let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let (server, _media) = endpoint::server_shared(
             loopback,
-            &cert,
-            &key,
+            endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap(),
             Duration::from_secs(8),
             &[registry::ALPN],
         )
@@ -955,8 +954,7 @@ mod tests {
         let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let (server, _media) = endpoint::server_shared(
             loopback,
-            &cert,
-            &key,
+            endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap(),
             Duration::from_secs(8),
             &[registry::ALPN],
         )
@@ -1051,8 +1049,7 @@ mod tests {
         let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let (server, _media) = endpoint::server_shared(
             loopback,
-            &cert,
-            &key,
+            endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap(),
             Duration::from_secs(8),
             &[registry::ALPN],
         )

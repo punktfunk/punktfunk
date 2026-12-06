@@ -19,6 +19,7 @@ use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{gamepad as wire, InputEvent, InputKind};
 use punktfunk_core::quic::{HidOutput, RichInput};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -576,6 +577,8 @@ pub(super) struct Worker {
     menu_nav: MenuNav,
     menu_tx: async_channel::Sender<MenuEvent>,
     shortcut_tx: async_channel::Sender<ShortcutFired>,
+    /// A menu or shortcut event went out since [`Self::take_posted`].
+    posted: Cell<bool>,
 }
 
 /// The attached session and the open slot SDL's `which` names. Takes the two fields,
@@ -1169,6 +1172,7 @@ impl Worker {
                 }
                 Action::Fire(fired, phase) => {
                     let _ = self.shortcut_tx.try_send((index, fired, phase));
+                    self.posted.set(true);
                 }
                 other => tracing::debug!(?other, "pad action outside an input event"),
             }
@@ -1295,8 +1299,36 @@ impl Worker {
         }
     }
 
+    /// A forwarded slot or a menu pad holds a device open.
+    pub(super) fn has_open_pad(&self) -> bool {
+        !self.slots.is_empty() || !self.menu_open.is_empty()
+    }
+
+    /// Menu or shortcut events went out since the last call: a caller that polls for them
+    /// is owed a wake.
+    pub(super) fn take_posted(&self) -> bool {
+        self.posted.replace(false)
+    }
+
     /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
+    /// Every loop pass calls this, so the cheap exits come first: finding the active pad asks
+    /// SDL about every pad.
     pub(super) fn battery_poll(&mut self) {
+        if self.menu_open.is_empty() {
+            if self.battery.take().is_some() {
+                self.publish();
+            }
+            self.battery_at = None;
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .battery_at
+            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
+        {
+            return;
+        }
+        self.battery_at = Some(now);
         // The UI shows one level, for the pad it calls active; with several open that is the
         // only one worth a poll (`publish` matches it back by id).
         let active = self.active_id();
@@ -1306,20 +1338,8 @@ impl Worker {
             .find(|(id, _)| Some(*id) == active)
             .or_else(|| self.menu_open.first())
         else {
-            if self.battery.take().is_some() {
-                self.publish();
-            }
-            self.battery_at = None;
             return;
         };
-        let now = Instant::now();
-        if self
-            .battery_at
-            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
-        {
-            return;
-        }
-        self.battery_at = Some(now);
         let fresh = battery_of(pad).map(|b| (*id, b));
         if fresh != self.battery {
             self.battery = fresh;
@@ -1566,6 +1586,7 @@ impl Worker {
                 Action::Readopt => Self::readopt_slot(slot, Some(&*c), self.gates.system_forward),
                 Action::Fire(fired, phase) => {
                     let _ = self.shortcut_tx.try_send((slot.index, fired, phase));
+                    self.posted.set(true);
                 }
             }
         }
@@ -1736,6 +1757,7 @@ impl Worker {
         self.menu_nav.poll(&merged, now, &mut out);
         for e in out {
             let _ = self.menu_tx.try_send(e);
+            self.posted.set(true);
         }
     }
 
@@ -1920,6 +1942,7 @@ impl Worker {
             menu_nav: MenuNav::new(),
             menu_tx,
             shortcut_tx,
+            posted: Cell::new(false),
         }
     }
 }

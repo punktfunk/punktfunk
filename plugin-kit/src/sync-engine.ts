@@ -57,11 +57,20 @@ export interface SyncStatus<Report> {
 	readonly lastSync?: LastSync;
 }
 
+/**
+ * A folder to watch: its whole tree, or with `recursive: false` no watch on any folder below — for
+ * a launcher whose data folder also holds Wine prefixes, which on Linux cost a watch per folder.
+ * macOS watches a tree as one stream, so a change below may still arrive there.
+ */
+export type WatchDir =
+	| string
+	| { readonly path: string; readonly recursive: false };
+
 export interface SyncSettings {
 	readonly pollInterval: Duration.Duration;
 	readonly watch: boolean;
 	readonly debounce: Duration.Duration;
-	readonly watchDirs: ReadonlyArray<string>;
+	readonly watchDirs: ReadonlyArray<WatchDir>;
 	/**
 	 * Floor between two `fs-change` syncs. The debounce collapses a BURST of events into one
 	 * sync, but it extends on every event and so cannot bound how often a busy launcher makes
@@ -146,15 +155,18 @@ export interface SyncEngine<Report> {
 const defaultFingerprint = (entries: unknown): string =>
 	createHash("sha256").update(JSON.stringify(entries)).digest("hex");
 
-/** Best-effort watcher set over `dirs`: recursive where supported, top-dir fallback. */
+/** Best-effort watcher set over `dirs`: recursive where asked and supported, top-dir fallback. */
 const openWatchers = (
-	dirs: ReadonlyArray<string>,
+	dirs: ReadonlyArray<WatchDir>,
 	onEvent: () => void,
 ): fs.FSWatcher[] => {
 	const out: fs.FSWatcher[] = [];
-	for (const dir of dirs) {
+	for (const entry of dirs) {
+		const dir = typeof entry === "string" ? entry : entry.path;
 		try {
-			out.push(fs.watch(dir, { recursive: true }, onEvent));
+			out.push(
+				fs.watch(dir, { recursive: typeof entry === "string" }, onEvent),
+			);
 		} catch {
 			try {
 				out.push(fs.watch(dir, onEvent));

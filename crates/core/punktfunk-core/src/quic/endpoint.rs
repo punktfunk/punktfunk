@@ -117,29 +117,18 @@ fn endpoint_config(host: Option<std::net::IpAddr>) -> quinn::EndpointConfig {
     cfg
 }
 
-/// Fresh self-signed cert. Tests/dev only; a host persists its identity and serves through
-/// [`server_shared`].
+/// Fresh self-signed identities. Tests/dev only; a host persists its identities and serves
+/// through [`server_shared`].
 pub fn server(addr: std::net::SocketAddr) -> anyhow_result::Result<quinn::Endpoint> {
-    let cert = rcgen::generate_simple_self_signed(vec!["punktfunk".into()])
-        .map_err(|e| anyhow_result::Error::msg(format!("self-signed cert: {e}")))?;
-    let cert_der = rustls::pki_types::CertificateDer::from(cert.cert);
-    let key_der = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    server_from_der(cert_der, key_der.into(), addr, DEFAULT_IDLE_TIMEOUT)
+    let (cert, key) = generate_identity()?;
+    let certs = host_certs_minting_mldsa87(&cert, &key)?;
+    let server_config = server_config(certs, DEFAULT_IDLE_TIMEOUT, &[super::v2::registry::ALPN])?;
+    Ok(quinn::Endpoint::server(server_config, addr)?)
 }
 
 /// `pkf1`, the protocol before `punktfunk/2`. A host lists it only to answer an older client's
 /// PIN ceremony and to refuse everything else that client sends with the wire-version code.
 pub const QUIC_ALPN: &[u8] = b"pkf1";
-
-fn server_from_der(
-    cert_der: rustls::pki_types::CertificateDer<'static>,
-    key_der: rustls::pki_types::PrivateKeyDer<'static>,
-    addr: std::net::SocketAddr,
-    idle: std::time::Duration,
-) -> anyhow_result::Result<quinn::Endpoint> {
-    let server_config = server_config(cert_der, key_der, idle, &[super::v2::registry::ALPN])?;
-    Ok(quinn::Endpoint::server(server_config, addr)?)
-}
 
 /// The host's socket at `addr`. An IPv6 one hears IPv6 only: it binds beside the IPv4 socket
 /// on the same port, and an IPv4 peer never arrives v4-mapped.
@@ -161,17 +150,11 @@ fn bind_host_udp(addr: std::net::SocketAddr) -> std::io::Result<std::net::UdpSoc
 /// an endpoint of its own ([`bind_host_udp`]).
 pub fn server_shared(
     addr: std::net::SocketAddr,
-    cert_pem: &str,
-    key_pem: &str,
+    certs: Arc<crate::tls::HostCerts>,
     idle: std::time::Duration,
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<(quinn::Endpoint, std::net::UdpSocket)> {
-    use rustls::pki_types::pem::PemObject;
-    let cert_der = rustls::pki_types::CertificateDer::from_pem_slice(cert_pem.as_bytes())
-        .map_err(|e| anyhow_result::Error::msg(format!("cert pem: {e}")))?;
-    let key_der = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
-        .map_err(|e| anyhow_result::Error::msg(format!("key pem: {e}")))?;
-    let server_config = server_config(cert_der, key_der, idle, alpns)?;
+    let server_config = server_config(certs, idle, alpns)?;
     let socket = bind_host_udp(addr)?;
     crate::transport::grow_socket_buffers(&socket);
     let media = socket.try_clone()?;
@@ -188,18 +171,19 @@ pub fn server_shared(
 }
 
 fn server_config(
-    cert_der: rustls::pki_types::CertificateDer<'static>,
-    key_der: rustls::pki_types::PrivateKeyDer<'static>,
+    certs: Arc<crate::tls::HostCerts>,
     idle: std::time::Duration,
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<quinn::ServerConfig> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // Client auth is offered, not required: a missing cert still handshakes;
     // pairing decides at the app layer. Presented certs are fingerprinted after.
-    let mut rustls_cfg = rustls::ServerConfig::builder()
+    let provider = Arc::new(crate::tls::peer_provider());
+    let mut rustls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow_result::Error::msg(format!("server config: {e}")))?
         .with_client_cert_verifier(Arc::new(AcceptAnyClientCert))
-        .with_single_cert(vec![cert_der], key_der)
-        .map_err(|e| anyhow_result::Error::msg(format!("server config: {e}")))?;
+        .with_cert_resolver(certs);
     rustls_cfg.alpn_protocols = alpns.iter().map(|a| a.to_vec()).collect();
     let quic_cfg = quinn::crypto::rustls::QuicServerConfig::try_from(rustls_cfg)
         .map_err(|e| anyhow_result::Error::msg(format!("quic server config: {e}")))?;
@@ -217,11 +201,32 @@ fn server_config(
     Ok(server_config)
 }
 
-/// Fresh self-signed PEM identity for a client to persist and present on connect.
+/// Fresh self-signed ECDSA P-256 PEM identity for a client to persist and present on connect.
 pub fn generate_identity() -> anyhow_result::Result<(String, String)> {
     let cert = rcgen::generate_simple_self_signed(vec!["punktfunk-client".into()])
         .map_err(|e| anyhow_result::Error::msg(format!("self-signed cert: {e}")))?;
     Ok((cert.cert.pem(), cert.signing_key.serialize_pem()))
+}
+
+/// [`generate_identity`] on an ML-DSA-87 key.
+pub fn generate_identity_mldsa87() -> anyhow_result::Result<(String, String)> {
+    let err = |e: rcgen::Error| anyhow_result::Error::msg(format!("self-signed cert: {e}"));
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).map_err(err)?;
+    let params = rcgen::CertificateParams::new(vec!["punktfunk-client".into()]).map_err(err)?;
+    let cert = params.self_signed(&key).map_err(err)?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// `cert_pem` and `key_pem` as a host's P-256 identity, beside an ML-DSA-87 one minted here.
+/// Tests and demo hosts; a host persists both.
+pub fn host_certs_minting_mldsa87(
+    cert_pem: &str,
+    key_pem: &str,
+) -> anyhow_result::Result<Arc<crate::tls::HostCerts>> {
+    let (pq_cert, pq_key) = generate_identity_mldsa87()?;
+    crate::tls::HostCerts::from_pem((cert_pem, key_pem), (&pq_cert, &pq_key))
+        .map(Arc::new)
+        .map_err(|e| anyhow_result::Error::msg(format!("host certs: {e}")))
 }
 
 /// Client-leaf SHA-256 on the host side of `conn`, if the peer presented one.
@@ -290,7 +295,8 @@ pub fn client_pinned_offering(
 ) -> PinnedClient {
     let observed = Arc::new(Mutex::new(None));
     let ep = (|| {
-        let client_cfg = client_config(pin, identity, &observed, alpns)?;
+        let verify = crate::tls::PinVerify::with_observed(pin, observed.clone());
+        let client_cfg = client_config(verify, identity, alpns)?;
         // `Endpoint::client` hardcodes `EndpointConfig::default()` (1472-byte
         // `max_udp_payload_size`), which would cap the host's MTU search. Build by
         // hand so [`endpoint_config`] can advertise jumbo.
@@ -325,7 +331,8 @@ pub fn client_shared(
 ) -> SharedClient {
     let observed = Arc::new(Mutex::new(None));
     let ep = (|| {
-        let client_cfg = client_config(pin, identity, &observed, alpns)?;
+        let verify = crate::tls::PinVerify::with_observed(pin, observed.clone());
+        let client_cfg = client_config(verify, identity, alpns)?;
         let (socket, media) = crate::transport::shared::client_socket(client_bind(remote))?;
         let runtime = quinn::default_runtime()
             .ok_or_else(|| anyhow_result::Error::msg("no async runtime found".into()))?;
@@ -339,18 +346,13 @@ pub fn client_shared(
 }
 
 fn client_config(
-    pin: Option<[u8; 32]>,
+    verify: crate::tls::PinVerify,
     identity: Option<(&str, &str)>,
-    observed: &Arc<Mutex<Option<[u8; 32]>>>,
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<quinn::ClientConfig> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let builder = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(crate::tls::PinVerify::with_observed(
-            pin,
-            observed.clone(),
-        )));
+    let builder = crate::tls::pinned_builder(verify)
+        .map_err(|e| anyhow_result::Error::msg(format!("client config: {e}")))?;
     let mut rustls_cfg = match identity {
         None => builder.with_no_client_auth(),
         Some((cert_pem, key_pem)) => {
@@ -493,8 +495,78 @@ impl rustls::server::danger::ClientCertVerifier for AcceptAnyClientCert {
 }
 
 #[cfg(test)]
+mod handshake_cost;
+
+#[cfg(test)]
 mod tests {
     use crate::quic::endpoint;
+
+    use crate::quic::v2::registry::ALPN;
+    use crate::tls::PinVerify;
+    use rustls::SignatureScheme::ML_DSA_87;
+    use std::sync::{Arc, Mutex};
+
+    /// A loopback host serving a P-256 and an ML-DSA-87 certificate, and their fingerprints.
+    fn two_cert_host() -> (quinn::Endpoint, [[u8; 32]; 2]) {
+        let (p256, p256_key) = endpoint::generate_identity().unwrap();
+        let (pq, pq_key) = endpoint::generate_identity_mldsa87().unwrap();
+        let fps = [&p256, &pq].map(|c| endpoint::fingerprint_of_pem(c).unwrap());
+        let certs = crate::tls::HostCerts::from_pem((&p256, &p256_key), (&pq, &pq_key)).unwrap();
+        let idle = endpoint::DEFAULT_IDLE_TIMEOUT;
+        let cfg = super::server_config(Arc::new(certs), idle, &[ALPN]).unwrap();
+        let addr = "127.0.0.1:0".parse().unwrap();
+        (quinn::Endpoint::server(cfg, addr).unwrap(), fps)
+    }
+
+    /// Dial `host` with `verify` and `identity`; the client certificate the host saw.
+    async fn dial(
+        host: &quinn::Endpoint,
+        verify: PinVerify,
+        identity: Option<(&str, &str)>,
+    ) -> Option<[u8; 32]> {
+        let cfg = super::client_config(verify, identity, &[ALPN]).unwrap();
+        let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = host.local_addr().unwrap();
+        let host = host.clone();
+        let accept = tokio::spawn(async move { host.accept().await?.await.ok() });
+        let _conn = client
+            .connect_with(cfg, addr, "punktfunk")
+            .unwrap()
+            .await
+            .unwrap();
+        endpoint::peer_fingerprint(&accept.await.unwrap().expect("the host side connects"))
+    }
+
+    /// A client as shipped offers ML-DSA-87 beside ECDSA P-256 and pins the P-256 certificate.
+    /// It still gets that one, so its pin holds.
+    #[tokio::test]
+    async fn a_client_offering_ecdsa_p256_gets_the_p256_certificate() {
+        use rustls::client::danger::ServerCertVerifier as _;
+        let (host, [p256, _]) = two_cert_host();
+        let seen = Arc::new(Mutex::new(None));
+        let verify = PinVerify::with_observed(Some(p256), seen.clone());
+        assert!(verify.supported_verify_schemes().contains(&ML_DSA_87));
+        dial(&host, verify, None).await;
+        assert_eq!(*seen.lock().unwrap(), Some(p256));
+    }
+
+    #[tokio::test]
+    async fn a_client_offering_only_mldsa87_gets_the_mldsa87_certificate() {
+        let (host, [_, pq]) = two_cert_host();
+        let seen = Arc::new(Mutex::new(None));
+        let verify = PinVerify::with_observed(Some(pq), seen.clone()).offering(&[ML_DSA_87]);
+        dial(&host, verify, None).await;
+        assert_eq!(*seen.lock().unwrap(), Some(pq));
+    }
+
+    /// The host checks an ML-DSA-87 client's handshake signature and fingerprints its leaf.
+    #[tokio::test]
+    async fn the_host_fingerprints_an_mldsa87_client_certificate() {
+        let (host, [p256, _]) = two_cert_host();
+        let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
+        let seen = dial(&host, PinVerify::new(Some(p256)), Some((&cert, &key))).await;
+        assert_eq!(seen, Some(endpoint::fingerprint_of_pem(&cert).unwrap()));
+    }
 
     #[test]
     fn fingerprint_is_sha256_of_der() {

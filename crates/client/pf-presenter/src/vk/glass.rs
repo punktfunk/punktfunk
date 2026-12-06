@@ -139,7 +139,7 @@ pub(crate) use clock::GlassClock;
 #[cfg(any(target_os = "linux", windows))]
 mod clock {
     use super::{lifecycle_step, Act, Clocks, Event, Lifecycle};
-    use crate::vk::present_timing::{Job, PresentTimer, PresentedSample};
+    use crate::vk::present_timing::{Job, PresentTimer, PresentedSample, Turn};
     use crate::vk::timing_ext::{Engine, TimingInfo};
     use ash::vk::{self, Handle as _};
     use std::sync::{Arc, MutexGuard};
@@ -303,6 +303,18 @@ mod clock {
         pub(crate) fn follows(&self) -> bool {
             let c = self.clocks(false);
             c.waiter || c.vblank
+        }
+
+        /// Keep the waiter off the swapchain for one present; hold it to the present call.
+        pub(crate) fn turn(&self) -> Option<Turn> {
+            self.waiter.as_ref().map(|t| t.turn())
+        }
+
+        /// Let the waiter back in before the present ends.
+        pub(crate) fn yield_turn(&self) {
+            if let Some(t) = &self.waiter {
+                t.yield_turn();
+            }
         }
 
         /// The swapchain's host sync against the waiter, for one acquire or present call.

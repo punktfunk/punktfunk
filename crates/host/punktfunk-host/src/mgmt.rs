@@ -270,10 +270,10 @@ pub async fn run(
         .token
         .filter(|t| !t.trim().is_empty())
         .context("management API has no token — internal error: prepare_serve must provide one")?;
-    // Native identity (the cert clients already pin). Client cert optional:
+    // Native identities, picked per client as on the QUIC plane. Client cert optional:
     // a paired client presents a fingerprint; a browser presents none and
     // uses the bearer. See `require_auth`.
-    let tls = crate::https::server_config_optional_client(&identity.cert_pem, &identity.key_pem)
+    let tls = crate::https::server_config_optional_client(identity.certs()?)
         .context("management API TLS config")?;
     tracing::info!(
         addr = %opts.bind,

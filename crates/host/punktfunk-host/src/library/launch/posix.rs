@@ -13,6 +13,7 @@ pub(super) const LAUNCHER_UI_STORES: &[&str] = &[
     "hydra-big-picture",
     "itch",
     "bottles",
+    "epic",
 ];
 #[cfg(not(target_os = "linux"))]
 pub(super) const LAUNCHER_UI_STORES: &[&str] = &[];
@@ -43,8 +44,8 @@ pub(super) fn steam_ui_command(value: &str) -> Option<String> {
 
 /// Can this box open a known `launcher_ui` value now? Both Heroic tiles share
 /// `heroic_launch_prefix`. Plugin `detect` is only `~/.config/heroic`, which can survive
-/// uninstall — so probe the binary. Hydra needs a desktop entry that handles its link; itch
-/// and Bottles need their own.
+/// uninstall — so probe the binary. Hydra and Epic need a desktop entry that handles their link;
+/// itch and Bottles need their own.
 pub(super) fn launcher_ui_installed(value: &str) -> bool {
     #[cfg(target_os = "linux")]
     if matches!(value, "heroic" | "heroic-console") {
@@ -53,6 +54,10 @@ pub(super) fn launcher_ui_installed(value: &str) -> bool {
     #[cfg(target_os = "linux")]
     if value == "hydra-big-picture" {
         return hydra_big_picture().is_some();
+    }
+    #[cfg(target_os = "linux")]
+    if value == "epic" {
+        return epic_launcher().is_some();
     }
     #[cfg(target_os = "linux")]
     if matches!(value, "itch" | "bottles") {
@@ -103,6 +108,16 @@ fn command_for(spec: &LaunchSpec) -> Option<String> {
         }
         #[cfg(target_os = "macos")]
         "epic" => epic_launch_uri(&spec.value).map(|uri| open_link(&uri)),
+        // The launcher takes the link as its one argument, where its desktop entry puts `%u`.
+        #[cfg(target_os = "linux")]
+        "epic" => {
+            let uri = epic_launch_uri(&spec.value)?;
+            Some(format!(
+                "{} {}",
+                epic_launcher()?,
+                super::exec::sh_quote(&uri)
+            ))
+        }
         // Steam client UI (design D4). `-gamepadui` boots a fresh Steam into Big Picture (SteamOS
         // game-mode when nested); an already-running Steam ignores it and obeys only the URI.
         #[cfg(not(target_os = "macos"))]
@@ -131,6 +146,7 @@ fn command_for(spec: &LaunchSpec) -> Option<String> {
             // Bare `lutris` opens the window; a `lutris:rungameid/…` URI would launch a game.
             "lutris" => Some("lutris".into()),
             "hydra-big-picture" => hydra_big_picture(),
+            "epic" => epic_launcher(),
             "itch" | "bottles" => app_entry_command(&spec.value),
             _ => None,
         },
@@ -173,6 +189,13 @@ fn open_link(uri: &str) -> String {
 fn hydra_big_picture() -> Option<String> {
     super::desktop::mime_handler_command("x-scheme-handler/hydralauncher")
         .map(|cmd| format!("{cmd} --big-picture"))
+}
+
+/// The Epic launcher's command, from the desktop entry that handles its link: the deb's, or an
+/// integrated AppImage's. A running launcher takes a link and the command returns.
+#[cfg(target_os = "linux")]
+fn epic_launcher() -> Option<String> {
+    super::desktop::mime_handler_command("x-scheme-handler/com.epicgames.launcher")
 }
 
 /// The `Exec=` of the app's installed desktop entry, native or Flatpak: both use the reverse-DNS
@@ -456,6 +479,28 @@ mod tests {
         if let Some(cmd) = hydra_big_picture() {
             assert!(cmd.ends_with(" --big-picture"), "{cmd}");
         }
+        assert!(known_launcher_ui("epic"));
+        assert_eq!(resolvable_launcher_ui("epic"), epic_launcher().is_some());
+    }
+
+    /// An Epic title runs the launcher's entry with the quoted link, or nothing on a box without
+    /// one; a value off the charset runs nothing either way.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn epic_hands_the_quoted_link_to_the_launcher_entry() {
+        let epic = |v: &str| {
+            command_for(&LaunchSpec {
+                kind: "epic".into(),
+                value: v.into(),
+                ..Default::default()
+            })
+        };
+        let link = "'com.epicgames.launcher://apps/ns%3Aitem%3AArt?action=launch&silent=true'";
+        assert_eq!(
+            epic("ns:item:Art"),
+            epic_launcher().map(|cmd| format!("{cmd} {link}"))
+        );
+        assert_eq!(epic("a'b"), None);
     }
 
     /// A launch onto the desk starts its command as it is: no streamed head, no workspace of

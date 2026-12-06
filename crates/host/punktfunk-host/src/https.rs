@@ -617,7 +617,7 @@ mod governed_tests {
     async fn the_management_api_multiplexes_a_burst_over_http2() {
         punktfunk_core::tls::install_default_provider();
         let id = crate::identity::ephemeral().unwrap();
-        let server_tls = server_config_optional_client(&id.cert_pem, &id.key_pem).unwrap();
+        let server_tls = server_config_optional_client(id.certs().unwrap()).unwrap();
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         let app = Router::new().route("/", get(|| async { "ok" }));
         tokio::spawn(async move {
@@ -667,7 +667,7 @@ mod governed_tests {
     async fn plain_http_on_the_tls_port_reaches_the_plain_router_only_where_offered() {
         punktfunk_core::tls::install_default_provider();
         let id = crate::identity::ephemeral().unwrap();
-        let server_tls = server_config_optional_client(&id.cert_pem, &id.key_pem).unwrap();
+        let server_tls = server_config_optional_client(id.certs().unwrap()).unwrap();
         let secure = Router::new().route("/", get(|| async { "over tls" }));
         let plain = Router::new()
             .route("/api/v1/webtransport", get(|| async { "the plane" }))
@@ -1183,34 +1183,41 @@ fn accept_legacy_moonlight_cert(
 /// client cert is mandatory.
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>> {
-    build_server_config(cert_pem, key_pem, true)
-}
-
-/// Like [`server_config`] but the client cert is optional — a certless
-/// peer (browser + bearer token) still completes the handshake. Mgmt
-/// API: paired clients present a cert; everyone else falls back to the token.
-///
-/// Offers HTTP/2. Over HTTP/1.1 a library screen spends one connection per cover, and past
-/// `MAX_CONNS_PER_IP` the acceptor drops the rest — the covers that never load.
-pub fn server_config_optional_client(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>> {
-    let mut config = Arc::unwrap_or_clone(build_server_config(cert_pem, key_pem, false)?);
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
-}
-
-fn build_server_config(
-    cert_pem: &str,
-    key_pem: &str,
-    mandatory: bool,
-) -> Result<Arc<ServerConfig>> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = punktfunk_core::tls::peer_provider();
     // rustls-pki-types `PemObject` (same path as punktfunk-core/src/quic/endpoint.rs) so
     // we don't pull the unmaintained `rustls-pemfile`.
     let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("parse host cert PEM")?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("parse host key PEM")?;
+    let certified = rustls::sign::CertifiedKey::from_der(certs, key, &provider)
+        .context("rustls server cert")?;
+    build_server_config(
+        Arc::new(rustls::sign::SingleCertAndKey::from(certified)),
+        true,
+    )
+}
 
+/// Like [`server_config`] but the client cert is optional — a certless
+/// peer (browser + bearer token) still completes the handshake. Mgmt
+/// API: paired clients present a cert; everyone else falls back to the token.
+/// Serves the host's two certificates as the QUIC plane does.
+///
+/// Offers HTTP/2. Over HTTP/1.1 a library screen spends one connection per cover, and past
+/// `MAX_CONNS_PER_IP` the acceptor drops the rest — the covers that never load.
+pub fn server_config_optional_client(
+    certs: Arc<punktfunk_core::tls::HostCerts>,
+) -> Result<Arc<ServerConfig>> {
+    let mut config = Arc::unwrap_or_clone(build_server_config(certs, false)?);
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+fn build_server_config(
+    certs: Arc<dyn rustls::server::ResolvesServerCert>,
+    mandatory: bool,
+) -> Result<Arc<ServerConfig>> {
+    let provider = Arc::new(punktfunk_core::tls::peer_provider());
     let verifier = Arc::new(AcceptAnyClientCert {
         provider: provider.clone(),
         mandatory,
@@ -1219,8 +1226,7 @@ fn build_server_config(
         .with_safe_default_protocol_versions()
         .context("rustls protocol versions")?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(certs, key)
-        .context("rustls server cert")?;
+        .with_cert_resolver(certs);
     Ok(Arc::new(config))
 }
 

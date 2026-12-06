@@ -16,9 +16,10 @@ fn serve(port: u16, identity: &(String, String)) -> tokio::runtime::Runtime {
         .unwrap();
     let addr = ([127, 0, 0, 1], port).into();
     let (cert, key) = identity;
+    let certs = endpoint::host_certs_minting_mldsa87(cert, key).unwrap();
     let (ep, _media) = {
         let _in_runtime = rt.enter();
-        endpoint::server_shared(addr, cert, key, Duration::from_secs(5), &[ALPN]).unwrap()
+        endpoint::server_shared(addr, certs, Duration::from_secs(5), &[ALPN]).unwrap()
     };
     rt.spawn(async move {
         while let Some(incoming) = ep.accept().await {

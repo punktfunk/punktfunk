@@ -300,4 +300,54 @@ describe("SyncEngine watch readiness", () => {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a non-recursive watch syncs on its own entries and not on a folder below", async () => {
+		const fs = await import("node:fs");
+		const os = await import("node:os");
+		const path = await import("node:path");
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-sync-flat-"));
+		fs.mkdirSync(path.join(dir, "pfx"));
+		try {
+			const [below, own] = await run(
+				Effect.gen(function* () {
+					const computed = yield* Ref.make(0);
+					const last = yield* Ref.make<LastSync | undefined>(undefined);
+					const engine = yield* makeSyncEngine<
+						Report,
+						ReadonlyArray<string>,
+						never
+					>({
+						compute: () =>
+							Ref.updateAndGet(computed, (n) => n + 1).pipe(
+								Effect.map((n) => ({
+									entries: [`e${n}`],
+									report: { included: 1 },
+								})),
+							),
+						apply: () => Effect.void,
+						lastSync: { get: Ref.get(last), set: (l) => Ref.set(last, l) },
+						settings: Effect.succeed({
+							pollInterval: Duration.minutes(60),
+							watch: true,
+							debounce: Duration.millis(20),
+							minInterval: Duration.millis(400),
+							watchDirs: [{ path: dir, recursive: false }],
+						}),
+					});
+					yield* engine.start; // startup sync (1)
+					fs.writeFileSync(path.join(dir, "pfx", "system.reg"), "1");
+					yield* Effect.sleep("300 millis");
+					const below = yield* Ref.get(computed);
+					fs.writeFileSync(path.join(dir, "installations.jsonl"), "1");
+					yield* Effect.sleep("300 millis");
+					return [below, yield* Ref.get(computed)] as const;
+				}),
+			);
+			// macOS reports the tree through one stream, which walks nothing.
+			if (process.platform !== "darwin") expect(below).toBe(1);
+			expect(own).toBe(below + 1);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

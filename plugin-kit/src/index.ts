@@ -96,6 +96,7 @@ export {
 	type SyncReason,
 	type SyncSettings,
 	type SyncStatus,
+	type WatchDir,
 } from "./sync-engine.js";
 export {
 	deriveConfigJsonSchema,

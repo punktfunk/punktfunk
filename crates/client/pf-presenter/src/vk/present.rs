@@ -247,6 +247,8 @@ impl Presenter {
         // Import before acquire: a rejected import must not consume the acquire semaphore.
         // An error before `park` drops `lane` unsubmitted, which releases its decoder slot.
         let lane = self.import(input)?;
+        // Taken before the fence wait: the waiter's slice in flight ends while the GPU does.
+        let _turn = self.glass.turn();
         self.wait_fence()?;
         // Acquire before `retire`: an out-of-date swapchain drops this frame, and the next
         // `Redraw` must still replay the last one.
@@ -434,6 +436,8 @@ impl Presenter {
                     if r != Err(vk::Result::TIMEOUT) {
                         break r;
                     }
+                    // No image within a slice: the waiter's waits run between the next ones.
+                    self.glass.yield_turn();
                 }
             }
         };

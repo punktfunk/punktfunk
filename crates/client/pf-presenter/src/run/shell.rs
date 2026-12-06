@@ -247,7 +247,13 @@ impl Shell {
                 }
             }
         }
-        self.pump.bind(self.sdl.gamepad().context("SDL gamepad")?);
+        let sender = self.sdl_events.event_sender();
+        self.pump.bind(
+            self.sdl.gamepad().context("SDL gamepad")?,
+            Box::new(move || {
+                let _ = sender.push_custom_event(FrameWake);
+            }),
+        );
         #[cfg(target_os = "linux")]
         {
             self.overlay_focus = pf_client_core::overlay_focus::OverlayFocus::start();

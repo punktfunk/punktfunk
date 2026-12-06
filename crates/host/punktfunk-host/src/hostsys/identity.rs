@@ -1,91 +1,161 @@
-//! Native-plane host identity: the ECDSA P-256 PEM pair the QUIC plane and the
-//! management API present together.
+//! Native-plane host identity: an ECDSA P-256 and an ML-DSA-87 PEM pair, which the QUIC plane
+//! and the management API serve together ([`punktfunk_core::tls::HostCerts`]).
 //!
 //! Clients TOFU-pin the SHA-256 of the leaf DER at pairing and reuse that pin
-//! for both planes, so the identity must not rotate under a live pin. GameStream
-//! keeps its own RSA identity (`gamestream::cert`); Moonlight pairing hashes
+//! for both planes, so neither identity may rotate under a live pin. A client that offers
+//! ECDSA P-256 gets the P-256 certificate; one that offers only ML-DSA gets the other.
+//! GameStream keeps its own RSA identity (`gamestream::cert`); Moonlight pairing hashes
 //! bind those X.509 signature bytes. P-256, not Ed25519: no mainstream browser
 //! accepts an Ed25519 server cert.
 //!
-//! [`load_or_adopt`] is the only writer: `native-cert.pem` + `native-key.pem`
-//! exist → use them, otherwise mint P-256 and persist it. The legacy RSA
-//! `cert.pem` is GameStream's alone; native clients that pinned it re-pair.
-//!
-//! Tests in this module pin both branches.
+//! [`load_or_adopt`] is the only writer. Each pair on disk is used as it is; a missing one is
+//! minted and persisted, the other kept. The legacy RSA `cert.pem` is GameStream's alone;
+//! native clients that pinned it re-pair.
 
 use anyhow::{Context, Result};
 use pf_paths::config_dir;
 use std::fs;
+use std::path::{Path, PathBuf};
 
-/// PEM pair both native consumers present.
+/// PEM pairs both native consumers present.
 #[derive(Clone)]
 pub struct NativeIdentity {
     pub cert_pem: String,
     pub key_pem: String,
+    pub mldsa_cert_pem: String,
+    pub mldsa_key_pem: String,
 }
 
-/// Load the native identity, minting it on first run. A seat host keeps its own in its config
+impl NativeIdentity {
+    /// Both certificates, as the peer planes serve them.
+    pub fn certs(&self) -> Result<std::sync::Arc<punktfunk_core::tls::HostCerts>> {
+        let certs = punktfunk_core::tls::HostCerts::from_pem(
+            (&self.cert_pem, &self.key_pem),
+            (&self.mldsa_cert_pem, &self.mldsa_key_pem),
+        );
+        Ok(std::sync::Arc::new(
+            certs.context("load host certificates")?,
+        ))
+    }
+}
+
+/// The ML-DSA-87 pair's files. A seat door carries them with the P-256 pair.
+pub const MLDSA_CERT_FILE: &str = "native-mldsa87-cert.pem";
+pub const MLDSA_KEY_FILE: &str = "native-mldsa87-key.pem";
+
+/// Load the native identity, minting what is missing. A seat host keeps its own in its config
 /// dir, never the box's: clients reach it through the pin the box's `Redirect` carries, and a
 /// game on the seat can't answer as the box. Call once per process, before either plane
 /// starts: two concurrent callers can race the first-run file writes.
 pub fn load_or_adopt(np: &crate::native_pairing::NativePairing) -> Result<NativeIdentity> {
-    let dir = config_dir();
-    let cert_path = dir.join("native-cert.pem");
-    let key_path = dir.join("native-key.pem");
+    load_or_adopt_in(&config_dir(), np)
+}
+
+fn load_or_adopt_in(
+    dir: &Path,
+    np: &crate::native_pairing::NativePairing,
+) -> Result<NativeIdentity> {
+    let p256 = PairFiles::new(dir, "native-cert.pem", "native-key.pem");
+    let mldsa = PairFiles::new(dir, MLDSA_CERT_FILE, MLDSA_KEY_FILE);
     // Hardening the dir does not disown files already in it. Read the owners first — a pair
     // planted before the first elevated run is the planter's, and adopting it gives them the
     // host's TLS identity. `create_private_dir` re-owns contents, so this must come before it.
-    // Not `||`: both halves must be quarantined, and short-circuiting would skip the second.
-    let planted = crate::planted::quarantine_planted_secret(&cert_path)
-        | crate::planted::quarantine_planted_secret(&key_path);
-    pf_paths::create_private_dir(&dir).ok();
-    if !planted {
-        if let (Ok(c), Ok(k)) = (
-            fs::read_to_string(&cert_path),
-            fs::read_to_string(&key_path),
-        ) {
-            if !c.trim().is_empty() && !k.trim().is_empty() {
-                return Ok(NativeIdentity {
-                    cert_pem: c,
-                    key_pem: k,
-                });
+    let planted = [p256.quarantine(), mldsa.quarantine()];
+    pf_paths::create_private_dir(dir).ok();
+    let (cert_pem, key_pem) = match p256.read(planted[0]) {
+        Some(pair) => pair,
+        None => {
+            // A seat's pairings are the box's, and no client pinned the seat before it had a key.
+            if !np.list().is_empty() && !pf_paths::seat::role().is_seat_host() {
+                tracing::warn!(
+                    "native identity minted while native clients are paired — \
+                     those that pinned the legacy RSA cert must re-pair"
+                );
             }
+            p256.mint(&rcgen::PKCS_ECDSA_P256_SHA256, "ECDSA P-256")?
         }
-    }
-    // A seat's pairings are the box's, and no client pinned the seat before it had a key.
-    if !np.list().is_empty() && !pf_paths::seat::role().is_seat_host() {
-        tracing::warn!(
-            "native identity minted while native clients are paired — \
-             those that pinned the legacy RSA cert must re-pair"
-        );
-    }
-    let (cert_pem, key_pem) = generate()?;
-    // Trust-root key: owner-only. Same write path as the cert so first
-    // persist cannot leave a world-readable key.
-    pf_paths::write_secret_file(&key_path, key_pem.as_bytes())
-        .with_context(|| format!("write {}", key_path.display()))?;
-    pf_paths::write_secret_file(&cert_path, cert_pem.as_bytes())
-        .with_context(|| format!("write {}", cert_path.display()))?;
-    tracing::info!(
-        path = %cert_path.display(),
-        "generated the native host identity (ECDSA P-256, SANs, key 0600)"
-    );
-    Ok(NativeIdentity { cert_pem, key_pem })
+    };
+    let (mldsa_cert_pem, mldsa_key_pem) = match mldsa.read(planted[1]) {
+        Some(pair) => pair,
+        None => mldsa.mint(&rcgen::PKCS_ML_DSA_87, "ML-DSA-87")?,
+    };
+    Ok(NativeIdentity {
+        cert_pem,
+        key_pem,
+        mldsa_cert_pem,
+        mldsa_key_pem,
+    })
 }
 
 /// In-memory identity for tests; does not touch the config dir.
 #[cfg(test)]
 pub fn ephemeral() -> Result<NativeIdentity> {
-    let (cert_pem, key_pem) = generate()?;
-    Ok(NativeIdentity { cert_pem, key_pem })
+    let (cert_pem, key_pem) = generate(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    let (mldsa_cert_pem, mldsa_key_pem) = generate(&rcgen::PKCS_ML_DSA_87)?;
+    Ok(NativeIdentity {
+        cert_pem,
+        key_pem,
+        mldsa_cert_pem,
+        mldsa_key_pem,
+    })
 }
 
-/// Mint a P-256 leaf. SANs are names a browser or loopback poller
+/// One identity's certificate and key files.
+struct PairFiles {
+    cert: PathBuf,
+    key: PathBuf,
+}
+
+impl PairFiles {
+    fn new(dir: &Path, cert: &str, key: &str) -> Self {
+        Self {
+            cert: dir.join(cert),
+            key: dir.join(key),
+        }
+    }
+
+    /// Whether either half was planted and moved aside. Not `||`: both halves are checked.
+    fn quarantine(&self) -> bool {
+        crate::planted::quarantine_planted_secret(&self.cert)
+            | crate::planted::quarantine_planted_secret(&self.key)
+    }
+
+    /// Both halves, unless one was `planted`, is missing or is blank.
+    fn read(&self, planted: bool) -> Option<(String, String)> {
+        if planted {
+            return None;
+        }
+        let c = fs::read_to_string(&self.cert).ok()?;
+        let k = fs::read_to_string(&self.key).ok()?;
+        (!c.trim().is_empty() && !k.trim().is_empty()).then_some((c, k))
+    }
+
+    /// A fresh pair on `alg`, persisted. The key is owner-only, written by the same path as
+    /// the cert, so the first persist can't leave it world-readable.
+    fn mint(
+        &self,
+        alg: &'static rcgen::SignatureAlgorithm,
+        name: &str,
+    ) -> Result<(String, String)> {
+        let (cert_pem, key_pem) = generate(alg)?;
+        pf_paths::write_secret_file(&self.key, key_pem.as_bytes())
+            .with_context(|| format!("write {}", self.key.display()))?;
+        pf_paths::write_secret_file(&self.cert, cert_pem.as_bytes())
+            .with_context(|| format!("write {}", self.cert.display()))?;
+        tracing::info!(
+            path = %self.cert.display(),
+            algorithm = name,
+            "generated a native host identity (SANs, key 0600)"
+        );
+        Ok((cert_pem, key_pem))
+    }
+}
+
+/// Mint a self-signed leaf on `alg`. SANs are names a browser or loopback poller
 /// actually dials; LAN IPs are omitted because they change and native
 /// clients pin the fingerprint rather than verify names.
-fn generate() -> Result<(String, String)> {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
-        .context("generate P-256 host key")?;
+fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)> {
+    let key = rcgen::KeyPair::generate_for(alg).context("generate host key")?;
     let mut sans = vec![
         "localhost".to_string(),
         "127.0.0.1".to_string(),
@@ -176,6 +246,29 @@ mod tests {
         assert!(tmp.path().join("native-key.pem").exists());
         let again = load_or_adopt(&np).unwrap();
         assert_eq!(again.cert_pem, id.cert_pem);
+    }
+
+    /// A host from before ML-DSA keeps the P-256 pair its clients pin and gains an ML-DSA-87
+    /// pair, which then stays.
+    #[test]
+    fn an_older_identity_keeps_its_p256_pair_and_gains_mldsa87() {
+        let tmp = tempfile::tempdir().unwrap();
+        let np = empty_store(tmp.path());
+        let (cert, key) = generate(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        std::fs::write(tmp.path().join("native-cert.pem"), &cert).unwrap();
+        std::fs::write(tmp.path().join("native-key.pem"), &key).unwrap();
+        let id = load_or_adopt_in(tmp.path(), &np).unwrap();
+        assert_eq!((id.cert_pem.as_str(), id.key_pem.as_str()), (&*cert, &*key));
+        let (_, pem) = x509_parser::pem::parse_x509_pem(id.mldsa_cert_pem.as_bytes()).unwrap();
+        let x509 = pem.parse_x509().unwrap();
+        assert_eq!(
+            x509.public_key().algorithm.algorithm.to_id_string(),
+            "2.16.840.1.101.3.4.3.19", // id-ml-dsa-87
+        );
+        assert!(id.certs().is_ok());
+        let again = load_or_adopt_in(tmp.path(), &np).unwrap();
+        assert_eq!(again.mldsa_cert_pem, id.mldsa_cert_pem);
+        assert_eq!(again.cert_pem, cert);
     }
 
     #[test]

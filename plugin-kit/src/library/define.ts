@@ -34,6 +34,7 @@ import { definePluginKit, type PluginKitDef } from "../runtime.js";
 import {
 	DEFAULT_FS_CHANGE_MIN_INTERVAL,
 	makeSyncEngine,
+	type WatchDir,
 } from "../sync-engine.js";
 import { serveUi } from "../ui-server.js";
 import type { ProviderEntry } from "../wire.js";
@@ -91,7 +92,7 @@ export interface LibraryPluginDef<S extends Schema.Top> {
 	 */
 	readonly launchers?: (cfg: S["Type"]) => ReadonlyArray<ProviderEntry>;
 	/** Launcher data dirs to watch, so a newly installed game appears without waiting for a poll. */
-	readonly watchDirs?: (cfg: S["Type"]) => ReadonlyArray<string>;
+	readonly watchDirs?: (cfg: S["Type"]) => ReadonlyArray<WatchDir>;
 	/** Folders the launcher lists dynamically; unusable ones are requested before each scan. */
 	readonly wants?: (
 		cfg: S["Type"],
@@ -330,7 +331,7 @@ export const defineLibraryPlugin = <S extends Schema.Top>(
 				Effect.map((cfg) => def.watchDirs?.(cfg) ?? []),
 				// A config file that won't decode must not stop the poll loop: fall back to no watch
 				// dirs and keep the timer running.
-				Effect.catch(() => Effect.succeed([] as ReadonlyArray<string>)),
+				Effect.catch(() => Effect.succeed([] as ReadonlyArray<WatchDir>)),
 				Effect.map((watchDirs) => ({
 					pollInterval: poll,
 					watch: true,
