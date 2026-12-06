@@ -9,7 +9,7 @@
 //! Pinned by the table test below.
 
 use crate::present_pace::{Cadence, PresentGate};
-use crate::slot_pick::{Pick, SlotPick};
+use crate::slot_pick::{Departure, Pick, SlotPick};
 use crate::vk::BusyOn;
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ pub(crate) struct PaceFacts {
     pub(crate) front_due_ns: Option<u64>,
     /// Presents in flight that the glass has not shown yet.
     pub(crate) outstanding: usize,
+    /// The stream's frame interval; 0 when unknown.
+    pub(crate) source_period_ns: u64,
     /// The session paces at all; the arrival presenter does not.
     pub(crate) pacing: bool,
     /// The present mode queues (the FIFO family).
@@ -82,15 +84,16 @@ pub(crate) struct PaceState {
 
 impl PaceState {
     /// This pass's decision. A paced intent on an anchored grid aims the frame at a latch
-    /// slot, one frame per slot, and sends it out a lead ahead of it; anything else vends
-    /// whatever the store releases. `slot_after` is the latch clock's next slot; `take`
-    /// pops the store by its own due rule.
+    /// slot, one frame per slot: smoothness sends it a lead ahead of the slot, latency as
+    /// early as the present before it allows. Anything else vends whatever the store
+    /// releases. `slot_after` is the latch clock's next slot; `take` pops the store by
+    /// its own due rule.
     pub(crate) fn step<T>(
         &mut self,
         slots: &mut SlotPick,
         gate: &mut PresentGate,
         f: &PaceFacts,
-        slot_after: impl FnOnce(u64) -> u64,
+        slot_after: impl Fn(u64) -> u64,
         take: impl FnOnce() -> Option<T>,
     ) -> PaceAction<T> {
         self.hold = Hold::Free;
@@ -98,7 +101,22 @@ impl PaceState {
         self.mark = slots.last_target_ns();
         let on_grid = f.on_grid();
         let taken = if on_grid {
-            match slots.pick(f.now_ns, f.period_ns, f.front_due_ns, slot_after, take) {
+            let departure = if f.smoothing {
+                Departure::AtLead
+            } else {
+                Departure::Early {
+                    in_flight: f.outstanding,
+                    source_period_ns: f.source_period_ns,
+                }
+            };
+            match slots.pick(
+                f.now_ns,
+                f.period_ns,
+                f.front_due_ns,
+                departure,
+                slot_after,
+                take,
+            ) {
                 Pick::Vend(frame) => Some(frame),
                 Pick::At(present_ns) => {
                     self.present_ns = present_ns;
@@ -247,6 +265,8 @@ mod tests {
         frames: &'static [Frame],
         /// Overrides the gate's facts: `(pacing, fifo)`.
         gate: (bool, bool),
+        /// The stream's frame interval, µs; 0: unknown.
+        source_us: u64,
         passes: Vec<Pass>,
     }
 
@@ -286,6 +306,7 @@ mod tests {
                 period_ns: PERIOD,
                 front_due_ns: front_due(&store),
                 outstanding: p.outstanding,
+                source_period_ns: row.source_us * US,
                 pacing: row.gate.0,
                 fifo: row.gate.1,
                 glass,
@@ -296,11 +317,11 @@ mod tests {
                 paces_latency: pacer.paces_latency(),
                 free_running: pacer.free_running(),
             };
-            // The run loop's rule: newest-wins at a slot keeps one frame of backlog.
+            // The run loop's rule: at a slot the newest due frame wins.
             let due = move |f: &Frame| f.1 <= now as i64;
             let take = || {
                 if facts.on_grid() && !facts.smoothing {
-                    store.take_due_bounded(due)
+                    store.take_newest_due(due)
                 } else {
                     store.take(due)
                 }
@@ -346,6 +367,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 // Due 12 + lead 5 = 17 → the latch at 20; out at 15.
                 passes: vec![
                     pass(12_000, 0, Wait, 3_000),
@@ -357,6 +379,7 @@ mod tests {
                 intent: SmoothUnanchored,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(11_000, 0, Wait, 1_000),
                     pass(12_000, 0, Vend(0, 0), tick),
@@ -367,6 +390,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 40_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![pass(12_000, 0, Wait, tick)],
             },
             Row {
@@ -374,6 +398,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![pass(17_000, 0, Vend(0, 20_000), tick)],
             },
             Row {
@@ -381,6 +406,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000), (1, 13_000)],
                 gate: GATED,
+                source_us: 0,
                 // Frame 1 would aim at 20 too: it takes 30 and goes out at 25.
                 passes: vec![
                     pass(15_000, 0, Vend(0, 20_000), 200),
@@ -393,6 +419,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(15_000, 1, Park, tick),
                     pass(15_200, 1, Park, tick),
@@ -404,6 +431,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     Pass {
                         busy: Some(BusyOn::Fence),
@@ -417,6 +445,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     Pass {
                         busy: Some(BusyOn::Acquire),
@@ -430,6 +459,7 @@ mod tests {
                 intent: SmoothEstimated(Cadence::Unknown),
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(11_000, 1, Wait, 1_000),
                     pass(12_000, 1, Vend(0, 0), tick),
@@ -440,6 +470,7 @@ mod tests {
                 intent: SmoothEstimated(Cadence::Fixed),
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(12_000, 1, Park, tick),
                     pass(12_500, 0, Vend(0, 0), tick),
@@ -450,6 +481,7 @@ mod tests {
                 intent: SmoothVrr,
                 frames: &[(0, 12_345)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(12_000, 1, Wait, 345),
                     pass(12_345, 1, Vend(0, 0), tick),
@@ -460,6 +492,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![pass(12_000, 0, Wait, tick)],
             },
             Row {
@@ -467,46 +500,91 @@ mod tests {
                 intent: LatencyNoGrid,
                 frames: &[(0, 90_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![pass(12_000, 0, Vend(0, 0), tick)],
             },
             Row {
-                name: "latency on a fixed grid aims like smoothing, a lead ahead of the latch",
+                name: "latency on a fixed grid goes out at its due time, aimed like smoothing",
                 intent: Latency,
                 frames: &[(0, 12_000)],
-                gate: GATED,
+                gate: (true, false),
+                source_us: 0,
                 passes: vec![
-                    pass(12_000, 0, Wait, 3_000),
-                    pass(15_000, 0, Vend(0, 20_000), tick),
+                    pass(11_000, 0, Wait, 1_000),
+                    pass(12_000, 0, Vend(0, 20_000), tick),
                 ],
             },
             Row {
-                name: "a successor early by jitter waits for its own slot",
+                name: "a successor early by jitter waits for the latch of the present before",
+                intent: Latency,
+                frames: &[(0, 12_000), (1, 14_000)],
+                gate: (true, false),
+                source_us: 0,
+                passes: vec![
+                    pass(12_000, 0, Vend(0, 20_000), 2_000),
+                    pass(14_000, 1, Wait, 6_000),
+                    pass(20_000, 1, Vend(1, 30_000), tick),
+                ],
+            },
+            Row {
+                name: "once the present before it is on glass a waiting frame goes out",
+                intent: Latency,
+                // Frame 0 made the latch before its aim, so the aimed one is free.
+                frames: &[(0, 6_000), (1, 14_500)],
+                gate: (true, false),
+                source_us: 0,
+                passes: vec![
+                    pass(6_000, 0, Vend(0, 20_000), 8_500),
+                    pass(14_500, 1, Wait, 5_500),
+                    pass(15_000, 0, Vend(1, 20_000), tick),
+                ],
+            },
+            Row {
+                name: "a frame ahead of the panel takes the latch of the present before",
                 intent: Latency,
                 frames: &[(0, 12_000), (1, 13_000)],
-                gate: GATED,
+                gate: (true, false),
+                source_us: 0,
                 passes: vec![
-                    pass(15_000, 0, Vend(0, 20_000), 200),
-                    pass(25_000, 0, Vend(1, 30_000), tick),
+                    pass(12_000, 0, Vend(0, 20_000), 1_000),
+                    pass(13_000, 1, Vend(1, 20_000), tick),
                 ],
             },
             Row {
-                name: "a stream above the panel rate replaces the oldest of three due",
+                name: "of several frames due the newest goes out",
                 intent: Latency,
                 frames: &[(0, 12_000), (1, 13_000), (2, 14_000)],
                 gate: GATED,
-                passes: vec![pass(15_000, 0, Vend(1, 20_000), 200)],
+                source_us: 0,
+                passes: vec![pass(15_000, 0, Vend(2, 20_000), tick)],
             },
             Row {
-                name: "a parked frame goes out ahead of its successor",
+                name: "a stream above the panel rate waits for the newer frame",
+                intent: Latency,
+                frames: &[(0, 16_000)],
+                gate: (true, false),
+                source_us: 5_000,
+                // Due 16 + lead 5 → the latch at 30; the next frame is due by 25.
+                passes: vec![
+                    pass(16_000, 0, Wait, 9_000),
+                    Pass {
+                        lands: Some((1, 21_000)),
+                        ..pass(25_000, 0, Vend(1, 30_000), tick)
+                    },
+                ],
+            },
+            Row {
+                name: "a parked frame goes out ahead of a successor not yet due",
                 intent: Latency,
                 frames: &[(0, 0)],
                 gate: GATED,
-                // Due 0 + lead 5 → the latch at 10; out at 5.
+                source_us: 0,
+                // Due 0 + lead 5 → the latch at 10.
                 passes: vec![
                     pass(5_000, 1, Park, tick),
                     Pass {
-                        lands: Some((1, 0)),
-                        ..pass(6_000, 0, Vend(0, 10_000), 200)
+                        lands: Some((1, 20_000)),
+                        ..pass(6_000, 0, Vend(0, 10_000), 14_000)
                     },
                 ],
             },
@@ -515,6 +593,7 @@ mod tests {
                 intent: LatencyVrr,
                 frames: &[(0, 12_000)],
                 gate: GATED,
+                source_us: 0,
                 passes: vec![
                     pass(11_000, 0, Wait, 1_000),
                     Pass {
@@ -529,6 +608,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: (false, true),
+                source_us: 0,
                 passes: vec![pass(15_000, 1, Vend(0, 20_000), tick)],
             },
             Row {
@@ -536,6 +616,7 @@ mod tests {
                 intent: Smooth,
                 frames: &[(0, 12_000)],
                 gate: (true, false),
+                source_us: 0,
                 passes: vec![pass(15_000, 1, Vend(0, 20_000), tick)],
             },
         ];

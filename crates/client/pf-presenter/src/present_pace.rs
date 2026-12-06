@@ -99,19 +99,15 @@ impl<T> FrameStore<T> {
         self.frames.pop_front()
     }
 
-    /// Newest-wins at a latch slot, one frame of backlog allowed: the oldest frame `due`
-    /// goes out and one more may wait behind it; any older than those are replaced. A
-    /// stream above the panel rate so never queues behind the slot, while a successor
-    /// early by jitter waits for its own slot instead of displacing its predecessor.
-    /// Nothing due: `None`.
-    pub(crate) fn take_due_bounded(&mut self, due: impl Fn(&T) -> bool) -> Option<T> {
+    /// Newest-wins at a latch slot: the newest frame `due` goes out and any older one is
+    /// replaced, so a stream above the panel rate never queues behind the slot. The slot
+    /// pick holds a frame back while its predecessor is in flight; a successor due in
+    /// that time is the one the latch gets. Nothing due: `None`.
+    pub(crate) fn take_newest_due(&mut self, due: impl Fn(&T) -> bool) -> Option<T> {
         let n = self.frames.iter().take_while(|f| due(f)).count();
-        if n == 0 {
-            return None;
-        }
-        let drop = n.saturating_sub(2);
-        self.frames.drain(..drop);
-        self.replaced += drop as u32;
+        let older = n.checked_sub(1)?;
+        self.frames.drain(..older);
+        self.replaced += older as u32;
         self.frames.pop_front()
     }
 
@@ -548,9 +544,10 @@ enum PaceMode {
     Free,
     /// The latency intent on a measured VRR panel: the due time with a tight cushion.
     VrrLatency,
-    /// The latency intent on a fixed grid: newest-wins snapped onto the latch grid, the
-    /// tight cushion. Presented on arrival, a frame lands on the compositor's deadline
-    /// whenever the source clock drifts there, and every frame is then a coin toss.
+    /// The latency intent on a fixed grid: newest-wins, the tight cushion, one present per
+    /// refresh. A frame goes out at its due time unless the present before it has yet to
+    /// latch. Presented on arrival, a frame lands on the compositor's deadline whenever
+    /// the source clock drifts there, and every frame is then a coin toss.
     GridLatency,
 }
 
@@ -847,29 +844,25 @@ mod tests {
         assert_eq!(s.take_counters(), (1, 0));
     }
 
-    /// At a latch slot the oldest due frame goes out and one more may wait behind it;
-    /// beyond that the oldest are replaced. A frame not yet due waits.
+    /// At a latch slot the newest due frame goes out and the older due ones are replaced.
+    /// A frame not yet due waits.
     #[test]
-    fn a_due_frame_goes_out_at_the_slot_with_one_of_backlog() {
+    fn the_newest_due_frame_goes_out_at_the_slot() {
         let mut s: FrameStore<u32> = FrameStore::new(0);
         s.set_paced(true);
-        assert_eq!(s.take_due_bounded(|_| true), None);
+        assert_eq!(s.take_newest_due(|_| true), None);
         s.submit(10);
         s.submit(20);
-        assert_eq!(
-            s.take_due_bounded(|&v| v <= 20),
-            Some(10),
-            "an early successor waits for its own slot"
-        );
+        assert_eq!(s.take_newest_due(|&v| v <= 10), Some(10), "20 is not due");
         s.submit(30);
         s.submit(40);
         assert_eq!(
-            s.take_due_bounded(|_| true),
+            s.take_newest_due(|&v| v <= 30),
             Some(30),
-            "three due: 20 is replaced, 40 waits"
+            "two due: 20 is replaced, 40 waits"
         );
-        assert_eq!(s.take_due_bounded(|&v| v <= 30), None, "40 is not due");
-        assert_eq!(s.take_due_bounded(|_| true), Some(40));
+        assert_eq!(s.take_newest_due(|&v| v <= 30), None, "40 is not due");
+        assert_eq!(s.take_newest_due(|_| true), Some(40));
         assert_eq!(s.take_counters(), (1, 0));
     }
 
