@@ -24,6 +24,7 @@ export interface DiscoveredHost {
   addr: string;
   port: number;
   fp: string; // advertised cert fingerprint (lowercase hex); "" when not advertised
+  pq?: string; // the host's ML-DSA-87 fingerprint; "" from an older host, absent from an older client
   pair: string; // the HOST's policy: "required" | "optional"
   id: string; // the host's advertised stable id; "" when not advertised
   mgmt: number; // management-API port; 0 = not advertised
@@ -52,6 +53,7 @@ export interface SavedHost {
   addr: string;
   port: number;
   fp_hex: string; // "" for a placeholder saved by address with no pin yet
+  pq_pin?: string; // the ML-DSA-87 pin saved for the host; "" before a rollover, absent from an older client
   paired: boolean;
   mac: string[];
   os: string;
