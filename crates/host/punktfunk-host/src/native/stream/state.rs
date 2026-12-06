@@ -54,7 +54,8 @@ pub(super) struct AuClock {
     pub(super) wire_frame_open: bool,
     pub(super) inflight: Inflight,
     pub(super) watchdog: crate::encode_recovery::EncoderWatchdog,
-    /// The last IDR the loop forced or opened on. The keyframe cooldown counts from it.
+    /// The last IDR the loop forced or opened on, or the last keyframe the encoder put out.
+    /// The keyframe cooldown counts from it.
     pub(super) last_forced_idr: Option<std::time::Instant>,
 }
 
@@ -86,6 +87,12 @@ impl AuClock {
         if std::mem::take(&mut self.wire_frame_open) {
             self.au_seq = self.au_seq.wrapping_add(1);
         }
+        self.last_forced_idr = Some(std::time::Instant::now());
+    }
+
+    /// A keyframe left the encoder. One the encoder made unasked starts the keyframe cooldown
+    /// as a forced one does, so the client's echo of the same loss forces no second one.
+    pub(super) fn keyframe_out(&mut self) {
         self.last_forced_idr = Some(std::time::Instant::now());
     }
 }
