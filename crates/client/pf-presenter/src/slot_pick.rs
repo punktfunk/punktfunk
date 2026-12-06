@@ -1,18 +1,28 @@
-//! The paced drain's slot pick: a frame is aimed at the first latch at least a lead past
-//! its due time — one frame per slot — and goes out that lead ahead of it. The present
-//! then sits at one phase of the panel's grid whatever phase the source clock drifts
-//! to; a present at the due time lands wherever that clock puts it, and at the
-//! compositor's deadline every frame is a coin toss. Pure; `PaceState::step` hands it
-//! the latch clock and the frame store.
+//! The paced drain's slot pick: the latch a frame is aimed at, and when the frame goes out.
+//! Pure; `PaceState::step` hands it the latch clock and the frame store.
 //!
-//! The lead is half a period plus a margin: as far from the previous latch as from the
-//! next. Missed slots widen the margin; frames landing a slot before their aim narrow it.
+//! A frame's aim is the first latch at least a lead past its due time, one frame per slot.
+//! The lead is how far ahead of a latch a present is taken to make it: half a period plus
+//! a margin that missed slots widen.
 //!
-//! Pinned by the table test below.
+//! Smoothness sends every frame a lead ahead of its aim. Latency sends a frame as early
+//! as the presents before it allow: at its due time once they are on glass, else once
+//! the latch the newest is aimed at has passed, and never with two still unshown. Two
+//! presents inside one refresh reach the compositor as one, the newer replacing the older.
+//!
+//! Latency has two exceptions. A frame due more than a lead before the latch its
+//! predecessor is still headed for takes that latch: the stream is a frame ahead of the
+//! panel, and the older frame is the one to drop. A frame whose successor is due a lead
+//! before its own aim waits for the successor: the stream runs above the panel rate.
+//!
+//! Pinned by the table tests below.
 
 /// Slot-pick margin: 0.5 ms step, 8 ms cap (KWin on NVIDIA wants a period and a half).
 pub(crate) const MARGIN_STEP_NS: u64 = 500_000;
 pub(crate) const MARGIN_MAX_NS: u64 = 8_000_000;
+/// Latency presents in flight at once: the one about to latch and the one after it. Mutter
+/// shows more than that in order, one a refresh, and replaces none.
+const IN_FLIGHT_MAX: usize = 2;
 
 #[derive(Default)]
 pub(crate) struct SlotPick {
@@ -31,6 +41,19 @@ pub(crate) enum Pick<T> {
     Empty,
 }
 
+/// When a picked frame goes out.
+#[derive(Clone, Copy)]
+pub(crate) enum Departure {
+    /// A lead ahead of its aim: smoothness.
+    AtLead,
+    /// As early as the presents before it allow: latency. `in_flight`: presents the glass
+    /// has yet to show. `source_period_ns`: the stream's frame interval, 0 when unknown.
+    Early {
+        in_flight: usize,
+        source_period_ns: u64,
+    },
+}
+
 impl SlotPick {
     pub(crate) fn margin_ns(&self) -> u64 {
         self.margin_ns
@@ -41,49 +64,98 @@ impl SlotPick {
         self.last_slot_ns
     }
 
-    /// How far ahead of its latch a frame goes out: half a period plus the margin. A
-    /// learned compositor need could cut that to a few ms on a fast compositor.
+    /// How far ahead of a latch a present is taken to make it: half a period plus the
+    /// margin.
     pub(crate) fn lead_ns(&self, period_ns: u64) -> u64 {
         period_ns / 2 + self.margin_ns
     }
 
-    /// The latch a frame due at `due_ns` is aimed at: the first at least a lead after
-    /// it, or the slot after the last vended one — two frames never share a slot.
-    fn target_ns(&self, due_ns: u64, period_ns: u64, slot_after: impl FnOnce(u64) -> u64) -> u64 {
-        let t = slot_after(
-            due_ns
-                .saturating_add(self.lead_ns(period_ns))
-                .saturating_sub(1),
-        );
-        if t <= self.last_slot_ns {
-            self.last_slot_ns + period_ns
+    /// The latch a frame due at `due_ns` is aimed at, and the instant it goes out.
+    fn plan(
+        &self,
+        now_ns: u64,
+        period_ns: u64,
+        due_ns: u64,
+        departure: Departure,
+        slot_after: &impl Fn(u64) -> u64,
+    ) -> (u64, u64) {
+        let lead = self.lead_ns(period_ns);
+        let last = self.last_slot_ns;
+        let after = due_ns.saturating_add(lead).saturating_sub(1);
+        let Departure::Early {
+            in_flight,
+            source_period_ns,
+        } = departure
+        else {
+            let t = slot_after(after);
+            let own = if t <= last { last + period_ns } else { t };
+            return (own, own.saturating_sub(lead));
+        };
+        // More would queue. Wait for a present to resolve: that wakes the loop.
+        if in_flight >= IN_FLIGHT_MAX {
+            return (last, now_ns + period_ns);
+        }
+        let clear = in_flight == 0;
+        // The clock's slots are latches only from its newest stamp on, and a late frame's
+        // due time lies before it: reckon back from a slot ahead of now.
+        let ahead_slot = slot_after(after.max(now_ns));
+        let natural = ahead_slot - (ahead_slot - after - 1) / period_ns * period_ns;
+        // Two frames never share a slot. One latch reckoned twice differs by the clock's
+        // jitter, so within half a period it is the same latch.
+        let own = if natural < last + period_ns / 2 {
+            last + period_ns
         } else {
-            t
+            natural
+        };
+        // An eighth of a period past the lead keeps a frame early by jitter in its own slot.
+        let slack = lead + period_ns / 8;
+        let ahead = due_ns.max(now_ns) + slack <= last;
+        let (target, at) = if clear {
+            (natural, due_ns)
+        } else if ahead {
+            (last, due_ns)
+        } else {
+            (own, due_ns.max(last.min(own.saturating_sub(lead))))
+        };
+        let successor_in_time = source_period_ns > 0 && due_ns + source_period_ns + slack <= target;
+        if successor_in_time {
+            (target, at.max(target.saturating_sub(lead)))
+        } else {
+            (target, at)
         }
     }
 
-    /// Vend the front frame (due at `front_due_ns`) a lead ahead of its aim, which is
-    /// never before its due time. `slot_after` is the latch clock's first slot after a
-    /// time; `take` pops the store.
+    /// Vend the front frame, due at `front_due_ns`, once its instant has come; until then
+    /// name the instant. `slot_after` is the latch clock's first slot after a time; `take`
+    /// pops the store.
     pub(crate) fn pick<T>(
         &mut self,
         now_ns: u64,
         period_ns: u64,
         front_due_ns: Option<u64>,
-        slot_after: impl FnOnce(u64) -> u64,
+        departure: Departure,
+        slot_after: impl Fn(u64) -> u64,
         take: impl FnOnce() -> Option<T>,
     ) -> Pick<T> {
         let Some(due) = front_due_ns else {
             return Pick::Empty;
         };
-        let target = self.target_ns(due, period_ns, slot_after);
-        let present = target.saturating_sub(self.lead_ns(period_ns));
-        if now_ns < present {
-            return Pick::At(present);
+        let (target, at) = self.plan(now_ns, period_ns, due, departure, &slot_after);
+        if now_ns < at {
+            return Pick::At(at);
         }
         match take() {
             Some(frame) => {
-                self.last_slot_ns = target;
+                let lead = self.lead_ns(period_ns);
+                // Latency, out later than a lead before its aim: booked at the latch it can
+                // still make, so a late frame is no evidence against the lead.
+                let late = matches!(departure, Departure::Early { .. })
+                    && now_ns + lead > target + period_ns / 8;
+                self.last_slot_ns = if late {
+                    slot_after(now_ns + lead - 1)
+                } else {
+                    target
+                };
                 Pick::Vend(frame)
             }
             None => Pick::Empty,
@@ -134,6 +206,34 @@ mod tests {
         (t / PERIOD + 1) * PERIOD
     }
 
+    /// Latency, the present before still in flight.
+    const IN_FLIGHT: Departure = Departure::Early {
+        in_flight: 1,
+        source_period_ns: 0,
+    };
+
+    /// A frame overdue past the clock's newest stamp is still aimed at a latch.
+    #[test]
+    fn an_overdue_latency_frame_is_aimed_on_the_grid() {
+        let mut s = SlotPick::default();
+        // `LatchClock::next_slot_after` with its newest stamp at 31 ms: off the grid before it.
+        let clock = |t: u64| {
+            if t < 31 * MS {
+                t + PERIOD
+            } else {
+                slot_after(t)
+            }
+        };
+        let on_glass = Departure::Early {
+            in_flight: 0,
+            source_period_ns: 0,
+        };
+        let now = 31 * MS + 600_000;
+        let got = s.pick(now, PERIOD, Some(22 * MS), on_glass, clock, || Some(0u8));
+        assert!(vended(got).is_some());
+        assert_eq!(s.last_target_ns(), 40 * MS, "the latch it can still make");
+    }
+
     fn vended<T>(p: Pick<T>) -> Option<T> {
         match p {
             Pick::Vend(f) => Some(f),
@@ -165,7 +265,14 @@ mod tests {
             (40, None, None),
         ] {
             let front = store.front().copied();
-            let got = s.pick(now * MS, PERIOD, front, slot_after, || store.pop_front());
+            let got = s.pick(
+                now * MS,
+                PERIOD,
+                front,
+                Departure::AtLead,
+                slot_after,
+                || store.pop_front(),
+            );
             let (got_at, got) = match got {
                 Pick::Vend(f) => (None, Some(f)),
                 Pick::At(t) => (Some(t), None),
@@ -184,11 +291,14 @@ mod tests {
         assert_eq!(s.lead_ns(PERIOD), PERIOD / 2, "half a period to start with");
         let mut store: VecDeque<u64> = [12 * MS, 13 * MS, 45 * MS].into();
         let mut pick = |s: &mut SlotPick, now: u64| {
-            vended(
-                s.pick(now * MS, PERIOD, store.front().copied(), slot_after, || {
-                    store.pop_front()
-                }),
-            )
+            vended(s.pick(
+                now * MS,
+                PERIOD,
+                store.front().copied(),
+                Departure::AtLead,
+                slot_after,
+                || store.pop_front(),
+            ))
         };
         assert_eq!(pick(&mut s, 15), Some(12 * MS));
         assert_eq!(
@@ -209,6 +319,175 @@ mod tests {
             50 * MS,
             "due 45 + 5 = 50; exactly on a latch counts"
         );
+    }
+
+    /// The clock re-anchors on every stamp, so the same latch reckoned a second time sits
+    /// a few microseconds off. It is still the taken slot.
+    #[test]
+    fn a_latch_reckoned_twice_is_one_slot() {
+        let mut s = SlotPick::default();
+        let first = s.pick(
+            15 * MS,
+            PERIOD,
+            Some(12 * MS),
+            IN_FLIGHT,
+            slot_after,
+            || Some(0u8),
+        );
+        assert!(vended(first).is_some());
+        assert_eq!(s.last_target_ns(), 20 * MS);
+        let shifted = |t: u64| slot_after(t) + 20_000;
+        let second = s.pick(15 * MS, PERIOD, Some(15 * MS), IN_FLIGHT, shifted, || {
+            None::<u8>
+        });
+        assert_eq!(
+            at(second),
+            Some(20 * MS),
+            "the slot after, not the taken one: it waits for that latch to pass"
+        );
+    }
+
+    /// The latency departure, by the table. The present before each row's frame is aimed
+    /// at the latch at 20 ms; `in_flight` counts unshown presents, `source` is the stream's frame
+    /// interval. `Out(aim)`: the frame goes out now, booked at that latch.
+    #[test]
+    fn latency_sends_a_frame_as_early_as_the_present_before_it_allows() {
+        #[derive(Debug, PartialEq)]
+        enum Want {
+            At(u64),
+            Out(u64),
+        }
+        use Want::{At, Out};
+        const US: u64 = 1_000;
+        // (name, due, now, in_flight, source, want), times in µs
+        let table: &[(&str, u64, u64, usize, u64, Want)] = &[
+            (
+                "on glass: at its due time",
+                22_000,
+                21_000,
+                0,
+                0,
+                At(22_000),
+            ),
+            (
+                "on glass: out, aimed a lead past due",
+                22_000,
+                22_000,
+                0,
+                0,
+                Out(30_000),
+            ),
+            (
+                "in flight, its latch passed: out",
+                22_000,
+                22_000,
+                1,
+                0,
+                Out(30_000),
+            ),
+            (
+                "in flight: waits for that latch",
+                17_000,
+                17_000,
+                1,
+                0,
+                At(20_000),
+            ),
+            (
+                "in flight: out once that latch passed",
+                17_000,
+                20_000,
+                1,
+                0,
+                Out(30_000),
+            ),
+            (
+                "a frame ahead: takes that latch",
+                13_000,
+                13_000,
+                1,
+                0,
+                Out(20_000),
+            ),
+            (
+                "too late to take it: waits",
+                13_000,
+                14_500,
+                1,
+                0,
+                At(20_000),
+            ),
+            (
+                "early by jitter: keeps its own slot",
+                14_000,
+                14_000,
+                1,
+                0,
+                At(20_000),
+            ),
+            (
+                "successor in time: waits a lead short",
+                16_000,
+                16_000,
+                0,
+                5_000,
+                At(25_000),
+            ),
+            (
+                "stream at the panel rate: out",
+                16_000,
+                16_000,
+                0,
+                10_000,
+                Out(30_000),
+            ),
+            (
+                "two in flight: waits for one to resolve",
+                22_000,
+                22_000,
+                2,
+                0,
+                At(32_000),
+            ),
+            (
+                "late: booked at the latch it can make",
+                12_000,
+                19_000,
+                0,
+                0,
+                Out(30_000),
+            ),
+        ];
+        for (name, due, now, in_flight, source, want) in table {
+            let mut s = SlotPick::default();
+            let on_glass = Departure::Early {
+                in_flight: 0,
+                source_period_ns: 0,
+            };
+            let before = s.pick(12 * MS, PERIOD, Some(12 * MS), on_glass, slot_after, || {
+                Some(0u8)
+            });
+            assert!(vended(before).is_some());
+            assert_eq!(s.last_target_ns(), 20 * MS);
+            let departure = Departure::Early {
+                in_flight: *in_flight,
+                source_period_ns: source * US,
+            };
+            let picked = s.pick(
+                now * US,
+                PERIOD,
+                Some(due * US),
+                departure,
+                slot_after,
+                || Some(1u8),
+            );
+            let got = match picked {
+                Pick::At(t) => At(t / US),
+                Pick::Vend(_) => Out(s.last_target_ns() / US),
+                Pick::Empty => panic!("{name}: nothing picked"),
+            };
+            assert_eq!(&got, want, "{name}");
+        }
     }
 
     /// Misses widen the margin a step per window up to the cap; early landings narrow it
@@ -250,9 +529,14 @@ mod tests {
         for retry in 0..3u64 {
             let mark = s.last_target_ns();
             let now = 15 * MS + retry * 200_000;
-            let got = vended(s.pick(now, PERIOD, store.front().copied(), slot_after, || {
-                store.pop_front()
-            }));
+            let got = vended(s.pick(
+                now,
+                PERIOD,
+                store.front().copied(),
+                Departure::AtLead,
+                slot_after,
+                || store.pop_front(),
+            ));
             assert_eq!(got, Some(12 * MS), "retry {retry} vends the frame");
             assert_eq!(
                 s.last_target_ns(),
@@ -263,7 +547,14 @@ mod tests {
             s.rewind(mark);
         }
         assert_eq!(
-            at(s.pick(14 * MS, PERIOD, Some(12 * MS), slot_after, || None::<u64>)),
+            at(s.pick(
+                14 * MS,
+                PERIOD,
+                Some(12 * MS),
+                Departure::AtLead,
+                slot_after,
+                || None::<u64>
+            )),
             Some(15 * MS),
             "rewound, the frame still goes out at 15"
         );
