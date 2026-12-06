@@ -68,15 +68,16 @@ class MouseSideKeyTest {
         assertFalse("already Esc", isEscAsBack(KeyEvent.KEYCODE_ESCAPE, 1, false, false, false))
     }
 
-    /** [TakenBack]: the ring skips a Back key the stream took for its whole hold, then no longer. */
+    /** [TakenBack]: the ring skips the one system Back a press the stream took raises, then no more. */
     @Test
-    fun aTakenBackSkipsTheRingUntilItsUp() {
+    fun aTakenBackSkipsTheRingOnceForItsPress() {
         val b = TakenBack()
         assertFalse("nothing taken", b.skips(now = 10_000))
         b.key(down = true, repeat = 0, taken = true)
-        assertTrue("a long hold", b.skips(now = 60_000))
         b.key(down = true, repeat = 1, taken = false)
-        assertTrue("a repeat the stream left, after the ring closed", b.skips(now = 60_000))
+        assertTrue("its Back, after a long hold", b.skips(now = 60_000))
+        assertFalse("one Back per press, its UP seen or not", b.skips(now = 60_000))
+        b.key(down = true, repeat = 0, taken = true)
         b.key(down = false, repeat = 0, taken = true)
         assertFalse("after its UP", b.skips(now = 60_000))
         b.key(down = true, repeat = 0, taken = true)

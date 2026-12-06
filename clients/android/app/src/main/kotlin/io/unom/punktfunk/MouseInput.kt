@@ -72,7 +72,7 @@ fun isEscAsBack(keyCode: Int, scanCode: Int, fallback: Boolean, pad: Boolean, tv
 /**
  * The Back keys the stream took, so the ring's BackHandler skips the system Back each one raises.
  * On Android 16 the window runs that handler on a Back key's UP before any view sees the UP, so a
- * Back key taken on its first DOWN counts until the stream sees its UP, however long the hold.
+ * Back key taken on its first DOWN skips the one system Back its press raises, however long the hold.
  * From Android 17 a Back key reaches the stream only through [KeyCaptureService], and a key the
  * stream takes there never reaches the window. From Android 16 a mouse's Back button also raises
  * a system Back right after its edge, so an edge sent as X1 counts for [BACK_ECHO_MS]. One Back
@@ -105,8 +105,10 @@ class TakenBack {
         held = false
     }
 
-    /** Whether a system Back now comes from a Back key or edge the stream took. */
-    fun skips(now: Long = SystemClock.uptimeMillis()): Boolean = held || now - edgeAt < BACK_ECHO_MS
+    /** Whether a system Back now comes from a Back key or edge the stream took. A skip uses up the
+     *  held press, so a press whose UP never reaches the stream skips one system Back at most. */
+    fun skips(now: Long = SystemClock.uptimeMillis()): Boolean =
+        held.also { held = false } || now - edgeAt < BACK_ECHO_MS
 }
 
 /**
