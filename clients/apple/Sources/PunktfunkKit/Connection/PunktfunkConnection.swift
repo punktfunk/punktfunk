@@ -1687,14 +1687,25 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// `requestMode` shown at `view`, the size the picture is shown at when smaller
     /// (`RenderScale.view`). nil asks for the mode itself and clears a view the host keeps.
     /// `exactMilliHz` is `refreshHz` to the millihertz, for a screen whose rate is a fraction.
+    /// `sizeMM` is the size the picture then has on the glass, for one that changed size or
+    /// moved to another screen: the host scales its desktop for it. Zero is glass of no known
+    /// size, and nil a picture as large as before.
     public func requestMode(
         width: UInt32, height: UInt32, refreshHz: UInt32,
-        view: (width: UInt32, height: UInt32)?, exactMilliHz: UInt32? = nil
+        view: (width: UInt32, height: UInt32)?, exactMilliHz: UInt32? = nil,
+        sizeMM: (width: UInt16, height: UInt16)? = nil
     ) {
         withLiveHandle(or: ()) { h in
-            _ = punktfunk_connection_request_mode_exact(
-                h, width, height, exactMilliHz ?? exactRate(refreshHz, live: h), false,
-                view?.width ?? 0, view?.height ?? 0)
+            let mhz = exactMilliHz ?? exactRate(refreshHz, live: h)
+            let shown = (width: view?.width ?? 0, height: view?.height ?? 0)
+            guard let sizeMM else {
+                _ = punktfunk_connection_request_mode_exact(
+                    h, width, height, mhz, false, shown.width, shown.height)
+                return
+            }
+            _ = punktfunk_connection_request_mode_sized(
+                h, width, height, mhz, false, shown.width, shown.height,
+                sizeMM.width, sizeMM.height)
         }
     }
 

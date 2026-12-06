@@ -91,17 +91,14 @@ pub(crate) fn shown_px(
 }
 
 /// The size `mode` has on the glass in millimetres, width then height, as `fit` places it
-/// over `shown` pixels of a `desktop`-pixel display whose panel measures `panel`. Under
-/// `match_window` the mode follows the window, so it is the whole panel: the host keeps one
-/// size for the session, and the panel's is right at full screen and never too small. `None`
-/// for a panel outside 40–1000 pixels per inch, which only a wrong size gives.
+/// over `shown` pixels of a `desktop`-pixel display whose panel measures `panel`. `None` for
+/// a panel outside 40–1000 pixels per inch, which only a wrong size gives.
 pub(crate) fn picture_mm(
     mode: (u32, u32),
     shown: (u32, u32),
     desktop: (u32, u32),
     panel: (u32, u32),
     fit: punktfunk_core::video_fit::VideoFit,
-    match_window: bool,
 ) -> Option<(u16, u16)> {
     // A rotated desktop turns the panel with it.
     let (pw, ph) = if (desktop.0 >= desktop.1) == (panel.0 >= panel.1) {
@@ -114,9 +111,6 @@ pub(crate) fn picture_mm(
     };
     if !(dense(desktop.0, pw) && dense(desktop.1, ph)) {
         return None;
-    }
-    if match_window {
-        return Some((u16::try_from(pw).ok()?, u16::try_from(ph).ok()?));
     }
     let p = punktfunk_core::video_fit::place(fit, shown, mode);
     if p.is_empty() {
@@ -156,10 +150,7 @@ mod tests {
     #[test]
     fn a_picture_filling_the_screen_is_the_panel() {
         let mm = edid_size_mm(&edid(60, 34, "DELL U2720Q")).unwrap();
-        assert_eq!(
-            picture_mm(K4, K4, K4, mm, VideoFit::Fit, false),
-            Some((600, 340))
-        );
+        assert_eq!(picture_mm(K4, K4, K4, mm, VideoFit::Fit), Some((600, 340)));
     }
 
     /// X11 and Wayland apply a size or fullscreen later, so the window still reads its old size.
@@ -175,39 +166,37 @@ mod tests {
     /// Fewer pixels over the same glass: the size holds at every mode.
     #[test]
     fn render_scale_keeps_the_size() {
-        let mm = picture_mm((1920, 1080), K4, K4, PANEL, VideoFit::Fit, false);
+        let mm = picture_mm((1920, 1080), K4, K4, PANEL, VideoFit::Fit);
         assert_eq!(mm, Some((600, 340)));
     }
 
     #[test]
     fn a_window_is_only_the_glass_it_covers() {
         // 1080p one to one on a 4K panel is a quarter of it; letterboxed, the bars are left out.
-        let quarter = picture_mm((1920, 1080), (1920, 1080), K4, PANEL, VideoFit::Fit, false);
+        let quarter = picture_mm((1920, 1080), (1920, 1080), K4, PANEL, VideoFit::Fit);
         assert_eq!(quarter, Some((300, 170)));
         let deck = (1280, 800);
-        let bars = picture_mm((1920, 1080), deck, deck, (150, 90), VideoFit::Fit, false);
+        let bars = picture_mm((1920, 1080), deck, deck, (150, 90), VideoFit::Fit);
         assert_eq!(bars, Some((150, 81)));
     }
 
-    /// Match-window resizes the mode in place and the host's display keeps its size, so the
-    /// size is the panel's whatever the window is now.
+    /// A window whose mode follows it is the glass it covers, at any render scale.
     #[test]
-    fn match_window_is_the_whole_panel() {
+    fn a_mode_that_follows_the_window_is_the_windows_size() {
         let small = (1280, 720);
+        let third = Some((200, 113));
+        assert_eq!(picture_mm(small, small, K4, PANEL, VideoFit::Fit), third);
         assert_eq!(
-            picture_mm(small, small, K4, PANEL, VideoFit::Fit, true),
-            Some((600, 340))
+            picture_mm((640, 360), small, K4, PANEL, VideoFit::Fit),
+            third
         );
-        assert_eq!(
-            picture_mm(small, (0, 0), K4, PANEL, VideoFit::Fit, true),
-            Some((600, 340))
-        );
+        assert_eq!(picture_mm(small, (0, 0), K4, PANEL, VideoFit::Fit), None);
     }
 
     #[test]
     fn a_portrait_panel_turned_landscape_swaps_its_sides() {
         let deck = (1280, 800);
-        let mm = picture_mm(deck, deck, deck, (90, 150), VideoFit::Fit, false);
+        let mm = picture_mm(deck, deck, deck, (90, 150), VideoFit::Fit);
         assert_eq!(mm, Some((150, 90)));
     }
 
@@ -225,13 +214,9 @@ mod tests {
         assert_eq!(edid_size_mm(&[0; 128]), None, "no EDID header");
         assert_eq!(edid_size_mm(&[]), None);
         for wrong in [(10, 10), (5000, 3000), (0, 340)] {
-            assert_eq!(picture_mm(K4, K4, K4, wrong, VideoFit::Fit, false), None);
-            assert_eq!(picture_mm(K4, K4, K4, wrong, VideoFit::Fit, true), None);
+            assert_eq!(picture_mm(K4, K4, K4, wrong, VideoFit::Fit), None);
         }
-        assert_eq!(
-            picture_mm(K4, (0, 0), K4, PANEL, VideoFit::Fit, false),
-            None
-        );
+        assert_eq!(picture_mm(K4, (0, 0), K4, PANEL, VideoFit::Fit), None);
     }
 
     #[test]

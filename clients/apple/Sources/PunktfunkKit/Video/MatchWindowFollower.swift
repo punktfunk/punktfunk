@@ -98,6 +98,11 @@ public final class MatchWindowFollower {
     /// can run at different rates, and a session streaming the native rate follows the screen.
     public var refreshHz: (() -> UInt32?)?
 
+    /// The size the picture has on the glass once it shows a mode, in millimetres, zero for
+    /// glass of no known size. A resized window is another size, and the host scales its
+    /// desktop for it. Unset, a request names no size.
+    public var sizeMM: ((_ width: UInt32, _ height: UInt32) -> (width: UInt16, height: UInt16))?
+
     public init(
         connection: PunktfunkConnection,
         enabled: Bool,
@@ -198,7 +203,7 @@ public final class MatchWindowFollower {
         // Match window follows size. The rate rides along only where the screen sets it.
         connection.requestMode(
             width: req.width, height: req.height, refreshHz: refreshHz?() ?? mode.refreshHz,
-            view: view)
+            view: view, sizeMM: sizeMM?(req.width, req.height))
         lastRequested = req
         liveView = view
         lastRequestAt = ProcessInfo.processInfo.systemUptime

@@ -48,7 +48,7 @@ pub(super) fn client_screens(
         // The screen's window covers its whole display.
         let full = (native.width, native.height);
         let panel_mm = super::display_panel_mm(&d).and_then(|panel| {
-            crate::display_size::picture_mm((own.width, own.height), full, full, panel, fit, false)
+            crate::display_size::picture_mm((own.width, own.height), full, full, panel, fit)
         });
         out.push((
             Screen {

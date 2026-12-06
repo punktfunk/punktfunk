@@ -288,8 +288,6 @@ pub(crate) struct Display {
     max: (u32, u32),
     /// Every mode it takes is HDR.
     hdr: bool,
-    /// The panel it declares: what each mode's pixels to a point follow.
-    mm: Option<(u16, u16)>,
 }
 
 // SAFETY: `Display` owns its object alone and reaches it only through borrows the caller
@@ -313,12 +311,11 @@ impl Display {
                 id,
                 max: (spec.width, spec.height),
                 hdr: spec.hdr && hdr_modes(),
-                mm: spec.mm,
             };
             if id == 0 {
                 bail!("the virtual display has no display id");
             }
-            if !display.apply(spec.width, spec.height, spec.refresh_hz)? {
+            if !display.apply(spec.width, spec.height, spec.refresh_hz, spec.mm)? {
                 bail!("the virtual display refused its first mode");
             }
             Ok(display)
@@ -335,15 +332,22 @@ impl Display {
 
     /// Set the display's one mode, HDR on an HDR display: `false` when CoreGraphics refuses it,
     /// or when the mode is past `max`, which macOS refuses by dropping the display to 1x1. A
-    /// SkyLight mode draws [`crate::panel_scale::backing_for_panel`] pixels to a point; a
-    /// CoreGraphics one draws one. One mode only: CoreGraphics lists of two aborted the
-    /// WindowServer, ending the desktop session (macOS 27.2).
-    pub(crate) fn apply(&self, width: u32, height: u32, refresh_hz: f64) -> Result<bool> {
+    /// SkyLight mode draws [`crate::panel_scale::backing_for_panel`] pixels to a point for a
+    /// picture `mm` large on the client; a CoreGraphics one draws one. One mode only:
+    /// CoreGraphics lists of two aborted the WindowServer, ending the desktop session
+    /// (macOS 27.2).
+    pub(crate) fn apply(
+        &self,
+        width: u32,
+        height: u32,
+        refresh_hz: f64,
+        mm: Option<(u16, u16)>,
+    ) -> Result<bool> {
         let object = self.object.as_deref().context("the display is gone")?;
         if width > self.max.0 || height > self.max.1 {
             return Ok(false);
         }
-        let backing = crate::panel_scale::backing_for_panel((width, height), self.mm);
+        let backing = crate::panel_scale::backing_for_panel((width, height), mm);
         let points = (width / backing, height / backing);
         autoreleasepool(|_| match self.route {
             Route::SkyLight => {

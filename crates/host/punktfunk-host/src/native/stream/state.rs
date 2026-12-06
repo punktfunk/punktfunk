@@ -585,9 +585,15 @@ impl StreamState {
             .compositor
             .expect("the Virtual source resolves a compositor during the handshake");
         let mut plan = session_plan(&ctx, compositor);
-        let (cursor, vd_params) = display_request(&ctx, &plan, compositor);
+        let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor);
         let (streamed_wire, slice_wire) = wire_request(&ctx);
         let (intent, bitrate_kbps, adopted) = settle_mode(&ctx, &plan, prepared.is_some());
+        // A mode queued meanwhile brings the size its picture has on the glass.
+        if prepared.is_none()
+            && let Some(mm) = ctx.common.ends.display_mm.try_iter().last()
+        {
+            vd_params.display_mm = mm;
+        }
         let mut facts = session_facts(&ctx, streamed_wire);
         let (shared, fec) = shared_handles(&ctx);
         let c = ctx.common;
@@ -683,6 +689,7 @@ impl StreamState {
                 #[cfg(target_os = "linux")]
                 inj_session_tx: ctx.inj_session_tx,
                 reconfig: c.ends.reconfig,
+                display_mm: c.ends.display_mm,
                 keyframe: c.ends.keyframe,
                 rfi: c.ends.rfi,
                 bitrate_rx: c.ends.bitrate_rx,
@@ -1858,6 +1865,7 @@ mod tests {
             counters: Default::default(),
             ends: crate::native::wiring::StreamEnds {
                 reconfig,
+                display_mm: channel().1,
                 format_rx: channel().1,
                 format_result_tx: unbounded_channel().0,
                 keyframe: channel().1,

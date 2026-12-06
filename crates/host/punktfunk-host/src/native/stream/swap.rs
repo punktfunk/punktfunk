@@ -666,6 +666,7 @@ pub(super) mod tests {
                 #[cfg(target_os = "linux")]
                 inj_session_tx: None,
                 reconfig: std::sync::mpsc::channel().1,
+                display_mm: std::sync::mpsc::channel().1,
                 keyframe: std::sync::mpsc::channel().1,
                 rfi: std::sync::mpsc::channel().1,
                 bitrate_rx: std::sync::mpsc::channel().1,

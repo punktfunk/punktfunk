@@ -165,6 +165,30 @@ impl FieldValue for Option<(u32, u32)> {
     }
 }
 
+/// `width u16 ‖ height u16` millimetres as one 4-byte value: a zero side is
+/// [`DisplaySize::Unknown`], and [`DisplaySize::Kept`] is left out. A value of another length reads
+/// as kept, never an error.
+impl FieldValue for DisplaySize {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        let (w, h) = match *self {
+            DisplaySize::Kept => return f,
+            DisplaySize::Unknown => (0, 0),
+            DisplaySize::Mm(w, h) => (w, h),
+        };
+        f.bytes(tag, &[w.to_le_bytes(), h.to_le_bytes()].concat())
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        let Ok(b) = <[u8; 4]>::try_from(v) else {
+            return Ok(DisplaySize::Kept);
+        };
+        let mm = (
+            u16::from_le_bytes([b[0], b[1]]),
+            u16::from_le_bytes([b[2], b[3]]),
+        );
+        Ok(DisplaySize::changed(Some(mm)))
+    }
+}
+
 impl FieldValue for LaunchOutcomeKind {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.u8(tag, *self as u8)
@@ -254,8 +278,8 @@ v2_message!(Refused = reg::MSG_REFUSED,
     { 1 => code, 2 => reason, 3 => reason_id, 4 => reason_params },
     check |m| m.bounded());
 
-v2_message!(Reconfigure = reg::MSG_RECONFIGURE, { 1 => mode, 2 => exclude_codecs, 3 => view },
-    exact 4 => mode);
+v2_message!(Reconfigure = reg::MSG_RECONFIGURE,
+    { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm }, exact 4 => mode);
 v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
     { 1 => accepted, 2 => mode, 3 => exclude_codecs }, exact 4 => mode);
 v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps });
@@ -1072,16 +1096,19 @@ mod tests {
             mode,
             exclude_codecs: 0,
             view: None,
+            display_mm: DisplaySize::Kept,
         });
         round_trip(Reconfigure {
             mode,
             exclude_codecs: 0,
             view: Some((1920, 1080)),
+            display_mm: DisplaySize::Mm(286, 179),
         });
         round_trip(Reconfigure {
             mode,
             exclude_codecs: CODEC_HEVC | CODEC_AV1,
             view: None,
+            display_mm: DisplaySize::Unknown,
         });
         round_trip(Reconfigured {
             accepted: true,
@@ -1359,6 +1386,11 @@ mod tests {
         with_view[1] = 0x1B;
         with_view.extend([0x03, 0x08, 0x56, 0x05, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00]);
         assert_eq!(ask.encode_v2(), with_view);
+        ask.display_mm = DisplaySize::Mm(286, 179);
+        let mut with_size = with_view.clone();
+        with_size[1] = 0x21;
+        with_size.extend([0x05, 0x04, 0x1E, 0x01, 0xB3, 0x00]);
+        assert_eq!(ask.encode_v2(), with_size);
     }
 
     /// A view of another length or with a zero axis reads as no view, never a failed message.
@@ -1372,6 +1404,7 @@ mod tests {
                 mode,
                 exclude_codecs: 0,
                 view: None,
+                display_mm: DisplaySize::Kept,
             });
             round_trip(Reconfigured {
                 accepted: true,
@@ -1394,6 +1427,7 @@ mod tests {
                 mode,
                 exclude_codecs: 0,
                 view: None,
+                display_mm: DisplaySize::Kept,
             }
             .fields()
             .into_body()
@@ -1455,6 +1489,31 @@ mod tests {
         };
         assert_eq!(
             zero.fields().into_body(),
+            Reconfigure::default().fields().into_body()
+        );
+    }
+
+    /// A size with a zero side is glass of no known size; a value of another length, like no
+    /// value, keeps the size the host holds.
+    #[test]
+    fn a_size_on_glass_reads_as_kept_unknown_or_a_size() {
+        let read = |v: &[u8]| Reconfigure::from_body(&Fields::new().bytes(5, v).into_body());
+        let size = |v: &[u8]| read(v).unwrap().display_mm;
+        assert_eq!(size(&[0x1E, 1, 0xB3, 0]), DisplaySize::Mm(286, 179));
+        for unknown in [&[0, 0, 0, 0][..], &[0, 0, 0xB3, 0], &[0x1E, 1, 0, 0]] {
+            assert_eq!(size(unknown), DisplaySize::Unknown, "{unknown:?}");
+        }
+        for kept in [&[][..], &[1, 0], &[1; 8]] {
+            assert_eq!(size(kept), DisplaySize::Kept, "{kept:?}");
+        }
+        assert_eq!(Reconfigure::default().display_mm, DisplaySize::Kept);
+        let unknown = Reconfigure {
+            display_mm: DisplaySize::changed(Some((286, 0))),
+            ..Default::default()
+        };
+        assert_eq!(read(&[0; 4]).unwrap(), unknown);
+        assert_ne!(
+            unknown.fields().into_body(),
             Reconfigure::default().fields().into_body()
         );
     }

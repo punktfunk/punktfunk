@@ -261,7 +261,7 @@ impl VirtualDisplay for OwnScreen {
                     return Ok(output(screen, l.id, mode.millihz()));
                 }
                 let start = Instant::now();
-                match screen.change(mode) {
+                match screen.change(mode, self.mm) {
                     Ok(()) => {
                         tracing::info!(
                             display_id = l.id,
@@ -537,13 +537,13 @@ impl Screen {
         screen
     }
 
-    /// Change the display to `mode` where it stands, then mirror again each head the change
-    /// let go.
-    fn change(&self, mode: Mode) -> Result<()> {
+    /// Change the display to `mode` where it stands, for a picture `mm` large on the client,
+    /// then mirror again each head the change let go.
+    fn change(&self, mode: Mode, mm: Option<(u16, u16)>) -> Result<()> {
         let display = self.display.lock().unwrap_or_else(|e| e.into_inner());
         let display = display.as_ref().context("the display is gone")?;
         let (id, width, height) = (display.id(), mode.width, mode.height);
-        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0)? {
+        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, mm)? {
             bail!("the display refused {width}x{height}");
         }
         settle(SETTLE, "take the mode", || {
@@ -1145,9 +1145,10 @@ mod tests {
         assert!(live().is_empty());
     }
 
-    /// Makes a display for a 12.9-inch tablet, changes its mode in place twice, then makes one
-    /// for a 27-inch 1080p monitor: a dense mode draws two pixels to a point, the others one.
-    /// Needs the SkyLight route. Changes the desktop for a few seconds.
+    /// Makes a display for a 12.9-inch tablet, changes its mode in place, once for a smaller
+    /// picture on the same glass, then makes one for a 27-inch 1080p monitor: a dense mode
+    /// draws two pixels to a point, the others one. Needs the SkyLight route. Changes the
+    /// desktop for a few seconds.
     #[test]
     #[ignore = "adds a display to this Mac's desktop"]
     fn a_dense_panel_gets_two_pixels_to_a_point() {
@@ -1183,10 +1184,17 @@ mod tests {
         let (smaller, scale, points) = head(&mut tablet, 2048, 1536);
         assert_eq!(smaller.cg_display, first.cg_display, "changed in place");
         assert_eq!((scale, points), (2.0, (1024, 768)));
+        // A window of 1600x1200 on that glass is as dense as the glass: at the first size the
+        // same pixels read 1.
+        tablet.set_display_mm(Some((153, 115)));
+        let (window, scale, points) = head(&mut tablet, 1600, 1200);
+        assert_eq!(window.cg_display, first.cg_display, "changed in place");
+        assert_eq!((scale, points), (2.0, (800, 600)));
+        tablet.set_display_mm(Some((262, 197)));
         let (coarse, scale, points) = head(&mut tablet, 1366, 1024);
         assert_eq!(coarse.cg_display, first.cg_display, "changed in place");
         assert_eq!((scale, points), (1.0, (1366, 1024)));
-        drop((first, smaller, coarse));
+        drop((first, smaller, window, coarse));
         let (_desk, scale, points) = head(&mut own(Some((598, 336))), 1920, 1080);
         assert_eq!((scale, points), (1.0, (1920, 1080)));
     }
