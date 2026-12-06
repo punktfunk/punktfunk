@@ -118,6 +118,7 @@ pub(super) fn synthetic_stream(
                 pts_ns,
                 host_us: (now_ns().saturating_sub(pts_ns) / 1000).min(u32::MAX as u64) as u32,
                 stages: None,
+                ready_us: None,
             };
             let _ = tc.send_datagram(punktfunk_core::quic::encode_host_timing_datagram(&t));
         }

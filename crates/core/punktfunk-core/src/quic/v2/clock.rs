@@ -159,6 +159,7 @@ mod tests {
             pts_ns: now,
             host_us: 3,
             stages: None,
+            ready_us: None,
         });
         c.retime_datagram(&mut d);
         assert_eq!(decode_host_timing_datagram(&d).unwrap().pts_ns, a);

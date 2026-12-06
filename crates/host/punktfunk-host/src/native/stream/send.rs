@@ -266,11 +266,13 @@ impl PerfWindow {
 
 /// 0xCF, stamped against the same capture anchor the wire pts carries. On the driver, queue
 /// is its pool wait and encode its encode; the client's residual is hand-off, copy and seal.
+/// `ready_us` is Sunshine's span, `0` on a repeat.
 fn send_host_timing(
     tc: &crate::native::link::SessionLink,
     m: &AuMeta,
     stat: &PaceStat,
     host_us: u32,
+    ready_us: u32,
 ) {
     let t = punktfunk_core::quic::HostTiming {
         pts_ns: m.capture_ns,
@@ -280,6 +282,7 @@ fn send_host_timing(
             encode_us: m.encode_us,
             pace_us: stat.spread_us,
         }),
+        ready_us: Some(ready_us),
     };
     let _ = tc.send_datagram(punktfunk_core::quic::encode_host_timing_datagram(&t));
 }
@@ -663,6 +666,7 @@ impl SendLoop {
 
     /// One message off the encode loop, after the NACKs waiting: pace it out, account for it and
     /// hand its AU buffer back to `au_pool`. `false` when a send failed and the stream ends.
+    /// Taking it up is where Sunshine stamps its host latency: before seal, FEC and pacing.
     fn step(&mut self, send_msg: SendMsg) -> bool {
         while let Some((frame, shards)) = self.asks.take() {
             self.resend(frame, &shards);
@@ -680,6 +684,7 @@ impl SendLoop {
             }
             other => other,
         };
+        let taken_ns = now_ns();
         self.pace_next();
         // A new epoch and stream take effect at the AU that carries them, never mid-AU.
         let opens = match &send_msg {
@@ -729,7 +734,7 @@ impl SendLoop {
         };
         match outcome {
             Ok(None) => {}
-            Ok(Some((m, stat))) => self.sent(&m, &stat),
+            Ok(Some((m, stat))) => self.sent(&m, &stat, taken_ns),
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "send failed — stopping stream");
                 return false;
@@ -760,8 +765,9 @@ impl SendLoop {
     }
 
     /// An AU is on the wire: the bring-up mark, host timing, the spread EWMA, the windows and a
-    /// keyframe's departure, each the first screen's alone.
-    fn sent(&mut self, m: &AuMeta, stat: &PaceStat) {
+    /// keyframe's departure, each the first screen's alone. `taken_ns`: when the send thread took
+    /// up its last message.
+    fn sent(&mut self, m: &AuMeta, stat: &PaceStat, taken_ns: u64) {
         if m.stream != 0 {
             return;
         }
@@ -778,7 +784,12 @@ impl SendLoop {
         }
         let host_us = (now_ns().saturating_sub(m.capture_ns) / 1000).min(u32::MAX as u64) as u32;
         if let Some(tc) = self.timing_conn.as_ref().filter(|_| !probe) {
-            send_host_timing(tc, m, stat, host_us);
+            let ready_us = if m.repeat {
+                0
+            } else {
+                (taken_ns.saturating_sub(m.capture_ns) / 1000).clamp(1, u64::from(u32::MAX)) as u32
+            };
+            send_host_timing(tc, m, stat, host_us, ready_us);
         }
         // EWMA (3:1): a single AU's spread must not flip the split-arbiter verdict.
         let prev = self.send_spread_us.load(Ordering::Relaxed);

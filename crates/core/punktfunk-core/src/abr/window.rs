@@ -588,6 +588,7 @@ mod tests {
                 encode_us: host_ms * 1_000 - 5_000,
                 pace_us: 3_000,
             }),
+            ready_us: None,
         };
         let feed = |w: &mut WindowAccumulator, pts_ns, host_ms: i128| {
             w.on_shard_owd(pts_ns, (host_ms - 3 + 5) * 1_000_000);
@@ -642,6 +643,7 @@ mod tests {
 
         let unsplit = |pts_ns| HostTiming {
             stages: None,
+            ready_us: None,
             ..timing(pts_ns, 20)
         };
         let mut w = WindowAccumulator::new(0, true, now);
