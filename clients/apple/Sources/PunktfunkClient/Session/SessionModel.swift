@@ -496,7 +496,14 @@ final class SessionModel: ObservableObject {
         #else
         let showsScreens = false
         let screenAsk = ScreenAsk.none
+        #if os(iOS)
+        // The picture's size on this device's own screen. A monitor's is unknown.
+        let displayMM = DevicePanel.pictureSizeMM(
+            mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
+            matchWindow: effective.matchWindow, onExternal: ExternalDisplay.nativeMode != nil)
+        #else
         let displayMM: (width: UInt16, height: UInt16) = (0, 0)
+        #endif
         #endif
         // Main actor: a screen read. HDR is advertised only to a display that presents it.
         let displayHDR = NativeDisplay.presentsHDR
