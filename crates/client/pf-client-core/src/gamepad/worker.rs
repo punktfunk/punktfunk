@@ -1296,7 +1296,6 @@ impl Worker {
     }
 
     /// A forwarded slot or a menu pad holds a device open.
-    #[cfg(target_os = "linux")]
     pub(super) fn has_open_pad(&self) -> bool {
         !self.slots.is_empty() || !self.menu_open.is_empty()
     }

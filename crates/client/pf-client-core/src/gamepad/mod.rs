@@ -27,7 +27,6 @@ use punktfunk_core::input::gamepad as wire;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
-#[cfg(target_os = "linux")]
 use std::time::Duration;
 use worker::{run, Worker};
 
@@ -168,8 +167,8 @@ impl GamepadService {
 
     /// Caller-pumped variant: SDL grants one thread the event queue, so the session
     /// binary (video+events on its main thread) cannot use [`start`]. Feed every event
-    /// to [`GamepadPump::handle_event`] and [`GamepadPump::tick`] once per loop. On Linux
-    /// the worker still runs on a thread of its own ([`PadThread`]).
+    /// to [`GamepadPump::handle_event`] and [`GamepadPump::tick`] once per loop. The worker
+    /// still runs on a thread of its own ([`PadThread`]).
     ///
     /// The pump idles until [`GamepadPump::bind`] hands it the subsystem. What the service
     /// is told before then waits for the first tick after it.
@@ -192,7 +191,6 @@ impl GamepadService {
                 shortcut_rx,
             },
             GamepadPump {
-                #[cfg(target_os = "linux")]
                 pads: None,
                 worker: None,
                 seed: Some(seed),
@@ -365,28 +363,23 @@ impl GamepadService {
 /// of a pad: SDL holds its joystick lock through an update, and a caller reading a pad
 /// then would wait as long. The caller's event wait blocks until an event or its timeout.
 /// Pad events still land in the caller's queue; [`GamepadPump::handle_event`] hands them on.
-#[cfg(target_os = "linux")]
 struct PadThread {
     tx: Sender<PadMsg>,
     thread: std::thread::JoinHandle<(Parked, Receiver<Ctl>)>,
 }
 
-#[cfg(target_os = "linux")]
 enum PadMsg {
     Event(sdl3::event::Event),
     Stop,
 }
 
 /// The worker between threads: built on the caller's, run on the pad thread, handed back.
-#[cfg(target_os = "linux")]
 struct Parked(Worker);
 
 // SAFETY: SDL's joystick API is thread-safe behind its own lock, the sdl3 handles the worker
 // holds are counted atomically, and one thread at a time owns the worker.
-#[cfg(target_os = "linux")]
 unsafe impl Send for Parked {}
 
-#[cfg(target_os = "linux")]
 impl PadThread {
     const AUTO_UPDATE: &'static str = "SDL_AUTO_UPDATE_JOYSTICKS";
 
@@ -451,7 +444,6 @@ impl PadThread {
 /// no-op until [`Self::bind`].
 pub struct GamepadPump {
     /// Holds the worker and the control queue while it runs.
-    #[cfg(target_os = "linux")]
     pads: Option<PadThread>,
     worker: Option<Worker>,
     /// Builds the worker at [`Self::bind`].
@@ -467,7 +459,6 @@ impl GamepadPump {
         if let Some(seed) = self.seed.take() {
             set_valve_hidapi(false);
             let worker = seed(subsystem);
-            #[cfg(target_os = "linux")]
             if let Some(ctl) = self.ctl_rx.take() {
                 self.pads = PadThread::start(worker, ctl);
                 return;
@@ -477,7 +468,6 @@ impl GamepadPump {
     }
 
     pub fn handle_event(&mut self, event: sdl3::event::Event) {
-        #[cfg(target_os = "linux")]
         if let Some(pads) = &self.pads {
             let _ = pads.tx.send(PadMsg::Event(event));
             return;
@@ -507,7 +497,6 @@ impl GamepadPump {
     /// `Drop`, and `drain_ctl` would `unwrap` a poisoned lock during unwind.
     pub fn shutdown(&mut self) {
         // The worker comes back to drop on this thread, where SDL was started.
-        #[cfg(target_os = "linux")]
         if let Some((worker, ctl)) = self.pads.take().and_then(PadThread::stop) {
             self.worker = Some(worker);
             self.ctl_rx = Some(ctl);
