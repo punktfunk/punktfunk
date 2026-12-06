@@ -175,15 +175,17 @@ internal fun Settings.streamAsk(
 }
 
 /**
- * The vendor keys the caps line logs ([VideoDecoders.readVendorKeys]), read once per process off
- * the main thread. [readVendorKeysAtStart] starts it with the app; a connect waits for it before
- * the dial, since a box with one hardware decoder can't open the stream's while this holds one.
+ * The decoders' size limits ([VideoDecoders.readSizeLimits]), then the vendor keys the caps line
+ * logs ([VideoDecoders.readVendorKeys]), read once per process off the main thread.
+ * [readVendorKeysAtStart] starts it with the app; a connect waits for it before the dial, since a
+ * box with one hardware decoder can't open the stream's while this holds one.
  */
 private val vendorKeys = CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) {
+    VideoDecoders.readSizeLimits()
     VideoDecoders.readVendorKeys()
 }
 
-/** Starts the one vendor-key read, so a connect seldom waits for it. */
+/** Starts the one size-limit and vendor-key read, so composition and a connect seldom wait for it. */
 fun readVendorKeysAtStart() {
     vendorKeys.start()
 }
@@ -199,8 +201,16 @@ fun readVendorKeysAtStart() {
  */
 suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = null): Long {
     val settings = spec.settings.underHost(spec.overrides)
-    val (mode, view) = settings.streamAsk(settings.effectiveMode(context), spec.overrides) {
-        nativeDisplayMode(context, secondScreen = settings.secondScreen)
+    val base = settings.effectiveMode(context)
+    val (mode, view) = settings.streamAsk(base, spec.overrides) {
+        val panel = nativeDisplayMode(context, secondScreen = settings.secondScreen)
+        // Under Native or safe area a game's line count also stops at the decoder: the panel's
+        // height in the base's shape, fitted as the base is.
+        if (settings.width > 0 && settings.height > 0 || base.second <= 0) {
+            panel
+        } else {
+            settings.decodable(Triple(panel.second * base.first / base.second, panel.second, panel.third))
+        }
     }
     val (w, h, hz) = mode
     // The glass the picture lands on, read once: the host sizes its display from it.

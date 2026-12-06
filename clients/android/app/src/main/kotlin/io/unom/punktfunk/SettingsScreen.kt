@@ -906,13 +906,15 @@ private fun DisplaySettings(
     context: android.content.Context,
     onHdrWithoutHeadroom: () -> Unit,
 ) {
-    val (nw, nh, nhz) = nativeDisplayMode(context, secondScreen = s.secondScreen)
+    val nhz = nativeDisplayMode(context, secondScreen = s.secondScreen).third
+    // The native row and Custom's seed carry the size a connect asks for: within the decoder.
+    val (nw, nh, _) = s.copy(width = 0, height = 0).effectiveMode(context)
     // Native names the rate it asks for, fraction and all: "Native (59.94 Hz)".
     val nativeRate = hzLabel(nativeRefreshMilliHz(context, secondScreen = s.secondScreen))
     // The safe-area row carries its resolved size the same way the native row does. On a display with
     // no cutout this equals the native mode — the row stays, honestly showing that it changes nothing
     // here, rather than silently vanishing on some devices and not others.
-    val (sw, sh, _) = safeDisplayMode(context, secondScreen = s.secondScreen)
+    val (sw, sh, _) = s.copy(width = SAFE_AREA_MODE, height = SAFE_AREA_MODE).effectiveMode(context)
     // "Custom…" picked while the stored size is still a preset — keeps the size fields visible
     // until an edit actually makes it custom (or a preset is re-picked). Custom itself is detected
     // from the stored size, never flagged (see [isCustomResolution]), so nothing new persists.
@@ -939,8 +941,16 @@ private fun DisplaySettings(
                     selected = i == family,
                     onClick = {
                         customPicked = false
-                        val (w, h) = Resolutions.nearestIn(a, s.height)
-                        update(SettingsOverlay.FIELD_RESOLUTION, s.copy(width = w, height = h))
+                        // With Native or safe area stored, a device chip picks its own native row and
+                        // the shown family's chip keeps the row: both stay within the decoder.
+                        val size = when {
+                            s.width > 0 -> Resolutions.nearestIn(a, s.height)
+                            a.id == Resolutions.SCREEN -> 0 to 0
+                            a.id == Resolutions.SAFE_AREA -> SAFE_AREA_MODE to SAFE_AREA_MODE
+                            i == family -> null
+                            else -> Resolutions.nearestIn(a, s.height)
+                        }
+                        size?.let { (w, h) -> update(SettingsOverlay.FIELD_RESOLUTION, s.copy(width = w, height = h)) }
                     },
                     label = { Text(a.nameRes?.let { stringResource(it) } ?: a.id) },
                 )
