@@ -913,5 +913,6 @@
 	"notice_shared_screen": "Toast once at stream start when this device joins a screen another device opened (Play together).",
 	"notice_falling_behind": "Toast once per stream after five seconds of skipped frames. width, height = the stream's size in pixels.",
 	"notice_decoder_stuck": "Toast once per stream when the device's own video decoder stops answering. Only restarting the TV box, phone or tablet clears it.",
+	"notice_size_too_large": "Toast once per stream when the stream's size shows no picture: the device's video decoder refused it, or no hardware decoder on this device takes that size. width, height = the stream's size in pixels.",
 	"hosts_error_name_empty": "Toast when the host page's Name row is applied empty."
 }

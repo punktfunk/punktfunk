@@ -1293,6 +1293,7 @@
 	"notice_shared_screen": "Vous partagez cet écran. Sa taille a été définie par le premier appareil connecté.",
 	"notice_falling_behind": "Cet appareil n’arrive pas à suivre ce flux en {width}×{height}. Baissez la résolution ou la fréquence de rafraîchissement.",
 	"notice_decoder_stuck": "Le décodeur vidéo de cet appareil ne répond plus. Redémarrez l’appareil, puis relancez le streaming.",
+	"notice_size_too_large": "Cet appareil ne peut pas décoder un flux en {width}×{height}. Choisissez une résolution plus basse.",
 	"hosts_error_name_empty": "Saisissez un nom pour l’hôte.",
 	"dial_session_not_started": "La session n’a pas démarré. Consultez le journal du client."
 }

@@ -367,6 +367,29 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoDecode
     })
 }
 
+/// A working decoder outputs its first frame within half a second. The decode loop asks for a
+/// keyframe every 500 ms it owes output (`NO_OUTPUT_PATIENCE`), so five seconds is ten asks: a
+/// lost first keyframe is replaced well before this.
+const NO_PICTURE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `NativeBridge.nativeVideoNoPicture(handle)` — whether the stream's current mode has shown no
+/// picture ([`crate::stats::VideoStats::no_picture`] at `NO_PICTURE_AFTER`): `0` shown or too
+/// soon, `1` frames but no output, `2` every decoder configuration refused. `0` on a `0` handle.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoNoPicture(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+) -> jint {
+    jni_guard(crate::stats::PICTURE_SHOWN, || {
+        SESSIONS
+            .get(handle)
+            .map_or(crate::stats::PICTURE_SHOWN, |h| {
+                h.stats.no_picture(NO_PICTURE_AFTER)
+            })
+    })
+}
+
 /// `NativeBridge.nativeVideoDrain(handle, on)` — the background keep-alive's video drain.
 ///
 /// While the app is backgrounded the decode thread is down: its `Surface` was destroyed with the

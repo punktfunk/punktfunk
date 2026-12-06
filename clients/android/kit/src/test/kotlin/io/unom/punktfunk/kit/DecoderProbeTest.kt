@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * Pins [codecCaps], the rule behind the Hello's codec bits and 10-bit asks: a codec counts only
  * with a hardware decoder that fits the mode and, with 10-bit asked, decodes Main10. Also the
- * [DecoderSnapshot] a connect reads them and its flags from.
+ * [DecoderSnapshot] a connect reads them and its flags from, and the stream's [sizeNoticeDue].
  * Run: `./gradlew :kit:testDebugUnitTest -PskipRustBuild`.
  */
 class DecoderProbeTest {
@@ -86,6 +86,24 @@ class DecoderProbeTest {
         )
         assertEquals("c2.qti.hevc.decoder.low_latency", bestDecoder(list, api = 33)?.name)
         assertTrue(softwareByName("OMX.SEC.vp9.sw.dec") && !softwareByName("ARC.h264.decoder"))
+    }
+
+    /**
+     * The size notice for a stream whose decoder accepted it but shows no picture: it speaks only
+     * when no usable hardware decoder takes the size. A decoder that claims the size says nothing.
+     */
+    @Test
+    fun theSizeNoticeNeedsNoFittingHardwareDecoder() {
+        val phone = listOf(
+            DecoderFacts("c2.qti.hevc.decoder", hevc, hardware = true, fits = false),
+            DecoderFacts("c2.qti.hevc.decoder.secure", hevc, hardware = true),
+            // A software decoder that fits, under a name no block rule drops: only the hardware
+            // rule keeps it from counting.
+            DecoderFacts("OMX.vendor.hevc.decoder.sw", hevc, hardware = false),
+        )
+        assertTrue(sizeNoticeDue(phone, api = 36))
+        val fits = phone + DecoderFacts("c2.qti.hevc.decoder.low_latency", hevc, hardware = true)
+        assertFalse(sizeNoticeDue(fits, api = 36))
     }
 
     /**

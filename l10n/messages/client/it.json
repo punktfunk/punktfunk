@@ -1293,6 +1293,7 @@
 	"notice_shared_screen": "Stai condividendo questo schermo. Le sue dimensioni sono state impostate dal primo dispositivo connesso.",
 	"notice_falling_behind": "Questo dispositivo non riesce a stare al passo con questo streaming a {width}×{height}. Riduci la risoluzione o la frequenza di aggiornamento.",
 	"notice_decoder_stuck": "Il decoder video di questo dispositivo ha smesso di rispondere. Riavvia il dispositivo, poi avvia di nuovo lo streaming.",
+	"notice_size_too_large": "Questo dispositivo non riesce a decodificare uno streaming a {width}×{height}. Scegli una risoluzione più bassa.",
 	"hosts_error_name_empty": "Inserisci un nome per l’host.",
 	"dial_session_not_started": "La sessione non è partita. Controlla il log del client."
 }

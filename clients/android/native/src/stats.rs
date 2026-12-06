@@ -4,10 +4,45 @@
 //! forwards stamps in the shapes the decode paths hold them. Pure `std` plus the core, so it
 //! builds on the host workspace too.
 
+use punktfunk_core::config::Mode;
 use punktfunk_core::hud::Stats;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// What [`VideoStats::no_picture`] reads, for one stream mode: when the first stamp at it came,
+/// the presentation time (µs) of the first access unit fed at it, whether a decoder handed back a
+/// picture fed at it, and whether a bring-up at it found no codec that configures and starts.
+/// A stamp at another mode starts the record again.
+#[derive(Default)]
+struct PictureWatch {
+    mode: Mode,
+    since: Option<Instant>,
+    first_pts_us: Option<u64>,
+    decoded: bool,
+    refused: bool,
+}
+
+impl PictureWatch {
+    /// The record for `mode`, started again when the stream has moved to another mode.
+    fn at(&mut self, mode: Mode) -> &mut PictureWatch {
+        if self.since.is_none() || self.mode != mode {
+            *self = PictureWatch {
+                mode,
+                since: Some(Instant::now()),
+                ..Default::default()
+            };
+        }
+        self
+    }
+}
+
+/// [`VideoStats::no_picture`]: the stream's mode has shown a picture, or it is too soon to say.
+pub const PICTURE_SHOWN: i32 = 0;
+/// [`VideoStats::no_picture`]: frames have arrived at this mode for the wait, and none decoded.
+pub const PICTURE_NONE_DECODED: i32 = 1;
+/// [`VideoStats::no_picture`]: a bring-up at this mode found no codec that configures and starts.
+pub const PICTURE_REFUSED: i32 = 2;
 
 pub struct VideoStats {
     hud: Arc<Stats>,
@@ -22,6 +57,8 @@ pub struct VideoStats {
     sample: Mutex<Vec<f32>>,
     /// When the decode thread entered a codec call that has not returned; `None` between calls.
     codec_call: Mutex<Option<Instant>>,
+    /// For [`VideoStats::no_picture`]: the MediaCodec lane's record at the stream's current mode.
+    picture: Mutex<PictureWatch>,
 }
 
 /// A realtime stamp as the core takes it. A stamp that never happened reads 0.
@@ -64,6 +101,52 @@ impl VideoStats {
             coalesced: AtomicU64::new(0),
             sample: Mutex::new(Vec::new()),
             codec_call: Mutex::new(None),
+            picture: Mutex::new(PictureWatch::default()),
+        }
+    }
+
+    /// An access unit with presentation time `pts_us` reached the MediaCodec feeder while the
+    /// stream ran at `mode`.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_au(&self, mode: Mode, pts_us: u64) {
+        crate::session::lock_recover(&self.picture)
+            .at(mode)
+            .first_pts_us
+            .get_or_insert(pts_us);
+    }
+
+    /// A decoder handed back the picture with presentation time `pts_us` while the stream ran at
+    /// `mode`. It counts for `mode` only if it was fed at `mode`: a frame from before a switch can
+    /// leave the decoder after the switch.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_output(&self, mode: Mode, pts_us: u64) {
+        let mut watch = crate::session::lock_recover(&self.picture);
+        let watch = watch.at(mode);
+        if watch.first_pts_us.is_some_and(|first| pts_us >= first) {
+            watch.decoded = true;
+        }
+    }
+
+    /// A bring-up at `mode` found no codec that configures and starts.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_refused(&self, mode: Mode) {
+        crate::session::lock_recover(&self.picture).at(mode).refused = true;
+    }
+
+    /// Whether the stream's current mode has shown no picture: [`PICTURE_REFUSED`] once a
+    /// bring-up refused it, [`PICTURE_NONE_DECODED`] once frames have arrived at it for `after`
+    /// with no output, else [`PICTURE_SHOWN`]. A PyroWave session never stamps, so it reads
+    /// [`PICTURE_SHOWN`].
+    pub fn no_picture(&self, after: Duration) -> i32 {
+        let watch = crate::session::lock_recover(&self.picture);
+        if watch.decoded {
+            PICTURE_SHOWN
+        } else if watch.refused {
+            PICTURE_REFUSED
+        } else if watch.since.is_some_and(|t| t.elapsed() >= after) {
+            PICTURE_NONE_DECODED
+        } else {
+            PICTURE_SHOWN
         }
     }
 
@@ -197,5 +280,37 @@ mod tests {
         assert!(stats.codec_call(|| stats.codec_stuck(Duration::ZERO)));
         assert!(!stats.codec_call(|| stats.codec_stuck(Duration::from_secs(60))));
         assert!(!stats.codec_stuck(Duration::ZERO));
+    }
+
+    #[test]
+    fn no_picture_holds_per_mode_until_an_output() {
+        let stats = VideoStats::new(Arc::new(Stats::new(Arc::default())));
+        let fhd = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let wide = Mode { width: 2400, ..fhd };
+        let long = Duration::from_secs(60);
+        // Nothing arrived yet: no verdict.
+        assert_eq!(stats.no_picture(Duration::ZERO), PICTURE_SHOWN);
+        stats.note_au(fhd, 1_000);
+        assert_eq!(stats.no_picture(Duration::ZERO), PICTURE_NONE_DECODED);
+        assert_eq!(stats.no_picture(long), PICTURE_SHOWN);
+        stats.note_output(fhd, 1_000);
+        assert_eq!(stats.no_picture(Duration::ZERO), PICTURE_SHOWN);
+        // After a switch, a picture fed before it does not count for the new mode.
+        stats.note_au(wide, 3_000);
+        stats.note_output(wide, 2_000);
+        assert_eq!(stats.no_picture(Duration::ZERO), PICTURE_NONE_DECODED);
+        // A bring-up refused at the new mode is said at once.
+        stats.note_refused(wide);
+        assert_eq!(stats.no_picture(long), PICTURE_REFUSED);
+        // Back at a mode that decodes, the first picture fed there clears it.
+        stats.note_au(fhd, 5_000);
+        assert_eq!(stats.no_picture(long), PICTURE_SHOWN);
+        stats.note_output(fhd, 5_000);
+        assert_eq!(stats.no_picture(Duration::ZERO), PICTURE_SHOWN);
     }
 }
