@@ -271,10 +271,24 @@ pub(super) fn hud_mode_tick(
     st.shown_mode = Some(m);
 }
 
+/// The size `mode` has on `window`'s panel as `fit` places it over the window. `None` when the
+/// panel states no size or the display's mode is unknown.
+fn resized_picture_mm(
+    window: &sdl3::video::Window,
+    mode: (u32, u32),
+    fit: punktfunk_core::video_fit::VideoFit,
+) -> Option<(u16, u16)> {
+    let panel = window_panel_mm(window)?;
+    let desktop = super::shell::native_mode_of(window)?;
+    let desktop = (desktop.width, desktop.height);
+    crate::display_size::picture_mm(mode, window.size_in_pixels(), desktop, panel, fit, false)
+}
+
 /// Fire the debounced `Reconfigure` once [`resize_decision`] settles. Physical pixels × the
-/// render scale, with the view [`window_mode`] pairs with them. [`resize_decision`] owns the
-/// debounce, the spacing between requests (the accept ack round-trips in milliseconds, so the
-/// spacing also keeps ~one request outstanding), the clamp, and the once-per-ask rule.
+/// render scale, with the view [`window_mode`] pairs with them and the size the picture then
+/// has on the glass. [`resize_decision`] owns the debounce, the spacing between requests (the
+/// accept ack round-trips in milliseconds, so the spacing also keeps ~one request
+/// outstanding), the clamp, and the once-per-ask rule.
 pub(super) fn resize_tick(
     st: &mut StreamState,
     window: &mut sdl3::video::Window,
@@ -315,11 +329,16 @@ pub(super) fn resize_tick(
                 height: h,
                 ..m
             };
-            if c.request_mode_view(mode, view).is_err() {
+            // The mode follows the window, so the picture covers it.
+            let mm = resized_picture_mm(window, (w, h), st.params.video_fit);
+            let size = punktfunk_core::quic::DisplaySize::changed(mm);
+            if c.request_mode_sized(mode, Some(view.unwrap_or((w, h))), size)
+                .is_err()
+            {
                 tracing::warn!("mode-switch request dropped — control channel closed");
             }
-            // A redial asks for the connector's mode; the view rides beside it.
-            st.params.view = view;
+            // A redial asks for the connector's mode; the view and the size ride beside it.
+            (st.params.view, st.params.display_mm) = (view, mm);
             st.resize_requested = Some(((w, h), view));
             st.resize_sent_at = Some(Instant::now());
             // Scrim + spinner until a frame at this size lands: the live drag stays
@@ -834,7 +853,7 @@ impl Shell {
 
     /// The size `p.mode` has on the window's panel, as `p.video_fit` places it over the size
     /// the client asked for ([`crate::display_size::shown_px`]); the whole panel under
-    /// Match-window. The host keeps it for the session: a later resize or move sends none.
+    /// Match-window, where each resize sends the size its picture has ([`resize_tick`]).
     fn display_mm(&self, p: &SessionParams, asked: Option<(u32, u32)>) -> Option<(u16, u16)> {
         let panel = window_panel_mm(&self.window);
         let desktop = super::shell::native_mode_of(&self.window).unwrap_or(self.native);

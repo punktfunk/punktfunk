@@ -145,6 +145,37 @@ pub unsafe extern "C" fn punktfunk_connection_request_mode_exact(
     })
 }
 
+/// [`punktfunk_connection_request_mode_exact`] for a picture that changed size on the glass,
+/// as a resized window or one moved to another screen does. `width_mm` and `height_mm` are
+/// the size the picture has at this mode, in millimetres, measured as
+/// `PunktfunkConnectOpts.display_width_mm` is: the host scales its desktop for that size. `0`
+/// on either is glass of no known size, and the host forgets the size it holds. Another mode
+/// on the same glass keeps its size: [`punktfunk_connection_request_mode_exact`] asks for that.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_request_mode_sized(
+    c: *const PunktfunkConnection,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    keep_view: bool,
+    view_width: u32,
+    view_height: u32,
+    width_mm: u16,
+    height_mm: u16,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        let mode = punktfunk_core::config::Mode::exact(width, height, refresh_mhz);
+        let shown = (view_width > 0 && view_height > 0).then_some((view_width, view_height));
+        let view = (!keep_view).then(|| shown.unwrap_or((width, height)));
+        let size = punktfunk_core::quic::DisplaySize::changed(Some((width_mm, height_mm)));
+        status_of(c.inner.request_mode_sized(mode, view, size))
+    })
+}
+
 /// The decoder needs an IDR; infinite GOP sends none unasked. With a decoder reporting
 /// through `punktfunk_connection_recovery_*` the core arms the freeze and sends one ask per
 /// 100 ms window. Before the first report, and after a reset, the ask goes at once: throttle.

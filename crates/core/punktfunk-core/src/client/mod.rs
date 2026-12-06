@@ -1041,7 +1041,11 @@ impl NativeClient {
     /// to, so a rate change alone leaves its scale in place.
     pub fn request_mode(&self, mode: Mode) -> Result<()> {
         self.ctrl_tx
-            .try_send(CtrlRequest::Mode(mode, None))
+            .try_send(CtrlRequest::Mode(
+                mode,
+                None,
+                crate::quic::DisplaySize::Kept,
+            ))
             .map_err(|_| PunktfunkError::Closed)
     }
 
@@ -1050,7 +1054,29 @@ impl NativeClient {
     pub fn request_mode_view(&self, mode: Mode, view: Option<(u32, u32)>) -> Result<()> {
         let view = view.unwrap_or((mode.width, mode.height));
         self.ctrl_tx
-            .try_send(CtrlRequest::Mode(mode, Some(view)))
+            .try_send(CtrlRequest::Mode(
+                mode,
+                Some(view),
+                crate::quic::DisplaySize::Kept,
+            ))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// A mode switch for a picture that changed size on the glass, as a resized window or one
+    /// moved to another screen does. `display_mm` is the size it has at `mode`, measured as
+    /// [`ConnectParams::display_mm`] is, and the host scales its desktop for it. `view` is
+    /// [`Reconfigure::view`]: `None` keeps the host's view while the size stays, a view the
+    /// size of `mode` clears it. Another mode on the same glass is [`Self::request_mode`].
+    ///
+    /// [`Reconfigure::view`]: crate::quic::Reconfigure::view
+    pub fn request_mode_sized(
+        &self,
+        mode: Mode,
+        view: Option<(u32, u32)>,
+        display_mm: crate::quic::DisplaySize,
+    ) -> Result<()> {
+        self.ctrl_tx
+            .try_send(CtrlRequest::Mode(mode, view, display_mm))
             .map_err(|_| PunktfunkError::Closed)
     }
 

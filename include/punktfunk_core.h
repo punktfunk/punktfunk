@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 80
+#define PUNKTFUNK_ABI_VERSION 81
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4239,6 +4239,27 @@ PunktfunkStatus punktfunk_connection_request_mode_exact(const PunktfunkConnectio
                                                         bool keep_view,
                                                         uint32_t view_width,
                                                         uint32_t view_height);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_request_mode_exact`] for a picture that changed size on the glass,
+// as a resized window or one moved to another screen does. `width_mm` and `height_mm` are
+// the size the picture has at this mode, in millimetres, measured as
+// `PunktfunkConnectOpts.display_width_mm` is: the host scales its desktop for that size. `0`
+// on either is glass of no known size, and the host forgets the size it holds. Another mode
+// on the same glass keeps its size: [`punktfunk_connection_request_mode_exact`] asks for that.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_request_mode_sized(const PunktfunkConnection *c,
+                                                        uint32_t width,
+                                                        uint32_t height,
+                                                        uint32_t refresh_mhz,
+                                                        bool keep_view,
+                                                        uint32_t view_width,
+                                                        uint32_t view_height,
+                                                        uint16_t width_mm,
+                                                        uint16_t height_mm);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

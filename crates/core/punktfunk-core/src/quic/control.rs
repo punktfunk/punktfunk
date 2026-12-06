@@ -25,6 +25,42 @@ pub struct Reconfigure {
     /// view in force while the size stays, else encodes `mode`; a view the size of `mode`
     /// clears it.
     pub view: Option<(u32, u32)>,
+    /// What became of the size the picture has on the client's glass.
+    pub display_mm: DisplaySize,
+}
+
+/// What a mode request says of the size its picture has on the client's glass. The host
+/// scales its desktop for that size, so a picture that changed size or moved to another
+/// screen says so; another mode on the same glass does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplaySize {
+    /// The picture is as large as before: the host keeps the size the session holds.
+    #[default]
+    Kept,
+    /// The picture is on glass the client can't measure: the host forgets the size it holds.
+    Unknown,
+    /// The picture's size at the asked mode, in millimetres, width then height.
+    Mm(u16, u16),
+}
+
+impl DisplaySize {
+    /// A picture that changed size: `mm` when the client measured it, else unknown.
+    pub fn changed(mm: Option<(u16, u16)>) -> Self {
+        match mm {
+            Some((w, h)) if w > 0 && h > 0 => Self::Mm(w, h),
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The size the host holds from here on: `None` keeps the one it has, `Some(None)` is
+    /// no size.
+    pub fn held(self) -> Option<Option<(u16, u16)>> {
+        match self {
+            Self::Kept => None,
+            Self::Unknown => Some(None),
+            Self::Mm(w, h) => Some(Some((w, h))),
+        }
+    }
 }
 
 /// `host → client` answer to [`Reconfigure`]. `accepted = false`: request

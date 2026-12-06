@@ -97,6 +97,12 @@ int main(void) {
         fprintf(stderr, "FAIL: an exact-rate call on a null connection\n");
         return 1;
     }
+    /* And for the ask that names the picture's size on the glass. */
+    if (punktfunk_connection_request_mode_sized(NULL, 2048, 1152, 59940, true, 0, 0, 286, 179)
+        != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: punktfunk_connection_request_mode_sized on a null connection\n");
+        return 1;
+    }
     if (punktfunk_connection_request_screens_view(NULL, NULL, NULL, 0)
         != PUNKTFUNK_STATUS_NULL_POINTER) {
         fprintf(stderr, "FAIL: punktfunk_connection_request_screens_view on a null connection\n");

@@ -80,6 +80,8 @@ pub(super) struct LoopEnds {
     #[cfg(target_os = "linux")]
     pub(super) inj_session_tx: Option<std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>>,
     pub(super) reconfig: std::sync::mpsc::Receiver<crate::native::geometry::Intent>,
+    /// The size on glass of the newest ask on `reconfig` whose picture changed size.
+    pub(super) display_mm: std::sync::mpsc::Receiver<Option<(u16, u16)>>,
     pub(super) keyframe: std::sync::mpsc::Receiver<()>,
     pub(super) rfi: std::sync::mpsc::Receiver<(u32, u32)>,
     pub(super) bitrate_rx: std::sync::mpsc::Receiver<u32>,

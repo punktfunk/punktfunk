@@ -205,9 +205,14 @@ misbehaves afterwards, turn this off and replug it.
 Set scaling once while streaming and each device gets it back on the next connection.
 
 Windows and macOS hosts give the streamed screen the physical size the picture has on your device,
-so Windows starts it at the scale it picks for a monitor that size. With **Match window** on, that
-is the device's whole screen. A device that does not report its screen's size gets a screen sized
-at 96 DPI, which keeps a TV at its couch scale.
+so Windows starts it at the scale it picks for a monitor that size. A macOS host draws the screen
+at two pixels to a point, like a Retina display, where the picture is dense enough for it: on an
+iPad, or filling a 27-inch 4K monitor. A device that does not report its screen's size gets a
+screen sized at 96 DPI, which keeps a TV at its couch scale.
+
+With **Match window** on, the size is the device's whole screen at first. Once you resize the
+window, the host takes the size the picture has in it. A Windows host keeps the scale the
+screen already has.
 
 A Linux desktop takes a scale, not a size. A KDE Plasma, GNOME, niri, Hyprland or Sway host
 starts the streamed screen at the scale that fits your device's screen: 150% for a 27-inch 4K

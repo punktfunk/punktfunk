@@ -148,6 +148,10 @@ pub(crate) type ArrivalPoke = Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + 
 /// The control task's halves.
 pub(crate) struct ControlEnds {
     pub(crate) reconfig_tx: std::sync::mpsc::Sender<Intent>,
+    /// The size an accepted mode ask's picture has on the client's glass, in millimetres,
+    /// `None` for glass of no known size. Sent before the ask on `reconfig_tx`, and only for
+    /// an ask whose picture changed size.
+    pub(crate) display_mm_tx: std::sync::mpsc::Sender<Option<(u16, u16)>>,
     /// A codec ask the control task vetted; [`FormatOutcome`] comes back on `format_result_rx`.
     pub(crate) format_tx: std::sync::mpsc::Sender<crate::encode::Codec>,
     pub(crate) format_result_rx: tokio::sync::mpsc::UnboundedReceiver<FormatOutcome>,
@@ -174,6 +178,8 @@ pub(crate) struct ControlEnds {
 /// The stream thread's halves.
 pub(crate) struct StreamEnds {
     pub(crate) reconfig: std::sync::mpsc::Receiver<Intent>,
+    /// [`ControlEnds::display_mm_tx`]: the newest is the size of the newest ask on `reconfig`.
+    pub(crate) display_mm: std::sync::mpsc::Receiver<Option<(u16, u16)>>,
     pub(crate) format_rx: std::sync::mpsc::Receiver<crate::encode::Codec>,
     pub(crate) format_result_tx: tokio::sync::mpsc::UnboundedSender<FormatOutcome>,
     pub(crate) keyframe: std::sync::mpsc::Receiver<()>,
@@ -226,6 +232,7 @@ impl SessionWiring {
         ports: crate::send_pacing::Ports,
     ) -> SessionWiring {
         let (reconfig_tx, reconfig) = std::sync::mpsc::channel();
+        let (display_mm_tx, display_mm) = std::sync::mpsc::channel();
         let (format_tx, format_rx) = std::sync::mpsc::channel();
         let (format_result_tx, format_result_rx) = tokio::sync::mpsc::unbounded_channel();
         let (keyframe_tx, keyframe) = std::sync::mpsc::channel();
@@ -250,6 +257,7 @@ impl SessionWiring {
         SessionWiring {
             control: ControlEnds {
                 reconfig_tx,
+                display_mm_tx,
                 format_tx,
                 format_result_rx,
                 keyframe_tx,
@@ -268,6 +276,7 @@ impl SessionWiring {
             },
             stream: StreamEnds {
                 reconfig,
+                display_mm,
                 format_rx,
                 format_result_tx,
                 keyframe,
