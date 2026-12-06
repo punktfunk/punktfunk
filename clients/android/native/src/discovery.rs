@@ -20,8 +20,9 @@ use std::sync::Mutex;
 /// Field separator inside one serialized record (ASCII Unit Separator — never in a field value).
 const FIELD_SEP: char = '\u{1f}';
 
-/// One host for Kotlin: `key␟name␟addr␟port␟fp␟pair␟mac␟os␟mgmt` (`␟` = [`FIELD_SEP`]). `mac`
-/// is comma-joined; `mgmt` is `0` when the host advertised none, and Kotlin then uses 47990.
+/// One host for Kotlin: `key␟name␟addr␟port␟fp␟pair␟mac␟os␟mgmt␟pq` (`␟` = [`FIELD_SEP`]).
+/// `mac` is comma-joined; `mgmt` is `0` when the host advertised none, and Kotlin then uses
+/// 47990. `pq` is the host's ML-DSA-87 fingerprint, empty from an older host.
 /// Records are newline-joined in a poll snapshot. New fields append (the Kotlin parser tolerates
 /// both arities), never reorder.
 ///
@@ -33,7 +34,7 @@ fn encode(h: &DiscoveredHost) -> String {
         s.replace(['\n', '\r', FIELD_SEP], "")
     }
     format!(
-        "{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}",
+        "{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}{FIELD_SEP}{}",
         clean(&h.key),
         clean(&h.name),
         clean(&h.addr),
@@ -43,6 +44,7 @@ fn encode(h: &DiscoveredHost) -> String {
         clean(&h.mac.join(",")),
         clean(&h.os),
         h.mgmt_port.unwrap_or(0),
+        clean(&h.pq_hex),
     )
 }
 
@@ -154,7 +156,7 @@ mod tests {
             addr: "192.168.1.70".into(),
             port: 9777,
             fp_hex: "ab".repeat(32),
-            pq_hex: String::new(),
+            pq_hex: "cd".repeat(32),
             pair: "required".into(),
             mgmt_port: Some(47991),
             mac: vec!["aa:bb:cc:dd:ee:ff".into(), "11:22:33:44:55:66".into()],
@@ -167,7 +169,7 @@ mod tests {
     fn encode_round_trips_all_fields_with_unit_separator() {
         let encoded = encode(&host());
         let fields: Vec<&str> = encoded.split(FIELD_SEP).collect();
-        assert_eq!(fields.len(), 9);
+        assert_eq!(fields.len(), 10);
         assert_eq!(fields[0], "host-123");
         assert_eq!(fields[1], "home-worker-2");
         assert_eq!(fields[2], "192.168.1.70");
@@ -179,6 +181,7 @@ mod tests {
         // A NON-default port on purpose: the whole point of carrying this field is the host that
         // moved off 47990, so a test pinned to the default would pass against a hardcoded value.
         assert_eq!(fields[8], "47991");
+        assert_eq!(fields[9], "cd".repeat(32));
         assert!(
             !encoded.contains('\n'),
             "a record must never contain the record separator"
@@ -194,7 +197,7 @@ mod tests {
     #[test]
     fn encode_strips_injected_separators_from_a_hostile_advert() {
         // A rogue advert could carry framing bytes in its instance label / TXT; encode must strip
-        // them so the snapshot stays exactly one record of exactly nine fields.
+        // them so the snapshot stays exactly one record of exactly ten fields.
         let h = DiscoveredHost {
             key: "k\u{1f}injected".into(),
             name: "evil\nhost\r".into(),
@@ -206,7 +209,7 @@ mod tests {
             ..host()
         };
         let encoded = encode(&h);
-        assert_eq!(encoded.matches(FIELD_SEP).count(), 8, "exactly nine fields");
+        assert_eq!(encoded.matches(FIELD_SEP).count(), 9, "exactly ten fields");
         assert!(!encoded.contains('\n') && !encoded.contains('\r'));
         let fields: Vec<&str> = encoded.split(FIELD_SEP).collect();
         assert_eq!(fields[0], "kinjected");

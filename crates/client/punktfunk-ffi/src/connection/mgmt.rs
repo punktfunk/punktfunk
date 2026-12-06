@@ -33,6 +33,97 @@ pub unsafe extern "C" fn punktfunk_mgmt_request(
     body_out: *mut *mut u8,
     body_len_out: *mut usize,
 ) -> PunktfunkStatus {
+    // SAFETY: this function's contract is `call`'s.
+    unsafe {
+        call(
+            stream_port,
+            (host, port, client_cert_pem, client_key_pem, pin_sha256),
+            (method, path, content_type, body, body_len, timeout_ms),
+            (status_out, body_out, body_len_out),
+        )
+    }
+}
+
+/// [`punktfunk_mgmt_request`] over HTTPS to `host:port`, the management port, on the same
+/// pinned TLS as the stream port. A host whose pin is ML-DSA-87 needs this device's ML-DSA-87
+/// identity. Connections are kept per host and identity, and at most four requests to one host
+/// run at once; more wait. `CRYPTO`: the host is not the pinned one. `TIMEOUT`: no connection
+/// within `timeout_ms`, or no whole reply within 10 s.
+///
+/// # Safety
+/// As [`punktfunk_mgmt_request`].
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_https_request(
+    host: *const std::os::raw::c_char,
+    port: u16,
+    client_cert_pem: *const std::os::raw::c_char,
+    client_key_pem: *const std::os::raw::c_char,
+    pin_sha256: *const u8,
+    method: *const std::os::raw::c_char,
+    path: *const std::os::raw::c_char,
+    content_type: *const std::os::raw::c_char,
+    body: *const u8,
+    body_len: usize,
+    timeout_ms: u32,
+    status_out: *mut u16,
+    body_out: *mut *mut u8,
+    body_len_out: *mut usize,
+) -> PunktfunkStatus {
+    // SAFETY: this function's contract is `call`'s.
+    unsafe {
+        call(
+            punktfunk_core::client::mgmt::https,
+            (host, port, client_cert_pem, client_key_pem, pin_sha256),
+            (method, path, content_type, body, body_len, timeout_ms),
+            (status_out, body_out, body_len_out),
+        )
+    }
+}
+
+#[cfg(feature = "quic")]
+use punktfunk_core::client::mgmt::{MgmtReply, Request};
+
+/// [`punktfunk_core::client::mgmt::request`] to a pinned host.
+#[cfg(feature = "quic")]
+fn stream_port(
+    host: &str,
+    port: u16,
+    identity: (&str, &str),
+    pin: [u8; 32],
+    dial: std::time::Duration,
+    req: &Request,
+) -> punktfunk_core::error::Result<MgmtReply> {
+    punktfunk_core::client::mgmt::request(host, port, identity, Some(pin), dial, req)
+}
+#[cfg(feature = "quic")]
+type CStr = *const std::os::raw::c_char;
+
+/// One request's arguments checked, sent `over` a transport, and its reply written out.
+///
+/// # Safety
+/// As [`punktfunk_mgmt_request`].
+#[cfg(feature = "quic")]
+unsafe fn call(
+    over: impl FnOnce(
+        &str,
+        u16,
+        (&str, &str),
+        [u8; 32],
+        std::time::Duration,
+        &Request,
+    ) -> punktfunk_core::error::Result<MgmtReply>,
+    (host, port, client_cert_pem, client_key_pem, pin_sha256): (CStr, u16, CStr, CStr, *const u8),
+    (method, path, content_type, body, body_len, timeout_ms): (
+        CStr,
+        CStr,
+        CStr,
+        *const u8,
+        usize,
+        u32,
+    ),
+    (status_out, body_out, body_len_out): (*mut u16, *mut *mut u8, *mut usize),
+) -> PunktfunkStatus {
     guard(|| {
         // SAFETY: each pointer is caller-supplied and null-checked by `opt_cstr`.
         let strs = unsafe {
@@ -71,14 +162,13 @@ pub unsafe extern "C" fn punktfunk_mgmt_request(
             n => unsafe { std::slice::from_raw_parts(body, n) },
         };
         let wait = std::time::Duration::from_millis(u64::from(timeout_ms));
-        let req = punktfunk_core::client::mgmt::Request {
+        let req = Request {
             method,
             path,
             content_type,
             body: sent,
         };
-        let reply =
-            punktfunk_core::client::mgmt::request(host, port, (cert, key), Some(pin), wait, &req);
+        let reply = over(host, port, (cert, key), pin, wait, &req);
         let reply = match reply {
             Ok(r) => r,
             Err(e) => return e.status(),

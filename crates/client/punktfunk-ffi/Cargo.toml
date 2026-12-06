@@ -17,11 +17,12 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = []
-# The connection API, pairing and the demo host: everything behind core's control plane. The
-# stats overlay it formats takes its words from core's `l10n`, the PyroWave warning from pf-l10n.
+# The connection API, pairing, the management API over both ports and the demo host: everything
+# behind core's control plane. The stats overlay it formats takes its words from core's `l10n`,
+# the PyroWave warning from pf-l10n.
 quic = [
-    "punktfunk-core/quic", "punktfunk-core/l10n", "dep:pf-l10n", "dep:opus", "dep:quinn",
-    "dep:rand", "dep:rcgen", "dep:tokio",
+    "punktfunk-core/quic", "punktfunk-core/ureq-tls", "punktfunk-core/l10n", "dep:pf-l10n",
+    "dep:opus", "dep:quinn", "dep:rand", "dep:rcgen", "dep:tokio",
 ]
 
 [dependencies]
