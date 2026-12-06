@@ -596,7 +596,7 @@ struct ContentView: View {
         // The touch UI's pairing sheet. The console pairs on its own screen, so the sheet hides
         // while the console owns the screen (see `touchPairingTarget`).
         .sheet(item: touchPairingTarget) { host in
-            PairSheet(host: host) { fingerprint in handlePaired(host, fingerprint: fingerprint) }
+            PairSheet(host: host) { paired in handlePaired(host, paired) }
         }
         #endif
     }
@@ -1196,13 +1196,13 @@ struct ContentView: View {
     /// Pairing ceremony succeeded — pin the host. Only a link's pairing goes on to stream;
     /// otherwise the next tap does. The guard backstops a stale ceremony surfacing after
     /// dismissal (PairSheet also self-discards those).
-    private func handlePaired(_ host: StoredHost, fingerprint: Data) {
+    private func handlePaired(_ host: StoredHost, _ paired: PairedHost) {
         guard pairingTarget?.id == host.id else { return }
-        store.pin(host.id, fingerprint: fingerprint)
+        store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
         guard let then = pairThen else { return }
         pairThen = nil
         var pinned = host
-        pinned.pinnedSHA256 = fingerprint
+        (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
         then(pinned)
     }
 

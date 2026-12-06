@@ -19,12 +19,13 @@ public struct MgmtTarget: Sendable {
     /// The stream port, where a host answers management without TCP. 0: not known.
     let streamPort: UInt16
     /// The identity the call is made as, for core's TLS: this device's ML-DSA-87 identity once
-    /// the host's ML-DSA-87 pin is confirmed, else its P-256 one.
+    /// the host's ML-DSA-87 pin is saved, else its P-256 one.
     let certPEM: String
     let keyPEM: String
 
     /// The target for `host` as `identity`, or as `pqIdentity` once `host`'s ML-DSA-87 pin is
-    /// confirmed: from then the host admits no P-256 certificate. `port` overrides the saved
+    /// saved, confirmed or not: the host admits no P-256 certificate from the moment it saw the
+    /// ML-DSA-87 one, which can be before this device heard so. `port` overrides the saved
     /// management port; nil or 0 keeps it. An unpaired host fails here rather than at the
     /// transport, so every caller gets the same remedy.
     public static func make(
@@ -35,7 +36,7 @@ public struct MgmtTarget: Sendable {
         guard let name = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
         guard let device = identity.fingerprint else { return .failure(.keychain) }
         var (signer, pin) = (identity, name)
-        if let held = host.pqPin, held.confirmed, held.sha256.count == 32, let pqIdentity {
+        if let held = host.pqPin, held.sha256.count == 32, let pqIdentity {
             (signer, pin) = (pqIdentity, held.sha256)
         }
         let mgmt = port.flatMap { $0 > 0 ? $0 : nil } ?? host.effectiveMgmtPort

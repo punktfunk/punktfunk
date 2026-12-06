@@ -28,12 +28,12 @@ final class PairCeremony: ObservableObject {
         var cancelled = false
     }
 
-    /// Run the ceremony. `onPaired` receives the host's now-VERIFIED fingerprint for the caller to
-    /// pin; no manual fingerprint comparison is needed, because the host proved itself with the
-    /// same PIN.
+    /// Run the ceremony. `onPaired` receives the host's now-VERIFIED fingerprint and its
+    /// ML-DSA-87 pin for the caller to save; no manual fingerprint comparison is needed, because
+    /// the host proved itself with the same PIN.
     func run(
         host address: String, port: UInt16, pin rawPIN: String, clientName rawName: String,
-        onPaired: @escaping (Data) -> Void
+        onPaired: @escaping (PairedHost) -> Void
     ) {
         busy = true
         errorText = nil
@@ -50,14 +50,15 @@ final class PairCeremony: ObservableObject {
                 let identity = try ClientIdentityStore.shared.loadForPairing()
                 return try PunktfunkKit.pair(
                     host: address, port: port, identity: identity,
+                    pq: ClientIdentityStore.pqIdentity(),
                     pin: pin, name: name.isEmpty ? DeviceName.current : name)
             }
             await MainActor.run {
                 guard !token.cancelled else { return } // screen dismissed mid-ceremony
                 self.busy = false
                 switch result {
-                case .success(let fingerprint):
-                    onPaired(fingerprint)
+                case .success(let paired):
+                    onPaired(paired)
                 case .failure(PunktfunkClientError.wrongPIN):
                     self.errorText = String(localized: L10n.pairWrongPin)
                 case .failure(PunktfunkClientError.rejected(let rejection, let said)):

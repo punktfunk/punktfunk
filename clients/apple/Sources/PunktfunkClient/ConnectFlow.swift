@@ -535,7 +535,8 @@ struct ConnectFlow {
                 Result {
                     let identity = try ClientIdentityStore.shared.loadForPairing()
                     return try PunktfunkKit.requestAccess(
-                        host: address, port: port, identity: identity, pinSHA256: pin,
+                        host: address, port: port, identity: identity,
+                        pq: ClientIdentityStore.pqIdentity(), pinSHA256: pin,
                         name: DeviceName.current)
                 }
             }.value
@@ -543,10 +544,10 @@ struct ConnectFlow {
             guard awaiting.wrappedValue?.token == req.token else { return }
             awaiting.wrappedValue = nil
             switch result {
-            case .success(let fingerprint):
-                store.pin(req.host.id, fingerprint: fingerprint)
+            case .success(let paired):
+                store.pin(req.host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
                 var pinned = req.host
-                pinned.pinnedSHA256 = fingerprint
+                (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
                 req.thenConnect?(pinned)
             case .failure(let error):
                 model.errorMessage = ConnectOffer.failureMessage(

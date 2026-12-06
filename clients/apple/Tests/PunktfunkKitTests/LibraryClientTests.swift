@@ -358,8 +358,8 @@ final class LibraryClientTests: XCTestCase {
         XCTAssertEqual(MgmtTarget.make(host: paired, identity: identity).failure, .keychain)
     }
 
-    /// A call goes out as the P-256 identity to the host's name until a connect confirmed the
-    /// host's ML-DSA-87 pin, and as the ML-DSA-87 identity to that pin from then on. What the
+    /// A call goes out as the P-256 identity to the host's name until the host's ML-DSA-87 pin is
+    /// saved, and as the ML-DSA-87 identity to that pin from then on, confirmed or not. What the
     /// device and the art cache are keyed by does not move with it.
     func testMgmtTargetFollowsTheHostsPinRollover() throws {
         let p256 = try generateIdentity()
@@ -378,7 +378,8 @@ final class LibraryClientTests: XCTestCase {
         XCTAssertEqual(before.keyPEM, p256.keyPEM)
 
         host.pqPin = PQPin(sha256: held, confirmed: false)
-        XCTAssertEqual(try target(pq).pin, name, "a pending pin is not dialed by management calls")
+        XCTAssertEqual(try target(pq).pin, held, "the host may have moved before this device heard")
+        XCTAssertEqual(try target(nil).pin, name, "no ML-DSA-87 identity to make the call as")
 
         host.pqPin = PQPin(sha256: held, confirmed: true)
         let after = try target(pq)

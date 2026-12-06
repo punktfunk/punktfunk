@@ -28,7 +28,7 @@ struct HomeView: View {
     let connect: (StoredHost, PresetSelection) -> Void
     let connectDiscovered: (DiscoveredHost) -> Void
     /// Pairing succeeded (tvOS PairSheet route) — pin it (ContentView guards staleness).
-    let onPaired: (StoredHost, Data) -> Void
+    let onPaired: (StoredHost, PairedHost) -> Void
     /// Picked a title in the library — start a session that launches it, with the
     /// shelf's preset (a pinned card's own; the host's binding on its primary card).
     let onLaunchTitle: (LibraryTarget, String) -> Void
@@ -187,7 +187,7 @@ struct HomeView: View {
                 AddHostSheet { store.add($0) }
             }
             .navigationDestination(item: $pairingTarget) { host in
-                PairSheet(host: host) { fingerprint in onPaired(host, fingerprint) }
+                PairSheet(host: host) { paired in onPaired(host, paired) }
             }
             #endif
             #if !os(tvOS)
