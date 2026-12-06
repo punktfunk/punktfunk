@@ -154,8 +154,9 @@ pub struct Feedback {
     pub loss_ppm: u32,
     /// What the window's dead frames add to `loss_ppm`: `loss_ppm + dead_ppm` is every data
     /// shard that never arrived. Dead-frame holes inform the report, link health and the
-    /// operator; the host's automatic responses read `loss_ppm` alone, parity-repairable
-    /// loss, until the FEC policy says otherwise. A client before it sends `0`.
+    /// operator, and keep the host's encoder on confirmed references; its rate and FEC read
+    /// `loss_ppm` alone, parity-repairable loss, until the FEC policy says otherwise. A
+    /// client before it sends `0`.
     pub dead_ppm: u32,
     /// Media packets received this session.
     pub packets_received: u64,

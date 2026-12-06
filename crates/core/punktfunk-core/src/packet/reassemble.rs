@@ -220,8 +220,8 @@ pub struct Reassembler {
     /// packet seeds it.
     pts_ref_us: Option<i64>,
     /// Opt-in: emit [`USER_FLAG_CHUNK_ALIGNED`] frames that cannot complete instead of
-    /// dropping them: aged out, overtaken by a newer frame, or released. One that went up
-    /// without its head block is still a dropped frame.
+    /// dropping them: aged out, overtaken by a newer frame, or released. One without its
+    /// head block is dropped all the same.
     deliver_partial: bool,
     /// Newest parked partial (newest-wins; partials are lossy).
     pending_partial: Option<Frame>,
@@ -864,6 +864,11 @@ impl Reassembler {
         self.video.frames.contains_key(&frame_index)
     }
 
+    /// The wire flags of in-flight video frame `frame_index`.
+    pub fn flags_in_flight(&self, frame_index: u32) -> Option<u32> {
+        self.video.frames.get(&frame_index).map(|f| f.user_flags)
+    }
+
     /// The shards an in-flight video frame still lacks, at most `max`: its missing data
     /// shards by AU index, then its missing parity, numbered after all the data in block
     /// order. `None` for a frame not in flight, or when a block never showed a shard (its
@@ -1170,11 +1175,12 @@ fn pin_totals(frame: &mut FrameBuf, g: &Geom) -> Pin {
     Pin::Keep
 }
 
-/// Hand `f` up through `sink` (newest-wins) when it is chunk-aligned and its size is known:
-/// received shards at their offsets, holes zeroed and counted in `partial_shards_lost`.
-/// `Some(true)` when its head block, the one at base 0, is whole: a picture with patches
-/// missing, not a lost frame. `None` when it is not chunk-aligned or its size is unknown: its
-/// holes are uncounted.
+/// Hand `f` up through `sink` (newest-wins) when it is chunk-aligned, its size is known and
+/// its head block, the one at base 0, is whole: received shards at their offsets, holes
+/// zeroed. `Some(true)` then: a picture with patches missing, not a lost frame.
+/// `Some(false)` without the head: nothing goes up, because a picture without wavelet level 4
+/// is grey over up to half the frame. Either way the holes count in `partial_shards_lost`.
+/// `None` when it is not chunk-aligned or its size is unknown: its holes are uncounted.
 fn hand_up_partial(
     idx: u32,
     f: &mut FrameBuf,
@@ -1187,6 +1193,9 @@ fn hand_up_partial(
         return None;
     }
     StatsCounters::add(&stats.partial_shards_lost, unrepaired(f));
+    if !head_whole(f) {
+        return Some(false);
+    }
     zero_holes(f);
     let mut buf = std::mem::replace(&mut f.buf, Vec::new().into());
     buf.truncate(f.frame_bytes);
@@ -1207,7 +1216,7 @@ fn hand_up_partial(
             new_format: None,
         });
     }
-    Some(head_whole(f))
+    Some(true)
 }
 
 /// Retire an aged-out `f`, handing it up through `sink` when it can go as a partial (whose

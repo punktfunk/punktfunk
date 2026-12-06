@@ -2067,7 +2067,7 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn distrust_references(&mut self) {
-        self.s.distrusted = true;
+        self.s.distrust();
     }
 
     fn set_reference_floor(&mut self, acked: Option<crate::Acked>) {

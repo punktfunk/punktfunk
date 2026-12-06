@@ -695,7 +695,9 @@ impl Client {
         };
         for ev in [RecoveryEvent::NeedKeyframe, tick] {
             match self.recovery.step(ev, now).ask {
-                RecoveryAsk::Keyframe => self.abr.on_keyframe_asks(1),
+                RecoveryAsk::Keyframe | RecoveryAsk::AnchorFailed(_) => {
+                    self.abr.on_keyframe_asks(1)
+                }
                 RecoveryAsk::StarvedKeyframe => self.abr.on_starved_keyframe_asks(1),
                 RecoveryAsk::Rfi(..) | RecoveryAsk::None => continue,
             }

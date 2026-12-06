@@ -43,50 +43,121 @@ internal fun Display.sameResolutionModes(): List<Display.Mode> {
     }
 }
 
-/** One row of a display's mode table, landscape. */
-internal data class PanelMode(val id: Int, val width: Int, val height: Int, val hz: Float)
+/** One row of a display's mode table, landscape. [hdr] counts its HDR types: API 34+, else 0. */
+internal data class PanelMode(val id: Int, val width: Int, val height: Int, val hz: Float, val hdr: Int = 0)
+
+/** 1 when [rate] is within a hertz of [hz], k when it is the integer multiple k ≥ 2, else 0. */
+private fun rateFit(rate: Float, hz: Float): Int {
+    // Rounded: 119.88 over 59.94 is 2, and a float division may land a hair under it.
+    val k = kotlin.math.round(rate / hz).toInt().coerceAtLeast(1)
+    return if (kotlin.math.abs(rate - hz * k) < 1f) k else 0
+}
 
 /**
- * The mode a [hz] stream of [size] pins: the panel's own size when the stream is exactly that and
- * [current] renders below it, else [current]'s size. At that size, the rate within a hertz that
- * is nearest (59.94 for a 59.94 stream on a table that also lists 60), else the smallest integer
- * multiple (120 for a 60 stream: judder-free 2:1 pulldown), else the highest.
+ * The mode a [hz] stream of [size] runs at: the panel's own size when the stream is exactly that
+ * and [current] renders below it, else [current]'s size. At that size, the rate within a hertz
+ * that is nearest (59.94 for a 59.94 stream on a table that also lists 60), else the smallest
+ * integer multiple (120 for a 60 stream: judder-free 2:1 pulldown), else the highest.
+ *
+ * With [tv] (a TV in low-latency mode, [current] the player's own mode), the pick keeps that size
+ * when the size has a mode at the stream's rate or a multiple, else takes the smallest size that
+ * covers the stream and has one ([tvStreamPin]). It skips modes with fewer HDR types than [current].
  */
 internal fun pickStreamMode(
     modes: List<PanelMode>,
     current: PanelMode,
     hz: Float,
     size: Pair<Int, Int>?,
+    tv: Boolean = false,
 ): PanelMode? {
     if (hz <= 0f) return null
-    val own = current.width to current.height
-    val panel = Resolutions.panelScreens(own, own, modes.map { it.width to it.height }).first
-    val at = if (size == panel) panel else own
-    fun off(rate: Float, k: Int) = kotlin.math.abs(rate - hz * k)
-    // Rounded: 119.88 over 59.94 is 2, and a float division may land a hair under it.
-    fun multiple(rate: Float): Int {
-        val k = kotlin.math.round(rate / hz).toInt()
-        return if (k >= 2 && off(rate, k) < 1f) k else 0
+    fun PanelMode.size() = width to height
+    val own = current.size()
+    val pool = if (tv) modes.filter { it.hdr >= current.hdr } else modes
+    val fits = pool.filter { rateFit(it.hz, hz) > 0 }
+    val at = when {
+        !tv -> Resolutions.panelScreens(own, own, modes.map { it.size() }).first.takeIf { it == size } ?: own
+        size == null || fits.any { it.size() == own } -> own
+        else -> fits.filter { it.width >= size.first && it.height >= size.second }
+            .minByOrNull { it.width.toLong() * it.height }?.size() ?: own
     }
-    return modes.filter { it.width to it.height == at }.minWithOrNull(
+    return pool.filter { it.size() == at }.minWithOrNull(
         compareBy(
             {
-                when {
-                    off(it.hz, 1) < 1f -> 0 // the stream's rate — prefer nearest
-                    multiple(it.hz) > 0 -> 1 // integer multiple — prefer smallest, then nearest
-                    else -> 2 // no relation — prefer highest
+                when (rateFit(it.hz, hz)) {
+                    1 -> 0 // the stream's rate — prefer nearest
+                    0 -> 2 // no relation — prefer highest
+                    else -> 1 // integer multiple — prefer smallest, then nearest
                 }
             },
             {
-                val k = multiple(it.hz)
-                when {
-                    off(it.hz, 1) < 1f -> off(it.hz, 1)
-                    k > 0 -> k * 10f + off(it.hz, k)
-                    else -> -it.hz
-                }
+                val k = rateFit(it.hz, hz)
+                if (k == 0) -it.hz else k * 10f + kotlin.math.abs(it.hz - hz * k)
             },
         ),
     )
+}
+
+/**
+ * The mode a TV in low-latency mode pins for a [hz] stream of [size]: the [pickStreamMode] answer
+ * from the player's own mode [playerMode], when it has the stream's rate or a multiple and the
+ * TV's frame-rate vote can't reach it. The vote never changes a TV's size, and where it reaches
+ * only a seamless change ([seamlessOnly], [seamlessOnlyVote]) it reaches no other mode at all, so
+ * there a [playerMode] that already fits the stream is kept. Null leaves the TV to the vote.
+ */
+internal fun tvStreamPin(
+    modes: List<PanelMode>,
+    playerMode: PanelMode,
+    hz: Float,
+    size: Pair<Int, Int>?,
+    seamlessOnly: Boolean,
+): PanelMode? {
+    if (seamlessOnly && rateFit(playerMode.hz, hz) > 0) return null
+    return pickStreamMode(modes, playerMode, hz, size, tv = true)?.takeIf {
+        rateFit(it.hz, hz) > 0 && (
+            it.width != playerMode.width || it.height != playerMode.height ||
+                (seamlessOnly && it.id != playerMode.id)
+            )
+    }
+}
+
+/**
+ * The mode a [hz] stream of [size] runs at, by [pickStreamMode] from the [live] mode. On a TV in
+ * low-latency mode, [tvPlayer] is the player's mode id ([TvModePin.playerMode]), and the TV runs
+ * at its pin or, without one, where the frame-rate vote leaves it: with [seamlessOnly] at the
+ * player's mode. 0, or an id [modes] doesn't list, picks from [live].
+ */
+internal fun streamModeOf(
+    modes: List<PanelMode>,
+    live: PanelMode,
+    hz: Float,
+    size: Pair<Int, Int>?,
+    tvPlayer: Int,
+    seamlessOnly: Boolean,
+): PanelMode? {
+    val playerMode = modes.firstOrNull { it.id == tvPlayer } ?: return pickStreamMode(modes, live, hz, size)
+    if (!seamlessOnly) return pickStreamMode(modes, playerMode, hz, size, tv = true)
+    return tvStreamPin(modes, playerMode, hz, size, seamlessOnly = true) ?: playerMode
+}
+
+/**
+ * A TV stream's mode pin, and the player's own mode it decides from. A session that starts while
+ * the TV still sits in the last session's pin decides from the mode before that pin.
+ */
+internal class TvModePin {
+    /** The mode id the player runs the TV at; 0 before the first TV stream. */
+    var playerMode = 0
+        private set
+    private var lastPin = 0
+
+    /** The pin for a session that starts at mode [live]. [pinFor] maps the player's mode to a pin, 0 = none. */
+    fun next(live: Int, pinFor: (Int) -> Int): Int {
+        if (live != lastPin) playerMode = live
+        val pin = pinFor(playerMode)
+        // The last pin is kept while the TV still sits in it, so the next session decides from the same mode.
+        if (pin != 0 || live != lastPin) lastPin = pin
+        return pin
+    }
 }
 
 private fun Display.Mode.row() = PanelMode(
@@ -94,21 +165,54 @@ private fun Display.Mode.row() = PanelMode(
     maxOf(physicalWidth, physicalHeight),
     minOf(physicalWidth, physicalHeight),
     refreshRate,
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) supportedHdrTypes.size else 0,
 )
 
-/** [pickStreamMode] on this display. [size] is the stream's, or null to stay at the current size. */
-internal fun Display.streamModeFor(hz: Float, size: Pair<Int, Int>? = null): Display.Mode? {
-    val id = pickStreamMode(supportedModes.map { it.row() }, mode.row(), hz, size)?.id ?: return null
+/**
+ * True when a TV's frame-rate vote reaches only a seamless mode change: below API 31, and from
+ * API 31 unless the player's "Match content frame rate" choice is Always.
+ */
+internal fun Context.seamlessOnlyVote(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+    val choice = getSystemService(DisplayManager::class.java)?.matchContentFrameRateUserPreference
+    return choice != DisplayManager.MATCH_CONTENT_FRAMERATE_ALWAYS
+}
+
+/**
+ * [streamModeOf] on this display. [size] is the stream's, or null to stay at the current size.
+ * [tvPlayer] is the player's mode id on a TV ([TvModePin.playerMode]), 0 elsewhere, and
+ * [seamlessOnly] is that TV's [seamlessOnlyVote].
+ */
+internal fun Display.streamModeFor(
+    hz: Float,
+    size: Pair<Int, Int>? = null,
+    tvPlayer: Int = 0,
+    seamlessOnly: Boolean = true,
+): Display.Mode? {
+    val rows = supportedModes.map { it.row() }
+    val id = streamModeOf(rows, mode.row(), hz, size, tvPlayer, seamlessOnly)?.id ?: return null
+    return supportedModes.firstOrNull { it.modeId == id }
+}
+
+/** [tvStreamPin] on this display from the player's mode id [playerMode]; null when the display lacks it. */
+internal fun Display.tvPinFor(hz: Float, size: Pair<Int, Int>?, playerMode: Int, seamlessOnly: Boolean): Display.Mode? {
+    val rows = supportedModes.map { it.row() }
+    val from = rows.firstOrNull { it.id == playerMode } ?: return null
+    val id = tvStreamPin(rows, from, hz, size, seamlessOnly)?.id ?: return null
     return supportedModes.firstOrNull { it.modeId == id }
 }
 
 /**
  * The panel refresh a [hz] stream of [size] runs against on this display, from the mode TABLE:
  * `refreshRate` reports a per-uid frame-rate override (games get 60 on Android 15+), not the
- * panel. `0` when unresolvable.
+ * panel. [tvPlayer] and [seamlessOnly] as in [streamModeFor]. `0` when unresolvable.
  */
-internal fun Display.streamPanelFps(hz: Float, size: Pair<Int, Int>? = null): Int =
-    streamModeFor(hz, size)?.refreshRate?.let { kotlin.math.round(it).toInt() } ?: 0
+internal fun Display.streamPanelFps(
+    hz: Float,
+    size: Pair<Int, Int>? = null,
+    tvPlayer: Int = 0,
+    seamlessOnly: Boolean = true,
+): Int = streamModeFor(hz, size, tvPlayer, seamlessOnly)?.refreshRate?.let { kotlin.math.round(it).toInt() } ?: 0
 
 /**
  * Everything a stream does to the activity's WINDOW, and how to put it back: the wake and Wi-Fi
@@ -291,15 +395,15 @@ internal class StreamWindow(
      * own size when the stream is that size ([pickStreamMode]). [detach] and leaving the foreground
      * drop the pin. The decoder's own `ANativeWindow_setFrameRate` hint still aligns vsync, but it is
      * advisory — some OEM refresh governors ignore it outright and would leave a 120 Hz session on a
-     * 60/90 Hz panel. TV boxes skip the pin: the native frame-rate vote drives the HDMI mode
-     * there (a non-seamless switch only in low-latency mode).
+     * 60/90 Hz panel. A TV's HDMI mode follows the native frame-rate vote, and is pinned only in
+     * low-latency mode where that vote can't reach the mode ([MainActivity.setTvStreamMode]).
      *
      * Also takes pointer events off the vsync batch and votes the app's render rate up, both of
      * which the stream pays a frame of latency for otherwise.
      */
     fun pinDisplay() {
         if (isTv) {
-            activity?.setConsoleHighRefreshRate(false) // the decoder's HDMI mode switch governs
+            if (lowLatencyMode) activity?.setTvStreamMode(streamHz, streamSize)
         } else {
             activity?.setStreamDisplayMode(streamHz, streamSize)
         }

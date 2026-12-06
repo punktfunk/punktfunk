@@ -1789,6 +1789,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// Whether an intra-refresh wave heals the decoder in use. `false` makes the host answer a
+    /// loss it cannot anchor with a keyframe. Say it for each decoder opened.
+    public func setWaveHeals(_ heals: Bool) {
+        withLiveHandle(or: ()) { h in
+            _ = punktfunk_connection_set_wave_heals(h, heals)
+        }
+    }
+
     /// Report one decoded frame's decode-stage latency, in microseconds (the AU leaving `nextAU`
     /// through its VideoToolbox output). This feeds the Automatic bitrate controller's decode
     /// signal — the only one that sees this device's decoder — so the rate is capped at the real

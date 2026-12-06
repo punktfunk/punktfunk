@@ -65,6 +65,10 @@ internal class StreamPlanes(
         Executors.newSingleThreadExecutor { r -> Thread(r, "pf-mic-start").apply { isDaemon = true } }
     private val micGen = AtomicInteger(0)
 
+    /** The player's mode id the session's TV pin decided from; 0 off a TV or outside low-latency mode. */
+    private fun tvPlayerMode(): Int =
+        if (isTv && lowLatencyMode) (context as? MainActivity)?.tvModePin?.playerMode ?: 0 else 0
+
     /** Starts video on [holder]'s surface, then audio, then the mic when it is wanted and granted. */
     fun surfaceCreated(holder: SurfaceHolder, view: SurfaceView) {
         // Ends the keep-alive's drain, if one runs: the decode thread takes the frame queue back.
@@ -85,8 +89,10 @@ internal class StreamPlanes(
             settings.presentPriorityWire(),
             settings.smoothBuffer,
             // The panel's refresh from the mode TABLE: display.refreshRate reports a per-uid
-            // override, not the panel. Fallback: the live rate.
-            view.display?.streamPanelFps(streamHz, streamSize)?.takeIf { it > 0 }
+            // override, not the panel. A TV in low-latency mode reads it from the mode its pin
+            // decided from ([MainActivity.setTvStreamMode]). Fallback: the live rate.
+            view.display?.streamPanelFps(streamHz, streamSize, tvPlayerMode(), view.context.seamlessOnlyVote())
+                ?.takeIf { it > 0 }
                 ?: (view.display?.refreshRate ?: 0f).roundToInt(),
             view.display?.appVsyncOffsetNanos ?: 0L,
             view.display?.presentationDeadlineNanos ?: 0L,

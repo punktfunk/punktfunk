@@ -6,17 +6,18 @@
 //! **Off unless asked for** (`--webtransport` / `PUNKTFUNK_WEBTRANSPORT=1`), the stance
 //! `--gamestream` takes: a new externally-reachable transport does not appear on an upgrade.
 //!
-//! This plane mints its OWN ECDSA P-256 certificate, valid 13 days, and rotates it.
+//! This plane mints its OWN ECDSA P-384 certificate, valid 13 days, and rotates it.
 //! `serverCertificateHashes` refuses anything over two weeks, and the native identity
 //! ([`crate::identity`]) is deliberately the opposite — long-lived, because clients pin it. The
-//! key is never written to disk: minted at start-up, held in memory, replaced on rotation.
+//! key is never written to disk: minted at start-up, held in memory, replaced on rotation. No
+//! browser gets a P-256 plane certificate; one that refuses P-384 takes the page server's bridge.
 //!
 //! [`published`] feeds an UNAUTHENTICATED management route, because a browser that has never
 //! paired holds no client certificate. That route proves nothing to a first-time browser —
 //! substitute both hash and certificate and it connects to you. PAKE pairing over the control
 //! stream is what proves the peer, and it does not need the transport authenticated. A browser
 //! that has already paired gets more: [`CertAttestation`] chains this plane's throwaway
-//! certificate back to the host fingerprint it pinned.
+//! certificate back to the host keys it pinned.
 
 mod datagrams;
 pub(crate) mod mgmt;
@@ -52,50 +53,120 @@ pub struct Published {
     pub cert_hash: String,
     /// Unix seconds. A client past this must re-fetch before dialling.
     pub expires_at: u64,
-    /// Proof that this plane belongs to the host a browser paired with. Absent when the native
-    /// identity ([`crate::identity`]) is not P-256, which the browser verifier does not implement.
-    pub attestation: Option<CertAttestation>,
+    /// Proof that this plane belongs to the host a browser paired with.
+    pub attestation: CertAttestation,
 }
 
-/// The long-lived native identity vouching for this plane's throwaway certificate.
+/// The long-lived host keys vouching for this plane's throwaway certificate.
 ///
-/// A browser pins a durable host fingerprint at pairing, but this plane's certificate is
-/// deliberately ephemeral and cannot be pinned across restarts. So the native key signs the hash
-/// instead, and a paired browser checks the chain — hash the certificate, compare with its pin,
-/// verify the signature — before it dials. Unpaired browsers ignore all of it, as they must:
-/// nothing here authorises anything, and PAKE is still what proves the peer.
+/// A browser pins durable host keys at pairing, but this plane's certificate is deliberately
+/// ephemeral and cannot be pinned across restarts. So each host key signs the hash instead, and
+/// a paired browser checks the chain — hash a certificate, compare with its pin, verify the
+/// signature — before it dials. Unpaired browsers ignore all of it, as they must: nothing here
+/// authorises anything, and PAKE is still what proves the peer.
+///
+/// Signatures are hex and certificates base64 DER. Every attestation signs
+/// [`punktfunk_core::tls::PLANE_ATTESTATION_CONTEXT`] + [`Published::cert_hash`], and
+/// [`punktfunk_core::tls::verify_plane_attestation`] checks each.
 #[derive(Clone, Debug)]
 pub struct CertAttestation {
-    /// Hex ECDSA-P256-SHA256 signature, ASN.1 DER, over
-    /// [`punktfunk_core::tls::PLANE_ATTESTATION_CONTEXT`] + [`Published::cert_hash`].
+    /// The P-256 identity's ECDSA-SHA256 signature, ASN.1 DER: what every browser paired before
+    /// the browser key pins.
     pub cert_hash_sig: String,
-    /// Base64 of the native identity's leaf certificate DER. A browser hashes this to check it
-    /// against its pin, then verifies with the key inside it.
+    /// The P-256 identity's certificate.
     pub host_cert_der: String,
+    /// The browser key's ECDSA-P384-SHA384 signature, ASN.1 DER.
+    pub browser_sig: String,
+    /// The browser key's certificate.
+    pub browser_cert_der: String,
+    /// The ML-DSA-87 identity's signature.
+    pub mldsa_sig: String,
+    /// The ML-DSA-87 identity's certificate.
+    pub mldsa_cert_der: String,
+    /// The P-256 identity's ECDSA-SHA256 signature, ASN.1 DER, over
+    /// [`punktfunk_core::tls::plane_rollover_message`] of the two certificates above: the
+    /// statement a browser that pins the P-256 identity moves its pin on.
+    pub rollover_sig: String,
 }
 
-/// Sign `cert_hash` with the native identity, and hand back the certificate that verifies it.
-/// [`punktfunk_core::tls::verify_plane_attestation`] is the check.
-///
-/// `None` rather than an error when the identity is not P-256: failing start-up over it would be
-/// worse than not attesting.
-fn attest(ident: &crate::identity::NativeIdentity, cert_hash: &str) -> Option<CertAttestation> {
-    use base64::Engine as _;
-    let key = rcgen::KeyPair::from_pem(&ident.key_pem).ok()?;
-    if key.algorithm() != &rcgen::PKCS_ECDSA_P256_SHA256 {
-        tracing::warn!("native identity is not P-256, so the browser plane is not attested");
-        return None;
+/// A host key that signs for the plane, with the certificate a browser checks it by.
+struct Signer {
+    key: Arc<dyn rustls::sign::SigningKey>,
+    der: Vec<u8>,
+}
+
+impl Signer {
+    fn from_pem(cert_pem: &str, key_pem: &str) -> Result<Self> {
+        use rustls::pki_types::{pem::PemObject as _, CertificateDer, PrivateKeyDer};
+        let der = CertificateDer::from_pem_slice(cert_pem.as_bytes()).context("certificate")?;
+        let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).context("private key")?;
+        let key = punktfunk_core::tls::peer_provider()
+            .key_provider
+            .load_private_key(key)
+            .context("load the private key")?;
+        Ok(Self {
+            key,
+            der: der.to_vec(),
+        })
     }
-    let msg = format!(
-        "{}{cert_hash}",
-        punktfunk_core::tls::PLANE_ATTESTATION_CONTEXT
-    );
-    let sig = rcgen::SigningKey::sign(&key, msg.as_bytes()).ok()?;
-    let (_, pem) = x509_parser::pem::parse_x509_pem(ident.cert_pem.as_bytes()).ok()?;
-    Some(CertAttestation {
-        cert_hash_sig: sig.iter().map(|b| format!("{b:02x}")).collect(),
-        host_cert_der: base64::engine::general_purpose::STANDARD.encode(&pem.contents),
-    })
+
+    /// Lowercase hex of this key's signature over `msg`: ECDSA in ASN.1 DER, P-256 with SHA-256
+    /// and P-384 with SHA-384, or ML-DSA-87.
+    fn sign(&self, msg: &[u8]) -> Result<String> {
+        use rustls::SignatureScheme as S;
+        let schemes = [
+            S::ECDSA_NISTP256_SHA256,
+            S::ECDSA_NISTP384_SHA384,
+            S::ML_DSA_87,
+        ];
+        let signer = (self.key.choose_scheme(&schemes)).context("a plane key's scheme")?;
+        Ok(hex::encode(signer.sign(msg).context("sign")?))
+    }
+
+    fn cert_b64(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(&self.der)
+    }
+}
+
+/// The keys that attest a plane: the identity's P-256 and ML-DSA-87 keys, and the browser key.
+struct Attesters {
+    p256: Signer,
+    browser: Signer,
+    mldsa: Signer,
+}
+
+impl Attesters {
+    /// `browser` is the browser key's PEM pair ([`crate::identity::browser_key`]).
+    fn new(ident: &crate::identity::NativeIdentity, browser: (&str, &str)) -> Result<Self> {
+        Ok(Self {
+            p256: Signer::from_pem(&ident.cert_pem, &ident.key_pem).context("P-256 identity")?,
+            browser: Signer::from_pem(browser.0, browser.1).context("browser key")?,
+            mldsa: Signer::from_pem(&ident.mldsa_cert_pem, &ident.mldsa_key_pem)
+                .context("ML-DSA-87 identity")?,
+        })
+    }
+
+    /// Every key's signature over `cert_hash`, and the P-256 identity's rollover statement.
+    fn attest(&self, cert_hash: &str) -> Result<CertAttestation> {
+        use punktfunk_core::tls::{
+            cert_fingerprint, plane_rollover_message, PLANE_ATTESTATION_CONTEXT,
+        };
+        let msg = format!("{PLANE_ATTESTATION_CONTEXT}{cert_hash}");
+        let rollover = plane_rollover_message(
+            &cert_fingerprint(&self.browser.der),
+            &cert_fingerprint(&self.mldsa.der),
+        );
+        Ok(CertAttestation {
+            cert_hash_sig: self.p256.sign(msg.as_bytes())?,
+            host_cert_der: self.p256.cert_b64(),
+            browser_sig: self.browser.sign(msg.as_bytes())?,
+            browser_cert_der: self.browser.cert_b64(),
+            mldsa_sig: self.mldsa.sign(msg.as_bytes())?,
+            mldsa_cert_der: self.mldsa.cert_b64(),
+            rollover_sig: self.p256.sign(&rollover)?,
+        })
+    }
 }
 
 /// Everything the plane needs to serve a browser.
@@ -147,34 +218,28 @@ fn withdraw() {
     }
 }
 
-/// Mint a fresh short-lived identity. Returns it with what a browser would need to dial it —
-/// the caller publishes that only once the endpoint is actually bound, so the route never
-/// advertises a plane that is not listening.
-fn mint(
-    port: u16,
-    sans: &[String],
-    ident: &crate::identity::NativeIdentity,
-) -> Result<(Identity, Published)> {
-    let identity = Identity::self_signed_builder()
-        .subject_alt_names(sans)
-        .from_now_utc()
-        .validity_days(VALIDITY_DAYS)
-        .build()
+/// Mint a fresh short-lived ECDSA P-384 identity, valid from now for [`VALIDITY_DAYS`]. Returns
+/// it with what a browser would need to dial it — the caller publishes that only once the
+/// endpoint is actually bound, so the route never advertises a plane that is not listening.
+fn mint(port: u16, sans: &[String], attesters: &Attesters) -> Result<(Identity, Published)> {
+    let lifetime = Duration::from_secs(u64::from(VALIDITY_DAYS) * 24 * 60 * 60);
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+        .context("generate the WebTransport key")?;
+    let mut params = rcgen::CertificateParams::new(sans.to_vec()).context("WebTransport SANs")?;
+    let now = SystemTime::now();
+    params.not_before = now.into();
+    params.not_after = (now + lifetime).into();
+    let cert = params
+        .self_signed(&key)
         .context("mint the WebTransport identity")?;
-    let leaf = identity
-        .certificate_chain()
-        .as_slice()
-        .first()
-        .context("minted identity has no leaf certificate")?;
-    // `Sha256DigestFmt::DottedHex` is `aa:bb:…`; the browser wants raw bytes and our route
-    // publishes plain hex, so strip the separators rather than hand-roll the digest.
-    let cert_hash = leaf
-        .hash()
-        .fmt(wtransport::tls::Sha256DigestFmt::DottedHex)
-        .replace(':', "");
-    let expires_at =
-        SystemTime::now() + Duration::from_secs(u64::from(VALIDITY_DAYS) * 24 * 60 * 60);
-    let expires_at = expires_at
+    let leaf = wtransport::tls::Certificate::from_der(cert.der().to_vec())
+        .context("read back the WebTransport certificate")?;
+    let cert_hash = hex::encode(leaf.hash().as_ref());
+    let identity = Identity::new(
+        wtransport::tls::CertificateChain::single(leaf),
+        wtransport::tls::PrivateKey::from_der_pkcs8(key.serialize_der()),
+    );
+    let expires_at = (now + lifetime)
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
@@ -184,7 +249,9 @@ fn mint(
         validity_days = VALIDITY_DAYS,
         "WebTransport identity minted (in memory, never persisted)"
     );
-    let attestation = attest(ident, &cert_hash);
+    let attestation = attesters
+        .attest(&cert_hash)
+        .context("attest the WebTransport certificate")?;
     Ok((
         identity,
         Published {
@@ -200,7 +267,8 @@ fn mint(
 ///
 /// A rotation swaps the certificate on the bound endpoint: live sessions keep the one they
 /// authenticated against, new ones get the new one. A rebind would fail while any session
-/// still holds the socket.
+/// still holds the socket. The browser key is loaded here, and minted on the plane's first
+/// start, so a host that never runs the plane holds none.
 ///
 /// `sem` is the native plane's session pool. A browser takes a slot from it like any client, so
 /// `max_concurrent` means what it says whichever carrier the sessions arrive on.
@@ -210,9 +278,12 @@ pub(crate) async fn serve(
     sem: Arc<tokio::sync::Semaphore>,
 ) -> Result<()> {
     let port = plane.bind.port();
+    let (browser_cert, browser_key) = crate::identity::browser_key().context("the browser key")?;
+    let attesters = Attesters::new(&plane.identity, (&browser_cert, &browser_key))
+        .context("load the keys that attest the browser plane")?;
     let mut bound = None;
     loop {
-        let (identity, publish) = mint(port, &plane.sans, &plane.identity)?;
+        let (identity, publish) = mint(port, &plane.sans, &attesters)?;
         // Sessions bind to this exact certificate, so a rotation cannot leave one authenticating
         // against a hash the peer never saw.
         let cert_hash = <[u8; 32] as hex::FromHex>::from_hex(&publish.cert_hash)
@@ -739,17 +810,33 @@ mod tests {
         assert_eq!(wanted_origins(None, &own(false)), None);
     }
 
+    /// A throwaway identity's attesting keys, and the identity itself.
+    fn attesters() -> (Attesters, crate::identity::NativeIdentity) {
+        let ident = crate::identity::ephemeral().expect("mint a native identity");
+        let (cert, key) = crate::identity::ephemeral_browser_key().expect("mint a browser key");
+        (Attesters::new(&ident, (&cert, &key)).unwrap(), ident)
+    }
+
     /// The two-week ceiling is a hard refusal in the browser, and a certificate that misses it
-    /// fails at connect time with nothing useful to read. Check what we publish, and that the hash
-    /// is the 64 lowercase hex characters `serverCertificateHashes` parses.
+    /// fails at connect time with nothing useful to read. Check what we publish, that the hash
+    /// is the 64 lowercase hex characters `serverCertificateHashes` parses, and that the key is
+    /// P-384, in the certificate and in the identity that serves it.
     #[test]
     fn minted_identity_is_short_lived_and_publishes_a_usable_hash() {
         let before = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let ident = crate::identity::ephemeral().expect("mint a native identity");
-        let (_identity, p) = mint(9778, &["localhost".to_string()], &ident).expect("mint");
+        let (attesters, _) = attesters();
+        let (identity, p) = mint(9778, &["localhost".to_string()], &attesters).expect("mint");
+        // The certificate the endpoint serves is the one whose hash is published.
+        let leaf = &identity.certificate_chain().as_slice()[0];
+        assert_eq!(hex::encode(leaf.hash().as_ref()), p.cert_hash);
+        let (_, x509) = x509_parser::parse_x509_certificate(leaf.der()).unwrap();
+        let curve = x509.public_key().algorithm.parameters.as_ref().unwrap();
+        assert_eq!(curve.as_oid().unwrap().to_id_string(), "1.3.132.0.34");
+        let validity = x509.validity().not_after.timestamp() as u64;
+        assert!(validity - before < 14 * 24 * 60 * 60);
 
         assert_eq!(p.port, 9778);
         assert_eq!(p.cert_hash.len(), 64, "SHA-256 as hex");
@@ -820,12 +907,13 @@ mod tests {
         assert!(pool.take(other).is_none(), "the plane is full");
     }
 
-    /// A browser's session comes up under the plane's limits, and what it writes to streams the
-    /// host never reads stops at the connection window. Eight streams would hold 10 MB without it.
+    /// A browser's session comes up under the plane's limits, on the minted P-384 certificate
+    /// pinned by its hash, and what it writes to streams the host never reads stops at the
+    /// connection window. Eight streams would hold 10 MB without it.
     #[tokio::test]
     async fn a_browser_cannot_fill_past_the_plane_s_window() {
         let window = punktfunk_core::quic::endpoint::HOST_RECEIVE_WINDOW as usize;
-        let identity = Identity::self_signed(["localhost"]).unwrap();
+        let (identity, _) = mint(0, &["localhost".into()], &attesters().0).unwrap();
         let cert = identity.certificate_chain().as_slice()[0].hash();
         let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let server = Endpoint::server(
@@ -840,10 +928,17 @@ mod tests {
             let _held = server.accept().await.await.unwrap().accept().await.unwrap();
             std::future::pending::<()>().await;
         });
+        // wtransport's own hash check takes P-256 alone, where a browser also takes P-384. The
+        // native clients' verifier pins the same hash.
+        let pin = punktfunk_core::tls::PinVerify::new(Some(*cert.as_ref()));
+        let mut tls = punktfunk_core::tls::pinned_builder(pin)
+            .unwrap()
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
         let page = Endpoint::client(
             wtransport::ClientConfig::builder()
                 .with_bind_address(loopback)
-                .with_server_certificate_hashes([cert])
+                .with_custom_tls(tls)
                 .build(),
         )
         .unwrap()
@@ -885,40 +980,63 @@ mod tests {
     }
 
     /// The whole point of the attestation: a browser holding only a host fingerprint can decide
-    /// whether this plane's throwaway certificate belongs to that host.
+    /// whether this plane's throwaway certificate belongs to that host. Each of the three keys
+    /// attests the hash under its own certificate, the P-256 one still the identity's, and the
+    /// P-256 identity names the other two in its rollover statement.
     #[test]
     fn attestation_verifies_against_the_pinned_host_certificate() {
         use base64::Engine as _;
-        use punktfunk_core::tls::{cert_fingerprint, verify_plane_attestation};
-        let leaf = |ident: &crate::identity::NativeIdentity| {
-            let (_, pem) = x509_parser::pem::parse_x509_pem(ident.cert_pem.as_bytes()).unwrap();
+        use punktfunk_core::tls::{
+            cert_fingerprint, verify_plane_attestation, verify_plane_rollover,
+        };
+        let pem_der = |pem: &str| {
+            let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
             pem.contents
         };
-        let ident = crate::identity::ephemeral().expect("mint a native identity");
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        let (attesters, ident) = attesters();
         let cert_hash = "a".repeat(64);
-        let a = attest(&ident, &cert_hash).expect("P-256 identity attests");
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(&a.host_cert_der)
-            .expect("host_cert_der is base64");
-        let sig = hex::decode(&a.cert_hash_sig).expect("cert_hash_sig is hex");
-
-        // The fingerprint that comes back is the one the browser pinned at pairing.
+        let a = attesters.attest(&cert_hash).unwrap();
+        let p256 = b64(&a.host_cert_der);
         assert_eq!(
-            verify_plane_attestation(&cert_hash, &sig, &der).expect("attestation verifies"),
-            cert_fingerprint(&leaf(&ident)),
+            p256,
+            pem_der(&ident.cert_pem),
+            "the identity every pin names"
         );
-        assert!(
-            verify_plane_attestation(&"b".repeat(64), &sig, &der).is_err(),
-            "a different hash must not verify"
+        assert_eq!(b64(&a.mldsa_cert_der), pem_der(&ident.mldsa_cert_pem));
+
+        for (sig, der) in [
+            (&a.cert_hash_sig, &a.host_cert_der),
+            (&a.browser_sig, &a.browser_cert_der),
+            (&a.mldsa_sig, &a.mldsa_cert_der),
+        ] {
+            let (sig, der) = (hex::decode(sig).unwrap(), b64(der));
+            // The fingerprint that comes back is the one the browser pinned.
+            assert_eq!(
+                verify_plane_attestation(&cert_hash, &sig, &der).expect("attestation verifies"),
+                cert_fingerprint(&der),
+            );
+            assert!(
+                verify_plane_attestation(&"b".repeat(64), &sig, &der).is_err(),
+                "a different hash must not verify"
+            );
+            assert!(
+                verify_plane_attestation(&cert_hash, &sig, &p256).is_err() || der == p256,
+                "another key's certificate must not verify"
+            );
+        }
+        let browser_fp = cert_fingerprint(&b64(&a.browser_cert_der));
+        let mldsa_fp = cert_fingerprint(&b64(&a.mldsa_cert_der));
+        let rollover = hex::decode(&a.rollover_sig).unwrap();
+        assert_eq!(
+            verify_plane_rollover(&rollover, &p256, &browser_fp, &mldsa_fp).unwrap(),
+            cert_fingerprint(&p256)
         );
-        let other = crate::identity::ephemeral().expect("mint a second identity");
-        assert!(
-            verify_plane_attestation(&cert_hash, &sig, &leaf(&other)).is_err(),
-            "another host's key must not verify"
-        );
+        assert!(verify_plane_rollover(&rollover, &p256, &mldsa_fp, &browser_fp).is_err());
+
         // The same key over the bare hash: the context is part of the message.
-        let key = rcgen::KeyPair::from_pem(&ident.key_pem).unwrap();
-        let bare = rcgen::SigningKey::sign(&key, cert_hash.as_bytes()).unwrap();
-        assert!(verify_plane_attestation(&cert_hash, &bare, &der).is_err());
+        let bare = attesters.p256.sign(cert_hash.as_bytes()).unwrap();
+        let bare = hex::decode(bare).unwrap();
+        assert!(verify_plane_attestation(&cert_hash, &bare, &p256).is_err());
     }
 }

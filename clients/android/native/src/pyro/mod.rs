@@ -394,7 +394,9 @@ mod imp {
                 lent = read_in_place(client, &mut decoder, &dev, lent);
                 split = SplitWindow::default();
             }
-            let _ = client.note_frame_index(frame.frame_index);
+            if client.note_frame_index(frame.frame_index) > 0 {
+                decoder.lost_before();
+            }
             let work_started = (Instant::now(), crate::sys::now_monotonic_ns());
 
             // Receipt stamp: core's reassembly-completion time, not the pull instant — a

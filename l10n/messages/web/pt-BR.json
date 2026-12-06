@@ -304,6 +304,7 @@
 	"devices_col_access": "Acesso",
 	"devices_last_seen": "Última conexão {when}",
 	"devices_platform_web": "Navegador",
+	"devices_key_algorithm": "Chave {algorithm}",
 	"devices_col_display": "Tela",
 	"pairing_native_empty": "Nenhum dispositivo pareado ainda.",
 	"pairing_native_unpair_confirm": "Desparear este dispositivo?",

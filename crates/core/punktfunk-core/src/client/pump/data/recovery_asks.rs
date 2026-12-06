@@ -65,13 +65,27 @@ impl DataPump {
 
     /// Ask for frame `idx`'s missing shards when the round trip fits a frame interval, and
     /// hold the frames after it `rtt + frame interval`: the resend waits out the frame the
-    /// host is pacing, then the round trip. Past two intervals an RFI costs less. `false`
-    /// when it asked nothing.
+    /// host is pacing, then the round trip. Past two intervals an RFI costs less. A NACK
+    /// replaces the open ask, so an RFI or keyframe ask nothing answered yet keeps its place
+    /// unless frame `idx` is its answer: a frame before the answer predicts from the loss.
+    /// An all-intra frame predicts from nothing. `false` when it asked nothing.
     fn ask_nack(&mut self, idx: u32, now: Instant) -> bool {
+        use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
         use crate::quic::v2::dgram::{Nack, NACK_MAX};
         let rtt = Duration::from_micros(u64::from(self.shared.rtt_us.load(Ordering::Relaxed)));
         let period = Duration::from_micros(1_000_000 / u64::from(self.refresh_hz.max(1)));
         if !self.nack || rtt.is_zero() || rtt > period {
+            return false;
+        }
+        let answers = u32::from(FLAG_SOF) | USER_FLAG_RECOVERY_ANCHOR | USER_FLAG_RECOVERY_POINT;
+        let answer = self
+            .session
+            .flags_in_flight(idx)
+            .is_some_and(|f| f & answers != 0);
+        if !answer
+            && self.negotiated_codec != crate::quic::CODEC_PYROWAVE
+            && self.shared.feedback.lock().unwrap().recovery_unanswered()
+        {
             return false;
         }
         let Some(nack) = self

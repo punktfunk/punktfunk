@@ -750,7 +750,7 @@ class MainActivity : FragmentActivity() {
      * Same resolution only: a pin to another size is a non-seamless mode switch that rescales every
      * app on open and again on exit, and `display.mode` is what [nativeDisplayMode] reads at connect.
      *
-     * NEVER on a TV, which leaves both at `0` and makes the pin and the vote no-ops. A TV has no
+     * NEVER on a TV, which leaves both at `0`: no console pin, and the vote a no-op. A TV has no
      * 60 Hz governor to defeat, and a menu-time pin makes "Native" negotiate the pinned rate while
      * [StreamScreen] releases the pin for the decoder's own HDMI switch — the panel drops back under
      * a host already serving the higher rate.
@@ -767,16 +767,36 @@ class MainActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else windowManager.defaultDisplay
 
     /**
-     * Opt the CONSOLE UI into the panel's highest refresh mode. Left alone, a panel may run a
-     * third-party app at 60 Hz, which halves the smoothness of the UI's scrolling/animation on a
-     * 120/144Hz panel. [StreamScreen] replaces this with [setStreamDisplayMode] while streaming
-     * (matched to the video, not to the panel maximum).
+     * Opt the CONSOLE UI into the panel's highest refresh mode, else drop the window's mode pin.
+     * Left alone, a panel may run a third-party app at 60 Hz, which halves the smoothness of the
+     * UI's scrolling/animation on a 120/144Hz panel. [StreamScreen] replaces this with
+     * [setStreamDisplayMode] while streaming (matched to the video, not to the panel maximum). A
+     * TV has no console mode, so this drops a stream's pin and the TV returns to the player's own
+     * mode.
      */
     fun setConsoleHighRefreshRate(high: Boolean) {
-        if (highRefreshModeId == 0) return
-        window.attributes = window.attributes.apply {
-            preferredDisplayModeId = if (high) highRefreshModeId else 0
-        }
+        val id = if (high) highRefreshModeId else 0
+        if (window.attributes.preferredDisplayModeId == id) return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = id }
+    }
+
+    /**
+     * A TV stream's pin and the player's own mode it decides from ([setTvStreamMode]). The
+     * presenter's seed reads the same player's mode ([streamPanelFps]), so the seed and the pin agree.
+     */
+    internal val tvModePin = TvModePin()
+
+    /**
+     * Pin a TV in low-latency mode to the mode a [hz] stream of [size] needs and the frame-rate
+     * vote can't reach ([tvStreamPin]). Without such a mode the TV follows the vote. The decision
+     * starts from the player's own mode ([TvModePin]). [setConsoleHighRefreshRate] drops the pin.
+     */
+    fun setTvStreamMode(hz: Float, size: Pair<Int, Int>?) {
+        val d = ownDisplay() ?: return
+        val seamlessOnly = seamlessOnlyVote()
+        val pin = tvModePin.next(d.mode.modeId) { d.tvPinFor(hz, size, it, seamlessOnly)?.modeId ?: 0 }
+        if (window.attributes.preferredDisplayModeId == pin) return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = pin }
     }
 
     /**

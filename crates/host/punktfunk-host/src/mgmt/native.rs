@@ -161,6 +161,11 @@ pub(crate) struct NativeClient {
     /// `linux`, or `web` for a browser. `null` until a client that states it connects.
     #[schema(example = "android")]
     platform: Option<String>,
+    /// The algorithm of the key the device last proved itself with. A browser's device key is
+    /// `p256`, `p384` or `mldsa87`. Absent until the device proves a key on a host that records
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_algorithm: Option<crate::https::KeyAlgorithm>,
 }
 
 impl NativeClient {
@@ -169,6 +174,10 @@ impl NativeClient {
     fn from_record(c: PairedClient) -> NativeClient {
         let grants = c.grants.map(|_| stored_grants(&c));
         NativeClient {
+            key_algorithm: c
+                .key_algorithm
+                .as_deref()
+                .and_then(crate::https::KeyAlgorithm::from_id),
             access_level: Some(access_level(grants).to_string()),
             name: c.name,
             fingerprint: c.fingerprint,
@@ -572,6 +581,7 @@ pub(crate) async fn update_native_client_access(
                     platform: current.platform,
                     pin: current.pin,
                     next_pin: current.next_pin,
+                    key_algorithm: current.key_algorithm,
                 });
             Json(NativeClient::from_record(stored)).into_response()
         }

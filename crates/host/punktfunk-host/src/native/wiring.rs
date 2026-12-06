@@ -155,7 +155,8 @@ pub(crate) struct ControlEnds {
     /// A codec ask the control task vetted; [`FormatOutcome`] comes back on `format_result_rx`.
     pub(crate) format_tx: std::sync::mpsc::Sender<crate::encode::Codec>,
     pub(crate) format_result_rx: tokio::sync::mpsc::UnboundedReceiver<FormatOutcome>,
-    pub(crate) keyframe_tx: std::sync::mpsc::Sender<()>,
+    /// A keyframe ask, with the anchor it names as failed when it names one.
+    pub(crate) keyframe_tx: std::sync::mpsc::Sender<Option<u32>>,
     /// LTR-RFI: the encode loop prefers `invalidate_ref_frames` over a full IDR when it can.
     pub(crate) rfi_tx: std::sync::mpsc::Sender<(u32, u32)>,
     pub(crate) bitrate_tx: std::sync::mpsc::Sender<u32>,
@@ -182,7 +183,7 @@ pub(crate) struct StreamEnds {
     pub(crate) display_mm: std::sync::mpsc::Receiver<Option<(u16, u16)>>,
     pub(crate) format_rx: std::sync::mpsc::Receiver<crate::encode::Codec>,
     pub(crate) format_result_tx: tokio::sync::mpsc::UnboundedSender<FormatOutcome>,
-    pub(crate) keyframe: std::sync::mpsc::Receiver<()>,
+    pub(crate) keyframe: std::sync::mpsc::Receiver<Option<u32>>,
     /// Lost-frame range `(first, last)`.
     pub(crate) rfi: std::sync::mpsc::Receiver<(u32, u32)>,
     pub(crate) bitrate_rx: std::sync::mpsc::Receiver<u32>,

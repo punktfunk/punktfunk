@@ -75,10 +75,11 @@ pub struct AuthChallenge {
 /// valid signature by an unpaired key proves possession of nothing that matters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthResponse {
-    /// SPKI DER, the same bytes sent in [`PairRequest::device_key`].
+    /// SPKI DER of the device key: the one sent in [`PairRequest::device_key`], or a key the
+    /// device moved to since.
     pub device_key: Vec<u8>,
-    /// ECDSA P-256 / SHA-256, ASN.1 DER — what WebCrypto's `ECDSA` produces once converted
-    /// from its raw `r || s`.
+    /// The device key's signature: ECDSA in ASN.1 DER, P-256 with SHA-256 or P-384 with
+    /// SHA-384 (WebCrypto's raw `r || s`, converted), or ML-DSA-87 as WebCrypto makes it.
     pub signature: Vec<u8>,
 }
 

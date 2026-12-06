@@ -635,6 +635,9 @@ impl StreamState {
                     self.loss_mode.is_on(),
                     &self.facts.counters.link,
                 );
+                if c.keyframe {
+                    self.clock.keyframe_out();
+                }
                 self.send_hdr_meta(c.keyframe);
                 self.facts.bringup.mark("first_au");
             }
@@ -707,6 +710,9 @@ impl StreamState {
             self.loss_mode.is_on(),
             &self.facts.counters.link,
         );
+        if au.keyframe {
+            self.clock.keyframe_out();
+        }
         self.send_hdr_meta(au.keyframe);
         let msg = FrameMsg {
             meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
@@ -1107,6 +1113,51 @@ mod tests {
             f.st.clock.last_forced_idr.is_some(),
             "the reset's IDR is not on the clock"
         );
+    }
+
+    /// A keyframe the encoder made unasked starts the keyframe cooldown.
+    #[test]
+    fn an_unasked_keyframe_starts_the_cooldown() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Keys(true));
+        f.st.clock.last_forced_idr = None;
+        let stamps = super::Stamps {
+            queue_us: 0,
+            cap_us: 0,
+            submit_us: 0,
+            submit_elapsed: std::time::Duration::ZERO,
+            repeat: false,
+            measure: false,
+            owed: false,
+        };
+        // The fake has no send thread: each poll ends at the send, past the clock.
+        let _ = f.st.poll_whole(&stamps);
+        assert!(f.st.clock.last_forced_idr.is_none(), "a P-frame");
+        let _ = f.st.poll_whole(&stamps);
+        assert!(f.st.clock.last_forced_idr.is_some(), "the keyframe");
+    }
+
+    /// An encoder that puts out a P-frame, then keyframes nobody asked for.
+    struct Keys(bool);
+
+    impl crate::encode::Encoder for Keys {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(Some(crate::encode::EncodedFrame {
+                data: vec![0; 8],
+                pts_ns: 0,
+                keyframe: !std::mem::take(&mut self.0),
+                recovery_anchor: false,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: false,
+            }))
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
     }
 
     /// An encoder whose in-place reset always works.

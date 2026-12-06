@@ -970,6 +970,11 @@ impl Session {
         self.reassembler.frame_in_flight(frame_index)
     }
 
+    /// See [`Reassembler::flags_in_flight`].
+    pub fn flags_in_flight(&self, frame_index: u32) -> Option<u32> {
+        self.reassembler.flags_in_flight(frame_index)
+    }
+
     /// See [`Reassembler::missing_shards`].
     pub fn missing_shards(&self, frame_index: u32, max: usize) -> Option<Vec<u16>> {
         self.reassembler.missing_shards(frame_index, max)
@@ -1646,6 +1651,12 @@ mod wire_equivalence_tests {
         assert!(client.release_partial(4, true));
         assert_eq!(poll(&mut client), vec![(4, false)]);
         assert_eq!(client.stats().frames_dropped, 0);
+
+        // Five head shards lost and no parity: no picture goes up, the frame is dropped.
+        send(5, 83, &|i| (5..51).contains(&i));
+        send(6, 100, &|_| true);
+        assert_eq!(poll(&mut client), vec![(6, true)]);
+        assert_eq!(client.stats().frames_dropped, 1);
     }
 
     fn pattern(len: usize) -> Vec<u8> {
@@ -1703,7 +1714,7 @@ mod wire_equivalence_tests {
         }
     }
 
-    /// A chunk-aligned frame that loses shards past FEC is delivered once it ages out
+    /// A chunk-aligned frame that loses tail shards past FEC is delivered once it ages out
     /// (`complete: false`, survivors at exact offsets, holes zero-filled even in reused
     /// memory). Unflagged AUs still drop, even with the opt-in on.
     #[test]
@@ -1726,7 +1737,10 @@ mod wire_equivalence_tests {
         client.set_deliver_partial_frames(true);
         client.set_au_memory(std::sync::Arc::new(DirtyMemory));
 
-        let frame = pattern(8 * 1024);
+        // The loopback drops datagrams 0, 3, 6: one filler ahead keeps the two head shards.
+        host.submit_frame(&pattern(1024), 500, USER_FLAG_CHUNK_ALIGNED)
+            .unwrap();
+        let frame = crate::pyrowave::windowed_au(1024, 2, 6);
         host.submit_frame(&frame, 1_000, USER_FLAG_CHUNK_ALIGNED)
             .unwrap();
         // Age the incomplete frame off the hard index window: push enough newer complete
@@ -1818,7 +1832,10 @@ mod wire_equivalence_tests {
             assert_eq!(client.shard_payload(), shard);
             assert_eq!(host.shard_payload(), shard);
 
-            let frame = pattern(8 * shard);
+            // The loopback drops datagrams 0, 3, 6: one filler ahead keeps the two head shards.
+            host.submit_frame(&pattern(shard), 500, USER_FLAG_CHUNK_ALIGNED)
+                .unwrap();
+            let frame = crate::pyrowave::windowed_au(shard, 2, 6);
             host.submit_frame(&frame, 1_000, USER_FLAG_CHUNK_ALIGNED)
                 .unwrap();
             let mut got_partial = None;
