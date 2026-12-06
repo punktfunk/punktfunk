@@ -10,7 +10,7 @@
 //! onto stable). `serial` is the anti-downgrade floor the consumer persists.
 //! `notes_url` must start with [`NOTES_ORIGIN`].
 
-use crate::sig::{verify_signature, PublicKey};
+use crate::sig::{verify_signatures, Alg, PublicKey};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -79,14 +79,15 @@ pub struct WindowsHostAsset {
     pub min_os: String,
 }
 
-/// Public constructor: signature over the exact bytes, then parse.
+/// Public constructor: the signatures over the exact bytes, then parse. `sigs` holds each
+/// signature file as text, one per algorithm the keys pin.
 pub fn verify_and_parse(
     bytes: &[u8],
-    sig_text: &str,
+    sigs: &[(Alg, impl AsRef<str>)],
     keys: &[PublicKey],
     expected_channel: &str,
 ) -> Result<Manifest> {
-    verify_signature(bytes, sig_text, keys).context("update manifest signature")?;
+    verify_signatures(bytes, sigs, keys).context("update manifest signature")?;
     parse_verified(bytes, expected_channel)
 }
 
@@ -197,6 +198,7 @@ mod tests {
 
         let body = bytes(&doc());
         let sig = base64::engine::general_purpose::STANDARD.encode(kp.sign(&body));
+        let sig = [(Alg::Ed25519, sig)];
 
         let m = verify_and_parse(&body, &sig, &keys, "stable").unwrap();
         assert_eq!(m.version, "0.23.0");

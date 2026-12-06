@@ -140,12 +140,6 @@ pub fn verify_signatures(
     Ok(())
 }
 
-/// [`verify_signatures`] for a document published with an Ed25519 signature alone. The check
-/// fails when a key of another algorithm is pinned.
-pub fn verify_signature(bytes: &[u8], sig_text: &str, keys: &[PublicKey]) -> Result<()> {
-    verify_signatures(bytes, &[(Alg::Ed25519, sig_text)], keys)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

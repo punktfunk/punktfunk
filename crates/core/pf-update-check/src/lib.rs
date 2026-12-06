@@ -1,7 +1,7 @@
 //! Shared update-check core for the host and the Linux client.
 //!
 //! Both products ask whether a newer build exists for this box's channel,
-//! from one Ed25519-signed per-channel manifest. Being wrong here is a
+//! from one signed per-channel manifest. Being wrong here is a
 //! security bug, so the check lives once:
 //!
 //! * [`sig`] — detached signatures against pinned keys.
@@ -17,13 +17,15 @@
 // Signed network bytes. A bounds bug in the parser would void the signature check.
 #![forbid(unsafe_code)]
 
-/// Pinned Ed25519 keys for update manifests. Two slots: sign with the new key,
-/// ship builds that trust both, then retire the old. Private half is the
-/// `UPDATE_MANIFEST_KEY` CI secret plus the operator's offline backup.
+/// Pinned keys for update manifests. A manifest needs a signature from every algorithm
+/// named here ([`sig`]), so a key is pinned only after a published manifest carries that
+/// algorithm's signature. Rotation: sign with the new key, ship builds that trust both,
+/// then retire the old. Each private half is a CI secret (`UPDATE_MANIFEST_KEY` for
+/// Ed25519) plus the operator's offline backup.
 ///
 /// Lives here, not in either binary: host and client consume the same manifest,
 /// so one pin list. `scripts/ci/publish-update-manifest.sh` checks the signing
-/// key against this file before it signs.
+/// keys against this list before it signs.
 pub const OFFICIAL_UPDATE_KEYS: [&str; 2] = [
     "ed25519:6rmlLg1aQ55cgB6icpC5BEpbMJxwPKdGaDQtDcJ0yLI=",
     "", // rotation slot
@@ -55,7 +57,7 @@ pub use feed::FeedError;
 #[cfg(feature = "verify")]
 pub use manifest::{Manifest, MAX_MANIFEST_BYTES, SCHEMA};
 #[cfg(feature = "verify")]
-pub use sig::{verify_signature, PublicKey};
+pub use sig::{verify_signatures, Alg, PublicKey};
 pub use version::{canary_run, is_newer, triple, Channel};
 
 #[cfg(all(test, feature = "verify"))]
