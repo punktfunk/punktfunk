@@ -681,6 +681,17 @@ describe("sandboxEnv", () => {
 		expect(env.PUNKTFUNK_MGMT_UNIX).toBe("/run/punktfunk/host.sock");
 		expect(env.PUNKTFUNK_MGMT_TOKEN).toBeUndefined();
 	});
+
+	test("passes a moved XDG data or config home on, and nothing else of the runner's", () => {
+		const env = sandboxEnv("/home/u", {}, {
+			XDG_DATA_HOME: "/data/u",
+			XDG_CONFIG_HOME: "rel/cfg",
+			PUNKTFUNK_MGMT_TOKEN: "secret",
+		});
+		expect(env.XDG_DATA_HOME).toBe("/data/u");
+		expect(env.XDG_CONFIG_HOME).toBeUndefined();
+		expect(env.PUNKTFUNK_MGMT_TOKEN).toBeUndefined();
+	});
 });
 
 describe("expandHome", () => {

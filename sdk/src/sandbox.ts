@@ -635,11 +635,22 @@ export const netlinkFilter = (arch: string = process.arch): Buffer | undefined =
 	return out;
 };
 
-/** The environment inside: no inherited values, and nothing that is not needed there. */
+/**
+ * The environment inside: nothing inherited but the session's XDG data and config homes, which a
+ * scanner needs to find a launcher whose folders were moved. A relative one is ignored, as XDG
+ * says. They name folders only: what binds is still the manifest's and the grants'.
+ */
 export const sandboxEnv = (
 	home: string,
 	extra: Record<string, string> = {},
+	from: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> => ({
+	...Object.fromEntries(
+		(["XDG_DATA_HOME", "XDG_CONFIG_HOME"] as const).flatMap((k) => {
+			const v = from[k];
+			return v && path.isAbsolute(v) ? [[k, v]] : [];
+		}),
+	),
 	// The REAL home, which is where a `~/...` read is bound. A plugin finds its declared paths
 	// with os.homedir(); pointing this at the state dir sends every scanner somewhere empty.
 	// Writable state is PUNKTFUNK_CONFIG_DIR's job, not this one's.
