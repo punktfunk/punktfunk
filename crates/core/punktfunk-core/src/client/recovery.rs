@@ -356,6 +356,11 @@ impl RecoveryDriver {
         self.own = false;
     }
 
+    /// The freeze is up.
+    pub(crate) fn holding(&self) -> bool {
+        self.gate.as_ref().is_some_and(ReanchorGate::is_holding)
+    }
+
     /// The pump's tick owes something by a deadline: the freeze's backstop, or a range the
     /// throttle deferred.
     pub(crate) fn pending(&self) -> bool {
@@ -597,8 +602,11 @@ pub(crate) struct AckChain {
 }
 
 impl AckChain {
-    /// Fold one whole AU as the decoder takes it; `Some` when it decodes clean.
-    pub(crate) fn decoded(&mut self, index: u32, flags: u32) -> Option<(u32, u16)> {
+    /// Fold one whole AU as the decoder takes it; `Some` when it decodes clean. The flags
+    /// say what a frame leans on, not that the decoder could use it. A frame taken while
+    /// the freeze is up (`held`), or one that ends a gap, is not acknowledged, and no later
+    /// acknowledgement vouches for it: the freeze decides for the frames after it.
+    pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<(u32, u16)> {
         if self.prev.is_some_and(|p| !ahead_of(index, p)) {
             return None;
         }
@@ -616,6 +624,10 @@ impl AckChain {
             != 0;
         self.clean = fresh || healed || (follows && self.clean);
         if !self.clean {
+            return None;
+        }
+        if held || !follows {
+            self.last = None;
             return None;
         }
         self.mask = match self.last.map(|l| index.wrapping_sub(l)) {
@@ -840,8 +852,8 @@ impl FeedbackOut {
 
     /// The decoder took a whole AU: its acknowledgement when it decodes clean
     /// ([`AckChain`]). Carries the levels, the last window among them, never an ask.
-    pub(crate) fn decoded(&mut self, index: u32, flags: u32) -> Option<Feedback> {
-        let acked = self.acks.decoded(index, flags)?;
+    pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<Feedback> {
+        let acked = self.acks.decoded(index, flags, held)?;
         Some(Feedback {
             acked: Some(acked),
             ..self.levels()
@@ -1274,7 +1286,7 @@ mod feedback_out_tests {
     fn a_clean_chain_is_acknowledged_and_a_gap_breaks_it_until_an_anchor() {
         use crate::packet::FLAG_SOF;
         let mut out = FeedbackOut::default();
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(5, 0), None, "nothing clean before an IDR");
         assert_eq!(acked(6, FLAG_SOF as u32), Some((6, 0)));
         assert_eq!(acked(7, 0), Some((7, 0b1)));
@@ -1282,9 +1294,25 @@ mod feedback_out_tests {
         assert_eq!(acked(10, 0), None, "9 never came");
         assert_eq!(acked(9, 0), None, "a straggler");
         assert_eq!(acked(11, 0), None, "still on the broken chain");
-        assert_eq!(acked(13, USER_FLAG_RECOVERY_ANCHOR), Some((13, 0b111_0000)));
-        assert_eq!(acked(14, 0), Some((14, 0b1110_0001)));
-        assert_eq!(acked(40, USER_FLAG_RECOVERY_ANCHOR), Some((40, 0)));
+        assert_eq!(acked(13, USER_FLAG_RECOVERY_ANCHOR), None, "it ends a gap");
+        assert_eq!(acked(14, 0), Some((14, 0)), "the frame after the anchor");
+        assert_eq!(acked(15, 0), Some((15, 0b1)));
+        assert_eq!(acked(40, USER_FLAG_RECOVERY_ANCHOR), None);
+    }
+
+    /// A frame taken while the freeze is up is not acknowledged, and the acknowledgements
+    /// after the lift do not vouch for it.
+    #[test]
+    fn nothing_is_acknowledged_while_the_freeze_holds() {
+        let mut chain = AckChain::default();
+        chain.decoded(1, u32::from(crate::packet::FLAG_SOF), false);
+        assert_eq!(chain.decoded(2, 0, false), Some((2, 0)));
+        assert_eq!(chain.decoded(3, 0, false), Some((3, 0b1)));
+        // 4 is lost. The anchor and the frame after it are taken before the anchor's picture.
+        assert_eq!(chain.decoded(5, USER_FLAG_RECOVERY_ANCHOR, true), None);
+        assert_eq!(chain.decoded(6, 0, true), None);
+        assert_eq!(chain.decoded(7, 0, false), Some((7, 0)), "the lift");
+        assert_eq!(chain.decoded(8, 0, false), Some((8, 0b1)));
     }
 
     /// A wave's close restarts the chain once the client saw its start and every frame after
@@ -1293,7 +1321,7 @@ mod feedback_out_tests {
     fn a_whole_wave_restarts_the_chain() {
         use crate::packet::{USER_FLAG_RECOVERY_CLOSE as CLOSE, USER_FLAG_RECOVERY_POINT as POINT};
         let mut out = FeedbackOut::default();
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(5, 0), None, "a broken chain");
         assert_eq!(acked(6, POINT), None, "the start leans on the damage");
         assert_eq!(acked(7, 0), None);
@@ -1305,7 +1333,7 @@ mod feedback_out_tests {
         assert_eq!(acked(24, POINT | CLOSE), None, "the sweep had a gap");
         // A decoder no wave heals confirms nothing until an anchor or an IDR, and says so.
         out.no_wave(true);
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(30, POINT), None);
         assert_eq!(
             acked(31, POINT | CLOSE),
@@ -1314,7 +1342,7 @@ mod feedback_out_tests {
         );
         assert_eq!(acked(32, 0), None);
         let fb = out
-            .decoded(33, USER_FLAG_RECOVERY_ANCHOR)
+            .decoded(33, USER_FLAG_RECOVERY_ANCHOR, false)
             .expect("an anchor");
         assert_eq!((fb.acked, fb.no_wave), (Some((33, 0)), true));
     }
@@ -1409,7 +1437,8 @@ mod feedback_out_tests {
             let positions = (f.head, f.mid, f.tail, f.sock_drops);
             (f.window, f.loss_ppm, f.packets_received, positions)
         };
-        let first = out.decoded(1, u32::from(FLAG_SOF)).expect("an IDR");
+        out.decoded(0, 0, false);
+        let first = out.decoded(1, u32::from(FLAG_SOF), false).expect("an IDR");
         assert_eq!(fields(first), fields(Feedback::default()), "no window yet");
         for n in 1..=2u32 {
             let report = Feedback {
@@ -1426,7 +1455,7 @@ mod feedback_out_tests {
                 ..report
             });
             assert_eq!(fields(out.window(report)), level);
-            let ack = out.decoded(1 + n, 0).expect("the next clean frame");
+            let ack = out.decoded(1 + n, 0, false).expect("the next clean frame");
             assert_eq!(fields(ack), level, "an ack");
             let t = ms(t0, 100 * u64::from(n));
             out.ask(Some((5, 5)), false, t);

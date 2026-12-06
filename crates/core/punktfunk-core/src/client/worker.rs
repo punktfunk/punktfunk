@@ -292,16 +292,20 @@ impl ClientShared {
         self.send_feedback(&ask);
     }
 
-    /// The decoder took frame `index`. A whole AU decoded clean is acknowledged; an anchor
-    /// ends its gap without an ask.
+    /// The decoder took frame `index`. A whole AU decoded clean is acknowledged, unless the
+    /// freeze is up; an anchor ends its gap without an ask.
     pub(crate) fn decoder_took(&self, index: u32, flags: u32, whole: bool) {
-        if flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0 {
-            self.recovery.lock().unwrap().anchored(index);
-        }
+        let held = {
+            let mut r = self.recovery.lock().unwrap();
+            if flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0 {
+                r.anchored(index);
+            }
+            r.holding()
+        };
         if !whole {
             return;
         }
-        let ack = self.feedback.lock().unwrap().decoded(index, flags);
+        let ack = self.feedback.lock().unwrap().decoded(index, flags, held);
         if let Some(fb) = ack {
             self.send_feedback(&fb);
         }
