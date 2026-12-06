@@ -1271,7 +1271,7 @@ private fun HostScreenGroup(s: Settings, update: (String, Settings) -> Unit) {
             val id = IdentityHolder.shared(context).await() ?: return@withContext emptyList()
             hosts.map { kh ->
                 async {
-                    DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                    DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
                         ?.let { kh.name.ifBlank { kh.address } to it }
                 }
             }.awaitAll().filterNotNull()

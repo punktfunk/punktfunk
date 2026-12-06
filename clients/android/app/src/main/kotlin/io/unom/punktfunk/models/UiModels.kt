@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.geometry.Rect
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.library.GameEntry
+import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.KnownHost
 
 /**
@@ -127,7 +128,7 @@ data class LaunchHold(
     val game: GameEntry,
     val address: String,
     val mgmtPort: Int,
-    val fpHex: String,
+    val pins: HostPins,
     val sourceRect: Rect? = null,
     val streamPort: Int = 0,
 )

@@ -101,9 +101,51 @@ data class KnownHost(
      * Mirrors the Rust `KnownHost.keep_addr`.
      */
     val keepAddress: Boolean = false,
+    /**
+     * The host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate, 64 lowercase hex, as
+     * the host answered this device's offer. Empty before. [fpHex] stays the record's name for
+     * good, and this is what the host must show once [pqConfirmed]. Paired records only.
+     * Mirrors the Rust `KnownHost.pq_pin`.
+     */
+    val pqPin: String = "",
+    /** A connect succeeded on [pqPin]: the host is dialed on nothing else. */
+    val pqConfirmed: Boolean = false,
 ) {
     /** The saved pick a connect plays as without asking: the one the player asked this device to remember. */
     val remembered: ProfilePick? get() = asProfile?.takeIf { it.remember }
+
+    /** What this device holds of the host's identity, for a connect or a management call. */
+    val pins: HostPins get() = HostPins(fpHex, pqPin, pqConfirmed)
+
+    /**
+     * This record after a trust decision at [address]:[port] ([KnownHostStore.trust] says what
+     * stays). Pairing again starts the host's ML-DSA-87 pin over, as the host starts over with
+     * this device's, so [paired] clears [pqPin] and [pqConfirmed].
+     */
+    internal fun trusted(address: String, port: Int, name: String, fpHex: String, paired: Boolean) = copy(
+        address = if (keepAddress) this.address else address,
+        port = if (keepAddress) this.port else port,
+        name = if (this.fpHex.isEmpty()) name else this.name,
+        fpHex = fpHex,
+        paired = paired,
+        pqPin = if (paired) "" else pqPin,
+        pqConfirmed = !paired && pqConfirmed,
+    )
+
+    /** This record holding [learned] as the host's ML-DSA-87 pin. A record not paired stays as it is. */
+    fun learning(learned: LearnedPin): KnownHost =
+        if (paired) copy(pqPin = learned.hex, pqConfirmed = learned.confirmed) else this
+
+    /**
+     * Whether a host showing [fp], its name, and [pq], its ML-DSA-87 fingerprint, is this record:
+     * the names agree or the ML-DSA-87 pins do. Null when neither pair has both sides, and then
+     * only the address may decide. Mirrors the Rust `KnownHost::names`.
+     */
+    fun names(fp: String?, pq: String?): Boolean? {
+        val byName = samePin(fpHex, fp)
+        val byPin = samePin(pqPin, pq)
+        return if (byName == true || byPin == true) true else byName ?: byPin
+    }
 
     /** This record re-pointed at [to]:[toPort], remembering the address it leaves. */
     fun movedTo(to: String, toPort: Int): KnownHost = copy(
@@ -220,18 +262,27 @@ class KnownHostStore(context: Context) {
      * pinned to a DIFFERENT fingerprint is a different host and is left alone — a dual-boot box
      * answers at one lease with one MAC and a certificate per OS, so trusting the second OS
      * would otherwise overwrite the first one's record.
+     *
+     * Pairing again starts the host's ML-DSA-87 pin over, as the host starts over with this
+     * device's: [paired] clears [KnownHost.pqPin] and [KnownHost.pqConfirmed]. The next connect
+     * offers this device's pin again.
      */
     fun trust(address: String, port: Int, name: String, fpHex: String, paired: Boolean): KnownHost {
         val existing = getByFp(fpHex) ?: placeholderAt(address, port)
-        val host = existing?.copy(
-            address = if (existing.keepAddress) existing.address else address,
-            port = if (existing.keepAddress) existing.port else port,
-            name = if (existing.fpHex.isEmpty()) name else existing.name,
-            fpHex = fpHex,
-            paired = paired,
-        ) ?: KnownHost(address, port, name, fpHex, paired, addedAt = nowSecs())
+        val host = existing?.trusted(address, port, name, fpHex, paired)
+            ?: KnownHost(address, port, name, fpHex, paired, addedAt = nowSecs())
         save(host)
         return host
+    }
+
+    /**
+     * Keep the ML-DSA-87 pin a connect to [host] learned ([parsePqPin]), pending or confirmed
+     * ([KnownHost.learning]). No-op when the record is gone or already holds it.
+     */
+    fun learnPqPin(host: KnownHost, learned: LearnedPin) {
+        val h = byId(host.id) ?: return
+        val next = h.learning(learned)
+        if (next != h) save(next)
     }
 
     /** Stamp now as [host]'s last connect. No-op when the record is gone. */
@@ -444,6 +495,8 @@ class KnownHostStore(context: Context) {
             .put("as_profile", host.asProfile?.toJson() ?: JSONObject.NULL)
             .put("advert_name", host.advertName)
             .put("keep_addr", host.keepAddress)
+            .put("pq_pin", host.pqPin.lowercase())
+            .put("pq_confirmed", host.pqConfirmed)
             .toString()
 
         /** One stored record, or null when it does not parse. */
@@ -478,6 +531,8 @@ class KnownHostStore(context: Context) {
                 asProfile = ProfilePick.fromJson(j.optJSONObject("as_profile")),
                 advertName = j.optString("advert_name", ""),
                 keepAddress = j.optBoolean("keep_addr", false),
+                pqPin = j.optString("pq_pin", ""),
+                pqConfirmed = j.optBoolean("pq_confirmed", false),
             )
         }.getOrNull()
 

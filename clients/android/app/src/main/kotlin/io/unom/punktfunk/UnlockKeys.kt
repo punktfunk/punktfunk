@@ -162,7 +162,7 @@ fun touchUnlockHooks(
         askPassword = ask,
         challenge = { id ->
             withContext(Dispatchers.IO) {
-                HostProfiles.unlockChallenge(identity, host.address, host.effectiveMgmtPort, host.fpHex, id, host.port)
+                HostProfiles.unlockChallenge(identity, host.address, host.effectiveMgmtPort, host.pins, id, host.port)
             }
         },
         message = NativeBridge::nativeProfileUnlockMessage,
@@ -177,7 +177,7 @@ fun touchUnlockHooks(
         },
         row = { id ->
             val answer = withContext(Dispatchers.IO) {
-                HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.fpHex, host.port)
+                HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)
             }
             (answer as? ProfilesAnswer.Listed)?.rows?.firstOrNull { it.id == id }
         },

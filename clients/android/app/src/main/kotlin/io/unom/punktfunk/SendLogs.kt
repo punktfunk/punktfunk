@@ -6,6 +6,7 @@ import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.library.MgmtReply
 import io.unom.punktfunk.kit.library.mgmtCall
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.KnownHost
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -39,7 +40,7 @@ object SendLogs {
     fun toHost(context: Context, identity: ClientIdentity, host: KnownHost): String =
         toHost(
             context, identity,
-            addr = host.address, mgmtPort = host.effectiveMgmtPort, fpHex = host.fpHex,
+            addr = host.address, mgmtPort = host.effectiveMgmtPort, pins = host.pins,
             hostName = host.name.ifBlank { host.address }, streamPort = host.port,
         )
 
@@ -52,11 +53,11 @@ object SendLogs {
         identity: ClientIdentity,
         addr: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         hostName: String,
         streamPort: Int = 0,
     ): String {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, streamPort = streamPort) { base ->
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, streamPort = streamPort) { base ->
             val body = NativeBridge.nativeRenderLogs(header(context))
             Request.Builder()
                 .url("$base/api/v1/client-logs")

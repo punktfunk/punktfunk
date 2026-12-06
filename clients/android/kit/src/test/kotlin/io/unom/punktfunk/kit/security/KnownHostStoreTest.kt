@@ -58,6 +58,82 @@ class KnownHostStoreTest {
         assertFalse(KnownHostStore.decode(legacy.toString())!!.keepAddress)
     }
 
+    private val name = "a".repeat(64)
+    private val pq = "b".repeat(64)
+
+    @Test
+    fun theMldsa87PinRoundTripsAndDefaultsToNone() {
+        val plain = KnownHost("10.0.0.5", 9777, "HTPC", name, true)
+        assertEquals("", plain.pqPin)
+        assertFalse(plain.pqConfirmed)
+        val rolled = plain.copy(pqPin = pq, pqConfirmed = true)
+        val j = JSONObject(KnownHostStore.encode(rolled))
+        assertEquals(pq, j.getString("pq_pin"))
+        assertTrue(j.getBoolean("pq_confirmed"))
+        assertEquals(rolled, KnownHostStore.decode(KnownHostStore.encode(rolled)))
+        // A record written before the rollover has neither key and reads back as no pin.
+        val legacy = JSONObject(KnownHostStore.encode(rolled)).apply { remove("pq_pin"); remove("pq_confirmed") }
+        assertEquals(plain, KnownHostStore.decode(legacy.toString()))
+        assertEquals(HostPins(name, pq, true), rolled.pins)
+    }
+
+    /** What a connect learned lands on a paired record only, pending then confirmed. */
+    @Test
+    fun aLearnedPinIsKeptOnAPairedRecordOnly() {
+        val paired = KnownHost("10.0.0.5", 9777, "HTPC", name, true)
+        val pending = paired.learning(LearnedPin(pq, confirmed = false))
+        assertEquals(HostPins(name, pq, false), pending.pins)
+        val confirmed = pending.learning(LearnedPin(pq, confirmed = true))
+        assertEquals(HostPins(name, pq, true), confirmed.pins)
+        val tofu = paired.copy(paired = false)
+        assertEquals(tofu, tofu.learning(LearnedPin(pq, confirmed = true)))
+    }
+
+    /** Pairing again starts the host's pin over; anything short of pairing leaves it. */
+    @Test
+    fun pairingAgainClearsTheMldsa87Pin() {
+        val rolled = KnownHost("10.0.0.5", 9777, "HTPC", name, true, pqPin = pq, pqConfirmed = true)
+        val repaired = rolled.trusted("10.0.0.5", 9777, "HTPC", name, paired = true)
+        assertEquals("", repaired.pqPin)
+        assertFalse(repaired.pqConfirmed)
+        assertEquals(rolled.copy(pqPin = "", pqConfirmed = false), repaired)
+        val tofu = rolled.trusted("10.0.0.5", 9777, "HTPC", name, paired = false)
+        assertEquals(pq, tofu.pqPin)
+        assertTrue(tofu.pqConfirmed)
+    }
+
+    /** A host whose pin moved: either fingerprint pair agreeing names it, and only a pair with both sides counts. */
+    @Test
+    fun aHostIsNamedByEitherPinPair() {
+        val host = KnownHost("10.0.0.5", 9777, "HTPC", name, true, pqPin = pq)
+        assertEquals(true, host.names(name, pq))
+        assertEquals(true, host.names(name.uppercase(), null))
+        assertEquals(true, host.names("c".repeat(64), pq.uppercase()))
+        assertEquals(false, host.names("c".repeat(64), "d".repeat(64)))
+        assertEquals(false, host.names("c".repeat(64), null))
+        assertEquals(null, host.names(null, null))
+        assertEquals(null, host.names("", ""))
+        // Saved before the host's pin moved: only the name has both sides.
+        val before = host.copy(pqPin = "")
+        assertEquals(true, before.names(name, pq))
+        assertEquals(false, before.names("c".repeat(64), pq))
+        assertEquals(null, before.names(null, pq))
+    }
+
+    @Test
+    fun theLearnedPinReplyIsAStateByteThenThePin() {
+        val pin = ByteArray(32) { it.toByte() }
+        val hex = pin.joinToString("") { "%02x".format(it) }
+        assertEquals(LearnedPin(hex, confirmed = false), parsePqPin(byteArrayOf(1) + pin))
+        assertEquals(LearnedPin(hex, confirmed = true), parsePqPin(byteArrayOf(2) + pin))
+        // Null, a wrong state byte or a wrong length keep what is saved.
+        assertEquals(null, parsePqPin(null))
+        assertEquals(null, parsePqPin(byteArrayOf(0) + pin))
+        assertEquals(null, parsePqPin(byteArrayOf(3) + pin))
+        assertEquals(null, parsePqPin(byteArrayOf(1) + pin.copyOf(31)))
+        assertEquals(null, parsePqPin(byteArrayOf()))
+    }
+
     @Test
     fun encodedRecordCarriesTheOsChainAndLegacyRecordsReadBackEmpty() {
         val h = KnownHost("10.0.0.5", 9777, "HTPC", "a".repeat(64), true, os = "linux/fedora/bazzite")

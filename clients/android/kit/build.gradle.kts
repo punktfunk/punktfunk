@@ -35,8 +35,8 @@ android {
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } }
 
 dependencies {
-    // mTLS HTTPS client for the host's management API (the game-library fetch + cover-art loads).
-    // OkHttp lets us present the paired client cert and pin the host's self-signed cert by SHA-256.
+    // HTTP client for the library fetch and the cover-art loads. A request to the paired host goes
+    // out through core's pinned TLS (an OkHttp interceptor); art from a CDN uses OkHttp's own.
     // `api`: the client type is in this module's signature, and Coil's POM pins 4.12.0 for :app.
     api("com.squareup.okhttp3:okhttp:5.5.1")
     testImplementation("junit:junit:4.13.2") // JVM unit tests for the pure parsers/migrations
