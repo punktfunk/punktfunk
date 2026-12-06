@@ -37,7 +37,7 @@ int main(void) {
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 232u : 164u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 264u : 184u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -52,6 +52,8 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, refresh_mhz) != (sizeof(void *) == 8 ? 216u : 152u)
         || offsetof(PunktfunkConnectOpts, display_width_mm) != (sizeof(void *) == 8 ? 220u : 156u)
         || offsetof(PunktfunkConnectOpts, screen_areas) != (sizeof(void *) == 8 ? 224u : 160u)
+        || offsetof(PunktfunkConnectOpts, pq_cert_pem) != (sizeof(void *) == 8 ? 232u : 164u)
+        || offsetof(PunktfunkConnectOpts, pq_pin_confirmed) != (sizeof(void *) == 8 ? 256u : 176u)
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u
         || sizeof(PunktfunkScreenArea) != 20u) {
@@ -68,6 +70,11 @@ int main(void) {
                 offsetof(PunktfunkConnectOpts, refresh_mhz),
                 offsetof(PunktfunkConnectOpts, display_width_mm),
                 sizeof(PunktfunkScreen), sizeof(PunktfunkProfileUnlock));
+        return 1;
+    }
+    /* A null connection is a status for the ML-DSA-87 pin, as for any getter. */
+    if (punktfunk_connection_pq_pin(NULL, NULL, NULL) != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: punktfunk_connection_pq_pin(NULL) is not NULL_POINTER\n");
         return 1;
     }
     /* A null connection is a status for the screens-with-areas ask. */

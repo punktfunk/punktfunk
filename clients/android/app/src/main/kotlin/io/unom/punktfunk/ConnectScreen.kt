@@ -222,12 +222,12 @@ fun ConnectScreen(
                 recordScreens(
                     kh.fpHex,
                     withContext(Dispatchers.IO) {
-                        DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                        DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
                     },
                 )
                 val up = withContext(Dispatchers.IO) {
                     LibraryClient.fetchRunning(
-                        kh.address, kh.effectiveMgmtPort, id.certPem, id.privateKeyPem, kh.fpHex, kh.port,
+                        kh.address, kh.effectiveMgmtPort, id, kh.pins, kh.port,
                     )
                 }.firstOrNull { it.isUp }?.title
                 nowPlaying = if (up == null) nowPlaying - kh.fpHex else nowPlaying + (kh.fpHex to up)
@@ -235,12 +235,12 @@ fun ConnectScreen(
                 // Stamp BEFORE the request, so a slow host cannot make every lap ask again.
                 hostActionsAt = hostActionsAt + (kh.fpHex to now)
                 val found = withContext(Dispatchers.IO) {
-                    HostActions.list(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                    HostActions.list(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
                 }
                 hostActions = hostActions + (kh.fpHex to found)
                 // A failed answer keeps what the host listed before.
                 when (val listing = withContext(Dispatchers.IO) {
-                    HostProfiles.fetch(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                    HostProfiles.fetch(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
                 }) {
                     is ProfilesAnswer.Listed ->
                         multiProfile = if (listing.rows.size > 1) multiProfile + kh.fpHex else multiProfile - kh.fpHex
@@ -324,7 +324,7 @@ fun ConnectScreen(
         scope.launch {
             ctl.notice = withContext(Dispatchers.IO) {
                 HostActions.invoke(
-                    id, kh.address, kh.effectiveMgmtPort, kh.fpHex, name, a.id, action, kh.port,
+                    id, kh.address, kh.effectiveMgmtPort, kh.pins, name, a.id, action, kh.port,
                 )
             }.words(context.resources)
         }
@@ -353,8 +353,8 @@ fun ConnectScreen(
         scope.launch {
             val (refused, found) = withContext(Dispatchers.IO) {
                 DisplayTargets.setPick(
-                    id, kh.address, kh.effectiveMgmtPort, kh.fpHex, pick, row.label, kh.port,
-                ) to DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                    id, kh.address, kh.effectiveMgmtPort, kh.pins, pick, row.label, kh.port,
+                ) to DisplayTargets.fetch(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
             }
             recordScreens(kh.fpHex, found)
             refused?.let { ctl.status = it.words(res) }
@@ -367,7 +367,7 @@ fun ConnectScreen(
         switching = kh to null
         scope.launch {
             val answer = withContext(Dispatchers.IO) {
-                HostProfiles.fetch(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                HostProfiles.fetch(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
             }
             if (switching?.first?.id == kh.id) switching = kh to answer
         }
@@ -667,18 +667,15 @@ internal fun hasLocalNetworkPermission(context: Context): Boolean =
         PackageManager.PERMISSION_GRANTED
 
 /**
- * True when a saved host and a discovered advert are the same machine. Two known fingerprints
- * decide it alone — it survives a DHCP address change, and it keeps the other OS of a dual-boot
- * box (one lease, one MAC, a certificate each) out of the record already saved for the first.
- * Only when one side is unpinned does the address answer. Mirrors the Apple client's
- * `StoredHost.matches` and the Rust `discovery::same_host`; de-dupes "Discovered" against
- * "Saved hosts".
+ * True when a saved host and a discovered advert are the same machine. The fingerprints decide it
+ * alone, by the name or by the ML-DSA-87 pin ([KnownHost.names]) — it survives a DHCP address
+ * change, and it keeps the other OS of a dual-boot box (one lease, one MAC, a certificate each)
+ * out of the record already saved for the first. Only when neither pair has both sides does the
+ * address answer. Mirrors the Apple client's `StoredHost.matches` and the Rust
+ * `discovery::same_host`; de-dupes "Discovered" against "Saved hosts".
  */
-internal fun KnownHost.matches(dh: DiscoveredHost): Boolean {
-    val advFp = dh.fingerprint?.lowercase()
-    if (!advFp.isNullOrEmpty() && fpHex.isNotEmpty()) return fpHex.lowercase() == advFp
-    return address == dh.host && port == dh.port
-}
+internal fun KnownHost.matches(dh: DiscoveredHost): Boolean =
+    names(dh.fingerprint, dh.pq) ?: (address == dh.host && port == dh.port)
 
 /**
  * True when a saved host is reachable RIGHT NOW: it answered the last QUIC probe. Deliberately NOT

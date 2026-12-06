@@ -61,6 +61,10 @@ class ConnectRequestVectorTest {
         hostScreen = getString("hostScreen"),
         displayWidthMm = getInt("displayWidthMm"),
         displayHeightMm = getInt("displayHeightMm"),
+        pqCertPem = getString("pqCertPem"),
+        pqKeyPem = getString("pqKeyPem"),
+        pqPinHex = getString("pqPinHex"),
+        pqPinConfirmed = getBoolean("pqPinConfirmed"),
     )
 
     /** One JSON value, whatever the key order or number spelling. */

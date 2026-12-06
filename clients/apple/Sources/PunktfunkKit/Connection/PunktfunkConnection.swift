@@ -341,6 +341,22 @@ func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) 
     return s.withCString { body($0) }
 }
 
+/// An identity's certificate and key as C strings; nil maps to two NULL pointers.
+private func withPEMs<R>(
+    _ identity: ClientIdentity?,
+    _ body: (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> R
+) -> R {
+    withOptionalCString(identity?.certPEM) { cert in
+        withOptionalCString(identity?.keyPEM) { key in body(cert, key) }
+    }
+}
+
+/// `withUnsafeBytes` over an optional — nil maps to a NULL pointer.
+private func withOptionalBytes<R>(_ data: Data?, _ body: (UnsafePointer<UInt8>?) -> R) -> R {
+    guard let data else { return body(nil) }
+    return data.withUnsafeBytes { body($0.bindMemory(to: UInt8.self).baseAddress) }
+}
+
 /// A connect's `onPending`, carried through the C callback's context pointer.
 private final class PendingCallback {
     let call: @Sendable () -> Void
@@ -473,6 +489,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// SHA-256 fingerprint of the certificate the host presented (32 bytes). After a
     /// trust-on-first-use connect, persist this and pass it as `pinSHA256` next time.
     public private(set) var hostFingerprint: Data = Data()
+
+    /// The host's ML-DSA-87 pin this connect learned, or nil when it learned none and the saved
+    /// one stands. Pending: the host holds this device's offer, and the next connect dials it.
+    /// Confirmed: this connect ran on it. Keep it beside the saved host.
+    public private(set) var pqPin: PQPin?
 
     /// Compositor preference for the host's per-session virtual output (the
     /// `PUNKTFUNK_COMPOSITOR_*` ABI values). `.auto` lets the host auto-detect from its
@@ -1228,20 +1249,22 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// trusts on first use (read `hostFingerprint` after). A pinned mismatch throws. `identity`
     /// is this client's stored identity, so a paired host knows it; nil is anonymous.
     ///
+    /// `pq` is this device's ML-DSA-87 identity and the host's ML-DSA-87 pin, if saved: the
+    /// connect dials that pin first and reads the one it learned back as `pqPin`. A host whose
+    /// pin is confirmed refuses a connect without it.
+    ///
     /// `compositor`, `gamepad` and `bitrateKbps` default to the host's choice; read the
     /// `resolved…` values after. `audioRateHz`/`audioBits` ask for a format: 48 000/16 is the
-    /// Opus plane, anything else the bit-exact `0xD3` plane, which takes 2.1–8.5 Mbps for stereo
-    /// outside ABR and so is an explicit opt-in. The request is not the answer: open the output
-    /// from `resolvedAudioRateHz`/`resolvedAudioBits`/`resolvedAudioChannels`. A format the host
-    /// declines (`resolve_audio_plane`) falls back to Opus 48 kHz.
+    /// Opus plane, anything else the bit-exact `0xD3` plane, an opt-in (2.1–8.5 Mbps for stereo).
+    /// A format the host declines falls back to Opus 48 kHz: open the output from `resolvedAudio…`.
     ///
     /// `unlock` opens a profile on a person's own account and goes to a pinned host only
     /// (`invalidPin` without a pin). It is wiped when this returns, so it dials once.
     ///
     /// `view` is the size the picture is shown at when smaller than the mode
     /// (`EffectiveSettings.streamView`): a host that reads it encodes that size instead.
-    /// `displayMM` is the size the picture has on the glass in millimetres, `0` on a side
-    /// unknown: the host declares a display that size.
+    /// `displayMM` is the picture's size on the glass in mm, `0` on a side unknown: the host
+    /// declares a display that size.
     public init(
         host: String, port: UInt16 = 9777,
         width: UInt32, height: UInt32, refreshHz: UInt32,
@@ -1250,6 +1273,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         displayMM: (width: UInt16, height: UInt16) = (0, 0),
         pinSHA256: Data? = nil,
         identity: ClientIdentity? = nil,
+        pq: PQTrust? = nil,
         compositor: Compositor = .auto,
         gamepad: GamepadType = .auto,
         bitrateKbps: UInt32 = 0,
@@ -1283,6 +1307,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         self.connectView = view
         _ = Self.abiVersionGate // version-equality guard — fail loudly before the first C call
         if let pin = pinSHA256, pin.count != 32 { throw PunktfunkClientError.invalidPin }
+        if let pin = pq?.hostPin, pin.sha256.count != 32 { throw PunktfunkClientError.invalidPin }
         if unlock != nil, pinSHA256 == nil { throw PunktfunkClientError.invalidPin }
         // A wiped unlock already dialed once.
         if let unlock, unlock.secret.count == 0 {
@@ -1347,8 +1372,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
             opts.on_pending_ctx = Unmanaged.passUnretained(pending).toOpaque()
         }
         let dialed = withExtendedLifetime(pending) { host.withCString { cs in
-            withOptionalCString(identity?.certPEM) { cert in
-                withOptionalCString(identity?.keyPEM) { key in
+            withPEMs(identity) { cert, key in
+                withPEMs(pq?.identity) { pqCert, pqKey in
                     withOptionalCString(launchID) { launch in
                         withOptionalCString(profileID) { profile in
                             withOptionalCString(settings.presetID) { presetID in
@@ -1359,6 +1384,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.host = cs
                                             opts.client_cert_pem = cert
                                             opts.client_key_pem = key
+                                            // Offered on every connect; the saved pin is dialed first.
+                                            opts.pq_cert_pem = pqCert
+                                            opts.pq_key_pem = pqKey
+                                            opts.pq_pin_confirmed = pq?.hostPin?.confirmed == true ? 1 : 0
                                             opts.launch_id = launch
                                             opts.device_name = name
                                             // This dial's preset; nil names none.
@@ -1366,8 +1395,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             opts.preset_name = presetName
                                             // The preset's screen wish; empty asks for none.
                                             opts.host_screen = hostScreen
-                                            func dial(_ pin: UnsafePointer<UInt8>?) -> OpaquePointer? {
+                                            func dial(
+                                                _ pin: UnsafePointer<UInt8>?, _ pqPin: UnsafePointer<UInt8>?
+                                            ) -> OpaquePointer? {
                                                 opts.pin_sha256 = pin
+                                                opts.pq_pin_sha256 = pqPin
                                                 // Read during the call only.
                                                 let (views, areas) = (screens.views, screens.areas)
                                                 return screens.records.withUnsafeBufferPointer { list in
@@ -1393,12 +1425,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                                     }
                                                 }
                                             }
-                                            if let pin = pinSHA256 {
-                                                return pin.withUnsafeBytes { p in
-                                                    dial(p.bindMemory(to: UInt8.self).baseAddress)
+                                            return withOptionalBytes(pinSHA256) { pin in
+                                                withOptionalBytes(pq?.hostPin?.sha256) { pqPin in
+                                                    dial(pin, pqPin)
                                                 }
                                             }
-                                            return dial(nil)
                                         }
                                     }
                                 }
@@ -1424,6 +1455,13 @@ public final class PunktfunkConnection: @unchecked Sendable {
         // settings; a live change goes through `setInvertScroll`, not a per-event reseed.
         _ = punktfunk_connection_set_invert_scroll(opened, settings.invertScroll)
         hostFingerprint = Data(observed)
+        var learned: UInt8 = UInt8(PUNKTFUNK_PQ_PIN_NONE)
+        var learnedPin = [UInt8](repeating: 0, count: 32)
+        _ = punktfunk_connection_pq_pin(opened, &learned, &learnedPin)
+        if learned != UInt8(PUNKTFUNK_PQ_PIN_NONE) {
+            pqPin = PQPin(
+                sha256: Data(learnedPin), confirmed: learned == UInt8(PUNKTFUNK_PQ_PIN_CONFIRMED))
+        }
         var w: UInt32 = 0, h: UInt32 = 0, hz: UInt32 = 0
         _ = punktfunk_connection_mode(opened, &w, &h, &hz)
         self.width = w

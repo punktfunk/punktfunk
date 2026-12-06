@@ -706,6 +706,7 @@ fn dial(
     // This pair is the request: core derives the cap from it being specified, so
     // `None` must reach the wire as unspecified, not as an explicit 48 000/16.
     let (audio_rate_hz, audio_bits) = hires.unwrap_or(AUDIO_FORMAT_UNSPECIFIED);
+    let name = params.pin;
     NativeClient::connect(ConnectParams {
         compositor: params.compositor,
         gamepad: params.gamepad,
@@ -735,6 +736,7 @@ fn dial(
         name: Some(crate::trust::device_name()),
         pin: params.pin,
         identity: Some(params.identity.clone()),
+        pq: name.and_then(|name| crate::trust::pq_trust(&name)),
         preset: params.preset_id.as_deref().and_then(|id| {
             punktfunk_core::quic::SessionPreset::new(id, params.preset.as_deref().unwrap_or(""))
         }),
@@ -765,6 +767,11 @@ fn dial(
             params.mode,
             params.connect_timeout,
         )
+    })
+    .inspect(|c| {
+        if let (Some(name), Some(pin)) = (name, c.pq_pin) {
+            crate::trust::keep_pq_pin(&name, pin);
+        }
     })
     .map(Arc::new)
     .map_err(|e| {

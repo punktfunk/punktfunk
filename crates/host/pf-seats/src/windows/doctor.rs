@@ -1072,6 +1072,7 @@ mod tests {
     fn seat(slot: u8) -> Seat {
         let at = DISPLAY_SLOTS.iter().position(|s| *s == slot).unwrap();
         Seat {
+            pq_fingerprint: None,
             id: SeatId::random(),
             name: "one".into(),
             account: "pfs-one".into(),

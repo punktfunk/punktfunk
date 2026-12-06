@@ -305,6 +305,7 @@ async fn serve(
     };
     let config = welcome.session_config(Role::Host);
     let server = ServerHello {
+        rollover: None,
         welcome,
         session_id,
         clock_origin_ns: clock.origin_ns(),

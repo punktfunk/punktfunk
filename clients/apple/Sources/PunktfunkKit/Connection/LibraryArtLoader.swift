@@ -7,9 +7,6 @@ public protocol LibraryArtSource: Sendable {
     func data(for url: URL) async throws -> Data
     /// The image `url` stands for, as a key: two URLs with one key draw the same poster.
     func memoryKey(for url: URL) -> String
-    /// Release pooled connections when the owning screen goes away. Sources without connections
-    /// have nothing to do.
-    func close() async
 }
 
 public extension LibraryArtSource {
@@ -69,11 +66,10 @@ final class ArtFlights: @unchecked Sendable {
 /// full system trust evaluation and no client certificate, which is exactly what it should get.
 ///
 /// Posters are cached on disk (`ArtCache`), so a second visit to a library costs no network at
-/// all — and the connections behind a first visit are pooled and kept alive rather than paying a
-/// TLS handshake per tile.
+/// all — and core keeps the connections behind a first visit rather than paying a TLS handshake
+/// per tile.
 ///
-/// Built per library load and reused across a whole grid's worth of posters; the pooled
-/// connections outlive any one loader.
+/// Built per library load and reused across a whole grid's worth of posters.
 public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
     private let target: MgmtTarget
     /// Third-party origins only, with the system's normal certificate validation and no URLCache
@@ -89,12 +85,13 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
     /// One fetch per cache key at a time — the same entry shown in two sections must not fetch
     /// its art twice on a cold cache. Failures are deliberately not remembered.
     private let flights = ArtFlights()
-    /// `target.pin` as hex, the prefix of every host-origin key.
+    /// `target.name` as hex, the prefix of every host-origin key. The name, not the pin: the
+    /// posters stay put when the host's pin moves to ML-DSA-87.
     private let pinHex: String
 
     public init(_ target: MgmtTarget) {
         self.target = target
-        pinHex = MgmtTransport.hex(target.pin)
+        pinHex = MgmtTransport.hex(target.name)
     }
 
     /// Image bytes for one art URL, cached on disk after the first fetch. A miss propagates the
@@ -126,13 +123,6 @@ public final class LibraryArtLoader: LibraryArtSource, @unchecked Sendable {
               !data.isEmpty, data.count <= MgmtTransport.maxResponseBytes
         else { throw LibraryError.badArtURL }
         return data
-    }
-
-    /// Release this host's pooled connections — call when the library screen goes away, so we
-    /// don't sit on open TLS sockets the user is finished with.
-    public func close() async {
-        await MgmtConnectionPool.shared.closeAll(
-            matching: "\(MgmtTransport.unbracketed(target.address)):\(target.port):")
     }
 
     /// The poster's identity on disk and in memory: `cacheKey` against this loader's host.

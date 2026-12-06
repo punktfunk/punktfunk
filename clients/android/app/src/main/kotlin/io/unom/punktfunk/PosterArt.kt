@@ -18,6 +18,7 @@ import coil3.request.ImageRequest
 import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.library.mtlsHttpClient
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import java.io.File
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -54,15 +55,15 @@ fun PosterArt(game: GameEntry, loader: ImageLoader, fallback: @Composable () -> 
  * proxy, tried over [streamPort] first, public trust for a CDN, and [PosterCache] above both.
  * Call it off the main thread: the first call opens the cache.
  */
-fun posterHttp(context: Context, id: ClientIdentity, address: String, fpHex: String, streamPort: Int): OkHttpClient =
-    mtlsHttpClient(id.certPem, id.privateKeyPem, address, fpHex, streamPort).newBuilder()
+fun posterHttp(context: Context, id: ClientIdentity, address: String, pins: HostPins, streamPort: Int): OkHttpClient =
+    mtlsHttpClient(id, address, pins, streamPort).newBuilder()
         .apply { interceptors().add(0, PosterDiskCache(PosterCache.get(context))) }
         .build()
 
 /** A Coil loader over [posterHttp]. Coil's own disk cache stays off: [PosterCache] is the one. */
-fun posterLoader(context: Context, id: ClientIdentity, address: String, fpHex: String, streamPort: Int): ImageLoader =
+fun posterLoader(context: Context, id: ClientIdentity, address: String, pins: HostPins, streamPort: Int): ImageLoader =
     ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(posterHttp(context, id, address, fpHex, streamPort))) }
+        .components { add(OkHttpNetworkFetcherFactory(posterHttp(context, id, address, pins, streamPort))) }
         .diskCache(null)
         .build()
 

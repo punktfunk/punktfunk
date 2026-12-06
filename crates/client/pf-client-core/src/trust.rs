@@ -36,8 +36,9 @@ pub use hosts::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{
-    answered_as, device_code, device_name, listed_at, load_or_create_identity, pair_and_save,
-    request_access_and_save, REQUEST_ACCESS_TIMEOUT,
+    answered_as, device_code, device_name, keep_pq_pin, listed_at, load_or_create_identity,
+    load_or_create_pq_identity, mgmt_certs, pair_and_save, pq_trust, request_access_and_save,
+    REQUEST_ACCESS_TIMEOUT,
 };
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,

@@ -351,21 +351,11 @@ fn client_config(
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<quinn::ClientConfig> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let builder = crate::tls::pinned_builder(verify)
-        .map_err(|e| anyhow_result::Error::msg(format!("client config: {e}")))?;
     let mut rustls_cfg = match identity {
-        None => builder.with_no_client_auth(),
-        Some((cert_pem, key_pem)) => {
-            use rustls::pki_types::pem::PemObject;
-            let cert = rustls::pki_types::CertificateDer::from_pem_slice(cert_pem.as_bytes())
-                .map_err(|e| anyhow_result::Error::msg(format!("client cert pem: {e}")))?;
-            let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
-                .map_err(|e| anyhow_result::Error::msg(format!("client key pem: {e}")))?;
-            builder
-                .with_client_auth_cert(vec![cert], key)
-                .map_err(|e| anyhow_result::Error::msg(format!("client auth: {e}")))?
-        }
-    };
+        None => crate::tls::pinned_builder(verify).map(|b| b.with_no_client_auth()),
+        Some(identity) => crate::tls::client_auth_config(verify, identity),
+    }
+    .map_err(|e| anyhow_result::Error::msg(format!("client config: {e}")))?;
     rustls_cfg.alpn_protocols = alpns.iter().map(|a| a.to_vec()).collect();
     let quic_cfg = quinn::crypto::rustls::QuicClientConfig::try_from(rustls_cfg)
         .map_err(|e| anyhow_result::Error::msg(format!("quic client config: {e}")))?;
@@ -559,12 +549,13 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), Some(pq));
     }
 
-    /// The host checks an ML-DSA-87 client's handshake signature and fingerprints its leaf.
+    /// The host checks an ML-DSA-87 client's handshake signature and fingerprints its leaf. That
+    /// client offers only ML-DSA-87, so it gets, and pins, the host's ML-DSA-87 certificate.
     #[tokio::test]
     async fn the_host_fingerprints_an_mldsa87_client_certificate() {
-        let (host, [p256, _]) = two_cert_host();
+        let (host, [_, pq]) = two_cert_host();
         let (cert, key) = endpoint::generate_identity_mldsa87().unwrap();
-        let seen = dial(&host, PinVerify::new(Some(p256)), Some((&cert, &key))).await;
+        let seen = dial(&host, PinVerify::new(Some(pq)), Some((&cert, &key))).await;
         assert_eq!(seen, Some(endpoint::fingerprint_of_pem(&cert).unwrap()));
     }
 

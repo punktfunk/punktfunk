@@ -611,6 +611,7 @@ mod tests {
             runtime: RuntimeStatus::stopped(),
             kind: RowKind::made(),
             fingerprint: None,
+            pq_fingerprint: None,
             lent: Vec::new(),
         };
         let (stopped, starting) = (seat("pfs-absent"), seat("pfs-absent-2"));

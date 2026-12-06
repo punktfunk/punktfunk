@@ -64,6 +64,7 @@ import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.MgmtReply
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.IdentityHolder
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
@@ -686,21 +687,21 @@ object SkiaConsole {
             if (now - (services.nowPlayingAt[fp] ?: 0L) >= NOW_PLAYING_TTL_MS) {
                 services.nowPlayingAt[fp] = now
                 ioPool.execute {
-                    val up = LibraryClient.fetchRunning(addr, mgmt, id.certPem, id.privateKeyPem, fp, port)
+                    val up = LibraryClient.fetchRunning(addr, mgmt, id, pins(fp), port)
                     state.launch { recordNowPlaying(fp, up) }
                 }
             }
             if (now - (services.screensAt[fp] ?: 0L) >= SCREENS_TTL_MS) {
                 services.screensAt[fp] = now
                 ioPool.execute {
-                    val found = DisplayTargets.fetch(id, addr, mgmt, fp, port)
+                    val found = DisplayTargets.fetch(id, addr, mgmt, pins(fp), port)
                     state.launch { recordScreens(fp, found) }
                 }
             }
             if (now - (services.hostActionsAt[fp] ?: 0L) < HOST_ACTIONS_TTL_MS) continue
             services.hostActionsAt[fp] = now
             ioPool.execute {
-                val found = HostActions.list(id, addr, mgmt, fp, port)
+                val found = HostActions.list(id, addr, mgmt, pins(fp), port)
                 state.launch {
                     services.hostActions[fp] = found
                     pushHosts()
@@ -1075,6 +1076,12 @@ object SkiaConsole {
      */
     internal fun streamPort(fp: String): Int = services.store.getByFp(fp)?.port ?: 0
 
+    /**
+     * What this device holds of the host named [fp], for a management call: its saved pins, else
+     * the name alone, which sends the call out on the P-256 identity.
+     */
+    internal fun pins(fp: String): HostPins = services.store.getByFp(fp)?.pins ?: HostPins(fp)
+
     private fun hostForKey(key: String): KnownHost? {
         val primary = ConsoleJson.hostKey(key)
         return services.store.all().firstOrNull { ConsoleJson.rowKey(it.fpHex, it.address, it.port) == primary }
@@ -1177,7 +1184,7 @@ object SkiaConsole {
             val answer = if (id == null) {
                 ProfilesAnswer.Failed(identities.blockedMessage())
             } else {
-                HostProfiles.fetch(id, addr, mgmt, fp, streamPort(fp))
+                HostProfiles.fetch(id, addr, mgmt, pins(fp), streamPort(fp))
             }
             val json = JSONObject().put("fp_hex", fp)
                 .put("answer", JSONTokener(ConsoleJson.profilesAnswer(answer, res)).nextValue())
@@ -1196,7 +1203,7 @@ object SkiaConsole {
         val id = identity ?: return
         val res = appContext?.resources ?: return
         ioPool.execute {
-            val json = seatWake(fp, profile, HostProfiles.wake(id, addr, mgmt, fp, profile, streamPort(fp)), res)
+            val json = seatWake(fp, profile, HostProfiles.wake(id, addr, mgmt, pins(fp), profile, streamPort(fp)), res)
                 ?: return@execute
             state.launch { if (handle != 0L) NativeBridge.nativeConsolePush(handle, ConsolePush.SEAT_WAKE, json) }
         }
@@ -1230,7 +1237,7 @@ object SkiaConsole {
         }
         val app = appContext ?: return
         ioPool.execute {
-            val message = io.unom.punktfunk.SendLogs.toHost(app, id, addr, mgmt, fp, hostName, streamPort(fp))
+            val message = io.unom.punktfunk.SendLogs.toHost(app, id, addr, mgmt, pins(fp), hostName, streamPort(fp))
             state.launch { notice(message) }
         }
     }
@@ -1289,7 +1296,7 @@ object SkiaConsole {
         }
         val res = appContext?.resources ?: return
         ioPool.execute {
-            val message = HostActions.invoke(id, addr, mgmt, fp, hostName, actionId, label, streamPort(fp))
+            val message = HostActions.invoke(id, addr, mgmt, pins(fp), hostName, actionId, label, streamPort(fp))
             state.launch { notice(message.words(res)) }
         }
     }
@@ -1310,8 +1317,8 @@ object SkiaConsole {
         }
         val res = appContext?.resources ?: return
         ioPool.execute {
-            val refused = DisplayTargets.setPick(id, addr, mgmt, fp, pick, label, streamPort(fp))
-            val found = DisplayTargets.fetch(id, addr, mgmt, fp, streamPort(fp))
+            val refused = DisplayTargets.setPick(id, addr, mgmt, pins(fp), pick, label, streamPort(fp))
+            val found = DisplayTargets.fetch(id, addr, mgmt, pins(fp), streamPort(fp))
             state.launch {
                 services.screensAt[fp] = android.os.SystemClock.elapsedRealtime()
                 recordScreens(fp, found)

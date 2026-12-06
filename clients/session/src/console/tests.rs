@@ -27,6 +27,7 @@ fn advert(name: &str, addr: &str, fp_hex: &str) -> discovery::DiscoveredHost {
         addr: addr.into(),
         port: 9777,
         fp_hex: fp_hex.into(),
+        pq_hex: String::new(),
         pair: "optional".into(),
         mgmt_port: None,
         mac: Vec::new(),

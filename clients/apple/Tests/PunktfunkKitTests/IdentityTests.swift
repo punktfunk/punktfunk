@@ -18,6 +18,16 @@ final class IdentityTests: XCTestCase {
         XCTAssertNotEqual(a.keyPEM, b.keyPEM)
     }
 
+    /// The ML-DSA-87 identity fits the buffers it is minted into, and is a second identity: its
+    /// certificate has a fingerprint of its own.
+    func testGenerateMLDSA87IdentityIsASecondIdentity() throws {
+        let pq = try generateIdentityMLDSA87()
+        XCTAssertTrue(pq.certPEM.contains("BEGIN CERTIFICATE"), "cert is PEM")
+        XCTAssertTrue(pq.keyPEM.contains("PRIVATE KEY"), "key is PEM")
+        XCTAssertEqual(pq.fingerprint?.count, 32)
+        XCTAssertNotEqual(pq.fingerprint, try generateIdentity().fingerprint)
+    }
+
     func testPairAgainstNothingFailsCleanly() {
         // Nothing listens on this port; the ceremony must throw within its timeout, and
         // must not report .wrongPIN (no SPAKE2 exchange ever happened).

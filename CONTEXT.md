@@ -30,6 +30,19 @@ hooks and own titles.
 **Device**: a paired client, proven by its certificate or a device token. It reaches the short
 list of routes in `punktfunk_core::mgmt_routes` and nothing else.
 
+## Identity
+
+**Name**: the fingerprint of a host's or a device's first certificate, ECDSA P-256. Every record
+about that host or device is keyed by it, for good.
+
+**Pin**: the fingerprint of the certificate a peer must show. It is the name until the peer's
+pin moves to its ML-DSA-87 certificate.
+
+**Rollover**: a pin moving. A device's P-256 dial offers its ML-DSA-87 fingerprint; the host
+holds it as the record's **next pin**, pending, and answers with its own. The first handshake
+on both ML-DSA-87 certificates makes the pins **confirmed**. From then the device's P-256 certificate is
+**retired**: it admits nothing.
+
 ## Seats
 
 One box, several players at once, each on a desktop of their own. The map of who runs as whom

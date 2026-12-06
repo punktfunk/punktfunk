@@ -320,7 +320,9 @@ pub const REDIRECT_PIN_LEN: usize = 64;
 /// `host → client`, instead of `ServerHello`: the session runs on another host of this box.
 /// The client dials `addr:port` with the same `ClientHello`, once; an empty `addr` is the
 /// address it dialed. `pin` is that host's certificate fingerprint, which the box vouches for
-/// over the connection the client already pinned; empty keeps the pin it dialed with.
+/// over the connection the client already pinned, in the algorithm the client dialed the box
+/// with; empty keeps the pin it dialed with. `rollover` answers a `ClientHello::rollover` as
+/// `ServerHello::rollover` does: the box's ML-DSA-87 fingerprint, or empty.
 /// `profile` is the id the host resolved, `seat_no` and `seat_name` the seat, and `occupant`
 /// the device already there when this one joins a live session. To a browser, `port` is the
 /// seat's browser plane and `cert_hash` its certificate's SHA-256, the hash the browser pins and
@@ -335,20 +337,22 @@ pub struct Redirect {
     pub occupant: String,
     pub pin: String,
     pub cert_hash: String,
+    pub rollover: String,
 }
 
-/// An empty value, or one SHA-256 in hex: [`Redirect::pin`] and [`Redirect::cert_hash`].
+/// An empty value, or one SHA-256 in hex: [`Redirect::pin`], [`Redirect::cert_hash`] and
+/// [`Redirect::rollover`].
 fn hex_or_empty(v: &str) -> bool {
     v.is_empty() || (v.len() == REDIRECT_PIN_LEN && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 v2_message!(Redirect = reg::MSG_REDIRECT,
     { 1 => addr, 2 => port, 3 => profile, 4 => seat_no, 5 => seat_name, 6 => occupant,
-      7 => pin, 8 => cert_hash },
+      7 => pin, 8 => cert_hash, 9 => rollover },
     check |m| m.port != 0 && m.addr.len() <= REDIRECT_ADDR_MAX
         && m.profile.len() <= PROFILE_ID_MAX && m.seat_name.len() <= HELLO_NAME_MAX
         && m.occupant.len() <= HELLO_NAME_MAX
-        && hex_or_empty(&m.pin) && hex_or_empty(&m.cert_hash));
+        && hex_or_empty(&m.pin) && hex_or_empty(&m.cert_hash) && hex_or_empty(&m.rollover));
 
 /// [`ProfileUnlock::kind`]: the account password as typed.
 pub const UNLOCK_PASSWORD: u8 = 1;
@@ -484,9 +488,9 @@ pub const UNLOCK_SIGNED_LABEL: &[u8; 24] = b"punktfunk-seat-unlock-v1";
 
 /// What a profile's unlock key signs, with SHA-256 as the digest:
 /// `"punktfunk-seat-unlock-v1" ‖ challenge ‖ seat id ‖ device fingerprint ‖ box fingerprint`.
-/// `seat_id` is the `SeatId`'s 32 lowercase hex characters; the fingerprints are SHA-256 of the
-/// device's certificate and of the box's as this client pinned it. `InvalidArg` for any other
-/// seat id.
+/// `seat_id` is the `SeatId`'s 32 lowercase hex characters; the fingerprints are the names of the
+/// device and of the box: SHA-256 of each one's P-256 certificate, whichever certificate this
+/// client now pins. `InvalidArg` for any other seat id.
 pub fn unlock_signed_message(
     challenge: &[u8; 32],
     seat_id: &str,
@@ -1054,6 +1058,7 @@ mod tests {
         assert!(worded.encode_v2().len() <= 1024);
         round_trip(worded);
         round_trip(Redirect {
+            rollover: String::new(),
             addr: "couch-pc.local".into(),
             port: 9778,
             profile: "9a3f1c2b7e40".into(),
@@ -1256,6 +1261,7 @@ mod tests {
         );
         assert_eq!(
             Redirect {
+                rollover: String::new(),
                 addr: String::new(),
                 port: 9778,
                 profile: "ab".into(),
@@ -1267,8 +1273,8 @@ mod tests {
             }
             .encode_v2(),
             [
-                0x05, 0x15, 0x01, 0x00, 0x02, 0x02, 0x32, 0x26, 0x03, 0x02, 0x61, 0x62, 0x04, 0x01,
-                0x02, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00, 0x08, 0x00
+                0x05, 0x17, 0x01, 0x00, 0x02, 0x02, 0x32, 0x26, 0x03, 0x02, 0x61, 0x62, 0x04, 0x01,
+                0x02, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00, 0x08, 0x00, 0x09, 0x00
             ]
         );
         assert_eq!(

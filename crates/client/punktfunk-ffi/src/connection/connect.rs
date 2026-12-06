@@ -850,6 +850,20 @@ pub struct PunktfunkConnectOpts {
     /// Each asked screen's area and panel size, read for `screen_count` records beside
     /// `screens` during the call; null, which a shorter prefix defaults to, names none.
     pub screen_areas: *const PunktfunkScreenArea,
+    /// This device's ML-DSA-87 identity from [`punktfunk_generate_identity_mldsa87`]: both
+    /// NUL-terminated PEM, or both null. A connect on `client_cert_pem` offers it, and a host
+    /// that takes the offer moves this device's pin to it ([`punktfunk_connection_pq_pin`]).
+    pub pq_cert_pem: *const std::os::raw::c_char,
+    /// See `pq_cert_pem`.
+    pub pq_key_pem: *const std::os::raw::c_char,
+    /// The host's ML-DSA-87 pin as [`punktfunk_connection_pq_pin`] gave it, 32 bytes, or null.
+    /// Dialed first, beside `pin_sha256`, on `pq_cert_pem`.
+    pub pq_pin_sha256: *const u8,
+    /// Non-zero: `pq_pin_sha256` was confirmed. A pending pin that fails falls back to
+    /// `pin_sha256` once; a confirmed one does not.
+    pub pq_pin_confirmed: u8,
+    /// Zero.
+    pub reserved8: [u8; 7],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1037,7 +1051,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 232
+        size_of::<PunktfunkConnectOpts>() == 264
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1054,11 +1068,13 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, refresh_mhz) == 216
             && offset_of!(PunktfunkConnectOpts, display_width_mm) == 220
             && offset_of!(PunktfunkConnectOpts, screen_areas) == 224
+            && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 232
+            && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 256
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 164
+        size_of::<PunktfunkConnectOpts>() == 184
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1075,6 +1091,8 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, refresh_mhz) == 152
             && offset_of!(PunktfunkConnectOpts, display_width_mm) == 156
             && offset_of!(PunktfunkConnectOpts, screen_areas) == 160
+            && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 164
+            && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 176
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1135,6 +1153,11 @@ impl Default for PunktfunkConnectOpts {
             display_width_mm: 0,
             display_height_mm: 0,
             screen_areas: ptr::null(),
+            pq_cert_pem: ptr::null(),
+            pq_key_pem: ptr::null(),
+            pq_pin_sha256: ptr::null(),
+            pq_pin_confirmed: 0,
+            reserved8: [0; 7],
         }
     }
 }
@@ -1443,6 +1466,8 @@ unsafe fn connect_params(
     }
     // SAFETY: `unlock` is null or a readable struct whose buffers match their lengths.
     let unlock = unsafe { unlock_of(o.unlock) }?;
+    // SAFETY: as above; `pq_pin_sha256` is null or readable for 32 bytes.
+    let pq = unsafe { pq_trust_of(o) }?;
     Ok(punktfunk_core::client::ConnectParams {
         view: (o.view_width > 0 && o.view_height > 0).then_some((o.view_width, o.view_height)),
         display_mm: (o.display_width_mm > 0 && o.display_height_mm > 0)
@@ -1467,6 +1492,7 @@ unsafe fn connect_params(
         name: Some(name),
         pin,
         identity,
+        pq,
         preset,
         profile,
         screen_wish,
@@ -1603,6 +1629,37 @@ pub unsafe extern "C" fn punktfunk_pyrowave_link_warning(
     PunktfunkStatus::Ok
 }
 
+/// The ML-DSA-87 half of `o`: its identity and the host's pin it holds. `InvalidArg` for half
+/// an identity, or a pin with no identity to dial it on.
+///
+/// # Safety
+/// `o`'s `pq_cert_pem`/`pq_key_pem` are null or NUL-terminated; `pq_pin_sha256` is null or
+/// readable for 32 bytes.
+#[cfg(feature = "quic")]
+unsafe fn pq_trust_of(
+    o: &PunktfunkConnectOpts,
+) -> Result<Option<punktfunk_core::client::PqTrust>, PunktfunkStatus> {
+    use punktfunk_core::client::{PqPin, PqTrust};
+    let held = (!o.pq_pin_sha256.is_null()).then(|| {
+        let mut p = [0u8; 32];
+        // SAFETY: a non-null pin is valid for 32 bytes (caller contract); copied out here.
+        p.copy_from_slice(unsafe { std::slice::from_raw_parts(o.pq_pin_sha256, 32) });
+        match o.pq_pin_confirmed {
+            0 => PqPin::Pending(p),
+            _ => PqPin::Confirmed(p),
+        }
+    });
+    // SAFETY: null or NUL-terminated, per this function's contract.
+    match unsafe { (opt_cstr(o.pq_cert_pem), opt_cstr(o.pq_key_pem)) } {
+        (Ok(Some(c)), Ok(Some(k))) => Ok(Some(PqTrust {
+            identity: (c.to_string(), k.to_string()),
+            host_pin: held,
+        })),
+        (Ok(None), Ok(None)) if held.is_none() => Ok(None),
+        _ => Err(PunktfunkStatus::InvalidArg),
+    }
+}
+
 /// Generate a persistent client identity: self-signed certificate + private key,
 /// both PEM, NUL-terminated, written into the caller's buffers. Generate once,
 /// store both, pass them to [`punktfunk_pair`] and every [`punktfunk_connect`].
@@ -1619,11 +1676,45 @@ pub unsafe extern "C" fn punktfunk_generate_identity(
     key_pem_out: *mut std::os::raw::c_char,
     key_cap: usize,
 ) -> PunktfunkStatus {
+    let mint = punktfunk_core::quic::endpoint::generate_identity;
+    // SAFETY: this function's contract is `write_identity`'s.
+    unsafe { write_identity(mint, (cert_pem_out, cert_cap), (key_pem_out, key_cap)) }
+}
+
+/// Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
+/// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`; pairing and
+/// names stay on the P-256 identity. 16384-byte buffers are ample.
+///
+/// # Safety
+/// `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_generate_identity_mldsa87(
+    cert_pem_out: *mut std::os::raw::c_char,
+    cert_cap: usize,
+    key_pem_out: *mut std::os::raw::c_char,
+    key_cap: usize,
+) -> PunktfunkStatus {
+    let mint = punktfunk_core::quic::endpoint::generate_identity_mldsa87;
+    // SAFETY: this function's contract is `write_identity`'s.
+    unsafe { write_identity(mint, (cert_pem_out, cert_cap), (key_pem_out, key_cap)) }
+}
+
+/// `mint`'s certificate and key into the two buffers: both fit or neither is written.
+///
+/// # Safety
+/// Each buffer is null or writable for its capacity.
+#[cfg(feature = "quic")]
+unsafe fn write_identity<E>(
+    mint: fn() -> Result<(String, String), E>,
+    (cert_pem_out, cert_cap): (*mut std::os::raw::c_char, usize),
+    (key_pem_out, key_cap): (*mut std::os::raw::c_char, usize),
+) -> PunktfunkStatus {
     guard(|| {
         if cert_pem_out.is_null() || key_pem_out.is_null() {
             return PunktfunkStatus::NullPointer;
         }
-        let (cert, key) = match punktfunk_core::quic::endpoint::generate_identity() {
+        let (cert, key) = match mint() {
             Ok(t) => t,
             Err(_) => return PunktfunkStatus::Io,
         };
@@ -2261,6 +2352,53 @@ mod tests {
         assert_eq!(status, PunktfunkStatus::InvalidArg);
         assert_eq!(cert, [0x5a; 2]);
         assert_eq!(key, [0x5a; 2]);
+    }
+
+    /// An ML-DSA-87 identity fits the 16384-byte buffers its doc names. The connect options
+    /// take it whole with or without the host's pin, and refuse half of one or a pin alone.
+    #[test]
+    fn an_ml_dsa_identity_fits_and_parses_whole() {
+        use punktfunk_core::client::PqPin;
+        let mut cert = vec![0 as std::os::raw::c_char; 16384];
+        let mut key = vec![0 as std::os::raw::c_char; 16384];
+        // SAFETY: each buffer is writable for the capacity reported to the core.
+        let status = unsafe {
+            punktfunk_generate_identity_mldsa87(cert.as_mut_ptr(), 16384, key.as_mut_ptr(), 16384)
+        };
+        assert_eq!(status, PunktfunkStatus::Ok);
+        let pin = [7u8; 32];
+        type Pem = *const std::os::raw::c_char;
+        let with =
+            |cert: Pem, key: Pem, pin_sha256: *const u8, pq_pin_confirmed| PunktfunkConnectOpts {
+                pq_cert_pem: cert,
+                pq_key_pem: key,
+                pq_pin_sha256: pin_sha256,
+                pq_pin_confirmed,
+                ..Default::default()
+            };
+        let (c, k, none, no_pin) = (
+            cert.as_ptr(),
+            key.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        // SAFETY: every pointer is null, a NUL-terminated buffer above, or `pin`'s 32 bytes.
+        let read = |o: PunktfunkConnectOpts| unsafe { pq_trust_of(&o) };
+        let held = |o| read(o).unwrap().and_then(|t| t.host_pin);
+        assert!(read(with(none, none, no_pin, 0)).unwrap().is_none());
+        assert!(read(with(c, k, no_pin, 0))
+            .unwrap()
+            .is_some_and(|t| t.host_pin.is_none()));
+        assert_eq!(held(with(c, k, pin.as_ptr(), 0)), Some(PqPin::Pending(pin)));
+        assert_eq!(
+            held(with(c, k, pin.as_ptr(), 1)),
+            Some(PqPin::Confirmed(pin))
+        );
+        assert!(read(with(c, none, no_pin, 0)).is_err(), "half an identity");
+        assert!(
+            read(with(none, none, pin.as_ptr(), 0)).is_err(),
+            "a pin with no identity"
+        );
     }
 
     /// Truncation lands on a character boundary; `s[..HELLO_NAME_MAX]` would panic mid-scalar.

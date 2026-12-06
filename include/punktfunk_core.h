@@ -391,6 +391,22 @@
 #define PUNKTFUNK_SC1_BLE_STATE_LEN 160
 #endif
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_pq_pin`]: this connect learned no ML-DSA-87 pin; keep the saved one.
+#define PUNKTFUNK_PQ_PIN_NONE 0
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_pq_pin`]: the host holds this device's offered pin, and this is its
+// own. The next connect dials it.
+#define PUNKTFUNK_PQ_PIN_PENDING 1
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_pq_pin`]: this connect ran on the pin; the P-256 one is retired.
+#define PUNKTFUNK_PQ_PIN_CONFIRMED 2
+#endif
+
 // [`punktfunk_connection_screen_role`]: no role, or a host that does not say.
 #define PUNKTFUNK_SCREEN_ROLE_NONE 0
 
@@ -476,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 80
+#define PUNKTFUNK_ABI_VERSION 81
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1965,6 +1981,20 @@ typedef struct {
     // Each asked screen's area and panel size, read for `screen_count` records beside
     // `screens` during the call; null, which a shorter prefix defaults to, names none.
     const PunktfunkScreenArea *screen_areas;
+    // This device's ML-DSA-87 identity from [`punktfunk_generate_identity_mldsa87`]: both
+    // NUL-terminated PEM, or both null. A connect on `client_cert_pem` offers it, and a host
+    // that takes the offer moves this device's pin to it ([`punktfunk_connection_pq_pin`]).
+    const char *pq_cert_pem;
+    // See `pq_cert_pem`.
+    const char *pq_key_pem;
+    // The host's ML-DSA-87 pin as [`punktfunk_connection_pq_pin`] gave it, 32 bytes, or null.
+    // Dialed first, beside `pin_sha256`, on `pq_cert_pem`.
+    const uint8_t *pq_pin_sha256;
+    // Non-zero: `pq_pin_sha256` was confirmed. A pending pin that fails falls back to
+    // `pin_sha256` once; a confirmed one does not.
+    uint8_t pq_pin_confirmed;
+    // Zero.
+    uint8_t reserved8[7];
 } PunktfunkConnectOpts;
 #endif
 
@@ -3008,6 +3038,19 @@ PunktfunkStatus punktfunk_generate_identity(char *cert_pem_out,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
+// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`; pairing and
+// names stay on the P-256 identity. 16384-byte buffers are ample.
+//
+// # Safety
+// `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
+PunktfunkStatus punktfunk_generate_identity_mldsa87(char *cert_pem_out,
+                                                    uintptr_t cert_cap,
+                                                    char *key_pem_out,
+                                                    uintptr_t key_cap);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // QUIC reachability probe, mDNS-independent. `Ok` if something answered, `Timeout`
 // otherwise. Blocks up to `timeout_ms`; off the UI thread.
 //
@@ -3860,6 +3903,19 @@ PunktfunkStatus punktfunk_connection_gamepad(const PunktfunkConnection *c, uint3
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// The host's ML-DSA-87 pin this connect learned: a `PUNKTFUNK_PQ_PIN_*` into `state`, and its
+// 32 bytes into `pin` unless that is `NONE`. Save both beside the host and pass them as
+// `pq_pin_sha256`/`pq_pin_confirmed` next time. Safe any time after connect.
+//
+// # Safety
+// `c` is a valid connection handle; `state` is null or writable; `pin` is null or writable for
+// 32 bytes.
+PunktfunkStatus punktfunk_connection_pq_pin(const PunktfunkConnection *c,
+                                            uint8_t *state,
+                                            uint8_t *pin);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Host management-API port from `Welcome`. `0` = unknown (do not dial 0; fall
 // back to 47990). Prefer this over mDNS/cached after connect.
 //
@@ -4476,6 +4532,31 @@ PunktfunkStatus punktfunk_mgmt_request(const char *host,
                                        uint16_t *status_out,
                                        uint8_t **body_out,
                                        uintptr_t *body_len_out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_mgmt_request`] over HTTPS to `host:port`, the management port, on the same
+// pinned TLS as the stream port. A host whose pin is ML-DSA-87 needs this device's ML-DSA-87
+// identity. Connections are kept per host and identity, and at most four requests to one host
+// run at once; more wait. `CRYPTO`: the host is not the pinned one. `TIMEOUT`: no connection
+// within `timeout_ms`, or no whole reply within 10 s.
+//
+// # Safety
+// As [`punktfunk_mgmt_request`].
+PunktfunkStatus punktfunk_https_request(const char *host,
+                                        uint16_t port,
+                                        const char *client_cert_pem,
+                                        const char *client_key_pem,
+                                        const uint8_t *pin_sha256,
+                                        const char *method,
+                                        const char *path,
+                                        const char *content_type,
+                                        const uint8_t *body,
+                                        uintptr_t body_len,
+                                        uint32_t timeout_ms,
+                                        uint16_t *status_out,
+                                        uint8_t **body_out,
+                                        uintptr_t *body_len_out);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

@@ -88,8 +88,14 @@ fn connect_for_probe(
         name: Some(punktfunk_core::client::device_name()),
         pin,
         identity: Some(identity),
+        pq: pin.and_then(|name| crate::trust::pq_trust(&name)),
         probe_only,
         ..ConnectParams::new(addr, port, mode, Duration::from_secs(15))
+    })
+    .inspect(|c| {
+        if let (Some(name), Some(news)) = (pin, c.pq_pin) {
+            crate::trust::keep_pq_pin(&name, news);
+        }
     })
     .map_err(|e| {
         tracing::warn!(error = ?e, "speed test connect");

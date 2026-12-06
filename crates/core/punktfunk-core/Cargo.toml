@@ -26,9 +26,9 @@ pake = ["dep:spake2"]
 quic = ["tls", "pake", "dep:quinn", "dep:quinn-udp", "dep:tokio", "dep:rcgen", "dep:opus"]
 # Blocking-HTTP clients that must speak the SAME pinned TLS as the QUIC plane: `tls::ureq_agent`
 # hands ureq a caller-built `rustls::ClientConfig` (which is how `PinVerify` gets installed —
-# ureq's own `TlsConfig` has no hook for a custom verifier). Separate from `tls` because the
-# cdylib/staticlib embedders (Apple, Android) pin the host themselves over QUIC and have no use
-# for an HTTP stack; only the host (`ctl`), the desktop clients and the tray turn this on.
+# ureq's own `TlsConfig` has no hook for a custom verifier). With `quic` it adds
+# `client::mgmt::https`, the management port for shells whose own TLS has no ML-DSA-87.
+# Separate from `tls`: the browser client has no use for an HTTP stack.
 ureq-tls = ["tls", "dep:ureq"]
 # Serde derives on the stats-overlay snapshot (`hud`), for the desktop's `stats-json:` line.
 serde = ["dep:serde"]

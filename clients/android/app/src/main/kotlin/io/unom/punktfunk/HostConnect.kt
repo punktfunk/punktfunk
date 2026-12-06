@@ -261,6 +261,9 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             refreshMilliHz = settings.effectiveRefreshMilliHz(context),
             viewWidth = view?.first ?: 0, viewHeight = view?.second ?: 0,
             certPem = spec.identity.certPem, keyPem = spec.identity.privateKeyPem, pinHex = spec.pinHex,
+            // Always offered: core dials on the ML-DSA-87 pin once it is confirmed, else offers this.
+            pqCertPem = spec.identity.pqCertPem, pqKeyPem = spec.identity.pqKeyPem,
+            pqPinHex = spec.pqPin, pqPinConfirmed = spec.pqConfirmed,
             // Zero is Automatic. Under PyroWave any other value is Fixed: the host ignores the
             // number and pins the player's quality.
             bitrateKbps = settings.bitrateKbps, compositorPref = settings.compositor,

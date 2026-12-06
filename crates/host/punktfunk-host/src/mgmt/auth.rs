@@ -266,17 +266,15 @@ pub(crate) async fn require_auth(
     }
     // Fingerprint is attached by `serve_https` from the verified peer cert. Paired-to-stream
     // is not paired-to-administer: only [`cert_may_access`]; everything else needs the bearer.
-    if let Some(PeerCertFingerprint(Some(fp))) = req.extensions().get::<PeerCertFingerprint>() {
+    // The device is the record the certificate names or pins, keyed by the record's name.
+    let presented = req.extensions().get::<PeerCertFingerprint>();
+    let presented = presented.and_then(|p| p.0.as_deref());
+    let device = st.native.as_ref().zip(presented);
+    if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp)?))) {
         // `effective`, not `is_paired`. The expiry-blind verb answers "is this device listed"
         // (the roster). Authorizing on the listing would leave a lapsed guest on this lane
         // for as long as the record sits in the store.
-        if device_may(&req)
-            && st
-                .native
-                .as_ref()
-                .is_some_and(|n| n.effective(fp, crate::clock::unix_secs()).is_some())
-        {
-            let fp = fp.clone();
+        if device_may(&req) && n.effective(&fp, crate::clock::unix_secs()).is_some() {
             return forward_device(req, next, fp, from_loopback).await;
         }
     }

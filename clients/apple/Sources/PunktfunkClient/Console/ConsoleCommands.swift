@@ -198,20 +198,25 @@ extension ConsoleModel {
             pushSpeed(key, ["Failed": String(localized: L10n.appleTrustNoIdentity)])
             return
         }
-        let pin = host(fp: fp, addr: addr, port: port)?.pinnedSHA256
+        let saved = host(fp: fp, addr: addr, port: port)
+        let pin = saved?.pinnedSHA256
         Task.detached(priority: .userInitiated) { [weak self] in
+            let pq = saved.flatMap { ClientIdentityStore.pqTrust(for: $0) }
             let conn: PunktfunkConnection
             do {
                 // A diagnostic session: probes only.
                 conn = try PunktfunkConnection(
                     host: addr, port: port, width: 1280, height: 720, refreshHz: 60,
-                    pinSHA256: pin, identity: identity,
+                    pinSHA256: pin, identity: identity, pq: pq,
                     deliveryFlags: PunktfunkConnection.deliveryProbeOnly)
             } catch {
                 await self?.pushSpeed(key, ["Failed": L10n.appleSpeedtestUnreachableBody(address: addr)])
                 return
             }
             defer { conn.close() }
+            // This connect may have moved the host's ML-DSA-87 pin: keep it.
+            let learned = conn.pqPin
+            if let saved { await self?.store.keepPQPin(saved.id, learned) }
             await self?.pushSpeed(key, "Measuring")
             // The whole check, reported once: the ceiling, the clean round and the findings.
             guard let r = conn.networkCheck() else {

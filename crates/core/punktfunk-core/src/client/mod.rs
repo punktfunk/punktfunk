@@ -325,6 +325,9 @@ pub struct NativeClient {
     worker: Option<std::thread::JoinHandle<()>>,
     /// SHA-256 of the cert the host presented. A TOFU caller (`pin = None`) persists this.
     pub host_fingerprint: [u8; 32],
+    /// What this connect changed of the host's ML-DSA-87 pin ([`ConnectParams::pq`]), for the
+    /// embedder to keep. `None`: nothing.
+    pub pq_pin: Option<PqPin>,
     /// Host-resolved compositor. `Auto` = older host. Clients pin the capture mouse mode on a
     /// Gamescope host.
     pub resolved_compositor: CompositorPref,
@@ -653,6 +656,9 @@ pub struct ConnectParams {
     pub pin: Option<[u8; 32]>,
     /// PEM cert + PKCS#8 key ([`endpoint::generate_identity`]); `None` = anonymous.
     pub identity: Option<(String, String)>,
+    /// This client's ML-DSA-87 identity and what it holds of the host's ML-DSA-87 pin. A held
+    /// pin is dialed only beside `pin`; a dial that presents `identity` offers this identity.
+    pub pq: Option<PqTrust>,
     /// Settings preset this dial names; the host shows it and hands it to hooks, the stream is
     /// unchanged. `None` names none.
     pub preset: Option<crate::quic::SessionPreset>,
@@ -702,6 +708,33 @@ pub struct ConnectParams {
 /// sooner: approval, a refusal, or its own timeout.
 pub const APPROVAL_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// This client's ML-DSA-87 identity and what it holds of one host's ML-DSA-87 pin.
+#[derive(Clone, Debug)]
+pub struct PqTrust {
+    /// PEM cert + PKCS#8 key ([`endpoint::generate_identity_mldsa87`]).
+    pub identity: (String, String),
+    /// The host's pin. `None`: a dial on P-256 offers this identity for the host to hold.
+    pub host_pin: Option<PqPin>,
+}
+
+/// A host's ML-DSA-87 certificate fingerprint as this client holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqPin {
+    /// The host answered this client's offer. A dial tries it first, and the host's P-256
+    /// certificate once when that fails.
+    Pending([u8; 32]),
+    /// A connect succeeded on it. It is the only certificate this host is dialed on.
+    Confirmed([u8; 32]),
+}
+
+impl PqPin {
+    pub fn fingerprint(self) -> [u8; 32] {
+        match self {
+            PqPin::Pending(fp) | PqPin::Confirmed(fp) => fp,
+        }
+    }
+}
+
 impl ConnectParams {
     /// A plain dial to `host:port` at (up to) `mode`, giving up after `timeout`.
     pub fn new(host: impl Into<String>, port: u16, mode: Mode, timeout: Duration) -> Self {
@@ -734,6 +767,7 @@ impl ConnectParams {
             name: None,
             pin: None,
             identity: None,
+            pq: None,
             preset: None,
             probe_only: false,
             profile: None,
@@ -910,6 +944,7 @@ impl NativeClient {
                 && welcome.bitrate_kbps > 0,
             asked_444,
             host_fingerprint: negotiated.host_fingerprint,
+            pq_pin: negotiated.pq_pin,
             resolved_compositor: welcome.compositor,
             resolved_gamepad: welcome.gamepad,
             requested_gamepad,

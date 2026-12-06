@@ -1,48 +1,47 @@
-// Where a management API call goes and as whom. Every call needs the same two things — this
-// device's mTLS identity and the host's pinned fingerprint — so `MgmtTarget.make` checks them once
+// Where a management API call goes and as whom. Every call needs the same things — this
+// device's identity and the host's pinned fingerprint — so `MgmtTarget.make` checks them once
 // and names what is missing in one sentence the caller can show.
 
 import Foundation
 import PunktfunkShared
-import Security
-
-private let log = ClientLog(category: "mgmt")
 
 /// A paired host's management API, reached as this device.
-///
-/// `@unchecked Sendable` for `identity` alone: a vended `SecIdentity` is immutable.
-public struct MgmtTarget: @unchecked Sendable {
+public struct MgmtTarget: Sendable {
     public let address: String
     public let port: UInt16
-    let identity: SecIdentity
-    /// SHA-256 of the host's certificate; the transport refuses any other.
+    /// SHA-256 of the certificate the host must show; the transport refuses any other. The
+    /// host's name until a connect confirmed its ML-DSA-87 pin, that pin from then on.
     public let pin: Data
+    /// The host's name: what keys everything this device keeps about it, art included.
+    let name: Data
+    /// This device's name, the fingerprint of its P-256 certificate, whichever identity signs.
+    let device: Data
     /// The stream port, where a host answers management without TCP. 0: not known.
     let streamPort: UInt16
-    /// This device's identity as PEM, for the stream port's handshake.
+    /// The identity the call is made as, for core's TLS: this device's ML-DSA-87 identity once
+    /// the host's ML-DSA-87 pin is confirmed, else its P-256 one.
     let certPEM: String
     let keyPEM: String
 
-    /// The target for `host` as `identity`. `port` overrides the saved management port; nil or 0
-    /// keeps it. An unpaired host fails here rather than at the transport, so every caller gets
-    /// the same remedy. Builds the TLS identity: blocking Keychain work on its first call.
+    /// The target for `host` as `identity`, or as `pqIdentity` once `host`'s ML-DSA-87 pin is
+    /// confirmed: from then the host admits no P-256 certificate. `port` overrides the saved
+    /// management port; nil or 0 keeps it. An unpaired host fails here rather than at the
+    /// transport, so every caller gets the same remedy.
     public static func make(
-        host: StoredHost, port: UInt16? = nil, identity: ClientIdentity?
+        host: StoredHost, port: UInt16? = nil, identity: ClientIdentity?,
+        pqIdentity: ClientIdentity? = nil
     ) -> Result<MgmtTarget, MgmtTargetMissing> {
         guard let identity else { return .failure(.identity) }
-        guard let pin = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
-        let secIdentity: SecIdentity
-        do {
-            secIdentity = try ClientTLS.makeIdentity(
-                certPEM: identity.certPEM, keyPEM: identity.keyPEM)
-        } catch {
-            log.warning("client identity unreadable: \(error.localizedDescription)")
-            return .failure(.keychain)
+        guard let name = host.pinnedSHA256 else { return .failure(.pairing(host.displayName)) }
+        guard let device = identity.fingerprint else { return .failure(.keychain) }
+        var (signer, pin) = (identity, name)
+        if let held = host.pqPin, held.confirmed, held.sha256.count == 32, let pqIdentity {
+            (signer, pin) = (pqIdentity, held.sha256)
         }
         let mgmt = port.flatMap { $0 > 0 ? $0 : nil } ?? host.effectiveMgmtPort
         return .success(MgmtTarget(
-            address: host.address, port: mgmt, identity: secIdentity, pin: pin,
-            streamPort: host.port, certPEM: identity.certPEM, keyPEM: identity.keyPEM))
+            address: host.address, port: mgmt, pin: pin, name: name, device: device,
+            streamPort: host.port, certPEM: signer.certPEM, keyPEM: signer.keyPEM))
     }
 }
 
@@ -64,7 +63,7 @@ public enum MgmtTargetMissing: Error, Equatable, Sendable {
     case identity
     /// The host (named) has no pinned fingerprint, so nothing it presents can be verified.
     case pairing(String)
-    /// The Keychain wouldn't build the identity from its stored halves.
+    /// The Keychain handed back an identity whose certificate does not read.
     case keychain
 
     public var sentence: String {

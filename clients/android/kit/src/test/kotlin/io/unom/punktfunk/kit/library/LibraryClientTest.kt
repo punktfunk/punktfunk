@@ -2,11 +2,18 @@ package io.unom.punktfunk.kit.library
 
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.say
+import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.KnownHost
+import io.unom.punktfunk.kit.security.MgmtCerts
+import io.unom.punktfunk.kit.security.mgmtCerts
 import java.io.IOException
+import javax.net.ssl.SSLPeerUnverifiedException
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.asResponseBody
@@ -27,7 +34,7 @@ class LibraryClientTest {
         assertEquals("https://[fe80::1]:47990", mgmtBase("[fe80::1]", 47990))
     }
 
-    /** The pinned-host check compares against the name OkHttp hands the verifier. */
+    /** [HostLanes] picks the pinned host's requests by the name OkHttp gives a request's URL. */
     @Test
     fun the_pinned_host_is_named_the_way_okhttp_names_it() {
         assertEquals("2001:db8::1", urlHost("2001:DB8:0:0:0:0:0:1"))
@@ -180,14 +187,115 @@ class LibraryClientTest {
         assertThrows(IOException::class.java) { call(Buffer().asResponseBody(null, MAX_REPLY_BYTES + 1)) }
     }
 
-    /** A stream-port reply is two bytes of status, then a body that may be binary. */
+    /** A native reply is two bytes of status, then a body that may be binary. */
     @Test
-    fun a_stream_reply_is_its_status_then_its_body() {
-        val (code, body) = tunnelReply(byteArrayOf(0x01, 0x94.toByte(), 0x00, 0xff.toByte()))!!
+    fun a_native_reply_is_its_status_then_its_body() {
+        val (code, body) = nativeReply(byteArrayOf(0x01, 0x94.toByte(), 0x00, 0xff.toByte()))!!
         assertEquals(404, code)
         assertEquals(listOf<Byte>(0x00, 0xff.toByte()), body.toList())
-        assertEquals(200, tunnelReply(byteArrayOf(0x00, 0xc8.toByte()))?.first)
-        assertNull(tunnelReply(byteArrayOf(0x01)))
+        assertEquals(200, nativeReply(byteArrayOf(0x00, 0xc8.toByte()))?.first)
+        assertEquals(0, nativeReply(byteArrayOf(0x00, 0x00))?.first)
+        assertNull(nativeReply(byteArrayOf(0x01)))
+    }
+
+    private val identity = ClientIdentity("p256-cert", "p256-key", "mldsa-cert", "mldsa-key")
+    private val name = "a".repeat(64)
+    private val pq = "b".repeat(64)
+
+    /** The ML-DSA-87 identity and pin go out once confirmed; before that the P-256 identity and the name. */
+    @Test
+    fun a_call_takes_the_lane_the_pin_has_reached() {
+        val p256 = MgmtCerts("p256-cert", "p256-key", name)
+        assertEquals(p256, identity.mgmtCerts(HostPins(name)))
+        assertEquals(p256, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = false)))
+        assertEquals(MgmtCerts("mldsa-cert", "mldsa-key", pq), identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
+        // A confirmed pin with no ML-DSA-87 identity to dial with falls back rather than send blanks.
+        assertEquals(p256, ClientIdentity("p256-cert", "p256-key").mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
+    }
+
+    private class Wires(val tunnel: ByteArray?, val https: ByteArray?) {
+        val calls = mutableListOf<String>()
+        val sent = mutableListOf<Pair<String, String>>()
+
+        fun wire(label: String, reply: ByteArray?): Wire = { host, port, cert, _, pin, _, path, _, _, _ ->
+            calls += "$label $host:$port$path"
+            sent += cert to pin
+            reply
+        }
+    }
+
+    private fun status(code: Int, body: String = "") =
+        byteArrayOf((code shr 8).toByte(), code.toByte()) + body.toByteArray()
+
+    private fun call(w: Wires, streamPort: Int, url: String = "https://192.168.1.9:47990/api/v1/library?x=1"): Response {
+        val certs = identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true))
+        val client = OkHttpClient.Builder()
+            .addInterceptor(HostLanes("192.168.1.9", streamPort, certs, w.wire("tunnel", w.tunnel), w.wire("https", w.https)))
+            .addInterceptor { chain ->
+                w.calls += "network ${chain.request().url}"
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(Buffer().asResponseBody(null, 0)).build()
+            }
+            .build()
+        return client.newCall(Request.Builder().url(url).build()).execute()
+    }
+
+    /** The stream port's answer stands; HTTPS is not asked. Both go out with the chosen certificates and pin. */
+    @Test
+    fun the_stream_port_answers_first() {
+        val w = Wires(tunnel = status(200, "ok"), https = status(500))
+        call(w, streamPort = 9777).use { assertEquals("ok", it.body.string()) }
+        assertEquals(listOf("tunnel 192.168.1.9:9777/api/v1/library?x=1"), w.calls)
+        assertEquals(listOf("mldsa-cert" to pq), w.sent)
+    }
+
+    /** A stream port that did not answer, or refused the paired certificate, leaves HTTPS to decide. */
+    @Test
+    fun https_decides_when_the_stream_port_gave_no_answer_or_a_refusal() {
+        for (tunnel in listOf(null, status(401), status(403))) {
+            val w = Wires(tunnel = tunnel, https = status(200, "https"))
+            call(w, streamPort = 9777).use { assertEquals("https", it.body.string()) }
+            assertEquals("https 192.168.1.9:47990/api/v1/library?x=1", w.calls.last())
+        }
+        // The refusal stands when HTTPS has no answer either.
+        val refused = Wires(tunnel = status(403), https = null)
+        call(refused, streamPort = 9777).use { assertEquals(403, it.code) }
+        // No stream port to try: HTTPS only.
+        val plain = Wires(tunnel = status(200), https = status(200, "https"))
+        call(plain, streamPort = 0).use { assertEquals("https", it.body.string()) }
+        assertEquals(1, plain.calls.size)
+    }
+
+    /** `[0, 0]` is core's "not the pinned host": a pin mismatch, never an answer. No reply is no answer. */
+    @Test
+    fun a_host_that_is_not_the_pinned_one_fails_the_call() {
+        assertThrows(SSLPeerUnverifiedException::class.java) { call(Wires(null, status(0)), streamPort = 0) }
+        assertThrows(SSLPeerUnverifiedException::class.java) { call(Wires(status(404), status(0)), streamPort = 0) }
+        val none = assertThrows(IOException::class.java) { call(Wires(null, null), streamPort = 0) }
+        assertTrue(none !is SSLPeerUnverifiedException)
+    }
+
+    /** A request to anywhere else (a CDN's art) takes no identity and no native call. */
+    @Test
+    fun another_origin_passes_through() {
+        val w = Wires(tunnel = status(200), https = status(200))
+        call(w, streamPort = 9777, url = "https://cdn.example.com/art.png").use { assertEquals(200, it.code) }
+        assertEquals(listOf("network https://cdn.example.com/art.png"), w.calls)
+    }
+
+    /** What a request carries to the host: method, content type and body. */
+    @Test
+    fun a_request_reaches_the_wire_with_its_method_and_body() {
+        var seen = ""
+        val wire: Wire = { _, _, _, _, _, method, path, type, body, _ -> seen = "$method $path $type ${body.decodeToString()}"; status(204) }
+        val client = OkHttpClient.Builder()
+            .addInterceptor(HostLanes("192.168.1.9", 0, identity.mgmtCerts(HostPins(name)), wire, wire))
+            .build()
+        val put = Request.Builder().url("https://192.168.1.9:47990/p")
+            .put("{\"a\":1}".toRequestBody("application/json".toMediaType())).build()
+        client.newCall(put).execute().use { assertEquals(204, it.code) }
+        assertTrue(seen, seen.startsWith("PUT /p application/json"))
+        assertTrue(seen, seen.endsWith("{\"a\":1}"))
     }
 
     /**
@@ -199,7 +307,7 @@ class LibraryClientTest {
         var waking = 0
         for ((macs, autoWake) in listOf(listOf("aa:bb:cc:dd:ee:ff") to false, emptyList<String>() to true)) {
             val res = LibraryClient.fetchAcrossWake(
-                "192.168.1.9", 47990, "", "", "",
+                "192.168.1.9", 47990, ClientIdentity("", ""), HostPins(""),
                 macs = macs, autoWake = autoWake, profile = null, onWaking = { waking++ },
             )
             assertTrue(res is LibraryResult.Unauthorized)

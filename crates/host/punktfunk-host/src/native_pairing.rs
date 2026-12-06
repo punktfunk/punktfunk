@@ -31,7 +31,7 @@ mod store;
 
 pub use approval::{classify_source, KnockSource, PairingDecision, PendingRequest, Relay, Via};
 pub use arming::PinAttempt;
-pub use store::{stored_grants, Access, PairedClient, GRANTS_REV};
+pub use store::{stored_grants, Access, Device, PairedClient, GRANTS_REV};
 
 /// Counts one live session while held. Last-out for a "this session" record
 /// starts [`RECONNECT_GRACE`]; a later last-out invalidates that waiter so the
@@ -64,7 +64,7 @@ impl Drop for SessionCountGuard {
 /// knock, not a failure of the call.
 pub enum ApproveOutcome {
     /// Paired. Carries the stored record as it now stands, which a re-pair may have kept.
-    Paired(PairedClient),
+    Paired(Box<PairedClient>),
     /// No pending request with that id — expired, denied, or already admitted.
     NotFound,
     /// The knock came from the internet, through a page server (`relayed`) or from a public page
@@ -81,7 +81,7 @@ impl ApproveOutcome {
     #[cfg(test)]
     pub fn paired(self) -> Option<PairedClient> {
         match self {
-            ApproveOutcome::Paired(c) => Some(c),
+            ApproveOutcome::Paired(c) => Some(*c),
             ApproveOutcome::NotFound | ApproveOutcome::WanNeedsBoundPin { .. } => None,
         }
     }
@@ -722,7 +722,7 @@ impl NativePairing {
 
         // Read the stored record: `access == None` on a re-pair kept prior grants/expiry.
         Ok(match self.store.get(&fp_hex) {
-            Some(c) => ApproveOutcome::Paired(c),
+            Some(c) => ApproveOutcome::Paired(Box::new(c)),
             None => ApproveOutcome::NotFound,
         })
     }
@@ -738,6 +738,35 @@ impl NativePairing {
         if let Err(e) = self.store.remember_origin(fp_hex, origin) {
             tracing::warn!(error = %format!("{e:#}"), "paired device's page not saved");
         }
+    }
+
+    /// The key a device that presented `presented_hex` goes by: its record's name, whether it
+    /// showed that certificate or the record's pin. The presented one for an unknown device.
+    /// `None` for a record's retired P-256 certificate, so the device reads as anonymous.
+    pub fn device_hex(&self, presented_hex: &str) -> Option<String> {
+        match self.store.device(presented_hex) {
+            Device::Known(name) => Some(name),
+            Device::Retired => None,
+            Device::Unknown => Some(presented_hex.to_string()),
+        }
+    }
+
+    /// [`Self::device_hex`] for a certificate's fingerprint.
+    pub fn device_name(&self, presented: &[u8; 32]) -> Option<[u8; 32]> {
+        let name = self.device_hex(&hex::encode(presented))?;
+        punktfunk_core::fp::parse_hex32(&name).or(Some(*presented))
+    }
+
+    /// Hold `pin` as the next pin of the device that just proved `proven`
+    /// ([`store::TrustStore::hold_pin`]). A failed save is logged and reads `false`: the device
+    /// offers again on its next dial.
+    pub fn hold_pin(&self, proven: &[u8; 32], pin: &[u8; 32]) -> bool {
+        self.store
+            .hold_pin(&hex::encode(proven), &hex::encode(pin))
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %format!("{e:#}"), "device pin not held");
+                false
+            })
     }
 
     /// A paired device came from this page, so its knocks are not strict for the page alone.

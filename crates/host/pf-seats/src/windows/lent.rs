@@ -349,6 +349,7 @@ mod tests {
             port: None,
         };
         Seat {
+            pq_fingerprint: None,
             id: SeatId::random(),
             name: "test".into(),
             account: "pfs-test".into(),

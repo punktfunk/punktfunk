@@ -226,15 +226,20 @@ impl<B: PlatformBackend> SeatService<B> {
         &self.backend
     }
 
-    /// Records the pin of `seat`'s host while it runs. A host that hasn't written its identity
-    /// yet leaves the last pin known.
+    /// Records the pins of `seat`'s host while it runs, one per certificate. A host that hasn't
+    /// written an identity yet leaves the last pin known.
     fn learn_pin(&self, seat: &mut Seat) {
         if seat.runtime.state != RuntimeState::Running {
             return;
         }
-        let dir = self.backend.host_config_dir(seat);
-        if let Some(pin) = dir.and_then(|dir| host_fingerprint(&dir)) {
+        let Some(dir) = self.backend.host_config_dir(seat) else {
+            return;
+        };
+        if let Some(pin) = host_fingerprint(&dir, "native-cert.pem") {
             seat.fingerprint = Some(pin);
+        }
+        if let Some(pin) = host_fingerprint(&dir, "native-mldsa87-cert.pem") {
+            seat.pq_fingerprint = Some(pin);
         }
     }
 
@@ -928,11 +933,11 @@ fn unix_now() -> i64 {
     now.map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// SHA-256 of the certificate DER in `dir`'s `native-cert.pem`, lowercase hex: the pin a client
-/// dials that host with.
-fn host_fingerprint(dir: &Path) -> Option<String> {
+/// SHA-256 of the certificate DER in `dir`'s `file`, lowercase hex: the pin a client dials that
+/// host with.
+fn host_fingerprint(dir: &Path, file: &str) -> Option<String> {
     use rustls::pki_types::{pem::PemObject as _, CertificateDer};
-    let der = CertificateDer::from_pem_file(dir.join("native-cert.pem")).ok()?;
+    let der = CertificateDer::from_pem_file(dir.join(file)).ok()?;
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der.as_ref());
     Some(hex::encode(digest.as_ref()))
 }

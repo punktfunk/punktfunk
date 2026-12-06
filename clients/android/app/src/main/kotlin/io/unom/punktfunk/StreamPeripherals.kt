@@ -148,6 +148,7 @@ internal class StreamPeripherals(
                 }
             },
             touchpad = { ui.touchpad },
+            takenBack = activity?.takenBack ?: TakenBack(),
         )
         mouse.onRequestCapture = {
             // The grab needs the (focusable) capture view: focus it, then ask. Posted so a

@@ -3,8 +3,8 @@
 // result metadata), resolves each service to a connectable IP:port with a throwaway
 // NWConnection, and publishes the live set.
 //
-// The advertised `fp` (host cert SHA-256) is ADVISORY: mDNS is unauthenticated, so pinning
-// still verifies the host on connect. iOS/tvOS browse only with `_punktfunk._udp` listed in
+// The advertised `fp` (host cert SHA-256) and `pq` (its ML-DSA-87 twin) are ADVISORY: mDNS is
+// unauthenticated, so pinning still verifies the host on connect. iOS/tvOS browse only with `_punktfunk._udp` listed in
 // Info.plist `NSBonjourServices` (Config/Info.plist).
 //
 // SELF-HEALING: neither Network.framework primitive recovers on its own.
@@ -30,8 +30,11 @@ public struct DiscoveredHost: Identifiable, Sendable, Equatable {
     /// Resolved address to hand to `PunktfunkConnection`.
     public let host: String
     public let port: UInt16
-    /// Host cert SHA-256 (lowercase hex) the host advertised, or nil if absent.
+    /// Host cert SHA-256 (lowercase hex) the host advertised, or nil if absent. The host's name.
     public let fingerprintHex: String?
+    /// SHA-256 of the host's ML-DSA-87 certificate (mDNS `pq` TXT), or nil from a host that
+    /// advertises none.
+    public let pqFingerprintHex: String?
     /// The host advertised `pair=required` — a client must pair before it can stream.
     public let requiresPairing: Bool
     /// The host EXPLICITLY advertised `pair=optional` — only then may the client offer the
@@ -60,18 +63,22 @@ public struct DiscoveredHost: Identifiable, Sendable, Equatable {
 }
 
 public extension DiscoveredHost {
-    /// Is this advert the saved host pinned to `pin` at `address`:`port`?
+    /// Is this advert the saved host named `pin`, whose ML-DSA-87 pin is `pq`, at `address`:`port`?
     ///
-    /// Two known fingerprints decide it alone: it survives a DHCP address change, and it keeps
-    /// the other OS of a dual-boot box — one lease, one MAC, a certificate each — from reading
-    /// as the OS already saved, which is what keeps it in the discovered section where it can
-    /// be added. Only when one side is unpinned does address:port answer. The Rust clients hold
-    /// the same rule in `discovery::same_host`.
-    func matches(pin: String?, address: String, port: UInt16) -> Bool {
-        if let pin, !pin.isEmpty, let fp = fingerprintHex, !fp.isEmpty {
-            return pin.lowercased() == fp.lowercased()
+    /// Fingerprints decide it alone: the names agree or the ML-DSA-87 pins do. That survives a
+    /// DHCP address change, and it keeps the other OS of a dual-boot box — one lease, one MAC, a
+    /// certificate each — from reading as the OS already saved, which is what keeps it in the
+    /// discovered section where it can be added. A pair counts only when both sides have a
+    /// fingerprint; when neither pair does, address:port answers. The Rust clients hold the same
+    /// rule in `discovery::same_host`.
+    func matches(pin: String?, pq: String? = nil, address: String, port: UInt16) -> Bool {
+        func agree(_ saved: String?, _ advertised: String?) -> Bool? {
+            guard let saved, !saved.isEmpty, let advertised, !advertised.isEmpty else { return nil }
+            return saved.lowercased() == advertised.lowercased()
         }
-        return address == host && port == self.port
+        let names = agree(pin, fingerprintHex), pins = agree(pq, pqFingerprintHex)
+        if names == true || pins == true { return true }
+        return names ?? pins ?? (address == host && port == self.port)
     }
 }
 
@@ -229,11 +236,13 @@ public final class HostDiscovery: ObservableObject {
     /// serve the harness.
     public static func debugAdvert(
         id: String, name: String, host: String, port: UInt16 = 9777,
-        fingerprintHex: String? = nil, requiresPairing: Bool = false, allowsTofu: Bool = true,
+        fingerprintHex: String? = nil, pqFingerprintHex: String? = nil,
+        requiresPairing: Bool = false, allowsTofu: Bool = true,
         macAddresses: [String] = [], osChain: String = "", mgmtPort: UInt16? = nil
     ) -> DiscoveredHost {
         DiscoveredHost(
             id: id, name: name, host: host, port: port, fingerprintHex: fingerprintHex,
+            pqFingerprintHex: pqFingerprintHex,
             requiresPairing: requiresPairing, allowsTofu: allowsTofu,
             macAddresses: macAddresses, osChain: osChain, mgmtPort: mgmtPort)
     }
@@ -461,6 +470,7 @@ public final class HostDiscovery: ObservableObject {
     ) -> DiscoveredHost {
         let name = instanceName(result.endpoint)
         var fp: String?
+        var pq: String?
         var pair: String?
         var id: String?
         var macs: [String] = []
@@ -468,6 +478,7 @@ public final class HostDiscovery: ObservableObject {
         var mgmtPort: UInt16?
         if case let .bonjour(txt) = result.metadata {
             fp = entry(txt, "fp")
+            pq = entry(txt, "pq")
             pair = entry(txt, "pair")
             id = entry(txt, "id")
             macs = (entry(txt, "mac") ?? "")
@@ -482,7 +493,7 @@ public final class HostDiscovery: ObservableObject {
         return DiscoveredHost(
             id: (id?.isEmpty == false) ? id! : name,
             name: name, host: address, port: port,
-            fingerprintHex: fp, requiresPairing: pair == "required",
+            fingerprintHex: fp, pqFingerprintHex: pq, requiresPairing: pair == "required",
             allowsTofu: pair == "optional", macAddresses: macs,
             osChain: osChain, mgmtPort: mgmtPort)
     }

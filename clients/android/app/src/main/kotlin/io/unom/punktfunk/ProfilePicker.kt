@@ -63,6 +63,7 @@ import io.unom.punktfunk.kit.pickerDecision
 import io.unom.punktfunk.kit.pictureUrl
 import io.unom.punktfunk.kit.seatGate
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.kit.wakingLine
@@ -96,8 +97,8 @@ object HostProfiles {
     private const val TAG = "HostProfiles"
 
     /** A host without the route has no profiles; a refusal or no answer is [ProfilesAnswer.Failed]. */
-    fun fetch(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, streamPort: Int = 0): ProfilesAnswer {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, PROFILES_WAIT_MS, streamPort) { base ->
+    fun fetch(identity: ClientIdentity, addr: String, mgmtPort: Int, pins: HostPins, streamPort: Int = 0): ProfilesAnswer {
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, PROFILES_WAIT_MS, streamPort) { base ->
             Request.Builder().url("$base/api/v1/profiles/enumerate").get().build()
         }
         return when {
@@ -109,8 +110,8 @@ object HostProfiles {
     }
 
     /** Starts a stopped seat, and says what the host answered. `enumerate` says whether it came up. */
-    fun wake(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, id: String, streamPort: Int = 0): MgmtReply {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, PROFILES_WAIT_MS, streamPort) { base ->
+    fun wake(identity: ClientIdentity, addr: String, mgmtPort: Int, pins: HostPins, id: String, streamPort: Int = 0): MgmtReply {
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, PROFILES_WAIT_MS, streamPort) { base ->
             Request.Builder().url("$base/api/v1/profiles/$id/wake")
                 .post(ByteArray(0).toRequestBody(null, 0, 0)).build()
         }
@@ -123,11 +124,11 @@ object HostProfiles {
         identity: ClientIdentity,
         addr: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         id: String,
         streamPort: Int = 0,
     ): UnlockChallenge? {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, PROFILES_WAIT_MS, streamPort) { base ->
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, PROFILES_WAIT_MS, streamPort) { base ->
             val url = base.toHttpUrl().newBuilder()
                 .addPathSegments("api/v1/profiles").addPathSegment(id).addPathSegment("unlock-challenge").build()
             Request.Builder().url(url).post(ByteArray(0).toRequestBody(null, 0, 0)).build()
@@ -187,7 +188,7 @@ internal fun KnownHost.canSwitchProfile(multi: Set<String>): Boolean =
 /** Whether [host] still lists profile [id], by a fresh answer. */
 suspend fun stillListed(identity: ClientIdentity, host: KnownHost, id: String): Boolean =
     withContext(Dispatchers.IO) {
-        HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.fpHex, host.port)
+        HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)
     }.let { it is ProfilesAnswer.Listed && it.rows.any { r -> r.id == id } }
 
 /** The one redial a seat host's `profile-unknown` earns, for every touch connect. */
@@ -230,7 +231,7 @@ suspend fun chooseProfile(
     if (host == null || !host.paired || host.fpHex.isEmpty()) return ProfileChoice.Dial(link)
     val saved = store.byId(host.id)?.asProfile ?: host.asProfile
     val answer = withContext(Dispatchers.IO) {
-        HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.fpHex, host.port)
+        HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)
     }
     return decideProfile(answer, saved, store, identity, host, link, wait, ask)
 }
@@ -296,13 +297,13 @@ private suspend fun gateSeat(
                 SeatGate.Dial -> return ProfileChoice.Dial(id, row)
                 is SeatGate.Refuse -> return ProfileChoice.Refused(g.line)
                 SeatGate.Wake -> withContext(Dispatchers.IO) {
-                    HostProfiles.wake(identity, host.address, host.effectiveMgmtPort, host.fpHex, row.id, host.port)
+                    HostProfiles.wake(identity, host.address, host.effectiveMgmtPort, host.pins, row.id, host.port)
                 }
                 is SeatGate.Wait -> w.detail = g.detail
             }
             if (withTimeoutOrNull(SEAT_POLL_MS) { w.cancelled.await() } != null) return ProfileChoice.Cancelled
             val answer = withContext(Dispatchers.IO) {
-                HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.fpHex, host.port)
+                HostProfiles.fetch(identity, host.address, host.effectiveMgmtPort, host.pins, host.port)
             }
             if (w.cancelled.isCompleted) return ProfileChoice.Cancelled
             val rows = (answer as? ProfilesAnswer.Listed)?.rows ?: continue

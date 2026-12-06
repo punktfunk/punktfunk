@@ -149,15 +149,26 @@ pub(crate) struct V2Link {
     /// A clone of the endpoint's socket: media leaves from the address the client dialed.
     pub media_socket: Arc<std::net::UdpSocket>,
     pub s: Arc<V2Session>,
+    /// The key the session is keyed by ([`SessionLink::peer_fingerprint`]). The presented
+    /// certificate's fingerprint until [`Self::keyed_by`] names the record.
+    device: Option<[u8; 32]>,
 }
 
 impl V2Link {
     pub(crate) fn new(conn: quinn::Connection, media_socket: Arc<std::net::UdpSocket>) -> V2Link {
         V2Link {
+            device: punktfunk_core::quic::endpoint::peer_fingerprint(&conn),
             conn,
             media_socket,
             s: Arc::new(V2Session::new()),
         }
+    }
+
+    /// Key the session by the name of the record the presented certificate names or pins
+    /// ([`crate::native_pairing::NativePairing::device_name`]).
+    pub(crate) fn keyed_by(self, np: &crate::native_pairing::NativePairing) -> V2Link {
+        let device = self.device.and_then(|fp| np.device_name(&fp));
+        V2Link { device, ..self }
     }
 }
 
@@ -392,9 +403,26 @@ impl SessionLink {
         }
     }
 
-    /// The device this session is keyed by: the client certificate's fingerprint on the native
-    /// plane, the admitted device key's on the browser plane. `None` for an anonymous client.
+    /// The device this session is keyed by: on the native plane the paired record's name, which
+    /// stays its first certificate's fingerprint after its pin moved; the admitted device key's on
+    /// the browser plane. `None` for an anonymous client.
     pub(crate) fn peer_fingerprint(&self) -> Option<[u8; 32]> {
+        match self {
+            SessionLink::QuicV2(_, v2) => v2.device,
+            SessionLink::Web(_, fp, ..) => *fp,
+        }
+    }
+
+    /// The client presented its record's pin, not its name. A client presents its ML-DSA-87
+    /// identity exactly when it dials the host's ML-DSA-87 certificate.
+    pub(crate) fn presented_pin(&self) -> bool {
+        let device = self.peer_fingerprint();
+        device.is_some() && self.presented_fingerprint() != device
+    }
+
+    /// The fingerprint of the certificate the client presented on this connection: the record's
+    /// name or its pin. Pairing binds to it, and the rollover reads it.
+    pub(crate) fn presented_fingerprint(&self) -> Option<[u8; 32]> {
         match self {
             SessionLink::QuicV2(c, _) => punktfunk_core::quic::endpoint::peer_fingerprint(c),
             SessionLink::Web(_, fp, ..) => *fp,

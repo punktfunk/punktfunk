@@ -551,6 +551,8 @@ pub(super) struct Negotiation<'a> {
     pub(super) expires_in_secs: u32,
     pub(super) resolved: crate::profiles::Resolved,
     pub(super) knobs: SessionKnobs,
+    /// The `ServerHello`'s answer to the device's offered pin.
+    pub(super) rollover: Option<[u8; 32]>,
 }
 
 /// Everything the handshake settled, built once by [`negotiate`] and handed on as an `Arc`: the
@@ -1142,6 +1144,7 @@ fn server_hello(n: &Negotiation<'_>, t: &SessionTerms, welcome: Welcome) -> Serv
         clock_origin_ns: session.clock.origin_ns(),
         suite,
         features: n.first.features.intersect(offered),
+        rollover: n.rollover,
         profile: Some(n.resolved.id.clone()),
         screen: if t.tenure.join_live() {
             Some(ScreenEcho::Shared)

@@ -302,26 +302,19 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
     }
 }
 
-/// mTLS agent: client cert from `identity`, server checked by `pin`. A host with no pin has
-/// no certificate to be checked against, so no call goes out to it: it fails as not paired.
+/// mTLS agent: client cert from `identity`, server checked by `pin`, the host's name. A host
+/// whose ML-DSA-87 pin a connect confirmed is called on that pin with this client's ML-DSA-87
+/// identity ([`crate::trust::mgmt_certs`]). A host with no pin has no certificate to be checked
+/// against, so no call goes out to it: it fails as not paired.
 #[cfg(desktop)]
 pub fn agent(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<ureq::Agent, LibraryError> {
-    use rustls::pki_types::pem::PemObject;
-    let pin = pin.ok_or(LibraryError::NotPaired)?;
-    let bad =
-        |what: &str, e: &dyn std::fmt::Display| LibraryError::Unreachable(format!("{what}: {e}"));
+    let (identity, pin) = crate::trust::mgmt_certs(identity, pin.ok_or(LibraryError::NotPaired)?);
     let verify = punktfunk_core::tls::PinVerify::new(Some(pin));
-    let builder = punktfunk_core::tls::pinned_builder(verify).map_err(|e| bad("tls config", &e))?;
-    let cert = rustls::pki_types::CertificateDer::from_pem_slice(identity.0.as_bytes())
-        .map_err(|e| bad("client cert pem", &e))?;
-    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(identity.1.as_bytes())
-        .map_err(|e| bad("client key pem", &e))?;
-    let cfg = builder
-        .with_client_auth_cert(vec![cert], key)
-        .map_err(|e| bad("client auth", &e))?;
+    let cfg = punktfunk_core::tls::client_auth_config(verify, (&identity.0, &identity.1))
+        .map_err(|e| LibraryError::Unreachable(format!("client auth: {e}")))?;
     // ureq's `TlsConfig` has no custom-verifier hook; wrap this `ClientConfig`
     // via `tls::ureq_agent`.
     Ok(punktfunk_core::tls::ureq_agent::agent(
@@ -476,10 +469,13 @@ impl HostApi {
                 content_type: body.map(|b| b.0),
                 body: body.map_or(&[], |b| b.1),
             };
-            let id = (self.identity.0.as_str(), self.identity.1.as_str());
+            let pinned = self
+                .pin
+                .map(|pin| crate::trust::mgmt_certs(&self.identity, pin));
+            let (identity, pin) = pinned.map_or((&self.identity, None), |(i, p)| (i, Some(p)));
+            let id = (identity.0.as_str(), identity.1.as_str());
             let (addr, port) = (self.dial(), self.stream_port);
-            match punktfunk_core::client::mgmt::request(addr, port, id, self.pin, TUNNEL_WAIT, &req)
-            {
+            match punktfunk_core::client::mgmt::request(addr, port, id, pin, TUNNEL_WAIT, &req) {
                 Ok(r) => {
                     let reply = Reply {
                         status: r.status,
@@ -639,11 +635,13 @@ impl HostApi {
     }
 
     /// A watch on this host's library from `since`, the seq [`Self::fetch_games_with_seq`]
-    /// answered. `None` with no stream port or pin: the watch runs over the stream port alone.
+    /// answered. `None` with no stream port or pin: the watch runs over the stream port alone,
+    /// on the certificates [`crate::trust::mgmt_certs`] picks.
     pub fn watch(&self, since: u64) -> Option<punktfunk_core::client::library_watch::LibraryWatch> {
         use punktfunk_core::client::library_watch::LibraryWatch;
         let pin = self.pin.filter(|_| self.stream_port != 0)?;
-        let id = (self.identity.0.as_str(), self.identity.1.as_str());
+        let (identity, pin) = crate::trust::mgmt_certs(&self.identity, pin);
+        let id = (identity.0.as_str(), identity.1.as_str());
         let watch = LibraryWatch::open(self.dial(), self.stream_port, id, Some(pin), since);
         watch
             .inspect_err(|e| tracing::debug!(error = %e, "library watch did not start"))

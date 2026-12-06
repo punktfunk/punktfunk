@@ -570,6 +570,8 @@ pub(crate) async fn update_native_client_access(
                     origin: current.origin,
                     last_seen_unix: current.last_seen_unix,
                     platform: current.platform,
+                    pin: current.pin,
+                    next_pin: current.next_pin,
                 });
             Json(NativeClient::from_record(stored)).into_response()
         }
@@ -743,7 +745,7 @@ pub(crate) async fn approve_pending_device(
             tracing::info!(name = %client.name, fingerprint = %client.fingerprint,
                 with_access = access.is_some(),
                 "management API: pending device approved (delegated pairing)");
-            Json(NativeClient::from_record(client)).into_response()
+            Json(NativeClient::from_record(*client)).into_response()
         }
         Ok(crate::native_pairing::ApproveOutcome::NotFound) => api_error_coded(
             StatusCode::NOT_FOUND,

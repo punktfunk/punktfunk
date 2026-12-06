@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure JVM test of the native-record parser (`key␟name␟addr␟port␟fp␟pair␟mac␟os␟mgmt`), the Kotlin
+ * Pure JVM test of the native-record parser (`key␟name␟addr␟port␟fp␟pair␟mac␟os␟mgmt␟pq`), the Kotlin
  * half of the discovery JNI seam. No Android types. Run: `./gradlew :kit:testDebugUnitTest`.
  */
 class ParseRecordTest {
@@ -60,6 +60,17 @@ class ParseRecordTest {
             rec("k", "n", "10.0.0.5", "9777", "", "optional", "", "linux/arch", "47991"),
         )!!
         assertEquals(47991, h.mgmtPort)
+    }
+
+    @Test
+    fun tenthFieldCarriesTheMldsa87Fingerprint() {
+        val pq = "c".repeat(64)
+        val base = arrayOf("k", "n", "10.0.0.5", "9777", "", "optional", "", "linux/arch", "47991")
+        assertEquals(pq, parseHostRecord(rec(*base, pq))!!.pq)
+        // An older host advertises none, and so does an older native lib: both read as no pin.
+        assertNull(parseHostRecord(rec(*base, ""))!!.pq)
+        assertNull(parseHostRecord(rec(*base))!!.pq)
+        assertEquals(47991, parseHostRecord(rec(*base, pq))!!.mgmtPort)
     }
 
     @Test

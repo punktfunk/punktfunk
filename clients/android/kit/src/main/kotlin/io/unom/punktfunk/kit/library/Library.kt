@@ -8,6 +8,9 @@ import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
+import io.unom.punktfunk.kit.security.MgmtCerts
+import io.unom.punktfunk.kit.security.mgmtCerts
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,32 +24,19 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.security.KeyFactory
-import java.security.KeyStore
-import java.security.MessageDigest
-import java.security.PrivateKey
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import java.security.spec.PKCS8EncodedKeySpec
+import java.io.IOException
 import java.text.NumberFormat
-import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.KeyManagerFactory
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.SSLPeerUnverifiedException
 
 // Android game-library client — the mirror of the Apple client's LibraryClient.swift. Fetches a
 // host's unified game library from its management REST API (`GET /api/v1/library/page`, else
 // `GET /api/v1/library`) over **mTLS**: the paired client presents its persistent cert/key (the
-// same identity the host paired over QUIC), and the host's self-signed cert is pinned by
-// SHA-256(DER). Reads the library and what is running; writes go through [mgmtCall]. Mirrors the
-// GameEntry/Artwork schema in crates/host/punktfunk-host/src/library.rs.
+// same identity the host paired over QUIC), and the host's own certificate is pinned. The TLS is
+// core's ([NativeBridge.nativeHttpsRequest]): Android's has no ML-DSA-87 certificates, which a
+// host's pin moves to. Reads the library and what is running; writes go through [mgmtCall].
+// Mirrors the GameEntry/Artwork schema in crates/host/punktfunk-host/src/library.rs.
 
 /** The management API's default port — matches `mgmt::DEFAULT_PORT` on the host and the Apple client. */
 const val DEFAULT_MGMT_PORT = 47990
@@ -619,28 +609,21 @@ object LibraryClient {
 
     /**
      * [catalog] over [mtlsHttpClient]'s lanes: [streamPort] first, then [mgmtBase] over HTTPS.
-     * [fpHex] is the pinned host-cert SHA-256 (64 hex, from the paired
-     * [io.unom.punktfunk.kit.security.KnownHost]); a blank value means the host was never paired.
-     * BLOCKING — call from a background dispatcher.
+     * [pins] are the paired host's ([io.unom.punktfunk.kit.security.KnownHost.pins]); a host
+     * with no name was never paired. BLOCKING — call from a background dispatcher.
      */
     fun fetch(
         address: String,
         mgmtPort: Int = DEFAULT_MGMT_PORT,
-        certPem: String,
-        keyPem: String,
-        fpHex: String,
+        id: ClientIdentity,
+        pins: HostPins,
         streamPort: Int = 0,
         profile: String?,
     ): LibraryResult {
-        if (fpHex.isBlank()) {
+        if (pins.name.isBlank()) {
             return LibraryResult.Unauthorized(say(R.string.android_lib_error_unpaired_first))
         }
-        val client = try {
-            mtlsHttpClient(certPem, keyPem, address, fpHex, streamPort)
-        } catch (e: Exception) {
-            Log.w(TAG, "mTLS client for $address", e)
-            return LibraryResult.Error(say(R.string.android_lib_error_tls))
-        }
+        val client = mtlsHttpClient(id, address, pins, streamPort)
         val base = mgmtBase(address, mgmtPort)
         val get = { path: String ->
             client.newCall(Request.Builder().url(base + path).build()).execute()
@@ -648,6 +631,9 @@ object LibraryClient {
         }
         return try {
             catalog(profile, base, get)
+        } catch (e: SSLPeerUnverifiedException) {
+            Log.w(TAG, "library fetch from $base", e)
+            LibraryResult.Error(say(R.string.android_lib_error_tls))
         } catch (e: Exception) {
             Log.w(TAG, "library fetch from $base", e)
             LibraryResult.Error(say(R.string.android_lib_error_unreachable))
@@ -667,11 +653,10 @@ object LibraryClient {
     fun fetchRunning(
         address: String,
         mgmtPort: Int = DEFAULT_MGMT_PORT,
-        certPem: String,
-        keyPem: String,
-        fpHex: String,
+        id: ClientIdentity,
+        pins: HostPins,
         streamPort: Int = 0,
-    ): List<RunningGame> = fetchStatus(address, mgmtPort, certPem, keyPem, fpHex, streamPort).games
+    ): List<RunningGame> = fetchStatus(address, mgmtPort, id, pins, streamPort).games
 
     /**
      * `GET /api/v1/status`: the launched titles and the host's downloads, kept apart because a
@@ -681,14 +666,13 @@ object LibraryClient {
     fun fetchStatus(
         address: String,
         mgmtPort: Int = DEFAULT_MGMT_PORT,
-        certPem: String,
-        keyPem: String,
-        fpHex: String,
+        id: ClientIdentity,
+        pins: HostPins,
         streamPort: Int = 0,
     ): HostStatus {
-        if (fpHex.isBlank()) return HostStatus()
+        if (pins.name.isBlank()) return HostStatus()
         return try {
-            val client = mtlsHttpClient(certPem, keyPem, address, fpHex, streamPort)
+            val client = mtlsHttpClient(id, address, pins, streamPort)
             val req = Request.Builder().url("${mgmtBase(address, mgmtPort)}/api/v1/status").build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code != 200) return HostStatus()
@@ -707,14 +691,14 @@ object LibraryClient {
         id: ClientIdentity,
         address: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         appId: String,
         streamPort: Int = 0,
     ): GameEnd {
-        if (fpHex.isBlank() || appId.isBlank()) return GameEnd.Failed(say(R.string.android_lib_error_host_unpaired))
+        if (pins.name.isBlank() || appId.isBlank()) return GameEnd.Failed(say(R.string.android_lib_error_host_unpaired))
         val body = JSONObject().put("app_id", appId).put("streaming", true)
         return when (
-            val reply = mgmtCall(id, address, mgmtPort, fpHex, streamPort = streamPort) { base ->
+            val reply = mgmtCall(id, address, mgmtPort, pins, streamPort = streamPort) { base ->
                 Request.Builder().url("$base/api/v1/game/end")
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
@@ -733,18 +717,18 @@ object LibraryClient {
         id: ClientIdentity,
         address: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         appId: String,
         action: InstallAction,
         streamPort: Int = 0,
     ): InstallOutcome {
-        if (fpHex.isBlank() || appId.isBlank()) {
+        if (pins.name.isBlank() || appId.isBlank()) {
             return InstallOutcome.Failed(say(R.string.android_lib_error_host_unpaired))
         }
         val path = "/api/v1/library/install/" + pathSegment(appId)
         val empty = ByteArray(0).toRequestBody(null)
         return when (
-            val reply = mgmtCall(id, address, mgmtPort, fpHex, streamPort = streamPort) { base ->
+            val reply = mgmtCall(id, address, mgmtPort, pins, streamPort = streamPort) { base ->
                 when (action) {
                     InstallAction.Install, InstallAction.Resume -> Request.Builder().url(base + path).post(empty)
                     InstallAction.Pause -> Request.Builder().url("$base$path/pause").post(empty)
@@ -788,9 +772,8 @@ object LibraryClient {
     fun fetchAcrossWake(
         address: String,
         mgmtPort: Int,
-        certPem: String,
-        keyPem: String,
-        fpHex: String,
+        id: ClientIdentity,
+        pins: HostPins,
         macs: List<String>,
         autoWake: Boolean,
         profile: String?,
@@ -799,7 +782,7 @@ object LibraryClient {
         onWaking: () -> Unit = {},
     ): LibraryResult? = acrossWake(
         waking = autoWake && macs.isNotEmpty(),
-        fetch = { fetch(address, mgmtPort, certPem, keyPem, fpHex, streamPort, profile) },
+        fetch = { fetch(address, mgmtPort, id, pins, streamPort, profile) },
         wake = { NativeBridge.nativeWakeOnLan(macs.joinToString(","), address) },
         isCancelled = isCancelled,
         onWaking = onWaking,
@@ -961,12 +944,12 @@ fun mgmtCall(
     id: ClientIdentity,
     addr: String,
     mgmtPort: Int,
-    fpHex: String,
+    pins: HostPins,
     callTimeoutMs: Long = 0,
     streamPort: Int = 0,
     build: (base: String) -> Request,
 ): MgmtReply = try {
-    var client = mtlsHttpClient(id.certPem, id.privateKeyPem, addr, fpHex, streamPort)
+    var client = mtlsHttpClient(id, addr, pins, streamPort)
     if (callTimeoutMs > 0) client = client.newBuilder().callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS).build()
     client.newCall(build(mgmtBase(addr, mgmtPort))).execute().use { MgmtReply.Answer.of(it.code, it.body.string()) }
 } catch (e: Exception) {
@@ -975,48 +958,63 @@ fun mgmtCall(
 }
 
 /**
- * An OkHttpClient that presents the paired client cert and pins the host's self-signed cert by
- * SHA-256(DER) — reused for BOTH the library fetch and the cover-art loads (so a paired client
- * reaches the host's own art proxy). The pinning trust manager trusts the host by fingerprint and
- * defers to normal public trust for any other origin (an external CDN URL).
+ * An OkHttpClient for [host], used for BOTH the library fetch and the cover-art loads (so a paired
+ * client reaches the host's own art proxy). A request to [host] goes through core's pinned TLS
+ * ([HostLanes]) with the certificates [id] sends to the host holding [pins] ([mgmtCerts]): only
+ * the host's own certificate is accepted, and Android's TLS, which has no ML-DSA-87 certificates,
+ * is not involved.
+ * Any other origin (an external CDN art URL) takes OkHttp's own TLS on the system's trust and is
+ * shown no identity.
  *
- * The two checks are only sound TOGETHER: the trust manager cannot fail closed on its own (it has
- * no hostname, so it must let a CDN chain through), so the hostname verifier is what makes [host]
- * pin-only, matched by the name OkHttp gives it ([urlHost]). Loosen either and a publicly-trusted
- * certificate for any name is accepted for the host. The host's own cert is self-signed with no
- * matching SAN, so it can never satisfy the default verifier; the pin is its only credential.
+ * [streamPort] > 0: every request to [host] tries the host's stream port first, which needs no
+ * TCP 47990.
  *
- * [streamPort] > 0: every request to [host] tries the host's stream port first ([StreamPortFirst]),
- * which needs no TCP 47990.
+ * A reply past [MAX_REPLY_BYTES] fails the call ([CapReply]), on either route.
  *
- * A reply past [MAX_REPLY_BYTES] fails the call ([CapReply]), on either lane.
- *
- * One connection pool per identity, host and pin, shared by every caller: a pool per call leaves
- * each connection idle for five minutes, and the host drops a peer's 33rd connection.
+ * Core keeps the connections to a host, and runs four requests to it at once. The clients share
+ * one pool for the CDNs, so a pool per call does not leave a connection idle for five minutes.
  */
-fun mtlsHttpClient(certPem: String, keyPem: String, host: String, fpHex: String, streamPort: Int = 0): OkHttpClient {
-    val base = mtlsClients.computeIfAbsent("$host|${fpHex.lowercase()}|$certPem") {
-        buildMtlsClient(certPem, keyPem, host, fpHex)
-    }
-    if (streamPort <= 0) return base
-    return base.newBuilder().addInterceptor(StreamPortFirst(host, streamPort, certPem, keyPem, fpHex)).build()
-}
+fun mtlsHttpClient(id: ClientIdentity, host: String, pins: HostPins, streamPort: Int = 0): OkHttpClient =
+    publicClient.newBuilder().addInterceptor(HostLanes(host, streamPort, id.mgmtCerts(pins))).build()
+
+/** What every [mtlsHttpClient] grows from, so the one connection pool is theirs together. */
+private val publicClient: OkHttpClient = OkHttpClient.Builder()
+    .addInterceptor(CapReply)
+    .connectTimeout(8, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
+    .build()
 
 /** How long a dial over the stream port waits before HTTPS takes over. */
 internal const val STREAM_WAIT_MS = 3_000
 
+/** The native call behind a route: [NativeBridge.nativeMgmtRequest]'s arguments and reply. */
+internal typealias Wire = (
+    host: String,
+    port: Int,
+    certPem: String,
+    keyPem: String,
+    pinHex: String,
+    method: String,
+    path: String,
+    contentType: String,
+    body: ByteArray,
+    timeoutMs: Int,
+) -> ByteArray?
+
 /**
- * Sends each request to the pinned [host] over its stream port ([NativeBridge.nativeMgmtRequest])
- * before HTTPS. The stream port's answer stands, except 401 and 403: a host that predates
- * stamping the client certificate on its tunnel refuses the paired lane there. That refusal
- * stands only when HTTPS can't be reached either. Any other origin passes straight through.
+ * Sends each request to the pinned [host] with [certs]: over its stream port ([tunnel]) when
+ * [streamPort] > 0, then over HTTPS to its management port ([https]). The stream port's answer
+ * stands, except 401 and 403: a host that predates stamping the client certificate on its tunnel
+ * refuses the paired certificate there. That refusal stands only when HTTPS can't be reached either.
+ * HTTPS that finds another host than the pinned one fails the call with an
+ * [SSLPeerUnverifiedException]. Any other origin passes straight through.
  */
-private class StreamPortFirst(
+internal class HostLanes(
     private val host: String,
     private val streamPort: Int,
-    private val certPem: String,
-    private val keyPem: String,
-    private val fpHex: String,
+    private val certs: MgmtCerts,
+    private val tunnel: Wire = NativeBridge::nativeMgmtRequest,
+    private val https: Wire = NativeBridge::nativeHttpsRequest,
 ) : Interceptor {
     private val pinnedHost = urlHost(host)
 
@@ -1026,23 +1024,45 @@ private class StreamPortFirst(
         val body = Buffer().also { req.body?.writeTo(it) }.readByteArray()
         val path = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
         val contentType = req.body?.contentType()?.toString().orEmpty()
-        val tunnelled = NativeBridge.nativeMgmtRequest(
-            host, streamPort, certPem, keyPem, fpHex, req.method, path, contentType, body, STREAM_WAIT_MS,
-        )?.let(::tunnelReply)?.let { (code, bytes) ->
-            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("")
-                .body(bytes.toResponseBody()).build()
+        fun send(wire: Wire, port: Int, wait: Int) =
+            wire(host, port, certs.certPem, certs.keyPem, certs.pinHex, req.method, path, contentType, body, wait)
+                ?.let(::nativeReply)
+        val tunnelled = if (streamPort > 0) {
+            send(tunnel, streamPort, STREAM_WAIT_MS)?.let { (code, bytes) -> answer(req, code, bytes) }
+        } else {
+            null
         }
         if (tunnelled != null && tunnelled.code != 401 && tunnelled.code != 403) return tunnelled
-        return try {
-            chain.proceed(req).also { tunnelled?.close() }
-        } catch (e: java.io.IOException) {
-            tunnelled ?: throw e
+        val reply = send(https, req.url.port, dialMs(chain))
+        if (reply != null && reply.first > 0) {
+            tunnelled?.close()
+            return answer(req, reply.first, reply.second)
+        }
+        // Status 0 is core's "not the pinned host"; no reply at all is a host that did not answer.
+        return tunnelled ?: throw if (reply == null) {
+            IOException("no answer from the host")
+        } else {
+            SSLPeerUnverifiedException("not the host this device pinned")
         }
     }
+
+    /** The connect timeout, or the whole call's when that is shorter. */
+    private fun dialMs(chain: Interceptor.Chain): Int {
+        val call = TimeUnit.NANOSECONDS.toMillis(chain.call().timeout().timeoutNanos())
+        val connect = chain.connectTimeoutMillis()
+        return if (call > 0 && call < connect) call.toInt() else connect
+    }
+
+    private fun answer(req: Request, code: Int, body: ByteArray): Response =
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("")
+            .body(body.toResponseBody()).build()
 }
 
-/** A [NativeBridge.nativeMgmtRequest] reply: two bytes of big-endian status, then the body. */
-internal fun tunnelReply(reply: ByteArray): Pair<Int, ByteArray>? =
+/**
+ * A [NativeBridge.nativeMgmtRequest] or [NativeBridge.nativeHttpsRequest] reply: two bytes of
+ * big-endian status, then the body. Status `0` is core's "not the pinned host".
+ */
+internal fun nativeReply(reply: ByteArray): Pair<Int, ByteArray>? =
     if (reply.size < 2) null
     else (((reply[0].toInt() and 0xff) shl 8) or (reply[1].toInt() and 0xff)) to reply.copyOfRange(2, reply.size)
 
@@ -1059,94 +1079,13 @@ internal object CapReply : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(chain.request()).use { resp ->
         val source = resp.body.source()
         if (resp.body.contentLength() > MAX_REPLY_BYTES || source.request(MAX_REPLY_BYTES + 1)) {
-            throw java.io.IOException("reply over $MAX_REPLY_BYTES bytes")
+            throw IOException("reply over $MAX_REPLY_BYTES bytes")
         }
         val whole = Buffer().apply { writeAll(source) }
         resp.newBuilder().body(whole.asResponseBody(resp.body.contentType(), whole.size)).build()
     }
 }
 
-private val mtlsClients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
-
-private fun buildMtlsClient(certPem: String, keyPem: String, host: String, fpHex: String): OkHttpClient {
-    val pinnedHost = urlHost(host)
-    val clientCert = CertificateFactory.getInstance("X.509")
-        .generateCertificate(ByteArrayInputStream(certPem.toByteArray())) as X509Certificate
-    val privateKey = parsePrivateKey(keyPem)
-
-    val keyStore = KeyStore.getInstance("PKCS12").apply {
-        load(null, null)
-        setKeyEntry("client", privateKey, CharArray(0), arrayOf(clientCert))
-    }
-    val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
-    kmf.init(keyStore, CharArray(0))
-
-    // System default trust manager, for non-host (external CDN) origins.
-    val sysTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-    sysTmf.init(null as KeyStore?)
-    val sysTm = sysTmf.trustManagers.filterIsInstance<X509TrustManager>().first()
-
-    val pinned = fpHex.lowercase()
-    val trustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-            if (sha256Hex(chain[0].encoded) == pinned) return // the pinned host
-            sysTm.checkServerTrusted(chain, authType) // external CDN — normal public trust
-        }
-        override fun getAcceptedIssuers(): Array<X509Certificate> = sysTm.acceptedIssuers
-    }
-
-    val ssl = SSLContext.getInstance("TLS")
-    ssl.init(kmf.keyManagers, arrayOf<TrustManager>(trustManager), null)
-
-    val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-    val verifier = HostnameVerifier { hostname, session ->
-        if (hostname == pinnedHost) {
-            // The PINNED host fails closed: only the pinned leaf is acceptable for this name. The
-            // trust manager lets any public chain through, so without this a CA-issued cert for
-            // any name would stand in for the host and receive the client's mTLS identity.
-            try {
-                sha256Hex((session.peerCertificates.firstOrNull() as? X509Certificate)?.encoded ?: return@HostnameVerifier false) == pinned
-            } catch (_: Exception) {
-                false
-            }
-        } else {
-            // Any other origin (an external CDN art URL) is ordinary public trust: the system
-            // trust manager validated the chain, and this checks the name against it.
-            defaultVerifier.verify(hostname, session)
-        }
-    }
-
-    return OkHttpClient.Builder()
-        .addInterceptor(CapReply)
-        .sslSocketFactory(ssl.socketFactory, trustManager)
-        .hostnameVerifier(verifier)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-}
-
-/** [address] as OkHttp names it to a hostname verifier: lowercased, IPv6 unbracketed. */
+/** [address] as OkHttp names a request URL's host: lowercased, IPv6 unbracketed. */
 internal fun urlHost(address: String): String =
     mgmtBase(address, DEFAULT_MGMT_PORT).toHttpUrlOrNull()?.host ?: address
-
-/** Parse a PKCS#8 PEM private key (rcgen emits `-----BEGIN PRIVATE KEY-----`), trying EC then RSA/Ed25519. */
-private fun parsePrivateKey(pem: String): PrivateKey {
-    val body = pem
-        .replace(Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----"), "")
-        .replace(Regex("-----END [A-Z ]*PRIVATE KEY-----"), "")
-        .replace(Regex("\\s"), "")
-    val der = Base64.getDecoder().decode(body)
-    val spec = PKCS8EncodedKeySpec(der)
-    for (alg in listOf("EC", "RSA", "Ed25519")) {
-        try {
-            return KeyFactory.getInstance(alg).generatePrivate(spec)
-        } catch (_: Exception) {
-            // try the next algorithm
-        }
-    }
-    throw IllegalArgumentException("unsupported private-key format (not EC/RSA/Ed25519 PKCS#8)")
-}
-
-private fun sha256Hex(der: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }

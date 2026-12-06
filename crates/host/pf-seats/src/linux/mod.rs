@@ -1045,6 +1045,7 @@ mod tests {
         let (box_dir, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let backend = backend(box_dir.path(), state.path());
         let seat = Seat {
+            pq_fingerprint: None,
             id: SeatId::parse("0123456789abcdef0123456789abcdef").unwrap(),
             name: "bob".into(),
             account: "bob".into(),

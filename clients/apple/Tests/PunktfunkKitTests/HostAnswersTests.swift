@@ -6,7 +6,7 @@ import XCTest
 
 final class HostAnswersTests: XCTestCase {
     private func response(_ status: Int, _ body: String) -> HTTPResponse {
-        HTTPResponse(status: status, headers: [:], body: Data(body.utf8))
+        HTTPResponse(status: status, body: Data(body.utf8))
     }
 
     private static let actions = #"""

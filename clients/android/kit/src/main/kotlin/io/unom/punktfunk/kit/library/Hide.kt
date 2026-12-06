@@ -6,6 +6,7 @@ import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -53,14 +54,14 @@ object Hide {
         id: ClientIdentity,
         address: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         profile: String,
         appId: String,
         hidden: Boolean,
         streamPort: Int = 0,
     ): HideOutcome {
         val (path, body) = request(profile, appId, hidden)
-        val reply = mgmtCall(id, address, mgmtPort, fpHex, streamPort = streamPort) { base ->
+        val reply = mgmtCall(id, address, mgmtPort, pins, streamPort = streamPort) { base ->
             Request.Builder().url(base + path).put(body.toRequestBody("application/json".toMediaType())).build()
         }
         return when (reply) {
@@ -74,14 +75,14 @@ object Hide {
         id: ClientIdentity,
         address: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         profile: String,
         streamPort: Int = 0,
     ): LibraryResult {
-        if (fpHex.isBlank()) return LibraryResult.Unauthorized(say(R.string.android_lib_error_unpaired_first))
+        if (pins.name.isBlank()) return LibraryResult.Unauthorized(say(R.string.android_lib_error_unpaired_first))
         val base = mgmtBase(address, mgmtPort)
         return try {
-            val client = mtlsHttpClient(id.certPem, id.privateKeyPem, address, fpHex, streamPort)
+            val client = mtlsHttpClient(id, address, pins, streamPort)
             hiddenList(profile, base) { path ->
                 client.newCall(Request.Builder().url(base + path).build()).execute().use { it.code to it.body.string() }
             }

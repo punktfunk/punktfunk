@@ -389,10 +389,11 @@ fun StreamScreen(
     val openRingCentred = { ring.openAt(Offset(containerSize.width / 2f, containerSize.height / 2f)) }
     // The quick-action ring (design/touch-client-overlay.md §2). Back opens it at the screen
     // centre instead of ending the session; "End stream" is a slot inside, behind a two-press arm.
-    // Back never falls through: an edge swipe mid-game must not tear the session down.
+    // Back never falls through: an edge swipe mid-game must not tear the session down. A system
+    // Back raised by a Back key the stream took ([TakenBack]) does nothing here.
     BackHandler {
         when {
-            activity?.mouseForwarder?.backIsMouseEcho() == true -> {}
+            activity?.takenBack?.skips() == true -> {}
             ring.sheet -> ring.sheet = false
             ring.committed -> ring.close()
             backOpensRing -> openRingCentred()
@@ -534,7 +535,7 @@ fun StreamScreen(
             hostRecord?.let { kh ->
                 scope.launch(Dispatchers.IO) {
                     (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
-                        HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.name, act.id, act.text(context.resources), kh.port)
+                        HostActions.invoke(id, kh.address, kh.effectiveMgmtPort, kh.pins, kh.name, act.id, act.text(context.resources), kh.port)
                     }
                 }
             }
@@ -566,7 +567,7 @@ fun StreamScreen(
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         (IdentityStore(context).load() as? IdentityLoad.Ok)?.identity?.let { id ->
-                            LibraryClient.endGame(id, kh.address, kh.effectiveMgmtPort, kh.fpHex, appId, kh.port)
+                            LibraryClient.endGame(id, kh.address, kh.effectiveMgmtPort, kh.pins, appId, kh.port)
                         } ?: GameEnd.Failed(say(R.string.android_lib_error_no_identity))
                     }
                     // Gone either way: leave as End stream does. A refusal keeps the stream.
