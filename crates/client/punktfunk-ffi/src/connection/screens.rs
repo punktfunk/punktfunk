@@ -4,7 +4,7 @@
 #[cfg(feature = "quic")]
 use crate::*;
 #[cfg(feature = "quic")]
-use punktfunk_core::quic::v2::msg::{Screen, SCREENS_MAX};
+use punktfunk_core::quic::v2::msg::{Screen, ScreenArea, SCREENS_MAX};
 
 /// Most screens a session shows, screen 0 included.
 #[cfg(feature = "quic")]
@@ -43,10 +43,28 @@ pub struct PunktfunkScreenView {
     pub height: u32,
 }
 
+/// Where an asked further screen sits and how large its picture is on the caller's glass, read
+/// beside the screens, the one at `i` for `screens[i]`. `x`, `y`, `width`, `height` are its rect
+/// in screen 0's pixels, screen 0's top-left at 0,0; `0` width or height names none. `width_mm`,
+/// `height_mm` are its picture's size on the glass; `0` on either names none. Screen 0's is
+/// unread: its size is the connect's.
+#[cfg(feature = "quic")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PunktfunkScreenArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub width_mm: u16,
+    pub height_mm: u16,
+}
+
 #[cfg(feature = "quic")]
 const _: () = {
     assert!(std::mem::size_of::<PunktfunkScreen>() == 24);
     assert!(std::mem::size_of::<PunktfunkScreenView>() == 8);
+    assert!(std::mem::size_of::<PunktfunkScreenArea>() == 20);
     assert!(PUNKTFUNK_SCREENS_MAX == SCREENS_MAX);
 };
 
@@ -80,19 +98,21 @@ impl PunktfunkScreen {
             y: self.y,
             primary: self.primary != 0,
             view: None,
+            ..Default::default()
         }
     }
 }
 
-/// The `n` records at `screens` as core screens, each with the view at its place in `views`;
-/// none for null `screens`, no views for null `views`.
+/// The `n` records at `screens` as core screens, each with the view and the area at its place in
+/// `views` and `areas`; none for null `screens`, no views or areas for null `views` or `areas`.
 ///
 /// # Safety
-/// `screens` and `views` are each null or readable for `n` records.
+/// `screens`, `views` and `areas` are each null or readable for `n` records.
 #[cfg(feature = "quic")]
 pub(super) unsafe fn screens_at(
     screens: *const PunktfunkScreen,
     views: *const PunktfunkScreenView,
+    areas: *const PunktfunkScreenArea,
     n: usize,
 ) -> Vec<Screen> {
     if screens.is_null() || n == 0 {
@@ -106,15 +126,31 @@ pub(super) unsafe fn screens_at(
         // SAFETY: as `screens`.
         unsafe { std::slice::from_raw_parts(views, n) }
     };
+    let areas = if areas.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: as `screens`.
+        unsafe { std::slice::from_raw_parts(areas, n) }
+    };
     records
         .iter()
         .enumerate()
-        .map(|(i, s)| Screen {
-            view: views
-                .get(i)
-                .filter(|v| v.width > 0 && v.height > 0)
-                .map(|v| (v.width, v.height)),
-            ..s.to_core()
+        .map(|(i, s)| {
+            let a = areas.get(i).copied().unwrap_or_default();
+            Screen {
+                view: views
+                    .get(i)
+                    .filter(|v| v.width > 0 && v.height > 0)
+                    .map(|v| (v.width, v.height)),
+                area: (a.width > 0 && a.height > 0).then_some(ScreenArea {
+                    x: a.x,
+                    y: a.y,
+                    width: a.width,
+                    height: a.height,
+                }),
+                panel_mm: (a.width_mm > 0 && a.height_mm > 0).then_some((a.width_mm, a.height_mm)),
+                ..s.to_core()
+            }
         })
         .collect()
 }
@@ -184,6 +220,26 @@ pub unsafe extern "C" fn punktfunk_connection_request_screens_view(
     views: *const PunktfunkScreenView,
     n: usize,
 ) -> PunktfunkStatus {
+    // SAFETY: the caller's contract, with no areas.
+    unsafe { punktfunk_connection_request_screens_areas(c, screens, views, std::ptr::null(), n) }
+}
+
+/// [`punktfunk_connection_request_screens_view`] with each further screen's area and panel size,
+/// `areas[i]` for `screens[i]`: the host places the screen where its area puts it and fits its
+/// scale to its panel. Null `areas` names none.
+///
+/// # Safety
+/// `c` is a valid connection handle; `screens`, `views` and `areas` are each null or readable
+/// for `n` records.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_request_screens_areas(
+    c: *const PunktfunkConnection,
+    screens: *const PunktfunkScreen,
+    views: *const PunktfunkScreenView,
+    areas: *const PunktfunkScreenArea,
+    n: usize,
+) -> PunktfunkStatus {
     with_conn!(c => {
         if n > PUNKTFUNK_SCREENS_MAX {
             return PunktfunkStatus::InvalidArg;
@@ -191,8 +247,9 @@ pub unsafe extern "C" fn punktfunk_connection_request_screens_view(
         if screens.is_null() && n > 0 {
             return PunktfunkStatus::NullPointer;
         }
-        // SAFETY: `screens` and `views` are null or readable for `n` records (caller contract).
-        let list = unsafe { screens_at(screens, views, n) };
+        // SAFETY: `screens`, `views` and `areas` are null or readable for `n` records (caller
+        // contract).
+        let list = unsafe { screens_at(screens, views, areas, n) };
         status_of(c.inner.request_screens(list))
     })
 }

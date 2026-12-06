@@ -847,6 +847,9 @@ pub struct PunktfunkConnectOpts {
     pub display_width_mm: u16,
     /// See `display_width_mm`.
     pub display_height_mm: u16,
+    /// Each asked screen's area and panel size, read for `screen_count` records beside
+    /// `screens` during the call; null, which a shorter prefix defaults to, names none.
+    pub screen_areas: *const PunktfunkScreenArea,
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1034,7 +1037,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 224
+        size_of::<PunktfunkConnectOpts>() == 232
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1050,11 +1053,12 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, host_screen) == 208
             && offset_of!(PunktfunkConnectOpts, refresh_mhz) == 216
             && offset_of!(PunktfunkConnectOpts, display_width_mm) == 220
+            && offset_of!(PunktfunkConnectOpts, screen_areas) == 224
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 160
+        size_of::<PunktfunkConnectOpts>() == 164
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1070,6 +1074,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, host_screen) == 148
             && offset_of!(PunktfunkConnectOpts, refresh_mhz) == 152
             && offset_of!(PunktfunkConnectOpts, display_width_mm) == 156
+            && offset_of!(PunktfunkConnectOpts, screen_areas) == 160
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1129,6 +1134,7 @@ impl Default for PunktfunkConnectOpts {
             refresh_mhz: 0,
             display_width_mm: 0,
             display_height_mm: 0,
+            screen_areas: ptr::null(),
         }
     }
 }
@@ -1427,9 +1433,10 @@ unsafe fn connect_params(
     }
     .stating(o.refresh_mhz);
     let n = usize::from(o.screen_count).min(PUNKTFUNK_SCREENS_MAX);
-    // SAFETY: `screens` and `screen_views` are null or readable for `screen_count >= n` records
-    // (caller contract).
-    let screens = unsafe { super::screens::screens_at(o.screens, o.screen_views, n) };
+    // SAFETY: `screens`, `screen_views` and `screen_areas` are null or readable for
+    // `screen_count >= n` records (caller contract).
+    let screens =
+        unsafe { super::screens::screens_at(o.screens, o.screen_views, o.screen_areas, n) };
     // An unlock goes only to a pinned host; refused before its secret is read.
     if !o.unlock.is_null() && pin.is_none() {
         return Err(PunktfunkStatus::InvalidArg);
@@ -2019,6 +2026,38 @@ mod tests {
             (p.screens[0].view, p.screens[1].view),
             (None, Some((1280, 720)))
         );
+        // Each area rides with the screen at its place; a zero side names none.
+        let areas = [
+            PunktfunkScreenArea::default(),
+            PunktfunkScreenArea {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                width_mm: 597,
+                height_mm: 0,
+            },
+        ];
+        let placed = PunktfunkConnectOpts {
+            screen_areas: areas.as_ptr(),
+            ..o
+        };
+        // SAFETY: as above, and `areas` is readable for `screen_count` records.
+        let p = unsafe { connect_params(&placed) }.unwrap();
+        assert_eq!(p.screens[0].area, None);
+        assert_eq!(
+            p.screens[1].area.map(|a| (a.x, a.width)),
+            Some((1920, 1920))
+        );
+        assert_eq!(p.screens[1].panel_mm, None, "a zero millimetre");
+        // A caller whose `struct_size` ends before `screen_areas` names none.
+        let older = PunktfunkConnectOpts {
+            struct_size: core::mem::offset_of!(PunktfunkConnectOpts, screen_areas) as u32,
+            ..placed
+        };
+        // SAFETY: `older` is readable for more than the size it declares; its pointers as above.
+        let p = unsafe { connect_params(&opts_prefix(&older).unwrap()) }.unwrap();
+        assert!(p.screens.iter().all(|s| s.area.is_none()));
         let one = PunktfunkConnectOpts {
             host: c"127.0.0.1".as_ptr(),
             ..Default::default()

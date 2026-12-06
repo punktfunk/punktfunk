@@ -285,6 +285,10 @@ pub struct VirtualOutputOpts {
     /// Capture this output directly first. Skipped without zero-copy (it delivers dmabufs
     /// only) or under `PUNKTFUNK_DIRECT_CAPTURE=0`.
     pub direct: Option<DirectOutput>,
+    /// Asks the compositor to render the output once. The wait for the node's first frame
+    /// calls it every half second until one arrives: an idle output never sends one on
+    /// Hyprland up to 0.53.
+    pub render_request: Option<Box<dyn Fn() + Send>>,
     /// The cast that gives a node-less output its node when direct capture refuses.
     pub deferred_cast: Option<DeferredCast>,
 }

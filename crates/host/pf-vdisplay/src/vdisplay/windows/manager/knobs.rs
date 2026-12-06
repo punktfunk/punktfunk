@@ -3,9 +3,10 @@
 
 use crate::policy::Linger;
 
-/// Linger for a monitor `client_fp` created.
+/// Linger for a monitor `client_fp` created: the linger of its device, for a further screen too.
 pub(super) fn linger_for(client_fp: Option<[u8; 32]>) -> Linger {
-    crate::policy::prefs().linger(crate::policy::fp_hex(client_fp).as_deref())
+    let device = crate::identity::device_of(crate::policy::fp_hex(client_fp));
+    crate::policy::prefs().linger(device.as_deref())
 }
 
 /// Exclusive-topology re-assert cadence. Default 2000 ms; `0` disables.

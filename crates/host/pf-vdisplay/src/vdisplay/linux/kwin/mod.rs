@@ -98,17 +98,6 @@ pub struct KwinDisplay {
     /// Slot the last [`create`](VirtualDisplay::create) resolved, so the registry keys
     /// arrangement and `/display/state` to the same id this backend named the output with.
     last_slot: Option<u32>,
-    /// Resolved kscreen address of the last `create` (numeric id, else `Virtual-<name>`).
-    /// [`apply_position`](VirtualDisplay::apply_position) must use this, not the shared name:
-    /// a superseded sibling is still alive and would take a name-addressed command.
-    last_name: Option<String>,
-    /// `kde_output_device_v2` UUID of the last `create`, when in-process topology resolved it.
-    /// A same-named predecessor can carry it too, so it addresses ours only while it is unique.
-    our_uuid: Option<String>,
-    /// The last `create`'s [`mgmt::watch`] connection, kept for
-    /// [`apply_position`](VirtualDisplay::apply_position): on it the newest output with our
-    /// name is ours, even while a predecessor shares that name and UUID.
-    watch: Option<mgmt::Session>,
     /// Journal seqs of the heads `exclusive` disabled, across every `create` of this instance.
     /// The registry takes them after a pooled `create` and runs them when the group empties;
     /// [`Drop`] runs what a create that never reached the pool left.
@@ -118,7 +107,7 @@ pub struct KwinDisplay {
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
     /// `wl_output.name` of the last `create` (`Virtual-<name>`): what a joiner streams and
-    /// what [`apply_position`](VirtualDisplay::apply_position) resolves.
+    /// what the registry's arrangement pass moves.
     join_name: Option<String>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
@@ -137,10 +126,8 @@ impl KwinDisplay {
     }
 
     /// Apply topology for the just-created output `our_prefix` (size `dims`) through the
-    /// seam ([`outputs::topology`]), recording the UUID or kscreen address the half that
-    /// answered resolved for [`apply_position`](VirtualDisplay::apply_position). `Exclusive`
-    /// journals the heads it darkens onto `pending_undo` before the disable; the other
-    /// topologies darken nothing.
+    /// seam ([`outputs::topology`]). `Exclusive` journals the heads it darkens onto
+    /// `pending_undo` before the disable; the other topologies darken nothing.
     ///
     /// `pre_enabled` is the non-managed outputs lit before create ([`enabled_physicals`]).
     /// KWin may apply a stored setup for the new monitor set that already has physicals
@@ -165,11 +152,7 @@ impl KwinDisplay {
         let mut seqs = Vec::new();
         let journal_plan =
             |plan: &[(String, String)]| seqs.extend(journal_heads(plan, pre_enabled));
-        match outputs::topology(sess, name, our_prefix, dims, kind, journal_plan) {
-            Resolved::InProcess(uuid) => self.our_uuid = uuid,
-            Resolved::Kscreen(addr) => self.last_name = Some(addr),
-            Resolved::Neither(_) => {}
-        }
+        outputs::topology(sess, name, our_prefix, dims, kind, journal_plan);
         // Extend and Primary promise the physicals stay lit; undo KWin switching them off
         // in reaction to our output appearing.
         if kind != TopologyKind::Exclusive {
@@ -197,8 +180,16 @@ impl VirtualDisplay for KwinDisplay {
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
     }
 
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
+    }
+
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
         self.topology = topology;
+    }
+
+    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
     }
 
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
@@ -281,42 +272,41 @@ impl VirtualDisplay for KwinDisplay {
         ))
     }
 
-    // In-process on the kept watch; kscreen-doctor by the kscreen id the create resolved.
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(ours) = self.join_name.as_deref() else {
-            return;
-        };
-        let uuid = self.our_uuid.as_deref();
-        let kscreen_addr = self.last_name.as_deref();
-        outputs::position(self.watch.as_mut(), ours, uuid, kscreen_addr, x, y);
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::RegistryRestored
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        outputs::place(moves)
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
-        // One create at a time: a shared identity names every output `Virtual-punktfunk`, and
-        // resolving by name and size would otherwise hand a concurrent sibling's output to us.
+        // One create at a time: a shared identity names every device's screen 0
+        // `Virtual-punktfunk`, and resolving by name and size would otherwise hand a concurrent
+        // sibling's output to us.
         let _create = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Per-slot name: a resolved identity becomes `punktfunk-<id>` (KWin exposes
         // `Virtual-punktfunk-<id>` and keys config by name). Shared/anonymous stays
-        // `punktfunk`. Two concurrent sessions must not share one name.
+        // `punktfunk` for screen 0 and `punktfunk-s<index>` for a further screen, so the
+        // arrangement tells a device's screens apart. Two concurrent sessions must not share
+        // one name.
         let slot = crate::identity::resolve_slot(
             self.client_fp,
             (mode.width, mode.height),
             crate::policy::Identity::Shared,
         );
         self.last_slot = slot;
-        let name = match slot {
-            Some(id) => format!("{VOUT_NAME}-{id}"),
-            None => VOUT_NAME.to_string(),
+        let name = match (
+            slot,
+            crate::identity::screen_of(crate::policy::fp_hex(self.client_fp)),
+        ) {
+            (Some(id), _) => format!("{VOUT_NAME}-{id}"),
+            (None, Some((_, k))) if k != 0 => format!("{VOUT_NAME}-s{k}"),
+            (None, _) => VOUT_NAME.to_string(),
         };
-        // Seed `last_name` with `Virtual-<name>` — the only spelling kscreen-doctor
-        // resolves. The bare `name` we give KWin matches no output.
+        // KWin shows the output as `Virtual-<name>`, the spelling kscreen-doctor resolves too.
         let our_prefix = format!("Virtual-{name}");
-        self.last_name = Some(our_prefix.clone());
         self.join_name = Some(our_prefix.clone());
-        // A supersede keeps this `KwinDisplay` while the predecessor is still alive: a stale
-        // UUID or watch would move the old output. Both are re-set below for this create.
-        self.our_uuid = None;
-        self.watch = None;
         let (width, height) = (mode.width, mode.height);
         let pointer_mode = if self.hw_cursor {
             POINTER_METADATA
@@ -401,14 +391,11 @@ impl VirtualDisplay for KwinDisplay {
                 );
             }
             // Install+select the high-refresh custom mode; the kscreen half addresses ours
-            // by the kscreen id it resolved, which later position applies reuse.
+            // by the kscreen id it resolves.
             let want = (width, height, mode.millihz());
             let active = match outputs::custom_mode(mgmt.as_mut(), &name, &our_prefix, at, want) {
                 Resolved::InProcess(active) => Some(active),
-                Resolved::Kscreen((addr, active)) => {
-                    self.last_name = Some(addr);
-                    active
-                }
+                Resolved::Kscreen((_, active)) => active,
                 Resolved::Neither(_) => None,
             };
             // Accept only our custom mode (exact height, width at or just below). That
@@ -434,8 +421,6 @@ impl VirtualDisplay for KwinDisplay {
                     let (nid, st) = spawn_vout(width, height)?;
                     node_id = nid;
                     stop = st;
-                    // The kscreen id the custom mode resolved named the retired output.
-                    self.last_name = Some(our_prefix.clone());
                     tracing::info!(
                         node_id,
                         width,
@@ -465,7 +450,6 @@ impl VirtualDisplay for KwinDisplay {
         // Before the topology: it places outputs by their scaled size.
         fit_scale(mgmt.as_mut(), &our_prefix, final_dims, self.display_mm);
         self.apply_topology(mgmt.as_mut(), &name, &our_prefix, final_dims, &pre_enabled);
-        self.watch = mgmt;
         let mut out = VirtualOutput::owned(
             node_id,
             Some((final_dims.0, final_dims.1, achieved_hz)),
@@ -482,6 +466,10 @@ impl VirtualDisplay for KwinDisplay {
 /// Scale-map key of the scale the host set last on any KWin output.
 const LAST_SCALE_KEY: &str = "kwin";
 
+/// Scale-map key set to 1 once two outputs of ours were seen at once. From then on KWin keeps
+/// a stored setup per output name, so [`LAST_SCALE_KEY`] no longer comes back on a lone one.
+const APART_KEY: &str = "kwin-apart";
+
 /// Start our output at the scale that fits the client's glass, unless the player scaled it.
 /// KWin files a scale under an output's name and brings it back, the host's own included,
 /// so the scale map keeps what the host set: any other scale on the output is the player's.
@@ -494,10 +482,18 @@ fn fit_scale(
     let Some((.., at)) = mgmt::actual_dims(sess.as_deref_mut(), ours) else {
         return;
     };
+    let others = mgmt::others_of_ours(sess.as_deref_mut(), ours);
     let key = format!("kwin:{ours}");
     let (here, last) = {
-        let scales = crate::identity::scales().lock().unwrap();
-        (scales.get(&key), scales.get(LAST_SCALE_KEY))
+        let mut scales = crate::identity::scales().lock().unwrap();
+        if others == Some(true) && scales.get(APART_KEY).is_none() {
+            scales.set(APART_KEY, 1.0);
+        }
+        let apart = scales.get(APART_KEY).is_some();
+        (
+            scales.get(&key),
+            last_for(others, apart, scales.get(LAST_SCALE_KEY)),
+        )
     };
     let fits = crate::panel_scale::for_panel(dims, display_mm);
     let Some(want) = scale_to_set(at, here, last, fits) else {
@@ -514,12 +510,18 @@ fn fit_scale(
     scales.set(LAST_SCALE_KEY, want);
 }
 
+/// The scale the host set last on any output, `last`, when KWin can have given it to this
+/// one. KWin files one stored setup for all its virtual outputs until two exist at once, so
+/// that happens only on a lone output (`others` is `Some(false)`) before two were ever seen
+/// together (`apart`).
+fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64> {
+    last.filter(|_| others == Some(false) && !apart)
+}
+
 /// The scale to put our output at, or `None` to leave it. `at` is the scale KWin gave the
 /// output, `fits` the scale the client's glass wants. `here` is the scale the host set last
-/// on an output of this name (`None`: never, so KWin's own 1). `last` is the scale it set
-/// last on any output: KWin files one scale for all its virtual outputs until two exist at
-/// once, so another output's scale can come back on this one. Any other scale is the
-/// player's and stays.
+/// on an output of this name (`None`: never, so KWin's own 1). `last` is [`last_for`]. Any
+/// other scale is the player's and stays.
 fn scale_to_set(at: f64, here: Option<f64>, last: Option<f64>, fits: Option<f64>) -> Option<f64> {
     use crate::panel_scale::same;
     let want = fits.unwrap_or(1.0);
@@ -1399,7 +1401,19 @@ fn await_created(
 
 #[cfg(test)]
 mod tests {
-    use super::{mode_satisfies, scale_to_set, to_relight, union_restore, MANAGED_PREFIX};
+    use super::{
+        last_for, mode_satisfies, scale_to_set, to_relight, union_restore, MANAGED_PREFIX,
+    };
+
+    /// `last` counts only on a lone output, before two outputs of ours were ever seen at once.
+    #[test]
+    fn the_last_scale_counts_only_while_kwin_shares_one_setup() {
+        let l = Some(1.25);
+        assert_eq!(last_for(Some(false), false, l), l);
+        assert_eq!(last_for(Some(true), false, l), None);
+        assert_eq!(last_for(None, false, l), None);
+        assert_eq!(last_for(Some(false), true, l), None);
+    }
 
     #[test]
     fn the_host_scales_only_an_output_it_or_kwin_scaled_last() {

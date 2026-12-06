@@ -4,10 +4,10 @@
 // lands and which monitors dim — the five-second answer without a hover. Dragging a streamed
 // screen arranges it.
 //
-// Positions come from the host in DESKTOP pixels and are rendered as percentages of the
-// bounding box, so the boxes scale with no per-box measurement. The container's width is
-// measured only to tell whether the smallest box stays readable; a drag reads its rect at
-// drag time.
+// Positions and sizes are in DESKTOP units, as the compositor lays screens out: a screen's
+// pixels over its scale. They render as percentages of the bounding box, so the boxes scale with
+// no per-box measurement. The container's width is measured only to tell whether the smallest
+// box stays readable; a drag reads its rect at drag time.
 import { Monitor, Settings2 } from "lucide-react";
 import {
 	type FC,
@@ -27,6 +27,19 @@ export function parseMode(mode: string): { w: number; h: number } | undefined {
 	const w = Number(hit[1]);
 	const h = Number(hit[2]);
 	return w > 0 && h > 0 ? { w, h } : undefined;
+}
+
+/**
+ * A screen's size on the desktop: `px` pixels over the compositor's `scale`, rounded down as the
+ * host rounds it. A scale that is missing or not a positive number counts as 1.
+ */
+export function desktopExtent(px: number, scale?: number): number {
+	const s =
+		typeof scale === "number" && Number.isFinite(scale) && scale > 0
+			? scale
+			: 1;
+	// 1e-6 keeps an exact quotient (2560 / 1.6) from flooring one unit short.
+	return Math.floor(px / s + 1e-6);
 }
 
 export interface MapBox {
@@ -55,7 +68,7 @@ export interface MapBox {
 	draggable?: boolean;
 }
 
-/** Everything the map draws, in desktop pixels — pure, so the layout maths is testable. */
+/** Everything the map draws, in desktop units — pure, so the layout maths is testable. */
 export function toBoxes(
 	monitors: readonly ApiMonitorInfo[],
 	displays: readonly ApiDisplayInfo[],
@@ -80,8 +93,8 @@ export function toBoxes(
 			kind: "monitor",
 			x: mon.x,
 			y: mon.y,
-			w: size.w,
-			h: size.h,
+			w: desktopExtent(size.w, mon.scale),
+			h: desktopExtent(size.h, mon.scale),
 			title: mon.connector,
 			detail: mon.mode,
 			primary: mon.primary,
@@ -91,10 +104,10 @@ export function toBoxes(
 				!mon.enabled,
 		});
 	}
-	// Each group reports positions in its own space, from (0, 0). A group that would land on
-	// something drawn moves right of it all: a separate desktop past a gap, an extension flush.
-	// Only one group stays over the monitors, the first that takes the screen (live groups first):
-	// that overlap is the point.
+	// A group the host arranges reports the compositor's places; one it does not (Windows,
+	// gamescope) reports its own space from (0, 0). A group that would land on something drawn
+	// moves right of it all. Only the first group that takes the screen stays over the monitors
+	// (live groups first): that overlap is the point.
 	const groups = new Map<number, ApiDisplayInfo[]>();
 	for (const d of displays)
 		groups.set(d.group, [...(groups.get(d.group) ?? []), d]);
@@ -106,7 +119,9 @@ export function toBoxes(
 	)) {
 		const sized = group.flatMap((d) => {
 			const size = parseMode(d.mode);
-			return size ? [{ d, ...size }] : [];
+			if (!size) return [];
+			const w = desktopExtent(size.w, d.scale);
+			return [{ d, w, h: desktopExtent(size.h, d.scale) }];
 		});
 		if (sized.length === 0) continue;
 		const rect = bounds(sized.map(({ d, w, h }) => ({ x: d.x, y: d.y, w, h })));
@@ -165,7 +180,10 @@ export function ghostBox(
 	const main = heads.find((mon) => mon.primary) ?? heads[0];
 	// With no monitor the screen stands alone wherever `auto` lands; with one, `auto` decides.
 	if (topology === "auto" && main) return undefined;
-	const size = (main && parseMode(main.mode)) ?? { w: 1920, h: 1080 };
+	const px = main && parseMode(main.mode);
+	const size = px
+		? { w: desktopExtent(px.w, main.scale), h: desktopExtent(px.h, main.scale) }
+		: { w: 1920, h: 1080 };
 	const base = {
 		key: "ghost",
 		kind: "ghost" as const,
@@ -176,27 +194,32 @@ export function ghostBox(
 	if (!main) return { ...base, x: 0, y: 0 };
 	if (topology === "extend") {
 		const right = Math.max(
-			...heads.map((mon) => mon.x + (parseMode(mon.mode)?.w ?? 0)),
+			...heads.map(
+				(mon) => mon.x + desktopExtent(parseMode(mon.mode)?.w ?? 0, mon.scale),
+			),
 		);
 		return { ...base, x: right, y: main.y };
 	}
 	return { ...base, x: main.x, y: main.y };
 }
 
-/** Do two rects share a pixel? Edge to edge is not overlap. */
+/**
+ * Do two rects overlap by more than one unit on both axes? Edge to edge is not overlap, nor is
+ * the unit two scaled screens placed flush can share: the host allows it too.
+ */
 function meets(
 	a: { x: number; y: number; w: number; h: number },
 	b: { minX: number; minY: number; w: number; h: number },
 ) {
 	return (
-		a.x < b.minX + b.w &&
-		b.minX < a.x + a.w &&
-		a.y < b.minY + b.h &&
-		b.minY < a.y + a.h
+		a.x + 1 < b.minX + b.w &&
+		b.minX + 1 < a.x + a.w &&
+		a.y + 1 < b.minY + b.h &&
+		b.minY + 1 < a.y + a.h
 	);
 }
 
-/** Bounding box over every drawn box, in desktop pixels. */
+/** Bounding box over every drawn box, in desktop units. */
 export function bounds(
 	boxes: readonly { x: number; y: number; w: number; h: number }[],
 ) {
@@ -209,7 +232,7 @@ export function bounds(
 
 /**
  * Snap a dragged edge to a neighbour's edge, so screens end up flush instead of one pixel apart.
- * Tolerance is in desktop pixels and scales with the map, or snapping would be unreachable on a
+ * Tolerance is in desktop units and scales with the map, or snapping would be unreachable on a
  * 5K desktop drawn 600 px wide.
  */
 export function snap(
@@ -266,7 +289,7 @@ export const DesktopMap: FC<{
 	overlaid?: readonly string[];
 	/** Pinned monitor (`capture_monitor`), so its box can show it is the streamed one. */
 	captureMonitor?: string | null;
-	/** Commit a dragged position, in desktop pixels. */
+	/** Commit a dragged position, in desktop units. */
 	onMove?: (slot: number, x: number, y: number) => void;
 	busy?: boolean;
 }> = ({

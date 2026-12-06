@@ -188,6 +188,7 @@ fn head(
         },
         primary,
         enabled,
+        extent: None,
         managed: false,
     }
 }
@@ -355,7 +356,7 @@ impl OwnScreen {
             None
         };
         let hdr = display.hdr();
-        let screen = Screen::new(display, restore, mode, self.slot, serial);
+        let screen = Screen::new(display, restore, mode, (self.client, self.slot), serial);
         let label = format!("{width}x{height}@{}", mode.refresh_hz);
         tracing::info!(display_id = id, mode = %label, ?topology, hdr, "virtual display created");
         crate::emit_display_event(crate::DisplayEvent::Created {
@@ -365,6 +366,9 @@ impl OwnScreen {
             refresh_hz: mode.refresh_hz,
         });
         self.live = Arc::downgrade(&screen);
+        if let Some(device) = crate::identity::device_of(self.client.map(hex::encode)) {
+            place_further(&device);
+        }
         Ok(output(screen, id, mode.millihz()))
     }
 }
@@ -506,7 +510,7 @@ impl Screen {
         display: Display,
         restore: Option<Restore>,
         mode: Mode,
-        slot: Option<u32>,
+        (client, slot): (Option<[u8; 32]>, Option<u32>),
         serial: u32,
     ) -> Arc<Screen> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -521,6 +525,7 @@ impl Screen {
             entry,
             id,
             mode: (mode.width, mode.height, mode.refresh_hz),
+            client,
             slot,
             serial,
             screen: Arc::downgrade(&screen),
@@ -615,6 +620,8 @@ struct Live {
     entry: u64,
     id: u32,
     mode: (u32, u32, u32),
+    /// The identity the display was made for: a further screen's own, not its device's.
+    client: Option<[u8; 32]>,
     slot: Option<u32>,
     serial: u32,
     screen: Weak<Screen>,
@@ -715,6 +722,75 @@ impl Restore {
             Ok(()) => tracing::info!(mirrors = ?self.mirrors, "display arrangement restored"),
             Err(e) => tracing::warn!(error = %format!("{e:#}"), "display arrangement not restored"),
         }
+    }
+}
+
+/// Move each live further screen of `device` (hex) beside that device's first screen as the
+/// client's monitors sit ([`crate::client_screens::place_screens`]), clear of every other
+/// display. Nothing moves without the first screen or the client's screen list.
+pub fn place_further(device: &str) {
+    use crate::client_screens::{place_screens, Spot};
+    let Some(asks) = crate::client_screens::noted(device) else {
+        return;
+    };
+    // (display, the client's number for its screen) for each live display of `device`.
+    let ours: Vec<(u32, u8)> = (live().into_iter())
+        .filter(|l| l.screen.strong_count() > 0)
+        .filter_map(|l| {
+            let (owner, index) = crate::identity::screen_of(l.client.map(hex::encode))?;
+            (owner == device).then_some((l.id, index))
+        })
+        .collect();
+    let shown = |index: u8| ours.iter().find(|o| o.1 == index).map(|o| o.0);
+    let Some(first) = shown(0) else {
+        return;
+    };
+    let rect = |id: u32| {
+        let b = CGDisplayBounds(id);
+        let (x, y) = (b.origin.x as i32, b.origin.y as i32);
+        crate::layout::Rect {
+            x,
+            y,
+            w: b.size.width as i32,
+            h: b.size.height as i32,
+        }
+    };
+    let spots: Vec<Spot> = (asks.iter())
+        .map(|a| match shown(a.index) {
+            Some(id) if id == first => Spot::At(rect(id)),
+            Some(id) => Spot::Size(rect(id).w, rect(id).h),
+            None => Spot::Unbuilt,
+        })
+        .collect();
+    let mine = |id: &u32| ours.iter().any(|o| o.0 == *id);
+    let others: Vec<_> = (active().unwrap_or_default().into_iter())
+        .filter(|id| !mine(id))
+        .map(rect)
+        .collect();
+    let placed = place_screens(&asks, &spots, &others);
+    let moves: Vec<(u32, i32, i32)> = (asks.iter().zip(&placed))
+        .filter_map(|(a, p)| {
+            let id = shown(a.index).filter(|&id| id != first)?;
+            let p = p.as_ref()?;
+            Some((id, p.x, p.y)).filter(|_| (p.x, p.y) != (rect(id).x, rect(id).y))
+        })
+        .collect();
+    if moves.is_empty() {
+        return;
+    }
+    let result = configure(|cfg| {
+        for &(id, x, y) in &moves {
+            // SAFETY: `cfg` is the open configuration `configure` passes in.
+            check(unsafe { CGConfigureDisplayOrigin(cfg, id, x, y) })?;
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => tracing::info!(
+            ?moves,
+            "further screens placed as the client's monitors sit"
+        ),
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "further screens not placed"),
     }
 }
 

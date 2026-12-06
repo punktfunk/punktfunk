@@ -69,6 +69,8 @@ bitflags = "2"
 # Umbriel re-lights a returning head over `zwlr_output_manager_v1` (umbriel/output_mgmt.rs).
 # Already in the host's closure through pf-inject.
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# The memfd behind the copy `render_request` sends. Already in the host's closure through pf-encode.
+rustix = { version = "1", features = ["fs"] }
 # The gamescope bare-spawn splash client (gamescope/splash.rs): pure-Rust X11 core protocol (the
 # same no-libxcb-link stance as pf-capture's XFixes cursor source), no extension features needed.
 x11rb = { version = "0.14", default-features = false }

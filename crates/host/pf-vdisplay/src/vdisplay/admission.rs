@@ -352,11 +352,14 @@ pub fn admit(
             .any(|s| s.id != reservation.id && !same_client(s.identity, req_identity))
     {
         let max = policy::prefs().get().effective().max_displays;
-        // The requester's own slot is the monitor its create reuses or resizes in place.
+        // The requester's own slot is the monitor its create reuses or resizes in place; its
+        // further screens' monitors are its own too.
         let own =
             super::identity::peek_slot(req_identity, (mode.0, mode.1), policy::Identity::PerClient);
+        let req = policy::fp_hex(req_identity);
+        let mine = |slot| super::identity::belongs_to(Some(slot), req.as_deref());
         let slots = (super::manager::snapshot().iter())
-            .filter(|i| Some(i.slot_id) != own)
+            .filter(|i| Some(i.slot_id) != own && !mine(i.slot_id))
             .count() as u32;
         if slots >= max {
             let why = format!(

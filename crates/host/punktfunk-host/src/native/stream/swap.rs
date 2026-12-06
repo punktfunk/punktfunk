@@ -523,6 +523,7 @@ pub(super) mod tests {
                     screen: None,
                     topology: None,
                     client_fp: None,
+                    screen_of: None,
                     client_hdr: None,
                     display_mm: None,
                     hdr: false,

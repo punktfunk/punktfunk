@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { ApiDisplayInfo, ApiMonitorInfo } from "@/api/gen/model";
-import { bounds, ghostBox, parseMode, snap, toBoxes } from "./DesktopMap";
+import {
+	bounds,
+	desktopExtent,
+	ghostBox,
+	parseMode,
+	snap,
+	toBoxes,
+} from "./DesktopMap";
 
 const mon = (over: Partial<ApiMonitorInfo>): ApiMonitorInfo => ({
 	connector: "DP-1",
@@ -21,6 +28,7 @@ const disp = (over: Partial<ApiDisplayInfo>): ApiDisplayInfo => ({
 	display_index: 0,
 	group: 0,
 	mode: "3840x2160@120",
+	scale: 1,
 	sessions: 1,
 	slot: 1,
 	state: "active",
@@ -209,5 +217,51 @@ describe("toBoxes groups", () => {
 		const boxes = toBoxes([mon({})], [disp({ x: 2560 })]);
 		expect(at(boxes)[1]).toEqual(["slot-1", 2560, 0]);
 		expect(boxes[1].shift).toEqual({ x: 0, y: 0 });
+	});
+});
+
+describe("desktop units", () => {
+	test.each([
+		[3840, 1.5, 2560],
+		[1964, 1.5, 1309],
+		[2560, 1.6, 1600],
+		[2560, 0, 2560],
+		[2560, Number.NaN, 2560],
+		[2560, undefined, 2560],
+	])("%p px at scale %p is %p units", (px, scale, units) => {
+		expect(desktopExtent(px, scale)).toBe(units);
+	});
+
+	// A 1440p monitor at 100 % beside a 4K and a MacBook at 150 %, flush on the desktop.
+	test("a row of scaled screens is drawn flush", () => {
+		const boxes = toBoxes(
+			[],
+			[
+				disp({ slot: 1, mode: "2560x1440@60", x: 0 }),
+				disp({ slot: 2, mode: "3840x2160@60", scale: 1.5, x: 2560 }),
+				disp({ slot: 3, mode: "3024x1964@60", scale: 1.5, x: 5120 }),
+			],
+		);
+		expect(boxes.map((b) => [b.x, b.w])).toEqual([
+			[0, 2560],
+			[2560, 2560],
+			[5120, 2016],
+		]);
+		expect(boxes.every((b) => b.shift?.x === 0 && b.shift?.y === 0)).toBe(true);
+		expect(bounds(boxes).w).toBe(7136);
+	});
+
+	test("a scaled monitor is as wide as the desktop shows it", () => {
+		const scaled = mon({ mode: "3840x2160@60", scale: 1.5, primary: true });
+		expect(toBoxes([scaled], [])[0]?.w).toBe(2560);
+		expect(ghostBox([scaled], "extend", false)?.x).toBe(2560);
+	});
+
+	// The host lets two flush screens share a unit, so the map does not move the group for it.
+	test("a group one unit over a monitor stays put, two units over moves", () => {
+		const virtual = (x: number) =>
+			toBoxes([mon({})], [disp({ x })]).find((b) => b.kind === "virtual")?.x;
+		expect(virtual(2559)).toBe(2559);
+		expect(virtual(2558)).toBe(2560);
 	});
 });

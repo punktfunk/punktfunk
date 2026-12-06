@@ -375,7 +375,7 @@ impl StreamState {
     pub(super) fn on_screens(&mut self) {
         let g = &self.live.geometry;
         if let Some(set) = self.screens.as_mut() {
-            set.poll(g.delivered(), g.picture(), self.live.cur_display_gen);
+            set.poll(g.delivered(), g.picture());
         }
         let share = self
             .shared
@@ -425,6 +425,7 @@ impl StreamState {
             wire: self.shared.screen_wire.clone(),
             life: self.facts.life.clone(),
             first: Arc::default(),
+            screens: Arc::default(),
         };
         super::screens::ScreenSet::new(base, rx, asked)
     }
@@ -922,10 +923,14 @@ fn display_request(
              compositor never embeds a pointer on a virtual stream)"
         );
     }
+    if let Some(fp) = ctx.conn.peer_fingerprint() {
+        super::screens::note_screens(fp, ctx.screens.as_deref().unwrap_or_default());
+    }
     let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
         client_fp: ctx.conn.peer_fingerprint(),
+        screen_of: None,
         client_hdr: terms.client_hdr(),
         display_mm: terms.display_mm,
         hdr: terms.verdict.display_hdr,

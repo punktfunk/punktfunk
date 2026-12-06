@@ -55,6 +55,10 @@ pub struct PhysicalMonitor {
     /// Best-effort: this host created the output, judged from its connector name (on Windows,
     /// the IddCx device path). The gamescope listing leaves it `false`. Grey out, never filter.
     pub managed: bool,
+    /// The head's size in the units of `x`/`y`, after scale and rotation, rounded as the
+    /// compositor rounds it. `None` where the backend does not know it; [`Self::desktop_size`]
+    /// then works it out from the mode.
+    pub extent: Option<(i32, i32)>,
 }
 
 /// Picker label from make/model, else the connector.
@@ -92,6 +96,15 @@ impl PhysicalMonitor {
             f64::from(self.width) / scale,
             f64::from(self.height) / scale,
         )
+    }
+
+    /// The head's size in the units of `x`/`y`: [`Self::extent`], else the mode at `scale`
+    /// rounded down ([`crate::layout::desktop_extent`]).
+    pub fn desktop_size(&self) -> (i32, i32) {
+        self.extent.unwrap_or_else(|| {
+            let side = |px: u32| crate::layout::desktop_extent(px.into(), self.scale);
+            (side(self.width), side(self.height))
+        })
     }
 
     /// `1920x1080@60` — for logs and pickers.
@@ -194,6 +207,7 @@ pub(crate) fn from_inventory(
                 primary: t.primary,
                 enabled: t.active,
                 // IddCx monitors carry our EDID manufacturer id in the device path.
+                extent: None,
                 managed: t.ours,
             }
         })
@@ -474,6 +488,7 @@ mod tests {
             scale: 1.0,
             primary: false,
             enabled: true,
+            extent: None,
             managed: false,
         }
     }

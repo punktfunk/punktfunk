@@ -144,6 +144,7 @@ impl DeskHead {
             scale,
             primary: self.ipc.as_ref().is_some_and(|m| m.active),
             enabled: self.lit() || self.asleep(),
+            extent: None,
             managed: crate::hyprland::is_managed_output(self.name()),
             connector: self.head.name.clone(),
         }

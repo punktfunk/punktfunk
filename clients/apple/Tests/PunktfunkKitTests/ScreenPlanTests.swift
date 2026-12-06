@@ -22,6 +22,23 @@ final class ScreenPlanTests: XCTestCase {
         XCTAssertEqual(above.y, -2160)
     }
 
+    /// A display's area gives both edges in the main picture's pixels, y counted down: one left
+    /// of the main display, one below it hanging left, and one beside it.
+    func testAnAreaGivesBothEdges() {
+        let first = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let mode: (width: UInt32, height: UInt32) = (3024, 1964)
+        let rect = { (a: PunktfunkScreenArea) in [a.x, a.y, Int32(a.width), Int32(a.height)] }
+        let left = NSScreen.area(
+            of: CGRect(x: -1920, y: 0, width: 1920, height: 1080), from: first, mode: mode)
+        XCTAssertEqual(rect(left), [-3840, -196, 3840, 2160])
+        let below = NSScreen.area(
+            of: CGRect(x: -400, y: -1080, width: 1920, height: 1080), from: first, mode: mode)
+        XCTAssertEqual(rect(below), [-800, 1964, 3840, 2160])
+        let right = NSScreen.area(
+            of: CGRect(x: 1512, y: 0, width: 1920, height: 1080), from: first, mode: mode)
+        XCTAssertEqual(rect(right), [3024, -196, 3840, 2160])
+    }
+
     /// A 1x display left of or above a 2x main one touches the main picture's edge.
     func testASparserDisplayLeftOrAboveLeavesNoGap() {
         let first = CGRect(x: 0, y: 0, width: 1512, height: 982)
@@ -106,6 +123,14 @@ final class ScreenPlanTests: XCTestCase {
         }
         XCTAssertEqual([screen()], [screen()])
         XCTAssertNotEqual(screen(), screen(x: -3840))
+        var placed = PunktfunkScreenArea()
+        placed.width_mm = 597
+        let base = screen()
+        XCTAssertNotEqual(
+            base,
+            DisplayScreen(
+                record: base.record, view: base.view, area: placed, display: base.display,
+                frame: base.frame))
         XCTAssertNotEqual(
             screen(), screen(frame: CGRect(x: 1920, y: 0, width: 2560, height: 1440)))
     }
