@@ -1311,7 +1311,24 @@ impl Worker {
     }
 
     /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
+    /// Every loop pass calls this, so the cheap exits come first: finding the active pad asks
+    /// SDL about every pad.
     pub(super) fn battery_poll(&mut self) {
+        if self.menu_open.is_empty() {
+            if self.battery.take().is_some() {
+                self.publish();
+            }
+            self.battery_at = None;
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .battery_at
+            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
+        {
+            return;
+        }
+        self.battery_at = Some(now);
         // The UI shows one level, for the pad it calls active; with several open that is the
         // only one worth a poll (`publish` matches it back by id).
         let active = self.active_id();
@@ -1321,20 +1338,8 @@ impl Worker {
             .find(|(id, _)| Some(*id) == active)
             .or_else(|| self.menu_open.first())
         else {
-            if self.battery.take().is_some() {
-                self.publish();
-            }
-            self.battery_at = None;
             return;
         };
-        let now = Instant::now();
-        if self
-            .battery_at
-            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
-        {
-            return;
-        }
-        self.battery_at = Some(now);
         let fresh = battery_of(pad).map(|b| (*id, b));
         if fresh != self.battery {
             self.battery = fresh;
