@@ -62,6 +62,9 @@ pub struct DecodedFrame {
     /// Local wall (ns) when the decoder emitted this image (`decoded` stage).
     /// The presenter subtracts it from its paintable-set stamp for `display`.
     pub decoded_ns: u64,
+    /// Local wall (ns) when the decoder call returned, its pixels maybe still on the GPU:
+    /// where Moonlight's frame queue delay starts.
+    pub returned_ns: u64,
     /// The host re-encoded the picture already sent (`USER_FLAG_REPEAT`): nothing new.
     pub repeat: bool,
     pub image: DecodedImage,

@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 82
+#define PUNKTFUNK_ABI_VERSION 83
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2314,8 +2314,8 @@ typedef struct {
     uint32_t struct_size;
     // The displayed stamps are true on-glass instants.
     bool on_glass;
-    // Take the measured OS present floor off end-to-end and display (the Apple clients set
-    // it on every OS but macOS).
+    // Take the measured OS present floor off the Advanced end-to-end and display too (the
+    // Apple clients set it on every OS but macOS). Standard always leaves it out.
     bool shave_os_floor;
     // Decoded audio queued ahead of the speaker, ms, for an embedder that plays audio itself.
     // `0` keeps the core's reading.
@@ -4403,8 +4403,21 @@ PunktfunkStatus punktfunk_connection_hud_displayed(const PunktfunkConnection *c,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// Stats overlay: Moonlight's frame queue delay and rendering time for one shown frame, client
+// `CLOCK_REALTIME`: the decoder returned at `returned_ns`, rendering started at `started_ns` and
+// the present call returned at `presented_ns`. Standard reads these as its display time.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_hud_rendered(const PunktfunkConnection *c,
+                                                  uint64_t returned_ns,
+                                                  uint64_t started_ns,
+                                                  uint64_t presented_ns);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Stats overlay: one sample of the OS present pipeline's depth, ns: how far ahead of glass the
-// compositor takes a frame. Shaved off the shown figures when the facts ask for it.
+// compositor takes a frame. Standard leaves it out of display; Advanced too when the facts ask.
 //
 // # Safety
 // `c` is a valid connection handle.

@@ -465,6 +465,8 @@ pub struct StatsSnapshot {
     pub host_encode: Summary,
     pub host_xfer: Summary,
     pub host_pace: Summary,
+    /// Moonlight's own figures, apart from the spans above. The Standard view reads these.
+    pub moonlight: MoonlightStats,
     /// The displayed stamp is a true on-glass instant.
     pub on_glass: bool,
     /// `decode` sits inside `display` (the async Vulkan rung) and must not tile with it.
@@ -494,6 +496,26 @@ pub struct StatsSnapshot {
     /// `0` = no pad, which is most sessions.
     pub pad_slots: u16,
     pub extras: Vec<Extra>,
+}
+
+/// Moonlight's latency figures, each measured per frame where Moonlight and Sunshine stamp it.
+/// A series the platform cannot stamp stays unmeasured.
+#[derive(Clone, PartialEq, Debug, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+pub struct MoonlightStats {
+    /// Sunshine's host processing latency: capture → the send thread takes the encoded frame
+    /// up, before sealing, error correction and the paced send. A repeated picture has none.
+    pub host: Summary,
+    /// Decoding time: received, after error correction → the decoder call returned.
+    pub decode: Summary,
+    /// Frame queue delay: the decoder returned → rendering started.
+    pub queue: Summary,
+    /// Rendering time: rendering started → the present call returned, a vsync wait included.
+    pub render: Summary,
 }
 
 impl StatsSnapshot {
@@ -740,6 +762,7 @@ struct Window {
     host_encode: Vec<u32>,
     host_xfer: Vec<u32>,
     host_pace: Vec<u32>,
+    moonlight: MoonlightWindow,
     overlaps: bool,
     trimmed: u32,
     skipped: u32,
@@ -748,7 +771,7 @@ struct Window {
     counts_decoded: bool,
     counts_presented: bool,
     counts_skipped: bool,
-    // Survive a window boundary: a timing lands a frame or two after its AU.
+    // `(pts, host_net)`. Survive a window boundary: a timing lands a frame or two after its AU.
     pending: VecDeque<(u64, u32)>,
     cursors: Cursors,
 }
@@ -775,6 +798,7 @@ impl Window {
             host_encode: Vec::new(),
             host_xfer: Vec::new(),
             host_pace: Vec::new(),
+            moonlight: MoonlightWindow::default(),
             overlaps: false,
             trimmed: 0,
             skipped: 0,
@@ -808,6 +832,10 @@ impl Window {
             &mut self.host_encode,
             &mut self.host_xfer,
             &mut self.host_pace,
+            &mut self.moonlight.host,
+            &mut self.moonlight.decode,
+            &mut self.moonlight.queue,
+            &mut self.moonlight.render,
         ] {
             v.clear();
         }
@@ -816,6 +844,15 @@ impl Window {
         self.skipped = 0;
         self.skipped_overflow = 0;
     }
+}
+
+/// Per-frame samples of [`MoonlightStats`].
+#[derive(Default)]
+struct MoonlightWindow {
+    host: Vec<u32>,
+    decode: Vec<u32>,
+    queue: Vec<u32>,
+    render: Vec<u32>,
 }
 
 /// `stamp + offset − pts`, µs, when it is a latency at all. `Err(true)` = impossible (≤ 0).
@@ -906,12 +943,16 @@ impl Stats {
         }
     }
 
-    /// The host's own share of one AU (0xCF), matched to its receipt by `pts_ns`.
+    /// The host's own share of one AU (0xCF), matched to its receipt by `pts_ns`. Its
+    /// Sunshine span feeds Moonlight's host figure whatever the match; a repeat's `0` does not.
     pub fn note_host_timing(&self, t: &crate::quic::HostTiming) {
         if !self.live() {
             return;
         }
         let mut w = self.lock();
+        if let Some(r) = t.ready_us.filter(|&r| r > 0) {
+            w.moonlight.host.push(r);
+        }
         let Some(i) = w.pending.iter().rposition(|(p, _)| *p == t.pts_ns) else {
             return;
         };
@@ -956,6 +997,31 @@ impl Stats {
         let mut w = self.lock();
         w.overlaps |= overlaps_display;
         w.decode.push(us.min(u64::from(u32::MAX)) as u32);
+    }
+
+    /// Moonlight's decoding time for one frame: received → the decoder call returned, while a
+    /// hardware decode may still run.
+    pub fn note_moonlight_decode_us(&self, us: u64) {
+        if !self.live() {
+            return;
+        }
+        self.lock()
+            .moonlight
+            .decode
+            .push(us.min(u64::from(u32::MAX)) as u32);
+    }
+
+    /// Moonlight's frame queue delay and rendering time for one shown frame, on one clock: the
+    /// decoder returned, rendering started, the present call returned.
+    pub fn note_moonlight_render(&self, returned_ns: u64, started_ns: u64, presented_ns: u64) {
+        if !self.live() || returned_ns == 0 {
+            return;
+        }
+        let mut w = self.lock();
+        if let Some((q, r)) = local(started_ns, returned_ns).zip(local(presented_ns, started_ns)) {
+            w.moonlight.queue.push(q);
+            w.moonlight.render.push(r);
+        }
     }
 
     /// One frame reached the screen. `submitted_ns` is `0` when the platform cannot tell a
@@ -1081,6 +1147,12 @@ impl Stats {
             host_encode: Summary::of(&mut w.host_encode),
             host_xfer: Summary::of(&mut w.host_xfer),
             host_pace: Summary::of(&mut w.host_pace),
+            moonlight: MoonlightStats {
+                host: Summary::of(&mut w.moonlight.host),
+                decode: Summary::of(&mut w.moonlight.decode),
+                queue: Summary::of(&mut w.moonlight.queue),
+                render: Summary::of(&mut w.moonlight.render),
+            },
             decode_overlaps_display: w.overlaps,
             same_host_clock: offset == 0,
             skew_trimmed: w.trimmed,
@@ -1525,18 +1597,35 @@ fn advanced_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     out
 }
 
+/// Moonlight's slice, read from [`MoonlightStats`]. A figure the platform or an older host does
+/// not stamp falls back to the nearest full span, which is never shorter.
 #[cfg(any(test, feature = "l10n"))]
 fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
-    let floor = s.floor_us(|f| f.mean_us);
-    let display = s
-        .display
-        .is_measured()
-        .then(|| s.display.mean_us.saturating_sub(floor));
+    let ml = &s.moonlight;
+    let measured = |a: &Summary, b: &Summary| if a.is_measured() { *a } else { *b };
+    let host = measured(&ml.host, &s.host);
+    let decode = measured(&ml.decode, &s.decode);
+    let decode = decode.is_measured().then_some(decode.mean_us);
+    // Without a render stamp: decoded → present submit, else decoded → shown without the OS floor.
+    let floor = if s.os_floor.is_measured() {
+        s.os_floor.mean_us
+    } else {
+        0
+    };
+    let display = if ml.render.is_measured() {
+        Some(ml.queue.mean_us + ml.render.mean_us)
+    } else if s.pace.is_measured() {
+        Some(s.pace.mean_us)
+    } else {
+        s.display
+            .is_measured()
+            .then(|| s.display.mean_us.saturating_sub(floor))
+    };
     let mut out = Vec::new();
     if tier == StatsVerbosity::Compact {
         let mut f = vec![fps(s.received_fps()), mbps(s.mbps())];
-        if s.decode.is_measured() {
-            f.push(m::overlay_decode(format!("{} ms", ms(s.decode.mean_us))));
+        if let Some(d) = decode {
+            f.push(m::overlay_decode(format!("{} ms", ms(d))));
         }
         if s.lost > 0 {
             f.push(s.lost_label());
@@ -1562,11 +1651,11 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     out.push(line(Role::Detail, rates));
 
     let mut times = Vec::new();
-    if s.host.is_measured() {
-        times.push(m::overlay_host(format!("{} ms", ms(s.host.mean_us))));
+    if host.is_measured() {
+        times.push(m::overlay_host(format!("{} ms", ms(host.mean_us))));
     }
-    if s.decode.is_measured() {
-        times.push(m::overlay_decode(format!("{} ms", ms(s.decode.mean_us))));
+    if let Some(d) = decode {
+        times.push(m::overlay_decode(format!("{} ms", ms(d))));
     }
     if let Some(d) = display {
         times.push(m::overlay_display(format!("{} ms", ms(d))));
@@ -1591,22 +1680,14 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
 
     if tier == StatsVerbosity::Detailed {
         let mut spread = Vec::new();
-        if s.host.is_measured() {
-            spread.push(m::overlay_host_min_max(
-                ms(s.host.min_us),
-                ms(s.host.max_us),
-            ));
+        if host.is_measured() {
+            spread.push(m::overlay_host_min_max(ms(host.min_us), ms(host.max_us)));
         }
-        if floor == 0 && s.pace.is_measured() && s.latch.is_measured() {
-            spread.push(if s.os_floor.is_measured() {
-                m::overlay_display_split_compositor(
-                    ms(s.pace.mean_us),
-                    ms(s.latch.mean_us),
-                    ms(s.os_floor.mean_us),
-                )
-            } else {
-                m::overlay_display_split(ms(s.pace.mean_us), ms(s.latch.mean_us))
-            });
+        if ml.render.is_measured() {
+            spread.push(m::overlay_display_split(
+                ms(ml.queue.mean_us),
+                ms(ml.render.mean_us),
+            ));
         }
         if !spread.is_empty() {
             out.push(line(Role::Detail, spread));
@@ -1705,6 +1786,12 @@ mod tests {
             host_encode: sum(120, 500, 700),
             host_xfer: sum(120, 100, 200),
             host_pace: sum(120, 300, 400),
+            moonlight: MoonlightStats {
+                host: sum(120, 900, 1400),
+                decode: sum(120, 600, 900),
+                queue: sum(119, 1400, 1700),
+                render: sum(119, 300, 500),
+            },
             on_glass: true,
             lost: 3,
             fec: 0,
@@ -2102,13 +2189,12 @@ mod tests {
     #[test]
     fn standard_speaks_moonlights_slice() {
         let mut s = desktop();
-        s.host.mean_us = 3100;
-        s.host.min_us = 2100;
-        s.host.max_us = 6300;
-        s.decode.mean_us = 2100;
-        s.display.mean_us = 2300;
-        s.pace = sum(119, 1200, 1400);
-        s.latch = sum(119, 1100, 1300);
+        s.moonlight.host.mean_us = 3100;
+        s.moonlight.host.min_us = 2100;
+        s.moonlight.host.max_us = 6300;
+        s.moonlight.decode.mean_us = 2100;
+        s.moonlight.queue.mean_us = 1200;
+        s.moonlight.render.mean_us = 1100;
         s.rtt_us = Some(4200);
         s.skipped = Some(0);
         s.target_kbps = 30_000;
@@ -2135,6 +2221,44 @@ mod tests {
         assert_eq!(d[5], "target 30 Mb/s (auto)");
     }
 
+    /// Standard reads Moonlight's collection alone; Advanced keeps the full spans: the compositor
+    /// in display, the GPU's decode tail in decode, the paced send in host.
+    #[test]
+    fn standard_reads_the_moonlight_collection() {
+        let mut s = desktop();
+        s.display = sum(119, 12_400, 14_000);
+        s.os_floor = sum(119, 10_800, 12_000);
+        let n = texts(&s, StatsVerbosity::Normal, false);
+        assert_eq!(n[2], "host 0.9 ms · decode 0.6 ms · display 1.7 ms (avg)");
+        let d = texts(&s, StatsVerbosity::Detailed, false);
+        assert_eq!(
+            d[4],
+            "host min/max 0.9/1.4 ms · display queue 1.4 + render 0.3 ms (incl. vsync)"
+        );
+        assert!(all(&s, StatsVerbosity::Compact, false).contains("decode 0.6 ms"));
+        let adv = all(&s, StatsVerbosity::Detailed, true);
+        assert!(adv.contains("= host 1.2 +"), "{adv}");
+        assert!(adv.contains("+ decode 1.8 +"), "{adv}");
+        assert!(adv.contains("display 12.4"), "{adv}");
+    }
+
+    /// A figure nothing stamps for Moonlight falls back to the full span: an older host's
+    /// capture → sent, the platform's decode, decoded → present submit, else → shown less the floor.
+    #[test]
+    fn standard_falls_back_where_the_collection_is_unmeasured() {
+        let mut s = desktop();
+        s.moonlight = MoonlightStats::default();
+        s.pace = sum(119, 400, 500);
+        s.latch = sum(119, 700, 900);
+        let n = texts(&s, StatsVerbosity::Normal, false);
+        assert_eq!(n[2], "host 1.2 ms · decode 1.8 ms · display 0.4 ms (avg)");
+        assert!(!all(&s, StatsVerbosity::Detailed, false).contains("display queue"));
+        s.pace = Summary::default();
+        s.os_floor = sum(119, 300, 400);
+        let n = texts(&s, StatsVerbosity::Normal, false);
+        assert_eq!(n[2], "host 1.2 ms · decode 1.8 ms · display 0.8 ms (avg)");
+    }
+
     /// D2: the switch exists to hold end-to-end back, at every tier.
     #[test]
     fn standard_never_shows_end_to_end() {
@@ -2156,6 +2280,7 @@ mod tests {
         let sm = Summary::of(&mut samples);
         assert!(sm.mean_us > sm.p50_us);
         let mut s = desktop();
+        s.moonlight.decode = sm;
         s.decode = sm;
         assert!(all(&s, StatsVerbosity::Normal, false).contains("decode 2.6 ms"));
         assert!(all(&s, StatsVerbosity::Detailed, true).contains("decode 1.0"));
@@ -2166,6 +2291,7 @@ mod tests {
         let mut s = desktop();
         s.decoded = None;
         s.presented = None;
+        s.moonlight = MoonlightStats::default();
         s.host = Summary::default();
         s.decode = Summary::default();
         s.display = Summary::default();
@@ -2303,7 +2429,9 @@ mod tests {
             st.note_received(pts, local(i * 10 + 3), 1000, true);
             st.note_decoded(pts, local(i * 10 + 5));
             st.note_decode_us(2000, false);
+            st.note_moonlight_decode_us(1500);
             st.note_displayed(pts, local(i * 10 + 5), local(i * 10 + 6), local(i * 10 + 9));
+            st.note_moonlight_render(local(i * 10 + 4), local(i * 10 + 5), local(i * 10 + 6));
             st.note_host_timing(&crate::quic::HostTiming {
                 pts_ns: pts,
                 host_us: 1000,
@@ -2312,7 +2440,8 @@ mod tests {
                     encode_us: 500,
                     pace_us: 100,
                 }),
-                ready_us: None,
+                // The host stamps a repeated picture 0.
+                ready_us: Some(if i == 9 { 0 } else { 800 }),
             });
         }
         let s = st.drain_at(
@@ -2328,6 +2457,16 @@ mod tests {
         assert_eq!(s.received, 10);
         assert_eq!((s.decoded, s.presented), (Some(10), Some(10)));
         assert_eq!(s.host_net.p50_us, 3000);
+        let ml = &s.moonlight;
+        assert_eq!(
+            (ml.host.p50_us, ml.host.n, s.host.n),
+            (800, 9, 10),
+            "a repeat stays out"
+        );
+        assert_eq!(
+            (ml.decode.p50_us, ml.queue.p50_us, ml.render.p50_us),
+            (1500, 1000, 1000)
+        );
         assert_eq!(s.e2e_decoded.p50_us, 5000);
         assert_eq!(s.e2e.p50_us, 9000);
         assert_eq!(
@@ -2353,7 +2492,7 @@ mod tests {
             (s2.decoded, s2.presented, s2.skipped),
             (Some(0), Some(0), None)
         );
-        assert!(!s2.e2e.is_measured());
+        assert!(!s2.e2e.is_measured() && !s2.moonlight.host.is_measured());
     }
 
     #[test]
@@ -2373,7 +2512,7 @@ mod tests {
         });
         let s = st.drain(&Counters::default());
         assert_eq!((s.host.p50_us, s.net.p50_us), (1500, 500));
-        assert!(!s.host_queue.is_measured());
+        assert!(!s.host_queue.is_measured() && !s.moonlight.host.is_measured());
     }
 
     #[test]
