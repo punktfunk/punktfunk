@@ -77,6 +77,7 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                 scale: o.scale.filter(|s| *s > 0.0).unwrap_or(1.0),
                 primary: o.focused,
                 enabled: o.enabled,
+                extent: None,
                 managed: is_managed_output(&o.name),
                 connector: o.name,
             }
@@ -247,6 +248,14 @@ impl VirtualDisplay for UmbrielDisplay {
         list_monitors()
     }
 
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        crate::output_mgmt::place(moves)
+    }
+
     /// Direct capture paints Umbriel's pointer into the frames and has no cursor metadata.
     fn last_portal_cursor_mode(&self) -> Option<crate::PortalCursorMode> {
         Some(crate::PortalCursorMode::Embedded)
@@ -257,6 +266,10 @@ impl VirtualDisplay for UmbrielDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {

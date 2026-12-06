@@ -403,6 +403,7 @@ mod tests {
             scale: 1.0,
             primary: false,
             enabled: true,
+            extent: None,
             managed: false,
         }
     }

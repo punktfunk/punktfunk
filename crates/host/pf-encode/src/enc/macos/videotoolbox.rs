@@ -72,6 +72,10 @@ const HEVC_MAIN_444_10: &str = "HEVC_Main44410_AutoLevel";
 /// The session's `AllowFrameReordering`. The H.264 SPS states reorder 0 only while it is false.
 const ALLOW_FRAME_REORDERING: bool = false;
 
+/// The shortest window of HEVC's hard rate limit, in seconds. Under a shorter one the rate
+/// control holds QP 51 after a rate change, a keyframe or a scene cut, from 60 to 240 fps.
+const HEVC_LIMIT_WINDOW_S: f64 = 0.5;
+
 /// The profile a session opens at: H.264 High, HEVC Main, Main 10 or the 4:4:4 pair.
 fn profile(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> Result<CFRetained<CFString>> {
     // SAFETY: the profile constants are immutable CFStrings VideoToolbox exports.
@@ -326,10 +330,7 @@ impl Session {
             let status = set(&self.vt, key, value);
             ensure!(status == 0, "set {key}: OSStatus {status}");
         }
-        ensure!(
-            self.set_bitrate(cfg.bitrate_bps, cfg.fps),
-            "set the bitrate"
-        );
+        ensure!(self.set_bitrate(cfg, cfg.bitrate_bps), "set the bitrate");
         // SAFETY: a configured live session.
         let status = unsafe { self.vt.prepare_to_encode_frames() };
         ensure!(
@@ -339,11 +340,15 @@ impl Session {
         Ok(())
     }
 
-    /// The average at `bps`, and a peak of the same rate over the VBV window
-    /// ([`crate::vbv_frames_env`] frame intervals), so each frame fits its slot as the pacer
-    /// expects.
-    fn set_bitrate(&self, bps: u64, fps: u32) -> bool {
-        let window = crate::vbv_frames_env() / f64::from(fps.max(1));
+    /// The average at `bps`, and a hard limit of the same rate over a window. H.264's window is
+    /// the VBV window ([`crate::vbv_frames_env`] frame intervals): under a one-second window its
+    /// hardware encoder hangs on noise at 100 Mbit/s. HEVC's is [`HEVC_LIMIT_WINDOW_S`] or more.
+    fn set_bitrate(&self, cfg: &Config, bps: u64) -> bool {
+        let vbv = crate::vbv_frames_env() / f64::from(cfg.fps.max(1));
+        let window = match cfg.codec {
+            Codec::H265 => vbv.max(HEVC_LIMIT_WINDOW_S),
+            _ => vbv,
+        };
         let bytes = (bps as f64 / 8.0 * window).round().max(1.0) as i64;
         let limits = CFArray::<CFType>::from_retained_objects(&[
             number(bytes).into(),
@@ -835,8 +840,8 @@ impl Encoder for VtEncoder {
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {
-        if !self.session.set_bitrate(bps, self.cfg.fps) {
-            self.session.set_bitrate(self.cfg.bitrate_bps, self.cfg.fps);
+        if !self.session.set_bitrate(&self.cfg, bps) {
+            self.session.set_bitrate(&self.cfg, self.cfg.bitrate_bps);
             return false;
         }
         self.cfg.bitrate_bps = bps;
@@ -925,3 +930,11 @@ pub(crate) fn opens(codec: Codec, ten_bit: bool, chroma: ChromaFormat) -> bool {
 #[cfg(test)]
 #[path = "videotoolbox_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "videotoolbox_exp.rs"]
+mod exp;
+
+#[cfg(test)]
+#[path = "videotoolbox_real.rs"]
+mod real;

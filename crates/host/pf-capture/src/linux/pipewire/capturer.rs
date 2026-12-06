@@ -95,7 +95,12 @@ pub struct PortalCapturer {
     /// Portal-thread teardown. `None` on the virtual-output path. Its `Drop`
     /// ends the compositor's screencast.
     _portal: Option<PortalSession>,
+    /// [`crate::VirtualOutputOpts::render_request`], for the first frame.
+    render_request: Option<Box<dyn Fn() + Send>>,
 }
+
+/// How often the first-frame wait asks the compositor to render a silent output.
+const RENDER_REQUEST_EVERY: Duration = Duration::from_millis(500);
 
 /// Portal-thread teardown. Firing `quit` un-parks the thread, which closes
 /// the portal session. Ashpd's `Session` has no `Drop` and the zbus connection
@@ -261,7 +266,7 @@ impl PortalCapturer {
         // (`capture::capturer_supports_hdr_for`).
         // A portal remote is one session's own; only the daemon's node can be shared.
         let shareable = opts.share && remote_fd.is_none();
-        let capturer = spawn_pipewire(
+        let mut capturer = spawn_pipewire(
             remote_fd,
             node_id,
             preferred_mode,
@@ -275,6 +280,7 @@ impl PortalCapturer {
             None,
             crate::HdrSource::VirtualOutput,
         );
+        capturer.render_request = opts.render_request;
         // One reader per stream: a viewer that joined reads the pointer the first one placed.
         if let (Some(core), Some(targets)) = (&capturer.core, opts.gamescope_cursor) {
             let mut reader = core.gs_cursor.lock().unwrap_or_else(|e| e.into_inner());
@@ -333,6 +339,7 @@ impl PwHandles {
             beside_shared: self.beside_shared,
             keepalive,
             _portal: portal,
+            render_request: None,
         }
     }
 }
@@ -780,6 +787,7 @@ impl PortalCapturer {
     fn frame_within(&mut self, budget: Duration, verdict: TimeoutVerdict) -> Result<CapturedFrame> {
         let started = std::time::Instant::now();
         let deadline = started + budget;
+        let mut ask_at = started + RENDER_REQUEST_EVERY;
         loop {
             if self.shared.status() == StreamStatus::Broken {
                 return Err(anyhow!(
@@ -798,6 +806,12 @@ impl PortalCapturer {
             if self.shared.status() == StreamStatus::Errored {
                 let spent = started.elapsed();
                 return self.next_frame_timed_out(RecvTimeoutError::Timeout, spent, verdict);
+            }
+            if let Some(ask) = self.render_request.as_ref() {
+                if std::time::Instant::now() >= ask_at {
+                    ask();
+                    ask_at = std::time::Instant::now() + RENDER_REQUEST_EVERY;
+                }
             }
             let slice = Duration::from_millis(500)
                 .min(deadline.saturating_duration_since(std::time::Instant::now()));
@@ -1215,6 +1229,7 @@ mod status_reader_tests {
             beside_shared: false,
             keepalive: None,
             _portal: None,
+            render_request: None,
         };
         Rig {
             parked: Some(parked),
@@ -1437,6 +1452,35 @@ mod status_reader_tests {
                 "{at:?} with a frame queued"
             );
         }
+    }
+
+    /// A silent node's first-frame wait asks the compositor to render every half second; a
+    /// frame already queued is served without asking.
+    #[test]
+    fn a_silent_first_frame_asks_the_compositor_to_render() {
+        let asked = Arc::new(AtomicU64::new(0));
+        let counting = || {
+            let asked = Arc::clone(&asked);
+            Some(Box::new(move || {
+                asked.fetch_add(1, Relaxed);
+            }) as Box<dyn Fn() + Send>)
+        };
+        let budget = Duration::from_millis(1300);
+        let mut r = rig(At::Streaming, false);
+        r.cap.render_request = counting();
+        assert!(r
+            .cap
+            .frame_within(budget, TimeoutVerdict::Provisional)
+            .is_err());
+        assert_eq!(asked.load(Relaxed), 2);
+        let mut r = rig(At::Streaming, false);
+        r.cap.render_request = counting();
+        r.queue_frame();
+        assert!(r
+            .cap
+            .frame_within(budget, TimeoutVerdict::Provisional)
+            .is_ok());
+        assert_eq!(asked.load(Relaxed), 2);
     }
 
     /// HDR metadata follows the fixated transfer function.

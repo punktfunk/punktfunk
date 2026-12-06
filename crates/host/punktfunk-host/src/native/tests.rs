@@ -142,6 +142,7 @@ fn a_buried_pin_miss_still_reaches_the_client_in_words() {
         scale: 1.0,
         primary: true,
         enabled: true,
+        extent: None,
         managed: false,
     }];
     let buried = pf_vdisplay::monitors::resolve(&heads, "HDMI-A-3")

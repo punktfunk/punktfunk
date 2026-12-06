@@ -5,7 +5,8 @@ description: Choose what happens to your screens when a device connects — pres
 
 When a device connects, Punktfunk creates a virtual display at that device's resolution and
 refresh rate and streams it. The **Displays** page of the [web console](/docs/web-console) decides
-what happens around it. A change applies to the next connection.
+what happens around it. A change applies to the next connection; moving a screen on the map can
+apply sooner (see [Up to this many screens at once](#up-to-this-many-screens-at-once)).
 
 The page shows your monitors and streamed screens to scale, with a dashed **Next device** where the
 next device's screen lands. Under the map, **Screens** lists every monitor and streamed screen;
@@ -110,7 +111,14 @@ identity each device gets: see [Persistent scaling](#persistent-scaling).
 
 Under **Advanced**: 1 to 16 (default 4). Several devices become monitors of one desktop, side by
 side. Drag a streamed screen on the map to place it; the host then keeps each device where you put
-it. **Arrange automatically**, under **Advanced**, puts them back in a row.
+it. On Linux the screen moves at once, on Windows when the next screen connects or leaves, and a Mac
+host does not move streamed screens from the map. **Arrange automatically**, under **Advanced**,
+places them again: devices side by side, each device's screens as its monitors sit.
+
+A device that streams several screens gets them side by side as its own monitors sit. On KDE
+Plasma, screens you rearrange in System Settings stay there until the device's monitors move or
+it streams a different number of screens. Gamescope shows one screen, so there the device's other
+screens wait until it streams a desktop.
 
 ## Per-device settings
 
@@ -205,6 +213,10 @@ A Linux desktop takes a scale, not a size. A KDE Plasma, GNOME, niri, Hyprland o
 starts the streamed screen at the scale that fits your device's screen: 150% for a 27-inch 4K
 monitor. A scale you set as the table says stays. A device that does not report its screen's size
 starts at 100%.
+
+A device that streams several screens reports each monitor's size, so every screen starts at the
+scale that fits its own monitor: a 27-inch 4K beside a 1440p monitor starts at 150%, the 1440p
+at 100%.
 
 Steam Gaming Mode has no desktop scale: Steam sizes its own interface. A host with
 [`punktfunk-gamescope`](/docs/gamescope#hdr-on-gamescope) tells Steam the size of your device's

@@ -697,6 +697,18 @@ fn window_panel_mm(window: &sdl3::video::Window) -> Option<(u32, u32)> {
     }
 }
 
+/// The size in millimetres of display `display`'s panel, from its EDID. `None` when the panel
+/// states none, or no single connector is the display's.
+fn display_panel_mm(display: &sdl3::video::Display) -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    return crate::display_size::edid_size_mm(&crate::win32::display_edid(display)?);
+    #[cfg(target_os = "linux")]
+    {
+        let name = display.get_name().ok()?;
+        crate::display_size::panel_mm(&name, &crate::display_size::connected_edids())
+    }
+}
+
 /// Inside a gamescope session? Off Linux, no.
 fn in_gamescope() -> bool {
     pf_client_core::gamescope::under_gamescope()

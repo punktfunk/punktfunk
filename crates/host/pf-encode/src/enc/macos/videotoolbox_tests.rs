@@ -334,6 +334,80 @@ fn a_bitrate_change_takes_effect_without_a_keyframe() {
     }
 }
 
+/// A still desktop with a 16×24 pointer at the `n`th step of its path, shown at `pts_ns`.
+fn pointer_frame(width: u32, height: u32, n: u32, pts_ns: u64) -> CapturedFrame {
+    let (w, h) = (width as usize, height as usize);
+    let mut px = vec![0u8; w * h * 4];
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        // Rows of dark "text" on a light window.
+        let ink = (y / 12) % 3 != 2 && (x / 7 + y / 12) % 5 != 0 && (x % 7 < 5) && (y % 12 < 9);
+        p[..3].fill(if ink { 40 } else { 225 });
+    }
+    let (px0, py0) = (
+        100 + (n as usize * 7) % (w - 200),
+        100 + (n as usize * 3) % (h - 200),
+    );
+    for dy in 0..24 {
+        for dx in 0..=(dy * 2 / 3) {
+            let edge = dx == 0 || dx == dy * 2 / 3 || dy == 23;
+            let i = ((py0 + dy) * w + px0 + dx) * 4;
+            px[i..i + 3].fill(if edge { 0 } else { 255 });
+        }
+    }
+    let mut f = frame(width, height, n, PixelFormat::Bgrx, FramePayload::Cpu(px));
+    f.pts_ns = pts_ns;
+    f
+}
+
+/// The QP of each AU's first slice.
+fn slice_qps(codec: Codec, aus: &[EncodedFrame]) -> Vec<i32> {
+    let mut p = Planner::new(codec);
+    aus.iter()
+        .map(|a| match &mut p {
+            Planner::H264(p) => {
+                let plan = p.plan_au(&a.data).expect("H.264 AU plans");
+                26 + i32::from(plan.pps.pic_init_qp_minus26)
+                    + i32::from(plan.slices[0].header.slice_qp_delta)
+            }
+            Planner::H265(p) => {
+                let plan = p.plan_au(&a.data).expect("HEVC AU plans");
+                26 + i32::from(plan.pps.init_qp_minus26) + i32::from(plan.slices[0].header.qp_delta)
+            }
+        })
+        .collect()
+}
+
+/// Capture hands over a frame only when the screen changed, one to four 120 Hz slots apart. Five
+/// FEC steps, a drop and a rise must not starve that calm stream. It rests at QP 4 at 60 Mbit/s
+/// and at QP 20 from 30 to 45; a starved stream sits at 51.
+/// HEVC only: H.264 keeps the one-frame limit window, which starves it.
+#[test]
+#[ignore = "needs the media engine"]
+fn bitrate_changes_keep_a_calm_frame_driven_stream_sharp() {
+    let codec = Codec::H265;
+    let mut p = params(codec, 1920, 1080, 60_000_000);
+    p.fps = 120;
+    let mut enc = VtEncoder::open(&p).unwrap();
+    let mut pts = 0;
+    let frames = (0..240u32).map(|n| {
+        pts += [8_333_333, 16_666_667, 33_333_333, 12_500_000][n as usize % 4];
+        pointer_frame(1920, 1080, n, pts)
+    });
+    let aus = run(&mut enc, frames, |i, e| {
+        let bps = match i {
+            60 | 62 | 64 | 66 | 68 => 60_000_000 + u64::from(i - 58) * 500_000,
+            120 => 30_000_000,
+            180 => 45_000_000,
+            _ => return,
+        };
+        assert!(e.reconfigure_bitrate(bps));
+    });
+    let qps = slice_qps(codec, &aus);
+    let after = *qps[90..].iter().max().unwrap();
+    assert!(after <= 26, "QP {after} after the changes: {qps:?}");
+}
+
 /// YUV pixel buffers keep their own range; BGRA comes out studio whatever the session asks,
 /// which `resolve/macos.rs` reports as `rgb_full_range`.
 #[test]

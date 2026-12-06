@@ -176,8 +176,8 @@ fn the_last_release_restores_the_desk_before_the_output_drops() {
 }
 
 /// Desktop displays of one backend are one group. A later member is told it is not
-/// first and is placed beside the first. The group's restore moves to whichever
-/// member outlives the other, and runs when that one leaves.
+/// first. The group's restore moves to whichever member outlives the other, and runs when
+/// that one leaves.
 #[test]
 fn a_group_hands_its_restore_to_the_member_that_outlives_it() {
     let name = "a_group_hands_its_restore_to_the_member_that_outlives_it";
@@ -188,9 +188,7 @@ fn a_group_hands_its_restore_to_the_member_that_outlives_it() {
         // A later exclusive member finds the heads already off.
         fake.script(|s| s.restore = false);
         let second = acquire(&fake, MODE, false);
-        let mut want = created(false, MODE);
-        want.push(Call::ApplyPosition(1920, 0));
-        assert_eq!(fake.take_calls(), want);
+        assert_eq!(fake.take_calls(), created(false, MODE));
 
         drop(first);
         assert_eq!(fake.take_calls(), [Call::KeepaliveDropped(1)]);
@@ -227,11 +225,44 @@ fn a_failed_first_cast_pairs_created_with_released() {
     });
 }
 
-/// A manual pin at the origin on a later member is a move the compositor would not make on
-/// its own; only the first member at (0, 0) is the compositor's default.
+/// A lit 1920×1080 head named `name` at `(x, y)`, at 100 %.
+fn head(name: &str, x: i32, y: i32) -> crate::monitors::PhysicalMonitor {
+    crate::monitors::PhysicalMonitor {
+        connector: name.into(),
+        description: name.into(),
+        width: MODE.width,
+        height: MODE.height,
+        refresh_mhz: 60_000,
+        x,
+        y,
+        scale: 1.0,
+        primary: false,
+        enabled: true,
+        extent: None,
+        managed: true,
+    }
+}
+
+/// A fake KWin whose next create comes up as head `name` at `(x, y)`, beside `heads`.
+fn kwin_head(fake: &FakeDisplay, name: &'static str, (x, y): (i32, i32)) {
+    fake.script(|s| {
+        s.placing = crate::Placing::RegistryRestored;
+        s.output_name = Some(name);
+        s.heads.push(head(name, x, y));
+    });
+}
+
+/// Every pooled display's place as `/display/state` reads it.
+fn places() -> Vec<(i32, i32)> {
+    let snap = registry::snapshot().displays;
+    snap.iter().map(|d| d.position).collect()
+}
+
+/// Console pins on KWin: the first member goes to its pin, and so does a later one pinned at
+/// the origin, which KWin would not pick on its own.
 #[test]
-fn a_later_member_pinned_at_the_origin_is_positioned() {
-    let name = "a_later_member_pinned_at_the_origin_is_positioned";
+fn members_go_to_their_pins() {
+    let name = "members_go_to_their_pins";
     in_child(name, &[], || {
         std::fs::write(
             pf_paths::config_dir().join("display-settings.json"),
@@ -240,15 +271,314 @@ fn a_later_member_pinned_at_the_origin_is_positioned() {
         .unwrap();
         let fake = FakeDisplay::new("kwin");
         fake.script(|s| s.identity_slot = Some(1));
+        kwin_head(&fake, "Virtual-a", (0, 0));
         let _first = acquire(&fake, MODE, false);
-        let mut want = created(true, MODE);
-        want.push(Call::ApplyPosition(1920, 0));
-        assert_eq!(fake.take_calls(), want);
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(moved).collect();
+        assert_eq!(
+            calls,
+            [Call::PlaceHeads(vec![("Virtual-a".into(), 1920, 0)])]
+        );
         fake.script(|s| s.identity_slot = Some(2));
+        kwin_head(&fake, "Virtual-b", (3840, 0));
         let _second = acquire(&fake, MODE, false);
-        let mut want = created(false, MODE);
-        want.push(Call::ApplyPosition(0, 0));
-        assert_eq!(fake.take_calls(), want);
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(moved).collect();
+        assert_eq!(calls, [Call::PlaceHeads(vec![("Virtual-b".into(), 0, 0)])]);
+        assert_eq!(places(), [(1920, 0), (0, 0)]);
+    });
+}
+
+/// Two displays in a row on a fake KWin that serves `backend_by_id`, and their leases.
+fn two_in_a_row() -> (FakeDisplay, [VirtualOutput; 2]) {
+    let fake = FakeDisplay::new("kwin");
+    fake.serve_by_name();
+    fake.script(|s| s.identity_slot = Some(1));
+    kwin_head(&fake, "Virtual-a", (0, 0));
+    let first = acquire(&fake, MODE, false);
+    fake.script(|s| s.identity_slot = Some(2));
+    kwin_head(&fake, "Virtual-b", (1920, 0));
+    let second = acquire(&fake, MODE, false);
+    assert_eq!(places(), [(0, 0), (1920, 0)]);
+    fake.take_calls();
+    (fake, [first, second])
+}
+
+/// A layout saved in the console moves the displays already up, once.
+#[test]
+fn a_saved_layout_moves_the_screens_already_up() {
+    let name = "a_saved_layout_moves_the_screens_already_up";
+    in_child(name, &[], || {
+        let (fake, _up) = two_in_a_row();
+        let below = crate::policy::Position { x: 0, y: 1080 };
+        crate::policy::prefs()
+            .update(|p| {
+                *p = p
+                    .clone()
+                    .with_manual_layout([("2".to_string(), below)].into());
+                true
+            })
+            .unwrap();
+        registry::arrange_all(false);
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(moved).collect();
+        assert_eq!(
+            calls,
+            [Call::PlaceHeads(vec![("Virtual-b".into(), 0, 1080)])]
+        );
+        assert_eq!(places(), [(0, 0), (0, 1080)]);
+        registry::arrange_all(false);
+        assert!(!fake.take_calls().iter().any(moved));
+    });
+}
+
+/// Two displays in a row on a fake sway, which places nothing back itself, and their leases.
+fn sway_two_in_a_row() -> (FakeDisplay, [VirtualOutput; 2]) {
+    let fake = FakeDisplay::new("wlroots");
+    fake.serve_by_name();
+    let up = |name: &'static str, x: i32| {
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.output_name = Some(name);
+            s.heads.push(head(name, x, 0));
+        });
+        acquire(&fake, MODE, false)
+    };
+    let leases = [up("HEADLESS-a", 0), up("HEADLESS-b", 1920)];
+    assert_eq!(places(), [(0, 0), (1920, 0)]);
+    fake.take_calls();
+    (fake, leases)
+}
+
+/// The places a config reload left: the two displays swapped, a valid row of their own.
+fn swapped_by_a_reload(fake: &FakeDisplay) {
+    fake.script(|s| {
+        for h in s.heads.iter_mut() {
+            h.x = if h.connector == "HEADLESS-a" { 1920 } else { 0 };
+        }
+    });
+}
+
+/// After a config reload the reaper puts each display back where the last pass left it,
+/// though the reload's places are valid.
+#[test]
+fn a_reload_puts_each_display_back_where_the_last_pass_left_it() {
+    let name = "a_reload_puts_each_display_back_where_the_last_pass_left_it";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        swapped_by_a_reload(&fake);
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        assert!(fake.take_calls().iter().any(moved));
+    });
+}
+
+/// A pass that runs before the reaper has restored a reload restores too, rather than keep
+/// the reload's places as places made by hand.
+#[test]
+fn a_pass_during_a_pending_reload_restores_too() {
+    let name = "a_pass_during_a_pending_reload_restores_too";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        swapped_by_a_reload(&fake);
+        registry::reloaded("wlroots");
+        registry::arrange_all(false);
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+        fake.take_calls();
+        arrange::recheck();
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        assert!(!fake.take_calls().iter().any(moved));
+    });
+}
+
+/// A monitor that `topology: exclusive` switched off and a reload lit is switched off again,
+/// once; a dark one is left alone.
+#[test]
+fn a_reload_switches_off_again_what_exclusive_switched_off() {
+    let name = "a_reload_switches_off_again_what_exclusive_switched_off";
+    in_child(name, &[], || {
+        let fake = FakeDisplay::new("wlroots");
+        fake.serve_by_name();
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.output_name = Some("HEADLESS-a");
+            s.heads.push(head("HEADLESS-a", 0, 0));
+            let monitor = head("DP-1", 1920, 0);
+            s.heads.push(crate::monitors::PhysicalMonitor {
+                managed: false,
+                ..monitor
+            });
+            s.undo = Some(Undo::EnableHeads {
+                heads: vec![Head {
+                    name: "DP-1".into(),
+                    mode: None,
+                    at: None,
+                }],
+            });
+        });
+        let _up = acquire(&fake, MODE, false);
+        fake.take_calls();
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        let off = |c: &Call| matches!(c, Call::DisableHead(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(off).collect();
+        assert_eq!(calls, [Call::DisableHead("DP-1".into())]);
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        assert!(!fake.take_calls().iter().any(off));
+    });
+}
+
+/// A reload that put a display back at scale 1 gets the scale the last pass read; a scale
+/// other than 1 is the config's and stays.
+#[test]
+fn a_reload_puts_back_the_scale_the_last_pass_read() {
+    let name = "a_reload_puts_back_the_scale_the_last_pass_read";
+    in_child(name, &[], || {
+        let (fake, _up) = sway_two_in_a_row();
+        let scale = |fake: &FakeDisplay, a: f64, b: f64| {
+            fake.script(|s| {
+                for h in s.heads.iter_mut() {
+                    h.scale = if h.connector == "HEADLESS-a" { a } else { b };
+                }
+            })
+        };
+        scale(&fake, 2.0, 2.0);
+        registry::arrange_all(false);
+        scale(&fake, 1.0, 1.5);
+        fake.take_calls();
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        let scaled = |c: &Call| matches!(c, Call::ScaleHeads(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(scaled).collect();
+        assert_eq!(calls, [Call::ScaleHeads(vec!["HEADLESS-a".into()])]);
+        let scales: Vec<f64> = (registry::snapshot().displays.iter())
+            .map(|d| d.scale)
+            .collect();
+        assert_eq!(scales, [2.0, 1.5]);
+    });
+}
+
+/// `/display/state` shows the scale the compositor gives a display, a scale set by hand too.
+#[test]
+fn a_pass_reads_the_scale_into_the_snapshot() {
+    let name = "a_pass_reads_the_scale_into_the_snapshot";
+    in_child(name, &[], || {
+        let (fake, _up) = two_in_a_row();
+        fake.script(|s| {
+            let b = s.heads.iter_mut().find(|h| h.connector == "Virtual-b");
+            if let Some(b) = b {
+                b.scale = 1.5;
+            }
+        });
+        registry::arrange_all(false);
+        let scales: Vec<f64> = (registry::snapshot().displays.iter())
+            .map(|d| d.scale)
+            .collect();
+        assert_eq!(scales, [1.0, 1.5]);
+    });
+}
+
+/// A place made by hand stays through a pass, and arranging afresh puts the row back.
+#[test]
+fn arranging_afresh_drops_a_place_made_by_hand() {
+    let name = "arranging_afresh_drops_a_place_made_by_hand";
+    in_child(name, &[], || {
+        let (fake, _up) = two_in_a_row();
+        fake.script(|s| {
+            let b = s.heads.iter_mut().find(|h| h.connector == "Virtual-b");
+            if let Some(b) = b {
+                (b.x, b.y) = (0, 1080);
+            }
+        });
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        registry::arrange_all(false);
+        assert!(!fake.take_calls().iter().any(moved));
+        assert_eq!(places(), [(0, 0), (0, 1080)]);
+        registry::arrange_all(true);
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(moved).collect();
+        assert_eq!(
+            calls,
+            [Call::PlaceHeads(vec![("Virtual-b".into(), 1920, 0)])]
+        );
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+    });
+}
+
+/// A device's further screen that KWin stacked on screen 0 goes where the client's monitors
+/// sit. A place made by hand afterwards stays when another device's screen arrives, and
+/// through a reconnect that finds both kept.
+#[test]
+fn a_stacked_further_screen_goes_where_the_client_has_it() {
+    let name = "a_stacked_further_screen_goes_where_the_client_has_it";
+    in_child(name, KEPT, || {
+        let screen_1 = [9; 32];
+        crate::identity::remember_screen_of(screen_1, [1; 32], 1);
+        let asks = [(0, 0), (1920, 0)].map(|(x, y)| crate::client_screens::ScreenAsk {
+            index: if x == 0 { 0 } else { 1 },
+            x,
+            y,
+            w: MODE.width,
+            h: MODE.height,
+            ..Default::default()
+        });
+        crate::client_screens::note([1; 32], &asks);
+        let fake = owned_by(1);
+        kwin_head(&fake, "Virtual-a", (0, 0));
+        let first = acquire(&fake, MODE, false);
+        let slot = crate::identity::resolve_slot(
+            Some(screen_1),
+            (MODE.width, MODE.height),
+            crate::policy::Identity::PerClient,
+        );
+        fake.script(|s| {
+            s.identity_slot = slot;
+            s.client_fp = Some(screen_1);
+        });
+        kwin_head(&fake, "Virtual-b", (0, 0));
+        let second = acquire(&fake, MODE, false);
+        assert_eq!(places(), [(0, 0), (1920, 0)]);
+        assert!(fake
+            .take_calls()
+            .contains(&Call::PlaceHeads(vec![("Virtual-b".into(), 1920, 0)])));
+
+        // The player puts screen 1 under screen 0 by hand; another device's screen arrives.
+        fake.script(|s| {
+            let b = s.heads.iter_mut().find(|h| h.connector == "Virtual-b");
+            if let Some(b) = b {
+                (b.x, b.y) = (0, 1080);
+            }
+            s.identity_slot = crate::identity::resolve_slot(
+                Some([2; 32]),
+                (MODE.width, MODE.height),
+                crate::policy::Identity::PerClient,
+            );
+            s.client_fp = Some([2; 32]);
+        });
+        kwin_head(&fake, "Virtual-c", (1920, 0));
+        let _third = acquire(&fake, MODE, false);
+        let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+        assert!(!fake.take_calls().iter().any(moved));
+        assert_eq!(places(), [(0, 0), (0, 1080), (1920, 0)]);
+
+        drop((first, second));
+        fake.script(|s| {
+            s.identity_slot = crate::identity::resolve_slot(
+                Some([1; 32]),
+                (MODE.width, MODE.height),
+                crate::policy::Identity::PerClient,
+            );
+            s.client_fp = Some([1; 32]);
+        });
+        let _first = acquire(&fake, MODE, false);
+        fake.script(|s| {
+            s.identity_slot = slot;
+            s.client_fp = Some(screen_1);
+        });
+        let _second = acquire(&fake, MODE, false);
+        assert!(!fake.take_calls().iter().any(moved));
+        assert_eq!(places(), [(0, 0), (0, 1080), (1920, 0)]);
     });
 }
 
@@ -524,6 +854,29 @@ fn a_client_cycling_modes_keeps_one_display() {
     });
 }
 
+/// A device's own kept further screen holds no place against the device: it comes back.
+#[test]
+fn a_devices_further_screen_does_not_count_against_it() {
+    in_child(
+        "a_devices_further_screen_does_not_count_against_it",
+        &[],
+        || {
+            std::fs::write(
+                pf_paths::config_dir().join("display-settings.json"),
+                br#"{"keep_alive":{"mode":"forever"},"max_displays":1}"#,
+            )
+            .unwrap();
+            crate::identity::remember_screen_of([9; 32], [1; 32], 1);
+            drop(acquire(&owned_by(1), MODE, false));
+            drop(acquire(&owned_by(9), MODE, false));
+            let (owner, _owner) = crate::admission::admit(Some([1; 32]), (2560, 1440, 60), stop());
+            assert!(matches!(owner, crate::admission::Admission::Separate));
+            let (other, _other) = crate::admission::admit(Some([2; 32]), (1920, 1080, 60), stop());
+            assert!(matches!(other, crate::admission::Admission::Reject(_)));
+        },
+    );
+}
+
 /// A pinned display holds its place against the cap with nobody streaming: a client alone on
 /// the host is refused rather than created past `max_displays`. The owner is admitted.
 #[test]
@@ -633,6 +986,30 @@ fn the_monitors_are_off_by_a_group_with_an_exclusive_display() {
                 ("kwin", lifecycle::State::Lingering { .. }),
             ]
         ));
+    });
+}
+
+/// A device's kept further screen holds a screen as that device, so the device's next session
+/// keeps the topology it wants; another device's screen still holds as its own.
+#[test]
+fn a_further_screen_holds_as_its_device() {
+    let name = "a_further_screen_holds_as_its_device";
+    in_child(name, KEPT, || {
+        use crate::policy::{first_session_rule, Topology};
+        let (first, further, other) = (owned_by(1), owned_by(9), owned_by(2));
+        crate::identity::remember_screen_of([9; 32], [1; 32], 1);
+        drop(acquire(&first, MODE, false));
+        drop(acquire(&further, MODE, false));
+        let hex = |n: u8| crate::policy::fp_hex(Some([n; 32]));
+        let holders = crate::screen_holders();
+        assert_eq!(holders, [hex(1), hex(1)]);
+        let me = hex(1);
+        let rule = first_session_rule(Topology::Exclusive, me.as_deref(), &holders, true);
+        assert_eq!(rule, None, "its own screens decide nothing");
+        drop(acquire(&other, MODE, false));
+        let holders = crate::screen_holders();
+        let rule = first_session_rule(Topology::Exclusive, me.as_deref(), &holders, true);
+        assert_eq!(rule, Some((Topology::Primary, hex(2))));
     });
 }
 
@@ -992,5 +1369,195 @@ fn a_seat_in_game_mode_keeps_only_its_own_gamescope() {
             pool().last(),
             Some(("gamescope", lifecycle::State::Lingering { .. }))
         ));
+    });
+}
+
+/// Asks for device 1's screens 0 and 1, screen 1 at `(x, y)` in screen 0's pixels.
+fn note_two(x: i32, y: i32) {
+    let asks = [(0, 0, 0), (1, x, y)].map(|(index, x, y)| crate::client_screens::ScreenAsk {
+        index,
+        x,
+        y,
+        w: MODE.width,
+        h: MODE.height,
+        ..Default::default()
+    });
+    crate::client_screens::note([1; 32], &asks);
+}
+
+/// Make the fake's next create or reuse device 1's screen `k`, under no identity slot when
+/// `shared`.
+fn serve_screen(fake: &FakeDisplay, k: u8, shared: bool) {
+    let fp = if k == 0 { [1; 32] } else { [9; 32] };
+    if k != 0 {
+        crate::identity::remember_screen_of(fp, [1; 32], k);
+    }
+    let slot = (!shared)
+        .then(|| {
+            crate::identity::resolve_slot(
+                Some(fp),
+                (MODE.width, MODE.height),
+                crate::policy::Identity::PerClient,
+            )
+        })
+        .flatten();
+    fake.script(|s| {
+        s.identity_slot = slot;
+        s.client_fp = Some(fp);
+    });
+}
+
+/// Under a shared identity no display has a slot: the client's screens are still told apart
+/// and arranged.
+#[test]
+fn a_shared_identitys_screens_are_arranged() {
+    in_child("a_shared_identitys_screens_are_arranged", &[], || {
+        note_two(0, 1080);
+        let fake = FakeDisplay::new("kwin");
+        serve_screen(&fake, 0, true);
+        kwin_head(&fake, "Virtual-punktfunk", (0, 0));
+        let _first = acquire(&fake, MODE, false);
+        serve_screen(&fake, 1, true);
+        kwin_head(&fake, "Virtual-punktfunk-s1", (1920, 0));
+        let _second = acquire(&fake, MODE, false);
+        assert!(fake.take_calls().contains(&Call::PlaceHeads(vec![(
+            "Virtual-punktfunk-s1".into(),
+            0,
+            1080
+        )])));
+        assert_eq!(places(), [(0, 0), (0, 1080)]);
+    });
+}
+
+/// The client moved a screen between two sessions: screen 0's pass finds screen 1 kept and
+/// unused, so the record waits, and screen 1 takes its new place when its session uses it.
+#[test]
+fn a_moved_screen_is_placed_when_its_session_uses_it() {
+    in_child(
+        "a_moved_screen_is_placed_when_its_session_uses_it",
+        KEPT,
+        || {
+            note_two(1920, 0);
+            let fake = FakeDisplay::new("kwin");
+            serve_screen(&fake, 0, false);
+            kwin_head(&fake, "Virtual-a", (0, 0));
+            let first = acquire(&fake, MODE, false);
+            serve_screen(&fake, 1, false);
+            kwin_head(&fake, "Virtual-b", (1920, 0));
+            let second = acquire(&fake, MODE, false);
+            assert_eq!(places(), [(0, 0), (1920, 0)]);
+            drop((first, second));
+
+            note_two(0, 1080);
+            serve_screen(&fake, 0, false);
+            let _first = acquire(&fake, MODE, false);
+            serve_screen(&fake, 1, false);
+            fake.take_calls();
+            let _second = acquire(&fake, MODE, false);
+            assert!(fake.take_calls().contains(&Call::PlaceHeads(vec![(
+                "Virtual-b".into(),
+                0,
+                1080
+            )])));
+            assert_eq!(places(), [(0, 0), (0, 1080)]);
+        },
+    );
+}
+
+/// An output that looks like ours but is no display of the pool, as the `HEADLESS-1` a
+/// headless sway starts with, is a screen on the desktop: a new display starts right of it.
+#[test]
+fn a_foreign_headless_output_is_a_screen_on_the_desktop() {
+    in_child(
+        "a_foreign_headless_output_is_a_screen_on_the_desktop",
+        &[],
+        || {
+            let fake = FakeDisplay::new("wlroots");
+            fake.script(|s| {
+                s.placing = crate::Placing::Registry;
+                s.heads.push(head("HEADLESS-1", 0, 0));
+                s.output_name = Some("HEADLESS-2");
+                s.heads.push(head("HEADLESS-2", 1920, 0));
+            });
+            let _first = acquire(&fake, MODE, false);
+            let moved = |c: &Call| matches!(c, Call::PlaceHeads(_));
+            assert!(!fake.take_calls().iter().any(moved));
+            assert_eq!(places(), [(1920, 0)]);
+        },
+    );
+}
+
+/// Hyprland, sway and niri put an output with no place of its own right of every placed one.
+/// A pass that moves one screen first holds every other output on the desktop where it is.
+#[test]
+fn a_move_holds_every_other_output_where_it_is() {
+    in_child("a_move_holds_every_other_output_where_it_is", &[], || {
+        note_two(0, 1080);
+        let fake = FakeDisplay::new("wlroots");
+        let made = |name: &'static str, x| {
+            fake.script(|s| {
+                s.output_name = Some(name);
+                s.heads.push(head(name, x, 0));
+            })
+        };
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.auto_place = true;
+            let desk = crate::monitors::PhysicalMonitor {
+                managed: false,
+                ..head("DP-1", 0, 0)
+            };
+            s.heads.push(desk);
+        });
+        serve_screen(&fake, 0, false);
+        made("HEADLESS-1", 1920);
+        let _first = acquire(&fake, MODE, false);
+        serve_screen(&fake, 1, false);
+        made("HEADLESS-2", 3840);
+        let _second = acquire(&fake, MODE, false);
+        let mut heads = Vec::new();
+        fake.script(|s| heads = s.heads.iter().map(|h| (h.x, h.y)).collect());
+        assert_eq!(heads, [(0, 0), (1920, 0), (1920, 1080)]);
+    });
+}
+
+/// A device's arrangement is recorded once the pass reads each of its screens, so a screen
+/// the pass could not read is placed when it shows. The queued pass keeps it as just made
+/// across a later pass.
+#[test]
+fn the_record_waits_for_every_screen_to_show() {
+    in_child("the_record_waits_for_every_screen_to_show", &[], || {
+        note_two(0, 1080);
+        let fake = FakeDisplay::new("wlroots");
+        fake.script(|s| s.placing = crate::Placing::Registry);
+        serve_screen(&fake, 0, false);
+        fake.script(|s| {
+            s.output_name = Some("HEADLESS-1");
+            s.heads.push(head("HEADLESS-1", 0, 0));
+        });
+        let _first = acquire(&fake, MODE, false);
+        serve_screen(&fake, 1, false);
+        fake.script(|s| s.output_name = Some("HEADLESS-2"));
+        let _second = acquire(&fake, MODE, false);
+        let (made, group) = {
+            let es = reg().entries.lock().unwrap();
+            (es[1].generation, es[1].group())
+        };
+        let device = crate::policy::fp_hex(Some([1; 32])).unwrap();
+        let recorded = || {
+            let record = crate::identity::arranged().lock().unwrap();
+            record.get("HEADLESS-1,HEADLESS-2", &device).is_some()
+        };
+        assert!(!recorded());
+        let mut vd = fake.boxed();
+        arrange_again(&mut *vd, made);
+        assert_eq!(arrange::carried(&group), Some(made));
+
+        fake.script(|s| s.heads.push(head("HEADLESS-2", 1920, 0)));
+        arrange_again(&mut *vd, made);
+        assert!(recorded());
+        let mut heads = Vec::new();
+        fake.script(|s| heads = s.heads.iter().map(|h| (h.x, h.y)).collect());
+        assert_eq!(heads, [(0, 0), (0, 1080)]);
     });
 }

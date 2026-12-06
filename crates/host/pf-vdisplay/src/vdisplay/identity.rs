@@ -438,6 +438,47 @@ pub(crate) fn slot_owner(slot: Option<u32>) -> Option<String> {
         .cloned()
 }
 
+/// The device (hex) and the client's screen index behind each further screen's identity (hex).
+/// A session's further screens carry identities derived from its device's identity, so each
+/// keeps its own slot and output name; this map tells which device each belongs to. One entry per device and screen
+/// index, rewritten on each session.
+static SCREEN_OF: Mutex<BTreeMap<String, (String, u8)>> = Mutex::new(BTreeMap::new());
+
+/// Record that identity `screen` is screen `index` of `device`.
+pub(crate) fn remember_screen_of(screen: [u8; 32], device: [u8; 32], index: u8) {
+    SCREEN_OF
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hex::encode(screen), (hex::encode(device), index));
+}
+
+/// The device (hex) behind identity `fp` (hex): the device a further screen belongs to, else
+/// `fp` itself.
+pub(crate) fn device_of(fp: Option<String>) -> Option<String> {
+    screen_of(fp).map(|(device, _)| device)
+}
+
+/// The device (hex) and screen index behind identity `fp` (hex): for a further screen, its
+/// device and index; else `fp` itself as screen 0.
+pub(crate) fn screen_of(fp: Option<String>) -> Option<(String, u8)> {
+    let fp = fp?;
+    let map = SCREEN_OF.lock().unwrap_or_else(|e| e.into_inner());
+    Some(map.get(&fp).cloned().unwrap_or((fp, 0)))
+}
+
+/// Whether the display with identity slot `slot` shows a screen of `device`, a further screen
+/// included. Never for no device: a shared or anonymous slot belongs to no device.
+pub(crate) fn belongs_to(slot: Option<u32>, device: Option<&str>) -> bool {
+    device.is_some() && slot_device(slot).as_deref() == device
+}
+
+/// The device a display with this slot belongs to: [`slot_owner`], with a further screen
+/// answered by its device. Policy and "another device holds a screen" read this; handing a
+/// kept display back reads the exact [`slot_owner`].
+pub(crate) fn slot_device(slot: Option<u32>) -> Option<String> {
+    device_of(slot_owner(slot))
+}
+
 /// Whether device `fp` may take a kept display carrying `slot`. A display with a slot goes back
 /// to the device that owns it; one with none (shared, anonymous) to whoever asks first. Every
 /// pooled backend's `accepts_kept` answers through here. Takes only the leaf owner lock.
@@ -500,17 +541,23 @@ fn live_slot_ids() -> BTreeSet<u32> {
 const SCALE_FILE: &str = "display-scale.json";
 
 /// Scale-map key: [`identity_key`], or `"shared"` for Shared/anonymous, under the device's
-/// own identity policy. `"shared"` cannot collide — identity keys are 64 hex chars.
+/// own identity policy. A shared further screen keys by its index, `"shared-s<index>"`: screen 1
+/// of every device alike. Neither collides with an identity key, which is 64 hex chars.
 pub(crate) fn scale_key(
     fp: Option<[u8; 32]>,
     mode: (u32, u32),
     default: crate::policy::Identity,
 ) -> String {
-    scale_key_for(identity_policy_for(fp, default), fp, mode)
+    let key = scale_key_for(identity_policy_for(fp, default), fp, mode);
+    match screen_of(crate::policy::fp_hex(fp)) {
+        Some((_, k)) if k != 0 && key == "shared" => format!("shared-s{k}"),
+        _ => key,
+    }
 }
 
-/// The identity axis for `fp`: the device's own overlay, else the host's, else `default`.
-/// The slot and the scale key both resolve through here, so they cannot disagree.
+/// The identity axis for `fp`: its device's own overlay (a further screen's device), else the
+/// host's, else `default`. The slot and the scale key both resolve through here, so they
+/// cannot disagree.
 fn identity_policy_for(
     fp: Option<[u8; 32]>,
     default: crate::policy::Identity,
@@ -518,7 +565,7 @@ fn identity_policy_for(
     crate::policy::prefs()
         .configured()
         .map(|p| {
-            p.effective_for(crate::policy::fp_hex(fp).as_deref())
+            p.effective_for(device_of(crate::policy::fp_hex(fp)).as_deref())
                 .identity
         })
         .unwrap_or(default)
@@ -628,9 +675,114 @@ pub(crate) fn scales() -> &'static Mutex<ScaleMap> {
     MAP.get_or_init(|| Mutex::new(ScaleMap::load()))
 }
 
+#[cfg(target_os = "linux")]
+const ARRANGED_FILE: &str = "display-arrangement.json";
+
+/// Each set of outputs and device → the client arrangement
+/// ([`crate::arrangement::arrangement_key`]) the host last arranged that set from. KWin brings
+/// a set's arrangement back when the set comes back; while the device's arrangement still
+/// matches, the host keeps what KWin brought back, a by-hand one included.
+#[cfg(target_os = "linux")]
+pub(crate) struct ArrangedMap {
+    path: PathBuf,
+    map: BTreeMap<String, String>,
+}
+
+#[cfg(target_os = "linux")]
+impl ArrangedMap {
+    /// Empty on first run, and when the file is not a map of strings or the OS refused it.
+    fn load_from(path: PathBuf) -> Self {
+        let map = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                tracing::warn!(path = %path.display(), error = %e,
+                    "display-arrangement.json is not a map — every display group is arranged anew");
+                BTreeMap::new()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e,
+                    "display-arrangement.json unreadable — every display group is arranged anew");
+                BTreeMap::new()
+            }
+        };
+        Self { path, map }
+    }
+
+    /// The arrangement `device` last had on the set of outputs named `set` (sorted, joined).
+    /// For a set it never had, its newest anywhere: KWin places a new set's outputs as the
+    /// stored set holding most of them had them.
+    pub(crate) fn get(&self, set: &str, device: &str) -> Option<&str> {
+        let of = |set: &str| self.map.get(&format!("{set}|{device}")).map(String::as_str);
+        of(set).or_else(|| of(""))
+    }
+
+    /// Whether `device` has a record for exactly the set of outputs named `set`.
+    pub(crate) fn exact(&self, set: &str, device: &str) -> bool {
+        !set.is_empty() && self.map.contains_key(&format!("{set}|{device}"))
+    }
+
+    pub(crate) fn set(&mut self, set: &str, device: &str, arrangement: &str) {
+        if set.is_empty() {
+            return;
+        }
+        let keys = [format!("{set}|{device}"), format!("|{device}")];
+        let fresh = |map: &BTreeMap<String, String>| {
+            keys.iter()
+                .all(|k| map.get(k).map(String::as_str) == Some(arrangement))
+        };
+        if fresh(&self.map) {
+            return;
+        }
+        for key in &keys {
+            self.map.insert(key.clone(), arrangement.to_string());
+        }
+        let Ok(bytes) = serde_json::to_vec_pretty(&self.map) else {
+            return;
+        };
+        write_private(&self.path, &bytes, "the display arrangement record");
+    }
+}
+
+/// Process-wide arrangement record, loaded once. The Linux registry reads and writes it.
+#[cfg(target_os = "linux")]
+pub(crate) fn arranged() -> &'static Mutex<ArrangedMap> {
+    static MAP: OnceLock<Mutex<ArrangedMap>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        Mutex::new(ArrangedMap::load_from(
+            pf_paths::config_dir().join(ARRANGED_FILE),
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_arrangement_record_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pf-arranged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut map = ArrangedMap::load_from(dir.join(ARRANGED_FILE));
+        assert_eq!(map.get("A,B", "aa"), None);
+        map.set("A,B", "aa", "0:0,0,2560x1440");
+        let mut again = ArrangedMap::load_from(dir.join(ARRANGED_FILE));
+        assert_eq!(again.get("A,B", "aa"), Some("0:0,0,2560x1440"));
+        assert_eq!(
+            again.get("A", "aa"),
+            Some("0:0,0,2560x1440"),
+            "a new set: the newest"
+        );
+        again.set("A", "aa", "0:0,0,1920x1080");
+        assert_eq!(
+            again.get("A,B", "aa"),
+            Some("0:0,0,2560x1440"),
+            "each set keeps its own"
+        );
+        assert_eq!(again.get("C", "aa"), Some("0:0,0,1920x1080"));
+        assert_eq!(again.get("A", "bb"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn fp(n: u8) -> [u8; 32] {
         let mut f = [0u8; 32];
@@ -1030,6 +1182,43 @@ mod tests {
                     key,
                     scale_key_for(crate::policy::Identity::PerClient, Some(fp), (1920, 1080))
                 );
+            },
+        );
+    }
+
+    /// A further screen follows its device's own identity overlay and counts as a display of
+    /// its device. Under a shared identity it keeps a scale of its own, by its index.
+    #[test]
+    fn a_further_screen_follows_its_device() {
+        crate::fake::in_child(
+            module_path!(),
+            "a_further_screen_follows_its_device",
+            &[],
+            || {
+                let hex = crate::policy::fp_hex(Some(fp(7))).unwrap();
+                let doc = format!(
+                    r#"{{"identity":"shared","clients":{{"{hex}":{{"identity":"per-client"}}}}}}"#
+                );
+                std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
+                remember_screen_of(fp(9), fp(7), 1);
+                remember_screen_of(fp(5), fp(4), 2);
+                let shared = crate::policy::Identity::Shared;
+                let mode = (1920, 1080);
+                let slot = resolve_slot(Some(fp(9)), mode, shared);
+                assert!(slot.is_some());
+                assert!(belongs_to(slot, Some(hex.as_str())));
+                assert!(!belongs_to(
+                    slot,
+                    crate::policy::fp_hex(Some(fp(4))).as_deref()
+                ));
+                assert!(!belongs_to(None, None));
+                assert_eq!(
+                    scale_key(Some(fp(9)), mode, shared),
+                    identity_key(fp(9), mode, false)
+                );
+                assert_eq!(resolve_slot(Some(fp(5)), mode, shared), None);
+                assert_eq!(scale_key(Some(fp(5)), mode, shared), "shared-s2");
+                assert_eq!(scale_key(Some(fp(4)), mode, shared), "shared");
             },
         );
     }

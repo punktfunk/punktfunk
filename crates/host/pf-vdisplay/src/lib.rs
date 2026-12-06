@@ -46,7 +46,7 @@ pub(crate) mod backend;
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 pub use backend::{
-    DisplayOwnership, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
+    DisplayOwnership, Placing, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
 };
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
@@ -807,7 +807,7 @@ mod mirror;
 #[path = "vdisplay/macos.rs"]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{creates_displays, display_hdr, hdr_displays};
+pub use macos::{creates_displays, display_hdr, hdr_displays, place_further};
 
 // The private CoreGraphics classes behind a macOS virtual display, and nothing else.
 #[cfg(target_os = "macos")]
@@ -831,6 +831,17 @@ pub mod registry;
 #[path = "vdisplay/layout.rs"]
 pub(crate) mod layout;
 pub use layout::desktop_extent;
+
+// A client's screens on the desktop as its monitors sit. The Windows manager, the Linux
+// registry and the macOS backend place a session's further screens with it.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[path = "vdisplay/client_screens.rs"]
+pub mod client_screens;
+
+// One arrangement pass over a Linux desktop's group of displays.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "vdisplay/arrangement.rs"]
+pub(crate) mod arrangement;
 
 // The scale that fits a client's screen. Only the Linux backends call it; its tests run anywhere.
 #[cfg(any(target_os = "linux", test))]
@@ -886,31 +897,41 @@ pub(crate) fn create_topology(
     carried.unwrap_or_else(|| effective_topology(client))
 }
 
+/// The device (fingerprint hex) a display with identity slot `slot` belongs to, a further
+/// screen's answered by its device. `None` for a shared or anonymous slot.
+pub fn slot_device(slot: Option<u32>) -> Option<String> {
+    identity::slot_device(slot)
+}
+
 /// The devices (fingerprint hex) holding a live or kept screen on this host or mirroring one
-/// of its monitors, for [`policy::first_session_rule`]. `None` is one whose device is not
-/// known: a shared identity slot, or a session that named no device.
+/// of its monitors, for [`policy::first_session_rule`]. A further screen counts as a screen of
+/// its device. `None` stands for a screen whose device is not known: a shared identity slot, or
+/// a session that named no device.
 pub fn screen_holders() -> Vec<Option<String>> {
     registry::snapshot()
         .displays
         .into_iter()
-        .map(|d| identity::slot_owner(d.identity_slot))
+        .map(|d| identity::slot_device(d.identity_slot))
         .chain(streamed_monitors().into_iter().map(|(_, device)| device))
         .collect()
 }
 
 /// The devices (fingerprint hex) whose screen here, live or kept, sits in a group that keeps the
-/// host's monitors off: one of its members was made `exclusive`. `None` is a device not known.
-/// Linux reads the pool, Windows the group its first monitor isolated.
+/// host's monitors off: one of its members was made `exclusive`. A further screen counts as its
+/// device's; `None` is a device not known. Linux reads the pool, Windows the group its first
+/// monitor isolated.
 pub fn monitors_off_by() -> Vec<Option<String>> {
     #[cfg(target_os = "linux")]
     {
         let slots = registry::dark_slots().into_iter();
-        slots.map(identity::slot_owner).collect()
+        slots.map(identity::slot_device).collect()
     }
     #[cfg(target_os = "windows")]
     {
         let devices = manager::dark_devices().into_iter();
-        devices.map(policy::fp_hex).collect()
+        devices
+            .map(|d| identity::device_of(policy::fp_hex(d)))
+            .collect()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Vec::new()
@@ -1157,6 +1178,13 @@ mod output_mgmt;
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/wl_pump.rs"]
 mod wl_pump;
+
+/// A plain wlr-screencopy copy that makes the compositor render one output once.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/render_request.rs"]
+mod render_request;
+#[cfg(target_os = "linux")]
+pub use render_request::{renders_on_request, request_render};
 
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/kwin/mod.rs"]

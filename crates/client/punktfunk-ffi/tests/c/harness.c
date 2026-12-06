@@ -37,7 +37,7 @@ int main(void) {
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 224u : 160u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 232u : 164u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -51,8 +51,10 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, host_screen) != (sizeof(void *) == 8 ? 208u : 148u)
         || offsetof(PunktfunkConnectOpts, refresh_mhz) != (sizeof(void *) == 8 ? 216u : 152u)
         || offsetof(PunktfunkConnectOpts, display_width_mm) != (sizeof(void *) == 8 ? 220u : 156u)
+        || offsetof(PunktfunkConnectOpts, screen_areas) != (sizeof(void *) == 8 ? 224u : 160u)
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
-        || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u) {
+        || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u
+        || sizeof(PunktfunkScreenArea) != 20u) {
         fprintf(stderr, "FAIL: PunktfunkConnectOpts is %zu bytes, video_fit at %zu, delivery_flags at %zu, profile_id at %zu, pyrowave_bpp_x100 at %zu, on_pending at %zu, screens at %zu, unlock at %zu, view_width at %zu, screen_views at %zu, host_screen at %zu, refresh_mhz at %zu, display_width_mm at %zu; PunktfunkScreen is %zu, PunktfunkProfileUnlock %zu\n",
                 sizeof(PunktfunkConnectOpts), offsetof(PunktfunkConnectOpts, video_fit),
                 offsetof(PunktfunkConnectOpts, delivery_flags),
@@ -66,6 +68,12 @@ int main(void) {
                 offsetof(PunktfunkConnectOpts, refresh_mhz),
                 offsetof(PunktfunkConnectOpts, display_width_mm),
                 sizeof(PunktfunkScreen), sizeof(PunktfunkProfileUnlock));
+        return 1;
+    }
+    /* A null connection is a status for the screens-with-areas ask. */
+    if (punktfunk_connection_request_screens_areas(NULL, NULL, NULL, NULL, 0)
+        != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: punktfunk_connection_request_screens_areas on a null connection\n");
         return 1;
     }
     /* A null connection is a status for the mode-and-view ask too. */

@@ -26,7 +26,7 @@ use std::io::BufRead;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -146,23 +146,88 @@ pub struct HyprlandDisplay {
     client_hdr: Option<pf_frame::HdrMeta>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
-    /// The last `create`'s head and its rule, which [`apply_position`] re-issues at a place.
-    ///
-    /// [`apply_position`]: VirtualDisplay::apply_position
-    placed: Option<Placed>,
 }
 
-/// One head's monitor rule: name, mode, scale, colour, and the place a reload re-applies.
-struct Placed {
-    name: String,
+/// One streamed head's monitor rule, which a config reload and a move re-issue.
+#[derive(Clone, Copy)]
+struct Rule {
     mode: Mode,
     scale: f64,
     colour: Option<HdrRule>,
-    at: Position,
+    /// `None` lets Hyprland place it (`auto`).
+    at: Option<(i32, i32)>,
 }
 
-/// Where a head sits on the desktop; `None` lets Hyprland place it (`auto`).
-type Position = std::sync::Arc<std::sync::Mutex<Option<(i32, i32)>>>;
+/// Each streamed head's rule by head name. The head's keepalive holds the rule, so an entry
+/// lives as long as its head.
+static RULES: Mutex<std::collections::BTreeMap<String, Weak<Mutex<Rule>>>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// The player's monitors held at their places while a head of ours lives: each head's
+/// keepalive holds the slot.
+static HELD: Mutex<Weak<Mutex<Option<crate::output_mgmt::Hold>>>> = Mutex::new(Weak::new());
+
+/// End the hold on `name` alone: a held monitor is held lit, so it cannot be switched off while
+/// held. The rest are held again where they were.
+fn release_hold_of(name: &str) {
+    let Some(slot) = HELD.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else {
+        return;
+    };
+    let mut hold = slot.lock().unwrap_or_else(|e| e.into_inner());
+    // A hold made again leaves the monitors free for a moment: only a held name ends it.
+    if !(hold.as_ref()).is_some_and(|h| h.at.iter().any(|(n, ..)| n == name)) {
+        return;
+    }
+    let Some(old) = hold.take() else {
+        return;
+    };
+    let rest: Vec<(String, i32, i32)> = (old.at.iter())
+        .filter(|(n, ..)| n != name)
+        .cloned()
+        .collect();
+    // Hyprland takes the first client's held place, so the old hold ends first.
+    drop(old);
+    if !rest.is_empty() {
+        match crate::output_mgmt::hold(&rest) {
+            Ok(h) => *hold = Some(h),
+            Err(e) => tracing::warn!(
+                error = %format!("{e:#}"),
+                "hyprland: the player's other monitors not held again"
+            ),
+        }
+    }
+}
+
+fn held() -> Arc<Mutex<Option<crate::output_mgmt::Hold>>> {
+    let mut slot = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    slot.upgrade().unwrap_or_else(|| {
+        let fresh = Arc::new(Mutex::new(None));
+        *slot = Arc::downgrade(&fresh);
+        fresh
+    })
+}
+
+/// Our heads' moves, then the lit monitors of the player's to hold. A name that looks like
+/// ours with no rule is an error; anything else is left alone.
+type Split = (Vec<(String, i32, i32)>, Vec<(String, i32, i32)>);
+
+fn split_moves(
+    moves: &[(String, i32, i32)],
+    ours: impl Fn(&str) -> bool,
+    lit: impl Fn(&str) -> bool,
+) -> Result<Split> {
+    let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+    for m in moves {
+        if ours(&m.0) {
+            mine.push(m.clone());
+        } else if is_managed_output(&m.0) {
+            bail!("move head {}: not one of ours", m.0);
+        } else if lit(&m.0) {
+            theirs.push(m.clone());
+        }
+    }
+    Ok((mine, theirs))
+}
 
 impl Drop for HyprlandDisplay {
     fn drop(&mut self) {
@@ -184,7 +249,6 @@ impl HyprlandDisplay {
             hdr: false,
             client_hdr: None,
             display_mm: None,
-            placed: None,
         })
     }
 
@@ -240,14 +304,68 @@ pub fn probe() -> Result<()> {
 }
 
 impl VirtualDisplay for HyprlandDisplay {
-    /// Re-issue the last head's rule at `(x, y)`; a config reload keeps the place.
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(p) = self.placed.as_ref() else {
-            return;
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    /// Re-issue each head's rule at its place, at the scale the head shows now: a scale set by
+    /// hand since the create stays. A config reload keeps both. Hyprland puts a monitor on
+    /// `auto` right of every placed one, so a lit monitor of the player's is held at its place
+    /// first, its own rule otherwise kept.
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        let held = held();
+        let mut hold = held.lock().unwrap_or_else(|e| e.into_inner());
+        let live = list_monitors().unwrap_or_default();
+        let rule_of = |name: &str| {
+            (RULES.lock().unwrap_or_else(|e| e.into_inner()))
+                .get(name)
+                .and_then(Weak::upgrade)
         };
-        *p.at.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
-        if let Err(e) = set_monitor_rule(&p.name, p.mode, p.scale, p.colour, Some((x, y))) {
-            tracing::warn!(output = %p.name, x, y, error = %format!("{e:#}"), "hyprland: head did not move");
+        let lit = |name: &str| live.iter().any(|h| h.connector == name && h.enabled);
+        let (mine, theirs) = split_moves(moves, |n| rule_of(n).is_some(), lit)?;
+        if !theirs.is_empty() && hold.as_ref().is_none_or(|h| h.at != theirs || !h.alive()) {
+            // Hyprland takes the first client's held place, so the old hold ends first. Without
+            // a hold the player's monitors may move, and our screens are placed all the same.
+            *hold = None;
+            match crate::output_mgmt::hold(&theirs) {
+                Ok(h) => *hold = Some(h),
+                Err(e) => tracing::warn!(
+                    error = %format!("{e:#}"),
+                    "hyprland: the player's monitors not held while ours are placed"
+                ),
+            }
+        }
+        for (name, x, y) in &mine {
+            let Some(rule) = rule_of(name) else {
+                continue;
+            };
+            let r = {
+                let mut r = rule.lock().unwrap_or_else(|e| e.into_inner());
+                let shown = live.iter().find(|h| h.connector == *name).map(|h| h.scale);
+                r.scale = kept_scale(r.scale, shown);
+                r.at = Some((*x, *y));
+                *r
+            };
+            set_monitor_rule(name, r.mode, r.scale, r.colour, r.at)?;
+        }
+        Ok(())
+    }
+
+    /// A config reload re-issues each rule at the place a pass left its head, not at `auto`.
+    fn note_places(&mut self, places: &[(String, i32, i32)]) {
+        let rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, x, y) in places {
+            if let Some(rule) = rules.get(name).and_then(Weak::upgrade) {
+                rule.lock().unwrap_or_else(|e| e.into_inner()).at = Some((*x, *y));
+            }
+        }
+    }
+
+    /// The player's monitors are theirs again once nothing streams: the hold ends.
+    fn group_idle(&mut self) {
+        let slot = HELD.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        if let Some(slot) = slot {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
     }
 
@@ -259,6 +377,10 @@ impl VirtualDisplay for HyprlandDisplay {
         self.client_fp = fingerprint;
         let default = crate::policy::Identity::Shared;
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
+    }
+
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
     }
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
@@ -312,6 +434,16 @@ impl VirtualDisplay for HyprlandDisplay {
         self.hw_cursor
     }
 
+    fn start_scale(&self, (width, height): (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        let mode = Mode {
+            width,
+            height,
+            refresh_hz: 0,
+            refresh_mhz: 0,
+        };
+        clean_scale(crate::panel_scale::for_panel((width, height), mm), mode)
+    }
+
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
         self.display_mm = mm;
     }
@@ -341,6 +473,31 @@ impl VirtualDisplay for HyprlandDisplay {
 
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         list_monitors()
+    }
+
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        release_hold_of(name);
+        disable_head(name)
+    }
+
+    /// A reload put a head at scale 1 before its own watcher re-issued its rule: the rule takes
+    /// the recorded scale again, so a later pass does not read 1 as a scale set by hand.
+    fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
+        for (name, scale) in scales {
+            let rule = (RULES.lock().unwrap_or_else(|e| e.into_inner()))
+                .get(name)
+                .and_then(Weak::upgrade);
+            let Some(rule) = rule else {
+                continue;
+            };
+            let r = {
+                let mut r = rule.lock().unwrap_or_else(|e| e.into_inner());
+                r.scale = *scale;
+                *r
+            };
+            set_monitor_rule(name, r.mode, r.scale, r.colour, r.at)?;
+        }
+        Ok(())
     }
 
     /// Heads come back through `hyprctl reload`, run only when one is disabled, then out of
@@ -425,17 +582,21 @@ impl VirtualDisplay for HyprlandDisplay {
         if let Some(prev) = self.replace_output(&name) {
             adopt_active_workspace(&prev, &name);
         }
-        let at = Position::default();
-        self.placed = Some(Placed {
-            name: name.clone(),
+        let rule = Arc::new(Mutex::new(Rule {
             mode,
             scale,
             colour,
-            at: at.clone(),
-        });
+            at: None,
+        }));
+        let mut rules = RULES.lock().unwrap_or_else(|e| e.into_inner());
+        rules.retain(|_, r| r.strong_count() > 0);
+        rules.insert(name.clone(), Arc::downgrade(&rule));
+        drop(rules);
         let keepalive = OutputKeepalive {
-            _reload: watch_config_reloads(name.clone(), mode, scale, colour, at),
+            _reload: watch_config_reloads(name.clone(), rule.clone()),
+            _rule: rule,
             _output: output,
+            _held: held(),
         };
         Ok(VirtualOutput {
             node_id: 0,
@@ -465,7 +626,11 @@ struct OutputKeepalive {
     /// First so the watcher is gone before the output is removed — it must
     /// never re-apply a rule onto a head this teardown deletes.
     _reload: Option<ReloadWatcher>,
+    /// The rule [`RULES`] points at: the entry lives as long as this does.
+    _rule: Arc<Mutex<Rule>>,
     _output: OutputGuard,
+    /// Last: the player's monitors stay held until the output is gone.
+    _held: Arc<Mutex<Option<crate::output_mgmt::Hold>>>,
 }
 
 /// Reads the event socket: puts the streamed head's monitor rule and the tablet pin
@@ -478,16 +643,9 @@ struct OutputKeepalive {
 /// socket, so the window list rides this reader rather than opening a second.
 ///
 /// The head's own rule only: mode, scale, colour and place. A reload also undoes
-/// `topology: exclusive` head disables, but re-disabling them here races teardown's
-/// [`restore_heads`] (`hyprctl reload` to re-light): the watcher and that restore do not
-/// share a lifetime.
-fn watch_config_reloads(
-    name: String,
-    mode: Mode,
-    scale: f64,
-    colour: Option<HdrRule>,
-    at: Position,
-) -> Option<ReloadWatcher> {
+/// `topology: exclusive` head disables; the registry switches those off again, never once
+/// teardown's [`restore_heads`] has started to light them.
+fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWatcher> {
     let path = event_socket_path()?;
     let sock = match UnixStream::connect(&path) {
         Ok(s) => s,
@@ -524,12 +682,12 @@ fn watch_config_reloads(
                 continue;
             }
             repin_tablet();
+            let r = *rule.lock().unwrap_or_else(|e| e.into_inner());
             tracing::info!(
-                output = %name, w = mode.width, h = mode.height,
+                output = %name, w = r.mode.width, h = r.mode.height,
                 "hyprland: config reloaded — re-applying the streamed head's monitor rule"
             );
-            let place = *at.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = set_monitor_rule(&name, mode, scale, colour, place) {
+            if let Err(e) = set_monitor_rule(&name, r.mode, r.scale, r.colour, r.at) {
                 // Errors only when the head has no framebuffer — gone after a
                 // reload (teardown, or compositor restart). Stop.
                 tracing::warn!(
@@ -539,6 +697,7 @@ fn watch_config_reloads(
                 );
                 return;
             }
+            crate::registry::reloaded("hyprland");
         }
     });
     Some(ReloadWatcher(stopper))
@@ -619,8 +778,8 @@ pub(crate) fn window_gen() -> Option<u64> {
 /// New windows open on the focused monitor's active workspace, and
 /// `output create headless` does not focus what it creates. The client's
 /// pointer is confined to the streamed output, so focus-follows-mouse cannot
-/// reach it. An unfocused headless output stays empty, empty produces no
-/// damage, and no damage means no PipeWire frames.
+/// reach it. The first frame does not depend on focus: the capture asks
+/// Hyprland to render the output while that frame is late.
 ///
 /// Classic `hyprctl dispatch focusmonitor <name>` for hyprlang. Under the Lua
 /// config manager `dispatch` is `hl.dispatch(...)`, so those bare words die
@@ -638,9 +797,8 @@ pub(crate) fn focus_output(name: &str) {
         None => tracing::info!(output = %name, "focused the streamed headless output"),
         Some(why) => tracing::warn!(
             output = %name, error = %why,
-            "could not focus the streamed headless output — apps this session launches may open on \
-             a physical monitor instead of on the stream, and an unfocused headless output can \
-             produce no frames at all"
+            "streamed headless output not focused: apps this session launches may open on a \
+             physical monitor instead of on the stream"
         ),
     }
 }
@@ -1154,7 +1312,10 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         list_monitors(),
         ours,
         &keep,
-        disable_head,
+        |name| {
+            release_hold_of(name);
+            disable_head(name)
+        },
         focus_output,
         |plan| pending.push(journal::push_heads("hyprland", plan)),
     );
@@ -1377,23 +1538,29 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                 "",
                 &connector,
             );
+            let scale = printed_scale(m.get("scale").and_then(|v| v.as_f64()));
+            let (width, height) = (num("width").max(0) as u32, num("height").max(0) as u32);
+            // `width` and `height` are the mode's; an odd transform turns the head a quarter.
+            let side = |px: u32| (f64::from(px) / scale).round() as i32;
+            let extent = if num("transform") % 2 == 1 {
+                (side(height), side(width))
+            } else {
+                (side(width), side(height))
+            };
             Some(crate::monitors::PhysicalMonitor {
                 connector,
                 description,
-                width: num("width").max(0) as u32,
-                height: num("height").max(0) as u32,
+                width,
+                height,
                 // `refreshRate` is Hz as a float; we store millihertz.
                 refresh_mhz: (m.get("refreshRate").and_then(|v| v.as_f64()).unwrap_or(0.0) * 1000.0)
                     as u32,
                 x: num("x") as i32,
                 y: num("y") as i32,
-                scale: m
-                    .get("scale")
-                    .and_then(|v| v.as_f64())
-                    .filter(|s| *s > 0.0)
-                    .unwrap_or(1.0),
+                scale,
                 primary: m.get("focused").and_then(|v| v.as_bool()).unwrap_or(false),
                 enabled: !m.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false),
+                extent: Some(extent),
                 // Ours by shape ([`is_managed_output`]), not by prefix alone, so a
                 // user's `PF-office` stays theirs.
                 managed: m
@@ -1405,6 +1572,20 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         .collect();
     out.sort_by_key(|m| (m.x, m.y, m.connector.clone()));
     Ok(out)
+}
+
+/// The scale to re-issue a head's rule at: `shown`, the scale the head shows now, when the
+/// player changed it since the rule set `rule`. A scale within 0.01 is the rule's, rounded.
+fn kept_scale(rule: f64, shown: Option<f64>) -> f64 {
+    shown.filter(|s| (s - rule).abs() > 0.01).unwrap_or(rule)
+}
+
+/// The scale `hyprctl` printed, as Hyprland holds it: a whole number of 120ths. Some releases
+/// print two decimals, so a 5/3 scale reads 1.67 and a 2560-pixel side 1533 wide.
+fn printed_scale(printed: Option<f64>) -> f64 {
+    printed
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(1.0, |s| (s * 120.0).round() / 120.0)
 }
 
 /// Run a `hyprctl` dispatch (`output …`, `keyword …`, `eval …`) that reports
@@ -1903,6 +2084,25 @@ fn restart_xdph() {
 
 #[cfg(test)]
 mod tests {
+    /// A pass's list splits into our heads' rules and the player's lit monitors to hold. A
+    /// switched-off monitor is neither, and a name that looks like ours with no rule fails.
+    #[test]
+    fn a_pass_holds_the_players_lit_monitors_and_moves_ours() {
+        let at = |n: &str, x: i32| (n.to_string(), x, 0);
+        let moves = [
+            at("DP-1", 0),
+            at("PF-5", 2560),
+            at("HDMI-A-1", 5120),
+            at("PF-6", 0),
+        ];
+        let ours = |n: &str| n == "PF-5" || n == "PF-6";
+        let lit = |n: &str| n == "DP-1";
+        let (mine, theirs) = super::split_moves(&moves, ours, lit).unwrap();
+        assert_eq!(mine, [at("PF-5", 2560), at("PF-6", 0)]);
+        assert_eq!(theirs, [at("DP-1", 0)]);
+        assert!(super::split_moves(&[at("PF-9", 0)], ours, lit).is_err());
+    }
+
     /// The slot the registry keys owner reuse and the budget on comes from the identity map
     /// here as on KWin: peeked at `set_client_identity`, none for a device with no identity.
     #[test]
@@ -2300,6 +2500,7 @@ mod tests {
             enabled,
             // Real `list_monitors` derives this with `is_managed_output`;
             // mirror it so the fixture cannot drift from the backend's rule.
+            extent: None,
             managed: is_managed_output(connector),
         }
     }
@@ -2595,6 +2796,25 @@ mod tests {
         assert_eq!(clean_scale(Some(1.5), at(1366, 768)), 1.0);
         // 250/120 divides 850 on paper, but 850 / (250.0 / 120.0) is 407.99999999999994.
         assert_eq!(clean_scale(Some(2.25), at(850, 600)), 2.0);
+    }
+
+    /// A move keeps a scale the player set by hand, and the rule's own when the head shows it.
+    #[test]
+    fn a_move_keeps_the_scale_the_head_shows() {
+        let fitted = 200.0 / 120.0;
+        assert_eq!(kept_scale(fitted, Some(printed_scale(Some(1.67)))), fitted);
+        assert_eq!(kept_scale(fitted, Some(1.0)), 1.0);
+        assert_eq!(kept_scale(1.5, None), 1.5);
+    }
+
+    /// A scale printed to two decimals or as a float reads as the 120ths Hyprland holds.
+    #[test]
+    fn a_printed_scale_reads_as_hyprland_holds_it() {
+        for (printed, side) in [(1.67, 1536.0), (1.33, 1920.0), (1.3333334, 1920.0)] {
+            assert_eq!((2560.0 / printed_scale(Some(printed))).round(), side);
+        }
+        assert_eq!(printed_scale(Some(0.0)), 1.0);
+        assert_eq!(printed_scale(None), 1.0);
     }
 
     #[test]

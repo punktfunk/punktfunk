@@ -6,17 +6,19 @@ use super::events::finger_to_frame;
 use super::*;
 use crate::touch::Abs;
 use pf_client_core::session::ScreenDecode;
-use punktfunk_core::quic::v2::msg::{Screen, SCREENS_MAX};
+use punktfunk_core::quic::v2::msg::{Screen, ScreenArea, SCREENS_MAX};
 use sdl3::rect::Rect;
 use sdl3::video::{Display, Window};
 
 /// The client's monitors as the stream's screens: the window's display first at `mode`, each
-/// other at its own native mode, scaled as [`scaled_ask`] says. Empty when SDL cannot say.
+/// other at its own native mode, scaled as [`scaled_ask`] says, with where it sits and its
+/// picture's size on its panel at `fit`. Empty when SDL cannot say.
 pub(super) fn client_screens(
     video: &sdl3::VideoSubsystem,
     window: &Window,
     mode: Mode,
     (render_scale, max_dim): (f64, u32),
+    fit: punktfunk_core::video_fit::VideoFit,
 ) -> Vec<(Screen, Display)> {
     let (Ok(first), Ok(displays)) = (window.get_display(), video.displays()) else {
         return Vec::new();
@@ -43,6 +45,11 @@ pub(super) fn client_screens(
         let native = native_mode(m.w, m.h, m.pixel_density, m.refresh_rate);
         let (own, view) = scaled_ask(native, render_scale, max_dim);
         let (x, y) = offset_px(origin, bounds, mode, own);
+        // The screen's window covers its whole display.
+        let full = (native.width, native.height);
+        let panel_mm = super::display_panel_mm(&d).and_then(|panel| {
+            crate::display_size::picture_mm((own.width, own.height), full, full, panel, fit, false)
+        });
         out.push((
             Screen {
                 index: out.len() as u8,
@@ -51,6 +58,8 @@ pub(super) fn client_screens(
                 y,
                 primary: primary == Some(d),
                 view,
+                area: Some(area_px(origin, bounds, mode)),
+                panel_mm,
                 ..Default::default()
             },
             d,
@@ -94,6 +103,21 @@ fn offset_px(origin: Rect, at: Rect, mode: Mode, own: Mode) -> (i32, i32) {
         px(at.y() - origin.y(), mode.height, origin.height())
     };
     (x, y)
+}
+
+/// `at`'s rect from `origin`, both in desktop coordinates, in the pixels of `mode` shown on
+/// `origin`: both edges, where [`offset_px`] gives the near one.
+fn area_px(origin: Rect, at: Rect, mode: Mode) -> ScreenArea {
+    let px = |d: i32, pixels: u32, span: u32| {
+        (i64::from(d) * i64::from(pixels) / i64::from(span.max(1))) as i32
+    };
+    let side = |d: i32, pixels: u32, span: u32| px(d, pixels, span).max(0) as u32;
+    ScreenArea {
+        x: px(at.x() - origin.x(), mode.width, origin.width()),
+        y: px(at.y() - origin.y(), mode.height, origin.height()),
+        width: side(at.width() as i32, mode.width, origin.width()),
+        height: side(at.height() as i32, mode.height, origin.height()),
+    }
 }
 
 /// What a present did with a screen's picture; a busy one comes back owned.
@@ -592,7 +616,8 @@ impl Shell {
             return;
         };
         let scale = (self.opts.render_scale, self.opts.render_scale_max_dim);
-        let planned = client_screens(&self.sdl_video, &self.window, connector.mode(), scale);
+        let fit = self.opts.video_fit;
+        let planned = client_screens(&self.sdl_video, &self.window, connector.mode(), scale, fit);
         let ask = st.screens.plan(&planned, connector.screen_layout().0);
         tracing::info!(
             screens = ask.len(),
@@ -626,7 +651,13 @@ impl Shell {
             return Vec::new();
         }
         let scale = (self.opts.render_scale, self.opts.render_scale_max_dim);
-        let planned = client_screens(&self.sdl_video, &self.window, mode, scale);
+        let planned = client_screens(
+            &self.sdl_video,
+            &self.window,
+            mode,
+            scale,
+            self.opts.video_fit,
+        );
         if planned.len() < 2 {
             return Vec::new();
         }
@@ -671,6 +702,30 @@ mod tests {
                 fhd
             ),
             (-1920, 0)
+        );
+    }
+
+    /// A monitor's area gives both edges in the first picture's pixels: right of, left of and
+    /// above a HiDPI first monitor.
+    #[test]
+    fn a_monitors_area_gives_both_edges() {
+        let first = Rect::new(0, 0, 2560, 1440);
+        let hidpi = Mode {
+            width: 5120,
+            height: 2880,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let rect = |a: ScreenArea| (a.x, a.y, a.width, a.height);
+        let area = |at: Rect| rect(area_px(first, at, hidpi));
+        assert_eq!(area(Rect::new(2560, 0, 1920, 1080)), (5120, 0, 3840, 2160));
+        assert_eq!(
+            area(Rect::new(-1920, 360, 1920, 1080)),
+            (-3840, 720, 3840, 2160)
+        );
+        assert_eq!(
+            area(Rect::new(0, -1080, 1920, 1080)),
+            (0, -2160, 3840, 2160)
         );
     }
 

@@ -746,6 +746,7 @@ mod tests {
             scale: 1.0,
             primary: false,
             enabled,
+            extent: None,
             managed,
         }
     }

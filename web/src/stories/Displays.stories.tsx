@@ -31,6 +31,7 @@ const disp = (over: Partial<ApiDisplayInfo>): ApiDisplayInfo => ({
 	display_index: 0,
 	group: 0,
 	mode: "3840x2160@120",
+	scale: 1,
 	sessions: 1,
 	slot: 1,
 	state: "active",

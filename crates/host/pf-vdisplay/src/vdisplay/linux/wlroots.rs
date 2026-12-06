@@ -96,8 +96,6 @@ pub struct WlrootsDisplay {
     pending_undo: Vec<u64>,
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
-    /// The last `create`'s head, which [`apply_position`](VirtualDisplay::apply_position) moves.
-    last_output: Option<String>,
     /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
     display_mm: Option<(u16, u16)>,
 }
@@ -121,6 +119,77 @@ fn fit_scale(name: &str, scale: f64) {
     }
 }
 
+/// Watch the compositor for config reloads, once per host, on its IPC socket. A reload drops
+/// what the host set at runtime, so the registry then puts it back. The watch connects again,
+/// after a pause, when the compositor or its socket goes away.
+fn watch_reloads() {
+    // Only sway and scroll have the socket; another wlroots compositor has nothing to watch.
+    if crate::session::sway_socket().is_none() {
+        return;
+    }
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = thread::Builder::new()
+            .name("pf-sway-reloads".into())
+            .spawn(|| loop {
+                if let Err(e) = read_reloads() {
+                    tracing::debug!(error = %format!("{e:#}"), "sway reload watch reconnecting");
+                }
+                thread::sleep(Duration::from_secs(2));
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "sway reload watch not started");
+        }
+    });
+}
+
+/// i3-ipc frames: this magic, the payload length and the type as native u32s, the payload.
+const IPC_MAGIC: &[u8; 6] = b"i3-ipc";
+const IPC_SUBSCRIBE: u32 = 2;
+/// The event bit over the workspace event's type, 0.
+const IPC_EVENT_WORKSPACE: u32 = 0x8000_0000;
+
+fn read_reloads() -> Result<()> {
+    let path = crate::session::sway_socket().context("no sway socket")?;
+    let mut sock = std::os::unix::net::UnixStream::connect(&path)
+        .with_context(|| format!("connect {path}"))?;
+    ipc_send(&mut sock, IPC_SUBSCRIBE, br#"["workspace"]"#)?;
+    loop {
+        let (kind, payload) = ipc_recv(&mut sock)?;
+        if is_reload(kind, &payload) {
+            crate::registry::reloaded("wlroots");
+        }
+    }
+}
+
+fn ipc_send(w: &mut impl std::io::Write, kind: u32, payload: &[u8]) -> Result<()> {
+    let len = u32::try_from(payload.len()).context("sway message too long")?;
+    let mut frame = IPC_MAGIC.to_vec();
+    frame.extend_from_slice(&len.to_ne_bytes());
+    frame.extend_from_slice(&kind.to_ne_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame).context("send to sway")
+}
+
+fn ipc_recv(r: &mut impl std::io::Read) -> Result<(u32, Vec<u8>)> {
+    let mut head = [0u8; 14];
+    r.read_exact(&mut head).context("read from sway")?;
+    anyhow::ensure!(&head[..6] == IPC_MAGIC, "not an i3-ipc frame");
+    let word = |at: usize| u32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (len, kind) = (word(6) as usize, word(10));
+    anyhow::ensure!(len <= 1 << 24, "sway frame of {len} bytes");
+    let mut payload = vec![0; len];
+    r.read_exact(&mut payload).context("read from sway")?;
+    Ok((kind, payload))
+}
+
+/// What sway sends once a config reload is in: a workspace event whose change is `reload`.
+fn is_reload(kind: u32, payload: &[u8]) -> bool {
+    kind == IPC_EVENT_WORKSPACE
+        && serde_json::from_slice::<serde_json::Value>(payload)
+            .is_ok_and(|v| v["change"] == "reload")
+}
+
 impl Drop for WlrootsDisplay {
     fn drop(&mut self) {
         let seqs = std::mem::take(&mut self.pending_undo);
@@ -137,7 +206,6 @@ impl WlrootsDisplay {
             hw_cursor: false,
             pending_undo: Vec::new(),
             join_live: false,
-            last_output: None,
             display_mm: None,
         })
     }
@@ -160,13 +228,16 @@ pub fn is_available() -> bool {
 }
 
 impl VirtualDisplay for WlrootsDisplay {
-    fn apply_position(&mut self, x: i32, y: i32) {
-        let Some(name) = self.last_output.as_deref() else {
-            return;
-        };
-        if let Err(e) = swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()]) {
-            tracing::warn!(output = %name, x, y, error = %format!("{e:#}"), "sway: head did not move");
+    fn placing(&self) -> crate::Placing {
+        crate::Placing::Registry
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        for (name, x, y) in moves {
+            swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()])
+                .with_context(|| format!("move output {name} to {x},{y}"))?;
         }
+        Ok(())
     }
 
     /// Called before every `create`, so the per-device topology resolves inside it (§6.1). Also
@@ -179,8 +250,16 @@ impl VirtualDisplay for WlrootsDisplay {
         self.last_slot = crate::identity::peek_slot(fingerprint, (0, 0), default);
     }
 
+    fn client_identity(&self) -> Option<[u8; 32]> {
+        self.client_fp
+    }
+
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
         self.topology = topology;
+    }
+
+    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
     }
 
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
@@ -233,6 +312,18 @@ impl VirtualDisplay for WlrootsDisplay {
         list_monitors()
     }
 
+    fn disable_head(&mut self, name: &str) -> Result<()> {
+        disable_head(name)
+    }
+
+    fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
+        for (name, scale) in scales {
+            swaymsg(&["output", name, "scale", &scale.to_string()])
+                .with_context(|| format!("scale output {name}"))?;
+        }
+        Ok(())
+    }
+
     /// Heads come back through `enable` and `dpms on`. The output goes only if this sway named
     /// it, since another instance's `HEADLESS-N` may be the box's only screen, and only while
     /// sway lists it: an unplug of a name it no longer has answers `Cannot unplug unknown
@@ -280,6 +371,7 @@ impl VirtualDisplay for WlrootsDisplay {
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+        watch_reloads();
         // Sway names the output itself, so the slot never reaches the compositor.
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
@@ -323,7 +415,6 @@ impl VirtualDisplay for WlrootsDisplay {
             }
         };
         let name = output.name.clone();
-        self.last_output = Some(name.clone());
 
         // Client mode is also the refresh clock; without it the output produces no frames.
         // sway reads the rate as a decimal, so a 59.94 Hz session gets a 59.94 Hz clock.
@@ -969,6 +1060,8 @@ pub(crate) fn list_monitors() -> Result<Vec<crate::monitors::PhysicalMonitor>> {
                     .or_else(|| o.get("focused").and_then(|v| v.as_bool()))
                     .unwrap_or(false),
                 enabled: o.get("active").and_then(|v| v.as_bool()).unwrap_or(true),
+                extent: Some((rect("width") as i32, rect("height") as i32))
+                    .filter(|&(w, h)| w > 0 && h > 0),
                 managed: is_managed_output(&connector),
                 connector,
             })
@@ -1077,6 +1170,22 @@ fn restart_xdpw() {
 
 #[cfg(test)]
 mod tests {
+    /// A sway reload is the workspace event whose change is `reload`, framed as sway frames
+    /// it; other workspace events, an output event and a bad magic are not.
+    #[test]
+    fn a_sway_reload_is_the_workspace_event_with_change_reload() {
+        use super::{ipc_recv, ipc_send, is_reload, IPC_EVENT_WORKSPACE};
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reload = br#"{"change":"reload","old":null,"current":null}"#;
+        ipc_send(&mut a, IPC_EVENT_WORKSPACE, reload).unwrap();
+        let (kind, payload) = ipc_recv(&mut b).unwrap();
+        assert!(is_reload(kind, &payload));
+        assert!(!is_reload(kind, br#"{"change":"focus"}"#));
+        assert!(!is_reload(0x8000_0001, reload));
+        std::io::Write::write_all(&mut a, b"i3-ipX\0\0\0\0\0\0\0\0").unwrap();
+        assert!(ipc_recv(&mut b).is_err());
+    }
+
     /// The slot the registry keys owner reuse and the budget on comes from the identity map
     /// here as on KWin: peeked at `set_client_identity`, none for a device with no identity.
     #[test]
@@ -1313,6 +1422,7 @@ mod tests {
             primary: false,
             enabled,
             // The rule the real `list_monitors` applies, so the fixture cannot drift from it.
+            extent: None,
             managed: is_managed_output(connector),
         }
     }

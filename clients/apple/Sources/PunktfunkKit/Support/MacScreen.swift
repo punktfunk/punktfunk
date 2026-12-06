@@ -8,20 +8,33 @@ import PunktfunkCore
 import PunktfunkShared
 
 /// One screen of a session on this Mac: the record the host is asked for, the size it is shown at
-/// when smaller (zero for none), the display it stands for and that display's frame. Two equal
-/// plans ask the host for the same screens and cover the same glass.
+/// when smaller (zero for none), where it sits and its picture's size on the glass (zero for
+/// screen 0), the display it stands for and that display's frame. Two equal plans ask the host
+/// for the same screens and cover the same glass.
 struct DisplayScreen: Equatable {
     let record: PunktfunkScreen
     let view: PunktfunkScreenView
+    let area: PunktfunkScreenArea
     let display: CGDirectDisplayID
     let frame: CGRect
 
+    init(
+        record: PunktfunkScreen, view: PunktfunkScreenView, area: PunktfunkScreenArea = .init(),
+        display: CGDirectDisplayID, frame: CGRect
+    ) {
+        (self.record, self.view, self.area, self.display, self.frame) =
+            (record, view, area, display, frame)
+    }
+
     static func == (a: DisplayScreen, b: DisplayScreen) -> Bool {
         let (r, s) = (a.record, b.record)
+        let (p, q) = (a.area, b.area)
         return (r.index, r.primary, r.width, r.height, r.refresh_hz)
             == (s.index, s.primary, s.width, s.height, s.refresh_hz)
             && (r.x, r.y, a.view.width, a.view.height, a.display, a.frame)
             == (s.x, s.y, b.view.width, b.view.height, b.display, b.frame)
+            && (p.x, p.y, p.width, p.height, p.width_mm, p.height_mm)
+            == (q.x, q.y, q.width, q.height, q.width_mm, q.height_mm)
     }
 }
 
@@ -35,7 +48,8 @@ extension ScreenAsk {
     ) -> ScreenAsk {
         guard NSScreen.screens.count > 1, let main = NSScreen.main else { return .none }
         let planned = NSScreen.sessionScreens(first: main, mode: mode, scale: scale)
-        return ScreenAsk(records: planned.map(\.record), views: planned.map(\.view))
+        return ScreenAsk(
+            records: planned.map(\.record), views: planned.map(\.view), areas: planned.map(\.area))
     }
 }
 
@@ -80,7 +94,14 @@ extension NSScreen {
             r.primary = id == primary ? 1 : 0
             let view = PunktfunkScreenView(
                 width: ask.view?.width ?? 0, height: ask.view?.height ?? 0)
-            out.append(DisplayScreen(record: r, view: view, display: id, frame: screen.frame))
+            // The screen's window covers the whole display and shows the picture at Fit.
+            var placed = Self.area(
+                of: screen.frame, from: first.frame, mode: (mode.width, mode.height))
+            (placed.width_mm, placed.height_mm) = Self.pictureSizeMM(
+                mode: (ask.mode.width, ask.mode.height), covered: panel, fit: .fit, panel: panel,
+                mm: CGDisplayScreenSize(id), points: CGDisplayBounds(id).size, matchWindow: false)
+            out.append(DisplayScreen(
+                record: r, view: view, area: placed, display: id, frame: screen.frame))
         }
         return out
     }
@@ -102,6 +123,21 @@ extension NSScreen {
             ? ((first.maxY - other.minY) * sy).rounded() - Double(size.height)
             : ((first.maxY - other.maxY) * sy).rounded()
         return (Int32(clamping: Int(x)), Int32(clamping: Int(y)))
+    }
+
+    /// `other`'s rect from `first`'s top-left, both AppKit frames (origin bottom-left, y up), in
+    /// pixels of `mode` shown on `first` (y down): both edges, where `offset` gives the near one.
+    static func area(
+        of other: CGRect, from first: CGRect, mode: (width: UInt32, height: UInt32)
+    ) -> PunktfunkScreenArea {
+        let sx = Double(mode.width) / max(Double(first.width), 1)
+        let sy = Double(mode.height) / max(Double(first.height), 1)
+        var a = PunktfunkScreenArea()
+        a.x = Int32(clamping: Int(((other.minX - first.minX) * sx).rounded()))
+        a.y = Int32(clamping: Int(((first.maxY - other.maxY) * sy).rounded()))
+        a.width = UInt32(clamping: Int((other.width * sx).rounded()))
+        a.height = UInt32(clamping: Int((other.height * sy).rounded()))
+        return a
     }
 
     /// IOKit's flag for the mode that drives the panel 1:1 (`kDisplayModeNativeFlag`).

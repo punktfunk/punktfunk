@@ -131,8 +131,8 @@ pub enum Identity {
     PerClientMode,
 }
 
-/// Arrangement in desktop space. Computed only in `layout::arrange`: `/display/state`, the
-/// Windows manager and Linux position apply (KWin, Hyprland, sway, niri) consume it.
+/// Arrangement in desktop space. On Linux the registry's pass places each display and
+/// `/display/state` reads where it put them; the Windows manager applies `layout::arrange`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutMode {

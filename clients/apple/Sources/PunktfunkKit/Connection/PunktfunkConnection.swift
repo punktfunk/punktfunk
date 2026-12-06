@@ -36,7 +36,9 @@ private let statusClosed: Int32 = PUNKTFUNK_STATUS_CLOSED.rawValue
 public struct ScreenAsk: Sendable {
     let records: [PunktfunkScreen]
     let views: [PunktfunkScreenView]
-    public static let none = ScreenAsk(records: [], views: [])
+    /// Each further screen's area and panel size; zero for none.
+    let areas: [PunktfunkScreenArea]
+    public static let none = ScreenAsk(records: [], views: [], areas: [])
 }
 
 /// One reassembled, FEC-recovered, decrypted access unit in the session's codec
@@ -1367,13 +1369,16 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                             func dial(_ pin: UnsafePointer<UInt8>?) -> OpaquePointer? {
                                                 opts.pin_sha256 = pin
                                                 // Read during the call only.
-                                                let views = screens.views
+                                                let (views, areas) = (screens.views, screens.areas)
                                                 return screens.records.withUnsafeBufferPointer { list in
                                                     views.withUnsafeBufferPointer { views in
+                                                        areas.withUnsafeBufferPointer { areas in
                                                         opts.screens = list.baseAddress
                                                         opts.screen_count = UInt8(clamping: list.count)
                                                         opts.screen_views =
                                                             views.count == list.count ? views.baseAddress : nil
+                                                        opts.screen_areas =
+                                                            areas.count == list.count ? areas.baseAddress : nil
                                                         func call() -> OpaquePointer? {
                                                             punktfunk_connect_opts(
                                                                 &opts, &observed, &connectStatus)
@@ -1383,6 +1388,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
                                                             opts.unlock = c
                                                             defer { opts.unlock = nil }
                                                             return call()
+                                                        }
                                                         }
                                                     }
                                                 }
@@ -1950,16 +1956,23 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
-    /// Show these screens from now on, screen 0 first, each at its view in `views` (zero for
-    /// none): the host adds, drops and resizes the others and answers with a new
-    /// `screenLayout()`. A host without screens ignores it.
-    public func requestScreens(_ screens: [PunktfunkScreen], views: [PunktfunkScreenView] = []) {
+    /// Show these screens from now on, screen 0 first, each at its view in `views` and its area
+    /// in `areas` (zero for none): the host adds, drops and resizes the others and answers with
+    /// a new `screenLayout()`. A host without screens ignores it.
+    public func requestScreens(
+        _ screens: [PunktfunkScreen], views: [PunktfunkScreenView] = [],
+        areas: [PunktfunkScreenArea] = []
+    ) {
         withLiveHandle(or: ()) { h in
             _ = screens.withUnsafeBufferPointer { list in
-                views.withUnsafeBufferPointer {
-                    punktfunk_connection_request_screens_view(
-                        h, list.baseAddress, $0.count == list.count ? $0.baseAddress : nil,
-                        UInt(list.count))
+                views.withUnsafeBufferPointer { views in
+                    areas.withUnsafeBufferPointer { areas in
+                        punktfunk_connection_request_screens_areas(
+                            h, list.baseAddress,
+                            views.count == list.count ? views.baseAddress : nil,
+                            areas.count == list.count ? areas.baseAddress : nil,
+                            UInt(list.count))
+                    }
                 }
             }
         }

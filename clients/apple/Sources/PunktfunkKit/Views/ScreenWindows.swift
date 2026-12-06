@@ -237,7 +237,8 @@ final class ScreenWindows {
         windows.keys.forEach(close)
         failed = [:]
         generation = connection.screenLayout().generation
-        connection.requestScreens(planned.map(\.record), views: planned.map(\.view))
+        connection.requestScreens(
+            planned.map(\.record), views: planned.map(\.view), areas: planned.map(\.area))
     }
 
     /// Open a window for each screen the host's newest layout adds; close the ones it dropped.

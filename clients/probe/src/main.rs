@@ -191,18 +191,31 @@ struct Args {
 }
 
 /// The screens `--screens` asks for: `--mode` each at `--view`, left to right; empty for one.
+/// Each further screen names its area and, with `--display-mm`, its panel, as a client does.
 fn screens_ask(args: &Args) -> Vec<punktfunk_core::quic::v2::msg::Screen> {
     if args.screens < 2 {
         return Vec::new();
     }
+    let (w, h) = (args.mode.width, args.mode.height);
     (0..args.screens)
-        .map(|i| punktfunk_core::quic::v2::msg::Screen {
-            index: i,
-            mode: args.mode,
-            x: i32::from(i) * args.mode.width as i32,
-            primary: i == 0,
-            view: args.view,
-            ..Default::default()
+        .map(|i| {
+            let x = i32::from(i) * w as i32;
+            let further = i > 0;
+            punktfunk_core::quic::v2::msg::Screen {
+                index: i,
+                mode: args.mode,
+                x,
+                primary: i == 0,
+                view: args.view,
+                area: further.then_some(punktfunk_core::quic::v2::msg::ScreenArea {
+                    x,
+                    y: 0,
+                    width: w,
+                    height: h,
+                }),
+                panel_mm: args.display_mm.filter(|_| further),
+                ..Default::default()
+            }
         })
         .collect()
 }
