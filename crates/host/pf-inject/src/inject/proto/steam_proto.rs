@@ -244,6 +244,8 @@ impl SteamState {
         set(&mut b, on(gs::BTN_PADDLE3), btn::R5);
         set(&mut b, on(gs::BTN_PADDLE4), btn::L5);
         set(&mut b, on(gs::BTN_MISC1), btn::QAM);
+        set(&mut b, on(gs::BTN_LS_TOUCH), btn::LJOY_TOUCH);
+        set(&mut b, on(gs::BTN_RS_TOUCH), btn::RJOY_TOUCH);
         s.buttons = b;
         s
     }
@@ -929,6 +931,16 @@ mod tests {
             21,
             "clamped to the protocol maximum"
         );
+    }
+
+    /// Stick touch lands where Steam reads it: report byte 13, bit 6 left, bit 7 right.
+    #[test]
+    fn stick_touch_sets_report_byte_13() {
+        let mut r = [0u8; STEAM_REPORT_LEN];
+        for (wire, bit) in [(gs::BTN_LS_TOUCH, 0x40), (gs::BTN_RS_TOUCH, 0x80)] {
+            serialize_deck_state(&mut r, &SteamState::from_gamepad(wire, 0, 0, 0, 0, 0, 0), 1);
+            assert_eq!(r[13], bit, "wire {wire:#x}");
+        }
     }
 
     /// Paddle bits → four grips + QAM. `TouchpadEx` x passes through; y

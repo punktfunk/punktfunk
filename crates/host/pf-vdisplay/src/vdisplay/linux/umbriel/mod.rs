@@ -10,7 +10,7 @@
 pub(crate) mod desktop;
 pub(crate) mod ipc;
 
-use super::{Mode, SessionCastParts, VirtualDisplay, VirtualOutput};
+use super::{Mode, SessionCast, VirtualDisplay, VirtualOutput};
 use crate::hyprland::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
@@ -96,6 +96,7 @@ pub(crate) fn stream_existing_output(connector: &str) -> crate::mirror::MirrorSt
         remote_fd: None,
         cursor_mode: None,
         keepalive: Box::new(()),
+        deferred: None,
     }
 }
 
@@ -298,7 +299,7 @@ impl VirtualDisplay for UmbrielDisplay {
 
     /// No cast to start: the capture opens the kept output by name. Recorded so the next
     /// `create` takes its windows.
-    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCastParts>> {
+    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCast>> {
         self.prev_output = Some(name.to_string());
         Ok(None)
     }

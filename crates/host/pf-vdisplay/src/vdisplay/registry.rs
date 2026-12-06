@@ -8,9 +8,9 @@
 //!
 //! Linux: a per-session pool driven by [`super::lifecycle`]. Capture on the
 //! default PipeWire daemon (`remote_fd == None`) stays alive with the keepalive;
-//! reconnect re-attaches to the same `node_id`. Hyprland and sway linger the
-//! named head and recast ScreenCast by name. A `mode_conflict: join` session holds
-//! a live display with its own cast (`VirtualDisplay::join_cast`).
+//! reconnect re-attaches to the same `node_id`. Hyprland, sway and niri linger the
+//! named head and give each session its own cast of it by name. A `mode_conflict: join`
+//! session holds a live display with its own cast (`VirtualDisplay::join_cast`).
 //!
 //! [`acquire`] returns a `VirtualOutput` whose `keepalive` is a generation-stamped
 //! `DisplayLease`. Dropping it releases the registry refcount; the lifecycle
@@ -1963,7 +1963,7 @@ mod linux {
     }
 
     /// Session-facing output: kept node + generation-stamped lease. Pooled
-    /// backends reach here with `remote_fd` None; Hyprland recast may fill it.
+    /// backends reach here with `remote_fd` None; a niri session cast may fill it.
     #[allow(clippy::too_many_arguments)]
     fn output_for(
         node_id: u32,
@@ -2077,9 +2077,9 @@ mod linux {
         };
         vd.set_first_in_group(first_in_group);
 
-        // Not under the lock: `vd.create` blocks and spawns threads. Hyprland and
-        // sway park the fresh ScreenCast for the session attachment below; direct
-        // `create` callers still receive a complete output.
+        // Not under the lock: `vd.create` blocks and spawns threads. niri parks the
+        // fresh cast for the session attachment below; direct `create` callers still
+        // receive a complete output.
         vd.set_session_cast_handoff(true);
         let making = arrange::Making::new(backend);
         let real = vd.create(mode);
@@ -2089,7 +2089,7 @@ mod linux {
         // Pool only `Owned` and `Spawned` with no portal fd on the output. Pass through
         // `External`/`SessionManaged` (gamescope owns those; pooling wedges on
         // a stale node) and `remote_fd = Some` (a portal fd cannot be reopened).
-        // Hyprland and sway leave the fd off so this arm pools the named head.
+        // Hyprland and sway start no cast here, so this arm pools the named head.
         debug_assert_eq!(real.ownership.pooled(), ownership.pooled(), "{backend}");
         if !real.ownership.pooled() || real.remote_fd.is_some() {
             tracing::debug!(
@@ -2140,7 +2140,7 @@ mod linux {
             )
         };
         let topology = vd.topology();
-        let (cand_gen, node_id, pid, cand_mode, cand_seat, cand_topology) = {
+        let (cand_gen, node_id, pid, cand_mode, cand_seat, cand_topology, name) = {
             let es = r.entries.lock().unwrap();
             es.iter()
                 .filter(|e| {
@@ -2161,7 +2161,16 @@ mod linux {
                 .min_by_key(|e| e.topology != topology)
                 .map(|e| {
                     let seat = e.seat.clone();
-                    (e.generation, e.node_id, e.pid, e.mode, seat, e.topology)
+                    let name = e.output_name.clone();
+                    (
+                        e.generation,
+                        e.node_id,
+                        e.pid,
+                        e.mode,
+                        seat,
+                        e.topology,
+                        name,
+                    )
                 })
         }?;
         if cand_topology != topology {
@@ -2169,7 +2178,8 @@ mod linux {
             return None;
         }
         // A dead compositor is dead whatever PipeWire still lists under its node id.
-        let alive = pid.is_none_or(crate::proc::pid_alive) && vd.kept_display_alive(node_id);
+        let alive = pid.is_none_or(crate::proc::pid_alive)
+            && vd.kept_display_alive(node_id, name.as_deref());
         // A kept display whose only mismatch is the mode moves to it instead of being retired,
         // so the Steam a pre-warm booted inside it survives the change. A refusal falls through
         // to the create, which retires the kept display and spawns. One already at the mode
@@ -2458,7 +2468,7 @@ mod linux {
             (out, name, e.node_id)
         };
         match vd.join_cast(&name, node_id) {
-            Ok(Some(parts)) => Some(with_cast(out, parts)),
+            Ok(Some(cast)) => Some(with_cast(out, cast)),
             Ok(None) => None,
             Err(e) => {
                 tracing::warn!(
@@ -2471,8 +2481,9 @@ mod linux {
         }
     }
 
-    /// Hyprland and sway: attach a session-scoped ScreenCast (pending from `create`, or a
-    /// recast on reconnect). Other backends return `None` and leave `out`.
+    /// Attach a session-scoped cast by the output's name: niri's (pending from `create`, or a
+    /// recast on reconnect), or Hyprland's and sway's deferred one. Other backends return
+    /// `None` and leave `out`.
     fn attach_session_cast(
         vd: &mut Box<dyn VirtualDisplay>,
         out: VirtualOutput,
@@ -2481,17 +2492,21 @@ mod linux {
             return Ok(out);
         };
         Ok(match vd.session_cast_for(&name)? {
-            Some(parts) => with_cast(out, parts),
+            Some(cast) => with_cast(out, cast),
             None => out,
         })
     }
 
-    /// Put a session cast on `out`: its node and fd, and a keepalive that closes the cast
-    /// before the lease drops.
-    fn with_cast(
-        mut out: VirtualOutput,
-        (node_id, fd, cast): crate::backend::SessionCastParts,
-    ) -> VirtualOutput {
+    /// Put a session cast on `out`. A live one brings its node and fd, and a keepalive that
+    /// closes the cast before the lease drops; a deferred one waits for the capture.
+    fn with_cast(mut out: VirtualOutput, cast: crate::backend::SessionCast) -> VirtualOutput {
+        let (node_id, fd, cast) = match cast {
+            crate::backend::SessionCast::Live(parts) => parts,
+            crate::backend::SessionCast::Deferred(start) => {
+                out.deferred_cast = Some(start);
+                return out;
+            }
+        };
         out.node_id = node_id;
         out.remote_fd = fd;
         let lease = std::mem::replace(&mut out.keepalive, Box::new(()));

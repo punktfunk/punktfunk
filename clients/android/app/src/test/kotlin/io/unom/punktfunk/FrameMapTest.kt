@@ -72,4 +72,44 @@ class FrameMapTest {
         assertEquals(0.5f, m.sourceCrop()[3], 1e-3f)
         assertEquals(floatArrayOf(0f, 0f, 1f, 1f).toList(), VideoFrame(VideoFit.FIT, 0, 0).at(IntSize.Zero).sourceCrop().toList())
     }
+
+    // A fold in tabletop: two 1920×1080 boxes, an 84-px hinge between them, one 1920×2160 picture.
+    @Test
+    fun aPointOverTheOtherHalfMapsThroughIt() {
+        val (upper, lower) = spannedHalves(VideoFrame(VideoFit.FIT, 1920, 2160), 1080, FoldSplit(1080, 84), 2244)
+        val up = upper.at(IntSize(1920, 1080))
+        assertEquals(1079, up.forY(1100f).y(1100f)) // over the hinge: this half's edge row
+        assertEquals(1080, up.forY(1164f).y(1164f))
+        assertEquals(1620, up.forY(1704f).y(1704f))
+        val low = lower.at(IntSize(1920, 1080))
+        assertEquals(100, low.forY(-1064f).y(-1064f))
+        assertEquals(1080, low.forY(-40f).y(-40f))
+    }
+
+    @Test
+    fun aSecondDisplaysHalvesStillClamp() {
+        val (upper, _) = spannedHalves(VideoFrame(VideoFit.FIT, 1920, 2160), 1080, null, 2244)
+        assertEquals(1079, upper.at(IntSize(1920, 1080)).forY(1700f).y(1700f))
+        // A frame of unknown size maps each box onto itself, fold or not.
+        val (unknown, _) = spannedHalves(VideoFrame(VideoFit.FIT, 0, 0), 0, FoldSplit(1080, 84), 2244)
+        assertEquals(1079, unknown.at(IntSize(1920, 1080)).forY(1700f).y(1700f))
+    }
+
+    // A 1920×1080 mode on a 2176×1812 fold creased at 906: each half letterboxed by 147 px.
+    @Test
+    fun aLetterboxedHalfMapsAsItsOwnBoxDoes() {
+        val (upper, lower) = spannedHalves(VideoFrame(VideoFit.FIT, 1920, 1080), 540, FoldSplit(906, 0), 1812)
+        val box = IntSize(2176, 906)
+        val up = upper.at(box)
+        val low = lower.at(box)
+        assertEquals(147, low.placement.dstY)
+        for (y in listOf(906f, 1000f, 1359f, 1811f)) {
+            for (x in listOf(0f, 1088f, 2175f)) {
+                val m = up.forY(y)
+                assertEquals(low.x(x) to low.y(y - 906), m.x(x) to m.y(y))
+                assertEquals(low.ny(y - 906), m.ny(y), 1e-6f)
+            }
+        }
+        assertEquals(810, up.forY(1359f).y(1359f))
+    }
 }

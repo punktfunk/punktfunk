@@ -86,8 +86,9 @@ internal object TouchTuning {
  * — or, when the picture spans two screens, the [span] rows from [originY] down that this
  * container shows of the [height]-row frame. The video SurfaceView is laid out with the same
  * placement, so every absolute mapping — direct pointer, passthrough, the pen lane, the mouse —
- * lands where the picture is. A frame of unknown size (an older native lib) maps the container
- * onto itself.
+ * lands where the picture is. On a fold, [otherHalf] is the box in the same window that shows
+ * the rest of the picture. A frame of unknown size (an older native lib) maps the container onto
+ * itself.
  */
 internal class VideoFrame(
     val fit: VideoFit,
@@ -95,19 +96,47 @@ internal class VideoFrame(
     val height: Int,
     val originY: Int = 0,
     val span: Int = height,
+    val otherHalf: OtherHalf? = null,
 ) {
-    fun at(size: IntSize): FrameMap =
-        if (width > 0 && span > 0) {
-            FrameMap(VideoFit.place(fit, size.width, size.height, width, span), width, height, originY, span)
-        } else {
-            FrameMap(VideoFit.place(fit, size.width, size.height, size.width, size.height), size.width, size.height)
+    fun at(size: IntSize): FrameMap {
+        if (width <= 0 || span <= 0) {
+            val self = VideoFit.place(fit, size.width, size.height, size.width, size.height)
+            return FrameMap(self, size.width, size.height)
         }
+        val own = FrameMap(VideoFit.place(fit, size.width, size.height, width, span), width, height, originY, span)
+        val o = otherHalf?.takeIf { it.frame.width > 0 && it.frame.span > 0 } ?: return own
+        // The other box is as wide as this one: both sit in one column under the same side insets.
+        val m = o.frame.at(IntSize(size.width, o.height))
+        val shifted = m.copy(placement = m.placement.copy(dstY = m.placement.dstY + o.top))
+        return own.copy(other = shifted, otherTop = o.top, otherBottom = o.top + o.height)
+    }
+}
+
+/**
+ * The other box of a picture spanned across a fold's hinge, in the same window: [height] px
+ * tall, its top [top] px below this box's top (negative: above), showing [frame].
+ */
+internal class OtherHalf(val top: Int, val height: Int, val frame: VideoFrame)
+
+/**
+ * The two boxes of [frame] spanned at frame row [row]: the rows above it, then the rows from it
+ * down. On a fold ([fold], in a [height]-px window) each half also carries the other's box.
+ */
+internal fun spannedHalves(frame: VideoFrame, row: Int, fold: FoldSplit?, height: Int): Pair<VideoFrame, VideoFrame> {
+    val upper = VideoFrame(frame.fit, frame.width, frame.height, 0, row)
+    val lower = VideoFrame(frame.fit, frame.width, frame.height, row, frame.height - row)
+    if (fold == null) return upper to lower
+    val top = fold.videoPx + fold.hingePx
+    return VideoFrame(frame.fit, frame.width, frame.height, 0, row, OtherHalf(top, height - top, lower)) to
+        VideoFrame(frame.fit, frame.width, frame.height, row, frame.height - row, OtherHalf(-top, fold.videoPx, upper))
 }
 
 /**
  * One placement of the [span] rows from [originY] of a [width]×[height] frame in a container.
  * Container points clamp onto the visible rows: a contact on a bar or on a cropped-away edge has
- * no host position of its own. The host always sees the whole frame's size.
+ * no host position of its own. The exception is a point over the other half of a fold's spanned
+ * picture, which [forY] maps through that half. A point over the hinge keeps this half's edge
+ * row. The host always sees the whole frame's size.
  */
 internal data class FrameMap(
     val placement: VideoPlacement,
@@ -115,8 +144,14 @@ internal data class FrameMap(
     val height: Int,
     val originY: Int = 0,
     val span: Int = height,
+    private val other: FrameMap? = null,
+    private val otherTop: Int = 0,
+    private val otherBottom: Int = 0,
 ) {
     val isEmpty: Boolean get() = placement.isEmpty || width <= 0 || span <= 0
+
+    /** The map for a pressed pointer at container [viewY]: the other half's map while the point is over that box. */
+    fun forY(viewY: Float): FrameMap = other?.takeIf { !it.isEmpty && viewY >= otherTop && viewY < otherBottom } ?: this
 
     /** Container x → frame pixel. */
     fun x(viewX: Float): Int = placement.frameX(viewX.toDouble()).roundToInt().coerceIn(0, width - 1)
@@ -149,15 +184,11 @@ internal data class FrameMap(
 private fun isStylus(c: PointerInputChange, stylus: StylusStream?): Boolean =
     stylus != null && (c.type == PointerType.Stylus || c.type == PointerType.Eraser)
 
-/** [awaitFirstDown] with the stylus lane split out: pen events feed [stylus] and never start a
- *  mouse/touch gesture. Toward a pen-less host ([stylus] == null) a stylus stays a finger. */
-private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(
-    stylus: StylusStream?,
-    video: () -> VideoFrame,
-): PointerInputChange {
+/** [awaitFirstDown] that skips the pen lane's pointers: a pen never starts a mouse or touch
+ *  gesture. Toward a pen-less host ([stylus] == null) a stylus stays a finger. */
+private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(stylus: StylusStream?): PointerInputChange {
     while (true) {
         val ev = awaitPointerEvent()
-        stylus?.intercept(ev, video().at(size))
         val down = ev.changes.firstOrNull {
             it.changedToDownIgnoreConsumed() && !isStylus(it, stylus)
         }
@@ -170,8 +201,10 @@ private suspend fun AwaitPointerEventScope.awaitFirstFingerDown(
  * contact (down/move/up with a stable per-finger id), with NO gesture interpretation — taps,
  * drags and multi-finger input mean whatever the remote app decides. Coordinates are frame
  * pixels ([FrameMap]) with the frame size as the surface, exactly like the absolute-mouse path
- * (the host normalizes and maps into the output). On teardown (stream leaves composition) every
- * still-held contact is lifted so nothing stays stuck on the host.
+ * (the host normalizes and maps into the output). A finger pressed in one half of a fold's
+ * spanned picture and dragged over the other half maps through that half. On teardown (stream
+ * leaves composition) every still-held contact is lifted so nothing stays stuck on the host. A
+ * non-null [stylus] only marks the pen pointers skipped here; [streamStylus] carries them.
  */
 internal suspend fun PointerInputScope.streamTouchPassthrough(
     sink: TouchSink,
@@ -190,14 +223,14 @@ internal suspend fun PointerInputScope.streamTouchPassthrough(
             while (true) {
                 val ev = awaitPointerEvent()
                 val r = video().at(size)
-                stylus?.intercept(ev, r)
                 if (r.isEmpty) continue
                 val sw = r.width
                 val sh = r.height
                 for (c in ev.changes) {
                     if (isStylus(c, stylus)) continue // the pen plane owns it
-                    val x = r.x(c.position.x)
-                    val y = r.y(c.position.y)
+                    val m = r.forY(c.position.y)
+                    val x = m.x(c.position.x)
+                    val y = m.y(c.position.y)
                     when {
                         c.changedToDownIgnoreConsumed() ->
                             sink.touch(alloc(c.id), 0, x, y, sw, sh)
@@ -212,8 +245,9 @@ internal suspend fun PointerInputScope.streamTouchPassthrough(
                                 // its real curvature on the host (usually empty during a stream:
                                 // unbuffered dispatch is requested, so this costs nothing).
                                 for (hs in c.historical) {
+                                    val hm = r.forY(hs.position.y)
                                     sink.touch(id, 1,
-                                        r.x(hs.position.x), r.y(hs.position.y),
+                                        hm.x(hs.position.x), hm.y(hs.position.y),
                                         sw, sh,
                                     )
                                 }
@@ -245,7 +279,8 @@ internal suspend fun PointerInputScope.streamTouchPassthrough(
  * two-finger drag = scroll; tap-then-press-and-drag OR press-and-hold-then-drag = left-drag
  * (text selection / moving windows); three-finger tap = [onCycleStats] (cycle the stats-HUD tier);
  * three-finger swipe up/down = [onKeyboard] (summon/dismiss the local soft keyboard, for
- * typing on the host).
+ * typing on the host). A non-null [stylus] only marks the pen pointers skipped here;
+ * [streamStylus] carries them.
  */
 internal suspend fun PointerInputScope.streamTouchInput(
     sink: TouchSink,
@@ -269,7 +304,7 @@ internal suspend fun PointerInputScope.streamTouchInput(
     var lastTapX = 0f
     var lastTapY = 0f
     awaitEachGesture {
-        val down = awaitFirstFingerDown(stylus, video)
+        val down = awaitFirstFingerDown(stylus)
         val feed = frames()?.takeIf { it !== refused }?.let { SurfaceFeed(it, stylus, sink) }
         val wire = feed?.wire ?: sink
         // A touch landing just after a quick tap nearby = tap-and-drag: hold the left
@@ -288,7 +323,7 @@ internal suspend fun PointerInputScope.streamTouchInput(
         var upTime = down.uptimeMillis
         try {
             while (true) {
-                // A still finger raises no event, so the long press is a timeout: while one finger
+                // A still finger may raise no event, so the long press is a timeout: while one finger
                 // is down and nothing has moved, wait at most until the hold time; running out
                 // means "held still that long" and picks up the drag.
                 val ev = if (g.awaitingLongPress()) {
@@ -301,7 +336,6 @@ internal suspend fun PointerInputScope.streamTouchInput(
                     g.holdButton()
                     continue
                 }
-                stylus?.intercept(ev, video().at(size))
                 // A new decision mid-gesture: the rest of it takes the path without frames.
                 if (feed != null && frames() !== feed.frames) feed.wire.framing = false
                 val pressed = ev.changes.filter { it.pressed && !isStylus(it, stylus) }
@@ -446,10 +480,12 @@ private class Gesture(
     private var accX = 0f
     private var accY = 0f
 
+    /** Puts the host cursor under container point ([x], [y]), through the fold half it is over. */
     fun moveAbs(x: Float, y: Float) {
         val r = frame()
         if (r.isEmpty) return
-        sink.pointerAbs(r.x(x), r.y(y), r.width, r.height)
+        val m = r.forY(y)
+        sink.pointerAbs(m.x(x), m.y(y), r.width, r.height)
     }
 
     fun holdButton() {

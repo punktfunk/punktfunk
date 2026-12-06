@@ -6,16 +6,16 @@
 //! - Entering range is one tablet-proximity event naming a pen or an eraser, with fixed device
 //!   ids and the capability mask: Adobe apps take a pen only with both.
 //! - Each sample is a mouse event with the tablet-point subtype: moved in hover; left down,
-//!   dragged and up for the tip. Pressure is 0 in hover.
-//! - Barrel buttons are bits of the tablet event, as the Linux and Windows pens keep them; none
-//!   makes a right click.
+//!   dragged and up for the tip. Pressure is 0 in hover. A move carries its delta, as a mouse
+//!   move does.
+//! - Barrel buttons are bits of the tablet event, as the Linux pen keeps them; none makes a
+//!   right click.
 //! - Leaving range lifts the tip first. `PenTracker` re-enters on a tool switch and after a
 //!   silence, so both arrive here as transitions.
 
 use crate::cgevent_plan::{clamp_to, ty, Post, Rect, CLICK_SLOP};
 use punktfunk_core::quic::{
-    PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
-    PEN_TILT_UNKNOWN,
+    tilt_xy_deg, PenSample, PenTool, PenTransition, PEN_ANGLE_UNKNOWN, PEN_BARREL1, PEN_BARREL2,
 };
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,8 @@ impl PenPlanner {
         }
     }
 
-    /// The events one batch of transitions posts, the pen mapped onto `bounds`.
+    /// The events one batch of transitions posts, the pen mapped onto `bounds`. A move carries
+    /// the distance from the pen's last sample; entry and buttons carry none.
     pub fn plan(&mut self, transitions: &[PenTransition], bounds: Rect, now: Instant) -> Vec<Post> {
         let mut out = Vec::new();
         for (i, t) in transitions.iter().enumerate() {
@@ -103,21 +104,24 @@ impl PenPlanner {
                     out.push(self.proximity(true));
                 }
                 PenTransition::Motion { sample } => {
+                    let from = self.at;
                     self.sample(&sample, bounds);
-                    out.push(self.point(self.motion_ty()));
+                    let step = |to: f64, from: f64| (to - from).round() as i32;
+                    let delta = (step(self.at.0, from.0), step(self.at.1, from.1));
+                    out.push(self.point(self.motion_ty(), delta));
                 }
                 PenTransition::TipDown => {
                     self.buttons |= tablet::TIP;
                     self.count_press(now);
-                    out.push(self.point(ty::LEFT_DOWN));
+                    out.push(self.point(ty::LEFT_DOWN, (0, 0)));
                 }
                 PenTransition::ButtonsChanged { pressed, released } => {
                     self.buttons = (self.buttons | barrels(pressed)) & !barrels(released);
-                    out.push(self.point(self.motion_ty()));
+                    out.push(self.point(self.motion_ty(), (0, 0)));
                 }
                 PenTransition::TipUp => {
                     self.buttons &= !tablet::TIP;
-                    out.push(self.point(ty::LEFT_UP));
+                    out.push(self.point(ty::LEFT_UP, (0, 0)));
                 }
                 PenTransition::ProximityOut => {
                     out.push(self.proximity(false));
@@ -153,14 +157,11 @@ impl PenPlanner {
         let (x, y) = (f64::from(s.x), f64::from(s.y));
         self.at = clamp_to(b, (b.0 + x * b.2, b.1 + y * b.3));
         self.pressure = f64::from(s.pressure) / f64::from(u16::MAX);
-        self.tilt = if s.tilt_deg != PEN_TILT_UNKNOWN && s.azimuth_deg != PEN_ANGLE_UNKNOWN {
-            let (sin, cos) = f64::from(s.azimuth_deg).to_radians().sin_cos();
-            let axis = |v: f64| (v * f64::from(s.tilt_deg) / FULL_TILT_DEG).clamp(-1.0, 1.0);
-            // The azimuth runs clockwise from north. macOS reads tilt y up, the other pens down.
-            (axis(sin), axis(cos))
-        } else {
-            (0.0, 0.0)
-        };
+        // macOS reads tilt y up, as Qt and Chromium do; the plane angles' +Y is toward the user.
+        self.tilt = tilt_xy_deg(s.tilt_deg, s.azimuth_deg).map_or((0.0, 0.0), |(x, y)| {
+            let axis = |deg: f32| (f64::from(deg) / FULL_TILT_DEG).clamp(-1.0, 1.0);
+            (axis(x), axis(-y))
+        });
         self.roll = (s.roll_deg != PEN_ANGLE_UNKNOWN).then(|| f64::from(s.roll_deg % 360));
     }
 
@@ -187,7 +188,7 @@ impl PenPlanner {
         self.press = Some((now, self.at, count));
     }
 
-    fn point(&self, ty: u32) -> Post {
+    fn point(&self, ty: u32, delta: (i32, i32)) -> Post {
         let tip = self.buttons & tablet::TIP != 0;
         let clicks = match ty {
             ty::MOVED => 0,
@@ -196,6 +197,7 @@ impl PenPlanner {
         Post::Tablet {
             ty,
             at: self.at,
+            delta,
             buttons: self.buttons,
             pressure: if tip { self.pressure.max(MIN_INK) } else { 0.0 },
             tilt: self.tilt,
@@ -228,7 +230,9 @@ fn barrels(wire: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::{PenBatch, PenTracker, PEN_IN_RANGE, PEN_TOUCHING};
+    use punktfunk_core::quic::{
+        PenBatch, PenTracker, PEN_IN_RANGE, PEN_TILT_UNKNOWN, PEN_TOUCHING,
+    };
 
     const DISPLAY: Rect = (1920.0, 0.0, 2560.0, 1440.0);
 
@@ -349,7 +353,7 @@ mod tests {
         assert_eq!(points(&posts)[1], (ty::LEFT_DOWN, tablet::TIP, MIN_INK));
     }
 
-    /// 60° is full tilt; east is +x and north +y; past 60° clamps.
+    /// 60° of plane angle is full tilt; east is +x and north +y; past 60° clamps.
     #[test]
     fn tilt_is_a_sixtieth_of_a_degree_per_unit() {
         let tilt = |tilt_deg, azimuth_deg| {
@@ -372,6 +376,12 @@ mod tests {
         near(tilt(30, 180), (0.0, -0.5));
         near(tilt(90, 270), (-1.0, 0.0));
         near(tilt(PEN_TILT_UNKNOWN, 90), (0.0, 0.0));
+        // A linear split gives 0.4714 on each axis.
+        let (x, y) = tilt(40, 45);
+        assert!(
+            (x - 0.51137).abs() < 1e-4 && (y - 0.51137).abs() < 1e-4,
+            "{x},{y}"
+        );
     }
 
     /// A pen that reports roll says so on entry and posts it in degrees.
@@ -443,6 +453,26 @@ mod tests {
                 (ty::LEFT_DRAGGED, b1 | b2 | tip),
                 (ty::LEFT_DRAGGED, tip),
             ]
+        );
+    }
+
+    /// A move carries the distance from the pen's last sample; entry and the tip carry none.
+    #[test]
+    fn a_move_carries_its_delta_from_the_last_sample() {
+        let deltas = |posts: Vec<Post>| -> Vec<(u32, (i32, i32))> {
+            (posts.iter())
+                .filter_map(|p| match *p {
+                    Post::Tablet { ty, delta, .. } => Some((ty, delta)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut pen = Pen::new();
+        assert_eq!(deltas(pen.send(hover(0.5, 0.5))), [(ty::MOVED, (0, 0))]);
+        assert_eq!(deltas(pen.send(hover(0.6, 0.5))), [(ty::MOVED, (256, 0))]);
+        assert_eq!(
+            deltas(pen.send(touch(0.6, 0.6, 30000))),
+            [(ty::MOVED, (0, 144)), (ty::LEFT_DOWN, (0, 0))]
         );
     }
 

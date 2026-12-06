@@ -476,7 +476,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 78
+#define PUNKTFUNK_ABI_VERSION 79
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -647,6 +647,13 @@
 
 // SDL `Misc2`: the Switch 2 pads' C button. GameStream has no such bit.
 #define PUNKTFUNK_BTN_MISC2 4194304
+
+// A thumb on the left stick: the Steam Deck and Steam Controller 2 capacitive sticks.
+// GameStream has no such bit; backends without stick touch ignore it.
+#define PUNKTFUNK_BTN_LS_TOUCH 8388608
+
+// A thumb on the right stick, as [`BTN_LS_TOUCH`].
+#define PUNKTFUNK_BTN_RS_TOUCH 16777216
 
 #define PUNKTFUNK_AXIS_LS_X 0
 
@@ -1292,7 +1299,8 @@
 // Secondary barrel, or the client's double-tap mapping.
 #define PUNKTFUNK_PEN_BARREL2 8
 
-// Reserved: predicted sample. Never sent v1; [`PenTracker::apply`] skips it until a capability says otherwise.
+// Reserved: predicted sample. Never sent v1: `punktfunk_connection_send_pen` refuses a sample
+// that sets it, and [`PenTracker::apply`] skips it until a capability says otherwise.
 #define PUNKTFUNK_PEN_PREDICTED 128
 
 #define PUNKTFUNK_PEN_TILT_UNKNOWN 255
@@ -2166,7 +2174,8 @@ typedef struct {
     uint16_t pressure;
     // Hover distance `0..=65534` (0 = at the hover floor), or `PUNKTFUNK_PEN_DISTANCE_UNKNOWN`.
     uint16_t distance;
-    // Tilt azimuth, degrees `0..=359` clockwise from north, or `PUNKTFUNK_PEN_ANGLE_UNKNOWN`.
+    // The direction the pen's top (cap end) leans, degrees `0..=359` clockwise from screen-up, or
+    // `PUNKTFUNK_PEN_ANGLE_UNKNOWN`. A platform angle for where the tip points needs 180 added.
     uint16_t azimuth_deg;
     // Barrel roll (Apple Pencil Pro `rollAngle`), degrees `0..=359`, or
     // `PUNKTFUNK_PEN_ANGLE_UNKNOWN`.

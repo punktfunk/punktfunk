@@ -27,8 +27,8 @@ version.
 
 ## Build
 
-Pinned toolchain — AGP 9.4 · Gradle 9.8.0 · Kotlin 2.4.20 · Compose BOM 2026.09.00 · compileSdk 37 ·
-minSdk 28. You need the Android SDK plus **NDK r30** (`30.0.14904198`), `platforms;android-37.0`,
+Pinned toolchain — AGP 9.4 · Gradle 9.8.0 · Kotlin 2.4.20 · Compose BOM 2026.12.00 · compileSdk 37.1 ·
+minSdk 28. You need the Android SDK plus **NDK r30** (`30.0.14904198`), `platforms;android-37.1`,
 `build-tools;37.0.0`, `cmake;3.22.1` (builds libopus), **JDK 21** (AGP 9.4 runs on 17–21, not a
 newer default), and `cargo install cargo-ndk` with the three Android Rust targets added.
 

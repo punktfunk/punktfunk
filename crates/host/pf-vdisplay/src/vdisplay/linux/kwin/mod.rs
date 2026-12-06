@@ -38,8 +38,10 @@ pub(crate) use kscreen::kscreen_verdict;
 
 // The seam: which half answers each output operation.
 pub(crate) mod outputs;
+mod tablet;
 use mgmt::TopologyKind;
 use outputs::Resolved;
+pub(crate) use tablet::map_tablet;
 
 // Bindings for the vendored protocol XML, generated inline (no build.rs). Path is relative
 // to CARGO_MANIFEST_DIR.
@@ -264,7 +266,7 @@ impl VirtualDisplay for KwinDisplay {
         &mut self,
         name: &str,
         _node_id: u32,
-    ) -> Result<Option<crate::backend::SessionCastParts>> {
+    ) -> Result<Option<crate::backend::SessionCast>> {
         Ok(Some(
             stream_existing_output(name, self.hw_cursor)?.into_cast(),
         ))
@@ -968,6 +970,7 @@ pub(crate) fn stream_existing_output(
         // KWin directly, so the request is the answer.
         cursor_mode: None,
         keepalive: Box::new(stop),
+        deferred: None,
     })
 }
 

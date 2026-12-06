@@ -1,14 +1,20 @@
 package io.unom.punktfunk
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import io.unom.punktfunk.kit.VideoFit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -237,5 +243,45 @@ class TouchInputTest {
         assertTrue(dial.any { it is DialEvent.Turn })
         assertTrue(dial.contains(DialEvent.Commit))
         assertEquals(emptyList<String>(), sink.log)
+    }
+
+    /** A fold's two halves of one 1080×2400 picture, 1200 px each; the upper one runs [input]. */
+    private fun composeFold(input: suspend PointerInputScope.(video: () -> VideoFrame) -> Unit) {
+        val (upper, lower) = spannedHalves(VideoFrame(VideoFit.FIT, 1080, 2400), 1200, FoldSplit(1200, 0), 2400)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().height(400.dp).testTag("upper").pointerInput(Unit) { input { upper } })
+                Box(Modifier.fillMaxWidth().height(400.dp).pointerInput(Unit) { input { lower } })
+            }
+        }
+    }
+
+    private fun dragPastTheHinge() = compose.onNodeWithTag("upper").performTouchInput {
+        down(Offset(500f, 1000f)); advanceEventTime(16); moveTo(Offset(500f, 1800f)); up()
+    }
+
+    @Test
+    fun aDirectDragCarriesOnPastTheHinge() {
+        composeFold { video ->
+            streamTouchInput(sink, null, video, trackpad = false, onCycleStats = {}, onKeyboard = {}, onDial = {})
+        }
+        dragPastTheHinge()
+        settle()
+        assertTrue(sink.log.toString(), "abs 500 1800" in sink.log)
+    }
+
+    @Test
+    fun aPassthroughContactCarriesOnPastTheHinge() {
+        val moves = mutableListOf<Int>()
+        val contacts = object : TouchSink by DroppedTouchSink {
+            override fun touch(id: Int, kind: Int, x: Int, y: Int, w: Int, h: Int) {
+                if (kind == 1) moves += y
+            }
+        }
+        composeFold { video -> streamTouchPassthrough(contacts, null, video) }
+        dragPastTheHinge()
+        settle()
+        assertEquals(listOf(1800), moves)
     }
 }

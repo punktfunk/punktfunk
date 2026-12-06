@@ -19,8 +19,8 @@ use anyhow::{bail, Context, Result};
 /// An existing-head recording: PipeWire node plus optional remote fd.
 ///
 /// `remote_fd` is `None` when KWin/Mutter publish on the user's daemon. Portal
-/// backends (sway/xdpw, Hyprland/xdph) hand back a sandboxed fd the capturer
-/// must connect through — the same split their virtual-output paths already make.
+/// backends (sway/xdpw, Hyprland/xdph) defer their cast, whose start returns the
+/// sandboxed fd — the same split their virtual-output paths already make.
 #[cfg(target_os = "linux")]
 pub(crate) struct MirrorStream {
     pub node_id: u32,
@@ -30,13 +30,21 @@ pub(crate) struct MirrorStream {
     pub cursor_mode: Option<crate::portal_cursor::Mode>,
     /// Dropping this ends the recording. Does not own the monitor.
     pub keepalive: Box<dyn Send>,
+    /// The portal cast the capture starts when it cannot read the head directly (Hyprland,
+    /// sway). The node and fd above are then empty.
+    pub deferred: Option<super::backend::DeferredCast>,
 }
 
 #[cfg(target_os = "linux")]
 impl MirrorStream {
     /// This stream as a session cast ([`VirtualDisplay::join_cast`]).
-    pub(crate) fn into_cast(self) -> super::backend::SessionCastParts {
-        (self.node_id, self.remote_fd, self.keepalive)
+    pub(crate) fn into_cast(self) -> super::backend::SessionCast {
+        match self.deferred {
+            Some(start) => super::backend::SessionCast::Deferred(start),
+            None => {
+                super::backend::SessionCast::Live((self.node_id, self.remote_fd, self.keepalive))
+            }
+        }
     }
 }
 
@@ -238,8 +246,7 @@ impl MirrorDisplay {
             Compositor::Wlroots => crate::portal_cast::stream_existing_output(
                 &crate::wlroots::SELECTOR,
                 &target.connector,
-                self.hw_cursor,
-            )?,
+            ),
             #[cfg(target_os = "linux")]
             Compositor::Niri => {
                 crate::niri::stream_existing_output(&target.connector, self.hw_cursor)?
@@ -252,8 +259,7 @@ impl MirrorDisplay {
             Compositor::Hyprland => crate::portal_cast::stream_existing_output(
                 &crate::hyprland::SELECTOR,
                 &target.connector,
-                self.hw_cursor,
-            )?,
+            ),
             // DRM gamescope drives a real head; nested/headless reports none, so
             // `resolve` fails above and this arm is not reached for those.
             #[cfg(target_os = "linux")]
@@ -287,6 +293,7 @@ impl MirrorDisplay {
         let mut out = VirtualOutput::owned(stream.node_id, Some(dims), keepalive);
         out.refresh_mhz = Some(target.refresh_mhz);
         out.remote_fd = stream.remote_fd;
+        out.deferred_cast = stream.deferred;
         out.ownership = DisplayOwnership::External;
         // Host aims input; this crate must not depend on pf-inject. Connector equals
         // `wl_output.name` on wlroots/Hyprland; libei selects by region and cannot use it.

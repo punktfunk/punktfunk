@@ -884,13 +884,8 @@ impl PenSession {
                 >= punktfunk_core::quic::PEN_TOUCH_TIMEOUT_MS as u128
         {
             tracing::debug!("pen: sample stream went silent — force-releasing the stroke");
-            self.release_all();
+            self.sink.force_release();
         }
-    }
-
-    /// Session end and the timeout.
-    fn release_all(&mut self) {
-        self.sink.force_release();
     }
 
     fn active(&self) -> bool {
@@ -1268,7 +1263,8 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task. Ends with the connection.
+/// feedback goes to the control task. A 0xCC datagram no decoder takes warns once with its
+/// bytes and is counted at the end. Ends with the connection.
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -1283,6 +1279,7 @@ pub(super) fn spawn_datagram_reader(
         let n = &*counters;
         let mut denied = crate::session_status::GrantDrops::new(conn.plane());
         let mic_source = crate::audio::mic_source_id();
+        let mut undecoded = 0u64;
         // Full queue: drop, never block (would stall mic + this reader). Disconnected ends the loop.
         let offer = |tx: &std::sync::mpsc::SyncSender<ClientInput>, item: ClientInput| match tx
             .try_send(item)
@@ -1362,12 +1359,25 @@ pub(super) fn spawn_datagram_reader(
                 if !offer(&input_tx, ClientInput::Event(ev)) {
                     break;
                 }
+            } else if d.first() == Some(&punktfunk_core::quic::RICH_INPUT_MAGIC) {
+                // No decoder took it: a pen batch with a coordinate that is not finite, a torn
+                // frame, or a kind this build does not know.
+                if undecoded == 0 {
+                    tracing::warn!(
+                        kind = ?d.get(1),
+                        len = d.len(),
+                        bytes = %hex::encode(&d),
+                        "rich input did not decode"
+                    );
+                }
+                undecoded += 1;
             }
         }
         tracing::info!(
             input = n.input_events.load(Ordering::Relaxed),
             mic = n.input_mic.load(Ordering::Relaxed),
             rich = n.input_rich.load(Ordering::Relaxed),
+            undecoded,
             dropped = n.input_dropped.load(Ordering::Relaxed),
             denied = denied.summary().as_deref().unwrap_or("none"),
             "client datagram stream ended"
@@ -1533,10 +1543,11 @@ impl InputLoop {
 
     /// A grant withdrawn mid-session filters that class's releases from here on: let go of
     /// what it holds now, or a key, button or stick stays down for the session. A regained
-    /// gamepad grant opens the seq gate. The held set first follows a moved route. Pads are
-    /// marked gamepad-only without the pointer grant or while another user's session holds
-    /// the desk. Runs before the first input and on every wake, so a session builds marked
-    /// pads from the start and rebuilds them when the desk changes hands.
+    /// gamepad or pointer grant opens that class's seq gates: the client stamps seqs while its
+    /// sends are filtered. The held set first follows a moved route. Pads are marked
+    /// gamepad-only without the pointer grant or while another user's session holds the desk.
+    /// Runs before the first input and on every wake, so a session builds marked pads from the
+    /// start and rebuilds them when the desk changes hands.
     fn on_grants(&mut self) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER};
         let now_granted = self.grants.load(Ordering::Relaxed);
@@ -1545,6 +1556,10 @@ impl InputLoop {
         self.granted = now_granted;
         if gained & GRANT_GAMEPAD != 0 {
             self.wire.forget_seqs();
+        }
+        if gained & GRANT_POINTER != 0 {
+            self.pen.sink.restart();
+            self.touchpad.restart();
         }
         self.held.follow_route();
         if lost != 0 {
@@ -1831,14 +1846,15 @@ impl InputLoop {
         }
     }
 
-    /// Session end. Ink lifts (buttons → tip → proximity), touchpad contacts lift, and the held
-    /// set lets go on the injector, which outlives the session: a client that vanishes
-    /// mid-press is undone here.
-    /// The pads and their OS slots go before the streamer join, which can sit ~5 s on a quiet
-    /// endpoint, so a session that preempted this one claims them inside its 1.5 s grace.
+    /// Session end. The pen lifts and its tablet goes, touchpad contacts lift, and the held set
+    /// lets go on the injector, which outlives the session: a client that vanishes mid-press is
+    /// undone here.
+    /// The tablet, the pads and their OS slots go before the streamer join, which can sit ~5 s
+    /// on a quiet endpoint: the next session's tablet never overlaps this one, and a session
+    /// that preempted this one claims the slots inside its 1.5 s grace.
     fn finish(self) {
         let InputLoop {
-            mut pen,
+            pen,
             mut touchpad,
             mut held,
             pads,
@@ -1847,7 +1863,7 @@ impl InputLoop {
             mut pad_uplink,
             ..
         } = self;
-        pen.release_all();
+        drop(pen); // the pen lifts and its tablet goes before the streamer join
         touchpad.force_release();
         let ups = held.held.release();
         if !ups.is_empty() {

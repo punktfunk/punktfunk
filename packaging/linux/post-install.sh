@@ -27,6 +27,16 @@ if command -v semodule >/dev/null 2>&1 && [ -e /usr/lib/steamos-manager ] && [ -
         echo "!! semodule -i failed — the ds_inhibit audit flood stays live; see packaging/bazzite/README.md" >&2
 fi
 
+# The plugin runner's pasta enters its own SELinux domain (see the .cil). The sysext loads it here;
+# rpm's scripting %post loads it too, since the host's %post may run before that file exists.
+CIL=/usr/share/punktfunk-scripting/selinux/punktfunk-pasta-nnp.cil
+if command -v semodule >/dev/null 2>&1 && [ -f "$CIL" ] &&
+   ! semodule -l 2>/dev/null | grep -qx punktfunk-pasta-nnp; then
+    echo "installing SELinux drop-in 'punktfunk-pasta-nnp' (the plugin runner's pasta gets its own domain)…"
+    semodule -i "$CIL" ||
+        echo "!! Couldn't install SELinux module punktfunk-pasta-nnp, so each network plugin start logs a denial." >&2
+fi
+
 # An open firewall keeps the ports a profile had when it was allowed: ufw stores the expanded
 # rules, firewalld serves the service it last loaded. Name each profile missing a port this
 # package added. `ufw status verbose` prints expanded ports, so it can tell stale from current.

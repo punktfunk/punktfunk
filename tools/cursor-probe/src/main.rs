@@ -91,6 +91,7 @@ mod linux {
                 allow_zerocopy: gpu,
                 expect_exact_dims: vout.expect_exact_dims,
                 producer,
+                deferred_cast: vout.deferred_cast,
                 ..Default::default()
             },
             || pf_capture::ZeroCopyPolicy {

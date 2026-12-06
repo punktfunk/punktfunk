@@ -6,10 +6,11 @@
 //! diff, and the output is journaled ([`crate::topology_journal`]) before it exists.
 //! The heads `exclusive` disables are journaled before the first goes dark.
 //!
-//! A monitor rule sets the client's exact mode ([`set_monitor_rule`]). xdph is
-//! steered at that output through a custom picker ([`crate::portal_picker`]).
-//! The cast ([`crate::portal_cast`]) is session-scoped; [`OutputGuard`] lingers the named head and
-//! evacuates its workspace onto a remaining physical before `output remove`.
+//! A monitor rule sets the client's exact mode ([`set_monitor_rule`]). The capture reads the
+//! output directly. Its fallback is an xdph cast, steered by a custom picker
+//! ([`crate::portal_picker`]) and [deferred](crate::portal_cast::deferred) until the capture
+//! asks. [`OutputGuard`] lingers the named head and evacuates its workspace onto a remaining
+//! physical before `output remove`.
 //!
 //! Requires a reachable Hyprland instance (`HYPRLAND_INSTANCE_SIGNATURE` or
 //! `$XDG_RUNTIME_DIR/hypr/`) and ScreenCast routed to xdph
@@ -17,13 +18,11 @@
 //! answers `unknown request` at exit 0; [`hyprctl_dispatch`] turns that into
 //! an error.
 
-use super::{DisplayOwnership, Mode, SessionCastParts, VirtualDisplay, VirtualOutput};
+use super::{DisplayOwnership, Mode, SessionCast, VirtualDisplay, VirtualOutput};
 use crate::monitors::DISABLE_BUDGET;
-use crate::portal_cast::StopGuard;
 use crate::topology_journal::{self as journal, Head, Undo};
 use anyhow::{bail, Context, Result};
 use std::io::BufRead;
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -124,15 +123,10 @@ pub struct HyprlandDisplay {
     /// before it: the owner key of this output once kept, and the budget's own-display exemption.
     last_slot: Option<u32>,
 
-    /// Out-of-band cursor request. On: prefer portal `CursorMode::Metadata`.
-    /// Off: prefer `Embedded` (compositor paints the pointer). Both are only a
-    /// preference — [`crate::portal_cursor`] settles against what xdph advertises;
-    /// an unadvertised mode fails the portal call. xdph (1.3–1.5) advertises
-    /// `Hidden|Embedded` only, so every unpinned session here resolves to `Embedded`.
+    /// The session asked for an out-of-band cursor. Neither direct capture nor xdph (1.3–1.5,
+    /// `Hidden|Embedded` only) offers one, so the pointer is always in the frames. Part of
+    /// the output's reuse key only.
     hw_cursor: bool,
-    /// What the portal actually gave the last successful `create`. How the host
-    /// learns a cursor overlay is never coming.
-    last_cursor_mode: Option<crate::portal_cursor::Mode>,
     /// Journal seqs of the heads `exclusive` disabled, across every `create` of this
     /// instance: one instance serves the host retry loop, and only attempt 1 finds heads
     /// to disable. The registry takes them after a pooled `create` and runs them when the
@@ -144,12 +138,6 @@ pub struct HyprlandDisplay {
     /// over ([`adopt_active_workspace`]). Unset on failure so a half-created
     /// head is not the adoption source.
     prev_output: Option<String>,
-    /// ScreenCast from the `create` that just ran. Registry [`session_cast_for`]
-    /// takes it so the portal fd never sits on the pooled output.
-    pending_cast: Option<PendingCast>,
-    /// The registry requests a split output/cast lifetime around `create`.
-    /// Direct callers keep the portal fd and cast on their returned output.
-    handoff_cast: bool,
     /// `mode_conflict: join`: the registry shares a live head and casts it for this session.
     join_live: bool,
     /// The session negotiated BT.2020 PQ: the next `create` lights its head 10-bit HDR.
@@ -243,9 +231,6 @@ fn split_moves(
 
 impl Drop for HyprlandDisplay {
     fn drop(&mut self) {
-        // A registry create that never completed its handoff still owns this cast: close it
-        // before the undos run.
-        drop(self.pending_cast.take());
         let seqs = std::mem::take(&mut self.pending_undo);
         journal::apply(&seqs, self);
     }
@@ -258,11 +243,8 @@ impl HyprlandDisplay {
             topology: None,
             last_slot: None,
             hw_cursor: false,
-            last_cursor_mode: None,
             pending_undo: Vec::new(),
             prev_output: None,
-            pending_cast: None,
-            handoff_cast: false,
             join_live: false,
             hdr: false,
             client_hdr: None,
@@ -270,27 +252,16 @@ impl HyprlandDisplay {
         })
     }
 
-    /// Attach a cast to `name`: the one `create` parked for it, else a new one; a parked cast of
-    /// another name closes. A successful recast makes that reused output the workspace source
-    /// for the next `create`.
-    fn session_cast_for_with(
-        &mut self,
-        name: &str,
-        start: impl FnOnce(&str, bool) -> Result<CastParts>,
-    ) -> Result<Option<SessionCastParts>> {
-        if let Some(pending) = self.pending_cast.take() {
-            if pending.name == name {
-                return Ok(Some((
-                    pending.node_id,
-                    Some(pending.fd),
-                    Box::new(pending.stop),
-                )));
-            }
-        }
-        let (fd, node_id, cursor_mode, stop) = start(name, self.hw_cursor)?;
-        self.last_cursor_mode = Some(cursor_mode);
+    /// The xdph cast of `name`, deferred until the capture asks for it.
+    fn deferred_cast(&self, name: &str) -> crate::DeferredCast {
+        crate::portal_cast::deferred(&SELECTOR, name)
+    }
+
+    /// A session's cast of the head `name`, deferred. A reused head becomes the workspace
+    /// source for the next `create`.
+    fn recast(&mut self, name: &str) -> SessionCast {
         self.prev_output = Some(name.to_string());
-        Ok(Some((node_id, Some(fd), Box::new(stop))))
+        SessionCast::Deferred(self.deferred_cast(name))
     }
 
     /// Record `name` and return the output whose workspace it replaces.
@@ -432,12 +403,10 @@ impl VirtualDisplay for HyprlandDisplay {
         self.join_live
     }
 
-    /// A cast of its own beside the owner's. Both are registered under the head's name, so its
-    /// [`OutputGuard`] closes them before the remove.
-    fn join_cast(&mut self, name: &str, _node_id: u32) -> Result<Option<SessionCastParts>> {
-        let stream = crate::portal_cast::stream_existing_output(&SELECTOR, name, self.hw_cursor)?;
-        self.last_cursor_mode = stream.cursor_mode;
-        Ok(Some(stream.into_cast()))
+    /// A capture of its own beside the owner's. A fallback cast is registered under the head's
+    /// name, so its [`OutputGuard`] closes it before the remove.
+    fn join_cast(&mut self, name: &str, _node_id: u32) -> Result<Option<SessionCast>> {
+        Ok(Some(SessionCast::Deferred(self.deferred_cast(name))))
     }
 
     fn name(&self) -> &'static str {
@@ -449,6 +418,12 @@ impl VirtualDisplay for HyprlandDisplay {
     /// Mode already matched, since a kept head never resizes.
     fn accepts_kept(&self, identity_slot: Option<u32>, output_name: Option<&str>) -> bool {
         output_name.is_some() && crate::identity::may_reuse(identity_slot, self.client_fp)
+    }
+
+    /// Dead only when Hyprland answers that the head is gone. No cast runs before the capture
+    /// asks, so nothing else would notice.
+    fn kept_display_alive(&mut self, _node_id: u32, output_name: Option<&str>) -> bool {
+        output_name.is_none_or(|name| !matches!(monitor_exists(name), Ok(false)))
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -486,8 +461,10 @@ impl VirtualDisplay for HyprlandDisplay {
         self.hdr
     }
 
+    /// Direct capture paints the pointer into the frames, and a fallback cast asks for
+    /// `Embedded` ([`crate::portal_cast::deferred`]).
     fn last_portal_cursor_mode(&self) -> Option<crate::PortalCursorMode> {
-        self.last_cursor_mode
+        Some(crate::PortalCursorMode::Embedded)
     }
 
     fn take_undo_seqs(&mut self) -> Vec<u64> {
@@ -544,18 +521,13 @@ impl VirtualDisplay for HyprlandDisplay {
         }
     }
 
-    fn set_session_cast_handoff(&mut self, enabled: bool) {
-        self.handoff_cast = enabled;
-    }
-
-    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCastParts>> {
-        self.session_cast_for_with(name, start_cast)
+    fn session_cast_for(&mut self, name: &str) -> Result<Option<SessionCast>> {
+        focus_output(name);
+        Ok(Some(self.recast(name)))
     }
 
     fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
         preflight_once();
-        // A retry's parked cast from the last attempt closes before a new head exists.
-        self.pending_cast = None;
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
             (mode.width, mode.height),
@@ -592,30 +564,12 @@ impl VirtualDisplay for HyprlandDisplay {
         let colour = apply_monitor_rule(&name, mode, scale, hdr)
             .with_context(|| format!("set monitor rule for {name}"))?;
 
-        // Portal fd stays off this output so the registry can linger the named
-        // head. [`session_cast_for`] hands the fd to the session, not the pool.
-        let (fd, node_id, cursor_mode, stop) = start_cast(&name, self.hw_cursor)?;
-        // With xdph advertising `Hidden|Embedded` only (see `hw_cursor`), this is `embedded`
-        // regardless of `hw_cursor`; the session's cursor behaviour follows this, not the request.
-        self.last_cursor_mode = Some(cursor_mode);
-        let (remote_fd, direct_cast) = if self.handoff_cast {
-            self.pending_cast = Some(PendingCast {
-                node_id,
-                fd,
-                name: name.clone(),
-                stop,
-            });
-            (None, None)
-        } else {
-            (Some(fd), Some(stop))
-        };
+        focus_output(&name);
         tracing::info!(
-            node_id,
             output = %name,
             w = mode.width,
             h = mode.height,
             hz = mode.refresh_hz,
-            cursor = cursor_mode.name(),
             hdr = colour.is_some(),
             "hyprland headless output ready"
         );
@@ -638,25 +592,18 @@ impl VirtualDisplay for HyprlandDisplay {
         rules.retain(|_, r| r.strong_count() > 0);
         rules.insert(name.clone(), Arc::downgrade(&rule));
         drop(rules);
-        let output_keepalive = OutputKeepalive {
+        let keepalive = OutputKeepalive {
             _reload: watch_config_reloads(name.clone(), rule.clone()),
             _rule: rule,
             _output: output,
             _held: held(),
         };
-        let keepalive: Box<dyn Send> = match direct_cast {
-            Some(cast) => Box::new(DirectKeepalive {
-                _cast: cast,
-                _output: output_keepalive,
-            }),
-            None => Box::new(output_keepalive),
-        };
         Ok(VirtualOutput {
-            node_id,
-            remote_fd,
+            node_id: 0,
+            remote_fd: None,
             preferred_mode: Some((mode.width, mode.height, mode.refresh_hz)),
             refresh_mhz: None,
-            keepalive,
+            keepalive: Box::new(keepalive),
             ownership: DisplayOwnership::Owned,
             reused_gen: None,
             pool_gen: None,
@@ -664,16 +611,17 @@ impl VirtualDisplay for HyprlandDisplay {
             // Extend topology: this head sits beside the operator's, so absolute
             // input has to be aimed at it by name. `hyprctl`'s monitor name is
             // `wl_output.name`, which the injector matches.
-            output_name: Some(name),
+            output_name: Some(name.clone()),
             input_output: None,
             seat: None,
             pid: None,
+            deferred_cast: Some(self.deferred_cast(&name)),
         })
     }
 }
 
-/// Named head the registry lingers. ScreenCast is the session's [`StopGuard`], not here:
-/// pooling this must not keep the portal session alive across reconnects.
+/// Named head the registry lingers. A session's cast is never here: pooling this must not
+/// keep a portal session alive across reconnects.
 struct OutputKeepalive {
     /// First so the watcher is gone before the output is removed — it must
     /// never re-apply a rule onto a head this teardown deletes.
@@ -685,33 +633,9 @@ struct OutputKeepalive {
     _held: Arc<Mutex<Option<crate::output_mgmt::Hold>>>,
 }
 
-/// Standalone `create`: close ScreenCast before removing its named output.
-struct DirectKeepalive {
-    _cast: StopGuard,
-    _output: OutputKeepalive,
-}
-
-/// ScreenCast parked off the pooled output until [`HyprlandDisplay::session_cast_for`]
-/// takes it. The fd is session-scoped; the named head is not.
-struct PendingCast {
-    node_id: u32,
-    fd: OwnedFd,
-    name: String,
-    stop: StopGuard,
-}
-
-/// One cast's portal fd, node, negotiated cursor mode and closer.
-type CastParts = (OwnedFd, u32, crate::portal_cursor::Mode, StopGuard);
-
-/// Point xdph at `name` and cast it. The cast is registered under `name`, so the head's
-/// [`OutputGuard`] closes it before the remove.
-fn start_cast(name: &str, hw_cursor: bool) -> Result<CastParts> {
-    focus_output(name);
-    crate::portal_cast::cast(&SELECTOR, name, hw_cursor)
-}
-
-/// Reads the event socket: puts the streamed head's monitor rule back after a
-/// `hyprctl reload`, and bumps [`WINDOW_GEN`] when the window list moves.
+/// Reads the event socket: puts the streamed head's monitor rule and the tablet pin
+/// ([`map_tablet`]) back after a `hyprctl reload`, and bumps [`WINDOW_GEN`] when the window
+/// list moves.
 ///
 /// A reload drops every runtime `hyprctl keyword` (see [`restore_heads`]),
 /// including [`set_monitor_rule`]'s mode. The compositor does not re-apply it.
@@ -757,6 +681,7 @@ fn watch_config_reloads(name: String, rule: Arc<Mutex<Rule>>) -> Option<ReloadWa
             if !is_config_reload(&line) {
                 continue;
             }
+            repin_tablet();
             let r = *rule.lock().unwrap_or_else(|e| e.into_inner());
             tracing::info!(
                 output = %name, w = r.mode.width, h = r.mode.height,
@@ -882,6 +807,49 @@ pub(crate) fn focus_output(name: &str) {
 /// the shape: quoting and the `monitor =` key are the whole trick.
 fn lua_focus_expr(name: &str) -> String {
     format!("hl.dsp.focus({{ monitor = \"{name}\" }})")
+}
+
+/// The last tablet pin, `(name, head)`: a config reload drops a runtime device rule.
+static TABLET_PIN: std::sync::Mutex<Option<(&'static str, String)>> = std::sync::Mutex::new(None);
+
+/// Maps the tablet `name` onto `head`, both config eras: `keyword device[...]:output` on
+/// hyprlang, else `hl.device{...}` under Lua. Either form takes a device added later.
+pub(crate) fn map_tablet(name: &'static str, head: &str) -> Result<Option<String>> {
+    *TABLET_PIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, head.to_owned()));
+    let device = hypr_device_name(name);
+    let selector = format!("device[{device}]:output");
+    let lua = lua_tablet_expr(&device, head);
+    match hyprctl_dispatch(&tablet_keyword_argv(&selector, head)) {
+        Ok(()) => {}
+        Err(e) => hyprctl_dispatch(&["eval", &lua])
+            .map_err(|lua_err| anyhow::anyhow!("hyprlang: {e:#}; lua: {lua_err:#}"))?,
+    }
+    Ok(Some(head.to_owned()))
+}
+
+/// Sends [`TABLET_PIN`] again, after a config reload.
+fn repin_tablet() {
+    let pin = TABLET_PIN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((name, head)) = pin else { return };
+    if let Err(e) = map_tablet(name, &head) {
+        tracing::warn!(
+            tablet = name, head = %head, error = %format!("{e:#}"),
+            "hyprland: tablet not pinned again after a config reload"
+        );
+    }
+}
+
+/// Hyprland's name for an input device: lowercase, a space or comma as `-`.
+fn hypr_device_name(name: &str) -> String {
+    name.to_lowercase().replace([' ', ','], "-")
+}
+
+fn tablet_keyword_argv<'a>(selector: &'a str, head: &'a str) -> [&'a str; 3] {
+    ["keyword", selector, head]
+}
+
+fn lua_tablet_expr(device: &str, head: &str) -> String {
+    format!("hl.device({{ name = \"{device}\", output = \"{head}\" }})")
 }
 
 /// `hyprctl` argv that focuses `name`, split so a test pins its shape.
@@ -2183,6 +2151,21 @@ mod tests {
 
     use super::*;
 
+    /// Hyprland names the tablet `punktfunk-pen`; both config eras key the rule on that name.
+    #[test]
+    fn a_tablet_maps_by_its_hyprland_device_name() {
+        let device = hypr_device_name("Punktfunk Pen");
+        assert_eq!(device, "punktfunk-pen");
+        assert_eq!(
+            tablet_keyword_argv("device[punktfunk-pen]:output", "PF-1-0"),
+            ["keyword", "device[punktfunk-pen]:output", "PF-1-0"]
+        );
+        assert_eq!(
+            lua_tablet_expr(&device, "PF-1-0"),
+            r#"hl.device({ name = "punktfunk-pen", output = "PF-1-0" })"#
+        );
+    }
+
     /// The re-apply hangs off this one-line match. Too strict and a reload
     /// still resets the stream; too loose (`contains`) and a window titled
     /// `configreloaded` triggers a `hyprctl` round trip on every retitle.
@@ -2752,24 +2735,19 @@ mod tests {
         assert!(!display.accepts_kept(None, None));
     }
 
-    /// A reconnect backend must adopt from the pooled head when a later mode
-    /// rebuild creates its replacement.
+    /// A reconnect's cast waits for the capture, and a later mode rebuild still adopts the
+    /// reused head's workspace.
     #[test]
     fn reconnect_then_rebuild_adopts_the_reused_outputs_workspace() {
         let mut display = HyprlandDisplay::new().unwrap();
-        let cast = display
-            .session_cast_for_with("PF-1-1", |_, _| {
-                let (fd, peer) = UnixStream::pair()?;
-                drop(peer);
-                let stop = crate::portal_cast::test_cast("PF-1-1", || {});
-                Ok((fd.into(), 42, crate::portal_cursor::Mode::Embedded, stop))
-            })
-            .unwrap()
-            .unwrap();
+        let cast = display.recast("PF-1-1");
+        assert!(
+            matches!(cast, SessionCast::Deferred(_)),
+            "no portal until the capture asks"
+        );
 
         assert_eq!(display.replace_output("PF-1-2").as_deref(), Some("PF-1-1"));
         assert_eq!(display.prev_output.as_deref(), Some("PF-1-2"));
-        drop(cast);
     }
 
     /// `hyprctl keyword` under Lua answers "keyword can't work with non-legacy

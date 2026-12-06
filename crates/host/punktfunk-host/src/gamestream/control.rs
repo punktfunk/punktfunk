@@ -788,17 +788,22 @@ impl ControlPeer {
         }
     }
 
-    /// A grant withdrawn mid-session: let go of what it covered, or a key, button or stick
-    /// stays down until the peer resets, as the native plane's `on_grants` does. Keys and
-    /// pointer release through the injector; the pads rest in place on the mask the client
-    /// last sent, since tearing a live pad is churn.
+    /// A grant withdrawn mid-session: let go of what it covered, or a key, button, stick or
+    /// pen stays down until the peer resets (the native plane's `on_grants` and stroke timeout
+    /// do this there). Keys, buttons and touches release through the injector and the pen on
+    /// its tablet; the pads rest in place on the mask the client last sent, since tearing a
+    /// live pad is churn.
     fn withdraw(&mut self, lost: u32, inj_tx: &Sender<InputEvent>) {
         let keys = lost & GRANT_KEYBOARD != 0;
-        for ev in self.held.release_classes(keys, lost & GRANT_POINTER != 0) {
+        let pointer = lost & GRANT_POINTER != 0;
+        for ev in self.held.release_classes(keys, pointer) {
             let _ = inj_tx.send(ev);
         }
         if keys {
             self.repeat = super::input::KeyRepeat::for_this_host();
+        }
+        if pointer {
+            self.pointer.release();
         }
         if lost & GRANT_GAMEPAD == 0 {
             return;

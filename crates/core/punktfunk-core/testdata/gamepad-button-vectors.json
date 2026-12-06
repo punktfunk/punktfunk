@@ -22,6 +22,8 @@
     {"name": "PADDLE4", "bit": 524288, "evdev": "BTN_TRIGGER_HAPPY8", "code": 711},
     {"name": "TOUCHPAD", "bit": 1048576, "evdev": "BTN_TOUCHPAD", "code": null},
     {"name": "MISC1", "bit": 2097152, "evdev": "BTN_MISC1", "code": null},
-    {"name": "MISC2", "bit": 4194304, "evdev": "BTN_MISC2", "code": null}
+    {"name": "MISC2", "bit": 4194304, "evdev": "BTN_MISC2", "code": null},
+    {"name": "LS_TOUCH", "bit": 8388608, "evdev": "BTN_LS_TOUCH", "code": null},
+    {"name": "RS_TOUCH", "bit": 16777216, "evdev": "BTN_RS_TOUCH", "code": null}
   ]
 }

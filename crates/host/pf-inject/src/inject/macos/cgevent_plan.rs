@@ -159,10 +159,11 @@ pub(crate) enum Post {
     },
     /// A pen sample: a mouse event of type `ty` with the tablet-point subtype. `buttons` are
     /// `NX_TABLET_BUTTON_*` bits, `pressure` 0..1, `tilt` -1..1 on each axis, `rotation` in
-    /// degrees.
+    /// degrees; `delta` is the motion an app reads, as on [`Post::Mouse`].
     Tablet {
         ty: u32,
         at: (f64, f64),
+        delta: (i32, i32),
         buttons: u32,
         pressure: f64,
         tilt: (f64, f64),

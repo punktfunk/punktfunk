@@ -96,6 +96,8 @@ pub(crate) struct Script {
     pub(crate) output_name: Option<&'static str>,
     /// `session_cast_for` fails after logging its call.
     pub(crate) cast_fails: bool,
+    /// `session_cast_for` defers its cast to the capture, as Hyprland and sway do.
+    pub(crate) defers_cast: bool,
     /// `last_identity_slot`.
     pub(crate) identity_slot: Option<u32>,
     /// The device this display serves, as `set_client_identity` names it to a pooled backend.
@@ -165,6 +167,7 @@ impl FakeDisplay {
                     resizes: false,
                     output_name: None,
                     cast_fails: false,
+                    defers_cast: false,
                     identity_slot: None,
                     client_fp: None,
                     join_live: false,
@@ -216,6 +219,18 @@ impl FakeDisplay {
     fn answer<T>(&self, read: impl FnOnce(&Script) -> T) -> T {
         read(&self.shared().script)
     }
+
+    /// The next session cast: node 1001, 1002, … in order, logging its close.
+    #[cfg(target_os = "linux")]
+    fn start_cast(&self) -> crate::SessionCastParts {
+        let node = {
+            let mut s = self.shared();
+            s.casts += 1;
+            1000 + s.casts
+        };
+        let closed = OnDrop(self.clone(), Call::CastClosed(node));
+        (node, None, Box::new(closed))
+    }
 }
 
 impl VirtualDisplay for FakeDisplay {
@@ -259,7 +274,7 @@ impl VirtualDisplay for FakeDisplay {
     }
 
     #[cfg(target_os = "linux")]
-    fn session_cast_for(&mut self, name: &str) -> Result<Option<crate::SessionCastParts>> {
+    fn session_cast_for(&mut self, name: &str) -> Result<Option<crate::SessionCast>> {
         let mut s = self.shared();
         s.calls.push(Call::SessionCastFor(name.to_string()));
         if s.script.cast_fails {
@@ -268,19 +283,22 @@ impl VirtualDisplay for FakeDisplay {
         if s.script.output_name.is_none() {
             return Ok(None);
         }
-        s.casts += 1;
-        let node = 1000 + s.casts;
-        let closed = OnDrop(self.clone(), Call::CastClosed(node));
-        Ok(Some((node, None, Box::new(closed))))
+        if s.script.defers_cast {
+            let fake = self.clone();
+            let start: crate::DeferredCast = Box::new(move || Ok(fake.start_cast()));
+            return Ok(Some(crate::SessionCast::Deferred(start)));
+        }
+        drop(s);
+        Ok(Some(crate::SessionCast::Live(self.start_cast())))
     }
 
     #[cfg(target_os = "linux")]
-    fn join_cast(&mut self, name: &str, node_id: u32) -> Result<Option<crate::SessionCastParts>> {
+    fn join_cast(&mut self, name: &str, node_id: u32) -> Result<Option<crate::SessionCast>> {
         self.log(Call::JoinCast(name.to_string(), node_id));
         let joins = self.answer(|s| s.join_live);
         Ok(joins.then(|| {
             let closed: Box<dyn Send> = Box::new(OnDrop(self.clone(), Call::CastClosed(node_id)));
-            (node_id, None, closed)
+            crate::SessionCast::Live((node_id, None, closed))
         }))
     }
 
@@ -448,7 +466,7 @@ impl VirtualDisplay for FakeDisplay {
         crate::identity::may_reuse(identity_slot, self.answer(|s| s.client_fp))
     }
 
-    fn kept_display_alive(&mut self, node_id: u32) -> bool {
+    fn kept_display_alive(&mut self, node_id: u32, _output_name: Option<&str>) -> bool {
         self.log(Call::KeptDisplayAlive(node_id));
         self.answer(|s| s.alive)
     }

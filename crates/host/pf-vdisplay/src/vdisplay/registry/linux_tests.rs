@@ -1136,8 +1136,38 @@ fn a_display_the_registry_does_not_own_passes_through() {
     });
 }
 
-/// Hyprland, sway and niri keep the named head in the pool and give each session its own
-/// cast of it, which closes before the lease lets the head go.
+/// Hyprland and sway hand the session its cast unstarted: nothing casts until the capture
+/// runs it, and that cast closes on its own.
+#[test]
+fn a_deferred_cast_starts_only_when_the_capture_asks() {
+    in_child(
+        "a_deferred_cast_starts_only_when_the_capture_asks",
+        &[],
+        || {
+            let fake = FakeDisplay::new("hyprland");
+            fake.script(|s| {
+                s.output_name = Some("PF-1");
+                s.defers_cast = true;
+            });
+            let mut out = acquire(&fake, MODE, false);
+            let mut want = created(true, MODE);
+            want.push(Call::SessionCastFor("PF-1".into()));
+            assert_eq!(fake.take_calls(), want);
+            assert!(out.remote_fd.is_none());
+
+            let start = out.deferred_cast.take().expect("a deferred cast");
+            let (node, _, cast) = start().expect("the cast starts");
+            assert_eq!(node, 1001);
+            drop(cast);
+            assert_eq!(fake.take_calls(), [Call::CastClosed(1001)]);
+            drop(out);
+            assert_eq!(fake.take_calls(), [Call::KeepaliveDropped(1)]);
+        },
+    );
+}
+
+/// niri keeps the named head in the pool and gives each session a live cast of it, which
+/// closes before the lease lets the head go.
 #[test]
 fn a_session_cast_closes_before_its_lease() {
     in_child("a_session_cast_closes_before_its_lease", &[], || {
