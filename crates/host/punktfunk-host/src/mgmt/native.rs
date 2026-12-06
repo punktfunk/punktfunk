@@ -161,11 +161,22 @@ pub(crate) struct NativeClient {
     /// `linux`, or `web` for a browser. `null` until a client that states it connects.
     #[schema(example = "android")]
     platform: Option<String>,
-    /// The algorithm of the key the device last proved itself with. A browser's device key is
-    /// `p256`, `p384` or `mldsa87`. Absent until the device proves a key on a host that records
-    /// it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key_algorithm: Option<crate::https::KeyAlgorithm>,
+    /// The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A
+    /// device on `p256` moves off it on its next connect from an app or page of 0.49 or newer;
+    /// one that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.
+    #[schema(required = false)]
+    key_algorithm: crate::https::KeyAlgorithm,
+}
+
+/// The algorithm of the key `c`'s device proves itself with: the one it last proved, else
+/// ML-DSA-87 once it holds a pin, else P-256, which every device paired before 0.49 holds.
+fn key_algorithm(c: &PairedClient) -> crate::https::KeyAlgorithm {
+    use crate::https::KeyAlgorithm;
+    let proved = c.key_algorithm.as_deref().and_then(KeyAlgorithm::from_id);
+    proved.unwrap_or(match c.pin {
+        Some(_) => KeyAlgorithm::MlDsa87,
+        None => KeyAlgorithm::P256,
+    })
 }
 
 impl NativeClient {
@@ -174,10 +185,7 @@ impl NativeClient {
     fn from_record(c: PairedClient) -> NativeClient {
         let grants = c.grants.map(|_| stored_grants(&c));
         NativeClient {
-            key_algorithm: c
-                .key_algorithm
-                .as_deref()
-                .and_then(crate::https::KeyAlgorithm::from_id),
+            key_algorithm: key_algorithm(&c),
             access_level: Some(access_level(grants).to_string()),
             name: c.name,
             fingerprint: c.fingerprint,

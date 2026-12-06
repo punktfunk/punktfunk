@@ -18162,15 +18162,8 @@
             "minimum": 0
           },
           "key_algorithm": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/KeyAlgorithm",
-                "description": "The algorithm of the key the device last proved itself with. A browser's device key is\n`p256`, `p384` or `mldsa87`. Absent until the device proves a key on a host that records\nit."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/KeyAlgorithm",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none."
           },
           "last_seen_unix": {
             "type": [

@@ -28,6 +28,11 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct PeerCertFingerprint(pub Option<String>);
 
+/// The key type of the peer client cert, beside [`PeerCertFingerprint`]. `None` with no cert or
+/// one of no device-key type.
+#[derive(Clone, Copy)]
+pub(crate) struct PeerCertKey(pub Option<KeyAlgorithm>);
+
 /// TCP source of an HTTPS request. `/launch` records which paired client
 /// owns the session so the unauthenticated RTSP/UDP media plane can bind
 /// to that IP.
@@ -241,15 +246,7 @@ async fn serve_listener(
                             tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, tcp.peek(&mut first)).await;
                         match peeked {
                             Ok(Ok(1)) if first[0] != TLS_HANDSHAKE => {
-                                serve_conn(
-                                    tcp,
-                                    plain,
-                                    PeerCertFingerprint(None),
-                                    PeerAddr(peer),
-                                    local,
-                                    None,
-                                )
-                                .await;
+                                serve_conn(tcp, plain, None, PeerAddr(peer), local, None).await;
                                 return;
                             }
                             Ok(Ok(1)) => {}
@@ -266,38 +263,15 @@ async fn serve_listener(
                             // bailing on the self-signed cert) — not fatal.
                             _ => return,
                         };
-                    // Verifier accepts any well-formed cert; handlers authorize by fingerprint.
-                    let fp = tls_stream
+                    let cert = tls_stream
                         .get_ref()
                         .1
                         .peer_certificates()
                         .and_then(|c| c.first())
-                        .map(|c| {
-                            hex::encode(punktfunk_core::quic::endpoint::cert_fingerprint(
-                                c.as_ref(),
-                            ))
-                        });
-                    serve_conn(
-                        tls_stream,
-                        app,
-                        PeerCertFingerprint(fp),
-                        PeerAddr(peer),
-                        local,
-                        None,
-                    )
-                    .await;
+                        .map(|c| c.clone().into_owned());
+                    serve_conn(tls_stream, app, cert, PeerAddr(peer), local, None).await;
                 }
-                None => {
-                    serve_conn(
-                        tcp,
-                        app,
-                        PeerCertFingerprint(None),
-                        PeerAddr(peer),
-                        local,
-                        None,
-                    )
-                    .await
-                }
+                None => serve_conn(tcp, app, None, PeerAddr(peer), local, None).await,
             }
         });
     }
@@ -385,7 +359,7 @@ impl hyper::body::Body for QuietBody {
 pub(crate) async fn serve_conn<S>(
     stream: S,
     app: Router,
-    fp: PeerCertFingerprint,
+    cert: Option<CertificateDer<'static>>,
     addr: PeerAddr,
     local: Option<LocalAddr>,
     pipe_plugin: Option<PipePlugin>,
@@ -396,7 +370,7 @@ pub(crate) async fn serve_conn<S>(
         HEADER_READ_TIMEOUT,
         stream,
         app,
-        fp,
+        cert,
         addr,
         local,
         pipe_plugin,
@@ -412,7 +386,7 @@ async fn serve_conn_within<S>(
     quiet: std::time::Duration,
     stream: S,
     app: Router,
-    fp: PeerCertFingerprint,
+    cert: Option<CertificateDer<'static>>,
     addr: PeerAddr,
     local: Option<LocalAddr>,
     pipe_plugin: Option<PipePlugin>,
@@ -420,6 +394,12 @@ async fn serve_conn_within<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     use tower::ServiceExt;
+    // Verifier accepts any well-formed cert; handlers authorize by fingerprint.
+    let fp = PeerCertFingerprint(
+        cert.as_ref()
+            .map(|c| hex::encode(punktfunk_core::quic::endpoint::cert_fingerprint(c))),
+    );
+    let key = PeerCertKey(cert.as_ref().and_then(|c| cert_key_algorithm(c)));
     // Requests in flight. This end outlives `conn`, so `busy` never reads a closed channel.
     let (open, mut busy) = tokio::sync::watch::channel(0usize);
     let counted = open.clone();
@@ -438,6 +418,7 @@ async fn serve_conn_within<S>(
                 })
             });
             req.extensions_mut().insert(fp);
+            req.extensions_mut().insert(key);
             req.extensions_mut().insert(addr);
             if let Some(local) = local {
                 req.extensions_mut().insert(local);
@@ -626,7 +607,7 @@ mod governed_tests {
                 .await
                 .unwrap();
             let peer = PeerAddr("127.0.0.1:1".parse().unwrap());
-            serve_conn(tls, app, PeerCertFingerprint(None), peer, None, None).await;
+            serve_conn(tls, app, None, peer, None, None).await;
         });
 
         let mut client = rustls::ClientConfig::builder()
@@ -735,7 +716,7 @@ mod governed_tests {
         let served = tokio::spawn(serve_conn(
             server,
             app,
-            PeerCertFingerprint(None),
+            None,
             PeerAddr("127.0.0.1:1234".parse().unwrap()),
             None,
             None,
@@ -774,7 +755,7 @@ mod governed_tests {
                 limit,
                 io,
                 app.clone(),
-                PeerCertFingerprint(None),
+                None,
                 peer,
                 None,
                 None,
@@ -818,7 +799,7 @@ mod governed_tests {
                 limit,
                 io,
                 app.clone(),
-                PeerCertFingerprint(None),
+                None,
                 peer,
                 None,
                 None,
@@ -899,13 +880,7 @@ mod governed_tests {
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
         let peer = PeerAddr("127.0.0.1:1".parse().unwrap());
         let served = tokio::spawn(serve_conn_within(
-            limit,
-            server_io,
-            app,
-            PeerCertFingerprint(None),
-            peer,
-            None,
-            None,
+            limit, server_io, app, None, peer, None, None,
         ));
         let (h2, connection) = h2::client::handshake(client_io).await.unwrap();
         tokio::spawn(connection);
@@ -951,13 +926,7 @@ mod governed_tests {
                 let (client_io, server_io) = tokio::io::duplex(1 << 16);
                 let peer = PeerAddr("127.0.0.1:1".parse().unwrap());
                 let served = tokio::spawn(serve_conn_within(
-                    limit,
-                    server_io,
-                    app,
-                    PeerCertFingerprint(None),
-                    peer,
-                    None,
-                    None,
+                    limit, server_io, app, None, peer, None, None,
                 ));
                 let (h2, connection) = h2::client::Builder::new()
                     .initial_window_size(window)
@@ -1277,6 +1246,12 @@ impl KeyAlgorithm {
             Self::MlDsa87 => (&MLDSA87, 2592),
         }
     }
+}
+
+/// The algorithm of the key in an X.509 certificate, of the device-key types only.
+pub(crate) fn cert_key_algorithm(der: &[u8]) -> Option<KeyAlgorithm> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
+    DeviceKey::parse(cert.public_key().raw).map(|k| k.alg)
 }
 
 /// A browser's device key: its algorithm, and the public key inside its SPKI.

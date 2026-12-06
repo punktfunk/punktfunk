@@ -849,3 +849,32 @@ async fn native_endpoints_report_disabled_without_native_host() {
     .await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// The Devices list names the key each device proves itself with, so the console can mark the
+/// ones still on P-256: a device with no pin is on P-256, one with a confirmed pin on ML-DSA-87,
+/// and a browser on the key it last proved.
+#[tokio::test]
+async fn the_device_list_names_each_key_algorithm() {
+    let path = crate::test_support::scratch().join("pf-mgmt-key-algorithm.json");
+    let _ = std::fs::remove_file(&path);
+    let np =
+        Arc::new(crate::native_pairing::NativePairing::load_with(Some(path), None, false).unwrap());
+    let (old, moved, browser) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+    np.add("Old", &hex::encode(old)).unwrap();
+    np.add("Moved", &hex::encode(moved)).unwrap();
+    np.add("Browser", &hex::encode(browser)).unwrap();
+    assert!(np.hold_pin(&moved, &[0x44; 32]));
+    np.device_hex(&hex::encode([0x44; 32]), None).unwrap();
+    let p384 = Some(crate::https::KeyAlgorithm::P384);
+    np.device_hex(&hex::encode(browser), p384).unwrap();
+    let app = test_app_native(test_state(), np);
+
+    let (_, list) = send(&app, get_req("/api/v1/native/clients")).await;
+    let alg = |name: &str| {
+        let row = list.as_array().unwrap().iter().find(|c| c["name"] == name);
+        row.unwrap()["key_algorithm"].clone()
+    };
+    assert_eq!(alg("Old"), "p256");
+    assert_eq!(alg("Moved"), "mldsa87");
+    assert_eq!(alg("Browser"), "p384");
+}

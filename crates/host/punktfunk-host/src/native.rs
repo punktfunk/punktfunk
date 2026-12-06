@@ -580,6 +580,12 @@ async fn serve_connection(
         serve_pkf1(conn, media, &at.fingerprint, &host.np, &at.pairing_clocks).await;
         return;
     }
+    if host.np.refuses(presented_key(&conn)) {
+        let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
+        conn.close(reason.close_code().into(), reason.to_string().as_bytes());
+        tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        return;
+    }
     tracing::info!(%peer, "client connected");
     let conn_err = conn.clone();
     let v2 = link::V2Link::new(conn.clone(), media).keyed_by(&host.np);
@@ -1261,6 +1267,15 @@ where
     pair_ceremony(conn, wire, req, &client_fp, host_fp, np, &pin)
         .await
         .map(|()| Served::Session)
+}
+
+/// The key type of the client certificate `conn` presented.
+fn presented_key(conn: &quinn::Connection) -> Option<crate::https::KeyAlgorithm> {
+    let certs = conn
+        .peer_identity()?
+        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .ok()?;
+    crate::https::cert_key_algorithm(certs.first()?)
 }
 
 /// A `pkf1` dial. A client that pairs over `pkf1` still reaches the PIN ceremony, in that

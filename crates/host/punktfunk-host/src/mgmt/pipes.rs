@@ -152,15 +152,7 @@ async fn serve_one(app: Router, id: String) {
         let plugin = stamped.then(|| PipePlugin(id.clone()));
         tokio::spawn(async move {
             let _permit = permit;
-            serve_conn(
-                server,
-                app,
-                PeerCertFingerprint(None),
-                PeerAddr(PIPE_PEER),
-                None,
-                plugin,
-            )
-            .await;
+            serve_conn(server, app, None, PeerAddr(PIPE_PEER), None, plugin).await;
         });
     }
 }

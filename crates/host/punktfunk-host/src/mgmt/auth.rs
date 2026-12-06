@@ -16,8 +16,8 @@
 //! The tray's `tray-token` (bearer, loopback) is not a lane: it opens `/local/summary` alone.
 
 use super::shared::*;
-use crate::https::PeerCertFingerprint;
 use crate::https::{PeerAddr, PipePlugin};
+use crate::https::{PeerCertFingerprint, PeerCertKey};
 use axum::extract::{FromRequestParts, Request};
 use axum::http::header;
 use axum::http::request::Parts;
@@ -269,6 +269,15 @@ pub(crate) async fn require_auth(
     // The device is the record the certificate names or pins, keyed by the record's name.
     let presented = req.extensions().get::<PeerCertFingerprint>();
     let presented = presented.and_then(|p| p.0.as_deref());
+    // A certificate this host refuses, paired or not, is an app too old for it.
+    let key = req.extensions().get::<PeerCertKey>().and_then(|k| k.0);
+    if st.native.as_ref().is_some_and(|n| n.refuses(key)) {
+        return api_error_coded(
+            StatusCode::FORBIDDEN,
+            "client_update_required",
+            "This host no longer accepts this version of the app — update the app, then connect again.",
+        );
+    }
     let device = st.native.as_ref().zip(presented);
     if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp, None)?))) {
         // `effective`, not `is_paired`. The expiry-blind verb answers "is this device listed"

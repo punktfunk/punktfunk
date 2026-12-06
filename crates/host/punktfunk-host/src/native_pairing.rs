@@ -134,7 +134,14 @@ pub struct NativePairing {
     /// "This session" guests the startup sweep kept because they may play on a seat, and whether
     /// a seat was seen to list them. [`Self::take_kept_at_start`] hands them out once.
     kept_at_start: Mutex<Vec<(String, bool)>>,
+    /// [`REFUSE_P256`], which a test may turn on.
+    refuse_p256: std::sync::atomic::AtomicBool,
 }
+
+/// Whether this host refuses every P-256 device credential: a client certificate, a browser's
+/// device key. Off until 1.0.0 (#2664). An old app is refused with a sentence that says to
+/// update, and a browser with one that says to pair again.
+const REFUSE_P256: bool = false;
 
 /// Session counts and last-out generations behind one lock so a reconnect cannot
 /// land between "still live?" and "remove the record".
@@ -191,7 +198,22 @@ impl NativePairing {
                 last_out: HashMap::new(),
             }),
             kept_at_start: Mutex::new(Vec::new()),
+            refuse_p256: std::sync::atomic::AtomicBool::new(REFUSE_P256),
         }
+    }
+
+    /// Whether this host refuses a device credential of `alg` ([`REFUSE_P256`]). `None`, no
+    /// credential or one of no known type, is not refused here.
+    pub fn refuses(&self, alg: Option<crate::https::KeyAlgorithm>) -> bool {
+        alg == Some(crate::https::KeyAlgorithm::P256)
+            && self.refuse_p256.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Refuse P-256 as 1.0.0 will.
+    #[cfg(test)]
+    pub fn refuse_p256(&self) {
+        self.refuse_p256
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// A host that is starting has no live sessions of its own, so a "this session" grant has

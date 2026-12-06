@@ -329,6 +329,7 @@
 	"devices_last_seen": "Last connected {when}",
 	"devices_platform_web": "Browser",
 	"devices_key_algorithm": "{algorithm} key",
+	"devices_key_p256_hint": "Still on P-256 until it connects with an updated app. If it hasn't by Punktfunk 1.0, it has to pair again.",
 	"devices_col_display": "Display",
 	"pairing_native_empty": "No devices paired yet.",
 	"pairing_native_unpair_confirm": "Unpair this device?",

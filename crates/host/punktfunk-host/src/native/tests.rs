@@ -2280,6 +2280,67 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     host.join().unwrap().unwrap();
 }
 
+/// Once P-256 is refused (1.0.0), a P-256 client certificate is closed before anything is read,
+/// with the code every client since v0.12.0 words as "update". The device's ML-DSA-87
+/// certificate is admitted.
+#[test]
+fn a_refused_p256_client_certificate_is_told_to_update() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::client::{ConnectParams, NativeClient, PqPin, PqTrust};
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::reject::RejectReason;
+
+    let store = access_store_path("refuse-p256");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let p256 = endpoint::generate_identity().unwrap();
+    let pq = endpoint::generate_identity_mldsa87().unwrap();
+    let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
+    np.add_with_access("Desk", &name, None).unwrap();
+    let host = spawn_access_host(19823, 3, np.clone());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let dial = |pin: Option<[u8; 32]>, host_pin: Option<Option<PqPin>>| {
+        NativeClient::connect(ConnectParams {
+            pin,
+            identity: Some(p256.clone()),
+            pq: host_pin.map(|host_pin| PqTrust {
+                identity: pq.clone(),
+                host_pin,
+            }),
+            ..ConnectParams::new("127.0.0.1", 19823, mode, std::time::Duration::from_secs(10))
+        })
+    };
+
+    // Before the switch the P-256 dial runs and learns the host's ML-DSA-87 pin.
+    let first = dial(None, Some(None)).expect("P-256 is admitted before 1.0.0");
+    let host_name = first.host_fingerprint;
+    let Some(PqPin::Pending(host_pq)) = first.pq_pin else {
+        panic!("the host answers the offer with its ML-DSA-87 pin");
+    };
+    drop(first);
+
+    np.refuse_p256();
+    match dial(Some(host_name), None) {
+        Ok(_) => panic!("a P-256 client certificate must be refused"),
+        Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
+            assert_eq!(r, RejectReason::WireVersionMismatch)
+        }
+        Err(other) => panic!("expected a typed refusal, got {other:?}"),
+    }
+    let moved = dial(Some(host_name), Some(Some(PqPin::Pending(host_pq))))
+        .expect("the ML-DSA-87 certificate is admitted");
+    drop(moved);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
 /// The asked profile is echoed, no ask lands on the owner, and an unknown id is refused
 /// before anything is built for it.
 #[test]

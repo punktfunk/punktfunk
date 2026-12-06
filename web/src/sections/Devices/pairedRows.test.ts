@@ -14,6 +14,7 @@ import {
 	planesWithRows,
 	renameBody,
 	rowControls,
+	stillOnP256,
 	storedAccess,
 } from "./pairedRows";
 
@@ -284,4 +285,13 @@ test("a nameless device's sheet is titled by the start of its fingerprint", () =
 	expect(
 		deviceName(moonlightRow({ name: "", fingerprint: "0123456789abcdef" })),
 	).toBe("0123456789ab");
+});
+
+test("a Punktfunk device on a P-256 key is marked, and nothing else is", () => {
+	expect(stillOnP256(nativeRow({ keyAlgorithm: "p256" }))).toBe(true);
+	expect(stillOnP256(nativeRow({ keyAlgorithm: "mldsa87" }))).toBe(false);
+	expect(stillOnP256(nativeRow({ keyAlgorithm: "p384" }))).toBe(false);
+	// A host before 0.49 names no key, and Moonlight pairs by its own certificate.
+	expect(stillOnP256(nativeRow())).toBe(false);
+	expect(stillOnP256(moonlightRow({ keyAlgorithm: "p256" }))).toBe(false);
 });
