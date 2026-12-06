@@ -68,4 +68,31 @@ describe("typed api surface", () => {
 			server.stop(true);
 		}
 	});
+
+	test("a bare error status keeps its status; a JSON one decodes", async () => {
+		const server = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname === "/api/v1/host") return Response.json({ hostname: "mock" });
+				if (url.searchParams.get("as") === "gone") {
+					return Response.json({ error: "gone", code: "profile_unknown" }, { status: 404 });
+				}
+				return new Response(null, { status: 404 });
+			},
+		});
+		try {
+			const pf = await connect({ url: `http://127.0.0.1:${server.port}`, token: TOKEN });
+			// An older host lacks the paged route, and its bare 404 arrives as that status.
+			const bare = await pf.api.getLibraryPage().catch((e) => e);
+			expect(bare.response?.status).toBe(404);
+			// The route's documented 404 still decodes to its typed error.
+			const gone = await pf.api.getLibraryPage({ params: { as: "gone" } }).catch((e) => e);
+			expect(gone._tag).toBe("GetLibraryPage404");
+			expect(gone.cause.code).toBe("profile_unknown");
+			pf.close();
+		} finally {
+			server.stop(true);
+		}
+	});
 });

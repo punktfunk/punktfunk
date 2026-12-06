@@ -11,6 +11,7 @@
 import { Effect } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type { HttpClientResponse } from "effect/http/HttpClientResponse";
 import type { Connection } from "./connection.js";
@@ -66,6 +67,10 @@ export type HostApi = {
  * The credential is attached effectfully because a device key may have to run an exchange to
  * produce one, and re-earned once on a 401 because such a token lapses. A static bearer cannot
  * be re-earned, so for it a 401 is simply the answer.
+ *
+ * An error response without a JSON body fails as a `StatusCodeError` that keeps the response,
+ * as an undocumented status does. An older host answers a route it lacks with a bare 404, and
+ * the caller needs that status, not a body that failed to decode.
  */
 export const httpClientFor = (
 	cfg: Connection,
@@ -104,6 +109,21 @@ export const httpClientFor = (
 								}),
 							)
 						: response,
+				),
+				HttpClient.transformResponse(
+					Effect.flatMap((response) =>
+						response.status < 400 ||
+						response.headers["content-type"]?.includes("json")
+							? Effect.succeed(response)
+							: Effect.fail(
+									new HttpClientError.HttpClientError({
+										reason: new HttpClientError.StatusCodeError({
+											request: response.request,
+											response,
+										}),
+									}),
+								),
+					),
 				),
 			),
 		),
