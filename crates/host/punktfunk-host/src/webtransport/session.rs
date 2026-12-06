@@ -639,6 +639,22 @@ mod tests {
         assert_eq!(record.key_algorithm.as_deref(), Some("p384"));
     }
 
+    /// An ML-DSA-87 key and its signature are far larger than ECDSA's, and still fit the one
+    /// frame a browser proves its key in.
+    #[tokio::test]
+    async fn a_browser_on_an_mldsa87_key_is_admitted() {
+        let np = store("mldsa87");
+        let s = serving(np.clone());
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+        let fp = sha256(&key.subject_public_key_info());
+        np.add("Enrico's browser", &hex::encode(fp)).unwrap();
+
+        let first = hello("Chrome on Linux", None);
+        let (_browser, _rx, admitted) = admit_over_loopback(&s, &key, &first, Via::DIRECT).await;
+        assert_eq!(admitted.link.peer_fingerprint(), Some(fp));
+        assert_eq!(np.list()[0].key_algorithm.as_deref(), Some("mldsa87"));
+    }
+
     /// A page is familiar on a private address, under a local name, as a local file, in the
     /// plane's origin list or on a pairing record. Anything else, `null` included, is strict. A
     /// record never keeps `null` or an origin cut to fit, and a cut origin is strict even when
