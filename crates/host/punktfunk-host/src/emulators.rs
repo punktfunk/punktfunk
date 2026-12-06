@@ -31,9 +31,10 @@ pub(crate) mod exchange;
 
 /// hermir on [`prefix`]. With seats on the box a copy serves every account: a Linux Flatpak goes
 /// into the system installation, a Linux archive into the box's folder ([`machine_prefix`]), and
-/// a Windows archive keeps each account's data in its profile. The
-/// SYSTEM host on Windows resolves that data in the session player's profile, and keeps what its
-/// own `apply` changed under [`state_dir`], so a seat's revert never touches another's bindings.
+/// a Windows archive keeps each account's data in its profile. A made seat also runs the copies
+/// the owner adopted ([`machine_adopted`]). The SYSTEM host on Windows resolves that data in the
+/// session player's profile, and keeps what its own `apply` changed under [`state_dir`], so a
+/// seat's revert never touches another's bindings.
 pub fn open() -> hermir::Result<Hermir> {
     open_in(None)
 }
@@ -63,8 +64,20 @@ fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
         },
         state_dir: state_dir(),
         machine_prefix: machine_prefix(),
+        machine_adopted: machine_adopted(),
         ..Options::default()
     })
+}
+
+/// The emulators the box owner adopted that a made seat may run, beside the library its
+/// supervisor copies ([`pf_seats::linux::adoptions::LIST`]); `None` on any other host.
+fn machine_adopted() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if pf_paths::seat::made_seat() {
+        let list = pf_seats::linux::adoptions::LIST;
+        return Some(pf_paths::seat::library_dir().join(list));
+    }
+    None
 }
 
 /// What runs hermir's commands: a firmware or content installer, a Flatpak install. A made
