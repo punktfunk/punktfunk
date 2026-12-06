@@ -476,7 +476,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 77
+#define PUNKTFUNK_ABI_VERSION 78
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1798,6 +1798,22 @@ typedef struct {
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// Where an asked further screen sits and how large its picture is on the caller's glass, read
+// beside the screens, the one at `i` for `screens[i]`. `x`, `y`, `width`, `height` are its rect
+// in screen 0's pixels, screen 0's top-left at 0,0; `0` width or height names none. `width_mm`,
+// `height_mm` are its picture's size on the glass; `0` on either names none. Screen 0's is
+// unread: its size is the connect's.
+typedef struct {
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint16_t width_mm;
+    uint16_t height_mm;
+} PunktfunkScreenArea;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Growable connect options for [`punktfunk_connect_opts`]. Zero-init, set
 // `struct_size = sizeof(PunktfunkConnectOpts)`, then the fields you mean.
 // Zero = auto/unspecified (`audio_rate_hz = 0` is Opus; a non-zero pair is
@@ -1938,6 +1954,9 @@ typedef struct {
     uint16_t display_width_mm;
     // See `display_width_mm`.
     uint16_t display_height_mm;
+    // Each asked screen's area and panel size, read for `screen_count` records beside
+    // `screens` during the call; null, which a shorter prefix defaults to, names none.
+    const PunktfunkScreenArea *screen_areas;
 } PunktfunkConnectOpts;
 #endif
 
@@ -3524,6 +3543,21 @@ PunktfunkStatus punktfunk_connection_request_screens_view(const PunktfunkConnect
                                                           const PunktfunkScreen *screens,
                                                           const PunktfunkScreenView *views,
                                                           uintptr_t n);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_request_screens_view`] with each further screen's area and panel size,
+// `areas[i]` for `screens[i]`: the host places the screen where its area puts it and fits its
+// scale to its panel. Null `areas` names none.
+//
+// # Safety
+// `c` is a valid connection handle; `screens`, `views` and `areas` are each null or readable
+// for `n` records.
+PunktfunkStatus punktfunk_connection_request_screens_areas(const PunktfunkConnection *c,
+                                                           const PunktfunkScreen *screens,
+                                                           const PunktfunkScreenView *views,
+                                                           const PunktfunkScreenArea *areas,
+                                                           uintptr_t n);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
