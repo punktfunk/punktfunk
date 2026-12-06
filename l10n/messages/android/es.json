@@ -66,6 +66,7 @@
 	"android_keycapture_body_why": "Android se reserva Alt+Tab, la tecla Windows y la tecla de idioma de tu teclado. Para enviarlas al equipo desde el que transmites, Punktfunk usa la API AccessibilityService de Android.",
 	"android_keycapture_body_what": "Con el servicio activado, Punktfunk recibe las teclas que pulsas en un teclado físico. Mientras hay una transmisión en pantalla, las envía a ese equipo a través de la conexión cifrada. Fuera de una transmisión, todas las teclas pasan sin modificar. No puede ver la pantalla, no almacena nada y no envía nada a ningún otro sitio.",
 	"android_keycapture_body_how": "“Aceptar” abre los ajustes de Accesibilidad de Android, donde activas “Atajos de teclado de Punktfunk”. Puedes desactivarlo allí en cualquier momento.",
+	"android_keycapture_body_esc_back": "Con este teclado, la tecla Esc llega a Punktfunk como “Atrás”. Activa “Atajos de teclado de Punktfunk” para que llegue al equipo como Esc.",
 	"android_keycapture_service_label": "Atajos de teclado de Punktfunk",
 	"android_keycapture_service_description": "Permite que una transmisión capture todos los atajos de teclado, incluidos Alt+Tab y la tecla Windows. Las teclas solo se envían al equipo desde el que transmites, y únicamente mientras la transmisión esté en pantalla; fuera de ella, todas las teclas pasan sin modificar. No se almacena nada.",
 	"android_remote_pointer_hint": "Puntero remoto — {select} clic · {play_pause} clic derecho · mantén {select} para salir",

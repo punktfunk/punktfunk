@@ -161,15 +161,25 @@ fun App(forceGamepadUi: Boolean = false) {
         onDispose { lifecycle.removeObserver(obs) }
     }
 
-    // The key service's disclosure, once, in normal use: Play rejects one reachable only from
-    // Settings. Only where the service matters (a hardware keyboard, not a TV), never mid-stream.
-    var keyDisclosure by remember {
-        mutableStateOf(!tv && hasPhysicalKeyboard() && !KeyCaptureService.disclosureAnswered(context))
+    // The key service's disclosure in normal use, never mid-stream: Play rejects one reachable
+    // only from Settings. When it shows is [keyCapturePrompt].
+    var keyPrompt by remember {
+        mutableStateOf(
+            keyCapturePrompt(
+                tv = tv,
+                keyboard = hasPhysicalKeyboard(),
+                escAsBackKeyboard = hasEscAsBackKeyboard(),
+                sdk = Build.VERSION.SDK_INT,
+                answered = KeyCaptureService.disclosureAnswered(context),
+                escAnswered = KeyCaptureService.escPromptAnswered(context),
+            ),
+        )
     }
-    if (keyDisclosure && session == null && !KeyCaptureService.running) {
-        KeyCaptureDisclosure(onDismiss = {
-            keyDisclosure = false
-            KeyCaptureService.markDisclosureAnswered(context)
+    if (keyPrompt != KeyCapturePrompt.NONE && session == null && !KeyCaptureService.running) {
+        val escPrompt = keyPrompt == KeyCapturePrompt.ESC
+        KeyCaptureDisclosure(escPrompt = escPrompt, onDismiss = {
+            keyPrompt = KeyCapturePrompt.NONE
+            KeyCaptureService.markDisclosureAnswered(context, escPrompt)
         })
     }
 

@@ -29,6 +29,32 @@ fun hasPhysicalKeyboard(): Boolean = InputDevice.getDeviceIds().any { id ->
     } == true
 }
 
+/** True when an attached full keyboard names its Esc key Back ([isEscAsBackKeyboard]). */
+fun hasEscAsBackKeyboard(): Boolean = InputDevice.getDeviceIds().any { id ->
+    InputDevice.getDevice(id)?.let {
+        val (esc, back) = it.hasKeys(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK)
+        isEscAsBackKeyboard(
+            alphabetic = it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC,
+            external = it.isExternalDevice(),
+            hasEsc = esc,
+            hasBack = back,
+        )
+    } == true
+}
+
+/**
+ * Whether a keyboard's key layout gives its Esc key as Back, the keyboard-wide form of
+ * [isEscAsBack]. `InputDevice.hasKeys` says a key code is present when the layout maps a scancode
+ * the keyboard reports to it. A full keyboard reports KEY_ESC, so one with a Back key code and no
+ * Esc key code names its Esc key Back.
+ */
+fun isEscAsBackKeyboard(
+    alphabetic: Boolean,
+    external: Boolean,
+    hasEsc: Boolean,
+    hasBack: Boolean,
+): Boolean = alphabetic && external && !hasEsc && hasBack
+
 /**
  * Whether a BACK/FORWARD key is a mouse side button, sent to the host as X1/X2, rather than the
  * quick-action ring's Back. Plain facts in, so the rule is tested ([MouseSideKeyTest]).

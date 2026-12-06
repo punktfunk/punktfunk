@@ -66,6 +66,7 @@
 	"android_keycapture_body_why": "Android garde pour lui Alt+Tab, la touche Windows et la touche de langue de votre clavier. Pour les envoyer à l’ordinateur depuis lequel vous diffusez, Punktfunk utilise l’API AccessibilityService d’Android.",
 	"android_keycapture_body_what": "Quand ce service est activé, Punktfunk reçoit les touches que vous pressez sur un clavier physique. Tant qu’un flux est affiché à l’écran, il les envoie à cet ordinateur par la connexion chiffrée. En dehors d’un flux, toutes les touches passent sans être modifiées. Il ne peut pas voir l’écran, ne stocke rien et n’envoie rien ailleurs.",
 	"android_keycapture_body_how": "« Accepter » ouvre les paramètres d’accessibilité d’Android, où vous activez « Raccourcis clavier Punktfunk ». Vous pouvez l’y désactiver à tout moment.",
+	"android_keycapture_body_esc_back": "Punktfunk reçoit la touche Échap de ce clavier comme « Retour ». Activez « Raccourcis clavier Punktfunk » pour qu’elle parvienne à l’ordinateur en tant qu’Échap.",
 	"android_keycapture_service_label": "Raccourcis clavier Punktfunk",
 	"android_keycapture_service_description": "Permet à un flux de capter tous les raccourcis clavier, y compris Alt+Tab et la touche Windows. Les touches ne vont qu’à l’ordinateur depuis lequel vous diffusez, et seulement tant qu’un flux est affiché à l’écran ; en dehors d’un flux, toutes les touches passent sans être modifiées. Rien n’est stocké.",
 	"android_remote_pointer_hint": "Pointeur de la télécommande — {select} : clic · {play_pause} : clic droit · maintenez {select} pour quitter",
