@@ -262,25 +262,26 @@ impl ClientShared {
     }
 
     /// Ask for a keyframe, counted in `recovery_kf`. Every keyframe ask leaves here or through
-    /// [`Self::ask_starved_keyframe`], so these two count them.
-    pub(crate) fn ask_keyframe(&self) {
+    /// [`Self::ask_starved_keyframe`], so these two count them. `failed` names the anchor
+    /// that did not repair the decoder: the host reads it as no echo of that anchor's loss.
+    pub(crate) fn ask_keyframe(&self, failed: Option<u32>) {
         self.recovery_kf.fetch_add(1, Ordering::Relaxed);
-        self.send_keyframe_ask();
+        self.send_keyframe_ask(failed);
     }
 
     /// [`Self::ask_keyframe`] for an ask no lost frame stands behind, counted in `starved_kf`
     /// instead.
     pub(crate) fn ask_starved_keyframe(&self) {
         self.starved_kf.fetch_add(1, Ordering::Relaxed);
-        self.send_keyframe_ask();
+        self.send_keyframe_ask(None);
     }
 
-    fn send_keyframe_ask(&self) {
+    fn send_keyframe_ask(&self, failed: Option<u32>) {
         let fb = self
             .feedback
             .lock()
             .unwrap()
-            .ask(None, true, Instant::now());
+            .ask(failed.map(|a| (a, a)), true, Instant::now());
         self.send_feedback(&fb);
         self.wake_pump();
     }

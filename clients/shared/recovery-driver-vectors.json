@@ -1,5 +1,5 @@
 {
-  "$comment": "Loss recovery, scripted: what RecoveryDriver::step (crates/core/punktfunk-core/src/client/recovery.rs) answers to each event. Core replays every case with the clock injected (`at_ms` from the case's start). A case marked `abi` holds embedder events only and nothing that depends on the clock: punktfunk-ffi and the Swift client replay it over a live connection, one C export per event (arrived = recovery_on_frame, decoded = recovery_on_decoded, no_output = recovery_on_no_output, lost = recovery_lost, reset = recovery_reset, need_keyframe = request_keyframe), and check what each call returns (admit and gap, hold and forgive_chain). `want` defaults: admit true, gap 0, hold false, forgive_chain false, ask \"none\"; `ask` is \"keyframe\", \"starved_keyframe\" (a freeze the client raised with nothing lost) or the RFI range [first, last]. `arrived` defaults: complete true, decode_order 0. `decoded` defaults: no flags, keyframe false, evidence \"unavailable\", sei false, recovery_point false, no decode_order. `noted` is note_frame_index, the lane that keeps no freeze. `tick` carries the drop count and `reset` answers nothing.",
+  "$comment": "Loss recovery, scripted: what RecoveryDriver::step (crates/core/punktfunk-core/src/client/recovery.rs) answers to each event. Core replays every case with the clock injected (`at_ms` from the case's start). A case marked `abi` holds embedder events only and nothing that depends on the clock: punktfunk-ffi and the Swift client replay it over a live connection, one C export per event (arrived = recovery_on_frame, decoded = recovery_on_decoded, no_output = recovery_on_no_output, lost = recovery_lost, reset = recovery_reset, need_keyframe = request_keyframe), and check what each call returns (admit and gap, hold and forgive_chain). `want` defaults: admit true, gap 0, hold false, forgive_chain false, ask \"none\"; `ask` is \"keyframe\", \"starved_keyframe\" (a freeze the client raised with nothing lost), the RFI range [first, last], or {\"anchor_failed\": index}, a keyframe that names the anchor which did not repair the decoder. `handed_anchor` is an anchor handed to the decoder, which core sees at the hand-off and no embedder reports. `arrived` defaults: complete true, decode_order 0. `decoded` defaults: no flags, keyframe false, evidence \"unavailable\", sei false, recovery_point false, no decode_order. `noted` is note_frame_index, the lane that keeps no freeze. `tick` carries the drop count and `reset` answers nothing.",
   "cases": [
     {
       "name": "a fast anchor is not refrozen by the same loss's drop climb",
@@ -11,14 +11,42 @@
       ]
     },
     {
-      "name": "an anchor the decoder refutes holds until the original backstop",
+      "name": "an anchor the decoder refutes asks for a keyframe at once",
       "steps": [
         {"at_ms": 0, "ev": "arrived", "index": 100, "want": {}},
         {"at_ms": 0, "ev": "arrived", "index": 102, "want": {"gap": 1, "hold": true, "ask": [101, 101]}},
-        {"at_ms": 60, "ev": "decoded", "flags": ["anchor"], "evidence": "damaged", "want": {"hold": true}},
+        {"at_ms": 55, "ev": "handed_anchor", "index": 103},
+        {"at_ms": 55, "ev": "arrived", "index": 103, "want": {"hold": true}},
+        {"at_ms": 60, "ev": "decoded", "flags": ["anchor"], "evidence": "damaged", "want": {"hold": true, "ask": {"anchor_failed": 103}}},
         {"at_ms": 120, "ev": "tick", "frames_dropped": 1, "want": {"hold": true}},
         {"at_ms": 499, "ev": "tick", "frames_dropped": 1, "want": {"hold": true}},
         {"at_ms": 500, "ev": "tick", "frames_dropped": 1, "want": {"hold": true, "ask": "keyframe"}}
+      ]
+    },
+    {
+      "name": "damage reported after the anchor was handed over asks for a keyframe 100 ms on",
+      "steps": [
+        {"at_ms": 0, "ev": "arrived", "index": 100, "want": {}},
+        {"at_ms": 0, "ev": "arrived", "index": 102, "want": {"gap": 1, "hold": true, "ask": [101, 101]}},
+        {"at_ms": 5, "ev": "need_keyframe", "want": {"hold": true}},
+        {"at_ms": 55, "ev": "handed_anchor", "index": 103},
+        {"at_ms": 55, "ev": "arrived", "index": 103, "want": {"hold": true}},
+        {"at_ms": 56, "ev": "need_keyframe", "want": {"hold": true}},
+        {"at_ms": 155, "ev": "tick", "frames_dropped": 1, "want": {"hold": true}},
+        {"at_ms": 156, "ev": "tick", "frames_dropped": 1, "want": {"hold": true, "ask": {"anchor_failed": 103}}},
+        {"at_ms": 167, "ev": "need_keyframe", "want": {"hold": true}}
+      ]
+    },
+    {
+      "name": "damage reported for a frame before the anchor asks nothing once the anchor decodes",
+      "steps": [
+        {"at_ms": 0, "ev": "arrived", "index": 100, "want": {}},
+        {"at_ms": 0, "ev": "arrived", "index": 102, "want": {"gap": 1, "hold": true, "ask": [101, 101]}},
+        {"at_ms": 55, "ev": "handed_anchor", "index": 103},
+        {"at_ms": 55, "ev": "arrived", "index": 103, "want": {"hold": true}},
+        {"at_ms": 56, "ev": "lost", "want": {"hold": true}},
+        {"at_ms": 60, "ev": "decoded", "flags": ["anchor"], "want": {}},
+        {"at_ms": 200, "ev": "tick", "frames_dropped": 1, "want": {}}
       ]
     },
     {

@@ -34,7 +34,28 @@ pub(crate) struct RfiRecovery {
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
     anchored: Option<u32>,
+    answer: Answer,
 }
+
+/// What became of the answer to the last RFI through the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Answer {
+    /// No RFI is out, or no single anchor answers it: the frame before the loss was itself
+    /// an anchor, so every frame is one and the next may decode where this one did not.
+    #[default]
+    None,
+    /// The next anchor handed to the decoder is the answer.
+    Awaited,
+    /// The decoder has the answer, the anchor at `anchor`. `suspect`: the decoder reported
+    /// damage since, in a report that names no frame.
+    Handed { anchor: u32, suspect: bool },
+}
+
+/// How long a report of damage that names no frame waits for the answering anchor's own
+/// picture before it counts against the anchor. 100 ms ≈ 6 frames at 60 Hz: the picture is
+/// out by then on a decoder that holds two frames back, and the report may be about a frame
+/// from before the anchor.
+const ANSWER_GRACE: Duration = Duration::from_millis(100);
 
 /// `a` is ahead of `b` in half-space wrap order.
 pub(crate) fn ahead_of(a: u32, b: u32) -> bool {
@@ -59,6 +80,9 @@ pub(crate) enum RecoveryAsk {
     None,
     Rfi(u32, u32),
     Keyframe,
+    /// A keyframe, because the anchor at this index did not repair the decoder. It names the
+    /// anchor so the host does not take the ask for an echo of the loss the anchor answers.
+    AnchorFailed(u32),
     /// A keyframe for a freeze the client raised with nothing lost: the same ask, counted
     /// apart from recovery's, since the rate is not its cause.
     StarvedKeyframe,
@@ -147,12 +171,19 @@ impl RfiRecovery {
     /// The decoder took `frame_index`, an anchor: the gap it ends needs no ask.
     pub(crate) fn anchored(&mut self, frame_index: u32) {
         self.anchored = Some(frame_index);
+        if self.answer == Answer::Awaited {
+            self.answer = Answer::Handed {
+                anchor: frame_index,
+                suspect: false,
+            };
+        }
     }
 
     /// An IDR was asked for: it repairs every frame the pending range names. The RFI
     /// throttle keeps its own window; an IDR ask does not hold back the next RFI.
     pub(crate) fn keyframe_requested(&mut self) {
         self.pending = None;
+        self.answer = Answer::None;
     }
 
     /// No ask of either kind went out in the last [`RFI_THROTTLE`], or a lift came after it.
@@ -164,6 +195,7 @@ impl RfiRecovery {
     /// The freeze lifted: the ask behind it was answered, so the window opens.
     fn reopen(&mut self) {
         self.last_req = None;
+        self.answer = Answer::None;
     }
 
     /// An IDR went out through the one window: it repairs the pending range and shuts the
@@ -171,6 +203,7 @@ impl RfiRecovery {
     fn keyframe_sent(&mut self, now: Instant) {
         self.pending = None;
         self.last_req = Some(now);
+        self.answer = Answer::None;
     }
 
     /// The pending range as an ask once the throttle window is open, else `None`.
@@ -184,8 +217,13 @@ impl RfiRecovery {
         self.pending = None;
         self.last_req = Some(now);
         if last.wrapping_sub(first).wrapping_add(1) > crate::packet::RFI_MAX_RANGE {
+            self.answer = Answer::None;
             RecoveryAsk::Keyframe
         } else {
+            self.answer = match self.anchored {
+                Some(a) if a == first.wrapping_sub(1) => Answer::None,
+                _ => Answer::Awaited,
+            };
             RecoveryAsk::Rfi(first, last)
         }
     }
@@ -392,7 +430,7 @@ impl RecoveryDriver {
             self.own = own && (self.own || !held);
         }
         if want_keyframe {
-            ask = self.keyframe(now);
+            ask = self.keyframe(&ev, now);
         }
         let own = match ev {
             RecoveryEvent::Starved => true,
@@ -483,8 +521,12 @@ impl RecoveryDriver {
         let present =
             g.on_decoded_corroborated(d.flags, d.keyframe, d.evidence, now) == GateVerdict::Present;
         forgive |= was && present && g.lifted_by_marks();
-        let want_keyframe = !present && !was;
-        if want_keyframe {
+        // The answering anchor's own picture, built on damage: no later frame repairs it.
+        let refuted = d.flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0
+            && d.evidence == crate::reanchor::AnchorEvidence::ReferencesDamaged
+            && matches!(self.rfi.answer, Answer::Handed { .. });
+        let want_keyframe = !present && (!was || refuted);
+        if want_keyframe && !was {
             tracing::debug!("damaged reference chain reached an open gate — holding");
         }
         if forgive || (was && present) {
@@ -495,10 +537,31 @@ impl RecoveryDriver {
 
     /// A keyframe through the one window. Shut: held back, and the gate re-asks
     /// [`REANCHOR_FREEZE_MAX`] after the ask that shut it, should the freeze still hold.
-    fn keyframe(&mut self, now: Instant) -> RecoveryAsk {
+    /// Once the anchor that answers the RFI is with the decoder, the wait is shorter: the
+    /// anchor's own damaged picture asks at once, and a report that names no frame asks
+    /// [`ANSWER_GRACE`] on, if the freeze still holds then.
+    fn keyframe(&mut self, ev: &RecoveryEvent, now: Instant) -> RecoveryAsk {
+        if let Answer::Handed { anchor, suspect } = self.rfi.answer {
+            let failed = match ev {
+                RecoveryEvent::Decoded(_) => true,
+                RecoveryEvent::Tick { .. } => suspect,
+                _ => false,
+            };
+            if failed {
+                self.rfi.keyframe_sent(now);
+                return RecoveryAsk::AnchorFailed(anchor);
+            }
+        }
         if !self.rfi.window_open(now) {
             if let (Some(g), Some(last)) = (&mut self.gate, self.rfi.last_req) {
                 g.hasten(last + REANCHOR_FREEZE_MAX);
+                // A tick's ask is a new loss the reassembler booked, not the decoder's report.
+                if let Answer::Handed { suspect, .. } = &mut self.rfi.answer {
+                    if !matches!(ev, RecoveryEvent::Tick { .. }) {
+                        *suspect = true;
+                        g.hasten(now + ANSWER_GRACE);
+                    }
+                }
             }
             return RecoveryAsk::None;
         }
@@ -1458,6 +1521,9 @@ mod driver_tests {
                     r[0].as_u64().expect("first") as u32,
                     r[1].as_u64().expect("last") as u32,
                 ),
+                Some(Value::Object(o)) => {
+                    RecoveryAsk::AnchorFailed(o["anchor_failed"].as_u64().expect("anchor") as u32)
+                }
                 other => panic!("ask {other:?}"),
             },
         }
@@ -1655,6 +1721,10 @@ mod driver_tests {
                 let got = match s["ev"].as_str().expect("ev") {
                     "reset" => {
                         d.reset();
+                        continue;
+                    }
+                    "handed_anchor" => {
+                        d.anchored(num(s, "index", u64::MAX) as u32);
                         continue;
                     }
                     "noted" => {
