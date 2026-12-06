@@ -288,6 +288,8 @@ pub(crate) struct Display {
     max: (u32, u32),
     /// Every mode it takes is HDR.
     hdr: bool,
+    /// The panel it declares: what each mode's pixels to a point follow.
+    mm: Option<(u16, u16)>,
 }
 
 // SAFETY: `Display` owns its object alone and reaches it only through borrows the caller
@@ -311,6 +313,7 @@ impl Display {
                 id,
                 max: (spec.width, spec.height),
                 hdr: spec.hdr && hdr_modes(),
+                mm: spec.mm,
             };
             if id == 0 {
                 bail!("the virtual display has no display id");
@@ -330,17 +333,22 @@ impl Display {
         self.hdr
     }
 
-    /// Set the display's one mode, one pixel to a point, HDR on an HDR display: `false` when
-    /// CoreGraphics refuses it, or when the mode is past `max`, which macOS refuses by dropping
-    /// the display to 1x1. One mode only: CoreGraphics lists of two aborted the WindowServer,
-    /// ending the desktop session (macOS 27.2).
+    /// Set the display's one mode, HDR on an HDR display: `false` when CoreGraphics refuses it,
+    /// or when the mode is past `max`, which macOS refuses by dropping the display to 1x1. A
+    /// SkyLight mode draws [`crate::panel_scale::backing_for_panel`] pixels to a point; a
+    /// CoreGraphics one draws one. One mode only: CoreGraphics lists of two aborted the
+    /// WindowServer, ending the desktop session (macOS 27.2).
     pub(crate) fn apply(&self, width: u32, height: u32, refresh_hz: f64) -> Result<bool> {
         let object = self.object.as_deref().context("the display is gone")?;
         if width > self.max.0 || height > self.max.1 {
             return Ok(false);
         }
+        let backing = crate::panel_scale::backing_for_panel((width, height), self.mm);
+        let points = (width / backing, height / backing);
         autoreleasepool(|_| match self.route {
-            Route::SkyLight => apply_skylight(object, width, height, refresh_hz, self.hdr),
+            Route::SkyLight => {
+                apply_skylight(object, (width, height), points, refresh_hz, self.hdr)
+            }
             Route::CoreGraphics => apply_coregraphics(object, width, height, refresh_hz, self.hdr),
         })
     }
@@ -401,25 +409,25 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     Ok((object, id))
 }
 
-/// Give SkyLight display `object` one mode at a point per pixel, its native and preferred.
+/// Give SkyLight display `object` one mode of `pixels` drawn as `points`, its native and
+/// preferred.
 fn apply_skylight(
     object: &AnyObject,
-    width: u32,
-    height: u32,
+    pixels: (u32, u32),
+    points: (u32, u32),
     refresh_hz: f64,
     hdr: bool,
 ) -> Result<bool> {
     let mode_class = AnyClass::get(SKY_MODE).context("find SLVirtualDisplayMode")?;
     let settings_class = AnyClass::get(SKY_SETTINGS).context("find SLVirtualDisplaySettings")?;
-    let size = PairU(width, height);
     // SAFETY: `alloc` on a class `available` found; the initializer takes the allocation and
     // the types `skylight_checks` verified, and answers nil with an error on failure.
     let mode: Retained<AnyObject> = unsafe {
         let raw: Allocated<AnyObject> = msg_send![mode_class, alloc];
         msg_send![
             raw,
-            initWithSizeInPixels: size,
-            sizeInPoints: size,
+            initWithSizeInPixels: PairU(pixels.0, pixels.1),
+            sizeInPoints: PairU(points.0, points.1),
             refreshRate: refresh_hz as f32,
             error: _
         ]
