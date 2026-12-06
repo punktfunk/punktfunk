@@ -340,7 +340,7 @@ impl OwnScreen {
             let head = read(id, 0);
             let listed = online().unwrap_or_default();
             format!(
-                "display {id} reads {}x{} active={} listed={listed:?}",
+                "display {id} reads {}x{} of {width}x{height} asked, active={} listed={listed:?}",
                 head.width, head.height, head.enabled
             )
         })?;
