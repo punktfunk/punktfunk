@@ -4523,8 +4523,9 @@ uint64_t punktfunk_library_watch_cursor(const PunktfunkLibraryWatch *w);
 void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
-// Create an HEVC reference concealer for one elementary stream (IDR first). Free with
-// [`punktfunk_h265_concealer_free`]. Never returns NULL.
+// Create an HEVC reference concealer for one elementary stream (IDR first), for
+// VideoToolbox: a picture that lists an absent picture no list reaches passes as it came.
+// Free with [`punktfunk_h265_concealer_free`]. Never returns NULL.
 PunktfunkH265Concealer *punktfunk_h265_concealer_new(void);
 
 // Free a concealer created by [`punktfunk_h265_concealer_new`]. NULL is a no-op.
