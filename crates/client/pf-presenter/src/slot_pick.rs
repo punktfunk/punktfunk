@@ -60,14 +60,16 @@ impl SlotPick {
     }
 
     /// The latch a frame due at `due_ns` is aimed at: the first at least a lead after
-    /// it, or the slot after the last vended one — two frames never share a slot.
+    /// it, or the slot after the last vended one — two frames never share a slot. The latch
+    /// clock re-estimates its grid between picks, so the slot just taken comes back a hair
+    /// off: anything within half a period of it is that slot.
     fn target_ns(&self, due_ns: u64, period_ns: u64, slot_after: impl FnOnce(u64) -> u64) -> u64 {
         let t = slot_after(
             due_ns
                 .saturating_add(self.lead_ns(period_ns))
                 .saturating_sub(1),
         );
-        if t <= self.last_slot_ns {
+        if t < self.last_slot_ns + period_ns / 2 {
             self.last_slot_ns + period_ns
         } else {
             t
@@ -251,6 +253,26 @@ mod tests {
         assert_eq!(s.lead_ns(PERIOD), PERIOD / 2 + MARGIN_MAX_NS);
         s.reset_margin();
         assert_eq!(s.lead_ns(PERIOD), PERIOD / 2);
+    }
+
+    /// A grid re-estimated 3 µs later hands back the slot just taken. The next frame still
+    /// aims a slot past it; sharing one replaces the first frame before a latch takes it.
+    #[test]
+    fn a_slot_that_moved_a_hair_is_still_taken() {
+        let mut s = SlotPick::default();
+        let mut store: VecDeque<u64> = [12 * MS, 13 * MS].into();
+        let got = s.pick(15 * MS, PERIOD, Some(12 * MS), slot_after, || {
+            store.pop_front()
+        });
+        assert_eq!(vended(got), Some(12 * MS));
+        assert_eq!(s.last_target_ns(), 20 * MS);
+        let moved = |t: u64| slot_after(t - 3_000) + 3_000;
+        let got = s.pick(15 * MS, PERIOD, Some(13 * MS), moved, || store.pop_front());
+        assert_eq!(
+            at(got),
+            Some(25 * MS),
+            "the slot after, not the same one again"
+        );
     }
 
     /// A frame is on time up to a millisecond or an eighth of a period past its instant,

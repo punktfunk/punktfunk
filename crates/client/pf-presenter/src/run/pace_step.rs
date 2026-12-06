@@ -174,7 +174,7 @@ fn gated(f: &PaceFacts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::present_pace::{FrameStore, SourcePacer};
+    use crate::present_pace::{FrameStore, SourcePacer, OVERDUE_NS};
 
     const US: u64 = 1_000;
     /// A 100 Hz grid anchored at 0, as `LatchClock::next_slot_after` reckons it.
@@ -296,11 +296,12 @@ mod tests {
                 paces_latency: pacer.paces_latency(),
                 free_running: pacer.free_running(),
             };
-            // The run loop's rule: newest-wins at a slot keeps one frame of backlog.
+            // The run loop's rule: at a slot newest-wins waits for a frame to be overdue.
             let due = move |f: &Frame| f.1 <= now as i64;
+            let overdue = move |f: &Frame| f.1 + OVERDUE_NS <= now as i64;
             let take = || {
                 if facts.on_grid() && !facts.smoothing {
-                    store.take_due_bounded(due)
+                    store.take_due_bounded(due, overdue)
                 } else {
                     store.take(due)
                 }
@@ -480,9 +481,9 @@ mod tests {
                 ],
             },
             Row {
-                name: "a successor early by jitter waits for its own slot",
+                name: "a successor due under 2 ms ago waits for its own slot",
                 intent: Latency,
-                frames: &[(0, 12_000), (1, 13_000)],
+                frames: &[(0, 12_000), (1, 14_000)],
                 gate: GATED,
                 passes: vec![
                     pass(15_000, 0, Vend(0, 20_000), 200),
@@ -490,14 +491,21 @@ mod tests {
                 ],
             },
             Row {
-                name: "a stream above the panel rate replaces the oldest of three due",
+                name: "a successor overdue at the slot replaces its predecessor",
+                intent: Latency,
+                frames: &[(0, 12_000), (1, 13_000)],
+                gate: GATED,
+                passes: vec![pass(15_000, 0, Vend(1, 20_000), tick)],
+            },
+            Row {
+                name: "of three due the newest overdue goes out, the one behind it waits",
                 intent: Latency,
                 frames: &[(0, 12_000), (1, 13_000), (2, 14_000)],
                 gate: GATED,
                 passes: vec![pass(15_000, 0, Vend(1, 20_000), 200)],
             },
             Row {
-                name: "a parked frame goes out ahead of its successor",
+                name: "a parked frame goes out ahead of a successor not yet overdue",
                 intent: Latency,
                 frames: &[(0, 0)],
                 gate: GATED,
@@ -505,7 +513,7 @@ mod tests {
                 passes: vec![
                     pass(5_000, 1, Park, tick),
                     Pass {
-                        lands: Some((1, 0)),
+                        lands: Some((1, 5_000)),
                         ..pass(6_000, 0, Vend(0, 10_000), 200)
                     },
                 ],

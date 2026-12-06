@@ -19,6 +19,10 @@ use std::collections::VecDeque;
 /// 100 ms: an occluded or wedged present is lost; the gate force-opens.
 const STALE_REOPEN_NS: u64 = 100_000_000;
 
+/// How far past due a waiting frame is before it replaces the frame ahead of it at a latch
+/// slot. 2 ms covers the arrival jitter of a quiet Wi-Fi link; a longer wait buys few holds.
+pub(crate) const OVERDUE_NS: i64 = 2_000_000;
+
 /// Newest-wins (`capacity == 0`: `submit` replaces, `take` clears) or smoothing FIFO
 /// (`capacity 1..=3`: held until due, drop-oldest overflow). The due time's cushion is
 /// the headroom, so an empty store is the steady state and starvation reads as
@@ -99,19 +103,24 @@ impl<T> FrameStore<T> {
         self.frames.pop_front()
     }
 
-    /// Newest-wins at a latch slot, one frame of backlog allowed: the oldest frame `due`
-    /// goes out and one more may wait behind it; any older than those are replaced. A
-    /// stream above the panel rate so never queues behind the slot, while a successor
-    /// early by jitter waits for its own slot instead of displacing its predecessor.
-    /// Nothing due: `None`.
-    pub(crate) fn take_due_bounded(&mut self, due: impl Fn(&T) -> bool) -> Option<T> {
-        let n = self.frames.iter().take_while(|f| due(f)).count();
-        if n == 0 {
-            return None;
-        }
-        let drop = n.saturating_sub(2);
+    /// Newest-wins at a latch slot among the frames `overdue`: the newest of them goes out
+    /// and the ones before it are replaced. A frame that is due but not yet overdue waits
+    /// for the next slot. It sits within arrival jitter of the slot boundary, where
+    /// replacing its predecessor leaves the next slot empty as often as not. Nothing
+    /// overdue: the oldest frame goes out if it is `due`, else `None`. Frames come due in
+    /// order, so the overdue ones lead the queue.
+    pub(crate) fn take_due_bounded(
+        &mut self,
+        due: impl FnOnce(&T) -> bool,
+        overdue: impl Fn(&T) -> bool,
+    ) -> Option<T> {
+        let n = self.frames.iter().take_while(|f| overdue(f)).count();
+        let drop = n.saturating_sub(1);
         self.frames.drain(..drop);
         self.replaced += drop as u32;
+        if !due(self.frames.front()?) {
+            return None;
+        }
         self.frames.pop_front()
     }
 
@@ -851,30 +860,39 @@ mod tests {
         assert_eq!(s.take_counters(), (1, 0));
     }
 
-    /// At a latch slot the oldest due frame goes out and one more may wait behind it;
-    /// beyond that the oldest are replaced. A frame not yet due waits.
+    /// At a latch slot the newest overdue frame goes out and replaces the ones before it.
+    /// A frame due but not overdue waits for the next slot; a frame not yet due waits.
     #[test]
-    fn a_due_frame_goes_out_at_the_slot_with_one_of_backlog() {
+    fn the_newest_overdue_frame_goes_out_at_the_slot() {
         let mut s: FrameStore<u32> = FrameStore::new(0);
         s.set_paced(true);
-        assert_eq!(s.take_due_bounded(|_| true), None);
+        // A frame is its due time; overdue is 2 past it.
+        let take = |s: &mut FrameStore<u32>, now: u32| {
+            s.take_due_bounded(|&v| v <= now, |&v| v + 2 <= now)
+        };
+        assert_eq!(take(&mut s, 50), None);
         s.submit(10);
         s.submit(20);
+        assert_eq!(take(&mut s, 9), None, "nothing is due");
         assert_eq!(
-            s.take_due_bounded(|&v| v <= 20),
+            take(&mut s, 21),
             Some(10),
-            "an early successor waits for its own slot"
+            "20 is due, not overdue: it waits"
         );
-        s.submit(30);
-        s.submit(40);
         assert_eq!(
-            s.take_due_bounded(|_| true),
-            Some(30),
-            "three due: 20 is replaced, 40 waits"
+            take(&mut s, 21),
+            Some(20),
+            "nothing overdue: the oldest due"
         );
-        assert_eq!(s.take_due_bounded(|&v| v <= 30), None, "40 is not due");
-        assert_eq!(s.take_due_bounded(|_| true), Some(40));
-        assert_eq!(s.take_counters(), (1, 0));
+        for v in [30, 40, 50] {
+            s.submit(v);
+        }
+        assert_eq!(take(&mut s, 51), Some(40), "30 is replaced, 50 waits");
+        assert_eq!(take(&mut s, 52), Some(50));
+        s.submit(60);
+        s.submit(70);
+        assert_eq!(take(&mut s, 72), Some(70), "overdue: 70 replaces 60");
+        assert_eq!(s.take_counters(), (2, 0));
     }
 
     #[cfg(feature = "pyrowave")]
