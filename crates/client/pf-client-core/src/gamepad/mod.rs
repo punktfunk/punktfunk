@@ -51,6 +51,9 @@ pub type PadTestSink = Box<dyn Fn(PadReading) + Send>;
 /// Told the connected-pad count, on the gamepad thread ([`GamepadService::on_pads_changed`]).
 pub type PadsHook = Box<dyn Fn(usize) + Send>;
 
+/// Wakes the loop that pumps a [`GamepadPump`], from the pad thread ([`GamepadPump::bind`]).
+pub type PadWake = Box<dyn Fn() + Send>;
+
 // One sink per process: the console's service thread never holds the pumped service.
 static PAD_TEST: Mutex<Option<PadTestSink>> = Mutex::new(None);
 
@@ -384,12 +387,12 @@ impl PadThread {
     const AUTO_UPDATE: &'static str = "SDL_AUTO_UPDATE_JOYSTICKS";
 
     /// `None`: the thread did not start, and the worker is lost with it.
-    fn start(worker: Worker, ctl: Receiver<Ctl>) -> Option<PadThread> {
+    fn start(worker: Worker, ctl: Receiver<Ctl>, wake: PadWake) -> Option<PadThread> {
         let (tx, rx) = std::sync::mpsc::channel();
         let parked = Parked(worker);
         let thread = std::thread::Builder::new()
             .name("pf-pads".into())
-            .spawn(move || Self::run(parked, ctl, &rx))
+            .spawn(move || Self::run(parked, ctl, &rx, &wake))
             .map_err(|e| tracing::warn!(error = %e, "pad thread did not start — pads disabled"))
             .ok()?;
         sdl3::hint::set(Self::AUTO_UPDATE, "0");
@@ -400,6 +403,7 @@ impl PadThread {
         mut parked: Parked,
         ctl: Receiver<Ctl>,
         rx: &Receiver<PadMsg>,
+        wake: &PadWake,
     ) -> (Parked, Receiver<Ctl>) {
         crate::audio_rt::boost_and_log("pads");
         let w = &mut parked.0;
@@ -426,6 +430,9 @@ impl PadThread {
             w.menu_poll();
             w.battery_poll();
             w.render_feedback();
+            if w.take_posted() {
+                wake();
+            }
         }
         w.close_all_slots();
         (parked, ctl)
@@ -455,12 +462,16 @@ impl GamepadPump {
     /// Start the worker on `subsystem`; a second call does nothing. Valve HIDAPI is held off
     /// here too late, since enumeration already ran: call [`preinit_disable_valve_hidapi`]
     /// with the other pre-`SDL_Init` hints. This still re-asserts off after an earlier session.
-    pub fn bind(&mut self, subsystem: sdl3::GamepadSubsystem) {
+    ///
+    /// `wake` runs on the pad thread after the worker posts menu or shortcut events, for a
+    /// caller that polls for them. The pad event behind one reaches the caller's loop before
+    /// the worker has handled it, so that pass finds nothing yet.
+    pub fn bind(&mut self, subsystem: sdl3::GamepadSubsystem, wake: PadWake) {
         if let Some(seed) = self.seed.take() {
             set_valve_hidapi(false);
             let worker = seed(subsystem);
             if let Some(ctl) = self.ctl_rx.take() {
-                self.pads = PadThread::start(worker, ctl);
+                self.pads = PadThread::start(worker, ctl, wake);
                 return;
             }
             self.worker = Some(worker);
