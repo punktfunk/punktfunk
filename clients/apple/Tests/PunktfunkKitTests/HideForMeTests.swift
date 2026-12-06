@@ -73,11 +73,10 @@ final class HideForMeTests: XCTestCase {
             let shown = try? await HideForMe.fetchHidden(profile: c["profile"] as? String ?? "") {
                 asked.append($0)
                 guard let answer = host[$0] else {
-                    return HTTPResponse(status: 404, headers: [:], body: Data())
+                    return HTTPResponse(status: 404, body: Data())
                 }
                 return HTTPResponse(
-                    status: answer["status"] as? Int ?? 0, headers: [:],
-                    body: try self.json(answer["body"]))
+                    status: answer["status"] as? Int ?? 0, body: try self.json(answer["body"]))
             }
             XCTAssertEqual(asked, c["asked"] as? [String], "\(name): asked")
             XCTAssertEqual(shown?.map(\.id), c["ids"] as? [String], "\(name): ids")

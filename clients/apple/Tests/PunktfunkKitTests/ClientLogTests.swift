@@ -75,22 +75,4 @@ final class ClientLogTests: XCTestCase {
         XCTAssertTrue(header.contains("macOS"))
         #endif
     }
-
-    func testPostIsLengthFramedAndGetHasNoBody() {
-        let body = Data("hello ring\n".utf8)
-        let post = String(decoding: MgmtConnection.requestBytes(
-            host: "fd00::1", port: 47990, method: "POST", path: "/api/v1/client-logs",
-            body: body, contentType: "text/plain; charset=utf-8"), as: UTF8.self)
-        XCTAssertTrue(post.hasPrefix("POST /api/v1/client-logs HTTP/1.1\r\nHost: [fd00::1]:47990\r\n"))
-        XCTAssertTrue(post.contains("\r\nContent-Type: text/plain; charset=utf-8\r\n"))
-        XCTAssertTrue(post.contains("\r\nContent-Length: \(body.count)\r\n\r\nhello ring\n"))
-        XCTAssertTrue(post.hasSuffix("\r\n\r\nhello ring\n"))
-
-        let get = String(decoding: MgmtConnection.requestBytes(
-            host: "192.168.1.2", port: 47990, method: "GET", path: "/api/v1/library",
-            body: nil, contentType: nil), as: UTF8.self)
-        XCTAssertTrue(get.hasPrefix("GET /api/v1/library HTTP/1.1\r\nHost: 192.168.1.2:47990\r\n"))
-        XCTAssertFalse(get.contains("Content-Length"))
-        XCTAssertTrue(get.hasSuffix("\r\n\r\n"))
-    }
 }

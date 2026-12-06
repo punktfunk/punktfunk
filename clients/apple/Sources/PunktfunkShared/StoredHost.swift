@@ -10,13 +10,29 @@ import Foundation
 /// it without the shared module taking a dependency on the kit.
 public let punktfunkDefaultMgmtPort: UInt16 = 47990
 
+/// A host's ML-DSA-87 pin: the SHA-256 of its ML-DSA-87 certificate. `confirmed` once a connect
+/// ran on it, and from then the host is dialed on nothing else.
+public struct PQPin: Codable, Hashable, Sendable {
+    public var sha256: Data
+    public var confirmed: Bool
+
+    public init(sha256: Data, confirmed: Bool) {
+        self.sha256 = sha256
+        self.confirmed = confirmed
+    }
+}
+
 public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     public var id = UUID()
     public var name: String
     public var address: String
     public var port: UInt16 = 9777
-    /// SHA-256 of the host's certificate, set after the user explicitly trusted it.
+    /// SHA-256 of the host's certificate, set after the user explicitly trusted it. It is the
+    /// host's name: the record is keyed by it for good, also once the host's pin moves to `pqPin`.
     public var pinnedSHA256: Data?
+    /// The host's ML-DSA-87 pin, learned by a connect on this paired record. nil until then, and
+    /// again after pairing anew. Optional for the same forward-compat reason as `mgmtPort`.
+    public var pqPin: PQPin?
     /// Last time a streaming session actually started (nil until the first one).
     public var lastConnected: Date?
     /// Management-API port for the library browser (distinct from the data-plane `port`). Optional
@@ -79,7 +95,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         macAddresses: [String]? = nil, clipboardSync: Bool? = nil,
         presetID: String? = nil, pinnedPresetIDs: [String]? = nil, addedAt: Date? = nil,
         osChain: String? = nil, previousAddresses: [String]? = nil,
-        gamePresets: [String: String]? = nil, keepAddress: Bool? = nil
+        gamePresets: [String: String]? = nil, keepAddress: Bool? = nil, pqPin: PQPin? = nil
     ) {
         self.id = id
         self.name = name
@@ -97,6 +113,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         self.previousAddresses = previousAddresses
         self.gamePresets = gamePresets
         self.keepAddress = keepAddress
+        self.pqPin = pqPin
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -106,6 +123,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case gamePresets
         case advertName
         case keepAddress
+        case pqPin
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -133,6 +151,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         gamePresets = try c.decodeIfPresent([String: String].self, forKey: .gamePresets)
         advertName = try c.decodeIfPresent(String.self, forKey: .advertName)
         keepAddress = try c.decodeIfPresent(Bool.self, forKey: .keepAddress)
+        pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -157,6 +176,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(gamePresets, forKey: .gamePresets)
         try c.encodeIfPresent(advertName, forKey: .advertName)
         try c.encodeIfPresent(keepAddress, forKey: .keepAddress)
+        try c.encodeIfPresent(pqPin, forKey: .pqPin)
     }
 
     public var displayName: String { name.isEmpty ? address : name }

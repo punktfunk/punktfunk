@@ -28,6 +28,26 @@ final class HostAdvertMatchTests: XCTestCase {
         XCTAssertTrue(moved.matches(pin: windows, address: "192.168.1.9", port: 9777))
     }
 
+    /// A host whose pin moved to ML-DSA-87 is still itself when its advert agrees on either pin,
+    /// and is not when the pair that both sides carry disagrees and nothing agrees. The shared
+    /// vectors hold the full table; this keeps the saved list's call site honest.
+    func testAHostMatchesOnItsMLDSA87PinToo() {
+        let held = String(repeating: "b1", count: 32)
+        let other = String(repeating: "7a", count: 32)
+        func rolled(fp: String, pq: String?, host: String = "192.168.1.9") -> DiscoveredHost {
+            HostDiscovery.debugAdvert(
+                id: "id-\(fp)", name: "Desk", host: host, fingerprintHex: fp,
+                pqFingerprintHex: pq)
+        }
+        XCTAssertTrue(rolled(fp: linux, pq: held.uppercased(), host: "192.168.1.20")
+            .matches(pin: windows, pq: held, address: "192.168.1.9", port: 9777))
+        XCTAssertFalse(rolled(fp: linux, pq: other)
+            .matches(pin: windows, pq: held, address: "192.168.1.9", port: 9777))
+        // An advert that carries no ML-DSA-87 pin leaves the name to decide.
+        XCTAssertTrue(rolled(fp: windows, pq: nil, host: "192.168.1.20")
+            .matches(pin: windows, pq: held, address: "192.168.1.9", port: 9777))
+    }
+
     /// With one side unpinned there is nothing but the address to go on: a host saved by hand,
     /// or an advert from a host too old to carry `fp`.
     func testAnUnpinnedSideFallsBackToTheAddress() {

@@ -18,7 +18,18 @@ public struct ClientIdentity: Sendable {
 
     /// SHA-256 of the certificate's DER: the fingerprint a host knows this device by.
     public var fingerprint: Data? {
-        ClientTLS.certificateDER(fromPEM: certPEM).map { Data(SHA256.hash(data: $0)) }
+        certificateDER.map { Data(SHA256.hash(data: $0)) }
+    }
+
+    /// The first CERTIFICATE block of `certPEM`, as DER bytes.
+    private var certificateDER: Data? {
+        guard let start = certPEM.range(of: "-----BEGIN CERTIFICATE-----"),
+              let end = certPEM.range(
+                of: "-----END CERTIFICATE-----", range: start.upperBound..<certPEM.endIndex)
+        else { return nil }
+        let b64 = certPEM[start.upperBound..<end.lowerBound]
+            .components(separatedBy: .whitespacesAndNewlines).joined()
+        return Data(base64Encoded: b64)
     }
 
     /// The code this device shows while it waits for approval, and the host's web console
@@ -35,11 +46,37 @@ public struct ClientIdentity: Sendable {
     }
 }
 
+/// What a connect needs of the rollover to ML-DSA-87: this device's ML-DSA-87 identity, offered
+/// on every connect, and the host's ML-DSA-87 pin once one is saved.
+public struct PQTrust: Sendable {
+    public let identity: ClientIdentity
+    public let hostPin: PQPin?
+
+    public init(identity: ClientIdentity, hostPin: PQPin? = nil) {
+        self.identity = identity
+        self.hostPin = hostPin
+    }
+}
+
 /// Generate a fresh client identity (self-signed cert + key, PEM).
 public func generateIdentity() throws -> ClientIdentity {
-    var cert = [CChar](repeating: 0, count: 4096)
-    var key = [CChar](repeating: 0, count: 4096)
-    let rc = punktfunk_generate_identity(&cert, UInt(cert.count), &key, UInt(key.count))
+    try mint(punktfunk_generate_identity, capacity: 4096)
+}
+
+/// Generate this device's ML-DSA-87 identity, kept beside the P-256 one and offered with it on
+/// every connect. Pairing and names stay on the P-256 identity.
+public func generateIdentityMLDSA87() throws -> ClientIdentity {
+    try mint(punktfunk_generate_identity_mldsa87, capacity: 16384)
+}
+
+/// One identity from `make`, into buffers of `capacity` bytes.
+private func mint(
+    _ make: (UnsafeMutablePointer<CChar>?, UInt, UnsafeMutablePointer<CChar>?, UInt) -> Int32,
+    capacity: Int
+) throws -> ClientIdentity {
+    var cert = [CChar](repeating: 0, count: capacity)
+    var key = [CChar](repeating: 0, count: capacity)
+    let rc = make(&cert, UInt(cert.count), &key, UInt(key.count))
     guard rc == PUNKTFUNK_STATUS_OK.rawValue else {
         throw PunktfunkClientError.status(rc)
     }

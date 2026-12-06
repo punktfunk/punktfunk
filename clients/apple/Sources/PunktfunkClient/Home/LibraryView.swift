@@ -337,11 +337,7 @@ struct LibraryView: View {
                     keptForDetail = !shelf.loading
                     return
                 }
-                // Hand the loader off before clearing it, so its pooled connections are closed
-                // rather than left open on a screen the user has left.
-                let leaving = artLoader
                 artLoader = nil
-                Task { await leaving?.close() }
             }
             #if os(tvOS)
             .sheet(isPresented: $showCustomize) { LibrarySectionsPanel() }
@@ -1224,7 +1220,7 @@ struct LibraryView: View {
         }
     }
 
-    /// The view took another shelf: the last one's cursor goes, its art loader closes for the
+    /// The view took another shelf: the last one's cursor goes, its art loader gives way to the
     /// new host's, and the new shelf opens. Its titles are the model's own, so nothing of the
     /// last shelf shows on it.
     private func switched() {
@@ -1232,9 +1228,7 @@ struct LibraryView: View {
         keyCursor = nil
         #endif
         keptForDetail = false
-        let leaving = artLoader
         artLoader = makeArtLoader()
-        Task { await leaving?.close() }
         open()
     }
 

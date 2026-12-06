@@ -514,11 +514,13 @@ struct ContentView: View {
                 // The session's Welcome names the library's port without an mDNS advert, so a
                 // host reached by address over a VPN has one too. 0 is not advertised.
                 let liveMgmtPort = model.connection?.hostMgmtPort
+                // The host's ML-DSA-87 pin this connect learned, kept on the record.
+                let learnedPQ = model.connection?.pqPin
                 let store = store
                 // On the next run-loop turn: a store write inside `.onChange` publishes from
                 // within a view update.
                 DispatchQueue.main.async {
-                    store.markConnected(host.id, mgmtPort: liveMgmtPort)
+                    store.markConnected(host.id, mgmtPort: liveMgmtPort, pqPin: learnedPQ)
                 }
             default:
                 break

@@ -28,6 +28,7 @@ final class ConsoleJSONTests: XCTestCase {
         let plain = host(name: "Plain", paired: false)
         let stranger = DiscoveredHost(
             id: "Den", name: "Den", host: "192.168.1.77", port: 9777, fingerprintHex: "ef01",
+            pqFingerprintHex: nil,
             requiresPairing: false, allowsTofu: false, macAddresses: [], osChain: "", mgmtPort: nil)
         let rows = try rows(ConsoleJSON.hostRows(
             saved: [kept, plain], discovered: [stranger], online: [], presets: []))
@@ -110,6 +111,7 @@ final class ConsoleJSONTests: XCTestCase {
                     id: d["name"] as? String ?? "", name: d["name"] as? String ?? "",
                     host: d["addr"] as? String ?? "", port: UInt16(d["port"] as? Int ?? 0),
                     fingerprintHex: (d["fp"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    pqFingerprintHex: nil,
                     requiresPairing: false, allowsTofu: false, macAddresses: [],
                     osChain: d["os"] as? String ?? "",
                     mgmtPort: (d["mgmt_port"] as? Int).map { UInt16($0) })

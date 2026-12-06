@@ -441,17 +441,21 @@ struct SpeedTestView: View {
         let probe = Task.detached(priority: .userInitiated) { () -> SpeedTestRun.Event in
             // Same identity and trust as a session, but a TOFU result is not persisted from here.
             let identity = (try? ClientIdentityStore.shared.load())?.identity
+            let pq = ClientIdentityStore.pqTrust(for: host)
             let conn: PunktfunkConnection
             do {
                 // A diagnostic session: probes only.
                 conn = try PunktfunkConnection(
                     host: address, port: port, width: w, height: h, refreshHz: fps,
-                    pinSHA256: pin, identity: identity,
+                    pinSHA256: pin, identity: identity, pq: pq,
                     deliveryFlags: PunktfunkConnection.deliveryProbeOnly)
             } catch {
                 return .unreachable(L10n.appleSpeedtestUnreachableBody(address: address))
             }
             defer { conn.close() }
+            // This connect may have moved the host's ML-DSA-87 pin: keep it.
+            let learned = conn.pqPin
+            await MainActor.run { HostStore.shared.keepPQPin(host.id, learned) }
 
             await MainActor.run { send(.connected) }
             // The check answers once, at its end. Its rounds' counters are read meanwhile, so

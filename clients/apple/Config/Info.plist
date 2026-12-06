@@ -36,9 +36,9 @@
 	<!-- NOTE: there is deliberately NO NSAppTransportSecurity dict here. ATS stays fully ON.
 	     The host is self-signed at a user-supplied address, which default ATS can never accept
 	     (it exempts only .local, unqualified names, and RFC1918/link-local literals — notably NOT
-	     Tailscale's 100.64/10 CGNAT range), so the management API talks over MgmtTransport
-	     (Network.framework), which is outside the URL loading system and pins the host by
-	     SHA-256 fingerprint instead. That leaves cover-art CDN fetches as the app's only
+	     Tailscale's 100.64/10 CGNAT range), so the management API talks over MgmtTransport,
+	     which hands each call to the core library's own TLS, outside the URL loading system.
+	     Core pins the host by SHA-256 fingerprint instead. That leaves cover-art CDN fetches as the app's only
 	     URLSession traffic, and they keep the full ATS policy — which is the whole reason not to
 	     reach for NSAllowsArbitraryLoads here. See MgmtTransport.swift. -->
 	<!-- Background keep-alive (opt-in, iOS/iPadOS): the ONLY sanctioned way to keep the long-lived
