@@ -177,6 +177,32 @@ fn an_hevc_loss_recovers_through_the_rps() {
     }
 }
 
+/// Every slot distrusted and no anchor: the chain goes on, each picture names the one
+/// before it, and the client plans every one with no warning.
+#[test]
+#[ignore = "needs a VAAPI encode device"]
+fn hevc_distrust_with_no_anchor_keeps_the_chain() {
+    let p = params();
+    let mut enc = open(p, hevc(false)).expect("an HEVC encoder");
+    let aus = common::encode_past_distrust(&mut enc, p.width as usize, p.height as usize);
+    write_out(&aus.concat());
+    let mut planner = pf_bitstream::h265::H265Planner::new();
+    for (n, au) in aus.iter().enumerate() {
+        let plan = planner
+            .plan_au(au)
+            .unwrap_or_else(|e| panic!("AU {n} did not plan: {e}"));
+        assert!(plan.warnings.is_empty(), "AU {n}: {:?}", plan.warnings);
+        let refs: Vec<i32> = plan.slices[0]
+            .ref_list0
+            .iter()
+            .map(|r| r.pic_order_cnt)
+            .collect();
+        if n > 0 {
+            assert_eq!(refs, vec![plan.picture.pic_order_cnt - 1], "AU {n}");
+        }
+    }
+}
+
 /// Main 10: ten-bit RGB in, P010 through the VPP, the SPS at bit depth 10 with
 /// BT.2020 PQ tags, and the HDR10 SEI on the IDR.
 #[test]
