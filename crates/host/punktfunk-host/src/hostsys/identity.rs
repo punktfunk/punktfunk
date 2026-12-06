@@ -8,9 +8,10 @@
 //! bind those X.509 signature bytes. P-256, not Ed25519: no mainstream browser
 //! accepts an Ed25519 server cert.
 //!
-//! [`load_or_adopt`] is the only writer. Each pair on disk is used as it is; a missing one is
-//! minted and persisted, the other kept. The legacy RSA `cert.pem` is GameStream's alone;
-//! native clients that pinned it re-pair.
+//! [`load_or_adopt`] is the identity's only writer. Each pair on disk is used as it is; a missing
+//! one is minted and persisted, the other kept. The legacy RSA `cert.pem` is GameStream's alone;
+//! native clients that pinned it re-pair. [`browser_key`] writes the browser plane's P-384 key
+//! the same way, and only once that plane runs.
 
 use anyhow::{Context, Result};
 use pf_paths::config_dir;
@@ -42,6 +43,29 @@ impl NativeIdentity {
 /// The ML-DSA-87 pair's files. A seat door carries them with the P-256 pair.
 pub const MLDSA_CERT_FILE: &str = "native-mldsa87-cert.pem";
 pub const MLDSA_KEY_FILE: &str = "native-mldsa87-key.pem";
+
+/// The browser key's files: an ECDSA P-384 pair that attests the browser plane's certificate.
+/// A seat door carries them with the identity.
+pub const BROWSER_CERT_FILE: &str = "browser-p384-cert.pem";
+pub const BROWSER_KEY_FILE: &str = "browser-p384-key.pem";
+
+/// The browser key, as a PEM pair: certificate, then private key. Minted on the first call and
+/// persisted beside the identity, so a host with the browser plane off holds none. Paired
+/// browsers pin its certificate, so it never rotates. Call it from one task at a time: two
+/// first calls can race the writes.
+pub fn browser_key() -> Result<(String, String)> {
+    browser_key_in(&config_dir())
+}
+
+fn browser_key_in(dir: &Path) -> Result<(String, String)> {
+    let files = PairFiles::new(dir, BROWSER_CERT_FILE, BROWSER_KEY_FILE);
+    let planted = files.quarantine();
+    pf_paths::create_private_dir(dir).ok();
+    match files.read(planted) {
+        Some(pair) => Ok(pair),
+        None => files.mint(&rcgen::PKCS_ECDSA_P384_SHA384, "ECDSA P-384"),
+    }
+}
 
 /// Load the native identity, minting what is missing. A seat host keeps its own in its config
 /// dir, never the box's: clients reach it through the pin the box's `Redirect` carries, and a
@@ -100,6 +124,12 @@ pub fn ephemeral() -> Result<NativeIdentity> {
     })
 }
 
+/// An in-memory browser key for tests; does not touch the config dir.
+#[cfg(test)]
+pub fn ephemeral_browser_key() -> Result<(String, String)> {
+    generate(&rcgen::PKCS_ECDSA_P384_SHA384)
+}
+
 /// One identity's certificate and key files.
 struct PairFiles {
     cert: PathBuf,
@@ -145,7 +175,7 @@ impl PairFiles {
         tracing::info!(
             path = %self.cert.display(),
             algorithm = name,
-            "generated a native host identity (SANs, key 0600)"
+            "generated a host certificate (SANs, key 0600)"
         );
         Ok((cert_pem, key_pem))
     }
@@ -269,6 +299,27 @@ mod tests {
         let again = load_or_adopt_in(tmp.path(), &np).unwrap();
         assert_eq!(again.mldsa_cert_pem, id.mldsa_cert_pem);
         assert_eq!(again.cert_pem, cert);
+    }
+
+    /// The identity alone mints no browser key. The first ask mints a P-384 pair, owner-only,
+    /// and every later one reads the same pair back.
+    #[test]
+    fn the_browser_key_is_minted_on_first_ask_and_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        load_or_adopt_in(tmp.path(), &empty_store(tmp.path())).unwrap();
+        assert!(!tmp.path().join(BROWSER_KEY_FILE).exists());
+
+        let (cert, key) = browser_key_in(tmp.path()).unwrap();
+        let pair = rcgen::KeyPair::from_pem(&key).unwrap();
+        assert_eq!(pair.algorithm(), &rcgen::PKCS_ECDSA_P384_SHA384);
+        assert!(cert.contains("BEGIN CERTIFICATE"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let meta = std::fs::metadata(tmp.path().join(BROWSER_KEY_FILE)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o077, 0, "owner-only");
+        }
+        assert_eq!(browser_key_in(tmp.path()).unwrap(), (cert, key));
     }
 
     #[test]

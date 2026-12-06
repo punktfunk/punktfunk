@@ -270,7 +270,7 @@ pub(crate) async fn require_auth(
     let presented = req.extensions().get::<PeerCertFingerprint>();
     let presented = presented.and_then(|p| p.0.as_deref());
     let device = st.native.as_ref().zip(presented);
-    if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp)?))) {
+    if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp, None)?))) {
         // `effective`, not `is_paired`. The expiry-blind verb answers "is this device listed"
         // (the roster). Authorizing on the listing would leave a lapsed guest on this lane
         // for as long as the record sits in the store.

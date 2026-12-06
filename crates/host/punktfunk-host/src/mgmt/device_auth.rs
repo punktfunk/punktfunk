@@ -182,13 +182,27 @@ pub(crate) struct Challenge {
 /// `POST /auth/device/token` — what a paired browser presents.
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct TokenRequest {
-    /// Base64 SPKI of the device's P-256 public key — the same bytes it paired with, whose
-    /// SHA-256 the host stored.
+    /// Base64 SPKI of the device's public key: P-256, P-384 or ML-DSA-87. The key it paired
+    /// with, or the one it moved to with `next_key`.
     device_key: String,
     /// The nonce from `challenge`.
     nonce: String,
-    /// Base64 ECDSA-P256-SHA256 signature, ASN.1 DER, over the same message the control stream
-    /// uses: context, the host's identity fingerprint, then the nonce.
+    /// Base64 signature over the same message the control stream uses: context, the host's
+    /// identity fingerprint, then the nonce. ECDSA is ASN.1 DER, P-256 with SHA-256 and P-384
+    /// with SHA-384. ML-DSA-87 has an empty context.
+    signature: String,
+    /// A P-384 or ML-DSA-87 key to move this device to. Its first exchange makes it the
+    /// device's key, and the key it replaces proves nothing from then on.
+    #[serde(default)]
+    next_key: Option<NextKey>,
+}
+
+/// A device's next key, proven by its own signature over the exchange's message.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct NextKey {
+    /// Base64 SPKI of a P-384 or ML-DSA-87 public key.
+    device_key: String,
+    /// Base64 signature by that key over the same message as the request's `signature`.
     signature: String,
 }
 
@@ -198,8 +212,13 @@ pub(crate) struct TokenGrant {
     token: String,
     /// Unix seconds.
     expires_at: i64,
-    /// The device's own fingerprint, so a client can show which identity it is using.
+    /// The device's own fingerprint, so a client can show which identity it is using. It stays
+    /// the fingerprint of the key the device paired with after the device moves to a next key.
     fingerprint: String,
+    /// The host took the request's `next_key`: the device signs with that key from now on.
+    /// Always sent; a host before 0.49 sends none.
+    #[schema(required = false)]
+    next_key: bool,
 }
 
 /// Start a device exchange
@@ -225,6 +244,9 @@ pub(crate) async fn post_device_challenge(
 }
 
 /// Exchange a device signature for a token
+///
+/// A device on an older key moves to a stronger one here: the exchange its current key signs
+/// registers `next_key`.
 #[utoipa::path(
     post,
     path = "/auth/device/token",
@@ -243,64 +265,87 @@ pub(crate) async fn post_device_token(
 ) -> Response {
     // One error for every failure, deliberately. Telling "this key is not paired" apart from
     // "that signature is wrong" would let an unauthenticated caller enumerate paired devices.
-    let refuse = || {
-        api_error(
+    let Some(proven) = proven_device(&st, &req) else {
+        return api_error(
             StatusCode::UNAUTHORIZED,
             "the device signature was not accepted",
-        )
+        );
     };
-
-    let b64 = base64::engine::general_purpose::STANDARD;
-    let (Ok(spki), Ok(sig)) = (b64.decode(&req.device_key), b64.decode(&req.signature)) else {
-        return refuse();
-    };
-    // Spend the nonce before anything else can fail: a wrong signature must still burn its
-    // challenge, or a captured nonce could be attacked offline at leisure.
-    if !st.device_auth.spend(&req.nonce) {
-        return refuse();
-    }
-    let Ok(nonce) = <[u8; 32] as hex::FromHex>::from_hex(&req.nonce) else {
-        return refuse();
-    };
-    let Some(point) = crate::https::spki_p256_point(&spki) else {
-        return refuse();
-    };
-
-    // The channel binding is this host's own identity — the fingerprint a browser stored when it
-    // paired. Signing it means a signature made for one host cannot be replayed at another.
-    let Some(binding) = st.identity_fingerprint else {
-        return refuse();
-    };
-    let msg = punktfunk_core::quic::auth_signed_message(&binding, &nonce);
-    if aws_lc_rs::signature::UnparsedPublicKey::new(
-        &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1,
-        point,
-    )
-    .verify(&msg, &sig)
-    .is_err()
-    {
-        return refuse();
-    }
-
-    let fingerprint = hex::encode(crate::https::sha256(&spki));
-    // Paired *and* unexpired, read now rather than trusted from the ceremony: the same
-    // `effective` check the certificate lane makes.
-    let paired = st.native.as_ref().is_some_and(|n| {
-        n.effective(&fingerprint, crate::clock::unix_secs())
-            .is_some()
-    });
-    if !paired {
-        return refuse();
-    }
+    let next_key = req
+        .next_key
+        .as_ref()
+        .is_some_and(|next| take_next_key(&proven, next));
+    let fingerprint = proven.name;
 
     let (token, expires_at) = st.device_auth.issue(fingerprint.clone());
-    tracing::info!(device = %fingerprint, "management API: device token issued");
+    tracing::info!(device = %fingerprint, next_key, "management API: device token issued");
     Json(TokenGrant {
         token,
         expires_at,
         fingerprint,
+        next_key,
     })
     .into_response()
+}
+
+/// The paired, unexpired device whose key signed an exchange ([`proven_device`]).
+struct Proven<'a> {
+    np: &'a crate::native_pairing::NativePairing,
+    /// The record's name.
+    name: String,
+    /// SHA-256 of the key that signed.
+    key: [u8; 32],
+    /// The message it signed.
+    msg: Vec<u8>,
+}
+
+/// The paired, unexpired device whose key signed this exchange. `None` for every failure alike.
+fn proven_device<'a>(st: &'a MgmtState, req: &TokenRequest) -> Option<Proven<'a>> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (Ok(spki), Ok(sig)) = (b64.decode(&req.device_key), b64.decode(&req.signature)) else {
+        return None;
+    };
+    // Spend the nonce before anything else can fail: a wrong signature must still burn its
+    // challenge, or a captured nonce could be attacked offline at leisure.
+    if !st.device_auth.spend(&req.nonce) {
+        return None;
+    }
+    let nonce = <[u8; 32] as hex::FromHex>::from_hex(&req.nonce).ok()?;
+    let key = crate::https::DeviceKey::parse(&spki)?;
+    // The channel binding is this host's own identity — the fingerprint a browser stored when it
+    // paired. Signing it means a signature made for one host cannot be replayed at another.
+    let msg = punktfunk_core::quic::auth_signed_message(&st.identity_fingerprint?, &nonce);
+    if !key.verifies(&msg, &sig) {
+        return None;
+    }
+    let np = st.native.as_deref()?;
+    let key_fp = crate::https::sha256(&spki);
+    let name = np.device_hex(&hex::encode(key_fp), Some(key.alg))?;
+    // Paired *and* unexpired, read now rather than trusted from the ceremony: the same
+    // `effective` check the certificate lane makes.
+    np.effective(&name, crate::clock::unix_secs())?;
+    Some(Proven {
+        np,
+        name,
+        key: key_fp,
+        msg,
+    })
+}
+
+/// Hold `next` as the next pin of the device `proven` names, when it is a P-384 or ML-DSA-87
+/// key that signed the message the device's key signed in the same exchange.
+fn take_next_key(proven: &Proven, next: &NextKey) -> bool {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (Ok(spki), Ok(sig)) = (b64.decode(&next.device_key), b64.decode(&next.signature)) else {
+        return false;
+    };
+    crate::https::DeviceKey::parse(&spki).is_some_and(|key| {
+        key.alg != crate::https::KeyAlgorithm::P256
+            && key.verifies(&proven.msg, &sig)
+            && proven
+                .np
+                .hold_pin(&proven.key, &crate::https::sha256(&spki))
+    })
 }
 
 #[cfg(test)]
