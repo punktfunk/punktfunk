@@ -3,8 +3,8 @@
 //! check of a host's signature over its browser plane's certificate hash.
 //! Trust is the SHA-256 of the host's self-signed leaf (TOFU-pinned), not a CA
 //! chain. QUIC connect, game-library HTTP, and the tray status poll share this
-//! verifier. Behind the light `tls` feature (rustls, webpki and sha2, no QUIC runtime);
-//! the heavier `quic` feature pulls it in.
+//! verifier, and the key exchange in [`kx`]. Behind the light `tls` feature (rustls, webpki and
+//! sha2, no QUIC runtime); the heavier `quic` feature pulls it in.
 
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 /// use [`PinVerify`].
 #[cfg(feature = "ureq-tls")]
 pub mod ureq_agent;
+
+pub mod kx;
+pub use kx::peer_provider;
 
 /// Install aws-lc-rs as this process's rustls provider. Call once, early, from `main`.
 ///
@@ -23,21 +26,21 @@ pub fn install_default_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// A pinned client config up to its client-auth choice: the aws-lc-rs provider (mixing rustls
-/// providers panics), rustls's safe protocol versions and `verify`. Finish it with
-/// `with_no_client_auth` or `with_client_auth_cert`.
+/// A client config for a Punktfunk host, up to its client-auth choice: [`peer_provider`],
+/// rustls's safe protocol versions and `verify`. Finish it with `with_no_client_auth` or
+/// `with_client_auth_cert`.
 pub fn pinned_builder(
     verify: PinVerify,
 ) -> Result<
     rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>,
     rustls::Error,
 > {
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(verify)))
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(peer_provider()))
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verify)),
+    )
 }
 
 /// SHA-256 of the certificate DER — the fingerprint clients pin. Re-exported as

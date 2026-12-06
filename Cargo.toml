@@ -112,8 +112,8 @@ repository = "https://git.unom.io/unom/punktfunk"
 # The TLS stack runs on aws-lc-rs. rustls, quinn, rcgen and ureq each pick a backend on their own
 # and default to ring, so each entry turns defaults off and names aws-lc-rs. quinn's list is its
 # default set with `rustls-ring` swapped out; ureq takes `rustls-no-provider` because its `rustls`
-# feature pulls ring. `prefer-post-quantum` leads with the X25519MLKEM768 hybrid; ring has no
-# ML-KEM. `prebuilt-nasm` keeps aws-lc-sys building on Windows without NASM.
+# feature pulls ring. rustls 0.23.48 leads with the X25519MLKEM768 hybrid; ring has no ML-KEM.
+# `prebuilt-nasm` keeps aws-lc-sys building on Windows without NASM.
 aws-lc-rs = { version = "1.18", features = ["prebuilt-nasm"] }
 quinn = { version = "0.11", default-features = false, features = [
     "log",
@@ -123,7 +123,7 @@ quinn = { version = "0.11", default-features = false, features = [
     "bloom",
 ] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 # microsoft/windows-rs at verified commits: crates.io's windows-reactor (0.100.0) lacks the

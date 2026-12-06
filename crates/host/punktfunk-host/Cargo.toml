@@ -126,9 +126,8 @@ rcgen = { workspace = true }
 # asn1-rs 0.6 / der-parser 9 / oid-registry 0.7). `cargo tree -p punktfunk-host -i thiserror@1`
 # must keep reporting no match.
 x509-parser = "0.18"
-# The workspace entry's `prefer-post-quantum` offers X25519MLKEM768 first on the mgmt/native TLS
-# 1.3 listeners; classical curves stay in the list, so a client without ML-KEM still connects.
-# Keep `tls12` for GameStream/Moonlight clients that negotiate TLS 1.2.
+# The mgmt/native listeners take `punktfunk_core::tls::peer_provider`; classical curves stay in
+# its list, so a client without ML-KEM still connects. `tls12` is for GameStream/Moonlight.
 rustls = { workspace = true, features = ["tls12", "logging"] }
 # Manual HTTPS+mTLS serve loop for the mgmt API (axum-server can't surface the peer cert): a
 # tokio-rustls handshake exposes the client cert, then hyper serves the axum Router with the
