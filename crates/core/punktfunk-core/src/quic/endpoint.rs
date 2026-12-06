@@ -196,7 +196,10 @@ fn server_config(
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // Client auth is offered, not required: a missing cert still handshakes;
     // pairing decides at the app layer. Presented certs are fingerprinted after.
-    let mut rustls_cfg = rustls::ServerConfig::builder()
+    let provider = Arc::new(crate::tls::peer_provider());
+    let mut rustls_cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| anyhow_result::Error::msg(format!("server config: {e}")))?
         .with_client_cert_verifier(Arc::new(AcceptAnyClientCert))
         .with_single_cert(vec![cert_der], key_der)
         .map_err(|e| anyhow_result::Error::msg(format!("server config: {e}")))?;
@@ -345,12 +348,9 @@ fn client_config(
     alpns: &[&[u8]],
 ) -> anyhow_result::Result<quinn::ClientConfig> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let builder = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(crate::tls::PinVerify::with_observed(
-            pin,
-            observed.clone(),
-        )));
+    let verify = crate::tls::PinVerify::with_observed(pin, observed.clone());
+    let builder = crate::tls::pinned_builder(verify)
+        .map_err(|e| anyhow_result::Error::msg(format!("client config: {e}")))?;
     let mut rustls_cfg = match identity {
         None => builder.with_no_client_auth(),
         Some((cert_pem, key_pem)) => {
