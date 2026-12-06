@@ -80,6 +80,7 @@ impl PunktfunkScreen {
             y: self.y,
             primary: self.primary != 0,
             view: None,
+            ..Default::default()
         }
     }
 }

@@ -68,7 +68,8 @@ pub struct ClientHello {
     /// once this device may connect, and starts no session. An older host streams instead.
     pub access_only: bool,
     /// Every screen this client shows, screen 0 first and matching `hello.mode`; empty for
-    /// one. Under [`reg::FEATURE_SCREENS`]. The further screens' views ride as tag 31.
+    /// one. Under [`reg::FEATURE_SCREENS`]. The further screens' views ride as tag 31, their
+    /// areas and panel sizes as tag 36.
     pub screens: Vec<super::msg::Screen>,
     /// The size the client shows the picture at, when smaller than `hello.mode`: the host builds
     /// the display at the mode and scales the picture to this before encoding. `None` encodes
@@ -149,6 +150,7 @@ impl V2Message for ClientHello {
             .as_deref()
             .filter(|p| p.len() <= PROFILE_ID_MAX);
         let views = super::msg::screen_views(&self.screens);
+        let areas = super::msg::screen_areas(&self.screens);
         // Tag 24 goes before 23; `tests::start_extensions_and_session_fields_ride_along` pins it.
         let f = f
             .when(label.is_some(), |f| f.str(19, label.unwrap_or("")))
@@ -184,6 +186,9 @@ impl V2Message for ClientHello {
             .when(platform.is_some(), |f| {
                 f.str(35, platform.as_deref().unwrap_or_default())
             })
+            .when(areas.is_some(), |f| {
+                f.bytes(36, areas.as_deref().unwrap_or_default())
+            })
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
@@ -213,7 +218,7 @@ impl V2Message for ClientHello {
         let (mut pyrowave_bpp_x100, mut slices) = (0u16, 0u8);
         let mut features = FeatureSet::default();
         let (mut profile, mut access_only) = (None, false);
-        let (mut screens, mut view, mut views) = (Vec::new(), None, None);
+        let (mut screens, mut view, mut views, mut areas) = (Vec::new(), None, None, None);
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
         let mut platform = None;
         let mut seen = Vec::new();
@@ -279,11 +284,13 @@ impl V2Message for ClientHello {
                 33 => exact_mhz = super::msg::exact_rate_of(v),
                 34 => display_mm = mm_of(v),
                 35 => platform = std::str::from_utf8(v).ok().and_then(platform_id),
+                36 => areas = Some(v),
                 _ => {}
             }
         }
         h.mode = h.mode.stating(exact_mhz);
         super::msg::read_screen_views(&mut screens, views.unwrap_or_default());
+        super::msg::read_screen_areas(&mut screens, areas.unwrap_or_default());
         // Fold what this build cannot honour onto its default.
         h.audio_channels = crate::audio::normalize_channels(h.audio_channels);
         if h.audio_rate_hz == 0 {
@@ -1387,6 +1394,24 @@ mod tests {
             [0x20, 0x05, 0x04, b'D', b'P', b'-', b'1']
         );
         assert_eq!(ClientHello::from_body(&body).unwrap(), wished);
+
+        // A further screen's area and panel size ride last, as tag 36.
+        let placed = {
+            let mut p = wished.clone();
+            p.screens[1].area = Some(super::super::msg::ScreenArea {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            });
+            p.screens[1].panel_mm = Some((527, 296));
+            p
+        };
+        let body = placed.fields().into_body();
+        let plain = wished.fields().into_body();
+        assert_eq!(body[..plain.len()], plain[..]);
+        assert_eq!(body[plain.len()..plain.len() + 2], [0x24, 0x18]);
+        assert_eq!(ClientHello::from_body(&body).unwrap(), placed);
 
         let sh = ServerHello {
             welcome: ServerHello::from_body(&Fields::new().bytes(1, &[0; 16]).into_body())

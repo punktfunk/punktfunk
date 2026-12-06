@@ -724,6 +724,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
                 y,
                 primary: false,
                 view: None,
+                ..Default::default()
             });
             let encodes = Some(pipe.geometry.picture());
             *run.encodes.lock().unwrap_or_else(|e| e.into_inner()) = encodes;

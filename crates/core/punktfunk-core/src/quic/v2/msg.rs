@@ -667,6 +667,18 @@ pub const SCREENS_MAX: usize = 4;
 const SCREEN_LEN: usize = 20;
 /// Bytes of one screen's view on the wire ([`screen_views`]).
 const SCREEN_VIEW_LEN: usize = 12;
+/// Bytes of one screen's area and panel size on the wire ([`screen_areas`]).
+const SCREEN_AREA_LEN: usize = 24;
+
+/// A further screen's rect in screen 0's pixels, screen 0's top-left at 0,0: both edges, where
+/// a record's `x`/`y` give the one nearer screen 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// One screen of a session. In a `ClientHello` or [`Screens`] it is a monitor the client shows,
 /// placed in the client's pixels beside screen 0; in a [`ScreenLayout`], a display the host
@@ -687,6 +699,13 @@ pub struct Screen {
     /// scales the picture to it before encoding. It rides beside the records
     /// ([`screen_views`]); screen 0's is the hello's or the `Reconfigure`'s. A layout says none.
     pub view: Option<(u32, u32)>,
+    /// In an ask, where a further screen sits ([`ScreenArea`]). It rides beside the records
+    /// ([`screen_areas`]); a client that sends none leaves the host to read it off them.
+    pub area: Option<ScreenArea>,
+    /// In an ask, the size a further screen's picture has on the client's glass, in
+    /// millimetres, width then height, beside the records ([`screen_areas`]). Screen 0's is the
+    /// hello's.
+    pub panel_mm: Option<(u16, u16)>,
 }
 
 /// `index u8 ‖ stream u8 ‖ flags u8 ‖ 0 ‖ width u16 ‖ height u16 ‖ refresh u16 ‖ milli i16 ‖
@@ -735,6 +754,8 @@ impl FieldValue for Vec<Screen> {
                     x: i32_at(12),
                     y: i32_at(16),
                     view: None,
+                    area: None,
+                    panel_mm: None,
                 }
             })
             .collect())
@@ -774,6 +795,58 @@ pub(crate) fn read_screen_views(screens: &mut [Screen], v: &[u8]) {
     }
 }
 
+/// The areas and panel sizes of `screens` past the first, as one value beside their records:
+/// `index u8 ‖ 0 u8×3 ‖ x i32 ‖ y i32 ‖ width u32 ‖ height u32 ‖ width_mm u16 ‖ height_mm u16`
+/// per screen that names either, zero for the one it leaves out. `None` when none does, so a
+/// list without them encodes as it always has.
+pub(crate) fn screen_areas(screens: &[Screen]) -> Option<Vec<u8>> {
+    let mut b = Vec::new();
+    for s in screens.iter().take(SCREENS_MAX).filter(|s| s.index > 0) {
+        let area = s.area.filter(|a| a.width > 0 && a.height > 0);
+        let mm = s.panel_mm.filter(|&(w, h)| w > 0 && h > 0);
+        if area.is_none() && mm.is_none() {
+            continue;
+        }
+        let a = area.unwrap_or_default();
+        let (w_mm, h_mm) = mm.unwrap_or_default();
+        b.extend_from_slice(&[s.index, 0, 0, 0]);
+        b.extend_from_slice(&a.x.to_le_bytes());
+        b.extend_from_slice(&a.y.to_le_bytes());
+        b.extend_from_slice(&a.width.to_le_bytes());
+        b.extend_from_slice(&a.height.to_le_bytes());
+        b.extend_from_slice(&w_mm.to_le_bytes());
+        b.extend_from_slice(&h_mm.to_le_bytes());
+    }
+    (!b.is_empty()).then_some(b)
+}
+
+/// Each area and panel size a [`screen_areas`] value `v` names, onto the screens of its index.
+/// A torn or over-long value names none, and an entry for screen 0 is skipped.
+pub(crate) fn read_screen_areas(screens: &mut [Screen], v: &[u8]) {
+    if v.len() % SCREEN_AREA_LEN != 0 || v.len() / SCREEN_AREA_LEN > SCREENS_MAX {
+        return;
+    }
+    for r in v.chunks_exact(SCREEN_AREA_LEN) {
+        let u32_at = |o: usize| u32::from_le_bytes([r[o], r[o + 1], r[o + 2], r[o + 3]]);
+        let u16_at = |o: usize| u16::from_le_bytes([r[o], r[o + 1]]);
+        let area = ScreenArea {
+            x: u32_at(4) as i32,
+            y: u32_at(8) as i32,
+            width: u32_at(12),
+            height: u32_at(16),
+        };
+        let area = Some(area).filter(|a| a.width > 0 && a.height > 0);
+        let mm = Some((u16_at(20), u16_at(22))).filter(|&(w, h)| w > 0 && h > 0);
+        for s in screens
+            .iter_mut()
+            .filter(|s| s.index == r[0] && s.index > 0)
+        {
+            s.area = area;
+            s.panel_mm = mm;
+        }
+    }
+}
+
 /// `host → client`, before the first packet of any stream past the first and after every
 /// change: each screen the host built, screen 0 included. A screen the host could not build
 /// is absent.
@@ -785,7 +858,8 @@ pub struct ScreenLayout {
 v2_message!(ScreenLayout = reg::MSG_SCREEN_LAYOUT, { 1 => screens });
 
 /// `client → host`: every screen the client shows now, screen 0 first. Screen 0's mode still
-/// moves by `Reconfigure`; this adds, drops and resizes the others. Their views ride as field 2.
+/// moves by `Reconfigure`; this adds, drops and resizes the others. Their views ride as field
+/// 2, their areas and panel sizes as field 3.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Screens {
     pub screens: Vec<Screen>,
@@ -796,25 +870,31 @@ impl V2Message for Screens {
 
     fn fields(&self) -> Fields {
         let views = screen_views(&self.screens);
+        let areas = screen_areas(&self.screens);
         self.screens
             .put(Fields::new(), 1)
             .when(views.is_some(), |f| {
                 f.bytes(2, views.as_deref().unwrap_or_default())
             })
+            .when(areas.is_some(), |f| {
+                f.bytes(3, areas.as_deref().unwrap_or_default())
+            })
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
-        let (mut screens, mut views) = (None, None);
+        let (mut screens, mut views, mut areas) = (None, None, None);
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
             match tag {
                 1 => set_once(&mut screens, <Vec<Screen> as FieldValue>::get(v)?)?,
                 2 => set_once(&mut views, v)?,
+                3 => set_once(&mut areas, v)?,
                 _ => {}
             }
         }
         let mut screens = screens.unwrap_or_default();
         read_screen_views(&mut screens, views.unwrap_or_default());
+        read_screen_areas(&mut screens, areas.unwrap_or_default());
         Ok(Screens { screens })
     }
 }
@@ -1111,6 +1191,7 @@ mod tests {
                 y: 0,
                 primary: true,
                 view: None,
+                ..Default::default()
             },
             Screen {
                 index: 1,
@@ -1125,6 +1206,7 @@ mod tests {
                 y: -300,
                 primary: false,
                 view: None,
+                ..Default::default()
             },
         ];
         round_trip(ScreenLayout {
@@ -1204,6 +1286,7 @@ mod tests {
                     y: 0,
                     primary: false,
                     view: None,
+                    ..Default::default()
                 }],
             }
             .encode_v2(),
@@ -1412,6 +1495,108 @@ mod tests {
         assert_eq!(read(&entry(1, 1280).repeat(SCREENS_MAX + 1)), (None, None));
         assert_eq!(read(&entry(0, 1280)), (None, None), "screen 0");
         assert_eq!(read(&entry(1, 0)), (None, None), "a zero axis");
+    }
+
+    /// Each further screen's area and panel size ride as field 3, either alone; screen 0's
+    /// never ride. A list that names neither encodes byte for byte as before.
+    #[test]
+    fn screens_carry_each_further_screens_area_and_panel() {
+        let area = |x: i32| ScreenArea {
+            x,
+            y: -300,
+            width: 2560,
+            height: 1440,
+        };
+        let screen = |index: u8| Screen {
+            index,
+            ..Default::default()
+        };
+        let sent = Screens {
+            screens: vec![
+                Screen {
+                    area: Some(area(9)),
+                    panel_mm: Some((600, 340)),
+                    ..screen(0)
+                },
+                Screen {
+                    area: Some(area(-2560)),
+                    panel_mm: Some((597, 336)),
+                    ..screen(1)
+                },
+                Screen {
+                    area: Some(area(2560)),
+                    ..screen(2)
+                },
+                Screen {
+                    panel_mm: Some((302, 196)),
+                    ..screen(3)
+                },
+            ],
+        };
+        let got = Screens::from_body(&sent.fields().into_body())
+            .unwrap()
+            .screens;
+        let of = |s: &Screen| (s.area, s.panel_mm);
+        assert_eq!(of(&got[0]), (None, None));
+        assert_eq!(of(&got[1]), (Some(area(-2560)), Some((597, 336))));
+        assert_eq!(of(&got[2]), (Some(area(2560)), None));
+        assert_eq!(of(&got[3]), (None, Some((302, 196))));
+        let bare = Screens {
+            screens: (0..4).map(screen).collect(),
+        };
+        let records = |s: &Screens| s.screens.put(Fields::new(), 1).into_body();
+        assert_eq!(bare.fields().into_body(), records(&bare));
+        assert_eq!(records(&sent), records(&bare));
+    }
+
+    /// A torn or over-long area list names none, and an entry for screen 0 or with a zero side
+    /// none for that screen; the screens decode either way.
+    #[test]
+    fn a_bad_area_list_reads_as_none() {
+        let two = vec![
+            Screen::default(),
+            Screen {
+                index: 1,
+                ..Default::default()
+            },
+        ];
+        let entry = |index: u8, width: u32, mm: u16| {
+            let mut e = vec![index, 0, 0, 0];
+            e.extend((-2560i32).to_le_bytes());
+            e.extend(0i32.to_le_bytes());
+            e.extend(width.to_le_bytes());
+            e.extend(1440u32.to_le_bytes());
+            e.extend(mm.to_le_bytes());
+            e.extend(336u16.to_le_bytes());
+            e
+        };
+        let read = |areas: &[u8]| {
+            let screens = Screens {
+                screens: two.clone(),
+            };
+            let body = screens.fields().bytes(3, areas).into_body();
+            let s = Screens::from_body(&body)
+                .expect("the screens decode")
+                .screens;
+            (s[1].area.map(|a| a.x), s[1].panel_mm)
+        };
+        assert_eq!(read(&entry(1, 2560, 597)), (Some(-2560), Some((597, 336))));
+        assert_eq!(read(&entry(1, 2560, 597)[..23]), (None, None), "torn");
+        assert_eq!(
+            read(&entry(1, 2560, 597).repeat(SCREENS_MAX + 1)),
+            (None, None)
+        );
+        assert_eq!(read(&entry(0, 2560, 597)), (None, None), "screen 0");
+        assert_eq!(
+            read(&entry(1, 0, 597)),
+            (None, Some((597, 336))),
+            "a zero width"
+        );
+        assert_eq!(
+            read(&entry(1, 2560, 0)),
+            (Some(-2560), None),
+            "a zero millimetre"
+        );
     }
 
     #[test]
