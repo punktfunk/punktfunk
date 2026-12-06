@@ -639,7 +639,10 @@ impl ControlTask {
             // Encode loop coalesces: a wedge fires several requests before the IDR lands.
             tracing::debug!("client requested keyframe (decode recovery)");
             self.link.note_keyframe_req();
-            task.ends.keyframe_tx.send(())?;
+            // The frame a keyframe ask names is the anchor that did not repair the client.
+            task.ends
+                .keyframe_tx
+                .send(fb.invalidate.map(|(first, _)| first))?;
             poke_capture(&task.shared.arrival_poke);
         } else if let Some((first, last)) = fb.invalidate {
             // Encode loop falls back to a coalesced IDR when the range is too old or the

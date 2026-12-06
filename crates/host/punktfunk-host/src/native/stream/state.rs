@@ -57,6 +57,9 @@ pub(super) struct AuClock {
     /// The last IDR the loop forced or opened on, or the last keyframe the encoder put out.
     /// The keyframe cooldown counts from it.
     pub(super) last_forced_idr: Option<std::time::Instant>,
+    /// The wire index of the last keyframe the encoder put out. A loss after it is one that
+    /// keyframe cannot have repaired.
+    pub(super) last_key_idx: Option<u32>,
 }
 
 impl AuClock {
@@ -69,6 +72,7 @@ impl AuClock {
             inflight: Inflight::new(),
             watchdog: crate::encode_recovery::EncoderWatchdog::new(),
             last_forced_idr: Some(now),
+            last_key_idx: None,
         }
     }
 
@@ -90,10 +94,17 @@ impl AuClock {
         self.last_forced_idr = Some(std::time::Instant::now());
     }
 
-    /// A keyframe left the encoder. One the encoder made unasked starts the keyframe cooldown
-    /// as a forced one does, so the client's echo of the same loss forces no second one.
+    /// The keyframe at `au_seq` left the encoder. One the encoder made unasked starts the
+    /// keyframe cooldown as a forced one does, so the client's echo of the same loss forces
+    /// no second one.
     pub(super) fn keyframe_out(&mut self) {
         self.last_forced_idr = Some(std::time::Instant::now());
+        self.last_key_idx = Some(self.au_seq);
+    }
+
+    /// The wire index the next submitted frame takes.
+    pub(super) fn next_submit(&self) -> u32 {
+        self.au_seq.wrapping_add(self.inflight.len() as u32)
     }
 }
 
@@ -279,6 +290,12 @@ pub(super) struct StreamState {
     /// A host-origin repair IDR (a torn reference, an operator's force) waiting out the base
     /// cooldown after the last IDR. It never rides the client's echo gate.
     pub(super) owed_idr: bool,
+    /// The wire index of the first frame coded after the last RFI the encoder anchored: a
+    /// keyframe ask that names a frame from there on says that anchor failed.
+    pub(super) rfi_answer_idx: Option<u32>,
+    /// The next wire index when the keyframe gate first held a client ask back as owed. A
+    /// frame the client confirms from there on says it has its picture back.
+    pub(super) kf_owed_idx: Option<u32>,
     pub(super) loss_mode: super::recovery::LossMode,
     pub(super) kf_gate: super::recovery::KeyframeGate,
     pub(super) recovery_cadence: pf_frame::metronome::Metronome,
@@ -691,6 +708,8 @@ impl StreamState {
             diag: Diag::new(now),
             last_rfi: None,
             owed_idr: false,
+            rfi_answer_idx: None,
+            kf_owed_idx: None,
             loss_mode: super::recovery::LossMode::new(ctx.host_knobs.acked_refs),
             kf_gate,
             recovery_cadence: pf_frame::metronome::Metronome::new(),

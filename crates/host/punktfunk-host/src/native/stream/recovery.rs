@@ -341,10 +341,13 @@ impl StreamState {
             self.owed_idr = true;
         }
         self.serve_owed_idr();
+        self.serve_owed_client_idr();
         // Kept apart from the host's own reasons: a client ask never pre-empts the RFI.
         let mut client_kf = false;
-        while self.ends.keyframe.try_recv().is_ok() {
+        let mut failed_anchor: Option<u32> = None;
+        while let Ok(named) = self.ends.keyframe.try_recv() {
             client_kf = true;
+            failed_anchor = named.or(failed_anchor);
         }
         let mut rfi_range: Option<(u32, u32)> = None;
         while let Ok((first, last)) = self.ends.rfi.try_recv() {
@@ -383,6 +386,7 @@ impl StreamState {
                         .invalidate_ref_frames(first as i64, last as i64)
                 {
                     self.last_rfi = Some(std::time::Instant::now());
+                    self.rfi_answer_idx = Some(self.clock.next_submit());
                     anchored = true;
                 } else {
                     want_kf = true;
@@ -394,8 +398,52 @@ impl StreamState {
         if client_kf && anchored {
             tracing::debug!("keyframe request coalesced — rides on the RFI just anchored");
         } else if want_kf || client_kf {
-            self.force_keyframe(rfi_declined);
+            self.force_keyframe(Ask::naming(
+                rfi_declined,
+                rfi_range.map(|(first, _)| first),
+                failed_anchor,
+                self.clock.last_key_idx,
+                self.rfi_answer_idx,
+            ));
         }
+    }
+
+    /// The IDR cooldown before any unhealed IDR doubles it.
+    fn cooldown_base(&self) -> std::time::Duration {
+        if self.live.enc.caps().intra_refresh_recovery {
+            IDR_COOLDOWN_INTRA
+        } else {
+            IDR_COOLDOWN_FULL
+        }
+    }
+
+    /// A client ask the keyframe gate held back goes out when the cooldown ends, so the
+    /// client does not wait for its own 500 ms re-ask. A frame the client confirmed since
+    /// says it has its picture back, and nothing goes.
+    fn serve_owed_client_idr(&mut self) {
+        if !self.kf_gate.owes() {
+            self.kf_owed_idx = None;
+            return;
+        }
+        let healed = confirmed(self.shared.acked.load(Ordering::Relaxed))
+            .zip(self.kf_owed_idx)
+            .is_some_and(|(a, since)| (a.last as u32).wrapping_sub(since) < u32::MAX / 2);
+        let base = self.cooldown_base();
+        let now = std::time::Instant::now();
+        let Some((cooldown, unhealed)) =
+            self.kf_gate
+                .serve_owed(now, base, self.clock.last_forced_idr, healed)
+        else {
+            return;
+        };
+        tracing::debug!(
+            unhealed,
+            cooldown_ms = cooldown.as_millis() as u64,
+            "forcing the keyframe a cooldown held back"
+        );
+        self.live.enc.request_keyframe();
+        self.facts.counters.link.note_idr();
+        self.clock.last_forced_idr = Some(now);
     }
 
     /// The host's own repair IDR. It is not an echo of anything the client saw, so the echo
@@ -410,11 +458,7 @@ impl StreamState {
             self.owed_idr = false;
             return;
         }
-        let base = if self.live.enc.caps().intra_refresh_recovery {
-            IDR_COOLDOWN_INTRA
-        } else {
-            IDR_COOLDOWN_FULL
-        };
+        let base = self.cooldown_base();
         let now = std::time::Instant::now();
         if self
             .clock
@@ -436,12 +480,8 @@ impl StreamState {
     /// from the link's round trip and when the last keyframe left. An IDR the client re-asks
     /// after is one it lost or could not use; each such IDR doubles the cooldown
     /// ([`idr_cooldown`]), and a run of them is the gate's storm ([`IDR_STORM`]).
-    fn force_keyframe(&mut self, rfi_declined: bool) {
-        let base = if self.live.enc.caps().intra_refresh_recovery {
-            IDR_COOLDOWN_INTRA
-        } else {
-            IDR_COOLDOWN_FULL
-        };
+    fn force_keyframe(&mut self, ask: Ask) {
+        let base = self.cooldown_base();
         let now = std::time::Instant::now();
         let keyframe_left = *self
             .shared
@@ -453,16 +493,16 @@ impl StreamState {
             self.live.geometry.interval(),
             keyframe_left,
         );
-        match self.kf_gate.decide(
-            now,
-            base,
-            self.clock.last_forced_idr,
-            self.last_rfi,
-            rfi_declined,
-        ) {
+        match self
+            .kf_gate
+            .decide(now, base, self.clock.last_forced_idr, self.last_rfi, ask)
+        {
             KeyframeVerdict::Coalesced { cooldown, unhealed } => {
                 // In-flight IDR has not repaired the client yet — do not RFI-anchor over that damage.
                 self.live.enc.distrust_references();
+                if self.kf_gate.owes() {
+                    self.kf_owed_idx.get_or_insert(self.clock.next_submit());
+                }
                 tracing::debug!(
                     cooldown_ms = cooldown.as_millis() as u64,
                     unhealed,
@@ -939,6 +979,58 @@ pub(super) struct KeyframeGate {
     link: Option<(std::time::Duration, std::time::Duration)>,
     /// When the latest keyframe's last packet left the host.
     keyframe_left: Option<std::time::Instant>,
+    /// A request the cooldown held back that the last IDR cannot answer: it goes when the
+    /// cooldown ends ([`Self::serve_owed`]). `true`: every such request proved a loss after
+    /// that IDR, so serving it is no sign the IDR failed.
+    owed: Option<bool>,
+}
+
+/// What one keyframe request proves beyond its arrival ([`KeyframeGate::decide`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Ask {
+    /// The encoder declined an RFI: recovery needs an IDR, and this is no echo.
+    pub(super) rfi_declined: bool,
+    /// Every frame it names is after the last keyframe: a loss that keyframe cannot have
+    /// repaired, and no sign the keyframe failed.
+    pub(super) after_idr: bool,
+    /// It names a frame from the last anchor on: the anchor arrived and did not repair.
+    pub(super) anchor_failed: bool,
+}
+
+impl Ask {
+    /// The ask of a request that names frames: `lost_first` opens a range no RFI anchored,
+    /// `failed_anchor` is an anchor the client could not use. `last_key` is the last
+    /// keyframe's wire index, `answer` the first frame coded after the last anchored RFI.
+    /// A range that reaches back to the keyframe says the keyframe itself was lost.
+    pub(super) fn naming(
+        rfi_declined: bool,
+        lost_first: Option<u32>,
+        failed_anchor: Option<u32>,
+        last_key: Option<u32>,
+        answer: Option<u32>,
+    ) -> Ask {
+        let from = |frame: u32, mark: Option<u32>| {
+            mark.is_some_and(|m| frame.wrapping_sub(m) < u32::MAX / 2)
+        };
+        let after_key = last_key.map(|k| k.wrapping_add(1));
+        Ask {
+            rfi_declined,
+            after_idr: lost_first
+                .or(failed_anchor)
+                .is_some_and(|f| from(f, after_key)),
+            anchor_failed: failed_anchor.is_some_and(|f| from(f, answer)),
+        }
+    }
+}
+
+impl From<bool> for Ask {
+    /// A request that proves nothing but whether an RFI was declined.
+    fn from(rfi_declined: bool) -> Self {
+        Ask {
+            rfi_declined,
+            ..Ask::default()
+        }
+    }
 }
 
 impl KeyframeGate {
@@ -984,18 +1076,22 @@ impl KeyframeGate {
 
     /// What one keyframe request at `now` gets. Inside the IDR cooldown it coalesces, except
     /// the episode's first client request past that IDR's flight: the IDR landed and did not
-    /// heal, so it forces now and the cooldown doubles. A declined RFI past the flight may
-    /// name frames before the IDR, so it coalesces. Inside an anchored RFI's flight a request
-    /// is its echo, swallowed twice. The [`IDR_STORM`]th unhealed IDR in a row is logged and
-    /// refutes an unmeasured link.
+    /// heal, so it forces now and the cooldown doubles. A coalesced request the IDR cannot
+    /// answer is owed at the cooldown's end ([`Self::serve_owed`]): one that names a loss
+    /// after the IDR, or one past its flight. Inside an anchored RFI's flight a request is
+    /// its echo, swallowed twice, unless it says the anchor failed. A loss after the last
+    /// IDR never counts that IDR as unhealed. The [`IDR_STORM`]th unhealed IDR in a row is
+    /// logged and refutes an unmeasured link.
     pub(super) fn decide(
         &mut self,
         now: std::time::Instant,
         base: std::time::Duration,
         last_idr: Option<std::time::Instant>,
         last_rfi: Option<std::time::Instant>,
-        rfi_declined: bool,
+        ask: impl Into<Ask>,
     ) -> KeyframeVerdict {
+        let ask = ask.into();
+        let rfi_declined = ask.rfi_declined;
         let new_episode = self
             .last_request
             .is_none_or(|t| now.duration_since(t) > KF_EPISODE_RESET);
@@ -1007,17 +1103,20 @@ impl KeyframeGate {
         let cooldown = idr_cooldown(base, self.unhealed);
         let since_idr = |t: Option<std::time::Instant>| t.map(|t| now.saturating_duration_since(t));
         let in_cooldown = since_idr(last_idr).is_some_and(|d| d < cooldown);
-        let missed_now = in_cooldown
-            && !rfi_declined
-            && self.unhealed == 0
-            && last_idr.is_some_and(|idr| self.past_idr_flight(idr, now));
+        let past_flight = last_idr.is_some_and(|idr| self.past_idr_flight(idr, now));
+        let missed_now =
+            in_cooldown && !rfi_declined && !ask.after_idr && self.unhealed == 0 && past_flight;
         if in_cooldown && !missed_now {
+            if ask.after_idr || (!rfi_declined && past_flight) {
+                self.owed = Some(self.owed.unwrap_or(true) && ask.after_idr);
+            }
             return KeyframeVerdict::Coalesced {
                 cooldown,
                 unhealed: self.unhealed,
             };
         }
         if !rfi_declined
+            && !ask.anchor_failed
             && since_idr(last_rfi).is_some_and(|d| d < self.anchor_flight())
             && self.rfi_echo_swallowed < RFI_ECHO_MAX_SWALLOWED
         {
@@ -1026,12 +1125,53 @@ impl KeyframeGate {
                 swallowed: self.rfi_echo_swallowed,
             };
         }
-        let missed = missed_now
-            || last_idr
-                .zip(prev_request)
-                .is_some_and(|(idr, req)| self.past_idr_flight(idr, req));
-        self.unhealed = if missed { self.unhealed + 1 } else { 0 };
+        let missed = !ask.after_idr
+            && (missed_now
+                || last_idr
+                    .zip(prev_request)
+                    .is_some_and(|(idr, req)| self.past_idr_flight(idr, req)));
+        self.owed = None;
         let rfi_unhealed = std::mem::take(&mut self.rfi_echo_swallowed) > 0;
+        let cooldown = self.count_forced(missed, base);
+        KeyframeVerdict::Force {
+            cooldown,
+            unhealed: self.unhealed,
+            rfi_unhealed,
+        }
+    }
+
+    /// A request the cooldown held back is owed ([`Self::serve_owed`]).
+    pub(super) fn owes(&self) -> bool {
+        self.owed.is_some()
+    }
+
+    /// The owed request's IDR once the cooldown since `last_idr` has run out: the new
+    /// cooldown and the unhealed count, to force now. `healed`: the client confirmed a frame
+    /// since, so nothing is owed any more.
+    pub(super) fn serve_owed(
+        &mut self,
+        now: std::time::Instant,
+        base: std::time::Duration,
+        last_idr: Option<std::time::Instant>,
+        healed: bool,
+    ) -> Option<(std::time::Duration, u32)> {
+        let new_loss = self.owed?;
+        if healed {
+            self.owed = None;
+            return None;
+        }
+        let cooldown = idr_cooldown(base, self.unhealed);
+        if last_idr.is_some_and(|t| now.saturating_duration_since(t) < cooldown) {
+            return None;
+        }
+        self.owed = None;
+        self.rfi_echo_swallowed = 0;
+        Some((self.count_forced(!new_loss, base), self.unhealed))
+    }
+
+    /// Count one forced IDR: `missed` says the IDR before it did not heal. The new cooldown.
+    fn count_forced(&mut self, missed: bool, base: std::time::Duration) -> std::time::Duration {
+        self.unhealed = if missed { self.unhealed + 1 } else { 0 };
         let cooldown = idr_cooldown(base, self.unhealed);
         if self.unhealed == IDR_STORM {
             self.refuted.raise(crate::send_pacing::Evidence::IdrStorm);
@@ -1043,11 +1183,7 @@ impl KeyframeGate {
                  off; the client log's 'receive backlog stopped draining' decides which"
             );
         }
-        KeyframeVerdict::Force {
-            cooldown,
-            unhealed: self.unhealed,
-            rfi_unhealed,
-        }
+        cooldown
     }
 }
 
@@ -1339,6 +1475,101 @@ mod tests {
         assert!(matches!(
             gate.decide(t0 + ms(800), base, idr, None, false),
             KeyframeVerdict::Force { unhealed: 0, .. }
+        ));
+    }
+
+    /// A request the last IDR cannot answer is owed at the cooldown's end, not dropped: one
+    /// that names a loss after that IDR, which never counts the IDR as unhealed, or a re-ask
+    /// past its flight, which does. The IDR's own echo and a declined RFI for frames before
+    /// it are not owed, and a client that confirmed a frame since is owed nothing.
+    #[test]
+    fn a_request_the_idr_cannot_answer_is_owed_at_the_cooldowns_end() {
+        let base = Duration::from_millis(750);
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let idr = Some(t0);
+        let new_loss = Ask {
+            rfi_declined: true,
+            after_idr: true,
+            anchor_failed: false,
+        };
+        let mut gate = KeyframeGate::default();
+        assert!(matches!(
+            gate.decide(t0 + ms(600), base, idr, None, new_loss),
+            KeyframeVerdict::Coalesced { .. }
+        ));
+        assert_eq!(gate.serve_owed(t0 + ms(700), base, idr, false), None);
+        assert_eq!(
+            gate.serve_owed(t0 + ms(750), base, idr, false),
+            Some((base, 0))
+        );
+        assert!(!gate.owes());
+
+        let mut gate = KeyframeGate::default();
+        gate.decide(t0 + ms(100), base, idr, None, false);
+        gate.decide(t0 + ms(150), base, idr, None, true);
+        assert!(!gate.owes(), "an echo, and frames before the IDR");
+
+        let mut gate = KeyframeGate::default();
+        gate.decide(t0 + ms(600), base, idr, None, new_loss);
+        assert_eq!(gate.serve_owed(t0 + ms(800), base, idr, true), None);
+        assert!(!gate.owes(), "healed");
+
+        // A lost IDR re-asked twice: the second waits out the doubled cooldown, then goes.
+        let mut gate = KeyframeGate::default();
+        assert!(matches!(
+            gate.decide(t0 + ms(400), base, idr, None, false),
+            KeyframeVerdict::Force { unhealed: 1, .. }
+        ));
+        let idr = Some(t0 + ms(400));
+        assert!(matches!(
+            gate.decide(t0 + ms(900), base, idr, None, false),
+            KeyframeVerdict::Coalesced { .. }
+        ));
+        assert_eq!(gate.serve_owed(t0 + ms(1_800), base, idr, false), None);
+        assert_eq!(
+            gate.serve_owed(t0 + ms(1_900), base, idr, false),
+            Some((base * 4, 2))
+        );
+    }
+
+    /// A request is a new loss only when every frame it names follows the last keyframe,
+    /// and a failed anchor only from the last anchor on.
+    #[test]
+    fn an_ask_is_judged_by_the_frames_it_names() {
+        let ask = |first: Option<u32>, failed| {
+            Ask::naming(first.is_some(), first, failed, Some(100), Some(110))
+        };
+        assert!(ask(Some(101), None).after_idr);
+        assert!(!ask(Some(100), None).after_idr, "the keyframe itself");
+        assert!(!ask(Some(90), None).after_idr);
+        assert_eq!(ask(None, None), Ask::default());
+        let failed = ask(None, Some(110));
+        assert!(failed.after_idr && failed.anchor_failed);
+        assert!(!ask(None, Some(109)).anchor_failed, "an older anchor");
+        assert!(Ask::naming(true, Some(2), None, Some(u32::MAX), None).after_idr);
+        assert!(!Ask::naming(true, Some(5), None, None, None).after_idr);
+    }
+
+    /// A keyframe ask that names a frame from the anchor on says the anchor failed: it is no
+    /// echo of the loss that anchor answers, and no sign an IDR failed.
+    #[test]
+    fn a_failed_anchor_is_no_echo() {
+        let t0 = Instant::now();
+        let failed = Ask {
+            rfi_declined: false,
+            after_idr: true,
+            anchor_failed: true,
+        };
+        let mut gate = KeyframeGate::default();
+        let at = t0 + Duration::from_millis(30);
+        assert!(matches!(
+            gate.decide(at, Duration::from_millis(750), None, Some(t0), failed),
+            KeyframeVerdict::Force {
+                unhealed: 0,
+                rfi_unhealed: false,
+                ..
+            }
         ));
     }
 
