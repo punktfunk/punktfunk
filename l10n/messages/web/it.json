@@ -305,6 +305,7 @@
 	"devices_last_seen": "Ultima connessione {when}",
 	"devices_platform_web": "Browser",
 	"devices_key_algorithm": "Chiave {algorithm}",
+	"devices_key_p256_hint": "Usa ancora P-256 finché non si connette con un’app aggiornata. Altrimenti, da Punktfunk 1.0 dovrà essere associato di nuovo.",
 	"devices_col_display": "Schermo",
 	"pairing_native_empty": "Nessun dispositivo associato.",
 	"pairing_native_unpair_confirm": "Dissociare questo dispositivo?",

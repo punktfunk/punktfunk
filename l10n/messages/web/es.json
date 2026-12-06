@@ -305,6 +305,7 @@
 	"devices_last_seen": "Última conexión {when}",
 	"devices_platform_web": "Navegador",
 	"devices_key_algorithm": "Clave {algorithm}",
+	"devices_key_p256_hint": "Sigue con P-256 hasta que se conecte con una app actualizada. Si no, tendrá que emparejarse de nuevo a partir de Punktfunk 1.0.",
 	"devices_col_display": "Pantalla",
 	"pairing_native_empty": "Aún no hay dispositivos emparejados.",
 	"pairing_native_unpair_confirm": "¿Desemparejar este dispositivo?",
