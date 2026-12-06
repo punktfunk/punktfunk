@@ -265,12 +265,16 @@ impl LatchClock {
         self.anchor_ns != 0
     }
 
-    /// First predicted latch strictly after `after_ns` (`anchor + k·period`). No
-    /// anchor yet: one period out, so callers still get a usable deadline.
+    /// First predicted latch strictly after `after_ns` (`anchor + k·period`), to either
+    /// side of the anchor: a frame that waits for its slot comes due before the newest
+    /// stamp. No anchor yet: one period out, so callers still get a usable deadline.
     pub(crate) fn next_slot_after(&self, after_ns: u64) -> u64 {
         let p = self.period_ns();
-        if self.anchor_ns == 0 || after_ns < self.anchor_ns {
+        if self.anchor_ns == 0 {
             return after_ns.saturating_add(p);
+        }
+        if after_ns < self.anchor_ns {
+            return self.anchor_ns - (self.anchor_ns - after_ns - 1) / p * p;
         }
         let k = (after_ns - self.anchor_ns) / p + 1;
         self.anchor_ns + k * p
@@ -952,6 +956,11 @@ mod tests {
         assert_eq!(next, 1_000_000_000 + 3 * P);
         assert_eq!(c.next_slot_after(next - 1), next);
         assert_eq!(c.next_slot_after(next), next + P);
+        // The grid runs back past the anchor too.
+        let anchor = c.anchor_ns();
+        assert_eq!(c.next_slot_after(anchor - 1), anchor);
+        assert_eq!(c.next_slot_after(anchor - P), anchor);
+        assert_eq!(c.next_slot_after(anchor - P - 1), anchor - P);
 
         // A queued pair (< 1 ms apart) must not become the period.
         c.note_batch(&[2_000_000_000, 2_000_000_500], false);
