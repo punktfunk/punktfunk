@@ -1238,6 +1238,7 @@ public final class StreamLayerView: NSView {
             renderScale: connection.settings.renderScale,
             maxDimension: RenderScale.maxDimension(codec: connection.settings.codec))
         follower.onResizeTarget = onResizeTarget // resize overlay START signal (instant, on the follower)
+        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? (0, 0) }
         matchFollower = follower
         followed = NSScreen.main.map { FollowedScreen($0) } // where the connect read Native
         layoutPresenter()
@@ -1332,9 +1333,21 @@ public final class StreamLayerView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(1, held), execute: work)
     }
 
+    /// The size a picture of `mode` has on this window's screen, over the window as it is now.
+    /// `(0, 0)` is unknown.
+    private func pictureSizeMM(
+        mode: (width: UInt32, height: UInt32)
+    ) -> (width: UInt16, height: UInt16) {
+        guard let window, let screen = window.screen, let connection else { return (0, 0) }
+        return screen.pictureSizeMM(
+            mode: mode, fit: VideoFit(name: connection.settings.videoFit),
+            fullscreen: window.styleMask.contains(.fullScreen), matchWindow: false, window: window)
+    }
+
     /// A session that runs its old screen's Native takes the new screen's, at that screen's
-    /// exact rate (`EffectiveSettings.followedMode`). Match window follows the window itself,
-    /// and an All monitors session lays its other screens out from this mode: neither follows.
+    /// exact rate (`EffectiveSettings.followedMode`), with the size its picture has there.
+    /// Match window follows the window itself, and an All monitors session lays its other
+    /// screens out from this mode: neither follows.
     private func followScreen() {
         guard let connection, let from = followed, let screen = window?.screen,
               !connection.settings.matchWindow, !connection.showsScreens else { return }
@@ -1349,7 +1362,8 @@ public final class StreamLayerView: NSView {
         connection.requestMode(
             width: mode.width, height: mode.height, refreshHz: mode.hz,
             view: settings.streamView(native: to.native, mode: mode),
-            exactMilliHz: settings.streamRefreshMilliHz(nativeMilliHz: screen.refreshMilliHz))
+            exactMilliHz: settings.streamRefreshMilliHz(nativeMilliHz: screen.refreshMilliHz),
+            sizeMM: pictureSizeMM(mode: (mode.width, mode.height)))
     }
 
     /// A variable-refresh screen reports a range of valid frame intervals; a fixed screen's

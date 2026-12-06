@@ -568,6 +568,7 @@ public final class StreamViewController: StreamViewControllerBase {
             guard let self, self.connection?.settings.refreshHz == 0 else { return nil }
             return UInt32(clamping: max(self.nativeMode.hz, 30))
         }
+        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? (0, 0) }
         // What the connect asked for: a session that starts on a half-open fold differs at once.
         lastNativeMode = NativeDisplay.mode
         #endif
@@ -1307,9 +1308,22 @@ public final class StreamViewController: StreamViewControllerBase {
             heightPx: Int((b.height * scale).rounded()))
     }
 
+    #if os(iOS)
+    /// The size a picture of `mode` has where it is shown now: over this view on the device's
+    /// own screen. `(0, 0)` is unknown, as on a monitor.
+    private func pictureSizeMM(
+        mode: (width: UInt32, height: UInt32)
+    ) -> (width: UInt16, height: UInt16) {
+        guard let connection else { return (0, 0) }
+        return DevicePanel.pictureSizeMM(
+            mode: mode, fit: VideoFit(name: connection.settings.videoFit), matchWindow: false,
+            onExternal: onExternal, covered: streamView.bounds.size)
+    }
+    #endif
+
     /// Ask the host for the session's mode where the picture is, with its view above 1x: Native is
-    /// the monitor's pixels at its top refresh, or the phone's back on the phone. Skipped when it
-    /// already streams that mode at that view.
+    /// the monitor's pixels at its top refresh, or the phone's back on the phone. The picture's
+    /// size on that glass rides along. Skipped when it already streams that mode at that view.
     private func requestSurfaceMode() {
         guard let connection else { return }
         let settings = connection.settings
@@ -1326,8 +1340,15 @@ public final class StreamViewController: StreamViewControllerBase {
             || live.refreshHz != target.hz
             || MatchWindow.Ask((0, 0), view: view) != MatchWindow.Ask((0, 0), view: liveView)
         else { return }
+        #if os(iOS)
+        let sizeMM: (width: UInt16, height: UInt16)? = pictureSizeMM(
+            mode: (target.width, target.height))
+        #else
+        let sizeMM: (width: UInt16, height: UInt16)? = nil
+        #endif
         connection.requestMode(
-            width: target.width, height: target.height, refreshHz: target.hz, view: view)
+            width: target.width, height: target.height, refreshHz: target.hz, view: view,
+            sizeMM: sizeMM)
         surfaceView = .some(view)
     }
 
