@@ -1218,8 +1218,7 @@ mod tests {
         let (cert, key) = endpoint::generate_identity().unwrap();
         let (server, socket) = endpoint::server_shared(
             (ip, 0).into(),
-            &cert,
-            &key,
+            endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap(),
             Duration::from_secs(8),
             &[crate::quic::v2::registry::ALPN, b"pkf1"],
         )

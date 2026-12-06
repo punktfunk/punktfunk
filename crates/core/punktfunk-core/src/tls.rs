@@ -1,6 +1,7 @@
 //! Certificate-fingerprint hash, the fingerprint-pinning
-//! [`ServerCertVerifier`](rustls::client::danger::ServerCertVerifier) (`PinVerify`), and the
-//! check of a host's signature over its browser plane's certificate hash.
+//! [`ServerCertVerifier`](rustls::client::danger::ServerCertVerifier) (`PinVerify`), the host's
+//! choice between its two certificates ([`HostCerts`]), and the check of a host's signature over
+//! its browser plane's certificate hash.
 //! Trust is the SHA-256 of the host's self-signed leaf (TOFU-pinned), not a CA
 //! chain. QUIC connect, game-library HTTP, and the tray status poll share this
 //! verifier, and the key exchange in [`kx`]. Behind the light `tls` feature (rustls, webpki and
@@ -41,6 +42,53 @@ pub fn pinned_builder(
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verify)),
     )
+}
+
+/// The certificates a host serves to its peers: ECDSA P-256 to a client that offers
+/// `ECDSA_NISTP256_SHA256`, ML-DSA-87 to any other.
+///
+/// An offer of ML-DSA proves nothing. rustls's default verify list offers it, so every client
+/// that pins the P-256 certificate offers both. Only a client that offers no ECDSA P-256 can
+/// check nothing but ML-DSA.
+#[derive(Debug)]
+pub struct HostCerts {
+    p256: Arc<rustls::sign::CertifiedKey>,
+    mldsa87: Arc<rustls::sign::CertifiedKey>,
+}
+
+impl HostCerts {
+    /// Each identity as a PEM pair, certificate then private key.
+    pub fn from_pem(p256: (&str, &str), mldsa87: (&str, &str)) -> Result<Self, rustls::Error> {
+        let provider = peer_provider();
+        let load = |(cert, key): (&str, &str)| {
+            use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+            let pem = |e| rustls::Error::General(format!("host identity pem: {e}"));
+            let chain = CertificateDer::pem_slice_iter(cert.as_bytes())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(pem)?;
+            let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(pem)?;
+            rustls::sign::CertifiedKey::from_der(chain, key, &provider).map(Arc::new)
+        };
+        Ok(Self {
+            p256: load(p256)?,
+            mldsa87: load(mldsa87)?,
+        })
+    }
+}
+
+impl rustls::server::ResolvesServerCert for HostCerts {
+    fn resolve(
+        &self,
+        hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        let p256 = rustls::SignatureScheme::ECDSA_NISTP256_SHA256;
+        let certs = if hello.signature_schemes().contains(&p256) {
+            &self.p256
+        } else {
+            &self.mldsa87
+        };
+        Some(certs.clone())
+    }
 }
 
 /// SHA-256 of the certificate DER — the fingerprint clients pin. Re-exported as
@@ -90,6 +138,7 @@ pub fn verify_plane_attestation(
 pub struct PinVerify {
     pin: Option<[u8; 32]>,
     observed: Option<Arc<Mutex<Option<[u8; 32]>>>>,
+    schemes: Option<Vec<rustls::SignatureScheme>>,
 }
 
 impl PinVerify {
@@ -99,6 +148,7 @@ impl PinVerify {
         Self {
             pin,
             observed: None,
+            schemes: None,
         }
     }
 
@@ -108,6 +158,25 @@ impl PinVerify {
         Self {
             pin,
             observed: Some(slot),
+            schemes: None,
+        }
+    }
+
+    /// Offer, and accept, only `schemes` for the host's signature. Without this the verifier
+    /// offers every scheme aws-lc-rs verifies. A host picks its certificate from this offer
+    /// ([`HostCerts`]).
+    pub fn offering(mut self, schemes: &[rustls::SignatureScheme]) -> Self {
+        self.schemes = Some(schemes.to_vec());
+        self
+    }
+
+    /// rustls checks the host's scheme against the provider's list, not against our offer.
+    fn offered(&self, dss: &rustls::DigitallySignedStruct) -> Result<(), rustls::Error> {
+        match &self.schemes {
+            Some(s) if !s.contains(&dss.scheme) => {
+                Err(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -145,6 +214,7 @@ impl rustls::client::danger::ServerCertVerifier for PinVerify {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.offered(dss)?;
         rustls::crypto::verify_tls12_signature(
             message,
             cert,
@@ -159,6 +229,7 @@ impl rustls::client::danger::ServerCertVerifier for PinVerify {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.offered(dss)?;
         rustls::crypto::verify_tls13_signature(
             message,
             cert,
@@ -168,9 +239,11 @@ impl rustls::client::danger::ServerCertVerifier for PinVerify {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.schemes.clone().unwrap_or_else(|| {
+            rustls::crypto::aws_lc_rs::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        })
     }
 }
 

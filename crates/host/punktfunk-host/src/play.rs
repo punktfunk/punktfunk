@@ -214,7 +214,7 @@ mod tests {
     fn fake_host(dir: &Path, answer: Answer) -> Seen {
         punktfunk_core::tls::install_default_provider();
         let id = crate::identity::ephemeral().unwrap();
-        let tls = crate::https::server_config_optional_client(&id.cert_pem, &id.key_pem).unwrap();
+        let tls = crate::https::server_config_optional_client(id.certs().unwrap()).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         host_files(dir, &id.cert_pem, listener.local_addr().unwrap().port());
         let seen = Seen::default();
