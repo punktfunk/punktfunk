@@ -198,10 +198,6 @@ pub(crate) fn valid_playnite_id(value: &str) -> bool {
 
 /// Epic URI from a `<namespace>:<catalogItemId>:<appName>` triple or a bare
 /// `appName`. Charset-checked so the URI stays one argv token.
-#[cfg_attr(
-    not(any(windows, target_os = "macos")),
-    allow(dead_code, reason = "Windows and macOS launch Epic")
-)]
 pub(crate) fn epic_launch_uri(value: &str) -> Option<String> {
     let ok = |s: &str| {
         !s.is_empty()
