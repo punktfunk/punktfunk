@@ -946,6 +946,11 @@ impl Decoder {
         self.rung.decode_order()
     }
 
+    /// Frames were lost ahead of the next AU: a rung that orders frames itself starts over.
+    pub fn lost_before(&mut self) {
+        self.rung.lost_before();
+    }
+
     /// Open a PyroWave decoder: compute on the presenter's device.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     pub fn new_pyrowave(

@@ -1138,6 +1138,8 @@ fn screen_pump(
     crate::audio_rt::boost_and_log("screen-decode");
     let mut decoder: Option<Decoder> = None;
     let mut current = None;
+    // The index after the newest frame seen: a frame past it follows a loss.
+    let mut expected: Option<u32> = None;
     // A window opened mid-stream starts at a keyframe that names the format.
     connector.request_screen_keyframe(screen);
     while !stop.load(Ordering::SeqCst) {
@@ -1172,6 +1174,13 @@ fn screen_pump(
         let Some(dec) = decoder.as_mut() else {
             continue;
         };
+        let ahead = expected.map_or(0, |e| frame.frame_index.wrapping_sub(e));
+        if ahead < u32::MAX / 2 {
+            if ahead > 0 {
+                dec.lost_before();
+            }
+            expected = Some(frame.frame_index.wrapping_add(1));
+        }
         match dec.decode_au(frame.data, frame.flags, frame.complete) {
             Ok(Some(image)) => {
                 wait_hw_done(dec, &hw_done_of(&image));
@@ -1567,6 +1576,9 @@ impl Pump {
         );
         if !arrival.admit {
             return Pass::Skip;
+        }
+        if arrival.gap > 0 {
+            self.decoder.lost_before();
         }
         if let Some(d) = self.au_dump.as_mut() {
             if !d.write(&frame.data, frame.flags, frame.complete) {

@@ -1235,6 +1235,14 @@ impl PyroWaveDecoder {
         }
     }
 
+    /// Frames were lost ahead of the next AU: forget pyrowave's frame count. It is 3 bits,
+    /// and pyrowave takes a frame 4 to 7 counts on for an old one and one 8 counts on for
+    /// the same one, so three to seven lost frames would cost up to five more.
+    pub fn lost_before(&mut self) {
+        // SAFETY: `pw_dec` is this decoder's live decoder; no packet is queued between AUs.
+        unsafe { pw::pyrowave_decoder_clear(self.pw_dec) };
+    }
+
     /// [`Self::decode_frame`] for an AU in payload memory, read where it lies. Anything else is
     /// copied into a ring slot first; with the ring full the frame is dropped.
     pub fn decode_au(
