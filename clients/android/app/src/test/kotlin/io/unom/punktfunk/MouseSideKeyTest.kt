@@ -1,10 +1,11 @@
 package io.unom.punktfunk
 
+import android.view.KeyEvent
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [isMouseSideKey]: which Back keys reach the host as X1 instead of opening the ring. */
+/** Which Back keys reach the host, as X1 or as Esc, instead of opening the ring. */
 class MouseSideKeyTest {
     private fun claim(
         tv: Boolean = false,
@@ -52,5 +53,55 @@ class MouseSideKeyTest {
         assertTrue("mouse", claim(tv = true))
         assertFalse("air-mouse remote", claim(tv = true, dpad = true))
         assertFalse("D-pad remote", claim(tv = true, mouse = false, dpad = true))
+    }
+
+    /** [isEscAsBack]: a Back that keeps the Esc key's scancode is the keyboard's Esc. */
+    @Test
+    fun aBackWithTheEscScancodeIsEsc() {
+        val back = KeyEvent.KEYCODE_BACK
+        assertTrue("layout maps KEY_ESC to Back", isEscAsBack(back, 1, false, false, false))
+        assertFalse("mouse or nav bar Back", isEscAsBack(back, 0, false, false, false))
+        assertFalse("consumer-page Back", isEscAsBack(back, 158, false, false, false))
+        assertFalse("the framework's fallback duplicate", isEscAsBack(back, 1, true, false, false))
+        assertFalse("a pad", isEscAsBack(back, 1, false, true, false))
+        assertFalse("a TV remote keeps its Back", isEscAsBack(back, 1, false, false, true))
+        assertFalse("already Esc", isEscAsBack(KeyEvent.KEYCODE_ESCAPE, 1, false, false, false))
+    }
+
+    /** [TakenBack]: the ring skips a Back key the stream took for its whole hold, then no longer. */
+    @Test
+    fun aTakenBackSkipsTheRingUntilItsUp() {
+        val b = TakenBack()
+        assertFalse("nothing taken", b.skips(now = 10_000))
+        b.key(down = true, repeat = 0, taken = true)
+        assertTrue("a long hold", b.skips(now = 60_000))
+        b.key(down = true, repeat = 1, taken = false)
+        assertTrue("a repeat the stream left, after the ring closed", b.skips(now = 60_000))
+        b.key(down = false, repeat = 0, taken = true)
+        assertFalse("after its UP", b.skips(now = 60_000))
+        b.key(down = true, repeat = 0, taken = true)
+        b.key(down = true, repeat = 0, taken = false)
+        assertFalse("a Back key the stream left", b.skips(now = 60_000))
+        b.key(down = true, repeat = 0, taken = true)
+        b.clear()
+        assertFalse("focus lost", b.skips(now = 60_000))
+    }
+
+    @Test
+    fun theStreamOwnsTheRestOfAPressItTook() {
+        val b = TakenBack()
+        assertTrue("its first DOWN", b.key(down = true, repeat = 0, taken = true))
+        assertTrue("a repeat after the ring closed", b.key(down = true, repeat = 1, taken = false))
+        assertTrue("its UP after the ring closed", b.key(down = false, repeat = 0, taken = false))
+        assertFalse("a press the stream left", b.key(down = true, repeat = 0, taken = false))
+        assertFalse("that press's UP", b.key(down = false, repeat = 0, taken = false))
+    }
+
+    @Test
+    fun aMouseBackEdgeSkipsTheRingBriefly() {
+        val b = TakenBack()
+        b.edge(now = 10_000)
+        assertTrue("its echo", b.skips(now = 10_299))
+        assertFalse("a later Back", b.skips(now = 10_300))
     }
 }

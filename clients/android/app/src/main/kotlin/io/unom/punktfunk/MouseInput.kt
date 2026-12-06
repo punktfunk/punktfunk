@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.annotation.RequiresApi
@@ -34,8 +35,9 @@ fun hasPhysicalKeyboard(): Boolean = InputDevice.getDeviceIds().any { id ->
  *
  * Android gives a mouse's consumer-page Back the same device shape as a remote's, so off a TV
  * nothing is guessed: the Back gesture, the twist and Ctrl+Alt+Shift+O open the ring, and every
- * external non-pad Back belongs to the host. On a TV the remote's Back is the way in, so only a
- * mouse with no D-pad claims it — an air-mouse remote keeps its Back.
+ * external non-pad Back belongs to the host, except a keyboard's Esc, which [isEscAsBack] takes
+ * first. On a TV the remote's Back is the way in, so only a mouse with no D-pad claims it — an
+ * air-mouse remote keeps its Back.
  *
  * A side button the system maps to Back (One UI 8 does, with no setting) never reaches us as a
  * button: the Back key arrives from a device that is not external, like the nav bar's. From
@@ -57,6 +59,54 @@ fun isMouseSideKey(
     !external -> mousePresent && !tv && !gestureIsKey
     !tv -> true
     else -> mouse && !dpad
+}
+
+/**
+ * Whether a Back key is a keyboard's Esc that the device's key layout names Back: it keeps evdev
+ * KEY_ESC (1) as its scancode. A mouse's or the nav bar's Back carries 0, a consumer-page Back 158.
+ * A TV remote whose layout does this keeps its Back for the ring.
+ */
+fun isEscAsBack(keyCode: Int, scanCode: Int, fallback: Boolean, pad: Boolean, tv: Boolean): Boolean =
+    keyCode == KeyEvent.KEYCODE_BACK && scanCode == 1 && !fallback && !pad && !tv
+
+/**
+ * The Back keys the stream took, so the ring's BackHandler skips the system Back each one raises.
+ * On Android 16 the window runs that handler on a Back key's UP before any view sees the UP, so a
+ * Back key taken on its first DOWN counts until the stream sees its UP, however long the hold.
+ * From Android 17 a Back key reaches the stream only through [KeyCaptureService], and a key the
+ * stream takes there never reaches the window. From Android 16 a mouse's Back button also raises
+ * a system Back right after its edge, so an edge sent as X1 counts for [BACK_ECHO_MS]. One Back
+ * key counts at a time: the latest press or release, from any device, decides.
+ */
+class TakenBack {
+    @Volatile private var held = false
+    @Volatile private var edgeAt = -BACK_ECHO_MS
+
+    /** Records a Back key event the stream sees, [taken] if the stream acts on it, and answers
+     *  whether the stream owns it. The first DOWN decides for the whole press: its repeats and
+     *  its UP belong to the stream too, so that UP never reaches the window. */
+    fun key(down: Boolean, repeat: Int, taken: Boolean): Boolean {
+        if (down && repeat == 0) {
+            held = taken
+            return taken
+        }
+        val owned = taken || held
+        if (!down) held = false
+        return owned
+    }
+
+    /** Records a mouse Back edge sent to the host. */
+    fun edge(now: Long = SystemClock.uptimeMillis()) {
+        edgeAt = now
+    }
+
+    /** Forgets a held Back, whose UP may never come once the window loses focus or the stream ends. */
+    fun clear() {
+        held = false
+    }
+
+    /** Whether a system Back now comes from a Back key or edge the stream took. */
+    fun skips(now: Long = SystemClock.uptimeMillis()): Boolean = held || now - edgeAt < BACK_ECHO_MS
 }
 
 /**
@@ -120,6 +170,9 @@ class MouseForwarder internal constructor(
     /** The host's touchpad as last read ([StreamUi.touchpad]): while it presents, a captured
      *  touchpad sends it every contact. Read as each gesture starts. */
     private val touchpad: () -> HostTouchpad = { HostTouchpad.NONE },
+    /** Where a Back edge sent as X1 is recorded, so the ring's BackHandler skips the system Back
+     *  it raises. */
+    private val takenBack: TakenBack,
 ) {
     /** Capture plumbing, owned by StreamScreen (the focusable capture view). */
     var onRequestCapture: (() -> Unit)? = null
@@ -506,16 +559,6 @@ class MouseForwarder internal constructor(
         press(b, down)
     }
 
-    /** When the last mouse Back edge went to the host ([SystemClock.uptimeMillis]). */
-    @Volatile
-    private var lastBackAt = 0L
-
-    /**
-     * Android 16+ also turns a mouse's Back button into a system Back, which reaches the ring's
-     * BackHandler right after the edge already went to the host as X1: that Back is the mouse's.
-     */
-    fun backIsMouseEcho(): Boolean = SystemClock.uptimeMillis() - lastBackAt < BACK_ECHO_MS
-
     /** When a primary DOWN engaged capture; its own BUTTON_PRESS follows within [ENGAGE_PRESS_MS]. */
     private var engageClickAt = 0L
 
@@ -524,7 +567,7 @@ class MouseForwarder internal constructor(
             engageClickAt = 0L
             return
         }
-        if (b == 4) lastBackAt = SystemClock.uptimeMillis()
+        if (b == 4) takenBack.edge()
         if (down) {
             // add() is false when the button is already held — the second delivery of a button
             // this device reports on two paths at once. Sending the down again would double-press

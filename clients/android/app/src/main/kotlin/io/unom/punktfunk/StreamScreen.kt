@@ -389,10 +389,11 @@ fun StreamScreen(
     val openRingCentred = { ring.openAt(Offset(containerSize.width / 2f, containerSize.height / 2f)) }
     // The quick-action ring (design/touch-client-overlay.md §2). Back opens it at the screen
     // centre instead of ending the session; "End stream" is a slot inside, behind a two-press arm.
-    // Back never falls through: an edge swipe mid-game must not tear the session down.
+    // Back never falls through: an edge swipe mid-game must not tear the session down. A system
+    // Back raised by a Back key the stream took ([TakenBack]) does nothing here.
     BackHandler {
         when {
-            activity?.mouseForwarder?.backIsMouseEcho() == true -> {}
+            activity?.takenBack?.skips() == true -> {}
             ring.sheet -> ring.sheet = false
             ring.committed -> ring.close()
             backOpensRing -> openRingCentred()
