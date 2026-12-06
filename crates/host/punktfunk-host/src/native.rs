@@ -67,7 +67,7 @@ mod pad_uplink;
 use input::ClientInput;
 
 mod handshake;
-pub(crate) use handshake::redirect;
+pub(crate) use handshake::{redirect, rollover};
 /// `PUNKTFUNK_WIRE_MTU`, the control-connection path-MTU watch, and the per-peer shard clamp.
 mod wire_mtu;
 
@@ -588,7 +588,14 @@ async fn serve_connection(
     }
     tracing::info!(%peer, "client connected");
     let conn_err = conn.clone();
-    let v2 = link::V2Link::new(conn.clone(), media).keyed_by(&host.np);
+    let v2 = link::V2Link::new(conn.clone(), media);
+    // A seat host's records are a copy of the box's. The box confirms a device's ML-DSA-87
+    // pin a moment before it redirects the device here, so that pin may be one copy away.
+    let on_pin = presented_key(&conn) == Some(crate::https::KeyAlgorithm::MlDsa87);
+    let v2 = match on_pin && host.np.pairing_refused() {
+        true => v2.keyed_within(&host.np, TRUST_COPY_WAIT).await,
+        false => v2.keyed_by(&host.np),
+    };
     let link = link::SessionLink::QuicV2(conn, Arc::new(v2));
     let SessionHost {
         opts,
@@ -1098,7 +1105,15 @@ async fn serve_session(
         .map_err(|_| anyhow!("first message timeout"))??;
     if let Ok(req) = v2msg::decode::<PairRequest>(ty, &body) {
         let wire = pairing::PairWire::V2 { send, recv };
-        return serve_pairing(&conn, wire, req, &host_fp, np, pairing_clocks).await;
+        return serve_pairing(
+            &conn,
+            wire,
+            req,
+            (&host_fp, Some(&host_pq)),
+            np,
+            pairing_clocks,
+        )
+        .await;
     }
     let first = v2msg::decode::<ClientHello>(ty, &body)
         .map_err(|e| anyhow!("ClientHello decode: {e:?}"))?;
@@ -1127,9 +1142,16 @@ async fn serve_session(
             })
             .unwrap_or(false);
         if !authorized {
-            // A certificate retired by its record's confirmed pin is an older build of a client
-            // that has rolled over: it is told to update.
-            if fp.is_none() && conn.presented_fingerprint().is_some() {
+            // A certificate its record's pin retired proves nothing. A device that offers that
+            // pin lost its copy of the host's: it is told to dial with it. Any other is an
+            // older build, told to update.
+            if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
+                if first
+                    .rollover
+                    .is_some_and(|pin| np.pinned_to(&retired, &pin))
+                {
+                    rollover(&conn, &mut send, &host_pq).await;
+                }
                 let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
                 close_rejected(&conn, reason).await;
                 anyhow::bail!("a device's retired P-256 certificate refused");
@@ -1147,6 +1169,17 @@ async fn serve_session(
                 );
             };
             let fp_hex = hex::encode(fp);
+            // A record is named by a P-256 certificate, so an ML-DSA-87 certificate no record
+            // knows is never parked: the device knocks with the certificate that names it.
+            if let link::SessionLink::QuicV2(quic, _) = &conn {
+                let unnamed = presented_key(quic) == Some(crate::https::KeyAlgorithm::MlDsa87)
+                    && !np.listed(&fp_hex);
+                if unnamed {
+                    let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
+                    close_rejected(&conn, reason).await;
+                    anyhow::bail!("an unknown ML-DSA-87 certificate refused");
+                }
+            }
             // Sanitize the wire name before log/console (escapes / bidi). Empty → fingerprint label.
             let label = crate::native_pairing::sanitize_device_name(
                 gate_hello.name.as_deref().unwrap_or(""),
@@ -1173,6 +1206,11 @@ async fn serve_session(
         }
     }
     let Some(permit) = permit else {
+        // A request for access is how a device moves to its ML-DSA-87 certificate without a
+        // stream: the answer comes first, the grant on the dial that follows it.
+        if let Some(host_pq) = hold_offered_pin(np, &host_pq, &conn, &first) {
+            rollover(&conn, &mut send, &host_pq).await;
+        }
         conn.refuse(
             punktfunk_core::reject::ACCESS_GRANTED_CLOSE_CODE,
             "access granted",
@@ -1202,12 +1240,13 @@ async fn serve_session(
 }
 
 /// A `PairRequest`: the PIN gate, then the ceremony. Pairing is its own connection; no session
-/// follows on it.
+/// follows on it. `host` is the certificate this connection was served, and the ML-DSA-87
+/// fingerprint that answers a device's offered pin where the framing can carry one.
 async fn serve_pairing<W, R>(
     conn: &link::SessionLink,
     wire: pairing::PairWire<W, R>,
     req: PairRequest,
-    host_fp: &[u8; 32],
+    host: (&[u8; 32], Option<&[u8; 32]>),
     np: &NativePairing,
     pairing_clocks: &PairingClocks,
 ) -> Result<Served>
@@ -1264,7 +1303,7 @@ where
             )
         }
     };
-    pair_ceremony(conn, wire, req, &client_fp, host_fp, np, &pin)
+    pair_ceremony(conn, wire, req, &client_fp, host, np, &pin)
         .await
         .map(|()| Served::Session)
 }
@@ -1301,7 +1340,7 @@ async fn serve_pkf1(
                 Arc::new(link::V2Link::new(conn.clone(), media_socket)),
             );
             let wire = pairing::PairWire::Pkf1 { send, recv };
-            match serve_pairing(&link, wire, req, host_fp, np, pairing_clocks).await {
+            match serve_pairing(&link, wire, req, (host_fp, None), np, pairing_clocks).await {
                 Ok(_) => tracing::info!(%peer, "pairing over punktfunk/1 complete"),
                 Err(e) => {
                     tracing::warn!(%peer, error = %format!("{e:#}"), "pairing over punktfunk/1 failed")
@@ -1473,17 +1512,21 @@ struct Admitted {
 }
 
 /// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device:
-/// the answer `ServerHello` or `Redirect` carries. Only a paired device that presented its
-/// record's name is heard.
+/// the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired device that
+/// presented its record's name as a certificate is heard: a browser's key moves by its token.
 fn hold_offered_pin(
-    host: &SessionHost,
+    np: &NativePairing,
+    host_pq: &[u8; 32],
     conn: &link::SessionLink,
     first: &ClientHello,
 ) -> Option<[u8; 32]> {
-    let pin = first.rollover?;
+    let pin = first.rollover.filter(|_| !conn.is_web())?;
     let name = conn.peer_fingerprint()?;
-    let heard = conn.presented_fingerprint() == Some(name) && host.np.hold_pin(&name, &pin);
-    heard.then_some(host.host_pq)
+    let heard = conn.presented_fingerprint() == Some(name) && np.hold_pin(&name, &pin);
+    if !heard {
+        tracing::debug!(device = %hex::encode(name), "offered ML-DSA-87 pin not held");
+    }
+    heard.then_some(*host_pq)
 }
 
 /// The trust record, the profile and its placement, a person's own account unlocked first.
@@ -1503,7 +1546,7 @@ async fn admit_here(
         at_unix,
         session,
     } = admit(host, fp_hex.as_deref(), conn, first).await?;
-    let rollover = hold_offered_pin(host, conn, first);
+    let rollover = hold_offered_pin(&host.np, &host.host_pq, conn, first);
     // Before anything is built for it: an unknown profile closes with no display touched.
     let resolved = match host
         .profiles

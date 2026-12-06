@@ -148,15 +148,19 @@ object NativeBridge {
     external fun nativeLaunchRefusal(handle: Long): String
 
     /**
-     * Run the SPAKE2 PIN ceremony, presenting [certPem]/[keyPem]. Returns the host's verified
-     * fingerprint (64-hex) to persist + pin, or `""` on failure (wrong PIN / MITM / unreachable).
-     * Blocking — call off the main thread.
+     * Run the SPAKE2 PIN ceremony, presenting [certPem]/[keyPem] and offering the ML-DSA-87
+     * identity [pqCertPem]/[pqKeyPem] when both are set. Returns the host's verified fingerprint
+     * (64-hex) to persist + pin, then, when the host answered the offer, ` 1 ` (pending) or ` 2 `
+     * (confirmed) and its ML-DSA-87 pin (64-hex): `parsePaired` reads it. `""` on failure (wrong
+     * PIN / MITM / unreachable). Blocking — call off the main thread.
      */
     external fun nativePair(
         host: String,
         port: Int,
         certPem: String,
         keyPem: String,
+        pqCertPem: String,
+        pqKeyPem: String,
         pin: String,
         name: String,
     ): String
@@ -164,8 +168,8 @@ object NativeBridge {
     /**
      * Ask for access with no PIN and wait (up to `pf_client_core::trust::REQUEST_ACCESS_TIMEOUT`)
      * for the host's operator to approve. [pinHex] is the host's advertised fingerprint; a host
-     * that advertised none pairs by PIN, and `""` comes back for it at once. Otherwise returns the
-     * host's fingerprint (64-hex) to persist as paired, or `""` with the cause in
+     * that advertised none pairs by PIN, and `""` comes back for it at once. Otherwise returns
+     * what [nativePair] does, to persist as paired, or `""` with the cause in
      * [nativeTakeLastError]. Never streams. Blocking — call off the main thread.
      */
     external fun nativeRequestAccess(
@@ -173,6 +177,8 @@ object NativeBridge {
         port: Int,
         certPem: String,
         keyPem: String,
+        pqCertPem: String,
+        pqKeyPem: String,
         pinHex: String,
         name: String,
     ): String

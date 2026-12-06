@@ -62,7 +62,7 @@ class HostServicesTest {
         val kh = store.trust(ADDR, PORT, "Desk", FP, paired = true)
         val hex = "0b".repeat(32)
         val pin = ByteArray(32) { 0x0b }
-        native.handles += listOf(7L, 8L, 9L, 0L, 10L)
+        native.handles += listOf(7L, 8L, 9L, 0L, 10L, 11L)
         native.pq = byteArrayOf(1) + pin
         val first = services.dial(spec(FP), kh, "Desk") as HostServices.Connected
         assertEquals("", native.specs.last().pqPin)
@@ -81,12 +81,20 @@ class HostServicesTest {
         native.tokens += "io"
         assertTrue(services.dial(spec(FP), store.byId(kh.id), "Desk") is HostServices.Failed)
         assertEquals(HostPins(FP, hex, true), store.byId(kh.id)!!.pins)
-        // Pairing again starts the pin over: the next connect offers this device's pin afresh.
-        services.trustPaired(ADDR, PORT, "Desk", FP)
+        // A pairing that gave no pin starts it over: the next connect offers this device's afresh.
+        services.trustPaired(ADDR, PORT, "Desk", HostServices.Paired.Ok(FP))
         assertEquals(HostPins(FP), store.byId(kh.id)!!.pins)
         services.dial(spec(FP), store.byId(kh.id), "Desk")
         assertEquals("", native.specs.last().pqPin)
         assertFalse(native.specs.last().pqConfirmed)
+        // A pairing that gave the host's pin saves it, and the next connect dials it.
+        native.pairAnswer = "$FP 2 $hex"
+        val again = services.pair(ADDR, PORT, me, "1234", "Phone") as HostServices.Paired.Ok
+        services.trustPaired(ADDR, PORT, "Desk", again)
+        assertEquals(HostPins(FP, hex, true), store.byId(kh.id)!!.pins)
+        services.dial(spec(FP), store.byId(kh.id), "Desk")
+        assertEquals(hex, native.specs.last().pqPin)
+        assertTrue(native.specs.last().pqConfirmed)
     }
 
     /** A host not paired keeps no ML-DSA-87 pin, whatever a connect to it learned. */
@@ -112,7 +120,7 @@ class HostServicesTest {
         assertTrue(store.all().isEmpty())
         native.pairAnswer = FP
         val paired = services.pair(ADDR, PORT, me, "1234", "Phone") as HostServices.Paired.Ok
-        assertTrue(services.trustPaired(ADDR, PORT, "Desk", paired.fp).paired)
+        assertTrue(services.trustPaired(ADDR, PORT, "Desk", paired).paired)
         assertTrue(store.getByFp(FP)!!.paired)
     }
 

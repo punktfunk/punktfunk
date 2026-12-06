@@ -1222,7 +1222,11 @@ mod tests {
         more.push(0);
         let mut long = wire.clone();
         long[..4].copy_from_slice(&(UNLOCK_STDIN_MAX as u32 + 1).to_le_bytes());
-        let other = punktfunk_core::quic::PairResult { ok: true }.encode_v2();
+        let other = punktfunk_core::quic::PairResult {
+            ok: true,
+            ..Default::default()
+        }
+        .encode_v2();
         let mut wrong = (other.len() as u32).to_le_bytes().to_vec();
         wrong.extend_from_slice(&other);
         for bad in [

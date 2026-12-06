@@ -105,6 +105,20 @@ impl FieldValue for [u8; 32] {
     }
 }
 
+/// A fingerprint a message may leave out: `None` writes nothing, so a message without one
+/// keeps the bytes it had before the field existed.
+impl FieldValue for Option<[u8; 32]> {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        match self {
+            Some(fp) => f.bytes(tag, fp),
+            None => f,
+        }
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        <[u8; 32]>::get(v).map(Some)
+    }
+}
+
 /// A mode's exact rate, `u32` millihertz in a tag of its own beside the 12-byte value. Left
 /// out for a whole rate, so a peer that skips the tag streams at `refresh_hz`.
 pub(crate) fn put_exact_rate(f: Fields, tag: u64, mode: &Mode) -> Fields {
@@ -267,11 +281,12 @@ macro_rules! v2_message {
     };
 }
 
-v2_message!(PairRequest = reg::MSG_PAIR_REQUEST, { 1 => name, 2 => spake_a, 3 => device_key },
+v2_message!(PairRequest = reg::MSG_PAIR_REQUEST,
+    { 1 => name, 2 => spake_a, 3 => device_key, 4 => rollover },
     check |m| m.name.len() <= HELLO_NAME_MAX);
 v2_message!(PairChallenge = reg::MSG_PAIR_CHALLENGE, { 1 => spake_b, 2 => confirm });
 v2_message!(PairProof = reg::MSG_PAIR_PROOF, { 1 => confirm });
-v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok });
+v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok, 2 => rollover });
 v2_message!(AuthChallenge = reg::MSG_AUTH_CHALLENGE, { 1 => nonce });
 v2_message!(AuthResponse = reg::MSG_AUTH_RESPONSE, { 1 => device_key, 2 => signature });
 v2_message!(Refused = reg::MSG_REFUSED,
@@ -364,8 +379,21 @@ pub struct Redirect {
     pub rollover: String,
 }
 
-/// An empty value, or one SHA-256 in hex: [`Redirect::pin`], [`Redirect::cert_hash`] and
-/// [`Redirect::rollover`].
+/// `host → client`, instead of `ServerHello`: the host holds the pin this device offered in
+/// `ClientHello::rollover`, and `pin` is the host's ML-DSA-87 fingerprint. The device
+/// dials again with its ML-DSA-87 certificate, pinned to `pin`; that dial's answer is the
+/// host's answer. Sent to an access-only hello the host grants, and to a P-256 certificate
+/// whose record already moved to the offered pin. `punktfunk/2` only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rollover {
+    pub pin: [u8; 32],
+}
+
+// A frame with no pin reads as zeros, which is no fingerprint.
+v2_message!(Rollover = reg::MSG_ROLLOVER, { 1 => pin }, check |m| m.pin != [0; 32]);
+
+/// An empty value, or one SHA-256 in hex: [`Redirect::pin`], [`Redirect::cert_hash`],
+/// [`Redirect::rollover`] and the pairing messages' `rollover`.
 fn hex_or_empty(v: &str) -> bool {
     v.is_empty() || (v.len() == REDIRECT_PIN_LEN && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -1038,6 +1066,7 @@ mod tests {
             name: "Living room TV".into(),
             spake_a: vec![1; 33],
             device_key: vec![2; 91],
+            rollover: Some([0xc1; 32]),
         });
         round_trip(PairChallenge {
             spake_b: vec![3; 33],
@@ -1054,7 +1083,11 @@ mod tests {
             pad: 1,
             data: vec![0x01, 0x87, 0x03, 0x08, 0x07, 0x00],
         });
-        round_trip(PairResult { ok: true });
+        round_trip(PairResult {
+            ok: true,
+            rollover: Some([0x4b; 32]),
+        });
+        round_trip(Rollover { pin: [0x4b; 32] });
         round_trip(AuthChallenge { nonce: [6; 32] });
         round_trip(AuthResponse {
             device_key: vec![7; 91],
@@ -1283,7 +1316,11 @@ mod tests {
             [0x25, 0x09, 0x01, 0x04, 0x01, 0x00, 0x00, 0x00, 0x02, 0x01, 0x02]
         );
         assert_eq!(
-            PairResult { ok: true }.encode_v2(),
+            PairResult {
+                ok: true,
+                ..Default::default()
+            }
+            .encode_v2(),
             [0x13, 0x03, 0x01, 0x01, 0x01]
         );
         assert_eq!(
@@ -1671,8 +1708,12 @@ mod tests {
             name: long(HELLO_NAME_MAX + 1),
             spake_a: vec![],
             device_key: vec![],
+            rollover: None,
         };
         assert!(PairRequest::from_body(&bad_name.fields().into_body()).is_err());
+        let short_pin = Fields::new().bool(1, true).bytes(2, &[0x4b; 31]);
+        assert!(PairResult::from_body(&short_pin.into_body()).is_err());
+        assert!(Rollover::from_body(&Fields::new().into_body()).is_err());
         let bad_reason = Refused {
             code: 1,
             reason: long(REFUSED_REASON_MAX + 1),

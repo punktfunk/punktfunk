@@ -10,13 +10,14 @@ data class HostPins(val name: String, val pq: String = "", val pqConfirmed: Bool
 /**
  * The certificates a management call goes out with, and the pin it holds the host to. Mirrors
  * `pf_client_core::trust::mgmt_certs`: this device's ML-DSA-87 identity and the host's ML-DSA-87
- * pin once a connect confirmed it, else the P-256 identity and the name.
+ * pin once one is saved, confirmed or not, else the P-256 identity and the name. The host admits
+ * no P-256 certificate from the moment it saw the ML-DSA-87 one.
  */
 data class MgmtCerts(val certPem: String, val keyPem: String, val pinHex: String)
 
 /** The certificates a management call to the host holding [pins] goes out with. */
 fun ClientIdentity.mgmtCerts(pins: HostPins): MgmtCerts =
-    if (pins.pqConfirmed && pins.pq.isNotEmpty() && pqCertPem.isNotEmpty() && pqKeyPem.isNotEmpty()) {
+    if (pins.pq.isNotEmpty() && pqCertPem.isNotEmpty() && pqKeyPem.isNotEmpty()) {
         MgmtCerts(pqCertPem, pqKeyPem, pins.pq)
     } else {
         MgmtCerts(certPem, privateKeyPem, pins.name)
@@ -31,6 +32,25 @@ internal fun samePin(a: String?, b: String?): Boolean? =
 
 /** The ML-DSA-87 pin a connect learned, 64 hex, and whether that connect ran on it. */
 data class LearnedPin(val hex: String, val confirmed: Boolean)
+
+/**
+ * What a pairing gave: the host's fingerprint [fp], 64 hex, and its ML-DSA-87 pin [pq] when the
+ * host answered this device's offer. Save both with the pairing.
+ */
+data class PairedHost(val fp: String, val pq: LearnedPin? = null)
+
+/**
+ * [io.unom.punktfunk.kit.NativeBridge.nativePair]'s answer: the fingerprint, then ` 1 ` or ` 2 `
+ * and the pin when the host gave one. Null for `""`, a failed pairing. A pin of any other shape
+ * is dropped, and the next connect offers again.
+ */
+fun parsePaired(reply: String): PairedHost? {
+    val parts = reply.split(' ')
+    val fp = parts[0].ifEmpty { return null }
+    val state = parts.getOrNull(1)?.toIntOrNull()
+    val pin = parts.getOrNull(2)?.takeIf { it.length == 64 && state in 1..2 }
+    return PairedHost(fp, pin?.let { LearnedPin(it, confirmed = state == 2) })
+}
 
 /**
  * [io.unom.punktfunk.kit.NativeBridge.nativePqPin]'s answer: a state byte, `1` pending or `2`

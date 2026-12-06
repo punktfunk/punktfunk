@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 83
+#define PUNKTFUNK_ABI_VERSION 84
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1999,6 +1999,18 @@ typedef struct {
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// The two identities a pairing call presents: the P-256 pair the host files this device
+// under, and the ML-DSA-87 pair ([`punktfunk_generate_identity_mldsa87`]) the host holds as
+// the device's pin. The ML-DSA-87 pair is both null or both set; null pairs on P-256 alone.
+typedef struct {
+    const char *cert_pem;
+    const char *key_pem;
+    const char *pq_cert_pem;
+    const char *pq_key_pem;
+} PunktfunkPairIdentity;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // One audio packet. Opus on ordinary sessions, PCM on `0xD3`. `data` borrows
 // until the next `next_audio`. Plane is `host_caps & HOST_CAP_AUDIO_HIRES`.
 typedef struct {
@@ -3039,8 +3051,9 @@ PunktfunkStatus punktfunk_generate_identity(char *cert_pem_out,
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
-// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`; pairing and
-// names stay on the P-256 identity. 16384-byte buffers are ample.
+// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`, to a
+// connect and to pairing. The P-256 identity still names this device to a host. 16384-byte
+// buffers are ample.
 //
 // # Safety
 // `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
@@ -3072,7 +3085,8 @@ PunktfunkStatus punktfunk_probe(const char *host,
 // PIN pairing: the host displays a PIN; pass it here. On success the host has
 // stored this client's identity and the verified host fingerprint is written to
 // `host_sha256_out` (32 bytes) — persist it as `pin_sha256` for
-// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN.
+// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN. The device stays on its
+// P-256 identity until a connect moves it: prefer [`punktfunk_pair_pq`].
 //
 // # Safety
 // `host`/`client_cert_pem`/`client_key_pem`/`pin`/`name` are NUL-terminated UTF-8;
@@ -3088,10 +3102,54 @@ PunktfunkStatus punktfunk_pair(const char *host,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// PIN pairing that leaves the device on its ML-DSA-87 identity: [`punktfunk_pair`], and the
+// host's ML-DSA-87 pin into `pq_state_out` (a `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`.
+// Save that pin with the pairing and pass it as `pq_pin_sha256`/`pq_pin_confirmed` to
+// [`punktfunk_connect`]. `NONE` clears a pin saved for this host earlier: the host started
+// it over.
+//
+// # Safety
+// `host`/`pin`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings
+// NUL-terminated UTF-8 or, for the ML-DSA-87 pair, null; `host_sha256_out` is writable for
+// 32 bytes; `pq_state_out` is null or writable for one byte, `pq_pin_sha256_out` null or
+// writable for 32.
+PunktfunkStatus punktfunk_pair_pq(const char *host,
+                                  uint16_t port,
+                                  const PunktfunkPairIdentity *identity,
+                                  const char *pin,
+                                  const char *name,
+                                  uint8_t *host_sha256_out,
+                                  uint8_t *pq_state_out,
+                                  uint8_t *pq_pin_sha256_out,
+                                  uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_request_access`] that leaves the device on its ML-DSA-87 identity: the host's
+// ML-DSA-87 pin comes back as [`punktfunk_pair_pq`]'s does, to save the same way.
+//
+// # Safety
+// `host`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings NUL-terminated
+// UTF-8 or, for the ML-DSA-87 pair, null; `pin_sha256` is valid for 32 bytes;
+// `host_sha256_out` is writable for 32 bytes; `pq_state_out` is null or writable for one
+// byte, `pq_pin_sha256_out` null or writable for 32.
+PunktfunkStatus punktfunk_request_access_pq(const char *host,
+                                            uint16_t port,
+                                            const PunktfunkPairIdentity *identity,
+                                            const uint8_t *pin_sha256,
+                                            const char *name,
+                                            uint8_t *host_sha256_out,
+                                            uint8_t *pq_state_out,
+                                            uint8_t *pq_pin_sha256_out,
+                                            uint32_t timeout_ms);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Request access without a PIN: blocks until the host's operator approves this device,
 // refuses it, or `timeout_ms` passes. Never starts a stream. On success the host fingerprint
 // is written to `host_sha256_out` — persist it as paired, like [`punktfunk_pair`]'s.
-// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code.
+// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code. The device stays on its P-256
+// identity until a connect moves it: prefer [`punktfunk_request_access_pq`].
 //
 // # Safety
 // `host`/`client_cert_pem`/`client_key_pem`/`name` are NUL-terminated UTF-8; `pin_sha256`

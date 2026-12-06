@@ -170,6 +170,21 @@ impl V2Link {
         let device = self.device.and_then(|fp| np.device_name(&fp));
         V2Link { device, ..self }
     }
+
+    /// [`Self::keyed_by`] on a seat host for an ML-DSA-87 certificate: waits up to `wait` for
+    /// the box's copy to show the record the certificate pins
+    /// ([`crate::native_pairing::NativePairing::pinned_name_within`]).
+    pub(crate) async fn keyed_within(
+        self,
+        np: &crate::native_pairing::NativePairing,
+        wait: std::time::Duration,
+    ) -> V2Link {
+        let device = match self.device {
+            Some(fp) => np.pinned_name_within(&fp, wait).await,
+            None => None,
+        };
+        V2Link { device, ..self }
+    }
 }
 
 impl std::ops::Deref for V2Link {

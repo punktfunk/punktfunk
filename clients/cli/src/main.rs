@@ -1931,6 +1931,8 @@ from the config directory for a true factory reset."
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
+            // A host this device moved on takes only its ML-DSA-87 certificate.
+            pq: trust::pq_trust(&pin),
             probe_only,
             ..punktfunk_core::client::ConnectParams::new(
                 &host.addr,
@@ -1939,10 +1941,16 @@ from the config directory for a true factory reset."
                 Duration::from_secs(15),
             )
         };
-        punktfunk_core::client::NativeClient::connect(params).map_err(|e| {
-            eprintln!("connect: {e:?}");
-            CONNECT_FAILED
-        })
+        punktfunk_core::client::NativeClient::connect(params)
+            .inspect(|c| {
+                if let Some(news) = c.pq_pin {
+                    trust::keep_pq_pin(&pin, news);
+                }
+            })
+            .map_err(|e| {
+                eprintln!("connect: {e:?}");
+                CONNECT_FAILED
+            })
     }
 
     /// `speed-test <host-ref>` — measure the real data plane and print what it recommends.

@@ -324,7 +324,7 @@ async fn pair(
         crate::native::PairWire::V2 { send: tx, recv: rx },
         req,
         &client_fp,
-        &serving.cert_hash,
+        (&serving.cert_hash, None),
         &serving.plane.pairing,
         &pin,
     )
@@ -562,6 +562,7 @@ mod tests {
             name: "Safari on Mac".into(),
             spake_a: vec![0; 33],
             device_key: key.subject_public_key_info(),
+            rollover: None,
         };
         let (server, dial) = loopback();
         let browser = async {

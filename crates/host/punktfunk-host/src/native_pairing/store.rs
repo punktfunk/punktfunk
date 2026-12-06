@@ -362,6 +362,26 @@ impl TrustStore {
         fp_hex: &str,
         access: Option<Access>,
     ) -> Result<()> {
+        self.write_record(name, fp_hex, access, true)
+    }
+
+    /// An operator's approval of the knock the record `fp_hex` names:
+    /// [`Self::add_with_access`], with the record's pin kept. A knock is filed under the
+    /// record's name whichever credential the device proved, so an approval proves no
+    /// credential again: a device that moved to its pin still shows only that.
+    pub(super) fn approve(&self, name: &str, fp_hex: &str, access: Option<Access>) -> Result<()> {
+        self.write_record(name, fp_hex, access, false)
+    }
+
+    /// [`Self::add_with_access`] or [`Self::approve`]: `proved_name` drops an existing
+    /// record's pins.
+    fn write_record(
+        &self,
+        name: &str,
+        fp_hex: &str,
+        access: Option<Access>,
+        proved_name: bool,
+    ) -> Result<()> {
         let name = super::sanitize_device_name(name, fp_hex);
         let mut p = self.lock();
         let snapshot = p.clients.clients.clone(); // rollback if save fails
@@ -373,7 +393,9 @@ impl TrustStore {
         {
             Some(existing) => {
                 existing.name = name;
-                (existing.pin, existing.next_pin) = (None, None);
+                if proved_name {
+                    (existing.pin, existing.next_pin) = (None, None);
+                }
                 if let Some(a) = access {
                     existing.grants = Some(a.grants);
                     existing.grants_rev = Some(GRANTS_REV);
@@ -577,7 +599,8 @@ mod tests {
 
     /// A next pin is held, becomes the pin when it proves the device, and then retires the
     /// name. Only a live credential holds a next pin, no record's credential can be held, a
-    /// seat's read-only store confirms nothing, and pairing again starts over.
+    /// seat's read-only store confirms nothing, an approval keeps the pin, and pairing again
+    /// starts over.
     #[test]
     fn a_pin_is_held_then_confirmed_then_retires_the_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -624,6 +647,13 @@ mod tests {
         assert_eq!(store.device("pq", None), known("aa"));
         assert_eq!(store.device("rr", None), known("aa"));
         assert_eq!(store.device("pq", None), Device::Unknown);
+        assert_eq!(store.device("aa", None), Device::Retired);
+
+        // An approval answers a knock filed under the name, whichever credential knocked.
+        store.approve("Television", "aa", None).unwrap();
+        let record = store.get("aa").unwrap();
+        assert_eq!(record.name, "Television");
+        assert_eq!((record.pin.as_deref(), record.next_pin), (Some("rr"), None));
         assert_eq!(store.device("aa", None), Device::Retired);
 
         store.add("TV", "aa").unwrap();

@@ -1374,7 +1374,7 @@ object SkiaConsole {
                             ?: live.firstOrNull { it.fingerprint.equals(fp, true) }?.name
                             ?: live.firstOrNull { it.fingerprint == null && it.host == addr && it.port == port }?.name
                             ?: addr
-                        services.trustPaired(addr, port, hostName, fp)
+                        services.trustPaired(addr, port, hostName, paired)
                         pushHosts(); pushKnownHosts()
                         NativeBridge.nativeConsolePush(handle, ConsolePush.PAIR, ConsoleJson.pairPaired(req, fp))
                     }

@@ -133,7 +133,7 @@ internal fun PairPinDialog(
     pt: PendingTrust,
     services: HostServices,
     identity: ClientIdentity?,
-    onPaired: (fpHex: String) -> Unit,
+    onPaired: (HostServices.Paired.Ok) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -178,8 +178,8 @@ internal fun PairPinDialog(
                             }
                             pairing = false
                             when (paired) {
-                                // Verified host fp — the caller saves it.
-                                is HostServices.Paired.Ok -> onPaired(paired.fp)
+                                // Verified host fp and its ML-DSA-87 pin — the caller saves them.
+                                is HostServices.Paired.Ok -> onPaired(paired)
                                 // Cause-specific: wrong PIN vs not-armed vs unreachable.
                                 is HostServices.Paired.Failed ->
                                     err = context.getString(ConnectErrors.pairMessage(paired.token))

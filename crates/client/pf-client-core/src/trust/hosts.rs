@@ -205,10 +205,11 @@ impl KnownHost {
         true
     }
 
-    /// Drop the pin and keep the record: the next connect pairs again. Returns the
+    /// Drop both pins and keep the record: the next connect pairs again. Returns the
     /// fingerprint it leaves, which the host's caches are keyed on.
     pub fn unpair(&mut self) -> String {
         self.paired = false;
+        (self.pq_pin, self.pq_confirmed) = (String::new(), false);
         std::mem::take(&mut self.fp_hex)
     }
 
@@ -733,11 +734,9 @@ impl KnownHosts {
                 h.addr = entry.addr;
                 h.port = entry.port;
             }
+            // The host's ML-DSA-87 pin stays: only a pairing ceremony starts it over
+            // ([`save_paired`]), and an approval during a session keeps the host's records.
             h.paired |= entry.paired;
-            // Pairing again starts the host's pin over, as the host does with this client's.
-            if entry.paired {
-                (h.pq_pin, h.pq_confirmed) = (entry.pq_pin, entry.pq_confirmed);
-            }
             // A refresh without a timestamp must not erase the stored one.
             if entry.last_used.is_some() {
                 h.last_used = entry.last_used;
@@ -920,19 +919,31 @@ pub fn persist_host(
     paired: bool,
     mac: &[String],
 ) -> Result<()> {
-    // `..Default::default()` so user-set fields arrive uncarried; a literal would
-    // reset them on re-pair. `upsert_trusted`: this is the authorised decision.
+    // `upsert_trusted`: this is the authorised decision.
     KnownHosts::update(|known| {
-        known.upsert_trusted(KnownHost {
-            name: name.to_string(),
-            addr: addr.to_string(),
-            port,
-            fp_hex: fp_hex.to_string(),
-            paired,
-            mac: mac.to_vec(),
-            ..Default::default()
-        })
+        known.upsert_trusted(trusted_entry(name, addr, port, fp_hex, paired, mac))
     })
+}
+
+/// The entry a trust decision upserts. `..Default::default()` so user-set fields arrive
+/// uncarried; a literal would reset them on re-pair.
+fn trusted_entry(
+    name: &str,
+    addr: &str,
+    port: u16,
+    fp_hex: &str,
+    paired: bool,
+    mac: &[String],
+) -> KnownHost {
+    KnownHost {
+        name: name.to_string(),
+        addr: addr.to_string(),
+        port,
+        fp_hex: fp_hex.to_string(),
+        paired,
+        mac: mac.to_vec(),
+        ..Default::default()
+    }
 }
 
 /// A host a pairing ceremony verified, and the store's answer to saving it.
@@ -946,11 +957,30 @@ pub struct Paired {
     pub saved: Result<()>,
 }
 
-/// The save every pairing ceremony ends in: the host `fp` names, trusted and `paired`, by
-/// [`persist_host`]. `mac` is as there.
-pub fn save_paired(name: &str, addr: &str, port: u16, fp: [u8; 32], mac: &[String]) -> Paired {
+/// The save every pairing ceremony ends in: the host `fp` names, trusted and `paired`, as
+/// [`persist_host`] writes it, with the host's ML-DSA-87 pin the ceremony gave. A ceremony
+/// starts that pin over, as the host does with this client's, so `None` clears a kept one.
+/// `mac` is as there.
+pub fn save_paired(
+    name: &str,
+    addr: &str,
+    port: u16,
+    fp: [u8; 32],
+    pq: Option<punktfunk_core::client::PqPin>,
+    mac: &[String],
+) -> Paired {
+    use punktfunk_core::client::PqPin;
     let fp_hex = punktfunk_core::fp::hex(&fp);
-    let saved = persist_host(name, addr, port, &fp_hex, true, mac);
+    let saved = KnownHosts::update(|known| {
+        known.upsert_trusted(trusted_entry(name, addr, port, &fp_hex, true, mac));
+        let named = |h: &&mut KnownHost| same_pin(&h.fp_hex, &fp_hex) == Some(true);
+        if let Some(h) = known.hosts.iter_mut().find(named) {
+            h.pq_pin = pq
+                .map(|pin| super::hex(&pin.fingerprint()))
+                .unwrap_or_default();
+            h.pq_confirmed = matches!(pq, Some(PqPin::Confirmed(_)));
+        }
+    });
     Paired { fp, fp_hex, saved }
 }
 
