@@ -83,6 +83,15 @@ mod integrity_tests {
             "SPS activation is not damage — it fires on the opening IDR and on \
              every ABR renegotiation's IDR"
         );
+        assert!(
+            !h265::PlanWarning::UnusedReferenceMissing {
+                context: "LtCurr",
+                detail: "poc 12".into(),
+            }
+            .is_integrity(),
+            "no slice predicts from the absent picture: dropping the frame drops the \
+             host's recovery anchor"
+        );
     }
 
     /// Guards reclassification of an AV1 warning as clean. A new variant is

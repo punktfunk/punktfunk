@@ -373,7 +373,8 @@ impl StreamState {
             }
         }
         if !estimated {
-            self.clock.note_batch(&stamps, self.store.is_smoothing());
+            let own_cadence = self.pacer.own_cadence(self.store.is_smoothing());
+            self.clock.note_batch(&stamps, own_cadence);
         }
         // VRR probe: healthy-window stamps only, against the display mode's period (the
         // learned one adopts a slow stream's cadence as "the grid").

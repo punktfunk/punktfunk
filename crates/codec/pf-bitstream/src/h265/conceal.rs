@@ -64,10 +64,13 @@ impl H265Concealer {
                 return Concealment::Intact;
             }
         };
-        let missing = plan
-            .warnings
-            .iter()
-            .any(|w| matches!(w, PlanWarning::MissingReference { .. }));
+        // The decoder resolves every current entry, reached by a slice or not.
+        let missing = plan.warnings.iter().any(|w| {
+            matches!(
+                w,
+                PlanWarning::MissingReference { .. } | PlanWarning::UnusedReferenceMissing { .. }
+            )
+        });
         if !missing {
             return Concealment::Intact;
         }

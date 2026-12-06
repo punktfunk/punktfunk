@@ -17,7 +17,7 @@
 //! `vkWaitForPresentKHR`, `vkAcquireNextImageKHR` and `vkQueuePresentKHR` each
 //! externally synchronize the swapchain. Every such call holds
 //! [`PresentTimer::swapchain_guard`]'s lock for one call of at most [`SLICE_NS`];
-//! the waiter waits in slices and lets a waiting presenter go first.
+//! the waiter waits in slices and starts none while a present holds a [`Turn`].
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -36,8 +36,19 @@ pub(crate) const SLICE_NS: u64 = 1_000_000;
 #[derive(Default)]
 struct SwapchainSync {
     lock: Mutex<()>,
-    /// The presenter is blocked on `lock`; the waiter backs off before its next slice.
-    presenter_waiting: AtomicBool,
+    /// A present is under way; the waiter backs off before its next slice.
+    presenting: AtomicBool,
+}
+
+/// One present's claim on the swapchain, from its fence wait to its present call. The
+/// waiter starts no wait until this drops, so the present's acquire and its present call
+/// each find the lock free instead of each waiting out a slice.
+pub(crate) struct Turn(Arc<SwapchainSync>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.presenting.store(false, Ordering::Release);
+    }
 }
 
 pub(crate) struct PresentedSample {
@@ -198,7 +209,7 @@ fn wait_sliced(wait_d: &Waiter, sync: &SwapchainSync, job: &Job) -> ash::prelude
     let deadline = Instant::now() + Duration::from_millis(250);
     loop {
         // Sleep, not spin: a boosted waiter could starve the presenter on a shared core.
-        while sync.presenter_waiting.load(Ordering::Acquire) {
+        while sync.presenting.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_micros(50));
         }
         let r = {
@@ -310,17 +321,24 @@ impl PresentTimer {
         self.unshown.swap(0, Ordering::Relaxed) as u32
     }
 
+    /// Claim the swapchain for one present. The waiter finishes the slice it is in.
+    pub(crate) fn turn(&self) -> Turn {
+        self.sync.presenting.store(true, Ordering::Release);
+        Turn(self.sync.clone())
+    }
+
+    /// End the present's [`Turn`] early: the present waits for an image, or for the waiter.
+    pub(crate) fn yield_turn(&self) {
+        self.sync.presenting.store(false, Ordering::Release);
+    }
+
     /// The swapchain's host sync on the presenter thread: hold it across one acquire or
-    /// present call. Waits out at most one [`SLICE_NS`] wait of the waiter.
+    /// present call, inside a [`Turn`]. Waits out at most one [`SLICE_NS`] wait of the waiter.
     pub(crate) fn swapchain_guard(&self) -> MutexGuard<'_, ()> {
-        self.sync.presenter_waiting.store(true, Ordering::Release);
-        let guard = self
-            .sync
+        self.sync
             .lock
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.sync.presenter_waiting.store(false, Ordering::Release);
-        guard
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn set_wake(&self, cb: Box<dyn Fn() + Send>) {
@@ -345,8 +363,10 @@ impl PresentTimer {
     /// Wait until no wait still names a swapchain. Required before
     /// `vkDestroySwapchainKHR` / `oldSwapchain` create. Each queued job ends within its two
     /// 250 ms waits. There is no deadline: giving up mid-wait would destroy the swapchain
-    /// under `vkWaitForPresentKHR`.
+    /// under `vkWaitForPresentKHR`. A present that drains gives up its [`Turn`]: the waiter
+    /// must run for this to return.
     pub(crate) fn drain(&self) {
+        self.yield_turn();
         while self.pending.load(Ordering::Acquire) > 0 {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -364,5 +384,20 @@ impl Drop for PresentTimer {
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A present that leaves early, by an error or a stale swapchain, still ends its turn:
+    /// a flag left set would park the waiter for good.
+    #[test]
+    fn a_dropped_turn_lets_the_waiter_back_in() {
+        let sync = Arc::new(SwapchainSync::default());
+        sync.presenting.store(true, Ordering::Release);
+        drop(Turn(sync.clone()));
+        assert!(!sync.presenting.load(Ordering::Acquire));
     }
 }
