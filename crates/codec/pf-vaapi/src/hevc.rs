@@ -105,8 +105,7 @@ impl HevcParams {
         }
     }
 
-    /// The smallest level (A.4) whose luma picture size and sample rate hold this
-    /// stream: 4.1 for 1080p60, 5.1 for 4K60, 6.1 above.
+    /// The level [`SessionParams::hevc_level_idc`] picks for this stream.
     pub fn level_idc(&self) -> u8 {
         self.common.hevc_level_idc()
     }
