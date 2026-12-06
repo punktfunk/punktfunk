@@ -646,6 +646,13 @@ impl SourcePacer {
         matches!(self.mode, PaceMode::VrrLatency | PaceMode::GridLatency)
     }
 
+    /// The presents follow this session's pacing, not the frames' arrival: every smoothing
+    /// drain, and the latency intent where it is paced. Their spacing is then whole slots
+    /// the drain chose, which tell the latch clock nothing about the panel.
+    pub(crate) fn own_cadence(&self, smoothing: bool) -> bool {
+        smoothing || self.paces_latency()
+    }
+
     /// Re-anchor on the next frame (display change, accepted mode switch). Measured
     /// jitter survives: it describes the link, not the stream.
     pub(crate) fn reset(&mut self) {
@@ -1471,6 +1478,49 @@ mod tests {
         );
         off.follow(Cadence::Variable, true, false);
         assert!(!off.paces_latency());
+    }
+
+    /// A paced latency drain presents on the latch clock's own slots, so a half-rate
+    /// picture — a session that opens on a still page, a 45 fps cutscene — leaves the
+    /// panel's period alone. Read as a slower panel, it locks the drain to every second
+    /// refresh for the rest of the session. An arrival-driven drain does teach the clock.
+    #[test]
+    fn a_paced_latency_drain_keeps_the_panels_period_through_a_slow_picture() {
+        const P: u64 = 11_111_111;
+        let mut paced = SourcePacer::new(false, true);
+        paced.follow(Cadence::Unknown, true, false);
+        let mut arrival = SourcePacer::new(false, false);
+        arrival.follow(Cadence::Unknown, true, false);
+        assert!(paced.own_cadence(false) && !arrival.own_cadence(false));
+        assert!(
+            arrival.own_cadence(true),
+            "every smoothing drain is its own"
+        );
+        // (stamps at the panel rate first, the drain's own cadence, the period after)
+        for (learned_first, own, want) in [
+            (false, paced.own_cadence(false), P),
+            (true, paced.own_cadence(false), P),
+            (false, arrival.own_cadence(false), 2 * P),
+            (true, arrival.own_cadence(false), 2 * P),
+        ] {
+            let (mut c, mut t) = (LatchClock::new(90), 1_000_000_000u64);
+            if learned_first {
+                for _ in 0..=GRID_OBSERVE_EVERY {
+                    t += P;
+                    c.note_batch(&[t], own);
+                }
+                assert_eq!(c.period_ns(), P);
+            }
+            for _ in 0..=GRID_OBSERVE_EVERY * 9 {
+                t += 2 * P;
+                c.note_batch(&[t], own);
+            }
+            assert_eq!(
+                c.period_ns(),
+                want,
+                "learned first {learned_first}, own {own}"
+            );
+        }
     }
 
     /// The tail policy reaches the clock where frames go out at their due time: a late
