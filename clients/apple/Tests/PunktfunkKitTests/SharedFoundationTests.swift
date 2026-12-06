@@ -27,7 +27,8 @@ final class SharedFoundationTests: XCTestCase {
             presetID: "a1b2c3d4e5f6", pinnedPresetIDs: ["0f0f0f0f0f0f"],
             addedAt: Date(timeIntervalSince1970: 1_600_000_000),
             osChain: "linux/fedora/bazzite", previousAddresses: ["100.64.0.7"],
-            gamePresets: ["steam:374320": "0f0f0f0f0f0f"], keepAddress: true)
+            gamePresets: ["steam:374320": "0f0f0f0f0f0f"], keepAddress: true,
+            pqPin: PQPin(sha256: Data(repeating: 0xB1, count: 32), confirmed: true))
 
         let data = try JSONEncoder().encode(host)
         let decoded = try JSONDecoder().decode(StoredHost.self, from: data)
@@ -35,6 +36,7 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertEqual(decoded.keepAddress, true)
         XCTAssertEqual(decoded.gamePresets, ["steam:374320": "0f0f0f0f0f0f"])
         XCTAssertEqual(decoded.osChain, "linux/fedora/bazzite")
+        XCTAssertEqual(decoded.pqPin?.confirmed, true)
     }
 
     /// Older saved hosts lack `mgmtPort`/`macAddresses` and `presetID`/`pinnedPresetIDs`. A
@@ -60,6 +62,7 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertNil(decoded.previousAddresses)
         XCTAssertNil(decoded.gamePresets)
         XCTAssertNil(decoded.keepAddress)
+        XCTAssertNil(decoded.pqPin)
         // Resolvers fall back cleanly.
         XCTAssertEqual(decoded.effectiveMgmtPort, punktfunkDefaultMgmtPort)
         XCTAssertEqual(decoded.wakeMacs, [])
@@ -78,6 +81,15 @@ final class SharedFoundationTests: XCTestCase {
         on.keepAddress = true
         let kept = try XCTUnwrap(String(data: JSONEncoder().encode(on), encoding: .utf8))
         XCTAssertTrue(kept.contains(#""keepAddress":true"#))
+    }
+
+    /// A host with no ML-DSA-87 pin writes the bytes an older build wrote, so the widget and an
+    /// older build read the store unchanged.
+    func testPQPinIsAbsentFromTheJSONUntilLearned() throws {
+        let bare = try XCTUnwrap(
+            String(data: JSONEncoder().encode(StoredHost(name: "Tower", address: "10.0.0.5")),
+                   encoding: .utf8))
+        XCTAssertFalse(bare.contains("pqPin"))
     }
 
     /// The addresses a host left are kept, newest first, without repeats, three at most.
@@ -151,6 +163,7 @@ final class SharedFoundationTests: XCTestCase {
             // swiftlint:disable:next identifier_name
             let host_ref: String
             let fp: String?
+            let pq: String?
             let launch: String?
             let preset: String?
             let `as`: String?
@@ -160,6 +173,8 @@ final class SharedFoundationTests: XCTestCase {
         }
 
         let cases: [Case]
+        /// Cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`.
+        let rollover: [Case]
     }
 
     /// `clients/shared/deeplink-vectors.json`, read from the source tree rather than copied into
@@ -184,32 +199,36 @@ final class SharedFoundationTests: XCTestCase {
             "the cross-language vector file must be readable at \(url.path)")
         let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: url))
         XCTAssertGreaterThan(file.cases.count, 20, "the vector file is the contract; keep it rich")
+        XCTAssertGreaterThanOrEqual(file.rollover.count, 7, "the rollover cases are the contract")
 
-        for testCase in file.cases {
-            if let code = testCase.error {
-                do {
-                    let link = try DeepLink.parse(testCase.url)
-                    XCTFail("\(testCase.name): expected \(code), parsed \(link)")
-                } catch let error as DeepLinkError {
-                    XCTAssertEqual(error.code, code, testCase.name)
-                }
-                continue
+        for testCase in file.cases + file.rollover { try assertVector(testCase) }
+    }
+
+    private func assertVector(_ testCase: VectorFile.Case) throws {
+        if let code = testCase.error {
+            do {
+                let link = try DeepLink.parse(testCase.url)
+                XCTFail("\(testCase.name): expected \(code), parsed \(link)")
+            } catch let error as DeepLinkError {
+                XCTAssertEqual(error.code, code, testCase.name)
             }
-            let want = try XCTUnwrap(testCase.expect, testCase.name)
-            let link = try DeepLink.parse(testCase.url)
-            XCTAssertEqual(link.route.rawValue, want.route, testCase.name)
-            XCTAssertEqual(link.hostRef, want.host_ref, testCase.name)
-            XCTAssertEqual(link.fp, want.fp, "\(testCase.name) fp")
-            XCTAssertEqual(link.launch, want.launch, "\(testCase.name) launch")
-            XCTAssertEqual(link.preset, want.preset, "\(testCase.name) preset")
-            XCTAssertEqual(link.asProfile, want.as, "\(testCase.name) as")
-            XCTAssertEqual(link.name, want.name, "\(testCase.name) name")
-            XCTAssertEqual(link.host?.address, want.host_addr, "\(testCase.name) host_addr")
-            XCTAssertEqual(
-                link.host.map { Int($0.port) }, want.host_port, "\(testCase.name) host_port")
-            if let emit = testCase.emit {
-                XCTAssertEqual(link.urlString, emit, "\(testCase.name) emit")
-            }
+            return
+        }
+        let want = try XCTUnwrap(testCase.expect, testCase.name)
+        let link = try DeepLink.parse(testCase.url)
+        XCTAssertEqual(link.route.rawValue, want.route, testCase.name)
+        XCTAssertEqual(link.hostRef, want.host_ref, testCase.name)
+        XCTAssertEqual(link.fp, want.fp, "\(testCase.name) fp")
+        XCTAssertEqual(link.pq, want.pq, "\(testCase.name) pq")
+        XCTAssertEqual(link.launch, want.launch, "\(testCase.name) launch")
+        XCTAssertEqual(link.preset, want.preset, "\(testCase.name) preset")
+        XCTAssertEqual(link.asProfile, want.as, "\(testCase.name) as")
+        XCTAssertEqual(link.name, want.name, "\(testCase.name) name")
+        XCTAssertEqual(link.host?.address, want.host_addr, "\(testCase.name) host_addr")
+        XCTAssertEqual(
+            link.host.map { Int($0.port) }, want.host_port, "\(testCase.name) host_port")
+        if let emit = testCase.emit {
+            XCTAssertEqual(link.urlString, emit, "\(testCase.name) emit")
         }
     }
 
@@ -256,6 +275,24 @@ final class SharedFoundationTests: XCTestCase {
                 + "?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
                 + "&host=192.168.1.50:7777&launch=steam:570&preset=aaaaaaaaaaaa"
                 + "&profile=aaaaaaaaaaaa")
+        XCTAssertEqual(try DeepLink.parse(link.urlString), link)
+    }
+
+    /// Once the host's pin moved to ML-DSA-87 the link carries it after the name, and parses back
+    /// to the same link.
+    func testDeepLinkForHostCarriesTheMLDSA87Pin() throws {
+        var host = StoredHost(
+            id: UUID(uuidString: "11111111-2222-4333-8444-555555555555")!,
+            name: "Desk", address: "192.168.1.50")
+        host.pinnedSHA256 = Data(repeating: 0xCC, count: 32)
+        host.pqPin = PQPin(sha256: Data(repeating: 0xB1, count: 32), confirmed: true)
+        let link = DeepLink.forHost(host)
+        XCTAssertEqual(
+            link.urlString,
+            "punktfunk://connect/11111111-2222-4333-8444-555555555555"
+                + "?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                + "&pq=b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+                + "&host=192.168.1.50")
         XCTAssertEqual(try DeepLink.parse(link.urlString), link)
     }
 
@@ -308,6 +345,18 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertFalse(honest.pinConflict(with: desk))
         // No pin stored → nothing to contradict; the trust flow runs as usual.
         XCTAssertFalse(lying.pinConflict(with: couchA))
+
+        // The ML-DSA-87 pin is held to the same rule: a `pq` that contradicts the saved one is
+        // the link lying, whatever its `fp` says.
+        var rolled = desk
+        rolled.pqPin = PQPin(sha256: Data(repeating: 0xB1, count: 32), confirmed: false)
+        let pqBase = "punktfunk://connect/desk?fp=\(String(repeating: "a", count: 64))"
+        let wrongPQ = try DeepLink.parse(pqBase + "&pq=\(String(repeating: "c", count: 64))")
+        XCTAssertTrue(wrongPQ.pinConflict(with: rolled))
+        let rightPQ = try DeepLink.parse(pqBase + "&pq=\(String(repeating: "B1", count: 32))")
+        XCTAssertFalse(rightPQ.pinConflict(with: rolled))
+        // A record that holds no ML-DSA-87 pin has none to contradict.
+        XCTAssertFalse(wrongPQ.pinConflict(with: desk))
     }
 
     /// Both OS installs of a dual-boot box at one address: the link's `fp` picks its own record,

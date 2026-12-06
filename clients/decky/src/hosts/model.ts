@@ -90,17 +90,24 @@ export function splitByAccess(views: HostView[]): { ready: HostView[]; access: H
   return { ready: views.filter((v) => !needsPair(v)), access: views.filter(needsPair) };
 }
 
+/** Whether two hex fingerprints name one host: `null` unless both are set. Case is ignored. */
+function samePin(a: string | undefined, b: string | undefined): boolean | null {
+  return a && b ? a.toLowerCase() === b.toLowerCase() : null;
+}
+
 /**
- * Is this advert that saved record? The CLI's own match decides when it names the record; the
- * rule below, `same_host` in pf-client-core, covers a client too old to say and a record the CLI
- * read before it had an id. Two known fingerprints decide it alone: the other OS of a dual-boot
- * box answers at the same lease with the same MAC, so the address would read it as the OS
- * already saved.
+ * Is this advert that saved record? The CLI's own match decides when it names the record. Else
+ * the fingerprints do, as `KnownHost::names` in pf-client-core: the fingerprint pair or the
+ * ML-DSA-87 pair agreeing is a match, and a pair that disagrees with none agreeing is not. The
+ * address decides only when neither pair has both sides: the other OS of a dual-boot box
+ * answers at the same lease.
  */
-function advertMatchesSaved(a: DiscoveredHost, s: SavedHost): boolean {
+export function advertMatchesSaved(a: DiscoveredHost, s: SavedHost): boolean {
   if (a.saved_id && s.id) return a.saved_id === s.id;
-  if (s.fp_hex && a.fp) return s.fp_hex.toLowerCase() === a.fp.toLowerCase();
-  return s.addr === a.addr && s.port === a.port;
+  const name = samePin(s.fp_hex, a.fp);
+  const pin = samePin(s.pq_pin, a.pq);
+  if (name || pin) return true;
+  return name ?? pin ?? (s.addr === a.addr && s.port === a.port);
 }
 
 /**

@@ -939,12 +939,6 @@ public enum LibraryClient {
         return bare.contains(":") ? "https://[\(bare)]:\(port)" : "https://\(bare):\(port)"
     }
 
-    /// Build and cache the TLS identity ahead of the first request. Blocking Keychain work:
-    /// call off the main actor, so the callers on it find the pair built.
-    public static func warmIdentity(_ identity: ClientIdentity) {
-        _ = try? ClientTLS.makeIdentity(certPEM: identity.certPEM, keyPEM: identity.keyPEM)
-    }
-
     /// Throws unless the host answered one of `ok`. 401 and 403 are both the host declining this
     /// certificate, with the same remedy.
     static func expectOK(_ response: HTTPResponse, _ ok: Set<Int> = [200]) throws {
@@ -983,9 +977,7 @@ public enum LibraryClient {
         }
         do {
             return try await MgmtTransport.request(
-                host: target.address, port: target.port, method: method, path: path,
-                body: body?.data, contentType: body?.contentType,
-                identity: target.identity, pin: target.pin)
+                method, path, body: body?.data, contentType: body?.contentType, to: target)
         } catch MgmtTransportError.pinMismatch {
             throw LibraryError.pinMismatch
         } catch {

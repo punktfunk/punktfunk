@@ -113,6 +113,15 @@ data class ConnectRequest(
      *  and writes neither key: the host keeps its own sizing. */
     val displayWidthMm: Int = 0,
     val displayHeightMm: Int = 0,
+    /** This device's ML-DSA-87 identity, both halves or neither. A connect on [certPem] offers
+     *  it, and a host that takes the offer moves this device's pin to it ([NativeBridge.nativePqPin]). */
+    val pqCertPem: String = "",
+    val pqKeyPem: String = "",
+    /** The host's ML-DSA-87 pin as [NativeBridge.nativePqPin] gave it, 64 hex, or empty. Dialed
+     *  first, on [pqCertPem]. */
+    val pqPinHex: String = "",
+    /** The saved pin was confirmed: a connect on it that fails does not fall back to [pinHex]. */
+    val pqPinConfirmed: Boolean = false,
 ) {
     fun toJson(): String = JSONObject()
         .put("host", host)
@@ -124,6 +133,10 @@ data class ConnectRequest(
         .put("cert_pem", certPem)
         .put("key_pem", keyPem)
         .put("pin_hex", pinHex)
+        .put("pq_cert_pem", pqCertPem)
+        .put("pq_key_pem", pqKeyPem)
+        .put("pq_pin_hex", pqPinHex)
+        .put("pq_pin_confirmed", pqPinConfirmed)
         .put("bitrate_kbps", bitrateKbps)
         .put("pyrowave_bpp_x100", pyrowaveBppX100)
         .put("compositor_pref", compositorPref)

@@ -19,6 +19,12 @@ object NativeBridge {
     external fun nativeGenerateIdentity(): String
 
     /**
+     * Mint this device's ML-DSA-87 identity, in [nativeGenerateIdentity]'s form, or `""` on error.
+     * Kept beside the P-256 one (`IdentityStore`), and handed to every connect with it.
+     */
+    external fun nativeGenerateIdentityMldsa87(): String
+
+    /**
      * Connect as [ConnectRequest.toJson] describes. Returns an opaque session handle, or `0` on
      * failure ([nativeTakeLastError] says why). Pair with exactly one [nativeClose].
      */
@@ -73,6 +79,13 @@ object NativeBridge {
 
     /** 64-hex SHA-256 of the cert the host presented on [handle]; valid after a successful connect. */
     external fun nativeHostFingerprint(handle: Long): String
+
+    /**
+     * The host's ML-DSA-87 pin the connect on [handle] learned: 33 bytes, `1` (pending: the next
+     * connect dials it) or `2` (confirmed: this connect ran on it), then the pin. Null: nothing
+     * learned, keep what is saved. Read with [io.unom.punktfunk.kit.security.parsePqPin].
+     */
+    external fun nativePqPin(handle: Long): ByteArray?
 
     /** The session on [handle] started on a screen another device opened and sized. */
     external fun nativeSharesScreen(handle: Long): Boolean
@@ -299,6 +312,26 @@ object NativeBridge {
      * per host serves every call. Blocking; never on the main thread.
      */
     external fun nativeMgmtRequest(
+        host: String,
+        port: Int,
+        certPem: String,
+        keyPem: String,
+        pinHex: String,
+        method: String,
+        path: String,
+        contentType: String,
+        body: ByteArray,
+        timeoutMs: Int,
+    ): ByteArray?
+
+    /**
+     * [nativeMgmtRequest]'s arguments, sent over HTTPS to the host's management port on core's
+     * pinned TLS, which Android's own has no ML-DSA-87 certificates to match. The reply as two
+     * bytes of big-endian status, then its body; `[0, 0]` when the host is not the pinned one;
+     * null when it did not answer. At most four calls to one host run at once, and the rest wait.
+     * Blocking; never on the main thread.
+     */
+    external fun nativeHttpsRequest(
         host: String,
         port: Int,
         certPem: String,

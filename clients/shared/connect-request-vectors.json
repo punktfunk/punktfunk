@@ -6,6 +6,7 @@
       "input": {
         "host": "10.0.0.2", "port": 9777, "width": 1920, "height": 1080, "refreshHz": 60, "refreshMilliHz": 59940,
         "certPem": "", "keyPem": "", "pinHex": "", "bitrateKbps": 0,
+        "pqCertPem": "", "pqKeyPem": "", "pqPinHex": "", "pqPinConfirmed": false,
         "compositorPref": 0, "gamepadPref": 0,
         "hdrEnabled": false, "tenBitSdr": false, "multiSliceOk": false, "framePartsOk": false,
         "audioChannels": 2, "audioRateHz": 0, "audioBits": 0,
@@ -18,6 +19,7 @@
       "json": {
         "host": "10.0.0.2", "port": 9777, "width": 1920, "height": 1080, "refresh_hz": 60, "refresh_mhz": 59940,
         "cert_pem": "", "key_pem": "", "pin_hex": "", "bitrate_kbps": 0, "pyrowave_bpp_x100": 0,
+        "pq_cert_pem": "", "pq_key_pem": "", "pq_pin_hex": "", "pq_pin_confirmed": false,
         "compositor_pref": 0, "gamepad_pref": 0,
         "hdr_enabled": false, "ten_bit_sdr": false, "multi_slice_ok": false, "frame_parts_ok": false,
         "audio_channels": 2, "audio_rate_hz": 0, "audio_bits": 0,
@@ -35,6 +37,8 @@
         "certPem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
         "keyPem": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
         "pinHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "pqCertPem": "pq cert", "pqKeyPem": "pq key", "pqPinConfirmed": true,
+        "pqPinHex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
         "bitrateKbps": 80000, "compositorPref": 2, "gamepadPref": 3,
         "hdrEnabled": true, "tenBitSdr": true, "multiSliceOk": true, "framePartsOk": true,
         "audioChannels": 6, "audioRateHz": 96000, "audioBits": 24,
@@ -51,6 +55,8 @@
         "cert_pem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
         "key_pem": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n",
         "pin_hex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "pq_cert_pem": "pq cert", "pq_key_pem": "pq key", "pq_pin_confirmed": true,
+        "pq_pin_hex": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
         "bitrate_kbps": 80000, "pyrowave_bpp_x100": 120, "compositor_pref": 2, "gamepad_pref": 3,
         "hdr_enabled": true, "ten_bit_sdr": true, "multi_slice_ok": true, "frame_parts_ok": true,
         "audio_channels": 6, "audio_rate_hz": 96000, "audio_bits": 24,

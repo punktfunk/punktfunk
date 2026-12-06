@@ -466,14 +466,13 @@ public struct HostScreenChoice: Hashable, Sendable {
 }
 
 extension LibraryClient {
-    /// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's ``ScreenPick``. The
-    /// caller fetches the rows again: the host's answer is the pick.
+    /// `PUT /api/v1/display/clients/{this device's name}`, the P-256 fingerprint the host keys it
+    /// by, with a row's ``ScreenPick``. The caller fetches the rows again: the host's answer is
+    /// the pick.
     public static func setScreen(_ pick: ScreenPick, on target: MgmtTarget) async throws {
-        let identity = ClientIdentity(certPEM: target.certPEM, keyPEM: target.keyPEM)
-        guard let device = identity.fingerprint else { throw MgmtTargetMissing.keychain }
         let body = try JSONEncoder().encode(pick)
         let response = try await send(
-            "/api/v1/display/clients/\(MgmtTransport.hex(device))", to: target, method: "PUT",
+            "/api/v1/display/clients/\(MgmtTransport.hex(target.device))", to: target, method: "PUT",
             body: (body, "application/json"))
         if ![200, 204, 401].contains(response.status), let why = hostReason(response.body) {
             throw HostRefused(reason: why)

@@ -19,8 +19,6 @@ struct ShotArtSource: LibraryArtSource {
         }
         return data
     }
-
-    func close() async {}
 }
 
 enum ShotPosterArt {

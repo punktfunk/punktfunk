@@ -8,6 +8,7 @@ import io.unom.punktfunk.kit.library.MgmtReply
 import io.unom.punktfunk.kit.library.mgmtCall
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -436,8 +437,8 @@ object DisplayTargets {
      * `GET /api/v1/display/targets`. Null on any miss, like [HostActions.list]: a host without
      * the route has no Screen section.
      */
-    fun fetch(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, streamPort: Int = 0): Targets? {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, streamPort = streamPort) { base ->
+    fun fetch(identity: ClientIdentity, addr: String, mgmtPort: Int, pins: HostPins, streamPort: Int = 0): Targets? {
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, streamPort = streamPort) { base ->
             Request.Builder().url("$base/api/v1/display/targets").get().build()
         }
         if (reply !is MgmtReply.Answer || !reply.ok) return null
@@ -445,14 +446,15 @@ object DisplayTargets {
     }
 
     /**
-     * `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's [Pick]. Null when the
+     * `PUT /api/v1/display/clients/{this device's fingerprint}` (its P-256 name, on either lane)
+     * with a row's [Pick]. Null when the
      * host took it, else the notice; [label] is the row's word. The caller fetches again.
      */
     fun setPick(
         identity: ClientIdentity,
         addr: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         pick: Pick,
         label: String,
         streamPort: Int = 0,
@@ -461,7 +463,7 @@ object DisplayTargets {
             ?: return say(R.string.hostcard_action_failed, label, MgmtReply.Unreachable.why)
         val hex = device.joinToString("") { "%02x".format(it) }
         val body = pick.json().toString()
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, streamPort = streamPort) { base ->
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, streamPort = streamPort) { base ->
             Request.Builder()
                 .url("$base/api/v1/display/clients/$hex")
                 .put(body.toRequestBody("application/json".toMediaType()))

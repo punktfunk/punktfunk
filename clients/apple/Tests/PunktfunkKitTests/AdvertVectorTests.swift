@@ -1,7 +1,8 @@
 // `clients/shared/advert-vectors.json` against what the Apple client makes of an mDNS advert:
-// which saved host it is (`DiscoveredHost.matches`) and the OS chain it carries — the same
-// rows the Rust `discovery::same_host` / `os` and the Android client run, so a dual-boot box
-// and a junk `os` TXT read the same on every client.
+// which saved host it is (`DiscoveredHost.matches`), before and after the host's pin moved to
+// ML-DSA-87, and the OS chain it carries — the same rows the Rust `discovery::same_host` / `os`
+// and the Android client run, so a dual-boot box and a junk `os` TXT read the same on every
+// client.
 
 import PunktfunkKit
 import PunktfunkShared
@@ -16,21 +17,36 @@ final class AdvertVectorTests: XCTestCase {
     func testEverySharedMatchAgrees() throws {
         let cases = try XCTUnwrap(try vectors()["match"] as? [[String: Any]])
         XCTAssertGreaterThanOrEqual(cases.count, 10, "the vector file is the contract; keep it rich")
-        for c in cases {
-            let name = try XCTUnwrap(c["name"] as? String)
-            let saved = try XCTUnwrap(c["saved"] as? [String: Any])
-            let advert = try XCTUnwrap(c["advert"] as? [String: Any])
-            let fp = try XCTUnwrap(advert["fp"] as? String)
-            let host = HostDiscovery.debugAdvert(
-                id: name, name: name, host: try XCTUnwrap(advert["addr"] as? String),
-                port: UInt16(try XCTUnwrap(advert["port"] as? Int)),
-                fingerprintHex: fp.isEmpty ? nil : fp)
-            let pin = try XCTUnwrap(saved["fp"] as? String)
-            let got = host.matches(
-                pin: pin.isEmpty ? nil : pin, address: try XCTUnwrap(saved["addr"] as? String),
-                port: UInt16(try XCTUnwrap(saved["port"] as? Int)))
-            XCTAssertEqual(got, c["same"] as? Bool, name)
+        for c in cases { try assertAgrees(c) }
+    }
+
+    /// Once a host's pin has moved: the saved record holds its ML-DSA-87 pin as well as its name,
+    /// and the advert carries both. The names agreeing or the ML-DSA-87 pins agreeing makes one
+    /// machine.
+    func testEverySharedRolloverAgrees() throws {
+        let cases = try XCTUnwrap(try vectors()["rollover"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 9, "the vector file is the contract; keep it rich")
+        for c in cases { try assertAgrees(c) }
+    }
+
+    /// One case: whether its advert is its saved host, by `DiscoveredHost.matches`. A side with
+    /// no `pq` key, or an empty one, has no ML-DSA-87 pin.
+    private func assertAgrees(_ c: [String: Any]) throws {
+        let name = try XCTUnwrap(c["name"] as? String)
+        let saved = try XCTUnwrap(c["saved"] as? [String: Any])
+        let advert = try XCTUnwrap(c["advert"] as? [String: Any])
+        func hex(_ side: [String: Any], _ key: String) -> String? {
+            (side[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
         }
+        let host = HostDiscovery.debugAdvert(
+            id: name, name: name, host: try XCTUnwrap(advert["addr"] as? String),
+            port: UInt16(try XCTUnwrap(advert["port"] as? Int)),
+            fingerprintHex: hex(advert, "fp"), pqFingerprintHex: hex(advert, "pq"))
+        let got = host.matches(
+            pin: hex(saved, "fp"), pq: hex(saved, "pq"),
+            address: try XCTUnwrap(saved["addr"] as? String),
+            port: UInt16(try XCTUnwrap(saved["port"] as? Int)))
+        XCTAssertEqual(got, c["same"] as? Bool, name)
     }
 
     func testEverySharedOsChainAgrees() throws {

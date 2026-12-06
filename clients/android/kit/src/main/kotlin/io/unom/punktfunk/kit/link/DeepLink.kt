@@ -15,7 +15,7 @@ import java.nio.charset.StandardCharsets
  * suite runs verbatim — so the three parsers cannot drift into three different security postures.
  *
  * ```text
- * punktfunk://connect/<host-ref>[?fp=<64-hex>][&host=<addr[:port]>][&launch=<id>]
+ * punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
  *                               [&preset=<ref>][&as=<profile>][&name=<label>]
  * ```
  *
@@ -100,6 +100,7 @@ object DeepLinks {
         }
 
         var fp: String? = null
+        var pq: String? = null
         var host: Pair<String, Int>? = null
         var launch: String? = null
         var preset: String? = null
@@ -125,13 +126,10 @@ object DeepLinks {
             // not turn an otherwise valid link into a refusal, and appending a second `fp=` must
             // not be able to override the first.
             when {
-                key == "fp" && fp == null -> {
-                    val hex = value.lowercase()
-                    if (hex.length != 64 || !hex.all { it in '0'..'9' || it in 'a'..'f' }) {
-                        return DeepLinkResult.Refused(LinkError.BAD_FINGERPRINT)
-                    }
-                    fp = hex
-                }
+                key == "fp" && fp == null ->
+                    fp = fingerprint(value) ?: return DeepLinkResult.Refused(LinkError.BAD_FINGERPRINT)
+                key == "pq" && pq == null ->
+                    pq = fingerprint(value) ?: return DeepLinkResult.Refused(LinkError.BAD_FINGERPRINT)
                 key == "host" && host == null ->
                     host = parseAddrPort(value) ?: return DeepLinkResult.Refused(LinkError.BAD_HOST_PARAM)
                 key == "launch" && launch == null -> {
@@ -168,8 +166,14 @@ object DeepLinks {
                 }
             }
         }
-        return DeepLinkResult.Parsed(DeepLink(route, hostRef, fp, host, launch, preset ?: legacyPreset, name, asProfile))
+        return DeepLinkResult.Parsed(
+            DeepLink(route, hostRef, fp, pq, host, launch, preset ?: legacyPreset, name, asProfile),
+        )
     }
+
+    /** A fingerprint as it is kept: 64 hex digits, lower case; null for anything else. */
+    private fun fingerprint(value: String): String? =
+        value.lowercase().takeIf { hex -> hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' } }
 
     /**
      * Resolve a link's host reference against the local store, in the documented order: stable
@@ -220,6 +224,7 @@ object DeepLinks {
         route = LinkRoute.CONNECT,
         hostRef = host.id,
         fp = host.fpHex.ifEmpty { null },
+        pq = host.pqPin.ifEmpty { null },
         host = host.address to host.port,
         launch = launch?.takeUnless { it == io.unom.punktfunk.kit.library.GameEntry.DESKTOP_ID },
         preset = preset,
@@ -408,6 +413,8 @@ data class DeepLink(
     val hostRef: String,
     /** Expected host certificate fingerprint, lowercase hex (64 chars). */
     val fp: String? = null,
+    /** The host's ML-DSA-87 certificate fingerprint, lowercase hex (64 chars), beside [fp]. */
+    val pq: String? = null,
     /** Recovery address for a stable id that no longer resolves (store wiped, reinstall). */
     val host: Pair<String, Int>? = null,
     /** A store-qualified library id (`steam:570`) for the host to launch on arrival. */
@@ -428,6 +435,7 @@ data class DeepLink(
             sep = '&'
         }
         fp?.let { push("fp", it) }
+        pq?.let { push("pq", it) }
         host?.let { (addr, port) ->
             push(
                 "host",
@@ -450,11 +458,13 @@ data class DeepLink(
     }
 
     /**
-     * True when this link's `fp` contradicts what we have pinned for that host — the link is stale
-     * or lying, and the only safe answer is a hard refusal.
+     * True when this link's `fp` or `pq` contradicts what we have pinned for that host — the link
+     * is stale or lying, and the only safe answer is a hard refusal.
      */
-    fun pinConflict(host: KnownHost): Boolean =
-        fp != null && host.fpHex.isNotEmpty() && !fp.equals(host.fpHex, ignoreCase = true)
+    fun pinConflict(host: KnownHost): Boolean = differs(fp, host.fpHex) || differs(pq, host.pqPin)
+
+    private fun differs(link: String?, pinned: String): Boolean =
+        link != null && pinned.isNotEmpty() && !link.equals(pinned, ignoreCase = true)
 }
 
 /** A parse outcome: a link, or a refusal carrying the shared code. */

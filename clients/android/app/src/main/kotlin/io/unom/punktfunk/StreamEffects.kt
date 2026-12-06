@@ -290,7 +290,7 @@ internal fun rememberHostActions(handle: Long, host: KnownHost?): State<List<Hos
         } ?: return@LaunchedEffect
         while (true) {
             actions.value = withContext(Dispatchers.IO) {
-                HostActions.list(identity, kh.address, kh.effectiveMgmtPort, kh.fpHex, kh.port)
+                HostActions.list(identity, kh.address, kh.effectiveMgmtPort, kh.pins, kh.port)
             }
             delay(300_000)
         }
@@ -314,7 +314,7 @@ internal fun rememberStreamedGame(handle: Long, host: KnownHost?, ringOpen: Bool
         } ?: return@LaunchedEffect
         game.value = withContext(Dispatchers.IO) {
             LibraryClient.fetchRunning(
-                kh.address, kh.effectiveMgmtPort, identity.certPem, identity.privateKeyPem, kh.fpHex, kh.port,
+                kh.address, kh.effectiveMgmtPort, identity, kh.pins, kh.port,
             )
         }.firstOrNull { it.streamedHere }
     }

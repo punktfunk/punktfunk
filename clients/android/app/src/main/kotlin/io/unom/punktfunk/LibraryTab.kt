@@ -119,8 +119,7 @@ internal fun LibraryTab(
                     up.map { host ->
                         async {
                             LibraryClient.fetchRunning(
-                                host.address, host.effectiveMgmtPort, identity.certPem, identity.privateKeyPem,
-                                host.fpHex, host.port,
+                                host.address, host.effectiveMgmtPort, identity, host.pins, host.port,
                             ).firstOrNull { it.isUp }?.title?.let { host.id to it }
                         }
                     }.awaitAll().filterNotNull().toMap()

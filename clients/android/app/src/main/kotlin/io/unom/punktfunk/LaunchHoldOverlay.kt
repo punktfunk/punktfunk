@@ -160,7 +160,7 @@ fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onSho
     LaunchedEffect(hold) {
         val (id, art) = withContext(Dispatchers.IO) {
             IdentityHolder.shared(context).await()?.let { me ->
-                runCatching { me to posterLoader(context, me, hold.address, hold.fpHex, hold.streamPort) }.getOrNull()
+                runCatching { me to posterLoader(context, me, hold.address, hold.pins, hold.streamPort) }.getOrNull()
             }
         } ?: run {
             onShow()
@@ -171,7 +171,7 @@ fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onSho
         while (isActive) {
             val status = withContext(Dispatchers.IO) {
                 LibraryClient.fetchStatus(
-                    hold.address, hold.mgmtPort, id.certPem, id.privateKeyPem, hold.fpHex, hold.streamPort,
+                    hold.address, hold.mgmtPort, id, hold.pins, hold.streamPort,
                 )
             }
             val game = status.games.firstOrNull { it.appId == hold.game.id }
@@ -450,7 +450,7 @@ fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onSho
                             } else {
                                 withContext(Dispatchers.IO) {
                                     LibraryClient.endGame(
-                                        id, hold.address, hold.mgmtPort, hold.fpHex, hold.game.id, hold.streamPort,
+                                        id, hold.address, hold.mgmtPort, hold.pins, hold.game.id, hold.streamPort,
                                     )
                                 }
                             }

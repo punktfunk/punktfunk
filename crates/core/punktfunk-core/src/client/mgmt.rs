@@ -336,9 +336,196 @@ fn parse_status(head: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
+/// Requests to one host over HTTPS that run at once; the rest wait. The host takes 32
+/// connections per address, and a library grid asks for every poster together.
+#[cfg(feature = "ureq-tls")]
+const HTTPS_PER_HOST: usize = 4;
+/// A kept HTTPS connection idle this long is dropped: the host closes one idle for 30 s.
+#[cfg(feature = "ureq-tls")]
+const HTTPS_IDLE: Duration = Duration::from_secs(20);
+
+/// One host's HTTPS agent, which keeps its connections, and its requests in flight.
+#[cfg(feature = "ureq-tls")]
+struct HttpsHost {
+    agent: ureq::Agent,
+    busy: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+/// A request's place in [`HTTPS_PER_HOST`], given back on drop.
+#[cfg(feature = "ureq-tls")]
+struct InFlight<'a>(&'a HttpsHost);
+
+#[cfg(feature = "ureq-tls")]
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        *self.0.busy.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+#[cfg(feature = "ureq-tls")]
+impl HttpsHost {
+    fn new(identity: (&str, &str), pin: [u8; 32], dial: Duration) -> Result<HttpsHost> {
+        let verify = crate::tls::PinVerify::new(Some(pin));
+        let tls = crate::tls::client_auth_config(verify, identity)
+            .map_err(|_| PunktfunkError::InvalidArg("client identity"))?;
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(dial))
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .http_status_as_error(false)
+            .max_idle_connections_per_host(HTTPS_PER_HOST)
+            .max_idle_age(HTTPS_IDLE)
+            .build();
+        Ok(HttpsHost {
+            agent: crate::tls::ureq_agent::agent(Arc::new(tls), config),
+            busy: Mutex::new(0),
+            freed: std::sync::Condvar::new(),
+        })
+    }
+
+    fn enter(&self) -> InFlight<'_> {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        while *busy >= HTTPS_PER_HOST {
+            busy = self.freed.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        *busy += 1;
+        InFlight(self)
+    }
+}
+
+#[cfg(feature = "ureq-tls")]
+static HTTPS: LazyLock<Mutex<HashMap<Key, Arc<HttpsHost>>>> = LazyLock::new(Default::default);
+
+/// [`request`] over HTTPS to `host:port`, the management port, as `identity`, refusing any host
+/// but `pin`. Connections are kept per host and identity, and at most [`HTTPS_PER_HOST`]
+/// requests to one host run at once. `Crypto`: the host is not the pinned one. `Timeout`: no
+/// connection within `dial`, or no whole reply within [`REQUEST_TIMEOUT`].
+#[cfg(feature = "ureq-tls")]
+pub fn https(
+    host: &str,
+    port: u16,
+    identity: (&str, &str),
+    pin: [u8; 32],
+    dial: Duration,
+    req: &Request,
+) -> Result<MgmtReply> {
+    let key = (host.to_string(), port, Some(pin), identity.0.to_string());
+    let agent = {
+        let mut hosts = HTTPS.lock().unwrap_or_else(|e| e.into_inner());
+        match hosts.get(&key) {
+            Some(h) => h.clone(),
+            None => {
+                let h = Arc::new(HttpsHost::new(identity, pin, dial)?);
+                hosts.insert(key, h.clone());
+                h
+            }
+        }
+    };
+    let _slot = agent.enter();
+    let authority = match host.contains(':') {
+        true => format!("[{host}]:{port}"),
+        false => format!("{host}:{port}"),
+    };
+    let mut ask = ureq::http::Request::builder()
+        .method(req.method)
+        .uri(format!("https://{authority}{}", req.path));
+    if let Some(ct) = req.content_type {
+        ask = ask.header("content-type", ct);
+    }
+    let ask = ask
+        .body(req.body)
+        .map_err(|_| PunktfunkError::InvalidArg("management request"))?;
+    let mut reply = agent.agent.run(ask).map_err(https_error)?;
+    let status = reply.status().as_u16();
+    let body = reply.body_mut().with_config().limit(MAX_REPLY as u64);
+    let body = body.read_to_vec().map_err(https_error)?;
+    Ok(MgmtReply { status, body })
+}
+
+/// `PinVerify`'s refusal is `Crypto`, whether ureq hands it back bare or inside an io error.
+#[cfg(feature = "ureq-tls")]
+fn https_error(e: ureq::Error) -> PunktfunkError {
+    let refused = |r: &rustls::Error| {
+        matches!(
+            r,
+            rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ApplicationVerificationFailure
+            )
+        )
+    };
+    match e {
+        ureq::Error::Rustls(ref r) if refused(r) => PunktfunkError::Crypto,
+        ureq::Error::Io(ref io)
+            if io
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+                .is_some_and(refused) =>
+        {
+            PunktfunkError::Crypto
+        }
+        ureq::Error::Timeout(_) => PunktfunkError::Timeout,
+        other => io_err(&other),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_reply;
+    #[cfg(feature = "ureq-tls")]
+    use {super::Request, crate::error::PunktfunkError, std::sync::Arc, std::time::Duration};
+
+    /// Over HTTPS the pinned host's status and body come back; any other certificate is
+    /// `Crypto`, and nothing is read from it.
+    #[cfg(feature = "ureq-tls")]
+    #[test]
+    fn https_reads_the_pinned_host_and_no_other() {
+        use std::io::{Read as _, Write as _};
+        crate::tls::install_default_provider();
+        let (cert, key) = crate::quic::endpoint::generate_identity().unwrap();
+        use rustls::pki_types::pem::PemObject as _;
+        let leaf = rustls::pki_types::CertificateDer::from_pem_slice(cert.as_bytes()).unwrap();
+        let secret = rustls::pki_types::PrivateKeyDer::from_pem_slice(key.as_bytes()).unwrap();
+        let server = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf], secret)
+            .unwrap();
+        let server = Arc::new(server);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in listener.incoming().take(2) {
+                let conn = rustls::ServerConnection::new(server.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, tcp.unwrap());
+                // A client that refuses the certificate ends the handshake, and this read fails.
+                if tls.read(&mut [0u8; 1024]).is_ok() {
+                    let reply =
+                        b"HTTP/1.1 201 Created\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                    let _ = tls.write_all(reply);
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        let pin = crate::quic::endpoint::fingerprint_of_pem(&cert).unwrap();
+        let (me, my_key) = crate::quic::endpoint::generate_identity().unwrap();
+        let req = Request {
+            method: "GET",
+            path: "/api/v1/host",
+            content_type: None,
+            body: &[],
+        };
+        let wait = Duration::from_secs(5);
+        let call = |pin| super::https("127.0.0.1", port, (&me, &my_key), pin, wait, &req);
+        let reply = call(pin).unwrap();
+        assert_eq!(
+            (reply.status, reply.body.as_slice()),
+            (201, b"ok".as_slice())
+        );
+        let mut wrong = pin;
+        wrong[0] ^= 0xff;
+        assert!(matches!(call(wrong), Err(PunktfunkError::Crypto)));
+    }
 
     #[test]
     fn a_reply_parses_and_a_short_one_does_not() {

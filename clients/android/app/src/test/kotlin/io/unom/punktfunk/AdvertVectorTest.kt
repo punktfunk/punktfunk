@@ -32,27 +32,39 @@ class AdvertVectorTest {
     fun everySharedMatchAgrees() {
         val cases = vectors.getJSONArray("match").objects()
         assertTrue("the vector file is the contract; keep it rich", cases.size >= 10)
-        for (case in cases) {
-            val name = case.getString("name")
-            val saved = case.getJSONObject("saved")
-            val advert = case.getJSONObject("advert")
-            val host = KnownHost(
-                address = saved.getString("addr"),
-                port = saved.getInt("port"),
-                name = name,
-                fpHex = saved.getString("fp"),
-                paired = saved.getString("fp").isNotEmpty(),
-            )
-            val seen = DiscoveredHost(
-                key = name,
-                name = name,
-                host = advert.getString("addr"),
-                port = advert.getInt("port"),
-                // The native browse leaves the field empty for a host with no pin.
-                fingerprint = advert.getString("fp").ifEmpty { null },
-            )
-            assertEquals(name, case.getBoolean("same"), host.matches(seen))
-        }
+        cases.forEach(::assertSame)
+    }
+
+    /** A host whose pin moved to ML-DSA-87: either pair of fingerprints agreeing names the same host. */
+    @Test
+    fun everySharedRolloverAgrees() {
+        val cases = vectors.getJSONArray("rollover").objects()
+        assertTrue("the rollover cases are part of the contract", cases.size >= 9)
+        cases.forEach(::assertSame)
+    }
+
+    private fun assertSame(case: JSONObject) {
+        val name = case.getString("name")
+        val saved = case.getJSONObject("saved")
+        val advert = case.getJSONObject("advert")
+        val host = KnownHost(
+            address = saved.getString("addr"),
+            port = saved.getInt("port"),
+            name = name,
+            fpHex = saved.getString("fp"),
+            paired = saved.getString("fp").isNotEmpty(),
+            pqPin = saved.optString("pq", ""),
+        )
+        val seen = DiscoveredHost(
+            key = name,
+            name = name,
+            host = advert.getString("addr"),
+            port = advert.getInt("port"),
+            // The native browse leaves a field empty for a host with no pin.
+            fingerprint = advert.getString("fp").ifEmpty { null },
+            pq = advert.optString("pq", "").ifEmpty { null },
+        )
+        assertEquals(name, case.getBoolean("same"), host.matches(seen))
     }
 
     @Test

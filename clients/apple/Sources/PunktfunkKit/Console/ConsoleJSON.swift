@@ -32,7 +32,11 @@ public enum ConsoleJSON {
 
     /// The pinned certificate's fingerprint, lowercase hex; empty until the host is paired.
     private static func fingerprint(_ host: StoredHost) -> String {
-        host.pinnedSHA256.map { $0.map { String(format: "%02x", $0) }.joined() } ?? ""
+        host.pinnedSHA256.map(hex) ?? ""
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
     }
 
     /// The saved host a console command names. The fingerprint keys it: the record that pins
@@ -128,7 +132,9 @@ public enum ConsoleJSON {
     ) -> String {
         var out: [[String: Any]] = []
         let same = { (d: DiscoveredHost, host: StoredHost) in
-            d.matches(pin: fingerprint(host), address: host.address, port: host.port)
+            d.matches(
+                pin: fingerprint(host), pq: host.pqPin.map { hex($0.sha256) },
+                address: host.address, port: host.port)
         }
         for host in saved {
             let advert = discovered.first { same($0, host) }

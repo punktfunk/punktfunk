@@ -4,6 +4,49 @@
 #[cfg(feature = "quic")]
 use crate::*;
 
+/// [`punktfunk_connection_pq_pin`]: this connect learned no ML-DSA-87 pin; keep the saved one.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_PQ_PIN_NONE: u8 = 0;
+/// [`punktfunk_connection_pq_pin`]: the host holds this device's offered pin, and this is its
+/// own. The next connect dials it.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_PQ_PIN_PENDING: u8 = 1;
+/// [`punktfunk_connection_pq_pin`]: this connect ran on the pin; the P-256 one is retired.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_PQ_PIN_CONFIRMED: u8 = 2;
+
+/// The host's ML-DSA-87 pin this connect learned: a `PUNKTFUNK_PQ_PIN_*` into `state`, and its
+/// 32 bytes into `pin` unless that is `NONE`. Save both beside the host and pass them as
+/// `pq_pin_sha256`/`pq_pin_confirmed` next time. Safe any time after connect.
+///
+/// # Safety
+/// `c` is a valid connection handle; `state` is null or writable; `pin` is null or writable for
+/// 32 bytes.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_pq_pin(
+    c: *const PunktfunkConnection,
+    state: *mut u8,
+    pin: *mut u8,
+) -> PunktfunkStatus {
+    use punktfunk_core::client::PqPin;
+    with_conn!(c => {
+        let (kind, fp) = match c.inner.pq_pin {
+            None => (PUNKTFUNK_PQ_PIN_NONE, None),
+            Some(PqPin::Pending(fp)) => (PUNKTFUNK_PQ_PIN_PENDING, Some(fp)),
+            Some(PqPin::Confirmed(fp)) => (PUNKTFUNK_PQ_PIN_CONFIRMED, Some(fp)),
+        };
+        // SAFETY: `state` is null or writable for one byte, `pin` null or for 32 (contract).
+        unsafe {
+            put(state, kind);
+            if let Some(fp) = fp {
+                put_sha256(pin, fp);
+            }
+        }
+        PunktfunkStatus::Ok
+    })
+}
+
 /// Host management-API port from `Welcome`. `0` = unknown (do not dial 0; fall
 /// back to 47990). Prefer this over mDNS/cached after connect.
 ///

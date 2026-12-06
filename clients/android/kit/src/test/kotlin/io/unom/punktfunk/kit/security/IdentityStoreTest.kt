@@ -19,6 +19,19 @@ class IdentityStoreTest {
         assertEquals(null, identity.deviceCode())
     }
 
+    /** `nativeGenerateIdentityMldsa87` answers a joined pair, or an empty string when it could not make one. */
+    @Test
+    fun aGeneratedPairSplitsAndAnEmptyAnswerIsNoPair() {
+        val pair = splitGenerated("cert\n-----PUNKTFUNK-KEY-----\nkey")!!
+        assertEquals("cert", pair.certPem)
+        assertEquals("key", pair.privateKeyPem)
+        assertEquals("", pair.pqCertPem)
+        assertEquals(null, splitGenerated(""))
+        // An identity made before the rollover has no ML-DSA-87 pair, and every connect says so.
+        assertEquals("", identity.pqCertPem)
+        assertEquals("", identity.pqKeyPem)
+    }
+
     @Test
     fun firstMintFailureRetriesInsideTheSameCall() {
         var mints = 0

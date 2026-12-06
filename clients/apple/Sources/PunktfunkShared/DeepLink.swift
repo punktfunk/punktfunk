@@ -3,7 +3,7 @@
 // a second connect path) and the app (`ContentView.onOpenURL`, which routes them into the existing
 // connect path). Keeping every side on one type means the wire format can't drift.
 //
-//   punktfunk://connect/<host-ref>[?fp=<64-hex>][&host=<addr[:port]>][&launch=<id>]
+//   punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>][&launch=<id>]
 //                                 [&preset=<ref>][&as=<profile>][&name=<label>]
 //
 // The invariant the grammar exists to keep: **a URL may only ever do what a click on an existing
@@ -73,7 +73,7 @@ public enum DeepLinkError: Error, Equatable, Sendable {
     case controlChar
     /// A parameter past its cap; carries the parameter name.
     case paramTooLong(String)
-    /// `fp=` that isn't 64 hex characters.
+    /// `fp=` or `pq=` that isn't 64 hex characters.
     case badFingerprint
     /// `host=` that isn't `addr[:port]` with a parsable port.
     case badHostParam
@@ -125,6 +125,8 @@ public struct DeepLink: Equatable, Sendable {
     public var hostRef: String
     /// Expected host certificate fingerprint, lowercase hex (64 chars).
     public var fp: String?
+    /// Expected ML-DSA-87 certificate fingerprint of the host, lowercase hex (64 chars).
+    public var pq: String?
     /// Recovery address for a stable id that no longer resolves (store wiped, reinstall).
     public var host: DeepLinkAddress?
     /// A store-qualified library id (`steam:570`) for the host to launch on arrival.
@@ -139,13 +141,14 @@ public struct DeepLink: Equatable, Sendable {
     public static let scheme = "punktfunk"
 
     public init(
-        route: DeepLinkRoute = .connect, hostRef: String, fp: String? = nil,
+        route: DeepLinkRoute = .connect, hostRef: String, fp: String? = nil, pq: String? = nil,
         host: DeepLinkAddress? = nil, launch: String? = nil, preset: String? = nil,
         asProfile: String? = nil, name: String? = nil
     ) {
         self.route = route
         self.hostRef = hostRef
         self.fp = fp
+        self.pq = pq
         self.host = host
         self.launch = launch
         self.preset = preset
@@ -164,6 +167,7 @@ public struct DeepLink: Equatable, Sendable {
             separator = "&"
         }
         if let fp { push("fp", fp) }
+        if let pq { push("pq", pq) }
         if let host {
             let text: String
             if host.port == punktfunkDefaultPort {
@@ -207,7 +211,7 @@ public struct DeepLink: Equatable, Sendable {
     }
 
     /// The self-emitted form for a saved host: id first (address-independent), with the address
-    /// and pin alongside so a link whose record is gone still finds the host at that address,
+    /// and pins alongside so a link whose record is gone still finds the host at that address,
     /// behind a confirmation, or names it in a notice ("Copy link", and any shortcut written from
     /// a card).
     public static func forHost(
@@ -216,6 +220,7 @@ public struct DeepLink: Equatable, Sendable {
         DeepLink(
             hostRef: host.id.uuidString,
             fp: host.pinnedSHA256.map(Self.hexLower),
+            pq: host.pqPin.map { Self.hexLower($0.sha256) },
             host: DeepLinkAddress(host.address, host.port),
             launch: (launch?.isEmpty ?? true) ? nil : launch,
             preset: (preset?.isEmpty ?? true) ? nil : preset)
@@ -296,11 +301,9 @@ public struct DeepLink: Equatable, Sendable {
             // must not be able to override the first.
             switch key {
             case "fp" where link.fp == nil:
-                let fp = value.lowercased()
-                guard fp.count == 64, fp.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
-                    throw DeepLinkError.badFingerprint
-                }
-                link.fp = fp
+                link.fp = try fingerprint(value)
+            case "pq" where link.pq == nil:
+                link.pq = try fingerprint(value)
             case "host" where link.host == nil:
                 guard let parsed = parseAddressPort(value) else { throw DeepLinkError.badHostParam }
                 link.host = parsed
@@ -341,11 +344,14 @@ public struct DeepLink: Equatable, Sendable {
 
     // MARK: - Resolution
 
-    /// True when this link's `fp` contradicts what we have pinned for that host — the link is
-    /// stale or lying, and the only safe answer is a hard refusal (design §3.1).
+    /// True when this link's `fp` or `pq` contradicts what we have pinned for that host — the
+    /// link is stale or lying, and the only safe answer is a hard refusal (design §3.1).
     public func pinConflict(with host: StoredHost) -> Bool {
-        guard let fp, let pin = host.pinnedSHA256 else { return false }
-        return fp.lowercased() != Self.hexLower(pin)
+        func differs(_ link: String?, _ pin: Data?) -> Bool {
+            guard let link, let pin else { return false }
+            return link.lowercased() != Self.hexLower(pin)
+        }
+        return differs(fp, host.pinnedSHA256) || differs(pq, host.pqPin?.sha256)
     }
 
     /// Resolve this link's host reference against the local store, in the documented order:
@@ -508,6 +514,15 @@ public struct DeepLink: Equatable, Sendable {
             }
         }
         return out
+    }
+
+    /// A certificate fingerprint: 64 hex digits, case folded.
+    private static func fingerprint(_ value: String) throws -> String {
+        let hex = value.lowercased()
+        guard hex.count == 64, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            throw DeepLinkError.badFingerprint
+        }
+        return hex
     }
 
     static func hexLower(_ data: Data) -> String {

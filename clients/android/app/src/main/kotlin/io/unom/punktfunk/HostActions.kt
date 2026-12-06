@@ -7,6 +7,7 @@ import io.unom.punktfunk.kit.library.MgmtReply
 import io.unom.punktfunk.kit.library.mgmtCall
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
+import io.unom.punktfunk.kit.security.HostPins
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -71,8 +72,8 @@ object HostActions {
      * What this host lets this device do to it (`GET /api/v1/actions`). Only the PERMITTED rows
      * come back: what a device may not invoke is not its business to render.
      */
-    fun list(identity: ClientIdentity, addr: String, mgmtPort: Int, fpHex: String, streamPort: Int = 0): List<Action> {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, streamPort = streamPort) { base ->
+    fun list(identity: ClientIdentity, addr: String, mgmtPort: Int, pins: HostPins, streamPort: Int = 0): List<Action> {
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, streamPort = streamPort) { base ->
             Request.Builder().url("$base/api/v1/actions").get().build()
         }
         if (reply !is MgmtReply.Answer || !reply.ok) return emptyList()
@@ -106,13 +107,13 @@ object HostActions {
         identity: ClientIdentity,
         addr: String,
         mgmtPort: Int,
-        fpHex: String,
+        pins: HostPins,
         hostName: String,
         actionId: String,
         label: String,
         streamPort: Int = 0,
     ): Say {
-        val reply = mgmtCall(identity, addr, mgmtPort, fpHex, streamPort = streamPort) { base ->
+        val reply = mgmtCall(identity, addr, mgmtPort, pins, streamPort = streamPort) { base ->
             Request.Builder()
                 .url("$base/api/v1/actions/$actionId")
                 // Empty body by design: the id is the whole request, and no request field ever

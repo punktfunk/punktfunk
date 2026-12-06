@@ -12,6 +12,8 @@ import io.unom.punktfunk.kit.library.GameOverrides
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
+import io.unom.punktfunk.kit.security.LearnedPin
+import io.unom.punktfunk.kit.security.parsePqPin
 import io.unom.punktfunk.models.ActiveSession
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,7 +33,9 @@ import kotlinx.coroutines.withContext
  * check; [profile] the host profile to play as, `null` for none. [wakeSince] is when the host
  * first refused as still waking ([HostNative.elapsedMs]), `null` until it has. [promptsUnlock]:
  * the shell that dials shows the password prompt after a `profile-locked` refusal. [overrides]
- * are what the host sets for the [launch]ed game, applied over [settings] ([underHost]).
+ * are what the host sets for the [launch]ed game, applied over [settings] ([underHost]). [pqPin]
+ * is the host's ML-DSA-87 pin and [pqConfirmed] whether a connect has run on it; [HostServices.open]
+ * fills both from the saved record.
  */
 data class DialSpec(
     val settings: Settings,
@@ -48,6 +52,8 @@ data class DialSpec(
     val wakeSince: Long? = null,
     val promptsUnlock: Boolean = false,
     val overrides: GameOverrides? = null,
+    val pqPin: String = "",
+    val pqConfirmed: Boolean = false,
 )
 
 /** The calls [HostServices] makes below Kotlin: [JniHostNative] on device, a fake in the JVM tests. */
@@ -70,6 +76,9 @@ interface HostNative {
 
     /** The management port the host's Welcome named; `0` when it named none. */
     fun mgmtPort(handle: Long): Int
+
+    /** The host's ML-DSA-87 pin this connect learned ([parsePqPin]'s input); `null` keeps what is saved. */
+    fun pqPin(handle: Long): ByteArray? = null
 
     /** The fingerprint that answered at [address]:[port], or `null` when nothing did. Blocking. */
     fun probe(address: String, port: Int, timeoutMs: Int): String?
@@ -106,6 +115,7 @@ class JniHostNative(private val context: Context) : HostNative {
     override fun close(handle: Long) = NativeBridge.nativeClose(handle)
     override fun fingerprint(handle: Long): String = NativeBridge.nativeHostFingerprint(handle)
     override fun mgmtPort(handle: Long): Int = NativeBridge.nativeHostMgmtPort(handle)
+    override fun pqPin(handle: Long): ByteArray? = NativeBridge.nativePqPin(handle)
     override fun probe(address: String, port: Int, timeoutMs: Int): String? =
         NativeBridge.nativeProbe(address, port, timeoutMs)
 
@@ -166,7 +176,8 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     /** What [dial] hands back. */
     sealed interface Dialed
 
-    data class Open(val handle: Long) : Opened
+    /** [learned]: the ML-DSA-87 pin the connect ended on, `null` when it kept the saved one. */
+    data class Open(val handle: Long, val learned: LearnedPin? = null) : Opened
 
     /** [record] is the host's record after the dial; [pinned] when the dial saved it. */
     data class Connected(val session: ActiveSession, val record: KnownHost?, val pinned: Boolean) : Dialed
@@ -194,14 +205,21 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
      * Opens a session as [spec] asks and hands back its handle, with no record kept: the speed
      * test's dial. A [ticket] cancelled while the dial was out closes the late session. [unlock]
      * goes with this dial only.
+     *
+     * The ML-DSA-87 pin goes in from the record saved under [spec]'s fingerprint, and the pin the
+     * connect ended on goes back to it: the rollover moves a record's pin without the shell's help.
      */
     suspend fun open(spec: DialSpec, ticket: Ticket? = null, unlock: Unlock? = null): Opened {
-        val handle = connect(spec, unlock)
+        val saved = spec.pinHex.takeIf { it.isNotEmpty() }?.let(store::getByFp)
+        val handle = connect(saved?.let { spec.copy(pqPin = it.pqPin, pqConfirmed = it.pqConfirmed) } ?: spec, unlock)
         if (ticket?.cancelled == true) {
             if (handle != 0L) withContext(Dispatchers.IO) { native.close(handle) }
             return Cancelled
         }
-        return if (handle != 0L) Open(handle) else Failed(native.lastError(), native.lastSaid())
+        if (handle == 0L) return Failed(native.lastError(), native.lastSaid())
+        val learned = parsePqPin(native.pqPin(handle))
+        if (learned != null && saved != null) store.learnPqPin(saved, learned)
+        return Open(handle, learned)
     }
 
     /**
@@ -238,15 +256,20 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
             is Failed -> return opened
             Cancelled -> return Cancelled
         }
+        val learned = (opened as Open).learned
         var dialed = record
         var pinned = false
         if (record == null || (requestAccess && !record.paired)) {
             native.fingerprint(handle).takeIf { it.isNotEmpty() }?.let { fp ->
                 val paired = requestAccess || record?.paired == true
-                dialed = store.trust(spec.host, spec.port, record?.name ?: name, fp, paired)
+                val trusted = store.trust(spec.host, spec.port, record?.name ?: name, fp, paired)
+                dialed = trusted
                 pinned = true
+                learned?.let { store.learnPqPin(trusted, it) }
             }
         }
+        // The record the dial leaves carries the pin it learned, not the one it started with.
+        if (learned != null) dialed = dialed?.let { store.byId(it.id) ?: it }
         // A redial is pinned to the identity this session proved.
         val redial = dialing.copy(pinHex = spec.pinHex.ifEmpty { native.fingerprint(handle) })
         val session = SessionFactory.afterDial(
