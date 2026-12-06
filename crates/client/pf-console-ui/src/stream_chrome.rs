@@ -329,6 +329,12 @@ mod tests {
             host_encode: sum(500, 700),
             host_xfer: sum(100, 200),
             host_pace: sum(300, 400),
+            moonlight: punktfunk_core::hud::MoonlightStats {
+                host: sum(900, 1400),
+                decode: sum(600, 900),
+                queue: sum(1200, 1500),
+                render: sum(300, 500),
+            },
             on_glass: true,
             lost: 3,
             rtt_us: Some(2400),

@@ -984,6 +984,8 @@ enum HwDone {
 struct InFlight {
     hw: HwDone,
     received_ns: u64,
+    /// The decoder call returned, its pixels maybe still on the GPU.
+    returned_ns: u64,
     pts_ns: u64,
     /// The host re-encoded the picture already sent (`USER_FLAG_REPEAT`).
     repeat: bool,
@@ -1022,7 +1024,8 @@ fn wait_hw_done(decoder: &mut crate::video::Decoder, hw: &HwDone) {
 }
 
 /// Hand one decoded picture on, its pixels done: stamp `decoded`, send it (newest wins),
-/// report received → pixels done to the HUD and the ABR.
+/// report received → pixels done to the HUD and the ABR, and received → decoder returned as
+/// Moonlight's decoding time.
 fn hand_on(
     p: InFlight,
     frame_tx: &async_channel::Sender<DecodedFrame>,
@@ -1038,6 +1041,7 @@ fn hand_on(
             let sent = frame_tx.force_send(DecodedFrame {
                 pts_ns: p.pts_ns,
                 decoded_ns,
+                returned_ns: p.returned_ns,
                 repeat: p.repeat,
                 image,
             });
@@ -1051,6 +1055,9 @@ fn hand_on(
     }
     let us = span_ns / 1000;
     connector.hud().note_decode_us(us, false);
+    connector
+        .hud()
+        .note_moonlight_decode_us(p.returned_ns.saturating_sub(p.received_ns) / 1000);
     if wants_decode {
         connector.report_decode_us(us.min(u32::MAX as u64) as u32);
     }
@@ -1190,10 +1197,12 @@ fn screen_pump(
         }
         match dec.decode_au(frame.data, frame.flags, frame.complete) {
             Ok(Some(image)) => {
+                let returned_ns = now_ns();
                 wait_hw_done(dec, &hw_done_of(&image));
                 let _ = frame_tx.force_send(DecodedFrame {
                     pts_ns: frame.pts_ns,
                     decoded_ns: now_ns(),
+                    returned_ns,
                     repeat: false,
                     image,
                 });
@@ -1709,9 +1718,10 @@ impl Pump {
         Pass::Drain
     }
 
-    /// A decoded picture: settle the freeze gate, note its size, then hand the previous frame
-    /// in flight on before this one is handed on or queued.
+    /// A decoded picture, stamped as the decoder returned it: settle the freeze gate, note its
+    /// size, then hand the previous frame in flight on before this one is handed on or queued.
     fn on_decoded(&mut self, image: DecodedImage, frame: &Frame, received_ns: u64) {
+        let returned_ns = now_ns();
         let evidence = image.anchor_evidence();
         if evidence == punktfunk_core::reanchor::AnchorEvidence::ReferencesDamaged
             && frame.flags & punktfunk_core::packet::USER_FLAG_RECOVERY_ANCHOR != 0
@@ -1759,6 +1769,7 @@ impl Pump {
         let next = InFlight {
             hw: hw_fence,
             received_ns,
+            returned_ns,
             pts_ns: frame.pts_ns,
             repeat: self.marks_repeats
                 && frame.flags & punktfunk_core::packet::USER_FLAG_REPEAT != 0,

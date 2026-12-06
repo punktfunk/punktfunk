@@ -1608,6 +1608,12 @@ final class HudSink: @unchecked Sendable {
         connection?.hudDisplayed(ptsNs: ptsNs, decodedNs: decodedNs, displayedNs: atNs)
     }
     func floor(ns: Int64) { connection?.hudOsFloor(ns: ns) }
+    /// Moonlight's display time for one shown frame: decoded → render start → render returned.
+    func rendered(decodedNs: Int64, startedNs: Int64) {
+        connection?.hudRendered(
+            returnedNs: decodedNs, startedNs: startedNs,
+            presentedNs: Stage2Pipeline.realtimeNs(forDisplayLinkTimestamp: CACurrentMediaTime()))
+    }
 }
 
 /// The decode callbacks' way to the core's loss recovery, which owns the freeze and every ask.
@@ -2107,6 +2113,7 @@ public final class Stage2Pipeline {
                 }
                 let rendered = presenter.render(
                     frame.image, presentAtMediaTime: presentAt, onPresented: onGlass)
+                if rendered { hud.rendered(decodedNs: frame.decodedNs, startedNs: issuedNs) }
                 debugStats.renderReturned(
                     ok: rendered, tookMs: (CACurrentMediaTime() - renderStarted) * 1000)
                 if !rendered {
@@ -2484,6 +2491,7 @@ public final class Stage2Pipeline {
                     rendered = presenter.render(shown.image, into: drawable, onPresented: onGlass)
                 }
                 lastFate = rendered ? "presented" : "failed"
+                if rendered { hud.rendered(decodedNs: shown.decodedNs, startedNs: issuedNs) }
                 latchGate.note(shown: rendered)
                 let renderTook = CACurrentMediaTime() - renderStarted
                 pacer.noteRender(seconds: renderTook)

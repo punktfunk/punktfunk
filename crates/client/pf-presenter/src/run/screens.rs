@@ -251,6 +251,7 @@ impl ScreenWindow {
         let DecodedFrame {
             pts_ns,
             decoded_ns,
+            returned_ns,
             repeat,
             image,
         } = frame;
@@ -274,6 +275,7 @@ impl ScreenWindow {
                 self.held = Some(DecodedFrame {
                     pts_ns,
                     decoded_ns,
+                    returned_ns,
                     repeat,
                     image,
                 })

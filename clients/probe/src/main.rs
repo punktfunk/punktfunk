@@ -2767,6 +2767,7 @@ mod tests {
             pts_ns: 7,
             host_us: 300,
             stages: None,
+            ready_us: None,
         };
         assert!(matches!(
             classify_side_datagram(&q::encode_host_timing_datagram(&t), false),
@@ -2822,11 +2823,13 @@ mod tests {
             pts_ns: 20,
             host_us: 2_000,
             stages: None,
+            ready_us: None,
         });
         split.host_timing(HostTiming {
             pts_ns: 99,
             host_us: 1,
             stages: None,
+            ready_us: None,
         });
         split.host_timing(HostTiming {
             pts_ns: 10,
@@ -2836,6 +2839,7 @@ mod tests {
                 encode_us: 2_000,
                 pace_us: 500,
             }),
+            ready_us: None,
         });
         assert_eq!(split.host_us, [2_000, 9_000]);
         assert_eq!(split.net_us, [4_000, 0], "the network never goes negative");

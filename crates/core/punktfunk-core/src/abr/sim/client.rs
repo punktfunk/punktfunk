@@ -506,6 +506,7 @@ impl Client {
                 encode_us: f.encode_us,
                 pace_us: f.pace_us,
             }),
+            ready_us: None,
         };
         self.close_frame(f, draw, now_ms, rtt_ms);
         self.abr.on_host_timing(&timing);

@@ -833,6 +833,11 @@ pub struct HostTiming {
     /// Decode reads the 13-byte prefix and takes stages only when present — no
     /// capability bit: old client + new host reads the prefix.
     pub stages: Option<HostStages>,
+    /// Sunshine's host processing latency, µs: capture → the encoded AU taken up by the send
+    /// thread, before sealing, error correction and the paced send. `Some(0)` is a repeated
+    /// picture, which carries none, as in Sunshine. `None` from a host that predates it. Sent
+    /// only after `stages`.
+    pub ready_us: Option<u32>,
 }
 
 /// Per-stage split of [`HostTiming::host_us`], all µs from the same capture anchor.
@@ -849,12 +854,15 @@ pub struct HostStages {
 }
 
 const HOST_TIMING_LEN: usize = 1 + 8 + 4;
-/// With [`HostStages`] tail: + 3 × u32 = 25. Older hosts append 4 more bytes; decode skips them.
+/// With [`HostStages`] tail: + 3 × u32 = 25.
 const HOST_TIMING_STAGES_LEN: usize = HOST_TIMING_LEN + 12;
+/// With `ready_us`: 4 reserved zero bytes, then a u32 = 33. Older hosts put a phase hold in
+/// bytes 25..29, so the reserved slot is never read.
+const HOST_TIMING_READY_LEN: usize = HOST_TIMING_STAGES_LEN + 8;
 
-/// Extended form when `stages` is set — an older client parses the prefix and ignores the tail.
+/// Each form is a strict prefix of the next: an older client parses what it knows.
 pub fn encode_host_timing_datagram(t: &HostTiming) -> Vec<u8> {
-    let mut b = Vec::with_capacity(HOST_TIMING_STAGES_LEN);
+    let mut b = Vec::with_capacity(HOST_TIMING_READY_LEN);
     b.push(HOST_TIMING_MAGIC);
     b.extend_from_slice(&t.pts_ns.to_le_bytes());
     b.extend_from_slice(&t.host_us.to_le_bytes());
@@ -862,11 +870,15 @@ pub fn encode_host_timing_datagram(t: &HostTiming) -> Vec<u8> {
         b.extend_from_slice(&s.queue_us.to_le_bytes());
         b.extend_from_slice(&s.encode_us.to_le_bytes());
         b.extend_from_slice(&s.pace_us.to_le_bytes());
+        if let Some(r) = t.ready_us {
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(&r.to_le_bytes());
+        }
     }
     b
 }
 
-/// A 13-byte (legacy) datagram yields `stages: None`.
+/// A 13-byte (legacy) datagram yields `stages: None`; one under 33 bytes, `ready_us: None`.
 pub fn decode_host_timing_datagram(b: &[u8]) -> Option<HostTiming> {
     if b.len() < HOST_TIMING_LEN || b[0] != HOST_TIMING_MAGIC {
         return None;
@@ -876,10 +888,13 @@ pub fn decode_host_timing_datagram(b: &[u8]) -> Option<HostTiming> {
         encode_us: u32::from_le_bytes(b[17..21].try_into().unwrap()),
         pace_us: u32::from_le_bytes(b[21..25].try_into().unwrap()),
     });
+    let ready_us = (b.len() >= HOST_TIMING_READY_LEN)
+        .then(|| u32::from_le_bytes(b[29..33].try_into().unwrap()));
     Some(HostTiming {
         pts_ns: u64::from_le_bytes(b[1..9].try_into().unwrap()),
         host_us: u32::from_le_bytes(b[9..13].try_into().unwrap()),
         stages,
+        ready_us,
     })
 }
 
@@ -1029,6 +1044,7 @@ mod tests {
             pts_ns: 1_751_500_000_123_456_789, // CLOCK_REALTIME-scale capture stamp
             host_us: 4_321,
             stages: None,
+            ready_us: None,
         };
         let d = encode_host_timing_datagram(&t);
         assert_eq!(d[0], HOST_TIMING_MAGIC);
@@ -1071,6 +1087,26 @@ mod tests {
         let mut old = ds.clone();
         old.extend_from_slice(&(-2_750_000i32).to_le_bytes());
         assert_eq!(decode_host_timing_datagram(&old), Some(ts));
+
+        // `ready_us` rides behind a reserved zero slot; anything shorter reads as the stages form.
+        let tr = HostTiming {
+            ready_us: Some(3_900),
+            ..ts
+        };
+        let dr = encode_host_timing_datagram(&tr);
+        assert_eq!(dr.len(), 33);
+        assert_eq!(&dr[..25], &ds[..], "stages form is a strict prefix");
+        assert_eq!(&dr[25..29], &[0; 4], "the old phase slot stays zero");
+        assert_eq!(decode_host_timing_datagram(&dr), Some(tr));
+        for n in 25..dr.len() {
+            assert_eq!(decode_host_timing_datagram(&dr[..n]), Some(ts), "{n} B");
+        }
+        // Unencodable without stages: the prefix cannot place it.
+        let bare = HostTiming {
+            ready_us: Some(1),
+            ..t
+        };
+        assert_eq!(encode_host_timing_datagram(&bare).len(), 13);
     }
 
     /// `[tag][u32 seq][u64 pts][payload]`, written out for the three planes that share it.

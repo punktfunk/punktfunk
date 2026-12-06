@@ -474,8 +474,9 @@ impl StreamState {
         self.store.front().map(|p| p.due_ns.max(0) as u64)
     }
 
-    /// Present one paced frame through its lane. `Ok(true)`: it reached the swapchain.
-    /// Only a lost device is an error; other failures run the lane's [`Rung`] policy.
+    /// Present one paced frame through its lane. `Ok(true)`: it reached the swapchain, and
+    /// entry → return is Moonlight's rendering time. Only a lost device is an error; other
+    /// failures run the lane's [`Rung`] policy.
     pub(super) fn present(
         &mut self,
         presenter: &mut Presenter,
@@ -488,11 +489,13 @@ impl StreamState {
                 DecodedFrame {
                     pts_ns,
                     decoded_ns,
+                    returned_ns,
                     repeat: _,
                     image,
                 },
             due_ns,
         } = paced;
+        let started_ns = session::now_ns();
         let (rung, res) = match image {
             // PyroWave: already on the presenter's device and fence-complete — a
             // present failure has no demote rung; only device loss ends the session.
@@ -600,12 +603,16 @@ impl StreamState {
         };
         match res {
             Ok(Shown::Busy(image, on)) => {
-                self.hold_busy(on, image, pts_ns, decoded_ns, due_ns);
+                self.hold_busy(on, image, (pts_ns, decoded_ns, returned_ns), due_ns);
                 Ok(false)
             }
             Ok(shown) => {
                 let shown = matches!(shown, Shown::Yes);
                 self.health.presented(rung, shown);
+                if let Some(c) = self.connector.as_ref().filter(|_| shown) {
+                    let hud = c.hud();
+                    hud.note_moonlight_render(returned_ns, started_ns, session::now_ns());
+                }
                 Ok(shown)
             }
             // Import/CSC failure is survivable — a hardware streak means this box
@@ -889,15 +896,14 @@ impl PresentHealth {
 }
 
 impl StreamState {
-    /// The presenter found `on` busy for `image`: it goes back for the next pass and the
-    /// pace step's busy row holds the loop's wake. Newest-wins drops it if a fresher frame
-    /// lands meanwhile.
+    /// The presenter found `on` busy for `image`: it goes back, with its `(pts, decoded,
+    /// returned)` stamps, for the next pass and the pace step's busy row holds the loop's
+    /// wake. Newest-wins drops it if a fresher frame lands meanwhile.
     pub(super) fn hold_busy(
         &mut self,
         on: crate::vk::BusyOn,
         image: Option<DecodedImage>,
-        pts_ns: u64,
-        decoded_ns: u64,
+        (pts_ns, decoded_ns, returned_ns): (u64, u64, u64),
         due_ns: i64,
     ) {
         let returned = image.is_some();
@@ -906,6 +912,7 @@ impl StreamState {
                 frame: DecodedFrame {
                     pts_ns,
                     decoded_ns,
+                    returned_ns,
                     // Counted at intake; nothing reads the flag past it.
                     repeat: false,
                     image,

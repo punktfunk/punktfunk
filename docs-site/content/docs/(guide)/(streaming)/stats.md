@@ -5,8 +5,9 @@ description: What every number in the stats overlay means, in the Standard and A
 
 Every client draws the same stats overlay from the same measurements, in one of two views:
 
-- **Standard**, the default, shows the figures Moonlight's overlay shows, measured the same way
-  (averages over the last second), so you can hold the two side by side.
+- **Standard**, the default, shows the figures Moonlight's overlay shows, each measured from and
+  to the same points as in Moonlight and Sunshine (averages over the last second), so you can hold
+  the two side by side. They are kept apart from Advanced's measurements, which stay complete.
 - **Advanced** shows how long a frame takes from capture on the host to your screen, as a median
   and a slow-frame figure, and every stage in between.
 
@@ -47,9 +48,8 @@ lost 0.0% · skipped 0.0% · rtt 0.6 ms
 
 **Compact** is one line: `120 fps · 24.3 Mb/s · decode 2.1 ms`, plus `lost` when frames are lost.
 **Normal** is the four lines above. **Detailed** adds `host min/max`, the parts of `display`
-(`display queue` + `render`, and `compositor` on Linux and Windows) where your device measures
-them, the encoder's `target` bitrate, the `mic` rate while your microphone is on, and the
-`audio buffer`.
+(`display queue` + `render`) where your device measures them, the encoder's `target` bitrate,
+the `mic` rate while your microphone is on, and the `audio buffer`.
 
 Every time is an average over the last second. A figure your device can't measure is left out,
 not shown as zero.
@@ -59,21 +59,22 @@ not shown as zero.
 | `received N fps` | Frames that arrived from the network | Incoming frame rate from network |
 | `decoded N` | Frames the decoder produced | Decoding frame rate |
 | `presented N` | Frames that reached the screen | Rendering frame rate |
-| `Mb/s` | The video you received, without error-correction overhead | (bitrate, where shown) |
-| `host X ms` | Capture to sent, reported by the host for every frame | Host processing latency (average) |
-| `decode X ms` | Received to decoded, on your device | Average decoding time |
-| `display X ms` | Decoded to on screen: the wait for a refresh, drawing, and vsync | Average frame queue delay + average rendering time |
+| `Mb/s` | The video you received, without error-correction overhead | (none) |
+| `host X ms` | Capture to the encoded frame reaching the host's sender, before error correction and sending, as Sunshine measures it. A repeated picture is left out, as in Sunshine | Host processing latency (average) |
+| `decode X ms` | Received to the decoder handing the picture back, on your device. A picture the GPU is still decoding counts toward `display` from there, as in Moonlight | Average decoding time |
+| `display X ms` | The decoder handing the picture back to the client's present call returning: the wait for its turn, and drawing it, a vsync wait included. The system compositor and the refresh after it are left out, as Moonlight leaves them out | Average frame queue delay + average rendering time |
 | `lost N%` | Frames the network lost beyond what error correction could rebuild | Frames dropped by your network connection |
 | `skipped N%` | Frames your device chose not to show because a newer one had arrived | Frames dropped due to network jitter |
 | `rtt X ms` | Round trip of the connection | Average network latency |
 
-Three differences remain, and none makes Punktfunk look better than it is:
+Two differences remain, and neither makes Punktfunk look better than it is:
 
-- Punktfunk's `host` includes the paced send of the frame; Sunshine's stops just before it.
 - Moonlight's headline FPS estimates what the host produced, lost frames included. `received`
   counts what arrived and reports loss separately.
-- On Android, Moonlight measures nothing after the decoder. Punktfunk shows `display`, with the
-  phone's own compositor wait left out.
+- On Android, Moonlight measures nothing after the decoder. Punktfunk shows `display`.
+
+An older host doesn't report Sunshine's measurement. Against one, `host` runs on to the frame's
+last packet sent and includes repeated pictures.
 
 The Advanced headline has no Moonlight counterpart. To hold one against Moonlight, add up
 Moonlight's host processing latency, half its network latency, and its decoding time, frame queue
