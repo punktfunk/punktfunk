@@ -811,9 +811,11 @@ impl LossMode {
             if on {
                 tracing::info!("acked references engaged: the link shows loss");
             } else {
+                // Hundredths: a mean of 1 costs no quality, one of 2 up to a decibel.
+                let mean = self.distance as f64 / self.frames.max(1) as f64;
                 tracing::info!(
                     frames = self.frames,
-                    mean_distance = self.distance.checked_div(self.frames),
+                    mean_distance = %format_args!("{mean:.2}"),
                     "acked references released"
                 );
                 (self.frames, self.distance) = (0, 0);
