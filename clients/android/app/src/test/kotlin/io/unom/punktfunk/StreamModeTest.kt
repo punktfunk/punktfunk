@@ -54,4 +54,81 @@ class StreamModeTest {
         // A panel that lists only 59.94 serves a 60 stream at it.
         assertEquals(1, pickStreamMode(listOf(ntsc60), ntsc60, 60f, null)?.id)
     }
+
+    /** A SHIELD's table, 4K at 59.94 and 60 and 1080p at 60 and 120. The player runs it at 4K59.94. */
+    private val shield = listOf(
+        PanelMode(1, 3840, 2160, 59.94f),
+        PanelMode(2, 3840, 2160, 60f),
+        PanelMode(3, 1920, 1080, 60f),
+        PanelMode(4, 1920, 1080, 120f),
+    )
+
+    private fun tvPin(
+        size: Pair<Int, Int>,
+        hz: Float,
+        seamlessOnly: Boolean = false,
+        modes: List<PanelMode> = shield,
+        playerMode: Int = 1,
+    ) = tvStreamPin(modes, modes.first { it.id == playerMode }, hz, size, seamlessOnly)?.id
+
+    /** The presenter's seed on the SHIELD at [live], from the player's mode id [tvPlayer]. */
+    private fun seed(live: Int, tvPlayer: Int, hz: Float, seamlessOnly: Boolean = false) =
+        streamModeOf(shield, shield.first { it.id == live }, hz, 1920 to 1080, tvPlayer, seamlessOnly)?.id
+
+    @Test
+    fun aTvLeavesItsSizeOnlyForTheStreamsRate() {
+        assertEquals(4, tvPin(1920 to 1080, 120f))
+        // 4K has 60: the frame-rate vote reaches it.
+        assertNull(tvPin(1920 to 1080, 60f))
+        // No mode that covers 4K runs at 120.
+        assertNull(tvPin(3840 to 2160, 120f))
+        // A phone never takes the table's other size for a smaller stream.
+        assertEquals(2, pickStreamMode(shield, shield[0], 120f, 1920 to 1080)?.id)
+    }
+
+    @Test
+    fun belowApi31ATvPinsOnlyWhenItsOwnModeDoesNotFit() {
+        // 1080p60 under a 120 stream: the seamless vote can't reach 1080p120.
+        assertEquals(4, tvPin(1920 to 1080, 120f, seamlessOnly = true, playerMode = 3))
+        // 1080p120 serves a 60 stream at twice its rate.
+        assertNull(tvPin(1920 to 1080, 60f, seamlessOnly = true, playerMode = 4))
+        // 59.94 is within a hertz of a 60 stream.
+        assertNull(tvPin(1920 to 1080, 60f, seamlessOnly = true))
+        assertNull(tvPin(3840 to 2160, 120f, seamlessOnly = true))
+    }
+
+    @Test
+    fun aTvKeepsItsHdrTypes() {
+        val hdr = shield.map { if (it.width == 3840) it.copy(hdr = 3) else it }
+        assertNull(tvPin(1920 to 1080, 120f, modes = hdr))
+    }
+
+    @Test
+    fun theSeedReadsThePlayersModeNotTheLiveOne() {
+        // Back to back: the TV still sits in the last pin, 1080p120, and the player's mode is 4K59.94.
+        assertEquals(4, seed(live = 4, tvPlayer = 1, hz = 120f))
+        assertEquals(2, seed(live = 4, tvPlayer = 1, hz = 60f))
+        // Below API 31 the vote leaves the TV at the player's mode.
+        assertEquals(1, seed(live = 4, tvPlayer = 1, hz = 60f, seamlessOnly = true))
+        assertEquals(4, seed(live = 1, tvPlayer = 4, hz = 60f, seamlessOnly = true))
+        // Off a TV, or an id the table doesn't list: the pick from the live mode.
+        assertEquals(3, seed(live = 4, tvPlayer = 0, hz = 60f))
+        assertEquals(3, seed(live = 4, tvPlayer = 9, hz = 60f))
+    }
+
+    @Test
+    fun aTvDecidesFromThePlayersModeNotTheLastPin() {
+        val pin = TvModePin()
+        val decidedFrom = mutableListOf<Int>()
+        fun next(live: Int, to: Int) = pin.next(live) { decidedFrom += it; to }
+        assertEquals(4, next(live = 1, to = 4))
+        // The next session starts while the TV still sits in pin 4, and pins nothing.
+        assertEquals(0, next(live = 4, to = 0))
+        // The TV still sits in pin 4: the player's mode holds.
+        next(live = 4, to = 0)
+        // The TV has left the pin: the live mode is the player's.
+        next(live = 2, to = 0)
+        assertEquals(listOf(1, 1, 1, 2), decidedFrom)
+        assertEquals(2, pin.playerMode)
+    }
 }
