@@ -15,12 +15,13 @@ import androidx.core.content.ContextCompat
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Shortcuts
+import io.unom.punktfunk.kit.VideoDecoders
 import io.unom.punktfunk.kit.VideoFit
 import kotlin.math.roundToInt
 
 /**
  * User-tunable stream settings, persisted in `SharedPreferences`. A `0` resolution/refresh means
- * "native display mode" (resolved at connect time from [nativeDisplayMode]); `0` bitrate means the
+ * "native display mode" (resolved at connect time by [effectiveMode]); `0` bitrate means the
  * host's default. [compositor]/[gamepad] are the `CompositorPref`/`GamepadPref` wire bytes the host
  * understands (0 = Auto). Mirrors the Linux/Apple clients' settings.
  */
@@ -537,9 +538,9 @@ fun panelScreens(context: Context): Pair<Pair<Int, Int>, Pair<Int, Int>> {
 
 /**
  * Sentinel [Settings.width]/[Settings.height] meaning "the native mode, narrowed so the picture
- * clears the display cutout" — resolved at connect by [safeDisplayMode], exactly as `0` is resolved
- * by [nativeDisplayMode]. Negative, so it can never collide with a real size; distinct from the
- * UI's `-1` "Custom…" sentinel.
+ * clears the display cutout" — resolved at connect from [safeDisplayMode], exactly as `0` is from
+ * [nativeDisplayMode] ([effectiveMode]). Negative, so it can never collide with a real size;
+ * distinct from the UI's `-1` "Custom…" sentinel.
  */
 const val SAFE_AREA_MODE = -2
 
@@ -762,19 +763,31 @@ fun pictureSizeMm(context: Context, mode: Pair<Int, Int>, fit: String, secondScr
  * Resolve [Settings] (with its `0`=native and [SAFE_AREA_MODE] placeholders) to the concrete mode to
  * request. The safe-area sentinel is checked first because it resolves BOTH axes together — it is one
  * mode, not an independent width and height, and mixing half of it with a native height would ask
- * for a size neither sentinel means. [spanned] is the pair's kept layout unless the stream knows
- * a live one; with [secondScreen] off the pair does not exist and this screen's mode stands.
+ * for a size neither sentinel means. Either sentinel's size stays within the video decoder
+ * ([decodable]). [spanned] is the pair's kept layout unless the stream knows a live one; with
+ * [secondScreen] off the pair does not exist and this screen's mode stands.
  */
 fun Settings.effectiveMode(context: Context, spanned: Boolean = pictureSpanned(context)): Triple<Int, Int, Int> {
-    val base = if (width == SAFE_AREA_MODE && height == SAFE_AREA_MODE) {
-        safeDisplayMode(context, spanned, secondScreen)
-    } else {
-        nativeDisplayMode(context, spanned, secondScreen)
-    }
+    val base = decodable(
+        if (width == SAFE_AREA_MODE && height == SAFE_AREA_MODE) {
+            safeDisplayMode(context, spanned, secondScreen)
+        } else {
+            nativeDisplayMode(context, spanned, secondScreen)
+        },
+    )
     val w = if (width > 0) width else base.first
     val h = if (height > 0) height else base.second
     val hz = if (hz > 0) hz else base.third
     return Triple(w, h, hz)
+}
+
+/**
+ * [mode], shrunk if needed to the largest size of its shape this device's hardware decoders take
+ * ([VideoDecoders.decodableSize]); never larger, rate kept.
+ */
+fun Settings.decodable(mode: Triple<Int, Int, Int>): Triple<Int, Int, Int> {
+    val (w, h) = VideoDecoders.decodableSize(preferredCodec(), mode.first, mode.second)
+    return Triple(w, h, mode.third)
 }
 
 /**

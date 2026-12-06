@@ -25,7 +25,8 @@ data class DecodeCaps(val codecBits: Int, val tenBit: Boolean)
 
 /**
  * One decoder for one MIME, as the probe reads it. [hardware] is `isHardwareAccelerated`, which
- * only API 29+ has; [fits] says it takes the asked size and rate.
+ * only API 29+ has; [fits] says it takes the asked size and rate; [takes] says whether it takes a
+ * width × height, null when it declares no video limits.
  */
 internal data class DecoderFacts(
     val name: String,
@@ -37,6 +38,7 @@ internal data class DecoderFacts(
     val secureRequired: Boolean = false,
     /** `FEATURE_PartialFrame`; null when the codec couldn't say. */
     val partialFrame: Boolean? = false,
+    val takes: ((Int, Int) -> Boolean)? = null,
 )
 
 /**
@@ -101,6 +103,26 @@ object VideoDecoders {
             .getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
             .invoke(null, "ro.vendor.api_level", 0) as Int
     }.getOrDefault(0)
+
+    /**
+     * [width]×[height], shrunk if needed to the largest size of its shape a hardware decoder takes
+     * ([decodableSize]), for the codec [preferred] names as a `quic::CODEC_*` bit, 0 for
+     * Automatic. Never larger; unchanged when no decoder is listed, or for PyroWave on a GPU that
+     * decodes it.
+     */
+    fun decodableSize(preferred: Int, width: Int, height: Int): Pair<Int, Int> =
+        decodableSize(sizeLimits, Build.VERSION.SDK_INT, preferred, ::pyrowaveCapable, width, height)
+
+    /** Reads [decodableSize]'s decoders now. Call it off the main thread, before composition asks. */
+    fun readSizeLimits() {
+        sizeLimits
+    }
+
+    /** Every listed decoder's facts with their [DecoderFacts.takes]; the list never changes. */
+    private val sizeLimits: List<DecoderFacts> by lazy {
+        val infos = codecInfos() ?: return@lazy emptyList()
+        MIMES.flatMap { mime -> decoders(infos, mime).map { (info, caps) -> facts(info, caps, mime, null, false) } }
+    }
 
     /** [DecoderSnapshot.partialFrameCapable] with no mode in hand. */
     fun partialFrameCapable(): Boolean = snapshot().partialFrameCapable
@@ -238,7 +260,14 @@ object VideoDecoders {
         partialFrame = runCatching {
             caps.isFeatureSupported(CodecCapabilities.FEATURE_PartialFrame)
         }.getOrNull(),
+        // Checked at the coded size, each side rounded up to the decoder's alignment.
+        takes = caps.videoCapabilities?.let { v ->
+            { w: Int, h: Int -> v.isSizeSupported(alignUp(w, v.widthAlignment), alignUp(h, v.heightAlignment)) }
+        },
     )
+
+    private fun alignUp(side: Int, alignment: Int) =
+        if (alignment > 1) (side + alignment - 1) / alignment * alignment else side
 
     /**
      * Whether [caps] decodes [need]'s size at its rate: the performance points where listed and
@@ -424,6 +453,44 @@ internal fun codecCaps(decoders: List<DecoderFacts>, tenBit: Boolean, api: Int):
     }
     val deep = if (tenBit) bits(true) else 0
     return if (deep != 0) DecodeCaps(1 or deep, true) else DecodeCaps(1 or bits(false), false)
+}
+
+/**
+ * [width]×[height], shrunk if needed to the largest size of its shape that a usable hardware
+ * decoder among [decoders] takes. [preferred] (a `quic::CODEC_*` bit) narrows them to that codec's
+ * decoders when this device has one; without one the host sends another codec, so all count.
+ * PyroWave (8) keeps the size while [pyrowave] says the GPU decodes it. Unchanged when no decoder
+ * is listed or none takes even a small size.
+ */
+internal fun decodableSize(
+    decoders: List<DecoderFacts>,
+    api: Int,
+    preferred: Int,
+    pyrowave: () -> Boolean,
+    width: Int,
+    height: Int,
+): Pair<Int, Int> {
+    if (preferred == 8 && pyrowave()) return width to height
+    val hardware = decoders.filter { it.usable() && it.isHardware(api) && it.takes != null }
+    val mime = mapOf(1 to "video/avc", 2 to "video/hevc", 4 to "video/av01")[preferred]
+    val limits = hardware.filter { it.mime == mime }.ifEmpty { hardware }.mapNotNull { it.takes }
+    if (limits.isEmpty()) return width to height
+    return largestFit(width, height) { w, h -> limits.any { it(w, h) } }
+}
+
+/**
+ * [width]×[height] when [fits] takes it, else the widest smaller size of its shape that does:
+ * even sides, the height following the width. The size itself when nothing fits.
+ */
+internal fun largestFit(width: Int, height: Int, fits: (Int, Int) -> Boolean): Pair<Int, Int> {
+    if (width <= 0 || height <= 0 || fits(width, height)) return width to height
+    var w = width / 2 * 2
+    while (w >= 2) {
+        val h = (w.toLong() * height / width).toInt() / 2 * 2
+        if (h >= 2 && fits(w, h)) return w to h
+        w -= 2
+    }
+    return width to height
 }
 
 /**

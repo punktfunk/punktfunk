@@ -8,7 +8,8 @@ import org.junit.Test
 /**
  * Pins [codecCaps], the rule behind the Hello's codec bits and 10-bit asks: a codec counts only
  * with a hardware decoder that fits the mode and, with 10-bit asked, decodes Main10. Also the
- * [DecoderSnapshot] a connect reads them and its flags from, and the stream's [sizeNoticeDue].
+ * [DecoderSnapshot] a connect reads them and its flags from, the stream's [sizeNoticeDue], and
+ * the [decodableSize] Native stays within.
  * Run: `./gradlew :kit:testDebugUnitTest -PskipRustBuild`.
  */
 class DecoderProbeTest {
@@ -139,5 +140,67 @@ class DecoderProbeTest {
         assertEquals(DecodeCaps(1, false), none.decode)
         assertFalse(none.multiSliceTolerant || none.partialFrameCapable || none.showsFullRangeAsStudio)
         assertEquals("codec list unavailable", none.capsReport())
+    }
+
+    /** Snapdragon 695 (`media_codecs_blair.xml`): 1920 a side, 1920×1088 of macroblocks. */
+    private val sd695 = { w: Int, h: Int -> w <= 1920 && h <= 1920 && ((w + 15) / 16) * ((h + 15) / 16) <= 8160 }
+    private val uhd = { w: Int, h: Int -> w <= 4096 && h <= 2176 }
+    private val avc = "video/avc"
+    private val noPyrowave = { false }
+
+    private fun hw(name: String, mime: String, takes: (Int, Int) -> Boolean) =
+        DecoderFacts(name, mime, hardware = true, takes = takes)
+
+    @Test
+    fun nativeShrinksToTheLargestSizeOfItsShapeTheDecoderTakes() {
+        val phone = listOf(hw("c2.qti.avc.decoder", avc, sd695), hw("c2.qti.hevc.decoder", hevc, sd695))
+        assertEquals(1920 to 864, decodableSize(phone, 34, 0, noPyrowave, 2400, 1080))
+        // A size the decoder takes stays, and so does an odd one.
+        assertEquals(1920 to 1080, decodableSize(phone, 34, 0, noPyrowave, 1920, 1080))
+        assertEquals(1600 to 721, decodableSize(phone, 34, 0, noPyrowave, 1600, 721))
+        // Two screens stacked: a square-ish picture, the shape kept with even sides.
+        assertEquals(1512 to 1360, decodableSize(phone, 34, 0, noPyrowave, 2400, 2160))
+    }
+
+    @Test
+    fun onlyAUsableHardwareDecoderSetsTheSize() {
+        val decoders = listOf(
+            hw("c2.qti.hevc.decoder", hevc, sd695),
+            DecoderFacts("c2.android.hevc.decoder", hevc, hardware = false, takes = uhd),
+            DecoderFacts("OMX.vendor.hevc.decoder.sw", hevc, hardware = false, takes = uhd),
+            hw("c2.qti.hevc.decoder.secure", hevc, uhd),
+            DecoderFacts("c2.vendor.hevc.decoder", hevc, hardware = true, secureRequired = true, takes = uhd),
+        )
+        assertEquals(1920 to 864, decodableSize(decoders, 34, 0, noPyrowave, 2400, 1080))
+        // No usable hardware decoder with limits, or one that takes nothing: the size stands and
+        // the notice speaks.
+        assertEquals(2400 to 1080, decodableSize(decoders.drop(1), 34, 0, noPyrowave, 2400, 1080))
+        assertEquals(2400 to 1080, decodableSize(emptyList(), 34, 0, noPyrowave, 2400, 1080))
+        val unlimited = listOf(DecoderFacts("c2.x", hevc, hardware = true))
+        assertEquals(2400 to 1080, decodableSize(unlimited, 34, 0, noPyrowave, 2400, 1080))
+        assertEquals(2400 to 1080, decodableSize(listOf(hw("c2.x", hevc) { _, _ -> false }), 34, 0, noPyrowave, 2400, 1080))
+    }
+
+    @Test
+    fun aPreferredCodecNarrowsTheDecodersOnlyWhenThisDeviceHasIt() {
+        val tv = listOf(hw("c2.amlogic.avc.decoder", avc, sd695), hw("c2.amlogic.hevc.decoder", hevc, uhd))
+        // Automatic: the largest any codec takes, since the host picks among what fits.
+        assertEquals(3840 to 2160, decodableSize(tv, 34, 0, noPyrowave, 3840, 2160))
+        assertEquals(1920 to 1080, decodableSize(tv, 34, 1, noPyrowave, 3840, 2160))
+        assertEquals(3840 to 2160, decodableSize(tv, 34, 2, noPyrowave, 3840, 2160))
+        // No AV1 decoder here, or one with no limits: the host falls back, so every codec's count.
+        assertEquals(3840 to 2160, decodableSize(tv, 34, 4, noPyrowave, 3840, 2160))
+        val av1Unlimited = tv.take(1) + DecoderFacts("c2.amlogic.av1.decoder", av1, hardware = true)
+        assertEquals(1920 to 1080, decodableSize(av1Unlimited, 34, 4, noPyrowave, 3840, 2160))
+        // PyroWave decodes on the GPU; without one that does, the host falls back too.
+        assertEquals(2400 to 1080, decodableSize(tv.take(1), 34, 8, { true }, 2400, 1080))
+        assertEquals(1920 to 864, decodableSize(tv.take(1), 34, 8, noPyrowave, 2400, 1080))
+    }
+
+    @Test
+    fun largestFitKeepsEvenSidesAndGivesUpUnchanged() {
+        assertEquals(1280 to 576, largestFit(2400, 1080) { w, _ -> w <= 1281 })
+        assertEquals(2400 to 1080, largestFit(2400, 1080) { _, _ -> false })
+        assertEquals(0 to 0, largestFit(0, 0) { _, _ -> false })
     }
 }
