@@ -39,7 +39,22 @@ export interface PairedRow {
 	lastSeenUnix?: number | null;
 	/** The OS the device last said it runs (`macos`, `web`), native rows only. */
 	platform?: string | null;
+	/** The id of the key a browser last proved itself with: `p256`, `p384` or `mldsa87`. */
+	keyAlgorithm?: string | null;
 }
+
+/** Standard names, written as the standards write them; not messages. */
+const KEY_ALGORITHMS: Record<string, string> = {
+	p256: "P-256",
+	p384: "P-384",
+	mldsa87: "ML-DSA-87",
+};
+
+/** The name of a key algorithm id; `undefined` for one this console does not know. */
+export const keyAlgorithmName = (
+	id: string | null | undefined,
+): string | undefined =>
+	id && Object.hasOwn(KEY_ALGORITHMS, id) ? KEY_ALGORITHMS[id] : undefined;
 
 /** Whether the host reported access fields for this row (⇒ the chip and editor exist). */
 export const hasAccess = (r: PairedRow): boolean =>
@@ -63,6 +78,7 @@ export function pairedRows(
 				untilDisconnect: c.until_disconnect,
 				lastSeenUnix: c.last_seen_unix,
 				platform: c.platform,
+				keyAlgorithm: c.key_algorithm,
 			}),
 		),
 		...(moonlight ?? []).map(

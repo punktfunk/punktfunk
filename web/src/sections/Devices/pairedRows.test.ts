@@ -6,6 +6,7 @@ import {
 	deviceName,
 	hasAccess,
 	isStreaming,
+	keyAlgorithmName,
 	type PairedRow,
 	pairedListView,
 	pairedRows,
@@ -78,6 +79,21 @@ test("a Moonlight name is its label, else its certificate subject, else empty", 
 	expect(name({})).toBe("");
 	// pins current behaviour: an empty label does not fall back to the subject.
 	expect(name({ label: "", subject: "CN=x" })).toBe("");
+});
+
+test("a browser's key algorithm is carried as an id and named as the standard writes it", () => {
+	const [row] = pairedRows(
+		[native({ platform: "web", key_algorithm: "p384" })],
+		[],
+	);
+	expect(row?.keyAlgorithm).toBe("p384");
+	expect(keyAlgorithmName("p256")).toBe("P-256");
+	expect(keyAlgorithmName(row?.keyAlgorithm)).toBe("P-384");
+	expect(keyAlgorithmName("mldsa87")).toBe("ML-DSA-87");
+	// An id a newer host sends, and one that names Object's own keys, show nothing.
+	expect(keyAlgorithmName("slhdsa")).toBeUndefined();
+	expect(keyAlgorithmName("constructor")).toBeUndefined();
+	expect(keyAlgorithmName(undefined)).toBeUndefined();
 });
 
 test("a list that has not loaded contributes no rows", () => {
