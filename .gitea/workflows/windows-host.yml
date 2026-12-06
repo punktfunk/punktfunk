@@ -845,6 +845,9 @@ jobs:
         env:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           UPDATE_MANIFEST_KEY: ${{ secrets.UPDATE_MANIFEST_KEY }}
+          # Post-quantum signers. Unset signs Ed25519 alone; set needs OpenSSL 3.5+ on the runner.
+          UPDATE_MANIFEST_MLDSA65_KEY: ${{ secrets.UPDATE_MANIFEST_MLDSA65_KEY }}
+          UPDATE_MANIFEST_SLHDSA256S_KEY: ${{ secrets.UPDATE_MANIFEST_SLHDSA256S_KEY }}
         run: |
           set -euo pipefail
           # Same derivation as the package job: canary = <next-minor base>'s major.minor + run#.
