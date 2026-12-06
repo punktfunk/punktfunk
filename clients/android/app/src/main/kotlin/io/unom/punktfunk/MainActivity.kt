@@ -118,10 +118,15 @@ class MainActivity : FragmentActivity() {
         syncKeyCapture()
     }
 
-    /** The key-filtering service forwards to this window only while a stream has focus. */
+    /** The key-filtering service forwards to this window only while a stream has focus. Losing the
+     *  stream or the focus stops the key repeat and drops the record of a taken Back key
+     *  ([takenBack]), whose UP may never come. */
     private fun syncKeyCapture() {
         val focused = streamHandle != 0L && hasWindowFocus()
-        if (!focused) cancelKeyRepeat()
+        if (!focused) {
+            cancelKeyRepeat()
+            takenBack.clear()
+        }
         KeyCaptureService.stream = if (focused) ::streamKey else null
     }
 
@@ -201,6 +206,9 @@ class MainActivity : FragmentActivity() {
      * overrides below route every SOURCE_MOUSE event here while streaming. Null while not streaming.
      */
     var mouseForwarder: MouseForwarder? = null
+
+    /** The Back keys [streamKey] took and the mouse Back edges, which the ring's BackHandler skips. */
+    val takenBack = TakenBack()
 
     /**
      * The quick-action ring's claim on the keyboard/remote — non-null exactly while the ring is up
@@ -811,11 +819,25 @@ class MainActivity : FragmentActivity() {
     /**
      * A key while streaming: true = ours (forwarded, claimed by the mouse/pad/ring, or swallowed),
      * false = the system's. Asked twice on a false answer — by the capture view before the IME
-     * sees a hardware key, then by [dispatchKeyEvent] — so no false path has a side effect.
+     * sees a hardware key, then by [dispatchKeyEvent] — and a false answer changes nothing the
+     * second ask reads, so both answer alike.
+     *
+     * A keyboard's Esc that the key layout names Back ([isEscAsBack]) goes on as Esc, so every
+     * step below sees an ordinary Esc. A Back press whose first DOWN is ours stays ours until its
+     * UP ([takenBack]): on Android 16 the ring's BackHandler sees the system Back that key raises
+     * first, and skips it. From Android 17 only [KeyCaptureService] brings a Back key here.
      */
-    fun streamKey(event: KeyEvent): Boolean {
+    fun streamKey(raw: KeyEvent): Boolean {
         val handle = streamHandle
-        if (handle != 0L) {
+        if (handle == 0L) return false
+        val escAsBack = raw.keyCode == KeyEvent.KEYCODE_BACK && isEscAsBack(
+            raw.keyCode, raw.scanCode, raw.flags and KeyEvent.FLAG_FALLBACK != 0, fromPad(raw), isTv,
+        )
+        val event = if (!escAsBack) raw else KeyEvent(
+            raw.downTime, raw.eventTime, raw.action, KeyEvent.KEYCODE_ESCAPE, raw.repeatCount,
+            raw.metaState, raw.deviceId, raw.scanCode, raw.flags, raw.source,
+        )
+        val taken = run {
             // A mouse's side buttons, when they arrive key-shaped, are X1/X2 — not the ring.
             // Resolved before the gamepad and remote-pointer hooks so neither can claim them as
             // its own BACK; [mouseSideButton] answers null for a pad's and a TV remote's.
@@ -825,7 +847,7 @@ class MainActivity : FragmentActivity() {
                         if (event.repeatCount == 0) mouseForwarder?.sideButtonKey(back, true)
                     KeyEvent.ACTION_UP -> mouseForwarder?.sideButtonKey(back, false)
                 }
-                return true
+                return@run true
             }
             // Gamepad buttons (incl. DPAD only when truly from a gamepad — else KEYCODE_DPAD_* are
             // keyboard arrows and belong to the VK path below — and BACK, which is how a pad with
@@ -835,14 +857,15 @@ class MainActivity : FragmentActivity() {
                 val key = Gamepad.padKeyCode(event)
                 val bit = Gamepad.padButtonBit(key, event.flags)
                 // A pad with no trigger axis sends its triggers as L2/R2 keys.
-                if (bit == 0 && gamepadRouter?.onTriggerKey(event, key) == true) return true
+                if (bit == 0 && gamepadRouter?.onTriggerKey(event, key) == true) return@run true
                 // The router forwards the bit on this device's own wire pad index, or declines a
                 // device that is no pad yet (a remote's D-pad), which then goes on as a key.
-                if (bit != 0 && gamepadRouter?.onButton(event, bit) == true) return true
+                if (bit != 0 && gamepadRouter?.onButton(event, bit) == true) return@run true
             }
-            return shortcutKey(event, handle)
+            shortcutKey(event, handle)
         }
-        return false
+        if (raw.keyCode != KeyEvent.KEYCODE_BACK) return taken
+        return takenBack.key(raw.action == KeyEvent.ACTION_DOWN, raw.repeatCount, taken)
     }
 
     /**
