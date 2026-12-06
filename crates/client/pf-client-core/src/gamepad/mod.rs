@@ -27,6 +27,8 @@ use punktfunk_core::input::gamepad as wire;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
 use worker::{run, Worker};
 
 /// A shortcut a forwarded pad fired: the pad's wire index, the action and its phase.
@@ -166,7 +168,8 @@ impl GamepadService {
 
     /// Caller-pumped variant: SDL grants one thread the event queue, so the session
     /// binary (video+events on its main thread) cannot use [`start`]. Feed every event
-    /// to [`GamepadPump::handle_event`] and [`GamepadPump::tick`] once per loop.
+    /// to [`GamepadPump::handle_event`] and [`GamepadPump::tick`] once per loop. On Linux
+    /// the worker still runs on a thread of its own ([`PadThread`]).
     ///
     /// The pump idles until [`GamepadPump::bind`] hands it the subsystem. What the service
     /// is told before then waits for the first tick after it.
@@ -189,9 +192,11 @@ impl GamepadService {
                 shortcut_rx,
             },
             GamepadPump {
+                #[cfg(target_os = "linux")]
+                pads: None,
                 worker: None,
                 seed: Some(seed),
-                ctl_rx,
+                ctl_rx: Some(ctl_rx),
             },
         )
     }
@@ -351,13 +356,107 @@ impl GamepadService {
     }
 }
 
+/// A pumped service's worker on a thread of its own. Left to SDL, the joystick update runs
+/// inside every event pump of the caller's thread, a millisecond apart while a pad is open,
+/// and a driver may block in it: the Steam Deck's feeds its lizard-mode watchdog with three
+/// feature reports, 8 ms in all. The caller's thread presents the video.
+///
+/// So the update leaves SDL's pump for this thread, and with it everything the worker asks
+/// of a pad: SDL holds its joystick lock through an update, and a caller reading a pad
+/// then would wait as long. The caller's event wait blocks until an event or its timeout.
+/// Pad events still land in the caller's queue; [`GamepadPump::handle_event`] hands them on.
+#[cfg(target_os = "linux")]
+struct PadThread {
+    tx: Sender<PadMsg>,
+    thread: std::thread::JoinHandle<(Parked, Receiver<Ctl>)>,
+}
+
+#[cfg(target_os = "linux")]
+enum PadMsg {
+    Event(sdl3::event::Event),
+    Stop,
+}
+
+/// The worker between threads: built on the caller's, run on the pad thread, handed back.
+#[cfg(target_os = "linux")]
+struct Parked(Worker);
+
+// SAFETY: SDL's joystick API is thread-safe behind its own lock, the sdl3 handles the worker
+// holds are counted atomically, and one thread at a time owns the worker.
+#[cfg(target_os = "linux")]
+unsafe impl Send for Parked {}
+
+#[cfg(target_os = "linux")]
+impl PadThread {
+    const AUTO_UPDATE: &'static str = "SDL_AUTO_UPDATE_JOYSTICKS";
+
+    /// `None`: the thread did not start, and the worker is lost with it.
+    fn start(worker: Worker, ctl: Receiver<Ctl>) -> Option<PadThread> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let parked = Parked(worker);
+        let thread = std::thread::Builder::new()
+            .name("pf-pads".into())
+            .spawn(move || Self::run(parked, ctl, &rx))
+            .map_err(|e| tracing::warn!(error = %e, "pad thread did not start — pads disabled"))
+            .ok()?;
+        sdl3::hint::set(Self::AUTO_UPDATE, "0");
+        Some(PadThread { tx, thread })
+    }
+
+    fn run(
+        mut parked: Parked,
+        ctl: Receiver<Ctl>,
+        rx: &Receiver<PadMsg>,
+    ) -> (Parked, Receiver<Ctl>) {
+        crate::audio_rt::boost_and_log("pads");
+        let w = &mut parked.0;
+        'run: loop {
+            // A millisecond with a pad open, as SDL's pump updated. Closed, only hotplug
+            // and the control queue are due.
+            let nap = Duration::from_millis(if w.has_open_pad() { 1 } else { 30 });
+            let mut next = match rx.recv_timeout(nap) {
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 'run,
+                first => first.ok(),
+            };
+            while let Some(msg) = next {
+                match msg {
+                    PadMsg::Event(event) => w.handle_event(event),
+                    PadMsg::Stop => break 'run,
+                }
+                next = rx.try_recv().ok();
+            }
+            // SAFETY: callable from any thread by SDL's contract; the worker holds the
+            // subsystem.
+            unsafe { sdl3::sys::joystick::SDL_UpdateJoysticks() };
+            let _ = w.drain_ctl(&ctl);
+            w.shortcut_poll();
+            w.menu_poll();
+            w.battery_poll();
+            w.render_feedback();
+        }
+        w.close_all_slots();
+        (parked, ctl)
+    }
+
+    /// Stop the thread, every slot closed, and take back what it held. `None`: it panicked.
+    fn stop(self) -> Option<(Worker, Receiver<Ctl>)> {
+        let _ = self.tx.send(PadMsg::Stop);
+        let held = self.thread.join().ok();
+        sdl3::hint::set(Self::AUTO_UPDATE, "1");
+        held.map(|(parked, ctl)| (parked.0, ctl))
+    }
+}
+
 /// Caller-pumped half of [`GamepadService::pumped`]: events plus a periodic tick, each a
 /// no-op until [`Self::bind`].
 pub struct GamepadPump {
+    /// Holds the worker and the control queue while it runs.
+    #[cfg(target_os = "linux")]
+    pads: Option<PadThread>,
     worker: Option<Worker>,
     /// Builds the worker at [`Self::bind`].
     seed: Option<Box<dyn FnOnce(sdl3::GamepadSubsystem) -> Worker>>,
-    ctl_rx: Receiver<Ctl>,
+    ctl_rx: Option<Receiver<Ctl>>,
 }
 
 impl GamepadPump {
@@ -367,21 +466,35 @@ impl GamepadPump {
     pub fn bind(&mut self, subsystem: sdl3::GamepadSubsystem) {
         if let Some(seed) = self.seed.take() {
             set_valve_hidapi(false);
-            self.worker = Some(seed(subsystem));
+            let worker = seed(subsystem);
+            #[cfg(target_os = "linux")]
+            if let Some(ctl) = self.ctl_rx.take() {
+                self.pads = PadThread::start(worker, ctl);
+                return;
+            }
+            self.worker = Some(worker);
         }
     }
 
     pub fn handle_event(&mut self, event: sdl3::event::Event) {
+        #[cfg(target_os = "linux")]
+        if let Some(pads) = &self.pads {
+            let _ = pads.tx.send(PadMsg::Event(event));
+            return;
+        }
         if let Some(w) = &mut self.worker {
             w.handle_event(event);
         }
     }
 
     /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, rumble/HID. ≲30 ms keeps
-    /// shortcut holds and haptics inside the threaded worker's tolerances.
+    /// shortcut holds and haptics inside the threaded worker's tolerances. Nothing while
+    /// the pad thread holds the worker: it does this work itself.
     pub fn tick(&mut self) {
-        let Some(w) = &mut self.worker else { return };
-        let _ = w.drain_ctl(&self.ctl_rx);
+        let (Some(w), Some(ctl)) = (&mut self.worker, &self.ctl_rx) else {
+            return;
+        };
+        let _ = w.drain_ctl(ctl);
         w.shortcut_poll();
         w.menu_poll();
         w.battery_poll();
@@ -393,6 +506,12 @@ impl GamepadPump {
     /// that silences them. Closes directly rather than draining ctl: this also runs from
     /// `Drop`, and `drain_ctl` would `unwrap` a poisoned lock during unwind.
     pub fn shutdown(&mut self) {
+        // The worker comes back to drop on this thread, where SDL was started.
+        #[cfg(target_os = "linux")]
+        if let Some((worker, ctl)) = self.pads.take().and_then(PadThread::stop) {
+            self.worker = Some(worker);
+            self.ctl_rx = Some(ctl);
+        }
         if let Some(w) = &mut self.worker {
             w.close_all_slots();
         }
@@ -427,7 +546,7 @@ mod tests {
             GamepadPref::Auto
         };
         assert_eq!(service.auto_pref(), no_pad);
-        let queued: Vec<Ctl> = pump.ctl_rx.try_iter().collect();
+        let queued: Vec<Ctl> = pump.ctl_rx.iter().flat_map(|rx| rx.try_iter()).collect();
         assert!(matches!(
             queued[..],
             [Ctl::KindOverride(GamepadPref::Auto), Ctl::Forwarding(false)]

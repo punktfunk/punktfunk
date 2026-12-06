@@ -1295,6 +1295,12 @@ impl Worker {
         }
     }
 
+    /// A forwarded slot or a menu pad holds a device open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_open_pad(&self) -> bool {
+        !self.slots.is_empty() || !self.menu_open.is_empty()
+    }
+
     /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
     pub(super) fn battery_poll(&mut self) {
         // The UI shows one level, for the pad it calls active; with several open that is the
