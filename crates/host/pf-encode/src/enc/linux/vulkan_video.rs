@@ -2762,7 +2762,8 @@ impl Encoder for VulkanVideoEncoder {
             }
             // No anchor, but a wave heals without one: frame-build starts it from this arm.
             // `true` keeps the caller on its RFI bookkeeping instead of the keyframe path.
-            None if self.intra_refresh.is_some() => {
+            // A client no wave heals needs the keyframe, and the caller decides when.
+            None if self.intra_refresh.is_some() && self.wave_heals => {
                 self.pending_loss = Some(first_frame);
                 true
             }

@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 80
+#define PUNKTFUNK_ABI_VERSION 81
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4338,6 +4338,16 @@ PunktfunkStatus punktfunk_connection_recovery_reset(const PunktfunkConnection *c
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// Whether an intra-refresh wave heals the decoder in use; `true` until told otherwise.
+// `false` for a decoder the embedder keeps a wave's pictures off: the host then answers a
+// loss it cannot anchor with a keyframe. Say it for each decoder opened.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_set_wave_heals(const PunktfunkConnection *c, bool heals);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Unrecoverable reassembler drops. For a client that reports through
 // `punktfunk_connection_recovery_*` the core watches it: a climb past a gap's credit
 // freezes and asks for a keyframe. Writes 0 on NULL.
@@ -4604,8 +4614,9 @@ uint64_t punktfunk_library_watch_cursor(const PunktfunkLibraryWatch *w);
 void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
-// Create an HEVC reference concealer for one elementary stream (IDR first). Free with
-// [`punktfunk_h265_concealer_free`]. Never returns NULL.
+// Create an HEVC reference concealer for one elementary stream (IDR first), for
+// VideoToolbox: a picture that lists an absent picture no list reaches passes as it came.
+// Free with [`punktfunk_h265_concealer_free`]. Never returns NULL.
 PunktfunkH265Concealer *punktfunk_h265_concealer_new(void);
 
 // Free a concealer created by [`punktfunk_h265_concealer_new`]. NULL is a no-op.

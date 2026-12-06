@@ -86,6 +86,9 @@ pub(crate) trait Rung {
     fn decode_order(&self) -> u64 {
         0
     }
+
+    /// Frames were lost ahead of the next AU. Only PyroWave keeps state a gap confuses.
+    fn lost_before(&mut self) {}
 }
 
 impl Rung for NativeVulkanDecoder {
@@ -260,6 +263,10 @@ impl Rung for crate::video_pyrowave::PyroWaveDecoder {
 
     fn au_memory(&self) -> Option<Arc<dyn AuMemory>> {
         Self::au_memory(self)
+    }
+
+    fn lost_before(&mut self) {
+        Self::lost_before(self);
     }
 }
 

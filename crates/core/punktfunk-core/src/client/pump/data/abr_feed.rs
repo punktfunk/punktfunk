@@ -228,7 +228,7 @@ impl DataPump {
                         abr.on_request_dropped(kbps);
                     }
                 }
-                Action::Keyframe => self.shared.ask_keyframe(),
+                Action::Keyframe => self.shared.ask_keyframe(None),
                 Action::Probe {
                     target_kbps,
                     duration_ms,

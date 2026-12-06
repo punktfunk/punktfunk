@@ -325,6 +325,24 @@ pub unsafe extern "C" fn punktfunk_connection_recovery_reset(
     })
 }
 
+/// Whether an intra-refresh wave heals the decoder in use; `true` until told otherwise.
+/// `false` for a decoder the embedder keeps a wave's pictures off: the host then answers a
+/// loss it cannot anchor with a keyframe. Say it for each decoder opened.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_set_wave_heals(
+    c: *const PunktfunkConnection,
+    heals: bool,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        c.inner.set_wave_heals(heals);
+        PunktfunkStatus::Ok
+    })
+}
+
 /// Unrecoverable reassembler drops. For a client that reports through
 /// `punktfunk_connection_recovery_*` the core watches it: a climb past a gap's credit
 /// freezes and asks for a keyframe. Writes 0 on NULL.

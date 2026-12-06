@@ -1,10 +1,10 @@
 // HEVC reference concealment for VideoToolbox (`punktfunk_h265_concealer_*`, ABI v29).
 //
-// VideoToolbox reads the reference picture set itself, and one current entry it does not hold
-// puts the session into an error state that refuses every later non-IDR access unit, the RFI
-// anchor and every intra-refresh wave frame included. The core's concealer mirrors the
-// decoder's DPB and, when an AU names a lost picture as current, rewrites its slice headers so
-// a present picture stands in. Feed it exactly what the decoder gets, in order.
+// VideoToolbox reads the reference picture set itself, and a picture whose reference list
+// reaches one it does not hold puts the session into an error state that refuses every later
+// non-IDR access unit, the RFI anchor and every intra-refresh wave frame included. The core's
+// concealer mirrors the decoder's DPB and, when a list reaches a lost picture, rewrites the
+// slice headers so a present picture stands in. Feed it exactly what the decoder gets, in order.
 
 import Foundation
 import PunktfunkCore

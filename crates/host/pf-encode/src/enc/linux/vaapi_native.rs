@@ -58,6 +58,9 @@ pub struct NativeVaapiEncoder {
     reference_floor: Option<crate::Acked>,
     /// What the client confirmed it decoded clean, whatever the link.
     confirmed: Option<crate::Acked>,
+    /// `distrust_references` latched, at this wire: no slot anchors a loss until an IDR
+    /// goes out or the client confirms a frame from that wire on.
+    distrusted: Option<i64>,
     /// The two pictures the session never replaces, in host wires: a late loss's anchor.
     kept: rfi::Kept,
     /// Intra refresh wave in flight: the rung a loss with no anchor takes instead of the
@@ -142,6 +145,7 @@ impl NativeVaapiEncoder {
             hdr: None,
             force_kf: true,
             anchor: None,
+            distrusted: None,
             reference_floor: None,
             confirmed: None,
             kept: rfi::Kept::default(),
@@ -880,6 +884,9 @@ impl Encoder for NativeVaapiEncoder {
             }
             (None, None) => session.encode(plan.refs == FrameRef::Idr)?,
         }
+        if plan.refs == FrameRef::Idr {
+            self.distrusted = None;
+        }
         // The picture is in: spend the plan. A failed encode above leaves the anchor, the
         // owed IDR and the wave as they were, and the retry plans the same frame.
         self.anchor = None;
@@ -945,8 +952,8 @@ impl Encoder for NativeVaapiEncoder {
 
     /// The slot plan on the session's trusted slots, in the host's wire domain:
     /// taint what the loss touched, anchor the next picture on the newest older
-    /// one. With none, a wave answers. `false` when the session cannot wave either —
-    /// the caller keyframes.
+    /// one. With none, or while distrusted, a wave answers. `false` when the session
+    /// cannot wave either — the caller keyframes.
     fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
         if first < 0 || last < first {
             return false;
@@ -961,7 +968,18 @@ impl Encoder for NativeVaapiEncoder {
             .collect();
         let plan = plan_slot_recovery(&refs, first, self.reference_floor.as_ref());
         session.distrust(plan.tainted);
-        self.anchor = plan.anchor.map(|(slot, _)| slot);
+        // A frame coded since the distrust decoded clean at the client: its chain is whole.
+        if self
+            .distrusted
+            .zip(self.confirmed)
+            .is_some_and(|(at, c)| c.last >= at)
+        {
+            self.distrusted = None;
+        }
+        self.anchor = plan
+            .anchor
+            .map(|(slot, _)| slot)
+            .filter(|_| self.distrusted.is_none());
         if self.anchor.is_some() {
             return true;
         }
@@ -1008,11 +1026,12 @@ impl Encoder for NativeVaapiEncoder {
         self.confirmed = acked;
     }
 
+    /// The slots stay predicted from, so no IDR comes unasked: the loop owns that.
     fn distrust_references(&mut self) {
         // A pending anchor names a slot that is no longer trusted.
         self.anchor = None;
-        if let Some(s) = &mut self.session {
-            s.distrust_all();
+        if let Some(s) = &self.session {
+            self.distrusted = Some(s.next_wire() + self.wire_offset);
         }
     }
 

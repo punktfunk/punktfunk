@@ -144,9 +144,12 @@ fn nvenc_prepare_publishes_caps_before_submit() {
             assert!(!enc.invalidate_ref_frames(103, 103));
             assert!(!enc.s.pending_anchor);
             enc.s.rfi_supported = rfi;
+            // Distrusted references anchor nothing: a wave answers, or the caller's keyframe.
             enc.distrust_references();
+            enc.s.wave_heals = false;
             assert!(!enc.invalidate_ref_frames(103, 103));
-            enc.s.distrusted = false;
+            enc.s.wave_heals = true;
+            enc.s.distrusted = None;
             let recovered = enc.invalidate_ref_frames(103, 103);
             if !recovered {
                 enc.request_keyframe();

@@ -34,7 +34,28 @@ pub(crate) struct RfiRecovery {
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
     anchored: Option<u32>,
+    answer: Answer,
 }
+
+/// What became of the answer to the last RFI through the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Answer {
+    /// No RFI is out, or no single anchor answers it: the frame before the loss was itself
+    /// an anchor, so every frame is one and the next may decode where this one did not.
+    #[default]
+    None,
+    /// The next anchor handed to the decoder is the answer.
+    Awaited,
+    /// The decoder has the answer, the anchor at `anchor`. `suspect`: the decoder reported
+    /// damage since, in a report that names no frame.
+    Handed { anchor: u32, suspect: bool },
+}
+
+/// How long a report of damage that names no frame waits for the answering anchor's own
+/// picture before it counts against the anchor. 100 ms ≈ 6 frames at 60 Hz: the picture is
+/// out by then on a decoder that holds two frames back, and the report may be about a frame
+/// from before the anchor.
+const ANSWER_GRACE: Duration = Duration::from_millis(100);
 
 /// `a` is ahead of `b` in half-space wrap order.
 pub(crate) fn ahead_of(a: u32, b: u32) -> bool {
@@ -59,6 +80,9 @@ pub(crate) enum RecoveryAsk {
     None,
     Rfi(u32, u32),
     Keyframe,
+    /// A keyframe, because the anchor at this index did not repair the decoder. It names the
+    /// anchor so the host does not take the ask for an echo of the loss the anchor answers.
+    AnchorFailed(u32),
     /// A keyframe for a freeze the client raised with nothing lost: the same ask, counted
     /// apart from recovery's, since the rate is not its cause.
     StarvedKeyframe,
@@ -147,12 +171,19 @@ impl RfiRecovery {
     /// The decoder took `frame_index`, an anchor: the gap it ends needs no ask.
     pub(crate) fn anchored(&mut self, frame_index: u32) {
         self.anchored = Some(frame_index);
+        if self.answer == Answer::Awaited {
+            self.answer = Answer::Handed {
+                anchor: frame_index,
+                suspect: false,
+            };
+        }
     }
 
     /// An IDR was asked for: it repairs every frame the pending range names. The RFI
     /// throttle keeps its own window; an IDR ask does not hold back the next RFI.
     pub(crate) fn keyframe_requested(&mut self) {
         self.pending = None;
+        self.answer = Answer::None;
     }
 
     /// No ask of either kind went out in the last [`RFI_THROTTLE`], or a lift came after it.
@@ -164,6 +195,7 @@ impl RfiRecovery {
     /// The freeze lifted: the ask behind it was answered, so the window opens.
     fn reopen(&mut self) {
         self.last_req = None;
+        self.answer = Answer::None;
     }
 
     /// An IDR went out through the one window: it repairs the pending range and shuts the
@@ -171,6 +203,7 @@ impl RfiRecovery {
     fn keyframe_sent(&mut self, now: Instant) {
         self.pending = None;
         self.last_req = Some(now);
+        self.answer = Answer::None;
     }
 
     /// The pending range as an ask once the throttle window is open, else `None`.
@@ -184,8 +217,13 @@ impl RfiRecovery {
         self.pending = None;
         self.last_req = Some(now);
         if last.wrapping_sub(first).wrapping_add(1) > crate::packet::RFI_MAX_RANGE {
+            self.answer = Answer::None;
             RecoveryAsk::Keyframe
         } else {
+            self.answer = match self.anchored {
+                Some(a) if a == first.wrapping_sub(1) => Answer::None,
+                _ => Answer::Awaited,
+            };
             RecoveryAsk::Rfi(first, last)
         }
     }
@@ -318,6 +356,11 @@ impl RecoveryDriver {
         self.own = false;
     }
 
+    /// The freeze is up.
+    pub(crate) fn holding(&self) -> bool {
+        self.gate.as_ref().is_some_and(ReanchorGate::is_holding)
+    }
+
     /// The pump's tick owes something by a deadline: the freeze's backstop, or a range the
     /// throttle deferred.
     pub(crate) fn pending(&self) -> bool {
@@ -392,7 +435,7 @@ impl RecoveryDriver {
             self.own = own && (self.own || !held);
         }
         if want_keyframe {
-            ask = self.keyframe(now);
+            ask = self.keyframe(&ev, now);
         }
         let own = match ev {
             RecoveryEvent::Starved => true,
@@ -483,8 +526,12 @@ impl RecoveryDriver {
         let present =
             g.on_decoded_corroborated(d.flags, d.keyframe, d.evidence, now) == GateVerdict::Present;
         forgive |= was && present && g.lifted_by_marks();
-        let want_keyframe = !present && !was;
-        if want_keyframe {
+        // The answering anchor's own picture, built on damage: no later frame repairs it.
+        let refuted = d.flags & crate::packet::USER_FLAG_RECOVERY_ANCHOR != 0
+            && d.evidence == crate::reanchor::AnchorEvidence::ReferencesDamaged
+            && matches!(self.rfi.answer, Answer::Handed { .. });
+        let want_keyframe = !present && (!was || refuted);
+        if want_keyframe && !was {
             tracing::debug!("damaged reference chain reached an open gate — holding");
         }
         if forgive || (was && present) {
@@ -495,10 +542,31 @@ impl RecoveryDriver {
 
     /// A keyframe through the one window. Shut: held back, and the gate re-asks
     /// [`REANCHOR_FREEZE_MAX`] after the ask that shut it, should the freeze still hold.
-    fn keyframe(&mut self, now: Instant) -> RecoveryAsk {
+    /// Once the anchor that answers the RFI is with the decoder, the wait is shorter: the
+    /// anchor's own damaged picture asks at once, and a report that names no frame asks
+    /// [`ANSWER_GRACE`] on, if the freeze still holds then.
+    fn keyframe(&mut self, ev: &RecoveryEvent, now: Instant) -> RecoveryAsk {
+        if let Answer::Handed { anchor, suspect } = self.rfi.answer {
+            let failed = match ev {
+                RecoveryEvent::Decoded(_) => true,
+                RecoveryEvent::Tick { .. } => suspect,
+                _ => false,
+            };
+            if failed {
+                self.rfi.keyframe_sent(now);
+                return RecoveryAsk::AnchorFailed(anchor);
+            }
+        }
         if !self.rfi.window_open(now) {
             if let (Some(g), Some(last)) = (&mut self.gate, self.rfi.last_req) {
                 g.hasten(last + REANCHOR_FREEZE_MAX);
+                // A tick's ask is a new loss the reassembler booked, not the decoder's report.
+                if let Answer::Handed { suspect, .. } = &mut self.rfi.answer {
+                    if !matches!(ev, RecoveryEvent::Tick { .. }) {
+                        *suspect = true;
+                        g.hasten(now + ANSWER_GRACE);
+                    }
+                }
             }
             return RecoveryAsk::None;
         }
@@ -534,8 +602,11 @@ pub(crate) struct AckChain {
 }
 
 impl AckChain {
-    /// Fold one whole AU as the decoder takes it; `Some` when it decodes clean.
-    pub(crate) fn decoded(&mut self, index: u32, flags: u32) -> Option<(u32, u16)> {
+    /// Fold one whole AU as the decoder takes it; `Some` when it decodes clean. The flags
+    /// say what a frame leans on, not that the decoder could use it. A frame taken while
+    /// the freeze is up (`held`), or one that ends a gap, is not acknowledged, and no later
+    /// acknowledgement vouches for it: the freeze decides for the frames after it.
+    pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<(u32, u16)> {
         if self.prev.is_some_and(|p| !ahead_of(index, p)) {
             return None;
         }
@@ -553,6 +624,10 @@ impl AckChain {
             != 0;
         self.clean = fresh || healed || (follows && self.clean);
         if !self.clean {
+            return None;
+        }
+        if held || !follows {
+            self.last = None;
             return None;
         }
         self.mask = match self.last.map(|l| index.wrapping_sub(l)) {
@@ -777,8 +852,8 @@ impl FeedbackOut {
 
     /// The decoder took a whole AU: its acknowledgement when it decodes clean
     /// ([`AckChain`]). Carries the levels, the last window among them, never an ask.
-    pub(crate) fn decoded(&mut self, index: u32, flags: u32) -> Option<Feedback> {
-        let acked = self.acks.decoded(index, flags)?;
+    pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<Feedback> {
+        let acked = self.acks.decoded(index, flags, held)?;
         Some(Feedback {
             acked: Some(acked),
             ..self.levels()
@@ -788,6 +863,12 @@ impl FeedbackOut {
     /// An ask is open, so [`Self::resend`] has a copy coming due.
     pub(crate) fn asking(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// An RFI or keyframe ask is open and nothing answered it yet. A NACK would replace it,
+    /// and its copies would stop before the host has it.
+    pub(crate) fn recovery_unanswered(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.nack.is_none())
     }
 
     /// The open ask's next copy, when one is due. An ask nothing answered closes at
@@ -1205,7 +1286,7 @@ mod feedback_out_tests {
     fn a_clean_chain_is_acknowledged_and_a_gap_breaks_it_until_an_anchor() {
         use crate::packet::FLAG_SOF;
         let mut out = FeedbackOut::default();
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(5, 0), None, "nothing clean before an IDR");
         assert_eq!(acked(6, FLAG_SOF as u32), Some((6, 0)));
         assert_eq!(acked(7, 0), Some((7, 0b1)));
@@ -1213,9 +1294,25 @@ mod feedback_out_tests {
         assert_eq!(acked(10, 0), None, "9 never came");
         assert_eq!(acked(9, 0), None, "a straggler");
         assert_eq!(acked(11, 0), None, "still on the broken chain");
-        assert_eq!(acked(13, USER_FLAG_RECOVERY_ANCHOR), Some((13, 0b111_0000)));
-        assert_eq!(acked(14, 0), Some((14, 0b1110_0001)));
-        assert_eq!(acked(40, USER_FLAG_RECOVERY_ANCHOR), Some((40, 0)));
+        assert_eq!(acked(13, USER_FLAG_RECOVERY_ANCHOR), None, "it ends a gap");
+        assert_eq!(acked(14, 0), Some((14, 0)), "the frame after the anchor");
+        assert_eq!(acked(15, 0), Some((15, 0b1)));
+        assert_eq!(acked(40, USER_FLAG_RECOVERY_ANCHOR), None);
+    }
+
+    /// A frame taken while the freeze is up is not acknowledged, and the acknowledgements
+    /// after the lift do not vouch for it.
+    #[test]
+    fn nothing_is_acknowledged_while_the_freeze_holds() {
+        let mut chain = AckChain::default();
+        chain.decoded(1, u32::from(crate::packet::FLAG_SOF), false);
+        assert_eq!(chain.decoded(2, 0, false), Some((2, 0)));
+        assert_eq!(chain.decoded(3, 0, false), Some((3, 0b1)));
+        // 4 is lost. The anchor and the frame after it are taken before the anchor's picture.
+        assert_eq!(chain.decoded(5, USER_FLAG_RECOVERY_ANCHOR, true), None);
+        assert_eq!(chain.decoded(6, 0, true), None);
+        assert_eq!(chain.decoded(7, 0, false), Some((7, 0)), "the lift");
+        assert_eq!(chain.decoded(8, 0, false), Some((8, 0b1)));
     }
 
     /// A wave's close restarts the chain once the client saw its start and every frame after
@@ -1224,7 +1321,7 @@ mod feedback_out_tests {
     fn a_whole_wave_restarts_the_chain() {
         use crate::packet::{USER_FLAG_RECOVERY_CLOSE as CLOSE, USER_FLAG_RECOVERY_POINT as POINT};
         let mut out = FeedbackOut::default();
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(5, 0), None, "a broken chain");
         assert_eq!(acked(6, POINT), None, "the start leans on the damage");
         assert_eq!(acked(7, 0), None);
@@ -1236,7 +1333,7 @@ mod feedback_out_tests {
         assert_eq!(acked(24, POINT | CLOSE), None, "the sweep had a gap");
         // A decoder no wave heals confirms nothing until an anchor or an IDR, and says so.
         out.no_wave(true);
-        let mut acked = |i, f| out.decoded(i, f).and_then(|fb| fb.acked);
+        let mut acked = |i, f| out.decoded(i, f, false).and_then(|fb| fb.acked);
         assert_eq!(acked(30, POINT), None);
         assert_eq!(
             acked(31, POINT | CLOSE),
@@ -1245,7 +1342,7 @@ mod feedback_out_tests {
         );
         assert_eq!(acked(32, 0), None);
         let fb = out
-            .decoded(33, USER_FLAG_RECOVERY_ANCHOR)
+            .decoded(33, USER_FLAG_RECOVERY_ANCHOR, false)
             .expect("an anchor");
         assert_eq!((fb.acked, fb.no_wave), (Some((33, 0)), true));
     }
@@ -1274,6 +1371,21 @@ mod feedback_out_tests {
             (rfi.ask, rfi.nack, rfi.invalidate),
             (2, None, Some((40, 40)))
         );
+    }
+
+    /// An RFI ask stays unanswered until its anchor is handed on. A NACK is no recovery ask.
+    #[test]
+    fn a_recovery_ask_is_unanswered_until_its_anchor() {
+        let t0 = Instant::now();
+        let mut out = FeedbackOut::default();
+        assert!(!out.recovery_unanswered());
+        out.ask(Some((5, 5)), false, t0);
+        out.on_frame(6, FLAG_PIC.into());
+        assert!(out.recovery_unanswered(), "a plain frame answers nothing");
+        out.on_frame(7, USER_FLAG_RECOVERY_ANCHOR);
+        assert!(!out.recovery_unanswered());
+        out.nack(crate::quic::v2::dgram::Nack::new(8, &[1]).unwrap(), t0);
+        assert!(!out.recovery_unanswered());
     }
 
     /// Every other datagram lost: the copy one interval later still carries the ask. A
@@ -1325,7 +1437,8 @@ mod feedback_out_tests {
             let positions = (f.head, f.mid, f.tail, f.sock_drops);
             (f.window, f.loss_ppm, f.packets_received, positions)
         };
-        let first = out.decoded(1, u32::from(FLAG_SOF)).expect("an IDR");
+        out.decoded(0, 0, false);
+        let first = out.decoded(1, u32::from(FLAG_SOF), false).expect("an IDR");
         assert_eq!(fields(first), fields(Feedback::default()), "no window yet");
         for n in 1..=2u32 {
             let report = Feedback {
@@ -1342,7 +1455,7 @@ mod feedback_out_tests {
                 ..report
             });
             assert_eq!(fields(out.window(report)), level);
-            let ack = out.decoded(1 + n, 0).expect("the next clean frame");
+            let ack = out.decoded(1 + n, 0, false).expect("the next clean frame");
             assert_eq!(fields(ack), level, "an ack");
             let t = ms(t0, 100 * u64::from(n));
             out.ask(Some((5, 5)), false, t);
@@ -1437,6 +1550,9 @@ mod driver_tests {
                     r[0].as_u64().expect("first") as u32,
                     r[1].as_u64().expect("last") as u32,
                 ),
+                Some(Value::Object(o)) => {
+                    RecoveryAsk::AnchorFailed(o["anchor_failed"].as_u64().expect("anchor") as u32)
+                }
                 other => panic!("ask {other:?}"),
             },
         }
@@ -1634,6 +1750,10 @@ mod driver_tests {
                 let got = match s["ev"].as_str().expect("ev") {
                     "reset" => {
                         d.reset();
+                        continue;
+                    }
+                    "handed_anchor" => {
+                        d.anchored(num(s, "index", u64::MAX) as u32);
                         continue;
                     }
                     "noted" => {

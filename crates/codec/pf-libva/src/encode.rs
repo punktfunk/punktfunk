@@ -99,8 +99,9 @@ struct Slot {
     wire: i64,
     /// HEVC's picture order count, what its reference picture set names it by.
     poc: i32,
-    /// Cleared by [`Encoder::distrust`]; an untrusted slot is never predicted
-    /// from again, and is replaced in its turn.
+    /// The client may not hold this picture: [`Encoder::distrust`] cleared it, or the
+    /// picture was built on an untrusted one. Never an anchor, and predicted from only
+    /// while no trusted slot is held ([`chain_reference`]).
     trusted: bool,
     /// Part-refreshed picture of an intra refresh wave: resident and predicted from by
     /// the next wave frame, never an RFI anchor. The close is stored clean.
@@ -512,11 +513,6 @@ impl Encoder {
         }
     }
 
-    /// Stop predicting from every slot; the next picture is an IDR.
-    pub fn distrust_all(&mut self) {
-        self.distrust(u32::MAX);
-    }
-
     /// The surface a caller writes its picture into before [`Self::encode`].
     pub fn input_surface(&self) -> VaSurfaceId {
         self.input[self.next_surface]
@@ -698,15 +694,13 @@ impl Encoder {
     /// hands the finished picture back.
     ///
     /// `force_idr` opens a GOP: SPS and PPS are packed ahead of the slice, so a
-    /// client that joins here has parameter sets. Every other picture is a P
-    /// predicted from the newest trusted slot — or an IDR when there is none.
+    /// client that joins here has parameter sets. Every other picture is a P on
+    /// [`chain_reference`]. Only the caller opens a GOP: with no trusted slot the chain
+    /// goes on untrusted, and an IDR comes unasked only when no picture is held at all.
     pub fn encode(&mut self, force_idr: bool) -> Result<()> {
-        let newest = self
-            .slots()
-            .into_iter()
-            .max_by_key(|&(_, wire)| wire)
+        let reference = chain_reference(&self.slots)
+            .filter(|_| !force_idr)
             .map(|(slot, _)| slot);
-        let reference = if force_idr { None } else { newest };
         self.encode_with(reference, false, None, false)
     }
 
@@ -782,6 +776,10 @@ impl Encoder {
     ) -> Result<()> {
         let coded = self.acquire_coded()?;
         let is_idr = reference.is_none();
+        // A picture built on one the client may not hold is no anchor either. A wave
+        // heals as it sweeps: its pictures are held back by `dirty`, not by trust.
+        let trusted = stripe.is_some()
+            || reference.is_none_or(|r| self.slots[r].is_some_and(|s| s.trusted && !s.dirty));
         let slot_count = self.slots.len();
         // HEVC names the kept pictures in every slice header, so a distrusted
         // picture is dropped by both sides. H.264's long-term indices stay in
@@ -862,7 +860,7 @@ impl Encoder {
             surface: recon,
             wire: self.wire,
             poc,
-            trusted: true,
+            trusted,
             dirty,
         };
         if let Some(old) = self.slots[usize::from(slice.slot)].replace(held) {
@@ -1417,6 +1415,24 @@ pub fn open(params: SessionParams, codec: CodecParams) -> Result<Encoder> {
     Encoder::new(display, params, codec).map_err(|e| anyhow!("{e:#}"))
 }
 
+/// The slot a plain P-frame predicts from, and whether its picture is trusted: the newest
+/// trusted, fully refreshed slot, else the newest of any kind, which the client may not
+/// hold. `None` with no picture held.
+fn chain_reference(slots: &[Option<Slot>]) -> Option<(usize, bool)> {
+    let newest = |trusted: bool| {
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                s.filter(|s| !trusted || (s.trusted && !s.dirty))
+                    .map(|s| (i, s.wire))
+            })
+            .max_by_key(|&(_, wire)| wire)
+            .map(|(slot, _)| (slot, trusted))
+    };
+    newest(true).or_else(|| newest(false))
+}
+
 /// The slot the next P-frame's picture replaces, given the wire each slot holds. Round robin
 /// from `wire`, taking the first slot of the cheapest class: empty or unkept, then the
 /// candidate, then the pin, then `reference`. A ring under four slots cannot hold the
@@ -1516,6 +1532,30 @@ mod pick_slot_tests {
         wire: i64,
     ) -> usize {
         pick_slot(held.iter().copied(), kept, reference, wire)
+    }
+
+    /// A plain P-frame takes the newest trusted, fully refreshed slot. With none the chain
+    /// goes on from the newest picture of any kind, untrusted, and no IDR comes unasked.
+    #[test]
+    fn the_chain_goes_on_untrusted_when_no_slot_is_trusted() {
+        let slot = |wire, trusted, dirty| {
+            Some(Slot {
+                surface: 0,
+                wire,
+                poc: 0,
+                trusted,
+                dirty,
+            })
+        };
+        assert_eq!(chain_reference(&[None, None]), None);
+        let ring = [
+            slot(5, true, false),
+            slot(7, false, false),
+            slot(6, true, true),
+        ];
+        assert_eq!(chain_reference(&ring), Some((0, true)));
+        let ring = [slot(5, false, false), None, slot(6, true, true)];
+        assert_eq!(chain_reference(&ring), Some((2, false)));
     }
 
     /// A ring of three slots, no acks: wire 0 is the candidate, rotates to the

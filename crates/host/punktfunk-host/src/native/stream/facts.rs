@@ -80,7 +80,7 @@ pub(super) struct LoopEnds {
     #[cfg(target_os = "linux")]
     pub(super) inj_session_tx: Option<std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>>,
     pub(super) reconfig: std::sync::mpsc::Receiver<crate::native::geometry::Intent>,
-    pub(super) keyframe: std::sync::mpsc::Receiver<()>,
+    pub(super) keyframe: std::sync::mpsc::Receiver<Option<u32>>,
     pub(super) rfi: std::sync::mpsc::Receiver<(u32, u32)>,
     pub(super) bitrate_rx: std::sync::mpsc::Receiver<u32>,
     /// Replaced when the loop starts its session watcher.

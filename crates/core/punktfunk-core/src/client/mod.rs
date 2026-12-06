@@ -508,7 +508,8 @@ fn send_recovery(shared: &ClientShared, ask: RecoveryAsk) {
         RecoveryAsk::Rfi(first, last) => {
             let _ = send_rfi(shared, first, last);
         }
-        RecoveryAsk::Keyframe => shared.ask_keyframe(),
+        RecoveryAsk::Keyframe => shared.ask_keyframe(None),
+        RecoveryAsk::AnchorFailed(anchor) => shared.ask_keyframe(Some(anchor)),
         RecoveryAsk::StarvedKeyframe => shared.ask_starved_keyframe(),
         RecoveryAsk::None => {}
     }

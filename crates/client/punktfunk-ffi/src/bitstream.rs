@@ -26,12 +26,13 @@ pub struct PunktfunkH265Concealer {
     inner: H265Concealer,
 }
 
-/// Create an HEVC reference concealer for one elementary stream (IDR first). Free with
-/// [`punktfunk_h265_concealer_free`]. Never returns NULL.
+/// Create an HEVC reference concealer for one elementary stream (IDR first), for
+/// VideoToolbox: a picture that lists an absent picture no list reaches passes as it came.
+/// Free with [`punktfunk_h265_concealer_free`]. Never returns NULL.
 #[unsafe(no_mangle)]
 pub extern "C" fn punktfunk_h265_concealer_new() -> *mut PunktfunkH265Concealer {
     Box::into_raw(Box::new(PunktfunkH265Concealer {
-        inner: H265Concealer::new(),
+        inner: H265Concealer::new().tolerating_unreached(),
     }))
 }
 

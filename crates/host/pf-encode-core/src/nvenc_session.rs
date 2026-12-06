@@ -429,9 +429,10 @@ pub struct Live {
     pub wave_queued: bool,
     /// Last invalidated ref range. Dedupes the client's resends of one loss.
     pub last_rfi_range: Option<(i64, i64)>,
-    /// `distrust_references` latched: a resident reference may predict from a hole the
-    /// client decoded against, so RFI declines until an IDR flushes the DPB.
-    pub distrusted: bool,
+    /// `distrust_references` latched, at this wire index: a resident reference may predict
+    /// from a hole the client decoded against. No picture anchors a loss until an IDR
+    /// flushes the DPB or the client confirms a frame from that index on.
+    pub distrusted: Option<i64>,
     /// Wire index each long-term slot holds; an IDR or an invalidation empties it.
     ltr_slots: Vec<Option<i64>>,
     ltr_next: usize,
@@ -464,7 +465,7 @@ impl Default for Live {
             wave_spoiled: false,
             wave_queued: false,
             last_rfi_range: None,
-            distrusted: false,
+            distrusted: None,
             ltr_slots: Vec::new(),
             ltr_next: 0,
             kept: crate::rfi::Kept::default(),
@@ -1390,7 +1391,7 @@ impl NvSession {
         self.frame_idx = ts + 1;
         self.pending_anchor = false;
         if std::mem::take(&mut self.force_kf) {
-            self.distrusted = false;
+            self.distrusted = None;
             self.wave_span = self.wave_span.map(|(s, close)| (s, close.min(ts)));
         }
         if let Some(w) = plan.wave.filter(|w| w.index == 0) {
@@ -1781,17 +1782,32 @@ impl NvSession {
         }))
     }
 
-    /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer. `false` = the
-    /// caller forces an IDR: no session, no GPU support, or distrusted references.
+    /// The loop withdrew its trust in every resident reference
+    /// ([`crate::codec::Encoder::distrust_references`]).
+    pub fn distrust(&mut self) {
+        self.distrusted = Some(self.frame_idx);
+    }
+
+    /// Range RFI ([`plan_range_recovery`]) with the wave as the no-anchor answer: distrusted
+    /// references anchor nothing, and a wave needs no anchor. `false` = the caller forces an
+    /// IDR: no session, no GPU support, or no wave either.
     pub fn invalidate_ref_frames(&mut self, first: i64, last: i64) -> bool {
-        if self.encoder.is_null() || !self.rfi_supported || self.distrusted {
+        if self.encoder.is_null() || !self.rfi_supported {
             return false;
         }
         self.taint_ltr_from(first);
+        // A frame coded since the distrust decoded clean at the client: its chain is whole.
+        if self
+            .distrusted
+            .zip(self.confirmed)
+            .is_some_and(|(at, c)| c.last >= at)
+        {
+            self.distrusted = None;
+        }
         // A sweep in flight answers every ask until it closes. The driver neither honours an
         // invalidation mid-sweep nor keeps sweeping after one, and an anchor tagged there
         // lifts the client onto damage that only the next IDR clears.
-        if self.wave.is_some() || super::nvenc_core::wave_always() {
+        if self.distrusted.is_some() || self.wave.is_some() || super::nvenc_core::wave_always() {
             return self.start_wave(first, last);
         }
         let short_term = super::nvenc_core::RFI_DPB.saturating_sub(self.ltr_held.count_ones());
@@ -2286,6 +2302,34 @@ mod recovery_tests {
         assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
     }
 
+    /// Distrusted references anchor nothing, so a wave answers a loss, or the caller's
+    /// keyframe where no wave heals. A frame the client confirms from the distrust on ends it.
+    #[test]
+    fn distrust_ends_when_the_client_confirms_a_later_frame() {
+        let mut s = stub_session(Codec::H265, 128);
+        for _ in 0..4 {
+            encode(&mut s).expect("a frame");
+        }
+        s.distrust();
+        s.wave_heals = false;
+        assert!(!s.invalidate_ref_frames(3, 3), "no anchor and no wave");
+        s.wave_heals = true;
+        s.confirmed = Some(Acked { last: 3, mask: 0 });
+        assert!(s.invalidate_ref_frames(3, 3));
+        assert!(
+            s.wave.is_some() && !s.pending_anchor,
+            "a wave, not an anchor"
+        );
+        assert_eq!(
+            s.distrusted,
+            Some(4),
+            "frame 3 was coded before the distrust"
+        );
+        s.confirmed = Some(Acked { last: 4, mask: 0 });
+        s.invalidate_ref_frames(3, 3);
+        assert_eq!(s.distrusted, None);
+    }
+
     /// A wave's start frame the driver refuses: the wave must not move on without its sweep,
     /// and the forced IDR, the anchor and the long-term slots are not spent either.
     #[test]
@@ -2303,12 +2347,12 @@ mod recovery_tests {
 
         s.force_kf = true;
         s.pending_anchor = true;
-        s.distrusted = true;
+        s.distrust();
         REFUSE.set(1);
         assert!(encode(&mut s).is_err());
-        assert!(s.force_kf && s.pending_anchor && s.distrusted);
+        assert!(s.force_kf && s.pending_anchor && s.distrusted.is_some());
         assert!(encode(&mut s).expect("the retry").idr_hint);
-        assert!(!s.force_kf && !s.pending_anchor && !s.distrusted);
+        assert!(!s.force_kf && !s.pending_anchor && s.distrusted.is_none());
 
         // A plain frame under confirmed references marks a long-term slot.
         s.reference_floor = Some(Acked {
@@ -2440,13 +2484,13 @@ mod recovery_tests {
         encode(&mut s).expect("the opening IDR");
         assert!(s.invalidate_ref_frames(0, 0), "a wave is armed");
         encode(&mut s).expect("the wave's start");
-        (s.pending_anchor, s.distrusted, s.session_async) = (true, true, true);
+        (s.pending_anchor, s.distrusted, s.session_async) = (true, Some(1), true);
         (s.force_kf, s.subframe_broken) = (true, true);
         s.close(|_| ());
         assert!(s.handle().is_null() && !s.inited() && s.opening());
         assert!(s.pending().is_empty() && s.bitstreams().is_empty());
         assert!(s.wave.is_none() && s.wave_span.is_none() && s.ltr_slots.is_empty());
-        assert!(!s.pending_anchor && !s.distrusted && !s.session_async);
+        assert!(!s.pending_anchor && s.distrusted.is_none() && !s.session_async);
         assert_eq!(s.frame_idx, 2, "the next open continues the wire index");
         assert!(s.force_kf && s.subframe_broken);
     }
