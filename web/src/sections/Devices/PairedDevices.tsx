@@ -37,6 +37,7 @@ import { EditAccessSheet, type EditAccessTarget } from "./EditAccessSheet";
 import {
 	deviceName,
 	hasAccess,
+	keyAlgorithmName,
 	type PairedProtocol,
 	type PairedRow,
 	pairedListView,
@@ -353,6 +354,14 @@ export const PairedRowView: FC<{
 					? m.pairing_protocol_native()
 					: m.pairing_protocol_moonlight()}{" "}
 				· {platformName(r.platform) && <>{platformName(r.platform)} · </>}
+				{keyAlgorithmName(r.keyAlgorithm) && (
+					<>
+						{m.devices_key_algorithm({
+							algorithm: keyAlgorithmName(r.keyAlgorithm) ?? "",
+						})}{" "}
+						·{" "}
+					</>
+				)}
 				{r.lastSeenUnix ? (
 					m.devices_last_seen({ when: fmtAgo(r.lastSeenUnix, nowUnix) })
 				) : (

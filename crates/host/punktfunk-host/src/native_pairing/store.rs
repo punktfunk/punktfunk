@@ -61,22 +61,27 @@ pub struct PairedClient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     /// Hex SHA-256 of the credential the device proves itself with once it moved off the one
-    /// `fingerprint` names: its ML-DSA-87 certificate. `fingerprint` stays the record's name,
-    /// and its credential proves nothing from then on.
+    /// `fingerprint` names: a device's ML-DSA-87 certificate, a browser's P-384 or ML-DSA-87
+    /// key. `fingerprint` stays the record's name, and its credential proves nothing from then on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<String>,
     /// Hex SHA-256 of a credential the device offered over a session it proved. Its first proof
     /// makes it `pin`. Until then the credential the device moves off proves it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_pin: Option<String>,
+    /// The algorithm of the browser key the device last proved itself with, as an id
+    /// ([`crate::https::KeyAlgorithm`]). Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_algorithm: Option<String>,
 }
 
-/// What a certificate a device presents is to the store ([`TrustStore::device`]).
+/// What a credential a device presents is to the store ([`TrustStore::device`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Device {
-    /// A record's name or its pin. Holds the record's name, the key every other store uses.
+    /// A record's live credential or its next pin. Holds the record's name, the key every other
+    /// store uses.
     Known(String),
-    /// The name of a record whose pin is confirmed: that certificate admits nothing.
+    /// The name of a record that has a pin: that credential proves nothing.
     Retired,
     /// No record names or pins it.
     Unknown,
@@ -155,12 +160,14 @@ fn try_read(path: &Path) -> Option<PairedClients> {
 }
 
 /// Owner-only so a local user cannot inject a fingerprint.
-/// The record whose live credential is `hex`: its name while it has no pin, else its pin.
+/// The record whose live credential is `hex`: a name before its record has a pin, else a pin.
+/// A name comes first, so a browser that pairs again with its pin gets the new record.
 fn live(state: &PairedState, hex: &str) -> Option<usize> {
-    state.clients.clients.iter().position(|c| match &c.pin {
-        None => c.fingerprint.eq_ignore_ascii_case(hex),
-        Some(pin) => pin.eq_ignore_ascii_case(hex),
-    })
+    let all = &state.clients.clients;
+    let is = |v: &str| v.eq_ignore_ascii_case(hex);
+    all.iter()
+        .position(|c| c.pin.is_none() && is(&c.fingerprint))
+        .or_else(|| all.iter().position(|c| c.pin.as_deref().is_some_and(is)))
 }
 
 fn save(state: &PairedState) -> Result<()> {
@@ -251,9 +258,10 @@ impl TrustStore {
     }
 
     /// What `presented_hex`, the credential a device proved, is to the store. A next pin that
-    /// shows up becomes the record's pin: the device just proved it. A seat host's read-only
-    /// store never confirms; the box does on the device's next dial there.
-    pub(super) fn device(&self, presented_hex: &str) -> Device {
+    /// shows up becomes the record's pin: the device just proved it. `alg` notes a browser key's
+    /// algorithm on the record. A seat host's read-only store writes nothing; the box confirms on
+    /// the device's next dial there.
+    pub(super) fn device(&self, presented_hex: &str, alg: Option<&str>) -> Device {
         let mut p = self.lock();
         let next = |c: &PairedClient| {
             c.next_pin
@@ -268,18 +276,27 @@ impl TrustStore {
                 false => Device::Unknown,
             };
         };
-        let name = p.clients.clients[i].fingerprint.clone();
-        if p.read_only || !next(&p.clients.clients[i]) {
+        let c = &p.clients.clients[i];
+        let name = c.fingerprint.clone();
+        let confirms = next(c);
+        let noted = alg.is_none_or(|a| c.key_algorithm.as_deref() == Some(a));
+        if p.read_only || (!confirms && noted) {
             return Device::Known(name);
         }
-        let before = p.clients.clients[i].clone();
+        let before = c.clone();
         let c = &mut p.clients.clients[i];
-        c.pin = c.next_pin.take();
+        if confirms {
+            c.pin = c.next_pin.take();
+        }
+        if let Some(a) = alg {
+            c.key_algorithm = Some(a.to_string());
+        }
         match save(&p) {
-            Ok(()) => tracing::info!(device = %name, "device pin confirmed"),
+            Ok(()) if confirms => tracing::info!(device = %name, "device pin confirmed"),
+            Ok(()) => {}
             Err(e) => {
                 p.clients.clients[i] = before;
-                tracing::warn!(error = %format!("{e:#}"), "device pin not confirmed");
+                tracing::warn!(error = %format!("{e:#}"), "paired device not saved");
             }
         }
         Device::Known(name)
@@ -335,8 +352,10 @@ impl TrustStore {
     }
 
     /// Pair, optionally with [`Access`]. `Some` replaces grants and expiry and marks the
-    /// record [`GRANTS_REV`]; `None` matches [`Self::add`]. Persist failure rolls back RAM. The caller clears any
-    /// pending knock ([`super::approval::ApprovalQueue::admit_and_clear`]).
+    /// record [`GRANTS_REV`]; `None` matches [`Self::add`]. A re-pair proves the credential the
+    /// record is named by, so it proves the device again and any pin is dropped. Persist failure
+    /// rolls back RAM. The caller clears any pending knock
+    /// ([`super::approval::ApprovalQueue::admit_and_clear`]).
     pub(super) fn add_with_access(
         &self,
         name: &str,
@@ -354,7 +373,6 @@ impl TrustStore {
         {
             Some(existing) => {
                 existing.name = name;
-                // Pairing again with the name's certificate starts the rollover over.
                 (existing.pin, existing.next_pin) = (None, None);
                 if let Some(a) = access {
                     existing.grants = Some(a.grants);
@@ -378,6 +396,7 @@ impl TrustStore {
                 platform: None,
                 pin: None,
                 next_pin: None,
+                key_algorithm: None,
             }),
         }
         if let Err(e) = save(&p) {
@@ -580,21 +599,21 @@ mod tests {
             "another record's next pin"
         );
         assert_eq!(
-            store.device("aa"),
+            store.device("aa", None),
             known("aa"),
             "pending: the name still proves"
         );
-        assert_eq!(store.device("zz"), Device::Unknown);
+        assert_eq!(store.device("zz", None), Device::Unknown);
 
         let seat = TrustStore::at(path.clone(), true);
-        assert_eq!(seat.device("pq"), known("aa"));
+        assert_eq!(seat.device("pq", None), known("aa"));
         assert_eq!(seat.get("aa").unwrap().pin, None, "a seat confirms nothing");
         assert!(!seat.hold_pin("bb", "qq").unwrap(), "a seat holds nothing");
 
-        assert_eq!(store.device("pq"), known("aa"));
+        assert_eq!(store.device("pq", None), known("aa"));
         let record = store.get("aa").unwrap();
         assert_eq!((record.pin.as_deref(), record.next_pin), (Some("pq"), None));
-        assert_eq!(store.device("aa"), Device::Retired);
+        assert_eq!(store.device("aa", None), Device::Retired);
         assert!(
             !store.hold_pin("aa", "rr").unwrap(),
             "a retired name holds nothing"
@@ -602,16 +621,16 @@ mod tests {
 
         // A device moves again: its pin proves it until the next pin does.
         assert!(store.hold_pin("pq", "rr").unwrap());
-        assert_eq!(store.device("pq"), known("aa"));
-        assert_eq!(store.device("rr"), known("aa"));
-        assert_eq!(store.device("pq"), Device::Unknown);
-        assert_eq!(store.device("aa"), Device::Retired);
+        assert_eq!(store.device("pq", None), known("aa"));
+        assert_eq!(store.device("rr", None), known("aa"));
+        assert_eq!(store.device("pq", None), Device::Unknown);
+        assert_eq!(store.device("aa", None), Device::Retired);
 
         store.add("TV", "aa").unwrap();
         let record = store.get("aa").unwrap();
         assert_eq!((record.pin, record.next_pin), (None, None));
-        assert_eq!(store.device("aa"), known("aa"));
-        assert_eq!(store.device("rr"), Device::Unknown);
+        assert_eq!(store.device("aa", None), known("aa"));
+        assert_eq!(store.device("rr", None), Device::Unknown);
     }
 
     /// Only an unmarked record lifts `0xFF`; both kinds lift the two older Fulls.
@@ -634,6 +653,7 @@ mod tests {
             platform: None,
             pin: None,
             next_pin: None,
+            key_algorithm: None,
         };
         let marked = Some(GRANTS_REV);
         assert_eq!(stored_grants(&record(None, None)), GRANT_ALL);
@@ -670,5 +690,36 @@ mod tests {
             assert_eq!(store.count(), 0);
             assert!(store.list().is_empty());
         }
+    }
+
+    /// A browser key's proof notes its algorithm on the record it proves, also when it confirms
+    /// a next pin. A seat's read-only store notes nothing.
+    #[test]
+    fn a_browser_key_notes_its_algorithm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("punktfunk1-paired.json");
+        let store = TrustStore::at(path.clone(), false);
+        store.add("Browser", "aa").unwrap();
+        let known = || Device::Known("aa".into());
+        let alg = |s: &TrustStore| s.get("aa").unwrap().key_algorithm;
+        assert_eq!(store.device("aa", Some("p256")), known());
+        assert_eq!(alg(&store).as_deref(), Some("p256"));
+
+        assert!(store.hold_pin("aa", "bb").unwrap());
+        assert_eq!(store.device("bb", Some("p384")), known());
+        let rec = TrustStore::at(path.clone(), false).get("aa").unwrap();
+        assert_eq!(
+            (rec.pin.as_deref(), rec.key_algorithm.as_deref()),
+            (Some("bb"), Some("p384")),
+            "persisted"
+        );
+
+        let seat = TrustStore::at(path, true);
+        assert_eq!(seat.device("bb", Some("mldsa87")), known());
+        assert_eq!(alg(&seat).as_deref(), Some("p384"));
+
+        // Pairing again with the pin makes a record of its own, which that key proves.
+        store.add("Browser", "bb").unwrap();
+        assert_eq!(store.device("bb", Some("p384")), Device::Known("bb".into()));
     }
 }

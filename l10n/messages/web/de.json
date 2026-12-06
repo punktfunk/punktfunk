@@ -300,6 +300,7 @@
 	"devices_col_access": "Zugriff",
 	"devices_last_seen": "Zuletzt verbunden {when}",
 	"devices_platform_web": "Browser",
+	"devices_key_algorithm": "{algorithm}-Schlüssel",
 	"devices_col_display": "Bildschirm",
 	"pairing_native_empty": "Noch keine Geräte gekoppelt.",
 	"pairing_native_unpair_confirm": "Dieses Gerät entkoppeln?",

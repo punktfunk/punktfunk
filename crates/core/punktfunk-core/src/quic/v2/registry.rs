@@ -51,7 +51,8 @@ pub const MSG_PAIR_PROOF: u64 = 0x12;
 pub const MSG_PAIR_RESULT: u64 = 0x13;
 /// `host → client`: prove the paired device key on a carrier without client certificates.
 pub const MSG_AUTH_CHALLENGE: u64 = 0x14;
-/// `client → host`: the device key and its signature over the challenge.
+/// `client → host`: the device key and its signature over the challenge. Its bound fits an
+/// ML-DSA-87 key and signature, about 7.3 KB.
 pub const MSG_AUTH_RESPONSE: u64 = 0x15;
 
 /// `client → host`: switch display mode without reconnecting.
@@ -135,7 +136,7 @@ pub const FRAMES: &[(&str, u64, usize)] = &[
     ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256),
     ("MSG_PAIR_RESULT", MSG_PAIR_RESULT, 256),
     ("MSG_AUTH_CHALLENGE", MSG_AUTH_CHALLENGE, 256),
-    ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 1024),
+    ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 8 * 1024),
     ("MSG_RECONFIGURE", MSG_RECONFIGURE, 1024),
     ("MSG_RECONFIGURED", MSG_RECONFIGURED, 1024),
     ("MSG_STREAM_CONFIG", MSG_STREAM_CONFIG, 4096),

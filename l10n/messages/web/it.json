@@ -304,6 +304,7 @@
 	"devices_col_access": "Accesso",
 	"devices_last_seen": "Ultima connessione {when}",
 	"devices_platform_web": "Browser",
+	"devices_key_algorithm": "Chiave {algorithm}",
 	"devices_col_display": "Schermo",
 	"pairing_native_empty": "Nessun dispositivo associato.",
 	"pairing_native_unpair_confirm": "Dissociare questo dispositivo?",

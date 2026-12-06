@@ -7,10 +7,12 @@
 //! certificate still cannot complete PAKE pairing, which is where the peer is actually proven
 //! (`design/web-client.md` §4).
 //!
-//! A browser that HAS paired gets one thing more: the host's long-lived certificate and its
-//! signature over the hash above. That chains this plane's throwaway certificate to the
-//! fingerprint the browser pinned at pairing, which is what a browser cannot do with
-//! `serverCertificateHashes` alone.
+//! A browser that HAS paired gets more: the host's long-lived certificates and their signatures
+//! over the hash above. They chain this plane's throwaway certificate to the keys the browser
+//! pinned, which is what a browser cannot do with `serverCertificateHashes` alone. Each
+//! signature covers `"punktfunk-wt-cert-v1:" + cert_hash_sha256`. Signatures are hex,
+//! certificates base64 DER, and a browser hashes a certificate and compares it with its pin
+//! before it trusts the key inside.
 //!
 //! `404` when the plane is off, so a page can tell "this host does not offer it" from "this host
 //! is unreachable".
@@ -28,7 +30,7 @@ pub(crate) struct WebTransportInfo {
     /// UDP port the plane listens on. Not the management port, and not the native plane's.
     port: u16,
     /// Lowercase hex SHA-256 of the leaf certificate DER — the bytes that go in
-    /// `serverCertificateHashes[0].value`.
+    /// `serverCertificateHashes[0].value`. The certificate is ECDSA P-384.
     cert_hash_sha256: String,
     /// Unix seconds. Past this the certificate has rotated and the hash above is stale; fetch
     /// again rather than cache. Always under two weeks out — the spec refuses anything longer.
@@ -37,16 +39,32 @@ pub(crate) struct WebTransportInfo {
     /// client must pass this. Stated here because a browser that ignores it fails at Web PKI
     /// validation with no useful error.
     allow_pooling: bool,
-    /// Hex ECDSA-P256-SHA256 signature (ASN.1 DER) by the host's long-lived native identity over
-    /// `"punktfunk-wt-cert-v1:" + cert_hash_sha256`. Absent when that identity is not a P-256
-    /// key. A browser that has paired MUST check this; one that has not cannot, and does not.
+    /// The ECDSA-P256-SHA256 signature (ASN.1 DER) by the host's P-256 identity. A browser that
+    /// pins that identity MUST check this; one that has not paired cannot, and does not.
     #[serde(skip_serializing_if = "Option::is_none")]
     cert_hash_sig: Option<String>,
-    /// Base64 DER of the native identity's leaf certificate — the key that verifies
-    /// `cert_hash_sig`. A browser hashes it and compares with the fingerprint it stored at
-    /// pairing; trusting it without that check would defeat the whole exercise.
+    /// The P-256 identity's certificate — the key that verifies `cert_hash_sig`.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_cert_der: Option<String>,
+    /// The ECDSA-P384-SHA384 signature (ASN.1 DER) by the host's browser key. This field and the
+    /// four after it are always sent; a host before 0.49 sends none of them.
+    #[schema(required = false)]
+    browser_sig: String,
+    /// The browser key's certificate — the key that verifies `browser_sig`.
+    #[schema(required = false)]
+    browser_cert_der: String,
+    /// The ML-DSA-87 signature by the host's ML-DSA-87 identity.
+    #[schema(required = false)]
+    mldsa_sig: String,
+    /// The ML-DSA-87 identity's certificate — the key that verifies `mldsa_sig`.
+    #[schema(required = false)]
+    mldsa_cert_der: String,
+    /// The P-256 identity's ECDSA-P256-SHA256 signature (ASN.1 DER) over
+    /// `"punktfunk-wt-pin-v1:"` + the lowercase hex SHA-256 of `browser_cert_der` + that of
+    /// `mldsa_cert_der`. A browser that pins the P-256 identity moves its pin to those two keys
+    /// on it.
+    #[schema(required = false)]
+    rollover_sig: String,
 }
 
 /// Where to reach the browser plane
@@ -65,17 +83,19 @@ pub(crate) struct WebTransportInfo {
 pub(crate) async fn get_webtransport() -> Response {
     match crate::webtransport::published() {
         Some(p) => {
-            let (cert_hash_sig, host_cert_der) = match p.attestation {
-                Some(a) => (Some(a.cert_hash_sig), Some(a.host_cert_der)),
-                None => (None, None),
-            };
+            let a = p.attestation;
             Json(WebTransportInfo {
                 port: p.port,
                 cert_hash_sha256: p.cert_hash,
                 expires_at: p.expires_at,
                 allow_pooling: false,
-                cert_hash_sig,
-                host_cert_der,
+                cert_hash_sig: Some(a.cert_hash_sig),
+                host_cert_der: Some(a.host_cert_der),
+                browser_sig: a.browser_sig,
+                browser_cert_der: a.browser_cert_der,
+                mldsa_sig: a.mldsa_sig,
+                mldsa_cert_der: a.mldsa_cert_der,
+                rollover_sig: a.rollover_sig,
             })
             .into_response()
         }

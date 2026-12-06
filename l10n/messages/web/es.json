@@ -304,6 +304,7 @@
 	"devices_col_access": "Acceso",
 	"devices_last_seen": "Última conexión {when}",
 	"devices_platform_web": "Navegador",
+	"devices_key_algorithm": "Clave {algorithm}",
 	"devices_col_display": "Pantalla",
 	"pairing_native_empty": "Aún no hay dispositivos emparejados.",
 	"pairing_native_unpair_confirm": "¿Desemparejar este dispositivo?",

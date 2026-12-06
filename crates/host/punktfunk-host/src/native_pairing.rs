@@ -740,11 +740,15 @@ impl NativePairing {
         }
     }
 
-    /// The key a device that presented `presented_hex` goes by: its record's name, whether it
-    /// showed that certificate or the record's pin. The presented one for an unknown device.
-    /// `None` for a record's retired P-256 certificate, so the device reads as anonymous.
-    pub fn device_hex(&self, presented_hex: &str) -> Option<String> {
-        match self.store.device(presented_hex) {
+    /// The key a device that proved `presented_hex` goes by: its record's name, whether it
+    /// showed that credential or the record's pin. The presented one for an unknown device.
+    /// `None` for a credential a record moved off. `alg` notes a browser key's algorithm.
+    pub fn device_hex(
+        &self,
+        presented_hex: &str,
+        alg: Option<crate::https::KeyAlgorithm>,
+    ) -> Option<String> {
+        match self.store.device(presented_hex, alg.map(|a| a.id())) {
             Device::Known(name) => Some(name),
             Device::Retired => None,
             Device::Unknown => Some(presented_hex.to_string()),
@@ -753,7 +757,7 @@ impl NativePairing {
 
     /// [`Self::device_hex`] for a certificate's fingerprint.
     pub fn device_name(&self, presented: &[u8; 32]) -> Option<[u8; 32]> {
-        let name = self.device_hex(&hex::encode(presented))?;
+        let name = self.device_hex(&hex::encode(presented), None)?;
         punktfunk_core::fp::parse_hex32(&name).or(Some(*presented))
     }
 
