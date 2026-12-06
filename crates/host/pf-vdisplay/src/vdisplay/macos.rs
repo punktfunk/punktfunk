@@ -196,8 +196,9 @@ fn head(
 /// A session's own screen: a virtual display at the asked mode. A rebuild at the same mode keeps
 /// the display it made; another mode changes it in place, or replaces it when the display
 /// refuses the mode. A `join` session shares the oldest live one. A display that can't be made
-/// falls back to a mirror of the main display, framed at the asked size. A sleeping display is
-/// woken before a new display is made, never for a kept one.
+/// falls back to a mirror of another display ([`mirror_instead`]), framed at the asked size;
+/// with none, the session fails. A sleeping display is woken before a new display is made,
+/// never for a kept one.
 #[derive(Default)]
 pub(crate) struct OwnScreen {
     topology: Option<Topology>,
@@ -291,12 +292,15 @@ impl VirtualDisplay for OwnScreen {
         match self.make(mode) {
             Ok(out) => Ok(out),
             Err(e) => {
+                let Some(head) = list_monitors().ok().and_then(|h| mirror_instead(&h)) else {
+                    return Err(e.context("no display to mirror in place of the virtual display"));
+                };
                 tracing::warn!(
                     error = %format!("{e:#}"),
-                    "virtual display not created: mirroring the main display instead"
+                    display = %head,
+                    "virtual display not created: mirroring another display instead"
                 );
-                let mut mirror =
-                    crate::mirror::MirrorDisplay::new(Compositor::MacOs, main_display())?;
+                let mut mirror = crate::mirror::MirrorDisplay::new(Compositor::MacOs, head)?;
                 mirror.set_client_identity(self.client);
                 let mut out = mirror.create(mode)?;
                 // ScreenCaptureKit fits the display into the asked size, as a virtual display
@@ -340,7 +344,7 @@ impl OwnScreen {
             let head = read(id, 0);
             let listed = online().unwrap_or_default();
             format!(
-                "display {id} reads {}x{} active={} listed={listed:?}",
+                "display {id} reads {}x{} of {width}x{height} asked, active={} listed={listed:?}",
                 head.width, head.height, head.enabled
             )
         })?;
@@ -874,6 +878,14 @@ fn primary_origins(origins: &[(u32, i32, i32)], ours: u32) -> Option<Vec<(u32, i
     )
 }
 
+/// The head a session mirrors when its own display can't be made: the main display, else the
+/// first lit one. Never one of ours: a Mac with no monitor lists only the display that failed.
+fn mirror_instead(heads: &[PhysicalMonitor]) -> Option<String> {
+    (heads.iter().filter(|h| h.enabled && !h.managed))
+        .min_by_key(|h| !h.primary)
+        .map(|h| h.connector.clone())
+}
+
 /// The heads `exclusive` makes mirrors of `ours`: what it would darken elsewhere.
 fn exclusive_mirrors(heads: &[PhysicalMonitor], ours: u32, keep: &[String]) -> Vec<u32> {
     crate::monitors::heads_to_darken(heads, &ours.to_string(), keep)
@@ -983,6 +995,21 @@ mod tests {
         assert_eq!(exclusive_mirrors(&heads, 9, &["4".into()]), [3]);
     }
 
+    /// The fallback mirrors the main display, else another lit one, and never ours: on a Mac
+    /// with no monitor, the failed display is the main one and the only one listed.
+    #[test]
+    fn the_fallback_never_mirrors_our_own_display() {
+        let mut ours = head(93, (0.0, 0.0), (1920, 810), 1920, 60.0, true, true);
+        ours.managed = true;
+        assert_eq!(mirror_instead(std::slice::from_ref(&ours)), None);
+        let side = head(4, (1920.0, 0.0), (3024, 1964), 1512, 120.0, false, true);
+        let dark = head(5, (-1920.0, 0.0), (1920, 1080), 1920, 60.0, false, false);
+        let heads = [dark, ours, side.clone()];
+        assert_eq!(mirror_instead(&heads).as_deref(), Some("4"));
+        let main = head(3, (0.0, 0.0), (5120, 1440), 5120, 240.0, true, true);
+        assert_eq!(mirror_instead(&[side, main]).as_deref(), Some("3"));
+    }
+
     /// An awake display declares nothing. A sleeping one declares once, whether it lights or not.
     #[test]
     fn a_sleeping_display_is_woken_once() {
@@ -1070,6 +1097,14 @@ mod tests {
         let first = screen.create(mode(1280, 720)).expect("create");
         let id = first.cg_display.expect("display id");
         assert_eq!(first.preferred_mode.map(|m| (m.0, m.1)), Some((1280, 720)));
+        let ours = list_monitors()
+            .expect("list")
+            .into_iter()
+            .find(|h| h.connector == id.to_string());
+        assert!(
+            ours.expect("listed").managed,
+            "the console hides it as one of ours"
+        );
         let again = screen.create(mode(1280, 720)).expect("same mode");
         assert_eq!(
             again.cg_display,
