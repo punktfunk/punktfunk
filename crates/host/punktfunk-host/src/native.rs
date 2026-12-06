@@ -290,10 +290,10 @@ pub(crate) async fn serve(
         punktfunk_core::quic::v2::registry::ALPN,
         endpoint::QUIC_ALPN,
     ];
+    let certs = identity.certs()?;
     let (ep, media_socket) = endpoint::server_shared(
         ([0, 0, 0, 0], opts.port).into(),
-        &identity.cert_pem,
-        &identity.key_pem,
+        certs.clone(),
         opts.idle_timeout.unwrap_or(endpoint::DEFAULT_IDLE_TIMEOUT),
         alpns,
     )
@@ -305,8 +305,7 @@ pub(crate) async fn serve(
         .then(|| {
             endpoint::server_shared(
                 (std::net::Ipv6Addr::UNSPECIFIED, opts.port).into(),
-                &identity.cert_pem,
-                &identity.key_pem,
+                certs,
                 opts.idle_timeout.unwrap_or(endpoint::DEFAULT_IDLE_TIMEOUT),
                 alpns,
             )

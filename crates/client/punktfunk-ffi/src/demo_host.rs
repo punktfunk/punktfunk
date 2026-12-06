@@ -98,12 +98,16 @@ impl DemoHost {
         let cert = rcgen::generate_simple_self_signed(vec!["punktfunk".into()])
             .map_err(|_| PunktfunkError::Crypto)?;
         let fingerprint = punktfunk_core::tls::cert_fingerprint(cert.cert.der());
+        let certs = endpoint::host_certs_minting_mldsa87(
+            &cert.cert.pem(),
+            &cert.signing_key.serialize_pem(),
+        )
+        .map_err(|_| PunktfunkError::Crypto)?;
         let (endpoint, media_socket) = {
             let _rt = rt.enter();
             endpoint::server_shared(
                 SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-                &cert.cert.pem(),
-                &cert.signing_key.serialize_pem(),
+                certs,
                 endpoint::DEFAULT_IDLE_TIMEOUT,
                 &[registry::ALPN],
             )

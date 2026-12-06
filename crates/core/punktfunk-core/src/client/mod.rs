@@ -2510,7 +2510,8 @@ mod probe_tests {
         let (server, _socket) = rt
             .block_on(async {
                 let addr = "127.0.0.1:0".parse().unwrap();
-                endpoint::server_shared(addr, &cert, &key, endpoint::DEFAULT_IDLE_TIMEOUT, &alpns)
+                let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
+                endpoint::server_shared(addr, certs, endpoint::DEFAULT_IDLE_TIMEOUT, &alpns)
             })
             .unwrap();
         let port = server.local_addr().unwrap().port();
@@ -2721,7 +2722,8 @@ mod host_port_tests {
         let alpns = [crate::quic::v2::registry::ALPN];
         let (host, _media) = {
             let _in_rt = rt.enter();
-            endpoint::server_shared((v6, 0).into(), &cert, &key, idle, &alpns).unwrap()
+            let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
+            endpoint::server_shared((v6, 0).into(), certs, idle, &alpns).unwrap()
         };
         let port = host.local_addr().unwrap().port();
         rt.spawn(async move {
