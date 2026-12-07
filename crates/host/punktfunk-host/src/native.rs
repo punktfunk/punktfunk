@@ -1255,7 +1255,7 @@ where
 {
     let peer = conn.remote_address();
     // Fingerprint-bound PIN window: only this device may consume (or burn) it. Pairing binds the
-    // certificate presented, which becomes a record's name.
+    // certificate presented: a new record's name, or the pin of the record it pairs again.
     let Some(client_fp) = conn.presented_fingerprint() else {
         close_rejected(conn, punktfunk_core::reject::RejectReason::IdentityRequired).await;
         anyhow::bail!("pairing requires the client to present a certificate");

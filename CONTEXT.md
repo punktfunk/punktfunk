@@ -46,7 +46,7 @@ then dials on both ML-DSA-87 certificates, within the same connect or pairing, a
 handshake makes the pins **confirmed**. From then the device's P-256 certificate is
 **retired**: it admits nothing. A retired certificate that offers the record's pin is told
 to dial on it; one that offers another is told to pair again. A browser offers its next key
-over a token exchange its current key signs. A pairing with a pin pairs that pin's record.
+over a token exchange its current key signs. A pairing that shows a record's pin pairs that record again.
 
 ## Seats
 

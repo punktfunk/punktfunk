@@ -256,7 +256,7 @@ pub(crate) async fn post_device_challenge(
     request_body = TokenRequest,
     responses(
         (status = OK, description = "A bearer token for the paired-device lane", body = TokenGrant),
-        (status = UNAUTHORIZED, description = "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended, `device_key_retired` for a key this host no longer accepts.", body = ApiError),
+        (status = UNAUTHORIZED, description = "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended. Any key of a kind this host no longer accepts hears `device_key_retired`, before its signature is checked.", body = ApiError),
     ),
 )]
 pub(crate) async fn post_device_token(

@@ -159,7 +159,6 @@ fn try_read(path: &Path) -> Option<PairedClients> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Owner-only so a local user cannot inject a fingerprint.
 /// The record a pairing with the credential `hex` pairs again: the one named `hex`, else the
 /// one that holds `hex` as its pin or next pin. A device that moved off its name shows only
 /// its pin, and a second record for it would outlive the unpairing of the first.
@@ -181,6 +180,7 @@ fn live(state: &PairedState, hex: &str) -> Option<usize> {
         .or_else(|| all.iter().position(|c| c.pin.as_deref().is_some_and(is)))
 }
 
+/// Owner-only so a local user cannot inject a fingerprint.
 fn save(state: &PairedState) -> Result<()> {
     if state.read_only {
         anyhow::bail!("the pairing store is the box's; a seat host never writes it");

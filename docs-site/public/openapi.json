@@ -198,7 +198,7 @@
             }
           },
           "401": {
-            "description": "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended, `device_key_retired` for a key this host no longer accepts.",
+            "description": "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended. Any key of a kind this host no longer accepts hears `device_key_retired`, before its signature is checked.",
             "content": {
               "application/json": {
                 "schema": {
