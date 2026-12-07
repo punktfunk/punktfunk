@@ -537,6 +537,10 @@ impl Slot {
 /// The event a rumble update pushes to end the worker's wait; it carries nothing.
 struct RumbleWake;
 
+/// After its rumble is stopped, SDL can still write two rumble reports it queued, 30 ms apart.
+/// The first Switch rumble report waits until both are out and a gap has passed.
+const SDL_SETTLE: Duration = Duration::from_millis(90);
+
 pub(super) struct Worker {
     subsystem: sdl3::GamepadSubsystem,
     /// Handed to each attached session: a rumble update ends the event wait at once.
@@ -822,6 +826,11 @@ impl Worker {
                 if raw.is_none() {
                     Self::set_slot_sensors(&mut slot, true);
                 }
+                // A stop written now tells whether this pad's SDL takes Switch rumble reports,
+                // before a rumble depends on it.
+                if pref == GamepadPref::SwitchPro {
+                    slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
+                }
                 let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
                 slot.audio_caps = audio_caps;
                 self.apply_speaker_volume(&slot);
@@ -971,11 +980,12 @@ impl Worker {
         // SDL's rumble call writes nothing to a pad its own rumble left silent, so a playing
         // Switch rumble report needs its own stop.
         let _ = self.slots[i].pad.set_rumble(0, 0, 100);
-        if self.slots[i]
+        let stop_wait = self.slots[i]
             .hd
             .as_ref()
-            .is_some_and(switch_rumble::Pacer::playing)
-        {
+            .and_then(|p| p.stop_wait(Instant::now()));
+        if let Some(wait) = stop_wait {
+            std::thread::sleep(wait);
             let _ = self.slots[i].pad.send_effect(&switch_rumble::NEUTRAL);
         }
         let _ = self.slots[i].pad.set_rumble_triggers(0, 0, 100);
@@ -1810,8 +1820,9 @@ impl Worker {
 
     /// Single consumer of rumble + HID output. Engine commands are already effective: they
     /// play verbatim, or all drop with rumble off. A raw SC2 hands its motors to the host's
-    /// raw writes, a Switch Pro to the host's rumble reports. A tier-A pad's coils go to
-    /// whichever of wire rumble and haptics audio is arriving. [`feedback`](super::feedback)
+    /// raw writes, a Switch Pro to the host's rumble reports; HID output drains first, so a
+    /// level that arrives with the first raw write is dropped, not played. A tier-A pad's coils
+    /// go to whichever of wire rumble and haptics audio is arriving. [`feedback`](super::feedback)
     /// decides; this performs.
     pub(super) fn render_feedback(&mut self) {
         let Some(connector) = self.attached.clone() else {
@@ -1820,11 +1831,11 @@ impl Worker {
         for slot in &mut self.slots {
             Self::rearm_coils(slot);
         }
-        while let Ok(cmd) = connector.next_rumble_command(Duration::ZERO) {
-            self.render_rumble(cmd);
-        }
         while let Ok(hid) = connector.next_hidout(Duration::ZERO) {
             self.render_hidout(hid);
+        }
+        while let Ok(cmd) = connector.next_rumble_command(Duration::ZERO) {
+            self.render_rumble(cmd);
         }
         let now = Instant::now();
         for slot in &mut self.slots {
@@ -1916,9 +1927,10 @@ impl Worker {
             }
             HidPlan::SwitchRumble(report) => {
                 Self::host_owns_motors(slot);
+                let now = Instant::now();
                 slot.hd
-                    .get_or_insert_with(switch_rumble::Pacer::default)
-                    .take(report, Instant::now());
+                    .get_or_insert_with(|| switch_rumble::Pacer::not_before(now + SDL_SETTLE))
+                    .take(report, now);
             }
             HidPlan::Ignore => {}
         }
