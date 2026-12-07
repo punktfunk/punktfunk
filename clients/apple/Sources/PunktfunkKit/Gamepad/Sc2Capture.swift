@@ -379,7 +379,7 @@ public final class Sc2Capture {
         }
         if kind == 0 {
             guard let id = data.first, (0x80...0x89).contains(id) else {
-                return "not a declared Steam Controller 2 output report"
+                return "not an output report the pad declares"
             }
             return nil
         }

@@ -108,7 +108,7 @@ fn refused(model: Model, kind: u8, data: &[u8]) -> Option<&'static str> {
         }
         (Model::Triton { .. }, HID_RAW_OUTPUT) => match data {
             [0x80..=0x89, ..] => None,
-            _ => Some("not a declared Steam Controller 2 output report"),
+            _ => Some("not an output report the pad declares"),
         },
         (Model::Triton { .. }, _) => None,
         (Model::Classic | Model::ClassicBle, HID_RAW_FEATURE) => match data {
