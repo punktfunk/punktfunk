@@ -22,7 +22,7 @@ mod pads;
 mod unlock;
 
 use crate::attempts::{Attempts, Outcome, Saved, Target, Ticket, SAVED_BYTES};
-use crate::backend::{BackendError, PlatformBackend};
+use crate::backend::{BackendError, PlatformBackend, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
 use crate::ipc::{
     ApiError, Command, CommandResult, Diagnostic, DiagnosticLevel, DoctorReport, ErrorCode,
     SeatingStatus,
@@ -235,10 +235,10 @@ impl<B: PlatformBackend> SeatService<B> {
         let Some(dir) = self.backend.host_config_dir(seat) else {
             return;
         };
-        if let Some(pin) = host_fingerprint(&dir, "native-cert.pem") {
+        if let Some(pin) = host_fingerprint(&dir, HOST_CERT_FILE) {
             seat.fingerprint = Some(pin);
         }
-        if let Some(pin) = host_fingerprint(&dir, "native-mldsa87-cert.pem") {
+        if let Some(pin) = host_fingerprint(&dir, HOST_MLDSA_CERT_FILE) {
             seat.pq_fingerprint = Some(pin);
         }
     }

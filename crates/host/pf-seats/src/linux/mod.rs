@@ -792,10 +792,10 @@ impl PlatformBackend for LinuxBackend {
         }
     }
 
-    /// A root-owned copy of the certificate the seat's host serves, for the service to pin: from
-    /// `~/.config/punktfunk`, or for a person's row from the row's own config directory. Either
-    /// is a user's, which root doesn't own, so the copy is taken through directory handles and
-    /// never waits on what is there ([`trust_copy::copy_pin`]).
+    /// A root-owned copy of the native certificates the seat's host serves, for the service to
+    /// pin: from `~/.config/punktfunk`, or for a person's row from the row's own config directory.
+    /// Either is a user's, which root doesn't own, so the copy is taken through directory handles
+    /// and never waits on what is there ([`trust_copy::copy_pin`]).
     fn host_config_dir(&self, seat: &Seat) -> Option<PathBuf> {
         let state = &self.inner.state;
         let dir = trust_copy::pin_dir(state, &seat.id);
