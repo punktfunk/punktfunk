@@ -61,7 +61,7 @@ fn browser_key_in(dir: &Path) -> Result<(String, String)> {
     let files = PairFiles::new(dir, BROWSER_CERT_FILE, BROWSER_KEY_FILE);
     let planted = files.quarantine();
     pf_paths::create_private_dir(dir).ok();
-    match files.read(planted) {
+    match files.read(planted)? {
         Some(pair) => Ok(pair),
         None => files.mint(&rcgen::PKCS_ECDSA_P384_SHA384, "ECDSA P-384"),
     }
@@ -86,7 +86,7 @@ fn load_or_adopt_in(
     // host's TLS identity. `create_private_dir` re-owns contents, so this must come before it.
     let planted = [p256.quarantine(), mldsa.quarantine()];
     pf_paths::create_private_dir(dir).ok();
-    let (cert_pem, key_pem) = match p256.read(planted[0]) {
+    let (cert_pem, key_pem) = match p256.read(planted[0])? {
         Some(pair) => pair,
         None => {
             // A seat's pairings are the box's, and no client pinned the seat before it had a key.
@@ -99,7 +99,7 @@ fn load_or_adopt_in(
             p256.mint(&rcgen::PKCS_ECDSA_P256_SHA256, "ECDSA P-256")?
         }
     };
-    let (mldsa_cert_pem, mldsa_key_pem) = match mldsa.read(planted[1]) {
+    let (mldsa_cert_pem, mldsa_key_pem) = match mldsa.read(planted[1])? {
         Some(pair) => pair,
         None => mldsa.mint(&rcgen::PKCS_ML_DSA_87, "ML-DSA-87")?,
     };
@@ -150,14 +150,20 @@ impl PairFiles {
             | crate::planted::quarantine_planted_secret(&self.key)
     }
 
-    /// Both halves, unless one was `planted`, is missing or is blank.
-    fn read(&self, planted: bool) -> Option<(String, String)> {
+    /// Both halves, or `None` for a pair to mint: one half was `planted`, is missing, is
+    /// blank or is not text. A half that exists and can't be read is an error. Minting over
+    /// it would replace the identity every paired device pinned.
+    fn read(&self, planted: bool) -> Result<Option<(String, String)>> {
+        use std::io::ErrorKind::{InvalidData, NotFound};
         if planted {
-            return None;
+            return Ok(None);
         }
-        let c = fs::read_to_string(&self.cert).ok()?;
-        let k = fs::read_to_string(&self.key).ok()?;
-        (!c.trim().is_empty() && !k.trim().is_empty()).then_some((c, k))
+        let half = |path: &Path| match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text).filter(|t| !t.trim().is_empty())),
+            Err(e) if matches!(e.kind(), NotFound | InvalidData) => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        Ok(half(&self.cert)?.zip(half(&self.key)?))
     }
 
     /// A fresh pair on `alg`, persisted. The key is owner-only, written by the same path as
@@ -299,6 +305,27 @@ mod tests {
         let again = load_or_adopt_in(tmp.path(), &np).unwrap();
         assert_eq!(again.mldsa_cert_pem, id.mldsa_cert_pem);
         assert_eq!(again.cert_pem, cert);
+    }
+
+    /// A key that exists and can't be read stops the load: the pair the devices pinned is
+    /// not replaced. A folder in the key's place reads as such a failure on every platform.
+    #[test]
+    fn an_unreadable_identity_is_not_minted_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let np = empty_store(tmp.path());
+        let (cert, _) = generate(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        std::fs::write(tmp.path().join("native-cert.pem"), &cert).unwrap();
+        std::fs::create_dir(tmp.path().join("native-key.pem")).unwrap();
+        let refused = load_or_adopt_in(tmp.path(), &np)
+            .err()
+            .expect("no new identity");
+        assert!(
+            format!("{refused:#}").contains("native-key.pem"),
+            "{refused:#}"
+        );
+        let kept = std::fs::read_to_string(tmp.path().join("native-cert.pem")).unwrap();
+        assert_eq!(kept, cert);
+        assert!(!tmp.path().join(MLDSA_CERT_FILE).exists());
     }
 
     /// The identity alone mints no browser key. The first ask mints a P-384 pair, owner-only,
