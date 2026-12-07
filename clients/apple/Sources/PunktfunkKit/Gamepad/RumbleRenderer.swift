@@ -762,7 +762,7 @@ final class RumbleRenderer: @unchecked Sendable {
     private func tickSwitch() {
         guard let hid = switchHID else { return }
         if let report = switchPacer?.due(.now), !hid.write(report) {
-            switchPacer = nil // the pad took no write, so there is nothing to stop
+            switchPacer = nil // no stop: the pad ends an unrefreshed rumble on its own
             closeSwitch()
             levelsOnly = true
             render()
@@ -787,6 +787,12 @@ final class RumbleRenderer: @unchecked Sendable {
         GamepadManager.padKind(c.extendedGamepad, productCategory: c.productCategory) == .switchPro
     }
     #endif
+
+    /// Stop the host's Switch rumble reports now and give the pad back, for a session that no
+    /// longer owns the pads. The next report takes the pad again.
+    func releaseSwitch() {
+        queue.async { self.closeSwitch() }
+    }
 
     /// Release the Switch Pro. A report still playing gets a stop, written after the gap.
     private func closeSwitch() {

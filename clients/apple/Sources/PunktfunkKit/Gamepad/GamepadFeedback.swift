@@ -257,7 +257,10 @@ public final class GamepadFeedback {
             silenced = on
             return on ? Array(rumbleByPad.values) : []
         }
-        for renderer in playing { renderer.apply(low: 0, high: 0, leftTrigger: 0, rightTrigger: 0) }
+        for renderer in playing {
+            renderer.apply(low: 0, high: 0, leftTrigger: 0, rightTrigger: 0)
+            renderer.releaseSwitch()
+        }
         if !on { for (pad, slot) in slots { replay(pad, slot) } }
     }
 

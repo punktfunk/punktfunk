@@ -23,8 +23,8 @@ enum SwitchRumble {
     /// Writers repeat a rumble every 40–50 ms, so a host quiet this long has stopped, or its
     /// stop report was lost.
     static let hold: Duration = .milliseconds(150)
-    /// GameController can still have level writes in flight after its players stop; the first
-    /// report waits this long after the takeover.
+    /// The first report waits this long after the level players stop, so it does not land back
+    /// to back with their last write.
     static let settle: Duration = .milliseconds(90)
     /// The pacer's tick while it has work: a refresh lands at most this late, inside the pad's
     /// 50 ms timeout.
@@ -148,6 +148,13 @@ final class SwitchProHID {
             return false
         }
         device = dev
+        let opened = DualSenseHID.locationID(of: dev)
+        if let preferred, opened != preferred {
+            // With two Pros attached this renderer drives the other player's pad.
+            log.error(
+                "rumble: wanted Switch Pro at location \(preferred, privacy: .public) but opened \(opened.map(String.init) ?? "unknown", privacy: .public)"
+            )
+        }
         let transport = IOHIDDeviceGetProperty(dev, kIOHIDTransportKey as CFString) as? String
         bluetooth = transport?.lowercased().contains("bluetooth") ?? false
         log.info(
