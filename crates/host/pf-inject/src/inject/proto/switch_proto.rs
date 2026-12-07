@@ -356,24 +356,39 @@ const RUMBLE_AMPS: [u16; 101] = [
     1003,
 ];
 
-/// Invert one side, taking the louder band. High band: the even bits of byte 1 are the table
-/// index × 2 (freq is bit 0 only). Low band: byte 3 is `0x40` + index / 2, byte 2's top bit the
-/// odd step. SDL writes a Joy-Con's one motor into a single band, so reading one band loses it.
-fn side_amplitude(side: &[u8]) -> u16 {
-    let high = (side[1] & 0xFE) / 2;
-    let low = side[3].saturating_sub(0x40).saturating_mul(2) | (side[2] >> 7);
-    let idx = high.max(low) as usize;
-    let amp = RUMBLE_AMPS[idx.min(RUMBLE_AMPS.len() - 1)] as u32;
-    // Driver: amp = magnitude * 1003 / 65535 — invert, saturating at full scale.
+/// One side's high-band amplitude index: the even bits of byte 1 are the index × 2 (bit 0 is
+/// the frequency's 9th bit).
+fn high_index(side: &[u8]) -> u8 {
+    (side[1] & 0xFE) / 2
+}
+
+/// One side's low-band amplitude index: byte 3 is `0x40` + index / 2, byte 2's top bit the odd
+/// step.
+fn low_index(side: &[u8]) -> u8 {
+    side[3].saturating_sub(0x40).saturating_mul(2) | (side[2] >> 7)
+}
+
+/// An amplitude index as a motor level. The driver plays magnitude × 1003 / 65535; this inverts
+/// it, saturating at full scale.
+fn level(idx: u8) -> u16 {
+    let amp = RUMBLE_AMPS[(idx as usize).min(RUMBLE_AMPS.len() - 1)] as u32;
     ((amp * 65535) / 1003).min(65535) as u16
 }
 
-/// 8 rumble bytes → (low, high). Left = strong/low, right = weak/high (`joycon_play_effect`).
+/// 8 rumble bytes → (low, high). Writers use two layouts. `hid-nintendo` puts the strong motor
+/// on the left side and the weak one on the right, each in both bands. SDL sends one side
+/// twice, the strong level in the low band and the weak one in the high band. Identical sides
+/// therefore read by band, different sides by side, each taking its louder band.
 pub fn decode_rumble(bytes: &[u8]) -> (u16, u16) {
     if bytes.len() < 8 {
         return (0, 0);
     }
-    (side_amplitude(&bytes[..4]), side_amplitude(&bytes[4..8]))
+    let (left, right) = (&bytes[..4], &bytes[4..8]);
+    if left == right {
+        return (level(low_index(left)), level(high_index(left)));
+    }
+    let louder = |side: &[u8]| level(high_index(side).max(low_index(side)));
+    (louder(left), louder(right))
 }
 
 /// `(flash << 4) | on` → wire bits. A flashing LED counts as on.
@@ -452,6 +467,19 @@ mod tests {
         assert_eq!(decode_rumble(&with_freq_bit).0, 7644);
         // Short slice → silence, not a panic.
         assert_eq!(decode_rumble(&[0x10; 4]), (0, 0));
+    }
+
+    /// SDL's classic rumble: one side twice, strong in the low band, weak in the high band.
+    /// A strong-only rumble must not light the weak motor.
+    #[test]
+    fn sdl_rumble_reads_by_band() {
+        let strong = [0x74, 0x00, 0x3D, 0x72, 0x74, 0x00, 0x3D, 0x72];
+        assert_eq!(decode_rumble(&strong), (65535, 0));
+        let weak = [0x74, 0xC8, 0x3D, 0x40, 0x74, 0xC8, 0x3D, 0x40];
+        assert_eq!(decode_rumble(&weak), (0, 65535));
+        // hid-nintendo at equal strengths sends equal sides, both bands: both motors.
+        let even = [0x00, 0xC9, 0x40, 0x72, 0x00, 0xC9, 0x40, 0x72];
+        assert_eq!(decode_rumble(&even), (65535, 65535));
     }
 
     #[test]
