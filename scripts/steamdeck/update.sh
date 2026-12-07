@@ -55,7 +55,8 @@ $SWITCH"
     PF_SUDO_OK="$SUDO_OK" PUNKTFUNK_SRC="$SRC" PUNKTFUNK_BOX="$BOX" exec bash "$SRC/scripts/steamdeck/update.sh"
 fi
 
-bash "$SRC/scripts/steamdeck/heal-box.sh" "$BOX"
+ensure_box
+[ "$BOX_NEW" = 0 ] || provision_box
 log "Rebuilding host (release)"
 # nvenc,vulkan-encode matches the packaged builds (deb/arch/rpm) — see install.sh.
 # punktfunk-encode-worker rides along: host and worker version-check each other over their socket

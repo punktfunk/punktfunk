@@ -58,6 +58,7 @@ mkdir -p "$stubs" "$src/.git" "$src/crates/host/punktfunk-host"
 printf '#!/bin/sh\nexit 1\n' > "$stubs/sudo"
 printf '#!/bin/sh\necho "git $*" >> "%s/steps"\n' "$tmp" > "$stubs/git"
 printf '#!/bin/sh\n[ -e "%s/door-on" ]\n' "$tmp" > "$stubs/systemctl"
+printf '#!/bin/sh\nexit 0\n' > "$stubs/podman" # the box exists
 chmod +x "$stubs"/*
 printf '#!/bin/sh\necho build >> "%s/steps"\nexit 7\n' "$tmp" > "$src/scripts/steamdeck/heal-box.sh"
 # shellcheck disable=SC2016 # the stub expands it
