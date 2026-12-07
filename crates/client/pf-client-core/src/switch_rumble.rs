@@ -1,5 +1,5 @@
 //! A Switch Pro Controller's rumble reports from the host, for a client whose own pad is a Pro.
-//! The host forwards each `0x10` report a game writes to its virtual Pro as a `HidRaw`. Written
+//! The host forwards the rumble a game writes to its virtual Pro as a `0x10` `HidRaw`. Written
 //! to the pad as is, both bands play at the game's frequencies. [`report`] takes the report out
 //! of the `HidRaw`, [`Pacer`] times the writes, and [`bands`] reads a report as amplitudes and
 //! frequencies for a platform that takes those instead of bytes.
@@ -22,7 +22,7 @@ pub fn report(data: &[u8]) -> Option<[u8; REPORT_LEN]> {
 const GAP: Duration = Duration::from_millis(30);
 /// The pad stops a rumble that is not written again within 50 ms.
 const REFRESH: Duration = Duration::from_millis(40);
-/// Writers repeat a rumble every 40–50 ms, so a host quiet this long has stopped, or its
+/// SDL repeats a held rumble about every 50 ms, so a host quiet this long has stopped, or its
 /// stop report was lost.
 const HOLD: Duration = Duration::from_millis(150);
 

@@ -20,7 +20,7 @@ enum SwitchRumble {
     static let gap: Duration = .milliseconds(30)
     /// The pad stops a rumble that is not written again within 50 ms.
     static let refresh: Duration = .milliseconds(40)
-    /// Writers repeat a rumble every 40–50 ms, so a host quiet this long has stopped, or its
+    /// SDL repeats a held rumble about every 50 ms, so a host quiet this long has stopped, or its
     /// stop report was lost.
     static let hold: Duration = .milliseconds(150)
     /// The first report waits this long after the level players stop, so it does not land back

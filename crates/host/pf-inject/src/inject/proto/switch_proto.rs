@@ -366,7 +366,8 @@ pub struct HdRumble {
 }
 
 impl HdRumble {
-    /// The `HidRaw` for output report `data` on `pad`, or `None` when it carries no new rumble.
+    /// The `HidRaw` for output report `data` on `pad`, or `None` when it carries no rumble or
+    /// repeats a silence.
     pub fn forward(&mut self, pad: u8, data: &[u8]) -> Option<HidOutput> {
         let bytes = rumble_bytes(data)?;
         let silent = bytes

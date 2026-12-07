@@ -1902,8 +1902,9 @@ impl NativeClient {
         self.planes.rumble_sched.set_quirks(pad, quirks);
     }
 
-    /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, and the
-    /// raw reports a Steam Controller backend sends back for passthrough.
+    /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, the raw
+    /// reports a Steam Controller backend sends back for passthrough, and a virtual Switch Pro's
+    /// rumble reports.
     pub fn next_hidout(&self, timeout: Duration) -> Result<HidOutput> {
         pull(&self.planes.hidout, timeout)
     }
