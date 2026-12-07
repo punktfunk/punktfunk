@@ -14,6 +14,7 @@ use crate::menu_nav::{
 };
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::Binding;
+use crate::switch_rumble;
 use punktfunk_core::audio::pad_mix;
 use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
 use punktfunk_core::config::GamepadPref;
@@ -481,8 +482,13 @@ struct Slot {
     coils_muted: bool,
     /// Raw passthrough for a Steam Controller declared as itself, either generation.
     sc2: Option<crate::sc2_capture::Sc2Capture>,
-    /// The host sent raw writes, so its `0x80` reports own the motors and wire rumble is skipped.
+    /// The host sent raw writes or Switch rumble reports, so those own the motors and wire
+    /// rumble is skipped.
     raw_rumble: bool,
+    /// The host's Switch rumble reports, once one arrives for this Switch Pro.
+    hd: Option<switch_rumble::Pacer>,
+    /// SDL refused a Switch rumble report; wire rumble plays for the rest of the slot's life.
+    hd_refused: bool,
 }
 
 impl Slot {
@@ -517,6 +523,8 @@ impl Slot {
             coils_muted: false,
             sc2: None,
             raw_rumble: false,
+            hd: None,
+            hd_refused: false,
         }
     }
 
@@ -960,7 +968,16 @@ impl Worker {
         // Raw reports stop first: one landing after the remove would outlive the slot.
         self.slots[i].sc2 = None;
         // Silence before the handle drops; do not depend on SDL at close. Errors if already gone.
+        // SDL's rumble call writes nothing to a pad its own rumble left silent, so a playing
+        // Switch rumble report needs its own stop.
         let _ = self.slots[i].pad.set_rumble(0, 0, 100);
+        if self.slots[i]
+            .hd
+            .as_ref()
+            .is_some_and(switch_rumble::Pacer::playing)
+        {
+            let _ = self.slots[i].pad.send_effect(&switch_rumble::NEUTRAL);
+        }
         let _ = self.slots[i].pad.set_rumble_triggers(0, 0, 100);
         Self::reset_slot_feedback(&mut self.slots[i]);
         if let Some(c) = self.attached.clone() {
@@ -1793,8 +1810,9 @@ impl Worker {
 
     /// Single consumer of rumble + HID output. Engine commands are already effective: they
     /// play verbatim, or all drop with rumble off. A raw SC2 hands its motors to the host's
-    /// raw writes. A tier-A pad's coils go to whichever of wire rumble and haptics audio is
-    /// arriving. [`feedback`](super::feedback) decides; this performs.
+    /// raw writes, a Switch Pro to the host's rumble reports. A tier-A pad's coils go to
+    /// whichever of wire rumble and haptics audio is arriving. [`feedback`](super::feedback)
+    /// decides; this performs.
     pub(super) fn render_feedback(&mut self) {
         let Some(connector) = self.attached.clone() else {
             return;
@@ -1807,6 +1825,31 @@ impl Worker {
         }
         while let Ok(hid) = connector.next_hidout(Duration::ZERO) {
             self.render_hidout(hid);
+        }
+        let now = Instant::now();
+        for slot in &mut self.slots {
+            Self::write_hd(slot, now);
+        }
+    }
+
+    /// Write the Switch rumble report that is due. A pad whose SDL refuses the effect call
+    /// goes back to wire rumble.
+    fn write_hd(slot: &mut Slot, now: Instant) {
+        let Some(report) = slot.hd.as_mut().and_then(|p| p.due(now)) else {
+            return;
+        };
+        if let Err(e) = slot.pad.send_effect(&report) {
+            tracing::info!(pad = slot.index, error = %e, "Switch rumble report refused");
+            slot.hd = None;
+            slot.hd_refused = true;
+            slot.raw_rumble = false;
+        }
+    }
+
+    /// The host's raw writes own the motors from here on; SDL's held level is dropped.
+    fn host_owns_motors(slot: &mut Slot) {
+        if !std::mem::replace(&mut slot.raw_rumble, true) {
+            let _ = slot.pad.set_rumble(0, 0, 100);
         }
     }
 
@@ -1845,6 +1888,7 @@ impl Worker {
 
     fn render_hidout(&mut self, hid: HidOutput) {
         let idx = hidout_pad(&hid);
+        let rumble = self.rumble;
         let Some(slot) = self.slots.iter_mut().find(|s| s.index == idx) else {
             return;
         };
@@ -1852,6 +1896,7 @@ impl Worker {
             dualsense: is_dualsense(slot.pref),
             audio_caps: slot.audio_caps,
             sc2: slot.sc2.is_some(),
+            switch_hd: rumble && slot.pref == GamepadPref::SwitchPro && !slot.hd_refused,
         };
         match hid_plan(hid, target) {
             HidPlan::Effect(packet) => {
@@ -1864,13 +1909,16 @@ impl Worker {
                 let _ = set_player_leds(&slot.pad, bits);
             }
             HidPlan::Raw { kind, data } => {
-                // The host drives the motors raw from here on; drop SDL's held level.
-                if !std::mem::replace(&mut slot.raw_rumble, true) {
-                    let _ = slot.pad.set_rumble(0, 0, 100);
-                }
+                Self::host_owns_motors(slot);
                 if let Some(cap) = &slot.sc2 {
                     cap.write(kind, data);
                 }
+            }
+            HidPlan::SwitchRumble(report) => {
+                Self::host_owns_motors(slot);
+                slot.hd
+                    .get_or_insert_with(switch_rumble::Pacer::default)
+                    .take(report, Instant::now());
             }
             HidPlan::Ignore => {}
         }

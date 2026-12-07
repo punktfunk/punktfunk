@@ -10,7 +10,7 @@
 use super::gamepad_raii::SwDeviceProfile;
 use super::pad_shm::ShmPad;
 use super::switch_proto::{
-    parse_output, player_leds_bits, serialize_for, Half, SwitchOutput, SwitchState,
+    parse_output, player_leds_bits, serialize_for, Half, HdRumble, SwitchOutput, SwitchState,
 };
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
@@ -28,6 +28,8 @@ pub struct SwitchWinPad {
     device_type: u8,
     /// The last output's rumble as `(side 0, side 1)`; a half drives only its own side.
     rumble: (u16, u16),
+    /// A Pro Controller's rumble reports for a client holding one; `None` on a Joy-Con half.
+    hd: Option<HdRumble>,
 }
 
 impl SwitchWinPad {
@@ -38,6 +40,7 @@ impl SwitchWinPad {
             shm,
             device_type,
             rumble: (0, 0),
+            hd: Half::of(device_type).is_none().then(HdRumble::default),
         })
     }
 
@@ -96,27 +99,32 @@ impl SwitchWinPad {
         self.shm.publish(&serialize_for(self.device_type, st, 0));
     }
 
-    /// Rumble from every `0x01` / `0x10` as `(side 0, side 1)`, player lights from subcommand
-    /// `0x30`, oldest first.
+    /// Rumble from every `0x01` / `0x10` as `(side 0, side 1)`, and on a Pro also as its raw
+    /// report; player lights from subcommand `0x30`. Oldest first.
     fn service(&mut self, pad: u8) -> PadFeedback {
         let mut fb = PadFeedback::default();
-        let last = &mut self.rumble;
-        fb.resync = self.shm.poll(|bytes, _| match parse_output(bytes) {
-            Some(SwitchOutput::Subcmd { id, args, rumble }) => {
-                *last = rumble;
-                fb.rumble = Some((rumble.0, rumble.1, 0, 0));
-                if let (0x30, Some(&arg)) = (id, args.first()) {
-                    fb.hidout.push(HidOutput::PlayerLeds {
-                        pad,
-                        bits: player_leds_bits(arg),
-                    });
+        let (last, hd) = (&mut self.rumble, &mut self.hd);
+        fb.resync = self.shm.poll(|bytes, _| {
+            match parse_output(bytes) {
+                Some(SwitchOutput::Subcmd { id, args, rumble }) => {
+                    *last = rumble;
+                    fb.rumble = Some((rumble.0, rumble.1, 0, 0));
+                    if let (0x30, Some(&arg)) = (id, args.first()) {
+                        fb.hidout.push(HidOutput::PlayerLeds {
+                            pad,
+                            bits: player_leds_bits(arg),
+                        });
+                    }
                 }
+                Some(SwitchOutput::Rumble(r)) => {
+                    *last = r;
+                    fb.rumble = Some((r.0, r.1, 0, 0));
+                }
+                Some(SwitchOutput::UsbCmd(_)) | None => {}
             }
-            Some(SwitchOutput::Rumble(r)) => {
-                *last = r;
-                fb.rumble = Some((r.0, r.1, 0, 0));
+            if let Some(raw) = hd.as_mut().and_then(|hd| hd.forward(pad, bytes)) {
+                fb.hidout.push(raw);
             }
-            Some(SwitchOutput::UsbCmd(_)) | None => {}
         });
         fb
     }

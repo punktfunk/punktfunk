@@ -10,7 +10,7 @@
 
 use pf_driver_proto::switch::{self as wire, STICK_CENTER, STICK_RANGE};
 use punktfunk_core::input::{gamepad as gs, GamepadFrame};
-use punktfunk_core::quic::RichInput;
+use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_OUTPUT};
 
 pub const SWITCH_VENDOR: u32 = 0x057E; // Nintendo Co., Ltd
 pub const SWITCH_PRODUCT: u32 = 0x2009; // Pro Controller
@@ -339,6 +339,51 @@ pub fn parse_output(data: &[u8]) -> Option<SwitchOutput> {
     }
 }
 
+/// The 8 rumble bytes of an output report that [`parse_output`] reads rumble from.
+fn rumble_bytes(data: &[u8]) -> Option<&[u8]> {
+    match *data.first()? {
+        0x01 if data.len() >= 11 => Some(&data[2..10]),
+        0x10 if data.len() >= 10 => Some(&data[2..10]),
+        _ => None,
+    }
+}
+
+/// Length of the `0x10` report [`HdRumble`] forwards: id, packet number, 4 bytes per side.
+const HD_RUMBLE_LEN: usize = 10;
+
+/// A Pro Controller's rumble as its own `0x10` report, for a client that plays it on a Pro
+/// Controller: both bands at the game's frequencies, each side on its own. Only rumble leaves
+/// the host; subcommands stay. A silence goes out once, since only a playing rumble needs
+/// refreshing.
+#[derive(Default)]
+pub struct HdRumble {
+    /// The last forwarded report played something.
+    playing: bool,
+}
+
+impl HdRumble {
+    /// The `HidRaw` for output report `data` on `pad`, or `None` when it carries no new rumble.
+    pub fn forward(&mut self, pad: u8, data: &[u8]) -> Option<HidOutput> {
+        let bytes = rumble_bytes(data)?;
+        let silent = bytes
+            .chunks(4)
+            .all(|side| high_index(side) == 0 && low_index(side) == 0);
+        let was_playing = std::mem::replace(&mut self.playing, !silent);
+        if silent && !was_playing {
+            return None;
+        }
+        let mut report = Vec::with_capacity(HD_RUMBLE_LEN);
+        // SDL numbers the packets itself, so byte 1 goes out zero.
+        report.extend_from_slice(&[0x10, 0]);
+        report.extend_from_slice(bytes);
+        Some(HidOutput::HidRaw {
+            pad,
+            kind: HID_RAW_OUTPUT,
+            data: report,
+        })
+    }
+}
+
 /// `joycon_rumble_amplitudes` amplitude column, indexed by `amp_high / 2`.
 /// Last entry is `joycon_max_rumble_amp` (1003).
 #[rustfmt::skip]
@@ -480,6 +525,48 @@ mod tests {
         // hid-nintendo at equal strengths sends equal sides, both bands: both motors.
         let even = [0x00, 0xC9, 0x40, 0x72, 0x00, 0xC9, 0x40, 0x72];
         assert_eq!(decode_rumble(&even), (65535, 65535));
+    }
+
+    /// Rumble leaves as a `0x10` report from either rumble-carrying id; a silence goes out once.
+    #[test]
+    fn hd_rumble_forwards_rumble_only() {
+        let tick = [0x00, 0x51, 0x40, 0x40, 0x00, 0x51, 0x40, 0x40];
+        let neutral = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
+        let report = |id: u8, rumble: &[u8]| {
+            let mut r = vec![id, 0x07];
+            r.extend_from_slice(rumble);
+            r.extend_from_slice(&[0x30, 0x01]); // subcommand 0x30 (player lights) on an 0x01
+            r
+        };
+        let raw = |rumble: &[u8]| {
+            let mut data = vec![0x10, 0];
+            data.extend_from_slice(rumble);
+            Some(HidOutput::HidRaw {
+                pad: 3,
+                kind: HID_RAW_OUTPUT,
+                data,
+            })
+        };
+        let mut hd = HdRumble::default();
+        assert_eq!(
+            hd.forward(3, &report(0x01, &neutral)),
+            None,
+            "nothing played yet"
+        );
+        assert_eq!(hd.forward(3, &report(0x10, &tick)), raw(&tick));
+        assert_eq!(
+            hd.forward(3, &report(0x01, &tick)),
+            raw(&tick),
+            "a refresh passes"
+        );
+        assert_eq!(hd.forward(3, &report(0x10, &neutral)), raw(&neutral));
+        assert_eq!(
+            hd.forward(3, &report(0x10, &neutral)),
+            None,
+            "a silence goes once"
+        );
+        assert_eq!(hd.forward(3, &[0x80, 0x02]), None);
+        assert_eq!(hd.forward(3, &[0x10, 0, 0x00]), None, "a short report");
     }
 
     #[test]
