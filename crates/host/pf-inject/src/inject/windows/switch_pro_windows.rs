@@ -26,7 +26,7 @@ pub(super) const JOYCON_RIGHT_HWID: &str = "pf_joycon_right";
 pub struct SwitchWinPad {
     shm: ShmPad,
     device_type: u8,
-    /// The last output's rumble as `(side 0, side 1)`; a half drives only its own side.
+    /// The last output's rumble as `switch_proto::decode_rumble` reads it; a half drives only its own side.
     rumble: (u16, u16),
     /// A Pro Controller's rumble reports for a client holding one; `None` on a Joy-Con half.
     hd: Option<HdRumble>,
@@ -99,13 +99,13 @@ impl SwitchWinPad {
         self.shm.publish(&serialize_for(self.device_type, st, 0));
     }
 
-    /// Rumble from every `0x01` / `0x10` as `(side 0, side 1)`, and on a Pro also as its raw
-    /// report; player lights from subcommand `0x30`. Oldest first.
+    /// Rumble from every `0x01` / `0x10` as levels, and on a Pro also as its raw report; player
+    /// lights from subcommand `0x30`. Oldest first.
     fn service(&mut self, pad: u8) -> PadFeedback {
         let mut fb = PadFeedback::default();
-        let (last, hd) = (&mut self.rumble, &mut self.hd);
+        let (last, hd, device_type) = (&mut self.rumble, &mut self.hd, self.device_type);
         fb.resync = self.shm.poll(|bytes, _| {
-            match parse_output(bytes) {
+            match parse_output(bytes, device_type) {
                 Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                     *last = rumble;
                     fb.rumble = Some((rumble.0, rumble.1, 0, 0));

@@ -43,7 +43,7 @@ impl SwitchProMacPad {
         let mut fb = PadFeedback::default();
         let (timer, state, index, hd) = (&mut self.timer, &self.state, self.index, &mut self.hd);
         self.dev.poll(|dev, data| {
-            match parse_output(data) {
+            match parse_output(data, DEVTYPE_SWITCH_PRO) {
                 Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                     fb.rumble = Some((rumble.0, rumble.1, 0, 0));
                     if let (0x30, Some(&arg)) = (id, args.first()) {

@@ -69,7 +69,7 @@ pub struct SwitchPad {
     timer: u8,
     /// Last written state. Subcommand replies embed this header so probe reports stay coherent.
     state: SwitchState,
-    /// The last output's rumble as `(side 0, side 1)`; a half drives only its own side.
+    /// The last output's rumble as `switch_proto::decode_rumble` reads it; a half drives only its own side.
     rumble: (u16, u16),
     /// A Pro Controller's rumble reports for a client holding one; `None` on a Joy-Con half.
     hd: Option<HdRumble>,
@@ -112,7 +112,7 @@ impl SwitchPad {
     /// Drain UHID events. Each probe step blocks `hid-nintendo` until answered; call often.
     /// A handshake command or subcommand is answered as the Windows driver does. Every `0x80`
     /// is acked, including no-timeout (0x04): that skips the driver's 2 × 100 ms wait. Rumble
-    /// comes back as `(side 0, side 1)`, and on a Pro also as its raw report.
+    /// comes back as levels, and on a Pro also as its raw report.
     pub fn service(&mut self, pad: u8) -> PadFeedback {
         let mut fb = PadFeedback::default();
         let (timer, state, index, dt) =
@@ -120,7 +120,7 @@ impl SwitchPad {
         let (last, hd) = (&mut self.rumble, &mut self.hd);
         self.dev.poll(|dev, ev| match ev {
             UhidEvent::Output(data) => {
-                match parse_output(data) {
+                match parse_output(data, dt) {
                     Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                         *last = rumble;
                         // No trigger motors on this protocol — see `PadFeedback::rumble`.
