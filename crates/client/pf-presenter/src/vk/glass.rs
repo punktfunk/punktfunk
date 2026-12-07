@@ -139,6 +139,8 @@ pub(crate) use clock::GlassClock;
 #[cfg(any(target_os = "linux", windows))]
 mod clock {
     use super::{lifecycle_step, Act, Clocks, Event, Lifecycle};
+    #[cfg(target_os = "linux")]
+    use crate::vk::present_timing::StampTrust;
     use crate::vk::present_timing::{Job, PresentTimer, PresentedSample, Turn};
     use crate::vk::timing_ext::{Engine, TimingInfo};
     use ash::vk::{self, Handle as _};
@@ -175,6 +177,9 @@ mod clock {
         /// Driver samples without an exact stamp, held one pass for their compositor stamp.
         #[cfg(target_os = "linux")]
         held: Vec<PresentedSample>,
+        /// Whether the compositor's stamps are believed.
+        #[cfg(target_os = "linux")]
+        trust: StampTrust,
         state: Lifecycle,
         /// The last present asked the engine for a stamp.
         asked: bool,
@@ -209,6 +214,8 @@ mod clock {
                 compositor_stamps: std::collections::HashMap::new(),
                 #[cfg(target_os = "linux")]
                 held: Vec::new(),
+                #[cfg(target_os = "linux")]
+                trust: StampTrust::new(),
                 asked: false,
                 next_present_id: 0,
                 last_presented: None,
@@ -540,19 +547,19 @@ mod clock {
         }
 
         /// A driver sample without the engine's stamp takes the compositor's for the same
-        /// present. One with neither yet waits a pass, and everything behind it waits too so
-        /// stamps leave in order; after that it goes out on its wake time. The map drops ids
-        /// more than 64 older than the last sample out.
+        /// present, when that stamp is believed. One with neither yet waits a pass, and
+        /// everything behind it waits too so stamps leave in order; after that it goes out
+        /// on its wake time. The map drops ids more than 64 older than the last sample out.
         #[cfg(target_os = "linux")]
         fn join_compositor_stamps(&mut self, fresh: Vec<PresentedSample>) -> Vec<PresentedSample> {
             let mut ready = Vec::with_capacity(self.held.len() + fresh.len());
             for mut s in self.held.drain(..) {
-                take_stamp(&mut self.compositor_stamps, &mut s);
+                take_stamp(&mut self.compositor_stamps, &mut self.trust, &mut s);
                 ready.push(s);
             }
             let mut holding = false;
             for mut s in fresh {
-                let joined = take_stamp(&mut self.compositor_stamps, &mut s);
+                let joined = take_stamp(&mut self.compositor_stamps, &mut self.trust, &mut s);
                 holding |= !joined && s.present_id != 0;
                 if holding {
                     self.held.push(s);
@@ -576,10 +583,12 @@ mod clock {
         }
     }
 
-    /// `true` once the sample carries an exact display time, its own or the compositor's.
+    /// `true` once the sample has its display time for good: an exact one, its own or the
+    /// compositor's, or its wake time where the compositor's stamp is not believed.
     #[cfg(target_os = "linux")]
     fn take_stamp(
         stamps: &mut std::collections::HashMap<u64, u64>,
+        trust: &mut StampTrust,
         s: &mut PresentedSample,
     ) -> bool {
         let stamp = stamps.remove(&s.present_id);
@@ -588,8 +597,10 @@ mod clock {
         }
         match stamp {
             Some(t) => {
-                s.displayed_ns = t;
-                s.exact = true;
+                if trust.believes(t, s.submitted_ns) {
+                    s.displayed_ns = t;
+                    s.exact = true;
+                }
                 true
             }
             None => false,

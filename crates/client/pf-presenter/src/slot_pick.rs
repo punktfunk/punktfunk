@@ -108,6 +108,8 @@ impl SlotPick {
             natural
         };
         // An eighth of a period past the lead keeps a frame early by jitter in its own slot.
+        // A frame short of the takeover lands a refresh later, and that refresh absorbs late
+        // arrivals: a smaller slack gives it back, and more refreshes show the old frame again.
         let slack = lead + period_ns / 8;
         let ahead = due_ns.max(now_ns) + slack <= last;
         let (target, at) = if clear {
