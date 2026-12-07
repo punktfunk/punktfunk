@@ -42,6 +42,7 @@
     {"id": "apierr_credential_wrong", "params": {"account": "jdoe"}, "english": "The host's own English.", "sentence": "That isn't jdoe's password."},
     {"id": "apierr_credential_wrong_windows", "params": {"account": "jdoe"}, "english": "The host's own English.", "sentence": "That isn't jdoe's Windows password."},
     {"id": "apierr_device_display_not_saved", "params": {}, "english": "The host's own English.", "sentence": "Couldn't save the display settings for this device"},
+    {"id": "apierr_device_key_moved", "params": {}, "english": "The host's own English.", "sentence": "This browser moved to a newer key — reload the page."},
     {"id": "apierr_device_key_retired", "params": {}, "english": "The host's own English.", "sentence": "This host no longer accepts this browser's key — pair this browser with the host again."},
     {"id": "apierr_door_missing_package", "params": {"command": "sudo apt install punktfunk-seats"}, "english": "The host's own English.", "sentence": "This install is missing the punktfunk-seats package. Install it: sudo apt install punktfunk-seats"},
     {"id": "apierr_door_not_in_update_group", "params": {"user": "kid"}, "english": "The host's own English.", "sentence": "Add kid to the punktfunk-update group first: sudo usermod -aG punktfunk-update kid"},

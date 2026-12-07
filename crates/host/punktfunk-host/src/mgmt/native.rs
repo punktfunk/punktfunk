@@ -164,7 +164,8 @@ pub(crate) struct NativeClient {
     /// The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A
     /// device on `p256` moves off it on its next connect from an app or page of 0.49 or newer;
     /// one that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.
-    #[schema(required = false)]
+    // `value_type`: a client that decodes strictly still reads an id a newer host adds.
+    #[schema(value_type = String, required = false, example = "mldsa87")]
     key_algorithm: crate::https::KeyAlgorithm,
 }
 

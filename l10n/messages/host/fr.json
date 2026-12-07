@@ -49,6 +49,7 @@
 	"apierr_credential_wrong": "Ce n’est pas le mot de passe du compte {account}.",
 	"apierr_credential_wrong_windows": "Ce n’est pas le mot de passe Windows du compte {account}.",
 	"apierr_device_access_expired": "L’accès de cet appareil à l’hôte a expiré — demandez au propriétaire de l’hôte de l’accorder de nouveau.",
+	"apierr_device_key_moved": "Ce navigateur utilise désormais une clé plus récente — rechargez la page.",
 	"apierr_device_key_retired": "Cet hôte n’accepte plus la clé de ce navigateur — associez de nouveau ce navigateur à l’hôte.",
 	"apierr_device_admit_internet": "Impossible d’admettre cet appareil : sa demande vient d’Internet, où le nom envoyé ne prouve rien. Générez plutôt un PIN lié à son empreinte, puis lisez ce PIN à la personne qui a l’appareil en main.",
 	"apierr_device_admit_relayed": "Impossible d’admettre cet appareil : il est passé par le client web, où le nom envoyé ne prouve rien. Générez plutôt un PIN lié à son empreinte, puis lisez ce PIN à la personne qui a l’appareil en main.",

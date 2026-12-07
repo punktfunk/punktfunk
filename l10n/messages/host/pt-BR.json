@@ -49,6 +49,7 @@
 	"apierr_credential_wrong": "Essa não é a senha da conta {account}.",
 	"apierr_credential_wrong_windows": "Essa não é a senha do Windows da conta {account}.",
 	"apierr_device_access_expired": "O acesso deste dispositivo ao host expirou — peça ao proprietário do host que o conceda novamente.",
+	"apierr_device_key_moved": "Este navegador já usa uma chave mais nova — recarregue a página.",
 	"apierr_device_key_retired": "Este host não aceita mais a chave deste navegador — pareie este navegador com o host de novo.",
 	"apierr_device_admit_internet": "Não foi possível admitir este dispositivo: a solicitação veio da internet, onde o nome enviado não prova nada. Em vez disso, ative um PIN vinculado à impressão digital dele e leia o PIN em voz alta para quem estiver com o dispositivo.",
 	"apierr_device_admit_relayed": "Não foi possível admitir este dispositivo: ele veio pelo cliente web, onde o nome enviado não prova nada. Em vez disso, ative um PIN vinculado à impressão digital dele e leia o PIN em voz alta para quem estiver com o dispositivo.",

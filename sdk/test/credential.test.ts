@@ -181,6 +181,65 @@ describe("deviceKey", () => {
 		expect(kept).toBe(1);
 	});
 
+	it("signs with the offered key once the host says the device moved to it", async () => {
+		const sent: Record<string, unknown>[] = [];
+		const next: Signer = {
+			spki: () => Promise.resolve("bmV4dA=="), // "next"
+			sign: () => Promise.resolve(new Uint8Array(96).fill(0x22)),
+		};
+		let kept = 0;
+		const cred = deviceKey({
+			url: "https://h",
+			hostFingerprint: "cd".repeat(32),
+			signer: recordingSigner(),
+			next,
+			onNextKey: () => kept++,
+			fetch: async (i, init) => {
+				if (String(i).endsWith("/challenge")) return Response.json({ nonce: "ab".repeat(32) });
+				const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				sent.push(body);
+				if (body.device_key !== "bmV4dA==") {
+					return Response.json({ error: "moved", code: "device_key_moved" }, { status: 401 });
+				}
+				return Response.json({ token: "t", expires_at: 0, fingerprint: "fp" });
+			},
+		});
+		expect(await cred.header()).toBe("Bearer t");
+		expect(sent.map((s) => s.device_key)).toEqual(["c3BraQ==", "bmV4dA=="]);
+		expect(sent[1]?.next_key).toBeUndefined();
+		expect(kept).toBe(1);
+	});
+
+	it("says why a key that signed correctly is refused, and asks no second time", async () => {
+		let tokens = 0;
+		const cred = deviceKey({
+			url: "https://h",
+			hostFingerprint: "cd".repeat(32),
+			signer: recordingSigner(),
+			fetch: async (i) => {
+				if (String(i).endsWith("/challenge")) return Response.json({ nonce: "ab".repeat(32) });
+				tokens++;
+				return Response.json({ error: "ended", code: "device_access_expired" }, { status: 401 });
+			},
+		});
+		const refused = await cred.header().catch((e: unknown) => e);
+		expect(refused).toBeInstanceOf(DeviceRefused);
+		expect((refused as DeviceRefused).code).toBe("device_access_expired");
+		expect(tokens).toBe(1);
+	});
+
+	it("asks once more when the host lost the nonce", async () => {
+		const host = stubHost();
+		let challenges = 0;
+		const cred = deviceKey({ url: "https://h", hostFingerprint: "cd".repeat(32), signer: recordingSigner(), fetch: async (i, init) => {
+			// The first nonce is one the host never issued, as after its restart.
+			if (String(i).endsWith("/challenge") && challenges++ === 0) return Response.json({ nonce: "ff".repeat(32) });
+			return host.fetch(i, init);
+		} });
+		expect(await cred.header()).toMatch(/^Bearer tok-/);
+		expect(challenges).toBe(2);
+	});
+
 	it("surfaces a refusal as DeviceRefused with the host's message", async () => {
 		const host = stubHost();
 		const signer = recordingSigner();

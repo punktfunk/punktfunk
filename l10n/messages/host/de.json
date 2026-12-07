@@ -49,6 +49,7 @@
 	"apierr_credential_wrong": "Das ist nicht das Passwort von {account}.",
 	"apierr_credential_wrong_windows": "Das ist nicht das Windows-Passwort von {account}.",
 	"apierr_device_access_expired": "Der Zugriff dieses Geräts auf den Host ist abgelaufen – bitte den Besitzer des Hosts, ihn erneut zu gewähren.",
+	"apierr_device_key_moved": "Dieser Browser nutzt inzwischen einen neueren Schlüssel – lade die Seite neu.",
 	"apierr_device_key_retired": "Dieser Host akzeptiert den Schlüssel dieses Browsers nicht mehr – kopple diesen Browser erneut mit dem Host.",
 	"apierr_device_admit_internet": "Dieses Gerät konnte nicht zugelassen werden: Es hat aus dem Internet angeklopft, wo der gesendete Name nichts beweist. Stell stattdessen eine an seinen Fingerabdruck gebundene PIN aus und lies sie der Person vor, die es in der Hand hat.",
 	"apierr_device_admit_relayed": "Dieses Gerät konnte nicht zugelassen werden: Es kam über den Web-Client, wo der gesendete Name nichts beweist. Stell stattdessen eine an seinen Fingerabdruck gebundene PIN aus und lies sie der Person vor, die es in der Hand hat.",

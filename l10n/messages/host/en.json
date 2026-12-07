@@ -49,6 +49,7 @@
 	"apierr_credential_wrong": "That isn't {account}'s password.",
 	"apierr_credential_wrong_windows": "That isn't {account}'s Windows password.",
 	"apierr_device_access_expired": "This device's access to the host has expired — ask the host's owner to grant it again.",
+	"apierr_device_key_moved": "This browser moved to a newer key — reload the page.",
 	"apierr_device_key_retired": "This host no longer accepts this browser's key — pair this browser with the host again.",
 	"apierr_device_admit_internet": "Couldn't admit this device: it knocked from the internet, where the name it sent proves nothing. Arm a PIN bound to its fingerprint instead, then read the PIN out to whoever is holding it.",
 	"apierr_device_admit_relayed": "Couldn't admit this device: it came through the web client, where the name it sent proves nothing. Arm a PIN bound to its fingerprint instead, then read the PIN out to whoever is holding it.",
