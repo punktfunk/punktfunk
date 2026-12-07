@@ -1338,6 +1338,7 @@ fn pump(
         not_ready: false,
         debug_reconfig,
         pump_start,
+        pq_pin_unkept: connector.pq_pin,
         access,
         planes,
         decoder,
@@ -1364,6 +1365,10 @@ fn pump(
 fn av1_intake(codec: u8) -> Option<crate::video::av1_intake::Av1Intake> {
     (codec == punktfunk_core::quic::CODEC_AV1).then(Default::default)
 }
+
+/// How long a session looks for the app's record of the host to save the host's ML-DSA-87
+/// pin on. An app saves a host first reached by a session as the first frame shows.
+const PQ_PIN_KEEP_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a codec ask may go unanswered before the session redials without the codec. A
 /// rebuild at the host is a pipeline swap: hundreds of milliseconds.
@@ -1406,6 +1411,10 @@ struct Pump {
     /// The `PUNKTFUNK_DEBUG_RECONFIGURE` switch still to send, and when.
     debug_reconfig: Option<(Mode, Duration)>,
     pump_start: Instant,
+    /// The host's ML-DSA-87 pin until a record here holds it. The app writes a host first
+    /// reached by this session when the session is ready, and the device's P-256 certificate
+    /// may already be retired then.
+    pq_pin_unkept: Option<punktfunk_core::client::PqPin>,
     access: crate::access::SessionAccess,
     planes: PlaneThreads,
     decoder: Decoder,
@@ -1837,7 +1846,20 @@ impl Pump {
             decoder: self.dec_path,
             health: self.decoder.decode_health(),
         }));
+        if self.pump_start.elapsed() < PQ_PIN_KEEP_WAIT {
+            self.keep_pq_pin();
+        }
         self.window_start = Instant::now();
+    }
+
+    /// Save the host's ML-DSA-87 pin on its record here, once one exists.
+    fn keep_pq_pin(&mut self) {
+        let name = &self.connector.host_fingerprint;
+        if let Some(pin) = self.pq_pin_unkept
+            && crate::trust::keep_pq_pin(name, pin)
+        {
+            self.pq_pin_unkept = None;
+        }
     }
 
     /// Pick the terminal event, log the reason it carries, then [`end_session`]. The
@@ -1848,11 +1870,7 @@ impl Pump {
             self.connector
                 .set_au_memory(Arc::new(punktfunk_core::au::HeapPool::default()));
         }
-        // A host first reached by this session has its record only once the app saved it,
-        // after the connect's own save of the pin found none.
-        if let Some(pin) = self.connector.pq_pin {
-            crate::trust::keep_pq_pin(&self.connector.host_fingerprint, pin);
-        }
+        self.keep_pq_pin();
         let lost = self.connector.end_reason() == punktfunk_core::client::PunktfunkEndReason::Lost
             && self.connector.end_reject().is_none();
         let last = match self.codec_fallback.take() {

@@ -91,8 +91,9 @@ fn trust_of(
 }
 
 /// Keep what a connect to the host named `name` changed of its ML-DSA-87 pin
-/// ([`NativeClient::pq_pin`]). A failed save is logged: the next connect offers again.
-pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) {
+/// ([`NativeClient::pq_pin`]). `false` when no record here names the host yet. A failed save
+/// is logged and reads `true`: the next connect offers again.
+pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) -> bool {
     let name = super::hex(name);
     let kept = KnownHosts::update_if(|known| {
         let host = known.hosts.iter_mut().find(|h| h.fp_hex == name)?;
@@ -100,9 +101,11 @@ pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) {
         host.pq_confirmed = matches!(pin, PqPin::Confirmed(_));
         Some(())
     });
-    if let Err(e) = kept {
+    kept.unwrap_or_else(|e| {
         tracing::warn!(error = %format!("{e:#}"), "host's ML-DSA-87 pin not saved");
-    }
+        Some(())
+    })
+    .is_some()
 }
 
 /// The identity and pin a management call to the host named `name` goes out with: this
