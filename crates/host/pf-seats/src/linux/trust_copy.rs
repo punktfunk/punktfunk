@@ -18,7 +18,7 @@ use super::acl::{reader_acl, set_acl, ACL_ACCESS, ACL_START, ACL_USER};
 use super::layout::{box_library_dir, io_err, make_dir, seat_dir, trust_dir};
 use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_POLICY};
 use super::safe_open;
-use crate::backend::BackendError;
+use crate::backend::{BackendError, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
 use crate::model::SeatId;
 use crate::profile_locks;
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -72,8 +72,8 @@ pub(super) fn pin_dir(state: &Path, id: &SeatId) -> PathBuf {
     seat_dir(state, id).join("pin")
 }
 
-/// The certificates a seat's host serves, one per signature scheme. The service pins each.
-const CERTS: [&str; 2] = ["native-cert.pem", "native-mldsa87-cert.pem"];
+/// The native certificates a seat's host serves, each of which the service pins.
+const CERTS: [&str; 2] = [HOST_CERT_FILE, HOST_MLDSA_CERT_FILE];
 
 /// Copies the certificates the host in `home` serves into `dst`, root's alone, and removes the
 /// copy of a certificate the host no longer has. `home` is a seat user's or the owner's, so it
