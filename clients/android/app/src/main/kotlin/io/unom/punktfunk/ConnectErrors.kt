@@ -49,6 +49,8 @@ object ConnectErrors {
         "seat-unavailable" -> R.string.reject_seat_unavailable
         // Where no prompt follows: a redial, or a host whose profiles didn't list.
         "profile-locked" -> R.string.reject_profile_locked
+        "pair-again" -> R.string.reject_pair_again
+        "host-needs-update" -> R.string.reject_host_needs_update
         "busy" -> R.string.reject_busy
         "access-expired" -> R.string.reject_access_expired
         "launch-not-permitted" -> R.string.reject_launch_not_permitted

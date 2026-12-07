@@ -94,4 +94,30 @@ class IdentityStoreTest {
         assertEquals("identity blob is unreadable", thrown.message)
         assertEquals(0, mints)
     }
+
+    @Test
+    fun anOrphanedBlobIsRemovedAndANewIdentityMinted() {
+        var orphaned = true
+        var mints = 0
+
+        val result = obtainAbsentIdentity(
+            load = { if (orphaned) IdentityLoad.Orphaned else IdentityLoad.Absent },
+            mint = { mints++; identity },
+            discard = { orphaned = false },
+        )
+
+        assertSame(identity, result)
+        assertEquals(1, mints)
+    }
+
+    @Test
+    fun anOrphanedBlobThatStaysNeverMints() {
+        var mints = 0
+
+        assertThrows(IdentityUnrecoverableException::class.java) {
+            obtainAbsentIdentity(load = { IdentityLoad.Orphaned }, mint = { mints++; identity })
+        }
+
+        assertEquals(0, mints)
+    }
 }

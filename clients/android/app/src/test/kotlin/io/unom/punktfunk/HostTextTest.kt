@@ -153,6 +153,7 @@ class HostTextTest {
             "not-armed", "bound-other", "rate-limited", "identity-required", "denied", "approval-timeout",
             "superseded", "wire-version", "busy", "setup-failed", "access-expired", "launch-not-permitted",
             "host-power", "profile-unknown", "no-seat", "seat-occupied", "seat-unavailable", "profile-locked",
+            "pair-again", "host-needs-update",
         )
         for (token in tokens) {
             val id = ConnectErrors.connectMessage(token, requestAccess = false)

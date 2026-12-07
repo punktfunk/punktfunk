@@ -1199,8 +1199,8 @@ fn build_server_config(
     Ok(Arc::new(config))
 }
 
-/// The algorithm of a browser's device key. Its id in the store and the API is the lowercase
-/// variant name: `p256`, `p384`, `mldsa87`.
+/// The algorithm of a device's certificate or a browser's device key. Its id in the store and
+/// the API is the lowercase variant name: `p256`, `p384`, `mldsa87`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum KeyAlgorithm {

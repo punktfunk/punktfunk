@@ -159,9 +159,19 @@ fn try_read(path: &Path) -> Option<PairedClients> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Owner-only so a local user cannot inject a fingerprint.
+/// The record a pairing with the credential `hex` pairs again: the one named `hex`, else the
+/// one that holds `hex` as its pin or next pin. A device that moved off its name shows only
+/// its pin, and a second record for it would outlive the unpairing of the first.
+fn paired_at(all: &[PairedClient], hex: &str) -> Option<usize> {
+    let is = |v: &String| v.eq_ignore_ascii_case(hex);
+    let holds = |c: &PairedClient| [&c.pin, &c.next_pin].into_iter().flatten().any(is);
+    all.iter()
+        .position(|c| is(&c.fingerprint))
+        .or_else(|| all.iter().position(holds))
+}
+
 /// The record whose live credential is `hex`: a name before its record has a pin, else a pin.
-/// A name comes first, so a browser that pairs again with its pin gets the new record.
+/// A name comes first: a store may hold a record named by another record's pin.
 fn live(state: &PairedState, hex: &str) -> Option<usize> {
     let all = &state.clients.clients;
     let is = |v: &str| v.eq_ignore_ascii_case(hex);
@@ -170,6 +180,7 @@ fn live(state: &PairedState, hex: &str) -> Option<usize> {
         .or_else(|| all.iter().position(|c| c.pin.as_deref().is_some_and(is)))
 }
 
+/// Owner-only so a local user cannot inject a fingerprint.
 fn save(state: &PairedState) -> Result<()> {
     if state.read_only {
         anyhow::bail!("the pairing store is the box's; a seat host never writes it");
@@ -348,21 +359,28 @@ impl TrustStore {
     /// or [`Self::set_access`].
     #[cfg(test)]
     pub(super) fn add(&self, name: &str, fp_hex: &str) -> Result<()> {
-        self.add_with_access(name, fp_hex, None)
+        self.add_with_access(name, fp_hex, None).map(drop)
     }
 
-    /// Pair, optionally with [`Access`]. `Some` replaces grants and expiry and marks the
-    /// record [`GRANTS_REV`]; `None` matches [`Self::add`]. A re-pair proves the credential the
-    /// record is named by, so it proves the device again and any pin is dropped. Persist failure
-    /// rolls back RAM. The caller clears any pending knock
-    /// ([`super::approval::ApprovalQueue::admit_and_clear`]).
+    /// Pair, optionally with [`Access`], and return the record's name. `Some` replaces grants
+    /// and expiry and marks the record [`GRANTS_REV`]; `None` matches [`Self::add`]. `fp_hex`
+    /// pairs its own record again ([`paired_at`]): a re-pair with the name drops the pins, one
+    /// with a pin makes that the pin. Persist failure rolls back RAM. The caller clears any
+    /// pending knock ([`super::approval::ApprovalQueue::admit_and_clear`]).
     pub(super) fn add_with_access(
         &self,
         name: &str,
         fp_hex: &str,
         access: Option<Access>,
-    ) -> Result<()> {
+    ) -> Result<String> {
         self.write_record(name, fp_hex, access, true)
+    }
+
+    /// The name of the record a pairing with the credential `hex` pairs again, if any.
+    pub(super) fn paired_as(&self, hex: &str) -> Option<String> {
+        let p = self.lock();
+        let all = &p.clients.clients;
+        paired_at(all, hex).map(|i| all[i].fingerprint.clone())
     }
 
     /// An operator's approval of the knock the record `fp_hex` names:
@@ -370,31 +388,34 @@ impl TrustStore {
     /// record's name whichever credential the device proved, so an approval proves no
     /// credential again: a device that moved to its pin still shows only that.
     pub(super) fn approve(&self, name: &str, fp_hex: &str, access: Option<Access>) -> Result<()> {
-        self.write_record(name, fp_hex, access, false)
+        self.write_record(name, fp_hex, access, false).map(drop)
     }
 
-    /// [`Self::add_with_access`] or [`Self::approve`]: `proved_name` drops an existing
-    /// record's pins.
+    /// [`Self::add_with_access`] or [`Self::approve`], and the record's name. `paired` is a
+    /// PIN pairing with the credential `fp_hex`, which sets the record's pins over.
     fn write_record(
         &self,
         name: &str,
         fp_hex: &str,
         access: Option<Access>,
-        proved_name: bool,
-    ) -> Result<()> {
+        paired: bool,
+    ) -> Result<String> {
         let name = super::sanitize_device_name(name, fp_hex);
         let mut p = self.lock();
         let snapshot = p.clients.clients.clone(); // rollback if save fails
-        match p
-            .clients
-            .clients
-            .iter_mut()
-            .find(|c| c.fingerprint.eq_ignore_ascii_case(fp_hex))
-        {
+        let all = &mut p.clients.clients;
+        let named = |c: &PairedClient| c.fingerprint.eq_ignore_ascii_case(fp_hex);
+        let found = match paired {
+            true => paired_at(all, fp_hex),
+            false => all.iter().position(named),
+        };
+        let record = match found.map(|i| &mut all[i]) {
             Some(existing) => {
                 existing.name = name;
-                if proved_name {
-                    (existing.pin, existing.next_pin) = (None, None);
+                if paired {
+                    // The algorithm is the next proof's to note.
+                    existing.pin = (!named(existing)).then(|| fp_hex.to_ascii_lowercase());
+                    (existing.next_pin, existing.key_algorithm) = (None, None);
                 }
                 if let Some(a) = access {
                     existing.grants = Some(a.grants);
@@ -403,29 +424,33 @@ impl TrustStore {
                     existing.until_disconnect = a.until_disconnect;
                     existing.granted_unix = Some(crate::clock::unix_secs());
                 }
+                existing.fingerprint.clone()
             }
-            None => p.clients.clients.push(PairedClient {
-                name,
-                fingerprint: fp_hex.to_string(),
-                grants: access.map(|a| a.grants),
-                grants_rev: access.map(|_| GRANTS_REV),
-                expires_unix: access.and_then(|a| a.expires_unix),
-                granted_unix: access.map(|_| crate::clock::unix_secs()),
-                until_disconnect: access.is_some_and(|a| a.until_disconnect),
-                preferred_pad_slot: None,
-                origin: None,
-                last_seen_unix: None,
-                platform: None,
-                pin: None,
-                next_pin: None,
-                key_algorithm: None,
-            }),
-        }
+            None => {
+                all.push(PairedClient {
+                    name,
+                    fingerprint: fp_hex.to_string(),
+                    grants: access.map(|a| a.grants),
+                    grants_rev: access.map(|_| GRANTS_REV),
+                    expires_unix: access.and_then(|a| a.expires_unix),
+                    granted_unix: access.map(|_| crate::clock::unix_secs()),
+                    until_disconnect: access.is_some_and(|a| a.until_disconnect),
+                    preferred_pad_slot: None,
+                    origin: None,
+                    last_seen_unix: None,
+                    platform: None,
+                    pin: None,
+                    next_pin: None,
+                    key_algorithm: None,
+                });
+                fp_hex.to_string()
+            }
+        };
         if let Err(e) = save(&p) {
             p.clients.clients = snapshot;
             return Err(e);
         }
-        Ok(())
+        Ok(record)
     }
 
     /// Overwrite access on an existing record and mark it [`GRANTS_REV`]. Unknown fingerprint
@@ -748,8 +773,26 @@ mod tests {
         assert_eq!(seat.device("bb", Some("mldsa87")), known());
         assert_eq!(alg(&seat).as_deref(), Some("p384"));
 
-        // Pairing again with the pin makes a record of its own, which that key proves.
-        store.add("Browser", "bb").unwrap();
-        assert_eq!(store.device("bb", Some("p384")), Device::Known("bb".into()));
+        // Pairing again with the pin pairs the same record: no second one, the pin kept,
+        // and the algorithm left for the next proof to note.
+        store.add("Browser again", "BB").unwrap();
+        assert_eq!(store.paired_as("bb").as_deref(), Some("aa"));
+        assert_eq!(store.list().len(), 1);
+        let rec = store.get("aa").unwrap();
+        assert_eq!(
+            (rec.name.as_str(), rec.pin.as_deref()),
+            ("Browser again", Some("bb"))
+        );
+        assert_eq!(rec.key_algorithm, None);
+        assert_eq!(store.device("bb", Some("p384")), known());
+        assert_eq!(store.device("aa", None), Device::Retired);
+
+        // A held next pin that pairs becomes the pin at once.
+        assert!(store.hold_pin("bb", "cc").unwrap());
+        store.add("Browser", "cc").unwrap();
+        let rec = store.get("aa").unwrap();
+        assert_eq!((rec.pin.as_deref(), rec.next_pin), (Some("cc"), None));
+        assert_eq!(store.device("bb", None), Device::Unknown);
+        assert_eq!(store.paired_as("zz"), None);
     }
 }

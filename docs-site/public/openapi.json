@@ -198,7 +198,7 @@
             }
           },
           "401": {
-            "description": "Unknown device, stale nonce, or a bad signature",
+            "description": "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended. Any key of a kind this host no longer accepts hears `device_key_retired`, before its signature is checked.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17303,15 +17303,6 @@
         ],
         "description": "Linger after the last client detaches. Tagged on `mode` so the web form\nand OpenAPI stay `{\"mode\":\"off\"}` / `{\"mode\":\"duration\",\"seconds\":N}` /\n`{\"mode\":\"forever\"}`. On gamescope's bare spawn this also keeps the\nnested session and its game."
       },
-      "KeyAlgorithm": {
-        "type": "string",
-        "description": "The algorithm of a browser's device key. Its id in the store and the API is the lowercase\nvariant name: `p256`, `p384`, `mldsa87`.",
-        "enum": [
-          "p256",
-          "p384",
-          "mldsa87"
-        ]
-      },
       "LaunchArg": {
         "type": "object",
         "description": "One named value: an `exec` template's `{param}`, or an `emulator` argument.",
@@ -18162,8 +18153,9 @@
             "minimum": 0
           },
           "key_algorithm": {
-            "$ref": "#/components/schemas/KeyAlgorithm",
-            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none."
+            "type": "string",
+            "description": "The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A\ndevice on `p256` moves off it on its next connect from an app or page of 0.49 or newer;\none that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.",
+            "example": "mldsa87"
           },
           "last_seen_unix": {
             "type": [

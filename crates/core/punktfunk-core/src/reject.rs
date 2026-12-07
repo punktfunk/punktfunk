@@ -54,6 +54,13 @@ pub const ACCESS_GRANTED_CLOSE_CODE: u32 = 0x72;
 /// did. Reason bytes carry the sentence to prompt with; empty asks for the password. 0x73 is
 /// `PATH_SHRANK_CLOSE_CODE`.
 pub const PROFILE_LOCKED_CLOSE_CODE: u32 = 0x74;
+/// The keys this device and this host hold for each other no longer match, and only a PIN
+/// pairing starts them over. A host sends it to a certificate its record retired whose
+/// hello offers a pin the record does not hold.
+pub const PAIR_AGAIN_CLOSE_CODE: u32 = 0x75;
+/// A client's own verdict, never sent: the host shows no ML-DSA-87 certificate to a client
+/// that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
+pub const HOST_NEEDS_UPDATE_CLOSE_CODE: u32 = 0x76;
 
 /// One row per [`RejectReason`]: variant, close code, FFI token, sentence. Every
 /// table below comes from these rows, so a new reason cannot miss one.
@@ -156,6 +163,10 @@ reject_reasons! {
         "that profile's seat isn't available on this host";
     ProfileLocked = PROFILE_LOCKED_CLOSE_CODE, "profile-locked",
         "that profile is locked until its password is given";
+    PairAgain = PAIR_AGAIN_CLOSE_CODE, "pair-again",
+        "this device and the host no longer hold each other's key";
+    HostNeedsUpdate = HOST_NEEDS_UPDATE_CLOSE_CODE, "host-needs-update",
+        "the host runs an older version";
 }
 
 /// How long a host that answers but can't stream yet is dialed again, from its first refusal.

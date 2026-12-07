@@ -79,18 +79,21 @@ fn connect_for_probe(
         refresh_hz: 60,
         refresh_mhz: 0,
     };
-    NativeClient::connect(ConnectParams {
-        // The DEVICE-FREE answer, not `decodable_codecs_for`: this connect creates no
-        // presenter and has no `VulkanDecodeDevice` to gate AV1 on, and it decodes nothing.
-        video_codecs: crate::video::decodable_codecs(),
-        // Same label a real session sends — a speed test against a host that doesn't know us
-        // yet should knock under this device's name, not a fingerprint placeholder.
-        name: Some(punktfunk_core::client::device_name()),
-        pin,
-        identity: Some(identity),
-        pq: pin.and_then(|name| crate::trust::pq_trust(&name)),
-        probe_only,
-        ..ConnectParams::new(addr, port, mode, Duration::from_secs(15))
+    let pq = pin.map(|name| crate::trust::pq_trust(&name)).transpose();
+    pq.and_then(|pq| {
+        NativeClient::connect(ConnectParams {
+            // The DEVICE-FREE answer, not `decodable_codecs_for`: this connect creates no
+            // presenter and has no `VulkanDecodeDevice` to gate AV1 on, and it decodes nothing.
+            video_codecs: crate::video::decodable_codecs(),
+            // Same label a real session sends — a speed test against a host that doesn't know us
+            // yet should knock under this device's name, not a fingerprint placeholder.
+            name: Some(punktfunk_core::client::device_name()),
+            pin,
+            identity: Some(identity),
+            pq: pq.flatten(),
+            probe_only,
+            ..ConnectParams::new(addr, port, mode, Duration::from_secs(15))
+        })
     })
     .inspect(|c| {
         if let (Some(name), Some(news)) = (pin, c.pq_pin) {
@@ -99,7 +102,16 @@ fn connect_for_probe(
     })
     .map_err(|e| {
         tracing::warn!(error = ?e, "speed test connect");
-        pf_l10n::client::speedtest_start_failed().to_string()
+        match e {
+            // The host said why: "pair again" and "update" call for different next steps.
+            punktfunk_core::PunktfunkError::Rejected(reason, said) => {
+                crate::trust::reject_message(reason, Some(&said))
+            }
+            punktfunk_core::PunktfunkError::Crypto => {
+                pf_l10n::client::dial_fingerprint_changed().to_string()
+            }
+            _ => pf_l10n::client::speedtest_start_failed().to_string(),
+        }
     })
 }
 

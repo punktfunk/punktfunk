@@ -106,18 +106,38 @@ export const signedMessage = (
 	return out;
 };
 
-/** Thrown by `deviceKey` when the host will not exchange: not paired, stale nonce, or a bad
- *  signature — the host deliberately does not say which. */
+/**
+ * Thrown by `deviceKey` when the host will not exchange. For an unknown device, a stale nonce
+ * or a bad signature the host deliberately does not say which, and `code` is undefined. A key
+ * that signed correctly hears why: `device_key_moved` (the device moved to a newer key),
+ * `device_access_expired` (its access ended) or `device_key_retired` (the host no longer accepts
+ * this kind of key). Only the last and an uncoded refusal mean pairing again.
+ */
 export class DeviceRefused extends Error {
-	constructor(readonly status: number) {
+	constructor(
+		readonly status: number,
+		readonly code?: string,
+	) {
 		super(
-			status === 401
-				? "this host no longer accepts this device — pair again"
-				: `the device token exchange failed (${status})`,
+			code === "device_access_expired"
+				? "this device's access to the host ended"
+				: code === "device_key_moved"
+					? "this device moved to a newer key that is not loaded here"
+					: status === 401
+						? "this host no longer accepts this device — pair again"
+						: `the device token exchange failed (${status})`,
 		);
 		this.name = "DeviceRefused";
 	}
 }
+
+/** The `code` of a refused exchange's `ApiError` body, when the host sent one. */
+const refusalCode = async (res: Response): Promise<string | undefined> => {
+	const body = (await res.json().catch(() => undefined)) as
+		| { code?: unknown }
+		| undefined;
+	return typeof body?.code === "string" ? body.code : undefined;
+};
 
 /**
  * A paired device key, exchanged for a short-lived token and renewed when the host stops
@@ -137,7 +157,8 @@ export const deviceKey = (opts: DeviceKeyOptions): Credential => {
 	let signer = opts.signer;
 	let offered = opts.next;
 
-	const exchange = async (): Promise<string> => {
+	/** One exchange: `by` signs a fresh nonce, and `next` rides along as the next key. */
+	const attempt = async (by: Signer, next: Signer | undefined) => {
 		const challenge = await doFetch(`${opts.url}/api/v1/auth/device/challenge`, {
 			method: "POST",
 			cache: "no-store",
@@ -150,26 +171,43 @@ export const deviceKey = (opts: DeviceKeyOptions): Credential => {
 			device_key: await signer.spki(),
 			signature: toBase64(wireSignature(await signer.sign(message))),
 		});
-		const next = offered;
 		const res = await doFetch(`${opts.url}/api/v1/auth/device/token`, {
 			method: "POST",
 			cache: "no-store",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
-				...(await proof(signer)),
+				...(await proof(by)),
 				nonce,
 				next_key: next ? await proof(next) : undefined,
 			}),
 		});
-		if (!res.ok) throw new DeviceRefused(res.status);
-		const grant = (await res.json()) as {
+		if (!res.ok) throw new DeviceRefused(res.status, await refusalCode(res));
+		return (await res.json()) as {
 			token: string;
 			expires_at: number;
 			next_key?: boolean;
 		};
+	};
+
+	const exchange = async (): Promise<string> => {
+		const next = offered;
+		let moved = false;
+		const grant = await attempt(signer, next).catch((e: unknown) => {
+			if (!(e instanceof DeviceRefused) || e.status !== 401) throw e;
+			// Another tab already moved this device to the offered key: sign with it. A
+			// refusal with no code may be a nonce the host lost in a restart: ask once more.
+			moved = e.code === "device_key_moved" && next !== undefined;
+			if (e.code !== undefined && !moved) throw e;
+			if (!moved || !next) return attempt(signer, next);
+			// An uncoded refusal of the next key says less than the host's first answer did.
+			return attempt(next, undefined).catch((again: unknown) => {
+				const uncoded = again instanceof DeviceRefused && again.status === 401 && !again.code;
+				throw uncoded ? e : again;
+			});
+		});
 		token = grant.token;
 		expiresAt = grant.expires_at;
-		if (next && grant.next_key) {
+		if (next && (moved || grant.next_key)) {
 			signer = next;
 			offered = undefined;
 			opts.onNextKey?.();

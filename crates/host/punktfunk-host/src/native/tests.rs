@@ -25,24 +25,38 @@ fn a_dial_holds_until_its_seat_runs_or_falls_back() {
     let pin = Some("5eed5eed00000000000000000000000000000000000000000000000000005eed");
     let mut moved = false;
     assert!(
-        !start_settled(Some(&seat(Stopped, None)), &mut moved),
+        !start_settled(Some(&seat(Stopped, None)), false, &mut moved),
         "not yet started"
     );
     assert!(
-        !start_settled(Some(&seat(Failed, None)), &mut moved),
+        !start_settled(Some(&seat(Failed, None)), false, &mut moved),
         "an old failure"
     );
-    assert!(!start_settled(Some(&seat(Starting, None)), &mut moved));
+    assert!(!start_settled(
+        Some(&seat(Starting, None)),
+        false,
+        &mut moved
+    ));
     assert!(
-        !start_settled(Some(&seat(Running, None)), &mut moved),
+        !start_settled(Some(&seat(Running, None)), false, &mut moved),
         "its pin isn't listed yet"
     );
-    assert!(start_settled(Some(&seat(Running, pin)), &mut moved));
     assert!(
-        start_settled(Some(&seat(Failed, None)), &mut moved),
+        !start_settled(Some(&seat(Running, pin)), true, &mut moved),
+        "an ML-DSA-87 dial waits for that pin"
+    );
+    let mut both = seat(Running, pin);
+    both.pq_fingerprint = Some("cd".repeat(32));
+    assert!(start_settled(Some(&both), true, &mut moved));
+    assert!(start_settled(Some(&seat(Running, pin)), false, &mut moved));
+    assert!(
+        start_settled(Some(&seat(Failed, None)), false, &mut moved),
         "down again after it moved"
     );
-    assert!(start_settled(None, &mut false), "a row the ledger dropped");
+    assert!(
+        start_settled(None, false, &mut false),
+        "a row the ledger dropped"
+    );
 }
 
 /// Two sessions on one profile at once: `<seat>` then `<seat>-2`, each with its own sink,
@@ -2267,9 +2281,9 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
     let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
     np.add_with_access("Desk", &name, None).unwrap();
-    // Completed handshakes: 2 + 1 + 2 + 1 + 2 + 3. A dial on a pin the host does not serve
+    // Completed handshakes: 2 + 1 + 1 + 2 + 1 + 2 + 3. A dial on a pin the host does not serve
     // completes none.
-    let host = spawn_access_host(19816, 11, np.clone());
+    let host = spawn_access_host(19816, 12, np.clone());
     std::thread::sleep(std::time::Duration::from_millis(500));
     let mode = punktfunk_core::Mode {
         width: 1280,
@@ -2313,6 +2327,24 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
         Err(other) => panic!("expected a typed refusal, got {other:?}"),
     }
 
+    // A current build whose ML-DSA-87 key is not the one the record moved to pairs again.
+    let other_key = ConnectParams {
+        pin: Some(host_name),
+        identity: Some(p256.clone()),
+        pq: Some(PqTrust {
+            identity: endpoint::generate_identity_mldsa87().unwrap(),
+            host_pin: None,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19816, mode, std::time::Duration::from_secs(10))
+    };
+    match NativeClient::connect(other_key) {
+        Ok(_) => panic!("a retired P-256 certificate must be refused"),
+        Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
+            assert_eq!(r, RejectReason::PairAgain)
+        }
+        Err(other) => panic!("expected a typed refusal, got {other:?}"),
+    }
+
     // 3: a device that lost the host's pin offers its own again, and the host sends it to
     // ML-DSA-87 within the connect. The session is still named by the host's P-256 name.
     let healed = dial(Some(host_name), Some(None)).expect("the offered pin heals the dial");
@@ -2341,6 +2373,63 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     assert_eq!(back.pq_pin.map(|pin| pin.fingerprint()), Some(host_pq));
     assert_eq!(moved_record(&np, &name).pin, Some(hex::encode(pq_fp)));
     drop(back);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
+/// A device the host has never seen knocks with a session connect that offers its ML-DSA-87
+/// pin. The approval admits that connect, and the device leaves it on ML-DSA-87.
+#[test]
+fn an_approved_knock_leaves_the_device_on_ml_dsa_87() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::client::{ConnectParams, NativeClient, PqPin, PqTrust};
+    use punktfunk_core::quic::endpoint;
+
+    let store = access_store_path("knock-rollover");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let p256 = endpoint::generate_identity().unwrap();
+    let pq = endpoint::generate_identity_mldsa87().unwrap();
+    let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
+    let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+    // Completed handshakes: the knock, and the dial beside it that shows the certificate.
+    let host = spawn_access_host(19817, 2, np.clone());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (approving, knocked) = (np.clone(), name.clone());
+    let approver = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let pend = loop {
+            let pending = approving.pending();
+            if let Some(p) = pending.into_iter().find(|p| p.fingerprint == knocked) {
+                break p;
+            }
+            assert!(std::time::Instant::now() < deadline, "the knock registers");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        };
+        let approved = approving.approve_pending(pend.id, Some("Desk"), None);
+        approved.unwrap().paired().expect("the knock approves");
+    });
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: None,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19817, mode, std::time::Duration::from_secs(10))
+    })
+    .expect("the approved knock is admitted");
+    approver.join().unwrap();
+    let host_pq = client.pq_pin.expect("the host answers the offer");
+    assert!(matches!(host_pq, PqPin::Confirmed(_)), "{host_pq:?}");
+    assert_eq!(moved_record(&np, &name).pin, Some(hex::encode(pq_fp)));
+    drop(client);
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }
@@ -2478,6 +2567,156 @@ fn a_refused_p256_client_certificate_is_told_to_update() {
     let moved = dial(Some(host_name), Some(Some(PqPin::Confirmed(host_pq))))
         .expect("the ML-DSA-87 certificate is admitted");
     drop(moved);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
+/// Once P-256 is refused, a new device pairs by PIN on its ML-DSA-87 certificate alone and
+/// learns the host's name from the result, a new device knocks on it and is approved, and
+/// both records are named by that certificate. A record approved after its device left learns
+/// the algorithm on the device's next connect. A device that never moved off P-256 is told
+/// to pair again.
+#[test]
+fn a_new_device_pairs_on_ml_dsa_87_once_p256_is_refused() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::client::{ConnectParams, NativeClient, PqPin, PqTrust};
+    use punktfunk_core::quic::endpoint;
+    use punktfunk_core::reject::RejectReason;
+
+    let store = access_store_path("pair-p256-refused");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    np.refuse_p256();
+    let identities = || {
+        let p256 = endpoint::generate_identity().unwrap();
+        let pq = endpoint::generate_identity_mldsa87().unwrap();
+        let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+        (p256, pq, hex::encode(pq_fp))
+    };
+    let record = |np: &NativePairing, name: &str| {
+        let found = np.list().into_iter().find(|c| c.fingerprint == name);
+        found.expect("the record is named by the ML-DSA-87 certificate")
+    };
+    // Completed handshakes: the refused P-256 ceremony and the ML-DSA-87 one, two sessions,
+    // the knock, the refused P-256 dial and the read of the host's certificate.
+    let host = spawn_access_host(19870, 7, np.clone());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let timeout = std::time::Duration::from_secs(10);
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+
+    let (p256, pq, deck) = identities();
+    let pin = np.arm(std::time::Duration::from_secs(60));
+    let paired = NativeClient::pair(
+        "127.0.0.1",
+        19870,
+        (&p256.0, &p256.1),
+        Some((&pq.0, &pq.1)),
+        &pin,
+        "Deck",
+        timeout,
+    )
+    .expect("the ML-DSA-87 certificate pairs");
+    let Some(PqPin::Confirmed(host_pq)) = paired.pq else {
+        panic!("the pairing ends on the host's ML-DSA-87 pin: {paired:?}");
+    };
+    assert_ne!(
+        paired.host, host_pq,
+        "the result names the host by its P-256 certificate"
+    );
+    let rec = record(&np, &deck);
+    assert_eq!(
+        (rec.pin, rec.key_algorithm.as_deref()),
+        (None, Some("mldsa87"))
+    );
+    let client = NativeClient::connect(ConnectParams {
+        pin: Some(paired.host),
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: paired.pq,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19870, mode, timeout)
+    })
+    .expect("the paired device streams on ML-DSA-87");
+    assert_eq!(client.host_fingerprint, paired.host);
+    drop(client);
+
+    let (_, pq, phone) = identities();
+    let (approving, knocked) = (np.clone(), phone.clone());
+    let approver = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let pend = loop {
+            let pending = approving.pending();
+            if let Some(p) = pending.into_iter().find(|p| p.fingerprint == knocked) {
+                break p;
+            }
+            assert!(std::time::Instant::now() < deadline, "the knock registers");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        };
+        let approved = approving.approve_pending(pend.id, Some("Phone"), None);
+        approved.unwrap().paired().expect("the knock approves");
+    });
+    NativeClient::request_access(
+        "127.0.0.1",
+        19870,
+        (&pq.0, &pq.1),
+        None,
+        host_pq,
+        "Phone",
+        timeout,
+        None,
+    )
+    .expect("the ML-DSA-87 knock is approved");
+    approver.join().unwrap();
+    assert_eq!(
+        record(&np, &phone).key_algorithm.as_deref(),
+        Some("mldsa87")
+    );
+
+    let (p256, pq, late) = identities();
+    np.add_with_access("Late", &late, None).unwrap();
+    assert_eq!(record(&np, &late).key_algorithm, None);
+    let client = NativeClient::connect(ConnectParams {
+        pin: Some(paired.host),
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: Some(PqPin::Confirmed(host_pq)),
+        }),
+        ..ConnectParams::new("127.0.0.1", 19870, mode, timeout)
+    })
+    .expect("a record named by the ML-DSA-87 certificate streams");
+    drop(client);
+    let noted = record(&np, &late).key_algorithm;
+    assert_eq!(noted.as_deref(), Some("mldsa87"));
+
+    let (p256, pq, _) = identities();
+    let old = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
+    np.add_with_access("Old", &old, None).unwrap();
+    let stranded = NativeClient::connect(ConnectParams {
+        pin: Some(paired.host),
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: None,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19870, mode, timeout)
+    });
+    match stranded {
+        Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
+            assert_eq!(r, RejectReason::PairAgain)
+        }
+        other => panic!(
+            "a device that never moved pairs again, got {:?}",
+            other.err()
+        ),
+    }
     let _ = std::fs::remove_file(&store);
     host.join().unwrap().unwrap();
 }

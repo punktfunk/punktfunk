@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The identity files are wrapped by a Keystore key, which never leaves the device. A copy on
+     another phone can't be read, and the app would hold an identity it can't use. `allowBackup`
+     does not cover a device-to-device transfer from Android 12 on. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="pf_identity.bin" />
+        <exclude domain="file" path="pf_identity_mldsa87.bin" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="pf_identity.bin" />
+        <exclude domain="file" path="pf_identity_mldsa87.bin" />
+    </device-transfer>
+</data-extraction-rules>

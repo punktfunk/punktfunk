@@ -642,7 +642,8 @@ async fn device_exchange(
 
 /// A browser on a P-256 key registers a P-384 key over an exchange the old key signs. The new
 /// key's first exchange makes it the device's key, under the same name, and the old key buys
-/// nothing after that. A P-256 key is never a next key.
+/// nothing after that. A P-256 key is never a next key. A key that signed correctly hears why
+/// it is refused; a key no record knows hears nothing.
 #[tokio::test]
 async fn a_device_moves_to_its_next_key_over_the_exchange() {
     use rcgen::{KeyPair, PublicKeyData as _};
@@ -667,6 +668,7 @@ async fn a_device_moves_to_its_next_key_over_the_exchange() {
         StatusCode::UNAUTHORIZED,
         "not registered yet: {grant}"
     );
+    assert!(grant["code"].is_null(), "an unknown key hears no reason");
 
     let (status, grant) = device_exchange(&app, &old, Some(&next)).await;
     assert_eq!((status, &grant["next_key"]), (StatusCode::OK, &true.into()));
@@ -681,9 +683,20 @@ async fn a_device_moves_to_its_next_key_over_the_exchange() {
     let (status, grant) = device_exchange(&app, &next, None).await;
     assert_eq!(status, StatusCode::OK, "{grant}");
     assert_eq!(grant["fingerprint"].as_str(), Some(name.as_str()));
-    let (status, _) = device_exchange(&app, &old, None).await;
+    let (status, body) = device_exchange(&app, &old, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "the old key is retired");
+    assert_eq!(body["code"], "device_key_moved", "{body}");
     assert_eq!(np.list()[0].key_algorithm.as_deref(), Some("p384"));
+
+    let ended = crate::native_pairing::Access {
+        grants: punktfunk_core::quic::GRANT_ALL,
+        expires_unix: Some(1),
+        until_disconnect: false,
+    };
+    assert!(np.set_access(&name, ended).unwrap());
+    let (status, body) = device_exchange(&app, &next, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "device_access_expired", "{body}");
 }
 
 /// Once P-256 is refused (1.0.0), a browser on a P-256 key hears that it pairs again, whether

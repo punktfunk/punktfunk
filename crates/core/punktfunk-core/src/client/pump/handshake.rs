@@ -52,12 +52,20 @@ struct Certs {
 }
 
 /// What a connect's dials share: the unlock the first one the host answers sends, whether the
-/// last one finished its TLS handshake, and the dial that shows the box this device's
-/// ML-DSA-87 certificate once the host answered the offer.
+/// last one finished its TLS handshake, the dial that shows the box this device's ML-DSA-87
+/// certificate once the host answered the offer, and the first P-256 certificate seen.
 struct Carried {
     unlock: Option<ProfileUnlock>,
     reached: bool,
     confirming: Option<tokio::task::JoinHandle<PqPin>>,
+    named: Option<[u8; 32]>,
+}
+
+/// The host's name a connect reports: the pin it was given, else the first P-256 certificate
+/// it saw, else the one it landed on. The first is the box's; after a redirect the connect
+/// lands on a seat's, which is no name to save for the box.
+fn host_name(pin: Option<[u8; 32]>, first: Option<[u8; 32]>, landed: [u8; 32]) -> [u8; 32] {
+    pin.or(first).unwrap_or(landed)
 }
 
 /// How long a landed session waits for [`Carried::confirming`]. That dial started with the
@@ -82,12 +90,38 @@ fn confirm_beside(p: &ConnectParams, host_pq: [u8; 32]) -> Option<tokio::task::J
 
 /// Whether a dial on the ML-DSA-87 certificates failed in a way the P-256 ones may answer.
 /// A host that does not know this device's ML-DSA-87 certificate says pairing is not armed.
-/// A pin that never finished a handshake (`unproven`) may be gone from the host.
+/// A pin that never finished a handshake (`unproven`) may be gone from the host, or the host
+/// may be an older one again.
 fn falls_back(e: &PunktfunkError, unproven: bool) -> bool {
     match e {
         PunktfunkError::Rejected(RejectReason::PairingNotArmed, _) => true,
+        PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _) => unproven,
         PunktfunkError::Crypto | PunktfunkError::Io(_) => unproven,
         _ => false,
+    }
+}
+
+/// Whether the box turned this device's P-256 certificate away with the wire-version close,
+/// while the device holds a pin for the box and an ML-DSA-87 identity. A host that refuses
+/// P-256 closes so before it reads the hello.
+fn p256_turned_away(e: &PunktfunkError, p: &ConnectParams, certs: Certs) -> bool {
+    let wire = RejectReason::WireVersionMismatch;
+    let held = !certs.pq && p.pin.is_some() && p.pq.is_some();
+    held && matches!(e, PunktfunkError::Rejected(r, _) if *r == wire)
+}
+
+/// What a connect [`p256_turned_away`] ends on. A host that shows an ML-DSA-87 certificate
+/// moved to it without this device, which pairs again. Any other host, or no answer by
+/// `deadline`, keeps the host's own answer.
+async fn after_p256_turned_away(
+    (host, port): (&str, u16),
+    deadline: tokio::time::Instant,
+    e: PunktfunkError,
+) -> PunktfunkError {
+    let read = async { endpoint::shows_mldsa87(dial_addr(host, port).await.ok()?).await };
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(Some(true)) => PunktfunkError::Rejected(RejectReason::PairAgain, String::new()),
+        _ => e,
     }
 }
 
@@ -118,6 +152,7 @@ pub(super) async fn connect_and_handshake(
         unlock,
         reached: false,
         confirming: None,
+        named: None,
     };
     loop {
         let on_box_pq = certs.pq && !redirected;
@@ -138,6 +173,9 @@ pub(super) async fn connect_and_handshake(
                 };
                 continue;
             }
+            Err(e) if !redirected && p256_turned_away(&e, p, certs) => {
+                return Err(after_p256_turned_away((&host, port), deadline, e).await);
+            }
             r => r?,
         };
         if on_box_pq && unconfirmed {
@@ -146,8 +184,7 @@ pub(super) async fn connect_and_handshake(
         match dialed {
             Dialed::Session(mut out) => {
                 let n = &mut out.negotiated;
-                // The host's name: the pin this connect was given, else the certificate seen.
-                n.host_fingerprint = p.pin.unwrap_or(n.host_fingerprint);
+                n.host_fingerprint = host_name(p.pin, carried.named, n.host_fingerprint);
                 n.pq_pin = news.or(n.pq_pin);
                 // A redirect's answer is shown only now: a seat reads the box's records, and
                 // one that saw the pin confirmed would turn this P-256 dial away.
@@ -331,6 +368,11 @@ async fn dial(
                         String::new(),
                     ));
                 }
+                // This dial offered only ML-DSA-87, and the host has no such certificate.
+                if certs.pq && endpoint::no_shared_certificate(&e) {
+                    let older = crate::reject::RejectReason::HostNeedsUpdate;
+                    return Err(PunktfunkError::Rejected(older, String::new()));
+                }
                 // Only TimedOut (host never answered) is retryable.
                 let host_silent = matches!(e, quinn::ConnectionError::TimedOut);
                 if !host_silent {
@@ -349,7 +391,11 @@ async fn dial(
         }
         tracing::debug!(%remote, "host silent — re-dialing (wake/resume tolerant connect)");
     };
-    let fingerprint = observed.lock().unwrap().unwrap_or([0u8; 32]);
+    let seen = *observed.lock().unwrap();
+    let fingerprint = seen.unwrap_or([0u8; 32]);
+    if !certs.pq {
+        carried.named = carried.named.or(seen);
+    }
     tracing::info!(pq = certs.pq, "connected");
     carried.reached = true;
     let unlock = carried.unlock.take();
@@ -671,14 +717,54 @@ mod tests {
     fn an_ml_dsa_dial_falls_back_on_the_hosts_word() {
         let not_armed = PunktfunkError::Rejected(RejectReason::PairingNotArmed, String::new());
         let locked = PunktfunkError::Rejected(RejectReason::ProfileLocked, String::new());
+        let older = PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, String::new());
         let io = || PunktfunkError::Io(std::io::Error::other("reset"));
         for unproven in [false, true] {
             assert!(falls_back(&not_armed, unproven));
+            assert_eq!(falls_back(&older, unproven), unproven);
             assert!(!falls_back(&locked, unproven));
             assert!(!falls_back(&PunktfunkError::Timeout, unproven));
             assert_eq!(falls_back(&io(), unproven), unproven);
             assert_eq!(falls_back(&PunktfunkError::Crypto, unproven), unproven);
         }
+    }
+
+    /// A device that holds a host's confirmed ML-DSA-87 pin is told to update a host that
+    /// has no such certificate. The P-256 certificate is not dialed.
+    #[test]
+    fn a_confirmed_pin_reads_an_older_host() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (host, name) = endpoint::host_without_mldsa87();
+        let port = host.local_addr().unwrap().port();
+        let accept = host.clone();
+        rt.spawn(async move {
+            while let Some(incoming) = accept.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        let params = ConnectParams {
+            pin: Some(name),
+            identity: Some(endpoint::generate_identity().unwrap()),
+            pq: Some(crate::client::PqTrust {
+                identity: endpoint::generate_identity_mldsa87().unwrap(),
+                host_pin: Some(PqPin::Confirmed([7; 32])),
+            }),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        };
+        match crate::client::NativeClient::connect(params).map(|_| ()) {
+            Err(PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// An unpinned connect that a redirect lands on a seat reports the box's certificate.
+    #[test]
+    fn a_redirected_connect_is_named_by_the_box() {
+        let (pin, door, seat) = ([1; 32], [2; 32], [3; 32]);
+        assert_eq!(host_name(None, Some(door), seat), door);
+        assert_eq!(host_name(Some(pin), Some(door), seat), pin);
+        assert_eq!(host_name(None, None, seat), seat);
     }
 
     /// The first redirect moves the dial, an empty address keeps the host, and a second

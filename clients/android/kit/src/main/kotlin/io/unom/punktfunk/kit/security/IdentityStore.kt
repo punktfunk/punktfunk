@@ -1,6 +1,7 @@
 package io.unom.punktfunk.kit.security
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -57,16 +58,25 @@ internal fun deviceCodeOf(fingerprint: ByteArray): String =
     fingerprint.take(8).joinToString("") { "%02X".format(it) }.chunked(4).joinToString(" ")
 
 /**
- * Result of [IdentityStore.load] — three states so the caller never mints over a *recoverable*
- * error.
+ * Result of [IdentityStore.load]: four states, so the caller never mints over an identity that
+ * may still be read.
  */
 sealed interface IdentityLoad {
     data class Ok(val identity: ClientIdentity) : IdentityLoad
 
-    /** Genuine first run (no blob on disk) — mint a new identity here, and only here. */
+    /** Genuine first run (no blob on disk): mint a new identity. */
     object Absent : IdentityLoad
 
-    /** A blob exists but can't be decrypted (Keystore key gone, corruption). NEVER shadow-mint. */
+    /**
+     * A blob exists and the Keystore answers that no key is stored under the alias that wraps
+     * it. A Keystore key never comes back, so the blob can't be read again: remove it and mint
+     * a new identity. A device transfer that copied the blob without the key leaves this state.
+     * From Android 12, `KeyStore.getKey` returns null for that answer only and throws on every
+     * other error. Before it, a transfer never carries the blob, and this state is never read.
+     */
+    object Orphaned : IdentityLoad
+
+    /** A blob exists but can't be decrypted (corruption, a Keystore error). NEVER shadow-mint. */
     data class Unrecoverable(val reason: String, val cause: Throwable?) : IdentityLoad
 }
 
@@ -93,9 +103,10 @@ private const val IDENTITY_MINT_ATTEMPTS = 3
 private const val IDENTITY_MINT_RETRY_DELAY_MS = 100L
 
 /**
- * Load the device identity, establishing it only on genuine first run. NEVER mints over an error state:
- * an [IdentityLoad.Unrecoverable] surfaces as a throw so the UI can tell the user (re-pair) rather
- * than silently swapping in a new identity (which would change our fingerprint everywhere).
+ * Load the device identity, establishing it on genuine first run or over an
+ * [IdentityLoad.Orphaned] blob. NEVER mints over an error state: an [IdentityLoad.Unrecoverable]
+ * surfaces as a throw so the UI can tell the user (re-pair) rather than silently swapping in a
+ * new identity (which would change our fingerprint everywhere).
  *
  * [IdentityHolder] runs this on a background thread, and a retry can overlap a wedged call. The
  * lock and re-read make concurrent first-run calls share one persisted identity. A first mint can
@@ -107,8 +118,8 @@ fun obtainIdentity(store: IdentityStore): ClientIdentity =
         store,
         when (val r = store.load()) {
             is IdentityLoad.Ok -> r.identity
-            IdentityLoad.Absent -> synchronized(MINT_LOCK) {
-                obtainAbsentIdentity(store::load, { mint(store) }) { failure, attempt ->
+            IdentityLoad.Absent, IdentityLoad.Orphaned -> synchronized(MINT_LOCK) {
+                obtainAbsentIdentity(store::load, { mint(store) }, store::discard) { failure, attempt ->
                     Log.w(TAG, "identity mint attempt $attempt did not complete — retrying", failure)
                     Thread.sleep(IDENTITY_MINT_RETRY_DELAY_MS)
                 }
@@ -198,18 +209,29 @@ class IdentityHolder internal constructor(
     }
 }
 
-/** Retry a genuine first-run mint, re-reading before every attempt so a persisted identity wins. */
+/**
+ * Retry a mint, re-reading before every attempt so a persisted identity wins. An orphaned blob
+ * is removed with [discard] first; one that stays is the store's failure, and nothing is minted.
+ */
 internal fun obtainAbsentIdentity(
     load: () -> IdentityLoad,
     mint: () -> ClientIdentity,
+    discard: () -> Unit = {},
     beforeRetry: (failure: Exception, failedAttempt: Int) -> Unit = { _, _ -> },
 ): ClientIdentity {
     var lastFailure: Exception? = null
     repeat(IDENTITY_MINT_ATTEMPTS) { index ->
-        when (val current = load()) {
+        var current = load()
+        if (current == IdentityLoad.Orphaned) {
+            discard()
+            current = load()
+        }
+        when (current) {
             is IdentityLoad.Ok -> return current.identity
             is IdentityLoad.Unrecoverable ->
                 throw IdentityUnrecoverableException(current.reason, current.cause)
+            IdentityLoad.Orphaned ->
+                throw IdentityUnrecoverableException("orphaned identity blob not removed", null)
             IdentityLoad.Absent -> try {
                 return mint()
             } catch (failure: Exception) {
@@ -259,8 +281,9 @@ private fun mintMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentit
  * Persists the identity PEM blob to app-private storage, wrapped with an AndroidKeyStore AES-256-GCM
  * key (never exportable; StrongBox-backed where available, TEE otherwise). On-disk layout:
  * `[12-byte IV][GCM ciphertext+tag]`. The wrapping key never leaves the secure element, and Keystore
- * keys don't survive backup/restore — so a restored device reads [IdentityLoad.Absent] (the blob is
- * excluded from backup; see the manifest) and re-mints, rather than carrying a dead identity.
+ * keys don't survive backup/restore — so a restored device reads [IdentityLoad.Absent] (both files
+ * are excluded from backup and device transfer; see `data_extraction_rules.xml`) and re-mints,
+ * rather than carrying a dead identity. A blob a transfer did copy reads [IdentityLoad.Orphaned].
  * The ML-DSA-87 pair has a file of its own beside it, wrapped by the same key.
  */
 class IdentityStore(context: Context) {
@@ -290,8 +313,17 @@ class IdentityStore(context: Context) {
             if (blob.size <= IV_LEN) {
                 return IdentityLoad.Unrecoverable("identity blob truncated (${blob.size} B)", null)
             }
-            val key = (keyStore().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
-                ?: return IdentityLoad.Unrecoverable("blob present but Keystore key missing", null)
+            // `containsAlias` and `getEntry` read a Keystore error as a missing key. Only
+            // Keystore 2's `getKey` returns null for KEY_NOT_FOUND alone.
+            val key = when (val k = keyStore().getKey(alias, null)) {
+                null -> return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    IdentityLoad.Orphaned
+                } else {
+                    IdentityLoad.Unrecoverable("blob present but Keystore key missing", null)
+                }
+                is SecretKey -> k
+                else -> return IdentityLoad.Unrecoverable("alias holds no AES key", null)
+            }
             val iv = blob.copyOfRange(0, IV_LEN)
             val ct = blob.copyOfRange(IV_LEN, blob.size)
             val cipher = Cipher.getInstance(TRANSFORM)
@@ -307,6 +339,15 @@ class IdentityStore(context: Context) {
     }
 
     fun persist(identity: ClientIdentity) = write(file, identity)
+
+    /**
+     * Remove both blobs. Only for [IdentityLoad.Orphaned]: no key can read them. The ML-DSA-87
+     * blob goes first, so a P-256 blob that stays keeps the state Orphaned and nothing is minted
+     * beside a pair that can't be read.
+     */
+    fun discard() {
+        for (f in listOf(pqFile, file)) check(!f.exists() || f.delete()) { "${f.name} not removed" }
+    }
 
     /** Keep [identity]'s certificate and key as the ML-DSA-87 pair, wrapped like the P-256 one. */
     fun persistMldsa87(identity: ClientIdentity) = write(pqFile, identity)
@@ -330,8 +371,8 @@ class IdentityStore(context: Context) {
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun getOrCreateKey(): SecretKey {
-        val ks = keyStore()
-        (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        // `getKey`, not `getEntry`: a Keystore error throws here instead of replacing the key.
+        (keyStore().getKey(alias, null) as? SecretKey)?.let { return it }
         // Prefer a StrongBox-backed key; fall back to TEE on ANY keygen failure — a HAL that
         // reports StrongBox but answers with ProviderException/KeyStoreException instead of
         // StrongBoxUnavailableException must not wedge first-run mint.

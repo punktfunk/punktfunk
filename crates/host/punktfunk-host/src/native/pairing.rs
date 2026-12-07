@@ -70,6 +70,18 @@ where
     }
 }
 
+/// What a pairing's result tells the device beside its outcome.
+#[derive(Clone, Copy)]
+pub(crate) enum Tells<'a> {
+    Nothing,
+    /// The host's ML-DSA-87 fingerprint, once the host holds the pin the device offered:
+    /// [`PairRequest::rollover`]. The device's next dial moves it.
+    Pin(&'a [u8; 32]),
+    /// The host's name, to a device that paired on ML-DSA-87 and saw no certificate that
+    /// names the host.
+    Name(&'a [u8; 32]),
+}
+
 /// Host SPAKE2 (role B). Consumes the armed PIN before the challenge write, so a
 /// client that stalls or resets that write still spends its one online guess.
 /// Both stream writes time out.
@@ -78,9 +90,8 @@ where
 /// to. Getting them wrong does not fail loudly — it yields a different key and a MAC mismatch,
 /// which is indistinguishable from a wrong PIN, so the caller owns that decision deliberately.
 ///
-/// `host_pq` is the host's ML-DSA-87 fingerprint on a carrier where the device's certificate
-/// is its credential. A device that offers its ML-DSA-87 pin there is answered with it, so
-/// its next dial moves it: [`PairRequest::rollover`].
+/// `tells` is what the result carries on a carrier where the device's certificate is its
+/// credential ([`Tells`]). A pairing with an ML-DSA-87 certificate is noted on the record.
 // Seven orthogonal inputs, not a struct waiting to happen: the two identities are the whole
 // point of the signature, and grouping them would hide the decision the caller has to make.
 #[allow(clippy::too_many_arguments)]
@@ -89,7 +100,7 @@ pub(crate) async fn pair_ceremony<W, R>(
     mut wire: PairWire<W, R>,
     req: PairRequest,
     client_fp: &[u8; 32],
-    (host_fp, host_pq): (&[u8; 32], Option<&[u8; 32]>),
+    (host_fp, tells): (&[u8; 32], Tells<'_>),
     np: &NativePairing,
     pin: &str,
 ) -> Result<()>
@@ -137,6 +148,7 @@ where
     let ok = verified
         && match np.add_with_access(&req.name, &hex::encode(client_fp), access) {
             Ok(()) => {
+                np.note_mldsa87(conn, &client_fp_hex);
                 tracing::info!(name = %name, "pairing complete — client trusted");
                 true
             }
@@ -153,7 +165,14 @@ where
     let held = offered.is_some_and(|pin| np.hold_pin(&client_fp, &pin));
     let result = PairResult {
         ok,
-        rollover: host_pq.filter(|_| held).copied(),
+        rollover: match tells {
+            Tells::Pin(host_pq) if held => Some(*host_pq),
+            _ => None,
+        },
+        name: match tells {
+            Tells::Name(name) if ok => Some(*name),
+            _ => None,
+        },
     };
     // Same flow-control trap as the challenge write.
     tokio::time::timeout(PAIRING_TIMEOUT, wire.send_result(&result))

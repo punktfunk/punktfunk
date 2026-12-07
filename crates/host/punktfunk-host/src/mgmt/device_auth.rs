@@ -256,7 +256,7 @@ pub(crate) async fn post_device_challenge(
     request_body = TokenRequest,
     responses(
         (status = OK, description = "A bearer token for the paired-device lane", body = TokenGrant),
-        (status = UNAUTHORIZED, description = "Unknown device, stale nonce, or a bad signature", body = ApiError),
+        (status = UNAUTHORIZED, description = "Unknown device, stale nonce, or a bad signature. A key that signed correctly hears a `code`: `device_key_moved` when the device moved to a newer key, `device_access_expired` when its access ended. Any key of a kind this host no longer accepts hears `device_key_retired`, before its signature is checked.", body = ApiError),
     ),
 )]
 pub(crate) async fn post_device_token(
@@ -274,14 +274,29 @@ pub(crate) async fn post_device_token(
             "This host no longer accepts this browser's key — pair this browser with the host again.",
         );
     }
-    // One error for every other failure, deliberately. Telling "this key is not paired" apart
-    // from "that signature is wrong" would let an unauthenticated caller enumerate paired devices.
-    let Some(proven) = proven_device(&st, &req) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "the device signature was not accepted",
-        );
-    };
+    // One error for a key that proved nothing, deliberately. Telling "this key is not paired"
+    // apart from "that signature is wrong" would let an unauthenticated caller enumerate
+    // paired devices.
+    let unauthorized = StatusCode::UNAUTHORIZED;
+    let proven =
+        match proven_device(&st, &req) {
+            Ok(proven) => proven,
+            Err(Unproven::Refused) => {
+                return api_error(unauthorized, "the device signature was not accepted")
+            }
+            Err(Unproven::Moved) => {
+                return api_error_coded(
+                    unauthorized,
+                    "device_key_moved",
+                    "This browser moved to a newer key — reload the page.",
+                )
+            }
+            Err(Unproven::Expired) => return api_error_coded(
+                unauthorized,
+                "device_access_expired",
+                "This device's access to the host has expired — ask the host's owner to grant it again.",
+            ),
+        };
     let next_key = req
         .next_key
         .as_ref()
@@ -310,32 +325,53 @@ struct Proven<'a> {
     msg: Vec<u8>,
 }
 
-/// The paired, unexpired device whose key signed this exchange. `None` for every failure alike.
-fn proven_device<'a>(st: &'a MgmtState, req: &TokenRequest) -> Option<Proven<'a>> {
+/// Why an exchange names no device. `Moved` and `Expired` are said only to a key whose
+/// signature verified, so they tell nothing to a caller who does not hold that key.
+#[derive(Debug, PartialEq, Eq)]
+enum Unproven {
+    /// A bad or stale exchange, or a key no record knows.
+    Refused,
+    /// The key of a record that moved to another key.
+    Moved,
+    /// The key of a record whose access ended.
+    Expired,
+}
+
+/// The paired, unexpired device whose key signed this exchange.
+fn proven_device<'a>(st: &'a MgmtState, req: &TokenRequest) -> Result<Proven<'a>, Unproven> {
+    let refused = Unproven::Refused;
     let b64 = base64::engine::general_purpose::STANDARD;
     let (Ok(spki), Ok(sig)) = (b64.decode(&req.device_key), b64.decode(&req.signature)) else {
-        return None;
+        return Err(refused);
     };
     // Spend the nonce before anything else can fail: a wrong signature must still burn its
     // challenge, or a captured nonce could be attacked offline at leisure.
     if !st.device_auth.spend(&req.nonce) {
-        return None;
+        return Err(refused);
     }
-    let nonce = <[u8; 32] as hex::FromHex>::from_hex(&req.nonce).ok()?;
-    let key = crate::https::DeviceKey::parse(&spki)?;
+    let nonce = <[u8; 32] as hex::FromHex>::from_hex(&req.nonce).map_err(|_| Unproven::Refused)?;
+    let key = crate::https::DeviceKey::parse(&spki).ok_or(Unproven::Refused)?;
     // The channel binding is this host's own identity — the fingerprint a browser stored when it
     // paired. Signing it means a signature made for one host cannot be replayed at another.
-    let msg = punktfunk_core::quic::auth_signed_message(&st.identity_fingerprint?, &nonce);
+    let host = st.identity_fingerprint.ok_or(Unproven::Refused)?;
+    let msg = punktfunk_core::quic::auth_signed_message(&host, &nonce);
     if !key.verifies(&msg, &sig) {
-        return None;
+        return Err(refused);
     }
-    let np = st.native.as_deref()?;
+    let np = st.native.as_deref().ok_or(Unproven::Refused)?;
     let key_fp = crate::https::sha256(&spki);
-    let name = np.device_hex(&hex::encode(key_fp), Some(key.alg))?;
+    let name = np
+        .device_hex(&hex::encode(key_fp), Some(key.alg))
+        .ok_or(Unproven::Moved)?;
     // Paired *and* unexpired, read now rather than trusted from the ceremony: the same
     // `effective` check the certificate lane makes.
-    np.effective(&name, crate::clock::unix_secs())?;
-    Some(Proven {
+    if np.effective(&name, crate::clock::unix_secs()).is_none() {
+        return Err(match np.listed(&name) {
+            true => Unproven::Expired,
+            false => Unproven::Refused,
+        });
+    }
+    Ok(Proven {
         np,
         name,
         key: key_fp,

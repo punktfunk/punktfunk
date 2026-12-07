@@ -420,6 +420,14 @@ mod tests {
             "PROFILE_LOCKED_CLOSE_CODE",
             crate::reject::PROFILE_LOCKED_CLOSE_CODE,
         ),
+        (
+            "PAIR_AGAIN_CLOSE_CODE",
+            crate::reject::PAIR_AGAIN_CLOSE_CODE,
+        ),
+        (
+            "HOST_NEEDS_UPDATE_CLOSE_CODE",
+            crate::reject::HOST_NEEDS_UPDATE_CLOSE_CODE,
+        ),
         ("CLIP_CANCELLED_CODE", 0x70),
         ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
     ];

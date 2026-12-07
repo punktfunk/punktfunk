@@ -38,7 +38,11 @@ const STUCK: Duration = Duration::from_secs(120);
 /// Names one check of a program's folder reads. An emulator's folder holds a few hundred.
 const MAX_FOLDER_NAMES: usize = 4096;
 /// `statfs`'s `f_type` for FUSE. A FUSE filesystem reports whatever owner and mode it likes.
+#[cfg(target_os = "linux")]
 const FUSE_SUPER_MAGIC: rustix::fs::FsWord = 0x6573_5546;
+/// Another unix builds this module for its tests, and its `statfs` has a `u32` type field.
+#[cfg(not(target_os = "linux"))]
+const FUSE_SUPER_MAGIC: u32 = 0x6573_5546;
 
 /// One row of hermir's `adopted.json`.
 #[derive(serde::Deserialize, serde::Serialize)]
