@@ -2363,6 +2363,63 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     host.join().unwrap().unwrap();
 }
 
+/// A device the host has never seen knocks with a session connect that offers its ML-DSA-87
+/// pin. The approval admits that connect, and the device leaves it on ML-DSA-87.
+#[test]
+fn an_approved_knock_leaves_the_device_on_ml_dsa_87() {
+    let _registry = crate::session_status::tests::registry_lock();
+    let _serial = SESSION_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    use punktfunk_core::client::{ConnectParams, NativeClient, PqPin, PqTrust};
+    use punktfunk_core::quic::endpoint;
+
+    let store = access_store_path("knock-rollover");
+    let _ = std::fs::remove_file(&store);
+    let np = Arc::new(NativePairing::load_with(Some(store.clone()), None, false).unwrap());
+    let p256 = endpoint::generate_identity().unwrap();
+    let pq = endpoint::generate_identity_mldsa87().unwrap();
+    let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
+    let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
+    // Completed handshakes: the knock, and the dial beside it that shows the certificate.
+    let host = spawn_access_host(19817, 2, np.clone());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (approving, knocked) = (np.clone(), name.clone());
+    let approver = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let pend = loop {
+            let pending = approving.pending();
+            if let Some(p) = pending.into_iter().find(|p| p.fingerprint == knocked) {
+                break p;
+            }
+            assert!(std::time::Instant::now() < deadline, "the knock registers");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        };
+        let approved = approving.approve_pending(pend.id, Some("Desk"), None);
+        approved.unwrap().paired().expect("the knock approves");
+    });
+    let mode = punktfunk_core::Mode {
+        width: 1280,
+        height: 720,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+    let client = NativeClient::connect(ConnectParams {
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: None,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19817, mode, std::time::Duration::from_secs(10))
+    })
+    .expect("the approved knock is admitted");
+    approver.join().unwrap();
+    let host_pq = client.pq_pin.expect("the host answers the offer");
+    assert!(matches!(host_pq, PqPin::Confirmed(_)), "{host_pq:?}");
+    assert_eq!(moved_record(&np, &name).pin, Some(hex::encode(pq_fp)));
+    drop(client);
+    let _ = std::fs::remove_file(&store);
+    host.join().unwrap().unwrap();
+}
+
 /// A PIN pairing leaves the device on its ML-DSA-87 certificate: the ceremony offers the
 /// pin, the host answers with its own, and the same call shows the host the certificate.
 /// Pairing a device again that already moved ends the same way.

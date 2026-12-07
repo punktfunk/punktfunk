@@ -1927,12 +1927,16 @@ from the config directory for a true factory reset."
             refresh_hz: 60,
             refresh_mhz: 0,
         };
+        let pq = trust::pq_trust(&pin).map_err(|e| {
+            eprintln!("connect: {e:?}");
+            CONNECT_FAILED
+        })?;
         let params = punktfunk_core::client::ConnectParams {
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
             // A host this device moved on takes only its ML-DSA-87 certificate.
-            pq: trust::pq_trust(&pin),
+            pq,
             probe_only,
             ..punktfunk_core::client::ConnectParams::new(
                 &host.addr,
