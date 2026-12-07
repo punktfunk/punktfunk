@@ -78,9 +78,9 @@ pub(crate) const SELECTOR: crate::portal_cast::Selector = crate::portal_cast::Se
 /// diff race.
 static OUTPUT_SEQ: AtomicU32 = AtomicU32::new(0);
 
-/// `PF-<pid>-<n>`: the name of a head with no slot, and of a second head while the device's
-/// slot head is still up (a rebuild creates before it drops). The pid is the reclaim's key for
-/// these; a slot head's is the journal. niri mints its outputs from the same counter.
+/// `PF-<pid>-<n>`: the name of a head whose standing name is listed already, such as a second
+/// head while the device's own is still up (a rebuild creates before it drops). The pid is the
+/// reclaim's key for these; a standing head's is the journal. niri mints from the same counter.
 pub(crate) fn next_output_name() -> String {
     format!(
         "PF-{}-{}",
@@ -89,14 +89,16 @@ pub(crate) fn next_output_name() -> String {
     )
 }
 
-/// The name a create gives its head. A device with a slot takes its standing name `PF-<slot>`,
-/// which compositor config can key on, unless the compositor lists it already (the device's own
-/// head during a rebuild, or a leftover the journal has not taken back); then, as with no slot,
-/// the counter's. Nothing is removed here: a listed head may be the registry's.
+/// The name a create gives its head: the standing `PF-<slot>`, or `PF-0` for a device with no
+/// slot (Moonlight, shared identity), which compositor config can key on. Slot ids start at 1.
+/// A standing name the compositor lists already (the device's own head during a rebuild, or a
+/// leftover the journal has not taken back) takes the counter's. Nothing is removed here.
 pub(crate) fn head_name(slot: Option<u32>, listed: impl FnOnce(&str) -> bool) -> String {
-    match slot.map(|s| format!("PF-{s}")) {
-        Some(standing) if !listed(&standing) => standing,
-        _ => next_output_name(),
+    let standing = format!("PF-{}", slot.unwrap_or(0));
+    if listed(&standing) {
+        next_output_name()
+    } else {
+        standing
     }
 }
 
@@ -2340,15 +2342,17 @@ mod tests {
         );
     }
 
-    /// A device with a slot gets its standing name while the compositor does not list it; a
-    /// listed one (its own head during a rebuild, or a leftover) and no slot take the counter's.
+    /// A head takes its standing name, `PF-0` with no slot, while the compositor does not list
+    /// it; a listed one (its own head during a rebuild, or a leftover) takes the counter's.
     #[test]
-    fn a_slot_head_takes_its_standing_name_only_while_free() {
+    fn a_head_takes_its_standing_name_only_while_free() {
         let counter = format!("PF-{}-", std::process::id());
         assert_eq!(head_name(Some(3), |_| false), "PF-3");
         let taken = head_name(Some(3), |n| n == "PF-3");
         assert!(taken.starts_with(&counter), "{taken}");
-        assert!(head_name(None, |_| false).starts_with(&counter));
+        assert_eq!(head_name(None, |_| false), "PF-0");
+        assert!(is_managed_output("PF-0"));
+        assert!(head_name(None, |n| n == "PF-0").starts_with(&counter));
     }
 
     /// The counter name carries the creating host's pid, so a second host's names never

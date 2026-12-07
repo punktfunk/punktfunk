@@ -2,10 +2,10 @@
 //! Umbriel's IPC and captured directly over `ext-image-copy-capture-v1`. There is no PipeWire
 //! node (`node_id` 0): a session that cannot capture directly fails with one typed error.
 //!
-//! Outputs are `PF-<slot>` for a device with a slot, else `PF-<pid>-<n>` from Hyprland's counter
-//! ([`crate::hyprland::head_name`]). Every one is journaled for the next host; a counter-named
-//! leftover of a dead host is also recognisable by its pid, and [`reclaim_leftovers_once`]
-//! removes it. `design/umbriel-support.md`.
+//! Outputs are `PF-<slot>`, `PF-0` for a device with no slot, or `PF-<pid>-<n>` from Hyprland's
+//! counter while that name is taken ([`head_name`]). Every one is journaled for the next host; a
+//! counter-named leftover of a dead host is also recognisable by its pid, and
+//! [`reclaim_leftovers_once`] removes it. `design/umbriel-support.md`.
 
 pub(crate) mod desktop;
 pub(crate) mod ipc;
@@ -353,10 +353,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_prefixed_and_unique() {
-        let a = head_name(None, |_| false);
-        let b = head_name(None, |_| false);
-        assert!(a.starts_with("PF-") && is_managed_output(&a), "{a}");
+    fn names_are_prefixed_and_standing_while_free() {
+        assert_eq!(head_name(None, |_| false), "PF-0");
+        let a = head_name(None, |n| n == "PF-0");
+        let b = head_name(None, |n| n == "PF-0");
+        assert!(
+            is_managed_output(&a) && output_owner_pid(&a).is_some(),
+            "{a}"
+        );
         assert_ne!(a, b);
         assert_eq!(head_name(Some(3), |_| false), "PF-3");
         assert_ne!(head_name(Some(3), |n| n == "PF-3"), "PF-3");

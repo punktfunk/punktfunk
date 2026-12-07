@@ -235,7 +235,7 @@ A **UI Scale** you set in Steam's Display settings stays.
 | **niri** | Pick **Scale its screen at** in the device's **Display settings…**; the screen starts at it. |
 | **Hyprland** | Not supported; the streamed screen starts at the scale that fits your device. |
 | **Sway** | Not supported; set the scale in your sway config. |
-| **Umbriel** | Not supported; the streamed screen is always at scale 1. |
+| **Umbriel** | Set `scale` in the output's [config section](/docs/umbriel#output-name). |
 | **mango** | Not supported; the streamed screen runs at scale 1 unless a mango monitor rule names it. |
 
 ## Troubleshooting

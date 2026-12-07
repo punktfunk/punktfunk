@@ -5,10 +5,10 @@
 //! (`design/niri-support.md`). [`ipc::probe`] tells it from stock niri without side effects, and
 //! stock niri gets [`NoVirtualOutputs`], which names biri.
 //!
-//! Outputs are `PF-<slot>` for a device with a slot, else `PF-<pid>-<n>` from Hyprland's counter
-//! ([`crate::hyprland::head_name`]). Every one is journaled for the next host; a counter-named
-//! leftover of a dead host is also recognisable by its pid, and [`reclaim_leftovers_once`]
-//! removes it.
+//! Outputs are `PF-<slot>`, `PF-0` for a device with no slot, or `PF-<pid>-<n>` from Hyprland's
+//! counter while that name is taken ([`head_name`]). Every one is journaled for the next host; a
+//! counter-named leftover of a dead host is also recognisable by its pid, and
+//! [`reclaim_leftovers_once`] removes it.
 
 pub(crate) mod cast;
 pub(crate) mod desktop;
