@@ -390,6 +390,28 @@ impl HostEdit {
     }
 }
 
+// The pin's type is in the `quic` half of punktfunk-core, which wasm leaves out.
+#[cfg(not(target_family = "wasm"))]
+impl KnownHost {
+    /// The host's ML-DSA-87 pin as this record holds it, `Confirmed` once a dial landed on it.
+    pub fn pq(&self) -> Option<punktfunk_core::client::PqPin> {
+        use punktfunk_core::client::PqPin;
+        super::parse_hex32(&self.pq_pin).map(|pin| match self.pq_confirmed {
+            true => PqPin::Confirmed(pin),
+            false => PqPin::Pending(pin),
+        })
+    }
+
+    /// Hold `pin` as the host's ML-DSA-87 pin. `None` drops it.
+    pub fn set_pq(&mut self, pin: Option<punktfunk_core::client::PqPin>) {
+        use punktfunk_core::client::PqPin;
+        self.pq_pin = pin
+            .map(|p| super::hex(&p.fingerprint()))
+            .unwrap_or_default();
+        self.pq_confirmed = matches!(pin, Some(PqPin::Confirmed(_)));
+    }
+}
+
 impl KnownHost {
     /// Whether a host showing `fp`, its name, and `pq`, its ML-DSA-87 fingerprint, is this
     /// record: the names agree or the ML-DSA-87 pins do ([`same_pin`]). `None` when neither
@@ -971,16 +993,12 @@ pub fn save_paired(
     pq: Option<punktfunk_core::client::PqPin>,
     mac: &[String],
 ) -> Paired {
-    use punktfunk_core::client::PqPin;
     let fp_hex = punktfunk_core::fp::hex(&fp);
     let saved = KnownHosts::update(|known| {
         known.upsert_trusted(trusted_entry(name, addr, port, &fp_hex, true, mac));
         let named = |h: &&mut KnownHost| same_pin(&h.fp_hex, &fp_hex) == Some(true);
         if let Some(h) = known.hosts.iter_mut().find(named) {
-            h.pq_pin = pq
-                .map(|pin| super::hex(&pin.fingerprint()))
-                .unwrap_or_default();
-            h.pq_confirmed = matches!(pq, Some(PqPin::Confirmed(_)));
+            h.set_pq(pq);
         }
     });
     Paired { fp, fp_hex, saved }
