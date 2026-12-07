@@ -32,7 +32,8 @@ final class RemoteFirstLightTests: XCTestCase {
 
         let identity = try generateIdentity()
         let fingerprint = try pair(
-            host: host, port: port, identity: identity, pin: pin, name: "remote-test")
+            host: host, port: port, identity: identity, pin: pin, name: "remote-test"
+        ).fingerprint
         XCTAssertEqual(fingerprint.count, 32)
 
         let conn = try PunktfunkConnection(

@@ -301,12 +301,13 @@ final class HostStore: ObservableObject {
     }
     #endif
 
-    /// Pair, or trust, this host's certificate. Pairing again starts its ML-DSA-87 pin over, as
-    /// the host does with this device's: the next connect offers and learns it anew.
-    func pin(_ hostID: UUID, fingerprint: Data) {
+    /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the pairing gave. One that
+    /// gave none starts the pin over, as the host does with this device's: the next connect
+    /// offers and learns it anew.
+    func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) {
         guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
         hosts[i].pinnedSHA256 = fingerprint
-        hosts[i].pqPin = nil
+        hosts[i].pqPin = pqPin
     }
 
     /// Learn/refresh this host's Wake-on-LAN MAC(s) from its live advert (called while the host is

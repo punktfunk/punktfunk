@@ -37,6 +37,7 @@ pub mod mgmt;
 mod pad_mouse;
 mod pad_touch;
 mod pairing;
+pub use self::pairing::PairedHost;
 mod planes;
 mod probe;
 mod pump;

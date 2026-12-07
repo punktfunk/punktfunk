@@ -195,18 +195,24 @@ final class LoopbackIntegrationTests: XCTestCase {
         }
 
         // 3. The real ceremony — the PAIRING host's first attempt, so neither its one-shot window
-        //    nor the per-host pairing cooldown has been touched.
-        let fingerprint = try pair(
-            host: "127.0.0.1", port: port, identity: identity,
+        //    nor the per-host pairing cooldown has been touched. It offers the ML-DSA-87 identity,
+        //    and the host moves this device to it before the call returns.
+        let pq = try generateIdentityMLDSA87()
+        let paired = try pair(
+            host: "127.0.0.1", port: port, identity: identity, pq: pq,
             pin: pin, name: "loopback-test", timeoutMs: 5000)
+        let fingerprint = paired.fingerprint
         XCTAssertEqual(fingerprint.count, 32)
+        XCTAssertEqual(paired.pqPin?.confirmed, true, "pairing leaves this device on ML-DSA-87")
 
         // 4. Paired + pinned: the same identity now gets a session, and the ceremony's
         //    fingerprint matches the certificate the host actually serves.
         let conn = try PunktfunkConnection(
             host: "127.0.0.1", port: port, width: 1280, height: 720, refreshHz: 60,
-            pinSHA256: fingerprint, identity: identity, timeoutMs: 5000)
+            pinSHA256: fingerprint, identity: identity,
+            pq: PQTrust(identity: pq, hostPin: paired.pqPin), timeoutMs: 5000)
         XCTAssertEqual(conn.hostFingerprint, fingerprint)
+        XCTAssertNil(conn.pqPin, "a confirmed pin has nothing new to learn")
         var got = 0
         let deadline = Date().addingTimeInterval(15)
         while got < 5, Date() < deadline {

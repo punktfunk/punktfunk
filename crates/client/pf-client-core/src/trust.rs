@@ -28,11 +28,13 @@ pub use crate::settings::{
     effective_settings, resolve_preset, HudCorner, MouseMode, PresentPriority, Settings,
     StatsVerbosity, TouchMode,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use hosts::save_paired;
 pub(crate) use hosts::StoreLock;
 pub use hosts::{
     add_host, learn_from_advert, learn_from_adverts, learn_mgmt_port_by_fp, persist_host,
-    rekey_addr, same_pin, save_paired, touch_last_used, AddOutcome, FieldError, FileStamp,
-    HostEdit, HostField, KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
+    rekey_addr, same_pin, touch_last_used, AddOutcome, FieldError, FileStamp, HostEdit, HostField,
+    KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{

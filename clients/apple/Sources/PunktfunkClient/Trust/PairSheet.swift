@@ -18,8 +18,8 @@ import SwiftUI
 struct PairSheet: View {
     @Environment(\.dismiss) private var dismiss
     let host: StoredHost
-    /// Called with the verified host fingerprint after a successful ceremony.
-    let onPaired: (Data) -> Void
+    /// Called with the verified host fingerprint and its ML-DSA-87 pin after a successful ceremony.
+    let onPaired: (PairedHost) -> Void
 
     @State private var pin = ""
     // Same source the connect path knocks with (`DeviceName.current`), so a device the operator
@@ -194,8 +194,8 @@ struct PairSheet: View {
     private func runCeremony() {
         ceremony.run(
             host: host.address, port: host.port, pin: pin, clientName: clientName
-        ) { fingerprint in
-            onPaired(fingerprint)
+        ) { paired in
+            onPaired(paired)
             dismiss()
         }
     }
@@ -212,7 +212,7 @@ extension PairSheet {
     /// the private state.
     init(
         host: StoredHost, shotPIN: String, shotClientName: String,
-        onPaired: @escaping (Data) -> Void
+        onPaired: @escaping (PairedHost) -> Void
     ) {
         self.init(host: host, onPaired: onPaired)
         _pin = State(initialValue: shotPIN)

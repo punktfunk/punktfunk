@@ -135,6 +135,19 @@ class KnownHostStoreTest {
     }
 
     @Test
+    fun aPairingAnswerIsTheFingerprintThenThePin() {
+        val fp = "a".repeat(64)
+        val pq = "b".repeat(64)
+        assertEquals(PairedHost(fp), parsePaired(fp))
+        assertEquals(PairedHost(fp, LearnedPin(pq, confirmed = false)), parsePaired("$fp 1 $pq"))
+        assertEquals(PairedHost(fp, LearnedPin(pq, confirmed = true)), parsePaired("$fp 2 $pq"))
+        // A failed pairing answers nothing; a pin of another shape is dropped.
+        assertEquals(null, parsePaired(""))
+        assertEquals(PairedHost(fp), parsePaired("$fp 3 $pq"))
+        assertEquals(PairedHost(fp), parsePaired("$fp 2 bb"))
+    }
+
+    @Test
     fun encodedRecordCarriesTheOsChainAndLegacyRecordsReadBackEmpty() {
         val h = KnownHost("10.0.0.5", 9777, "HTPC", "a".repeat(64), true, os = "linux/fedora/bazzite")
         val j = JSONObject(KnownHostStore.encode(h))

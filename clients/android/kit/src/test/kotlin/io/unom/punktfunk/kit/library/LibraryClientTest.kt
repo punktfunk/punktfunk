@@ -202,14 +202,16 @@ class LibraryClientTest {
     private val name = "a".repeat(64)
     private val pq = "b".repeat(64)
 
-    /** The ML-DSA-87 identity and pin go out once confirmed; before that the P-256 identity and the name. */
+    /** The ML-DSA-87 identity and pin go out once a pin is saved; before that the P-256 identity and the name. */
     @Test
     fun a_call_takes_the_lane_the_pin_has_reached() {
         val p256 = MgmtCerts("p256-cert", "p256-key", name)
+        val moved = MgmtCerts("mldsa-cert", "mldsa-key", pq)
         assertEquals(p256, identity.mgmtCerts(HostPins(name)))
-        assertEquals(p256, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = false)))
-        assertEquals(MgmtCerts("mldsa-cert", "mldsa-key", pq), identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
-        // A confirmed pin with no ML-DSA-87 identity to dial with falls back rather than send blanks.
+        // The host may have retired the P-256 certificate before this device heard so.
+        assertEquals(moved, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = false)))
+        assertEquals(moved, identity.mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
+        // A saved pin with no ML-DSA-87 identity to dial with falls back rather than send blanks.
         assertEquals(p256, ClientIdentity("p256-cert", "p256-key").mgmtCerts(HostPins(name, pq, pqConfirmed = true)))
     }
 

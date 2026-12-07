@@ -230,9 +230,10 @@ private fun mint(store: IdentityStore): ClientIdentity {
 }
 
 /**
- * [id] with its ML-DSA-87 pair, made by the first call that finds none. A mint that fails is no
- * error: connects stay on P-256 and the next process tries again. A pair file that exists but
- * cannot be read is left as it is and never replaced.
+ * [id] with its ML-DSA-87 pair, made by the first call that finds none. A mint or a save that
+ * fails is no error: connects stay on P-256 and the next process tries again. A pair that is not
+ * saved is not used: a host that moved to it would lock this device out at the next start. A
+ * pair file that exists but cannot be read is left as it is and never replaced.
  */
 private fun withMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentity {
     if (id.pqCertPem.isNotEmpty()) return id
@@ -245,8 +246,13 @@ private fun mintMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentit
         Log.w(TAG, "ML-DSA-87 identity not minted, connects stay on P-256")
         return id
     }
-    store.persistMldsa87(made)
-    return id.copy(pqCertPem = made.certPem, pqKeyPem = made.privateKeyPem)
+    return try {
+        store.persistMldsa87(made)
+        id.copy(pqCertPem = made.certPem, pqKeyPem = made.privateKeyPem)
+    } catch (e: Exception) {
+        Log.w(TAG, "ML-DSA-87 identity not saved, connects stay on P-256", e)
+        id
+    }
 }
 
 /**

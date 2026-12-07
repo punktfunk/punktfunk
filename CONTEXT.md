@@ -38,10 +38,12 @@ about that host or device is keyed by it, for good.
 **Pin**: the fingerprint of the certificate a peer must show. It is the name until the peer's
 pin moves to its ML-DSA-87 certificate.
 
-**Rollover**: a pin moving. A device's P-256 dial offers its ML-DSA-87 fingerprint; the host
-holds it as the record's **next pin**, pending, and answers with its own. The first handshake
-on both ML-DSA-87 certificates makes the pins **confirmed**. From then the device's P-256 certificate is
-**retired**: it admits nothing.
+**Rollover**: a pin moving. A device's P-256 dial or pairing offers its ML-DSA-87 fingerprint;
+the host holds it as the record's **next pin**, pending, and answers with its own. The device
+then dials on both ML-DSA-87 certificates, within the same connect or pairing, and that
+handshake makes the pins **confirmed**. From then the device's P-256 certificate is
+**retired**: it admits nothing. A retired certificate that offers the record's pin is told
+to dial on it.
 
 ## Seats
 

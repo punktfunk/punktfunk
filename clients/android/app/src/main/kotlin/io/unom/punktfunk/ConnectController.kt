@@ -441,7 +441,7 @@ internal class ConnectController(
             connecting = false
             when (paired) {
                 is HostServices.Paired.Ok -> {
-                    services.trustPaired(target.host, target.port, target.name, paired.fp)
+                    services.trustPaired(target.host, target.port, target.name, paired)
                     refreshHosts()
                     if (target.fromLink) {
                         doConnect(target.host, target.port, target.name, paired.fp, target.preset, target.launch)
@@ -542,9 +542,10 @@ internal class ConnectController(
         )
     }
 
-    /** The PIN ceremony finished with [fp]: save the host as paired. Only a link's pairing streams. */
-    fun paired(pt: PendingTrust, fp: String) {
-        services.trustPaired(pt.host, pt.port, pt.name, fp)
+    /** The PIN ceremony finished with [paired]: save the host as paired. Only a link's pairing streams. */
+    fun paired(pt: PendingTrust, paired: HostServices.Paired.Ok) {
+        val fp = paired.fp
+        services.trustPaired(pt.host, pt.port, pt.name, paired)
         refreshHosts()
         pendingTrust = null
         if (pt.fromLink) {

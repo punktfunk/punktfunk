@@ -510,9 +510,22 @@ pub(super) struct Negotiated {
     pub(super) launch_dropped: bool,
 }
 
-/// How long the host holds the connection after a `Redirect` for the client to read it and
-/// leave. A close first could outrun the frame.
+/// How long the host holds the connection after a `Redirect` or a `Rollover` for the client to
+/// read it and leave. A close first could outrun the frame.
 const REDIRECT_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One frame in place of a `ServerHello`, then the client's close. The caller closes after.
+async fn answer_and_linger<M: punktfunk_core::quic::v2::msg::V2Message>(
+    conn: &super::link::SessionLink,
+    send: &mut super::link::CtlSend,
+    answer: &M,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    punktfunk_core::quic::v2::io::send(send, answer).await?;
+    send.flush().await?;
+    let _ = tokio::time::timeout(REDIRECT_LINGER, conn.closed()).await;
+    Ok(())
+}
 
 /// Send the client to another host of this box instead of a `ServerHello`: the frame, then the
 /// client's close, then ours. Placement by profile is the caller.
@@ -521,12 +534,23 @@ pub(crate) async fn redirect(
     send: &mut super::link::CtlSend,
     to: &punktfunk_core::quic::v2::msg::Redirect,
 ) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    punktfunk_core::quic::v2::io::send(send, to).await?;
-    send.flush().await?;
-    let _ = tokio::time::timeout(REDIRECT_LINGER, conn.closed()).await;
+    answer_and_linger(conn, send, to).await?;
     conn.close(punktfunk_core::quic::QUIT_CLOSE_CODE, b"redirected");
     Ok(())
+}
+
+/// Tell the client to dial again with its ML-DSA-87 certificate, pinned to `host_pq`: the
+/// `Rollover` frame, then the client's close. A client that does not know the frame stays, and
+/// the caller's close answers it.
+pub(crate) async fn rollover(
+    conn: &super::link::SessionLink,
+    send: &mut super::link::CtlSend,
+    host_pq: &[u8; 32],
+) {
+    let answer = punktfunk_core::quic::v2::msg::Rollover { pin: *host_pq };
+    if let Err(e) = answer_and_linger(conn, send, &answer).await {
+        tracing::debug!(error = %format!("{e:#}"), "rollover answer not sent");
+    }
 }
 
 /// What the handshake starts from: the admitted connection, its first `ClientHello`, and what

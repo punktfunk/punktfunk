@@ -27,7 +27,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         var showStream: () -> Void
         /// The console's launch hold went up (`true`) or let go.
         var holding: (Bool) -> Void
-        var paired: (StoredHost, Data) -> Void
+        var paired: (StoredHost, PairedHost) -> Void
         /// The shell asked to quit, or the pad's Back found it at its root. Only a Mac acts on it.
         var quit: () -> Void
     }

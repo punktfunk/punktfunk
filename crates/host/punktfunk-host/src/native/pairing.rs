@@ -77,6 +77,10 @@ where
 /// `client_fp` and `host_fp` are the SPAKE2 identities: whatever the caller binds this pairing
 /// to. Getting them wrong does not fail loudly — it yields a different key and a MAC mismatch,
 /// which is indistinguishable from a wrong PIN, so the caller owns that decision deliberately.
+///
+/// `host_pq` is the host's ML-DSA-87 fingerprint on a carrier where the device's certificate
+/// is its credential. A device that offers its ML-DSA-87 pin there is answered with it, so
+/// its next dial moves it: [`PairRequest::rollover`].
 // Seven orthogonal inputs, not a struct waiting to happen: the two identities are the whole
 // point of the signature, and grouping them would hide the decision the caller has to make.
 #[allow(clippy::too_many_arguments)]
@@ -85,7 +89,7 @@ pub(crate) async fn pair_ceremony<W, R>(
     mut wire: PairWire<W, R>,
     req: PairRequest,
     client_fp: &[u8; 32],
-    host_fp: &[u8; 32],
+    (host_fp, host_pq): (&[u8; 32], Option<&[u8; 32]>),
     np: &NativePairing,
     pin: &str,
 ) -> Result<()>
@@ -144,8 +148,15 @@ where
     if !verified {
         tracing::warn!(name = %name, "pairing rejected (wrong PIN) — fingerprint not stored");
     }
+    // The record is the device's, so its offered pin is held like one a session offers.
+    let offered = req.rollover.filter(|_| ok);
+    let held = offered.is_some_and(|pin| np.hold_pin(&client_fp, &pin));
+    let result = PairResult {
+        ok,
+        rollover: host_pq.filter(|_| held).copied(),
+    };
     // Same flow-control trap as the challenge write.
-    tokio::time::timeout(PAIRING_TIMEOUT, wire.send_result(&PairResult { ok }))
+    tokio::time::timeout(PAIRING_TIMEOUT, wire.send_result(&result))
         .await
         .map_err(|_| anyhow!("pairing timed out sending the result"))??;
     wire.shutdown().await;

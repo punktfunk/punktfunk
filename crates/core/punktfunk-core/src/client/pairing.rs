@@ -1,36 +1,53 @@
 //! The two ways a client gets paired: the PIN ceremony (SPAKE2, `NativeClient::pair`) and a
 //! request the host's operator approves (`NativeClient::request_access`). Neither streams.
+//! Both offer this device's ML-DSA-87 certificate and dial once more with it, so a device
+//! leaves pairing on the certificate the host keeps.
 
 use super::worker::reject_from_close;
-use super::{dial_addr, NativeClient};
+use super::{dial_addr, NativeClient, PqPin};
 use crate::error::{PunktfunkError, Result};
 use crate::quic::endpoint;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What pairing gave this device: the host's P-256 fingerprint, which names the host, and the
+/// host's ML-DSA-87 pin when the device offered its own. Save both with the pairing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairedHost {
+    pub host: [u8; 32],
+    pub pq: Option<PqPin>,
+}
+
+/// How long the dial that shows the host this device's ML-DSA-87 certificate may take. The
+/// host answers it at once: it is one handshake and one frame.
+const CONFIRM_WAIT: Duration = Duration::from_secs(5);
+
 impl NativeClient {
-    /// Pair over TOFU QUIC: the PIN, not the handshake, authenticates the certs.
-    /// Returns the host fingerprint to pin. Pass the same PEM identity later to
-    /// [`NativeClient::connect`]. The host stores `name` against this client.
+    /// Pair over TOFU QUIC: the PIN, not the handshake, authenticates the certs. Returns the
+    /// host fingerprint to pin. Pass the same PEM identity later to [`NativeClient::connect`].
+    /// The host stores `name` against this client. `pq` is this device's ML-DSA-87 identity:
+    /// the host holds it as the device's pin, and one more dial with it moves the device.
     pub fn pair(
         host: &str,
         port: u16,
         identity: (&str, &str),
+        pq: Option<(&str, &str)>,
         pin: &str,
         name: &str,
         timeout: Duration,
-    ) -> Result<[u8; 32]> {
+    ) -> Result<PairedHost> {
         use crate::quic::{pake, PairChallenge, PairProof, PairRequest, PairResult};
 
         let client_fp = endpoint::fingerprint_of_pem(identity.0)
             .map_err(|_| PunktfunkError::InvalidArg("client cert pem"))?;
+        let offer = pq.and_then(|(cert, _)| endpoint::fingerprint_of_pem(cert).ok());
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(PunktfunkError::Io)?;
         let pin = pin.to_string();
-        let name = name.to_string();
+        let label = name.to_string();
 
         rt.block_on(async move {
             let remote = dial_addr(host, port).await?;
@@ -54,9 +71,10 @@ impl NativeClient {
                 // No `device_key`: this client's identity is its certificate, which the
                 // transport re-proves on every connection.
                 let req = PairRequest {
-                    name,
+                    name: label,
                     spake_a,
                     device_key: Vec::new(),
+                    rollover: offer,
                 };
                 v2io::send(&mut send, &req).await?;
                 let (ty, body) = recv.read_frame().await?;
@@ -73,7 +91,7 @@ impl NativeClient {
                 let (ty, body) = recv.read_frame().await?;
                 let result = decode::<PairResult>(ty, &body)?;
                 if result.ok {
-                    Ok(host_fp)
+                    Ok((host_fp, result.rollover))
                 } else {
                     Err(PunktfunkError::Crypto) // host rejected post-confirm
                 }
@@ -122,7 +140,12 @@ impl NativeClient {
             // Drain CONNECTION_CLOSE before dropping the runtime; else the host
             // waits the full pairing timeout. 2 s is enough for a local flush.
             let _ = tokio::time::timeout(Duration::from_secs(2), ep.wait_idle()).await;
-            outcome
+            let (host_fp, host_pq) = outcome?;
+            let pq = match (pq, host_pq) {
+                (Some(pq), Some(host_pq)) => Some(confirm(remote, pq, host_pq, name).await),
+                _ => None,
+            };
+            Ok(PairedHost { host: host_fp, pq })
         })
     }
 
@@ -133,90 +156,190 @@ impl NativeClient {
     ///
     /// `pin` is the fingerprint the host must show: its advert's, or a link's. A host with
     /// none pairs by PIN, which proves the host; a request proves only this device. Setting
-    /// `cancel` withdraws the request.
+    /// `cancel` withdraws the request. `pq` is this device's ML-DSA-87 identity: a host that
+    /// holds it is asked again with it, and that dial's answer is the host's.
+    #[allow(clippy::too_many_arguments)]
     pub fn request_access(
         host: &str,
         port: u16,
         identity: (&str, &str),
+        pq: Option<(&str, &str)>,
         pin: [u8; 32],
         name: &str,
         timeout: Duration,
         cancel: Option<Arc<AtomicBool>>,
-    ) -> Result<[u8; 32]> {
+    ) -> Result<PairedHost> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(PunktfunkError::Io)?;
         rt.block_on(async move {
             let remote = dial_addr(host, port).await?;
-            let (ep, observed) = endpoint::client_pinned_with_identity(Some(pin), Some(identity), remote.ip());
-            let ep = ep.map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
-            let knock = async {
-                let conn = ep
-                    .connect(remote, "punktfunk")
-                    .map_err(|_| PunktfunkError::InvalidArg("connect"))?
-                    .await
-                    .map_err(|e| {
-                        let seen = *observed.lock().unwrap();
-                        if seen.is_some_and(|seen| seen != pin) {
-                            PunktfunkError::Crypto
-                        } else if endpoint::refused_alpn(&e) {
-                            PunktfunkError::Rejected(
-                                crate::reject::RejectReason::WireVersionMismatch,
-                            String::new(),
-                            )
-                        } else {
-                            PunktfunkError::Io(std::io::Error::other(e.to_string()))
-                        }
-                    })?;
-                let host_fp = observed.lock().unwrap().ok_or(PunktfunkError::Crypto)?;
-                match knock_once(&conn, name).await {
-                    Ok(()) => {
-                        conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"access only");
-                        Ok(host_fp)
-                    }
-                    Err(e) => {
-                        if conn.close_reason().is_none() {
-                            let _ = tokio::time::timeout(
-                                Duration::from_millis(300),
-                                conn.closed(),
-                            )
-                            .await;
-                        }
-                        if access_granted(&conn) {
-                            return Ok(host_fp);
-                        }
-                        Err(match reject_from_close(&conn) {
-                            Some((r, said)) => PunktfunkError::Rejected(r, said),
-                            None => e,
-                        })
-                    }
+            let deadline = tokio::time::Instant::now() + timeout;
+            let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+            let cancel = cancel.as_deref();
+            let paired = |pq| PairedHost { host: pin, pq };
+            let offer = pq.and_then(|(cert, _)| endpoint::fingerprint_of_pem(cert).ok());
+            let first = Knock {
+                identity,
+                pin,
+                offer,
+            };
+            let host_pq = match first.dial(remote, name, left(), cancel).await? {
+                Knocked::Granted => return Ok(paired(None)),
+                Knocked::Rollover(host_pq) => host_pq,
+            };
+            let Some(pq) = pq else {
+                return Ok(paired(None));
+            };
+            let moved = Knock {
+                identity: pq,
+                pin: host_pq,
+                offer: None,
+            };
+            match moved.dial(remote, name, left(), cancel).await {
+                Ok(_) => Ok(paired(Some(PqPin::Confirmed(host_pq)))),
+                // The ML-DSA-87 dial failed, so the P-256 one is asked
+                // again without the offer, and its answer stands.
+                Err(PunktfunkError::Io(_) | PunktfunkError::Crypto) => {
+                    let plain = Knock {
+                        offer: None,
+                        ..first
+                    };
+                    plain.dial(remote, name, left(), cancel).await?;
+                    Ok(paired(None))
                 }
-            };
-            let cancelled = async {
-                let Some(cancel) = &cancel else {
-                    return std::future::pending().await;
-                };
-                while !cancel.load(Ordering::SeqCst) {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            };
-            let outcome = tokio::select! {
-                r = tokio::time::timeout(timeout, knock) => r.unwrap_or(Err(PunktfunkError::Timeout)),
-                () = cancelled => Err(PunktfunkError::Timeout),
-            };
-            // The host withdraws a parked request only when its connection closes.
-            ep.close(crate::quic::QUIT_CLOSE_CODE.into(), b"access request done");
-            let _ = tokio::time::timeout(Duration::from_secs(2), ep.wait_idle()).await;
-            outcome
+                Err(e) => Err(e),
+            }
         })
     }
 }
 
-/// Send an access-only hello and wait. `Ok` is an older host's `ServerHello`; a host that
-/// knows the field answers by closing, which surfaces here as the read error.
-async fn knock_once(conn: &quinn::Connection, name: &str) -> Result<()> {
+/// Show the host at `remote` this device's ML-DSA-87 certificate, pinned to `host_pq`, so the
+/// host makes the pin it holds this device's credential. `Confirmed` once the host answered
+/// that dial; `Pending` when it didn't, and the next connect tries the pin again.
+pub(crate) async fn confirm(
+    remote: std::net::SocketAddr,
+    pq: (&str, &str),
+    host_pq: [u8; 32],
+    name: &str,
+) -> PqPin {
+    let knock = Knock {
+        identity: pq,
+        pin: host_pq,
+        offer: None,
+    };
+    match knock.dial(remote, name, CONFIRM_WAIT, None).await {
+        Ok(_) => PqPin::Confirmed(host_pq),
+        Err(e) => {
+            tracing::info!(error = %e, "the host's ML-DSA-87 pin isn't confirmed yet");
+            PqPin::Pending(host_pq)
+        }
+    }
+}
+
+/// One access-only dial: the certificate this device shows, the fingerprint the host must
+/// show, and the ML-DSA-87 fingerprint the hello offers the host to hold.
+#[derive(Clone, Copy)]
+struct Knock<'a> {
+    identity: (&'a str, &'a str),
+    pin: [u8; 32],
+    offer: Option<[u8; 32]>,
+}
+
+/// A host's answer to an access-only dial.
+enum Knocked {
+    /// The host admits this device.
+    Granted,
+    /// The host holds the offered pin and shows this ML-DSA-87 fingerprint: dial again with
+    /// the ML-DSA-87 certificate.
+    Rollover([u8; 32]),
+}
+
+impl Knock<'_> {
+    /// Dial `remote` and wait for the host's answer, at most `budget`, until `cancel` is set.
+    async fn dial(
+        self,
+        remote: std::net::SocketAddr,
+        name: &str,
+        budget: Duration,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Knocked> {
+        let Knock {
+            identity,
+            pin,
+            offer,
+        } = self;
+        let (ep, observed) =
+            endpoint::client_pinned_with_identity(Some(pin), Some(identity), remote.ip());
+        let ep = ep.map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
+        let knock = async {
+            let conn = ep
+                .connect(remote, "punktfunk")
+                .map_err(|_| PunktfunkError::InvalidArg("connect"))?
+                .await
+                .map_err(|e| {
+                    let seen = *observed.lock().unwrap();
+                    if seen.is_some_and(|seen| seen != pin) {
+                        PunktfunkError::Crypto
+                    } else if endpoint::refused_alpn(&e) {
+                        PunktfunkError::Rejected(
+                            crate::reject::RejectReason::WireVersionMismatch,
+                            String::new(),
+                        )
+                    } else {
+                        PunktfunkError::Io(std::io::Error::other(e.to_string()))
+                    }
+                })?;
+            match knock_once(&conn, name, offer).await {
+                Ok(answer) => {
+                    conn.close(crate::quic::QUIT_CLOSE_CODE.into(), b"access only");
+                    Ok(answer)
+                }
+                Err(e) => {
+                    if conn.close_reason().is_none() {
+                        let _ =
+                            tokio::time::timeout(Duration::from_millis(300), conn.closed()).await;
+                    }
+                    if access_granted(&conn) {
+                        return Ok(Knocked::Granted);
+                    }
+                    Err(match reject_from_close(&conn) {
+                        Some((r, said)) => PunktfunkError::Rejected(r, said),
+                        None => e,
+                    })
+                }
+            }
+        };
+        let cancelled = async {
+            let Some(cancel) = cancel else {
+                return std::future::pending().await;
+            };
+            while !cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let outcome = tokio::select! {
+            r = tokio::time::timeout(budget, knock) => r.unwrap_or(Err(PunktfunkError::Timeout)),
+            () = cancelled => Err(PunktfunkError::Timeout),
+        };
+        // The host withdraws a parked request only when its connection closes.
+        ep.close(crate::quic::QUIT_CLOSE_CODE.into(), b"access request done");
+        let _ = tokio::time::timeout(Duration::from_secs(2), ep.wait_idle()).await;
+        outcome
+    }
+}
+
+/// Send an access-only hello and wait. `Granted` here is an older host's `ServerHello`; a host
+/// that knows the field grants by closing, which surfaces as the read error. A `Rollover`
+/// answers only a hello that offered a pin.
+async fn knock_once(
+    conn: &quinn::Connection,
+    name: &str,
+    offer: Option<[u8; 32]>,
+) -> Result<Knocked> {
     use crate::quic::v2::hello::{ClientHello, ServerHello};
+    use crate::quic::v2::msg::Rollover;
     use crate::quic::v2::{io as v2io, msg::V2Message, registry};
     let (mut send, recv) = conn
         .open_bi()
@@ -226,7 +349,7 @@ async fn knock_once(conn: &quinn::Connection, name: &str) -> Result<()> {
     let mut recv = v2io::FrameReader::new(recv);
     // A mode, codec and suite an older host can admit, so it reaches its `ServerHello`.
     let hello = ClientHello {
-        rollover: None,
+        rollover: offer,
         hello: crate::quic::Hello {
             mode: crate::config::Mode {
                 width: 1280,
@@ -273,9 +396,12 @@ async fn knock_once(conn: &quinn::Connection, name: &str) -> Result<()> {
     v2io::send(&mut send, &hello).await?;
     let mut waiting = false;
     loop {
-        let (ty, _) = recv.read_frame().await?;
+        let (ty, body) = recv.read_frame().await?;
         match ty {
-            ServerHello::TYPE => return Ok(()),
+            ServerHello::TYPE => return Ok(Knocked::Granted),
+            Rollover::TYPE if offer.is_some() => {
+                return Ok(Knocked::Rollover(Rollover::from_body(&body)?.pin));
+            }
             registry::MSG_PENDING if !std::mem::replace(&mut waiting, true) => {
                 tracing::info!("the host is waiting for this device to be approved");
             }

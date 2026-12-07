@@ -6,7 +6,7 @@
 use super::{config_dir, same_pin, save_paired, KnownHost, KnownHosts, Paired, StoreLock};
 use crate::connect::{CardKey, HostTarget};
 use anyhow::{anyhow, Context as _, Result};
-use punktfunk_core::client::{NativeClient, PqPin, PqTrust};
+use punktfunk_core::client::{NativeClient, PairedHost, PqPin, PqTrust};
 use punktfunk_core::quic::endpoint;
 use punktfunk_core::PunktfunkError;
 
@@ -53,8 +53,10 @@ const MLDSA87: Pair = (
 );
 
 /// The ML-DSA-87 pin this client holds for the host named `name`, and its own ML-DSA-87
-/// identity, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). `None` when no
-/// record has that name or the identity can't be made: the connect stays on P-256.
+/// identity, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). `None` when the
+/// identity can't be made or no record has that name: the connect stays on P-256, because a
+/// host that took the offer would drop the P-256 certificate with no record here to keep
+/// the host's pin on ([`keep_pq_pin`]).
 pub fn pq_trust(name: &[u8; 32]) -> Option<PqTrust> {
     let identity = load_or_create_pq_identity()
         .inspect_err(
@@ -89,16 +91,28 @@ pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) {
 }
 
 /// The identity and pin a management call to the host named `name` goes out with: this
-/// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once a connect confirmed it, else
-/// `identity` and `name`.
+/// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once it holds one, else `identity`
+/// and `name`. A pin not yet confirmed counts: the host drops the P-256 certificate the
+/// moment it sees the ML-DSA-87 one, which can be before this client hears of it.
 pub fn mgmt_certs(identity: &(String, String), name: [u8; 32]) -> (&(String, String), [u8; 32]) {
     match pq_trust(&name).and_then(|t| t.host_pin) {
-        Some(PqPin::Confirmed(pin)) => match load_or_create_pq_identity() {
-            Ok(pq) => (pq, pin),
+        Some(pin) => match load_or_create_pq_identity() {
+            Ok(pq) => (pq, pin.fingerprint()),
             Err(_) => (identity, name),
         },
-        _ => (identity, name),
+        None => (identity, name),
     }
+}
+
+/// This client's ML-DSA-87 identity as a pairing offers it, or `None` when it can't be made:
+/// the pairing stays on P-256.
+fn pq_offer() -> Option<(&'static str, &'static str)> {
+    let pq = load_or_create_pq_identity()
+        .inspect_err(
+            |e| tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable"),
+        )
+        .ok()?;
+    Some((&pq.0, &pq.1))
 }
 
 fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(String, String)> {
@@ -219,18 +233,20 @@ pub fn device_name() -> String {
 }
 
 /// SPAKE2 PIN ceremony. `device_name` is the label the host stores; 90 s covers a
-/// human-typed PIN. Returns the verified host certificate fingerprint.
+/// human-typed PIN. Returns the verified host certificate fingerprint and the host's
+/// ML-DSA-87 pin.
 fn pair_with_host(
     addr: &str,
     port: u16,
     identity: &(String, String),
     pin: &str,
     device_name: &str,
-) -> std::result::Result<[u8; 32], punktfunk_core::PunktfunkError> {
+) -> std::result::Result<PairedHost, punktfunk_core::PunktfunkError> {
     NativeClient::pair(
         addr,
         port,
         (&identity.0, &identity.1),
+        pq_offer(),
         pin.trim(),
         device_name,
         std::time::Duration::from_secs(90),
@@ -248,9 +264,9 @@ pub fn pair_and_save(
     device_name: &str,
 ) -> std::result::Result<Paired, PunktfunkError> {
     let first = at.first().ok_or(PunktfunkError::InvalidArg("host"))?;
-    let fp = pair_with_host(&first.addr, first.port, identity, pin, device_name)?;
-    let host = answered_as(at, &punktfunk_core::fp::hex(&fp)).unwrap_or(first);
-    Ok(save_target(host, fp))
+    let paired = pair_with_host(&first.addr, first.port, identity, pin, device_name)?;
+    let host = answered_as(at, &punktfunk_core::fp::hex(&paired.host)).unwrap_or(first);
+    Ok(save_target(host, paired))
 }
 
 /// Which of the hosts listed at one address a pairing reached, by the fingerprint that
@@ -275,8 +291,9 @@ pub fn listed_at(known: &KnownHosts, picked: &HostTarget) -> Vec<HostTarget> {
 }
 
 /// [`save_paired`] of `host` under its name, address and MACs.
-fn save_target(host: &HostTarget, fp: [u8; 32]) -> Paired {
-    save_paired(&host.name, &host.addr, host.port, fp, &host.mac)
+fn save_target(host: &HostTarget, paired: PairedHost) -> Paired {
+    let PairedHost { host: fp, pq } = paired;
+    save_paired(&host.name, &host.addr, host.port, fp, pq, &host.mac)
 }
 
 /// The host waits `PENDING_APPROVAL_WAIT` for its operator to decide; this outlasts it so the
@@ -292,8 +309,8 @@ pub fn device_code(identity: &(String, String)) -> Option<String> {
 
 /// Request access without a PIN: blocks until the host's operator approves this device or
 /// refuses it. `pin` is the fingerprint the host must show: a host that advertised none pairs
-/// by PIN. Setting `cancel` withdraws the request. Returns the host certificate fingerprint.
-/// Never streams.
+/// by PIN. Setting `cancel` withdraws the request. Returns the host certificate fingerprint
+/// and the host's ML-DSA-87 pin. Never streams.
 fn request_access_to_host(
     addr: &str,
     port: u16,
@@ -301,11 +318,12 @@ fn request_access_to_host(
     pin: [u8; 32],
     device_name: &str,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> std::result::Result<[u8; 32], punktfunk_core::PunktfunkError> {
+) -> std::result::Result<PairedHost, punktfunk_core::PunktfunkError> {
     NativeClient::request_access(
         addr,
         port,
         (&identity.0, &identity.1),
+        pq_offer(),
         pin,
         device_name,
         REQUEST_ACCESS_TIMEOUT,
@@ -325,11 +343,11 @@ pub fn request_access_and_save(
     let pin = (host.pin().and_then(punktfunk_core::fp::parse_hex32))
         .ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
     let asked = cancel.clone();
-    let fp = request_access_to_host(&host.addr, host.port, identity, pin, device_name, asked)?;
+    let paired = request_access_to_host(&host.addr, host.port, identity, pin, device_name, asked)?;
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
         return Err(PunktfunkError::Timeout);
     }
-    Ok(save_target(host, fp))
+    Ok(save_target(host, paired))
 }
 
 #[cfg(test)]
