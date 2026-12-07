@@ -111,14 +111,16 @@ fn p256_turned_away(e: &PunktfunkError, p: &ConnectParams, certs: Certs) -> bool
 }
 
 /// What a connect [`p256_turned_away`] ends on. A host that shows an ML-DSA-87 certificate
-/// moved to it without this device, which pairs again. Any other host keeps its answer.
-async fn after_p256_turned_away(host: &str, port: u16, e: PunktfunkError) -> PunktfunkError {
-    let shows = match dial_addr(host, port).await {
-        Ok(remote) => endpoint::shows_mldsa87(remote).await,
-        Err(_) => None,
-    };
-    match shows {
-        Some(true) => PunktfunkError::Rejected(RejectReason::PairAgain, String::new()),
+/// moved to it without this device, which pairs again. Any other host, or no answer by
+/// `deadline`, keeps the host's own answer.
+async fn after_p256_turned_away(
+    (host, port): (&str, u16),
+    deadline: tokio::time::Instant,
+    e: PunktfunkError,
+) -> PunktfunkError {
+    let read = async { endpoint::shows_mldsa87(dial_addr(host, port).await.ok()?).await };
+    match tokio::time::timeout_at(deadline, read).await {
+        Ok(Some(true)) => PunktfunkError::Rejected(RejectReason::PairAgain, String::new()),
         _ => e,
     }
 }
@@ -172,7 +174,7 @@ pub(super) async fn connect_and_handshake(
                 continue;
             }
             Err(e) if !redirected && p256_turned_away(&e, p, certs) => {
-                return Err(after_p256_turned_away(&host, port, e).await);
+                return Err(after_p256_turned_away((&host, port), deadline, e).await);
             }
             r => r?,
         };
