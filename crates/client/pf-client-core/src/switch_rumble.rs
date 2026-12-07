@@ -1,7 +1,8 @@
 //! A Switch Pro Controller's rumble reports from the host, for a client whose own pad is a Pro.
 //! The host forwards each `0x10` report a game writes to its virtual Pro as a `HidRaw`. Written
-//! to the pad through SDL's effect call, both bands play at the game's frequencies. [`report`]
-//! takes the report out of the `HidRaw`, [`Pacer`] times the writes.
+//! to the pad as is, both bands play at the game's frequencies. [`report`] takes the report out
+//! of the `HidRaw`, [`Pacer`] times the writes, and [`bands`] reads a report as amplitudes and
+//! frequencies for a platform that takes those instead of bytes.
 
 use std::time::{Duration, Instant};
 
@@ -25,12 +26,70 @@ const REFRESH: Duration = Duration::from_millis(40);
 /// stop report was lost.
 const HOLD: Duration = Duration::from_millis(150);
 
-/// No band of either side moves a motor. Amplitude is byte 1's top 7 bits (high band) and
-/// byte 3 above `0x40` plus byte 2's top bit (low band).
+/// One side's high-band amplitude step, 0..=100: byte 1's top 7 bits.
+fn high_step(side: &[u8]) -> u8 {
+    (side[1] & 0xFE) / 2
+}
+
+/// One side's low-band amplitude step, 0..=100: byte 3 above `0x40`, doubled, plus byte 2's
+/// top bit.
+fn low_step(side: &[u8]) -> u8 {
+    side[3].saturating_sub(0x40).saturating_mul(2) | (side[2] >> 7)
+}
+
+/// No band of either side moves a motor.
 fn silent(report: &[u8; REPORT_LEN]) -> bool {
     report[2..]
         .chunks(4)
-        .all(|s| s[1] & 0xFE == 0 && s[2] & 0x80 == 0 && s[3] <= 0x40)
+        .all(|s| high_step(s) == 0 && low_step(s) == 0)
+}
+
+/// One side of a report as amplitudes `0.0..=1.0` and frequencies in Hz, the values libnx's
+/// `HidVibrationValue` takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bands {
+    pub amp_low: f32,
+    pub freq_low: f32,
+    pub amp_high: f32,
+    pub freq_high: f32,
+}
+
+/// Both sides of a report, `[left, right]`. A frequency code `c` is `10 × 2^(c / 32)` Hz: the
+/// high band stores `(c − 0x60) × 4` in 9 bits (byte 0 and byte 1's bit 0), the low band
+/// `c − 0x40` in byte 2's low 7 bits.
+pub fn bands(report: &[u8; REPORT_LEN]) -> [Bands; 2] {
+    let hz = |code: f32| 10.0 * (code / 32.0).exp2();
+    let side = |s: &[u8]| {
+        let high_code = u16::from(s[0]) | (u16::from(s[1] & 1) << 8);
+        Bands {
+            amp_low: amplitude(low_step(s)),
+            freq_low: hz(f32::from(s[2] & 0x7F) + 64.0),
+            amp_high: amplitude(high_step(s)),
+            freq_high: hz(f32::from(high_code) / 4.0 + 96.0),
+        }
+    };
+    [side(&report[2..6]), side(&report[6..10])]
+}
+
+/// An amplitude step as `0.0..=1.0`. The table is the Switch's own (in thousandths), as
+/// `hid-nintendo` and the host's `switch_proto` carry it.
+fn amplitude(step: u8) -> f32 {
+    #[rustfmt::skip]
+    const AMPS: [u16; 101] = [
+           0,   10,   12,   14,   17,   20,   24,   28,   33,   40,
+          47,   56,   67,   80,   95,  112,  117,  123,  128,  134,
+         140,  146,  152,  159,  166,  173,  181,  189,  198,  206,
+         215,  225,  230,  235,  240,  245,  251,  256,  262,  268,
+         273,  279,  286,  292,  298,  305,  311,  318,  325,  332,
+         340,  347,  355,  362,  370,  378,  387,  395,  404,  413,
+         422,  431,  440,  450,  460,  470,  480,  491,  501,  512,
+         524,  535,  547,  559,  571,  584,  596,  609,  623,  636,
+         650,  665,  679,  694,  709,  725,  741,  757,  773,  790,
+         808,  825,  843,  862,  881,  900,  920,  940,  960,  981,
+        1003,
+    ];
+    let thousandths = AMPS[usize::from(step).min(AMPS.len() - 1)];
+    (f32::from(thousandths) / 1000.0).min(1.0)
 }
 
 /// The host's Switch rumble reports for one pad, paced for the pad: writes at least [`GAP`]
@@ -100,6 +159,28 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SDL's classic encoding (`0x0074` / `0x3D`, ≈150 Hz both bands), the neutral side
+    /// (160 / 320 Hz), and a high-band tick read back as libnx values.
+    #[test]
+    fn bands_read_frequencies_and_amplitudes() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let strong = [0x10, 0, 0x74, 0x00, 0x3D, 0x72, 0x00, 0x51, 0x40, 0x40];
+        let [left, right] = bands(&strong);
+        assert!(
+            near(left.freq_low, 149.9) && near(left.freq_high, 149.9),
+            "{left:?}"
+        );
+        assert_eq!((left.amp_low, left.amp_high), (1.0, 0.0));
+        assert!(
+            near(right.freq_low, 160.0) && near(right.freq_high, 320.0),
+            "{right:?}"
+        );
+        assert_eq!((right.amp_low, right.amp_high), (0.0, 0.273));
+        let [rest, _] = bands(&NEUTRAL);
+        assert_eq!((rest.amp_low, rest.amp_high), (0.0, 0.0));
+        assert!(silent(&NEUTRAL) && !silent(&strong));
+    }
 
     /// Gap, newest-wins, refresh while playing, and silence once the host goes quiet.
     #[test]
