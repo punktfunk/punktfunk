@@ -961,6 +961,8 @@ pub struct Paired {
 /// [`persist_host`] writes it, with the host's ML-DSA-87 pin the ceremony gave. A ceremony
 /// starts that pin over, as the host does with this client's, so `None` clears a kept one.
 /// `mac` is as there.
+// The pin's type is in the `quic` half of punktfunk-core, which wasm leaves out.
+#[cfg(not(target_family = "wasm"))]
 pub fn save_paired(
     name: &str,
     addr: &str,
