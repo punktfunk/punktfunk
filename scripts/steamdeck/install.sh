@@ -21,7 +21,6 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 # --- options ---------------------------------------------------------------
-BOX_IMAGE="${PUNKTFUNK_BOX_IMAGE:-docker.io/library/debian:trixie}"
 MGMT_PORT="${PUNKTFUNK_MGMT_PORT:-}" # empty keeps host.env's port
 WEB_PORT="${PUNKTFUNK_WEB_PORT:-47992}"
 # Where the console listens. Your network by default, since a Deck in Game Mode has no browser;
@@ -81,36 +80,8 @@ if [ "$SUDO_OK" != 1 ]; then
 fi
 
 # --- 1. build container + toolchain ---------------------------------------
-log "Build container '$BOX' ($BOX_IMAGE)"
-if distrobox list 2>/dev/null | awk -F'|' '{gsub(/ /,"",$2); print $2}' | grep -qx "$BOX"; then
-    ok "container '$BOX' exists"
-else
-    log "creating '$BOX' (first time — pulls the image)…"
-    distrobox create --yes --name "$BOX" --image "$BOX_IMAGE" --home "$HOME"
-    ok "created '$BOX'"
-fi
-bash "$SRC/scripts/steamdeck/heal-box.sh" "$BOX"
-
-log "Provisioning build dependencies in '$BOX' (idempotent; apt + rustup + bun)"
-# One non-interactive provisioning pass. APT deps mirror the Linux host build (PipeWire/DRM/EGL/
-# VAAPI dev libs). rustup + bun are per-user under the shared $HOME.
-distrobox enter "$BOX" -- bash -lc '
-set -e
-export DEBIAN_FRONTEND=noninteractive
-sudo apt-get update -qq
-sudo apt-get install -y -qq --no-install-recommends \
-    build-essential pkg-config clang cmake curl git ca-certificates \
-    libpipewire-0.3-dev libspa-0.2-dev \
-    libgbm-dev libegl-dev libgl-dev libdrm-dev libva-dev \
-    libxkbcommon-dev libudev-dev libssl-dev libopus-dev libsdl2-dev \
-    nodejs >/dev/null
-command -v rustc >/dev/null 2>&1 || command -v ~/.cargo/bin/rustc >/dev/null 2>&1 || \
-    curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path >/dev/null
-# bun builds AND runs the web console (the Nitro `bun` preset + our Bun.serve TLS entry).
-command -v bun >/dev/null 2>&1 || command -v ~/.bun/bin/bun >/dev/null 2>&1 || \
-    curl -fsSL https://bun.sh/install | bash >/dev/null
-'
-ok "build deps ready"
+ensure_box
+provision_box
 
 # --- 2. build host (+ web) -------------------------------------------------
 log "Building punktfunk-host (release) — first build is slow (~15 min)"
