@@ -501,10 +501,15 @@ internal val TRITON_HELD_BACK = setOf(0x81, 0x85, 0x8E)
 
 /**
  * Why a host write must not reach the pad, or null to write it. [kind] 1 is a feature report; a
- * Steam Controller 2's command is its first byte from `0x80`, else its second. pf-client-core
- * `sc2_capture.rs` refuses the same (`clients/shared/pad-write-vectors.json`).
+ * Steam Controller 2's command is its first byte from `0x80`, else its second. Its output
+ * reports (kind 0) carry an id from `0x80` to `0x89`. pf-client-core `sc2_capture.rs` refuses
+ * the same (`clients/shared/pad-write-vectors.json`).
  */
 internal fun hostWriteRefused(classic: Boolean, kind: Int, data: ByteArray): String? {
+    if (kind == 0 && !classic) {
+        val id = data.firstOrNull()?.toInt()?.and(0xFF)
+        return if (id in 0x80..0x89) null else "not a declared Steam Controller 2 output report"
+    }
     if (kind != 1) return if (classic) "a 2015 pad takes feature reports only" else null
     val bytes = data.map { it.toInt() and 0xFF }
     if (classic) {

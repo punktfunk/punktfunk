@@ -89,9 +89,10 @@ const CLASSIC_HOST_COMMANDS: [u8; 6] = [0x87, 0x8F, 0x9F, 0xB6, 0xC1, 0xCE];
 /// the pad.
 const TRITON_HELD_BACK: [u8; 3] = [0x81, 0x85, 0x8E];
 
-/// Why a report from the host must not reach the pad, or `None` to write it. A host that
-/// follows the rules above never sends what this refuses. The Apple and Android captures refuse
-/// the same (`clients/shared/pad-write-vectors.json`).
+/// Why a report from the host must not reach the pad, or `None` to write it. A Steam Controller 2
+/// takes output reports with an id from `0x80` to `0x89` and feature frames except the held-back
+/// commands. The Apple and Android captures refuse the same
+/// (`clients/shared/pad-write-vectors.json`).
 fn refused(model: Model, kind: u8, data: &[u8]) -> Option<&'static str> {
     match (model, kind) {
         (Model::Triton { .. }, HID_RAW_FEATURE) => {
@@ -105,6 +106,10 @@ fn refused(model: Model, kind: u8, data: &[u8]) -> Option<&'static str> {
                 .contains(cmd)
                 .then_some("lizard mode and factory settings stay on the host")
         }
+        (Model::Triton { .. }, HID_RAW_OUTPUT) => match data {
+            [0x80..=0x89, ..] => None,
+            _ => Some("not a declared Steam Controller 2 output report"),
+        },
         (Model::Triton { .. }, _) => None,
         (Model::Classic | Model::ClassicBle, HID_RAW_FEATURE) => match data {
             [0, cmd, ..] if CLASSIC_HOST_COMMANDS.contains(cmd) => None,
