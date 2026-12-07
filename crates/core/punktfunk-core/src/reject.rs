@@ -58,8 +58,8 @@ pub const PROFILE_LOCKED_CLOSE_CODE: u32 = 0x74;
 /// pairing starts them over. A host sends it to a certificate its record retired whose
 /// hello offers a pin the record does not hold.
 pub const PAIR_AGAIN_CLOSE_CODE: u32 = 0x75;
-/// A client's own verdict, never sent: the host has no ML-DSA-87 certificate, and this
-/// client holds the host's confirmed ML-DSA-87 pin. The host is older than 0.49.
+/// A client's own verdict, never sent: the host shows no ML-DSA-87 certificate to a client
+/// that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
 pub const HOST_NEEDS_UPDATE_CLOSE_CODE: u32 = 0x76;
 
 /// One row per [`RejectReason`]: variant, close code, FFI token, sentence. Every

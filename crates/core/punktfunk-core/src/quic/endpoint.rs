@@ -402,7 +402,7 @@ pub fn refused_alpn(e: &quinn::ConnectionError) -> bool {
 
 /// Whether a dial failed because the host has no certificate of a type this client offered:
 /// TLS alert 40 (`handshake_failure`). A client that offers only ML-DSA-87 gets it from a host
-/// that has none, which is a host older than 0.49.
+/// that has no ML-DSA-87 certificate.
 pub fn no_shared_certificate(e: &quinn::ConnectionError) -> bool {
     ended_on_alert(e, 40)
 }
@@ -411,7 +411,7 @@ pub fn no_shared_certificate(e: &quinn::ConnectionError) -> bool {
 const CERTIFICATE_PROBE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Whether the host at `remote` holds an ML-DSA-87 certificate: a handshake that offers only
-/// ML-DSA-87, presents no certificate and sends nothing. A host older than 0.49 holds none.
+/// ML-DSA-87, presents no certificate and sends nothing.
 /// `None` when the host gave no answer that tells.
 pub async fn shows_mldsa87(remote: std::net::SocketAddr) -> Option<bool> {
     let only = [rustls::SignatureScheme::ML_DSA_87];
@@ -532,8 +532,7 @@ impl rustls::server::danger::ClientCertVerifier for AcceptAnyClientCert {
 #[cfg(test)]
 mod handshake_cost;
 
-/// A host as before 0.49, with a P-256 certificate and no ML-DSA-87 one, and that
-/// certificate's fingerprint.
+/// A host with a P-256 certificate and no ML-DSA-87 one, and that certificate's fingerprint.
 #[cfg(test)]
 pub(crate) fn host_without_mldsa87() -> (quinn::Endpoint, [u8; 32]) {
     use rustls::pki_types::pem::PemObject;
@@ -617,7 +616,7 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), Some(pq));
     }
 
-    /// A host with no ML-DSA-87 certificate, as before 0.49, fails the handshake of a client
+    /// A host with no ML-DSA-87 certificate fails the handshake of a client
     /// that offers only ML-DSA-87, and the client can tell that from a wrong pin.
     #[tokio::test]
     async fn a_host_without_mldsa87_reads_as_an_older_host() {

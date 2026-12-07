@@ -1433,8 +1433,8 @@
 // hello offers a pin the record does not hold.
 #define PAIR_AGAIN_CLOSE_CODE 117
 
-// A client's own verdict, never sent: the host has no ML-DSA-87 certificate, and this
-// client holds the host's confirmed ML-DSA-87 pin. The host is older than 0.49.
+// A client's own verdict, never sent: the host shows no ML-DSA-87 certificate to a client
+// that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
 #define HOST_NEEDS_UPDATE_CLOSE_CODE 118
 
 // Under-render floor; presenter upscales.

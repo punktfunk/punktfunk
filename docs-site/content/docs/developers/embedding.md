@@ -144,7 +144,7 @@ API, read
 | Rule | Detail |
 |---|---|
 | Status | Fallible calls return `PunktfunkStatus`: `PUNKTFUNK_STATUS_OK` is 0, errors are negative. In pull loops, `NO_FRAME` means nothing arrived before the timeout and `CLOSED` means the session ended. A Rust panic never crosses the boundary; it returns `PANIC` (`-99`). |
-| Refusals | `-20` to `-37` (`PUNKTFUNK_STATUS_REJECTED_*`) is the host refusing you; show each as its own sentence. `REJECTED_PROFILE_LOCKED` (`-37`) asks for the profile's password: prompt, then connect again with `unlock`. |
+| Refusals | `-20` to `-39` (`PUNKTFUNK_STATUS_REJECTED_*`) is the host refusing you; show each as its own sentence. `REJECTED_PROFILE_LOCKED` (`-37`) asks for the profile's password: prompt, then connect again with `unlock`. |
 | One thread per plane | Video, audio, rumble, HID output, HDR metadata, host timing, cursor, clipboard and pad audio are separate queues. Pull each from at most one thread; different planes may run concurrently. |
 | Borrowed buffers | `next_au`, `next_audio`, `next_audio_pcm`, `next_cursor_shape` and `next_clipboard` hand back pointers into core memory that stay valid until your next pull on the same plane. Decode or copy before you pull again. |
 | Senders and setters | `send_*`, `set_*` and `request_*` enqueue and return, from any thread. |
