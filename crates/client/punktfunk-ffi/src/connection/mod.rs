@@ -88,7 +88,7 @@ pub const PUNKTFUNK_HIDOUT_TRACKPAD_HAPTIC: u8 = 4;
 /// `which` = flags; `effect[0..6]` = report bytes 5..=10; `effect_len = 6`. Change-only.
 pub const PUNKTFUNK_HIDOUT_AUDIO_CTL: u8 = 5;
 /// Raw hidraw report to replay (`HidRaw`). `hid_kind` + `raw`/`raw_len` valid.
-/// Only the Steam Controller, Steam Controller 2 and Puck backends emit these.
+/// The Steam Controller, Steam Controller 2, Puck and Switch Pro backends emit these.
 pub const PUNKTFUNK_HIDOUT_HID_RAW: u8 = 6;
 /// `PunktfunkHidOutput::kind`: DualSense microphone-mute LED. `which` = mode (0 off, 1 on,
 /// 2 pulse).

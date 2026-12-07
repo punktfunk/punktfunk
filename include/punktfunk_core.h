@@ -30,7 +30,7 @@
 #define PUNKTFUNK_HIDOUT_AUDIO_CTL 5
 
 // Raw hidraw report to replay (`HidRaw`). `hid_kind` + `raw`/`raw_len` valid.
-// Only the Steam Controller, Steam Controller 2 and Puck backends emit these.
+// The Steam Controller, Steam Controller 2, Puck and Switch Pro backends emit these.
 #define PUNKTFUNK_HIDOUT_HID_RAW 6
 
 // `PunktfunkHidOutput::kind`: DualSense microphone-mute LED. `which` = mode (0 off, 1 on,
