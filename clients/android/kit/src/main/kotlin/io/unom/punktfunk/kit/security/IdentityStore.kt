@@ -67,9 +67,10 @@ sealed interface IdentityLoad {
     object Absent : IdentityLoad
 
     /**
-     * A blob exists and the Keystore holds no key under the alias that wraps it. A Keystore key
-     * never comes back, so the blob can't be read again: remove it and mint a new identity. A
-     * device transfer that copied the blob without the key leaves this state.
+     * A blob exists and the Keystore answers that no key is stored under the alias that wraps
+     * it. A Keystore key never comes back, so the blob can't be read again: remove it and mint
+     * a new identity. A device transfer that copied the blob without the key leaves this state.
+     * `KeyStore.getKey` returns null for that answer only and throws on every other error.
      */
     object Orphaned : IdentityLoad
 
@@ -310,10 +311,13 @@ class IdentityStore(context: Context) {
             if (blob.size <= IV_LEN) {
                 return IdentityLoad.Unrecoverable("identity blob truncated (${blob.size} B)", null)
             }
-            val keys = keyStore()
-            if (!keys.containsAlias(alias)) return IdentityLoad.Orphaned
-            val key = (keys.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
-                ?: return IdentityLoad.Unrecoverable("blob present but Keystore key unreadable", null)
+            // `containsAlias` and `getEntry` read a Keystore error as a missing key. Only
+            // `getKey` returns null for KEY_NOT_FOUND alone.
+            val key = when (val k = keyStore().getKey(alias, null)) {
+                null -> return IdentityLoad.Orphaned
+                is SecretKey -> k
+                else -> return IdentityLoad.Unrecoverable("Keystore key isn't an AES key", null)
+            }
             val iv = blob.copyOfRange(0, IV_LEN)
             val ct = blob.copyOfRange(IV_LEN, blob.size)
             val cipher = Cipher.getInstance(TRANSFORM)
@@ -330,10 +334,13 @@ class IdentityStore(context: Context) {
 
     fun persist(identity: ClientIdentity) = write(file, identity)
 
-    /** Remove both blobs. Only for [IdentityLoad.Orphaned]: no key can read them. */
+    /**
+     * Remove both blobs. Only for [IdentityLoad.Orphaned]: no key can read them. The ML-DSA-87
+     * blob goes first, so a P-256 blob that stays keeps the state Orphaned and nothing is minted
+     * beside a pair that can't be read.
+     */
     fun discard() {
-        file.delete()
-        pqFile.delete()
+        for (f in listOf(pqFile, file)) check(!f.exists() || f.delete()) { "${f.name} not removed" }
     }
 
     /** Keep [identity]'s certificate and key as the ML-DSA-87 pair, wrapped like the P-256 one. */
@@ -358,8 +365,8 @@ class IdentityStore(context: Context) {
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun getOrCreateKey(): SecretKey {
-        val ks = keyStore()
-        (ks.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        // `getKey`, not `getEntry`: a Keystore error throws here instead of replacing the key.
+        (keyStore().getKey(alias, null) as? SecretKey)?.let { return it }
         // Prefer a StrongBox-backed key; fall back to TEE on ANY keygen failure — a HAL that
         // reports StrongBox but answers with ProviderException/KeyStoreException instead of
         // StrongBoxUnavailableException must not wedge first-run mint.
