@@ -109,6 +109,41 @@ const DISTRUST_AFTER: u32 = 8;
 /// successor's, and one poll returns both.
 const STASH: usize = 32;
 
+/// Whether display stamps are their presents on glass.
+///
+/// A present on the vblank grid is shown after its call returned. A tearing flip comes
+/// back stamped with the vblank before the flip, and most such stamps lie before the
+/// present call returned. After one that does, the next [`StampTrust::MEMORY`] stamps are
+/// not believed and the wake time stands in for each: a tearing stamp after its call is
+/// still up to the flip's delay early.
+pub(crate) struct StampTrust {
+    /// Stamps since the last one before its present call; saturates.
+    since: u32,
+}
+
+impl StampTrust {
+    /// 512 stamps ≈ 3.6 s at 144 fps. A tearing stream near the refresh rate presents
+    /// just before a vblank for seconds at a stretch, and those stamps are after their calls.
+    const MEMORY: u32 = 512;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            since: Self::MEMORY,
+        }
+    }
+
+    /// Note the stamp of a present whose call returned at `submitted_ns`; `true` when the
+    /// stamp is believed.
+    pub(crate) fn believes(&mut self, stamp_ns: u64, submitted_ns: u64) -> bool {
+        self.since = if stamp_ns < submitted_ns {
+            0
+        } else {
+            self.since.saturating_add(1)
+        };
+        self.since >= Self::MEMORY
+    }
+}
+
 /// Engine stamps read ahead of the jobs they belong to.
 struct Stamps {
     engine: Arc<Engine>,
@@ -116,11 +151,13 @@ struct Stamps {
     stash: VecDeque<Stamp>,
     /// Consecutive stamps that failed [`PLAUSIBLE_NS`].
     off_clock: u32,
+    trust: StampTrust,
 }
 
 impl Stamps {
     /// The engine's word on `job`: `Some(Some(ns))` shown then, `Some(None)` never shown,
-    /// `None` no word (not asked, not reported yet, or the stamps are distrusted).
+    /// `None` no word (not asked, not reported yet, or the stamps are distrusted or not
+    /// believed).
     fn of(&mut self, sync: &SwapchainSync, job: &Job, wake_ns: u64) -> Option<Option<u64>> {
         // Polled on every job while results are outstanding: a present without a request
         // of its own still drains the queue the earlier ones fill.
@@ -166,7 +203,9 @@ impl Stamps {
             return None;
         }
         self.off_clock = 0;
-        Some(Some(ns))
+        self.trust
+            .believes(ns, job.submitted_ns)
+            .then_some(Some(ns))
     }
 }
 
@@ -248,6 +287,7 @@ impl PresentTimer {
             offset: Offset::default(),
             stash: VecDeque::with_capacity(STASH),
             off_clock: 0,
+            trust: StampTrust::new(),
         });
         let join = std::thread::Builder::new()
             .name("pf-present-wait".into())
@@ -399,5 +439,20 @@ mod tests {
         sync.presenting.store(true, Ordering::Release);
         drop(Turn(sync.clone()));
         assert!(!sync.presenting.load(Ordering::Acquire));
+    }
+
+    /// Stamps after their present call are believed. One before it stops that for the
+    /// stamps that follow, the ones after their present call included.
+    #[test]
+    fn a_stamp_before_its_present_call_is_not_believed() {
+        const SUBMITTED: u64 = 1_000_000_000;
+        let mut trust = StampTrust::new();
+        assert!(trust.believes(SUBMITTED + 6_000_000, SUBMITTED));
+        assert!(!trust.believes(SUBMITTED - 1, SUBMITTED));
+        for _ in 1..StampTrust::MEMORY {
+            assert!(!trust.believes(SUBMITTED + 1_000_000, SUBMITTED));
+        }
+        assert!(trust.believes(SUBMITTED + 1_000_000, SUBMITTED));
+        assert!(trust.believes(SUBMITTED, SUBMITTED), "on the call's return");
     }
 }
