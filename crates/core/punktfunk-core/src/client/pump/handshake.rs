@@ -52,12 +52,20 @@ struct Certs {
 }
 
 /// What a connect's dials share: the unlock the first one the host answers sends, whether the
-/// last one finished its TLS handshake, and the dial that shows the box this device's
-/// ML-DSA-87 certificate once the host answered the offer.
+/// last one finished its TLS handshake, the dial that shows the box this device's ML-DSA-87
+/// certificate once the host answered the offer, and the first P-256 certificate seen.
 struct Carried {
     unlock: Option<ProfileUnlock>,
     reached: bool,
     confirming: Option<tokio::task::JoinHandle<PqPin>>,
+    named: Option<[u8; 32]>,
+}
+
+/// The host's name a connect reports: the pin it was given, else the first P-256 certificate
+/// it saw, else the one it landed on. The first is the box's; after a redirect the connect
+/// lands on a seat's, which is no name to save for the box.
+fn host_name(pin: Option<[u8; 32]>, first: Option<[u8; 32]>, landed: [u8; 32]) -> [u8; 32] {
+    pin.or(first).unwrap_or(landed)
 }
 
 /// How long a landed session waits for [`Carried::confirming`]. That dial started with the
@@ -120,6 +128,7 @@ pub(super) async fn connect_and_handshake(
         unlock,
         reached: false,
         confirming: None,
+        named: None,
     };
     loop {
         let on_box_pq = certs.pq && !redirected;
@@ -148,8 +157,7 @@ pub(super) async fn connect_and_handshake(
         match dialed {
             Dialed::Session(mut out) => {
                 let n = &mut out.negotiated;
-                // The host's name: the pin this connect was given, else the certificate seen.
-                n.host_fingerprint = p.pin.unwrap_or(n.host_fingerprint);
+                n.host_fingerprint = host_name(p.pin, carried.named, n.host_fingerprint);
                 n.pq_pin = news.or(n.pq_pin);
                 // A redirect's answer is shown only now: a seat reads the box's records, and
                 // one that saw the pin confirmed would turn this P-256 dial away.
@@ -356,7 +364,11 @@ async fn dial(
         }
         tracing::debug!(%remote, "host silent — re-dialing (wake/resume tolerant connect)");
     };
-    let fingerprint = observed.lock().unwrap().unwrap_or([0u8; 32]);
+    let seen = *observed.lock().unwrap();
+    let fingerprint = seen.unwrap_or([0u8; 32]);
+    if !certs.pq {
+        carried.named = carried.named.or(seen);
+    }
     tracing::info!(pq = certs.pq, "connected");
     carried.reached = true;
     let unlock = carried.unlock.take();
@@ -717,6 +729,15 @@ mod tests {
             Err(PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _)) => {}
             other => panic!("{other:?}"),
         }
+    }
+
+    /// An unpinned connect that a redirect lands on a seat reports the box's certificate.
+    #[test]
+    fn a_redirected_connect_is_named_by_the_box() {
+        let (pin, door, seat) = ([1; 32], [2; 32], [3; 32]);
+        assert_eq!(host_name(None, Some(door), seat), door);
+        assert_eq!(host_name(Some(pin), Some(door), seat), pin);
+        assert_eq!(host_name(None, None, seat), seat);
     }
 
     /// The first redirect moves the dial, an empty address keeps the host, and a second
