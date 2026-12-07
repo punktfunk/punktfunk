@@ -39,9 +39,10 @@ impl HidoutDedup {
     }
 
     /// `true` to send `h`. A forward stamps `now` so [`Self::renewals`] waits a full window.
+    /// A raw report renews no latched value, so it leaves the window as it was.
     pub fn should_forward(&mut self, h: &HidOutput, now: Instant) -> bool {
         let fwd = self.decide(h);
-        if fwd {
+        if fwd && !matches!(h, HidOutput::HidRaw { .. }) {
             self.last_sent = Some(now);
         }
         fwd
@@ -156,6 +157,25 @@ impl HidoutDedup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rumbling pad's raw reports, tens of milliseconds apart, leave the player lights'
+    /// renewal on time.
+    #[test]
+    fn raw_reports_leave_renewals_on_time() {
+        let t0 = Instant::now();
+        let mut d = HidoutDedup::default();
+        let lights = HidOutput::PlayerLeds { pad: 0, bits: 1 };
+        assert!(d.should_forward(&lights, t0));
+        let raw = HidOutput::HidRaw {
+            pad: 0,
+            kind: 0,
+            data: vec![0x10, 0],
+        };
+        for ms in (40..1000).step_by(40) {
+            assert!(d.should_forward(&raw, t0 + Duration::from_millis(ms)));
+        }
+        assert_eq!(d.renewals(0, t0 + RENEW_EVERY), vec![lights]);
+    }
 
     #[test]
     fn hidout_dedup_forwards_only_changes() {
