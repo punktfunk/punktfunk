@@ -140,9 +140,11 @@ pub struct NativePairing {
 
 /// Whether this host refuses every P-256 device credential: a client certificate, a browser's
 /// device key. Off until 1.0.0 (#2664). An old app is refused with a sentence that says to
-/// update, and a browser with one that says to pair again. A device's PIN pairing and its
-/// knock both dial with a P-256 certificate, so with this on no new device can pair: it
-/// stays off until both work with an ML-DSA-87 certificate alone.
+/// update, and a browser with one that says to pair again. With this on a device pairs by PIN
+/// and knocks with its ML-DSA-87 certificate, which then names its record. An app pairs so
+/// once this host turns its P-256 certificate away. It knocks so only once it shows the
+/// device code of its ML-DSA-87 certificate, and an unlock key proof still signs the P-256
+/// fingerprint: both change in the apps before this is turned on.
 const REFUSE_P256: bool = false;
 
 /// Session counts and last-out generations behind one lock so a reconnect cannot
@@ -372,21 +374,31 @@ impl NativePairing {
         }
     }
 
-    /// [`Self::device_name`] on a seat host for an ML-DSA-87 certificate, which is never a
-    /// record's name: the name of the record it pins, within `wait`. The box confirms a pin a
-    /// moment before it sends the device here, and the pin arrives with the next copy.
+    /// [`Self::device_name`] on a seat host for an ML-DSA-87 certificate: the name of the
+    /// record it names or pins, within `wait`. The box confirms a pin a moment before it sends
+    /// the device here, and the pin arrives with the next copy, so a certificate no record
+    /// knows yet is asked again until then.
     pub async fn pinned_name_within(
         &self,
         presented: &[u8; 32],
         wait: Duration,
     ) -> Option<[u8; 32]> {
         let deadline = tokio::time::Instant::now() + wait;
+        let hex = hex::encode(presented);
         loop {
-            let name = self.device_name(presented);
-            if name != Some(*presented) || tokio::time::Instant::now() >= deadline {
-                return name;
+            let unknown = self.store.device(&hex, None) == Device::Unknown;
+            if !unknown || tokio::time::Instant::now() >= deadline {
+                return self.device_name(presented);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Note on the record named `fp_hex` that its device proved an ML-DSA-87 certificate, when
+    /// `conn` was dialed on one. A record named by that certificate holds no pin to tell.
+    pub(crate) fn note_mldsa87(&self, conn: &crate::native::link::SessionLink, fp_hex: &str) {
+        if conn.on_mldsa87() {
+            self.device_hex(fp_hex, Some(crate::https::KeyAlgorithm::MlDsa87));
         }
     }
 

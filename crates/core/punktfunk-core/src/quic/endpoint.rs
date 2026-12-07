@@ -407,6 +407,39 @@ pub fn no_shared_certificate(e: &quinn::ConnectionError) -> bool {
     ended_on_alert(e, 40)
 }
 
+/// How long [`shows_mldsa87`] waits for the host's handshake.
+const CERTIFICATE_PROBE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether the host at `remote` holds an ML-DSA-87 certificate: a handshake that offers only
+/// ML-DSA-87, presents no certificate and sends nothing. A host older than 0.49 holds none.
+/// `None` when the host gave no answer that tells.
+pub async fn shows_mldsa87(remote: std::net::SocketAddr) -> Option<bool> {
+    let only = [rustls::SignatureScheme::ML_DSA_87];
+    let verify = crate::tls::PinVerify::new(None).offering(&only);
+    let cfg = client_config(verify, None, &[super::v2::registry::ALPN]).ok()?;
+    let socket = std::net::UdpSocket::bind(client_bind(remote.ip())).ok()?;
+    let mut ep = quinn::Endpoint::new(
+        endpoint_config(None),
+        None,
+        socket,
+        quinn::default_runtime()?,
+    )
+    .ok()?;
+    ep.set_default_client_config(cfg);
+    let dial = ep.connect(remote, "punktfunk").ok()?;
+    let shows = match tokio::time::timeout(CERTIFICATE_PROBE, dial).await {
+        Ok(Ok(conn)) => {
+            // Code 0 before any stream is a probe to the host, not a client.
+            conn.close(0u32.into(), b"certificate read");
+            Some(true)
+        }
+        Ok(Err(e)) if no_shared_certificate(&e) => Some(false),
+        _ => None,
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), ep.wait_idle()).await;
+    shows
+}
+
 /// The ALPN a connection settled on, `None` before the handshake or without one.
 pub fn negotiated_alpn(conn: &quinn::Connection) -> Option<Vec<u8>> {
     conn.handshake_data()?
@@ -610,6 +643,24 @@ mod tests {
             !endpoint::no_shared_certificate(&wrong_pin),
             "{wrong_pin:?}"
         );
+    }
+
+    /// The certificate read tells a host with an ML-DSA-87 certificate from one without.
+    #[tokio::test]
+    async fn the_certificate_read_tells_a_host_with_mldsa87_from_an_older_one() {
+        let serve = |host: quinn::Endpoint| {
+            let addr = host.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Some(incoming) = host.accept().await {
+                    let _ = incoming.await;
+                }
+            });
+            addr
+        };
+        let newer = serve(two_cert_host().0);
+        let older = serve(super::host_without_mldsa87().0);
+        assert_eq!(endpoint::shows_mldsa87(newer).await, Some(true));
+        assert_eq!(endpoint::shows_mldsa87(older).await, Some(false));
     }
 
     /// The host checks an ML-DSA-87 client's handshake signature and fingerprints its leaf. That

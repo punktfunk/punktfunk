@@ -1,7 +1,8 @@
 //! The two ways a client gets paired: the PIN ceremony (SPAKE2, `NativeClient::pair`) and a
 //! request the host's operator approves (`NativeClient::request_access`). Neither streams.
 //! Both offer this device's ML-DSA-87 certificate and dial once more with it, so a device
-//! leaves pairing on the certificate the host keeps.
+//! leaves pairing on the certificate the host keeps. A host that refuses the P-256
+//! certificate runs the PIN ceremony on the ML-DSA-87 one alone.
 
 use super::worker::reject_from_close;
 use super::{dial_addr, NativeClient, PqPin};
@@ -12,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// What pairing gave this device: the host's P-256 fingerprint, which names the host, and the
-/// host's ML-DSA-87 pin when the device offered its own. Save both with the pairing.
+/// host's ML-DSA-87 pin when the device offered its own or paired on it. Save both with the
+/// pairing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairedHost {
     pub host: [u8; 32],
@@ -27,7 +29,9 @@ impl NativeClient {
     /// Pair over TOFU QUIC: the PIN, not the handshake, authenticates the certs. Returns the
     /// host fingerprint to pin. Pass the same PEM identity later to [`NativeClient::connect`].
     /// The host stores `name` against this client. `pq` is this device's ML-DSA-87 identity:
-    /// the host holds it as the device's pin, and one more dial with it moves the device.
+    /// the host holds it as the device's pin, and one more dial with it moves the device. A
+    /// host that turns the P-256 certificate away is paired on `pq` alone, and its record
+    /// names the device by that certificate.
     pub fn pair(
         host: &str,
         port: u16,
@@ -37,115 +41,51 @@ impl NativeClient {
         name: &str,
         timeout: Duration,
     ) -> Result<PairedHost> {
-        use crate::quic::{pake, PairChallenge, PairProof, PairRequest, PairResult};
-
-        let client_fp = endpoint::fingerprint_of_pem(identity.0)
-            .map_err(|_| PunktfunkError::InvalidArg("client cert pem"))?;
         let offer = pq.and_then(|(cert, _)| endpoint::fingerprint_of_pem(cert).ok());
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(PunktfunkError::Io)?;
-        let pin = pin.to_string();
-        let label = name.to_string();
-
         rt.block_on(async move {
             let remote = dial_addr(host, port).await?;
-            // quinn's driver is spawned on the current runtime.
-            let (ep, observed) =
-                endpoint::client_pinned_with_identity(None, Some(identity), remote.ip());
-            let ep = ep.map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
-
-            // Never close here; the caller does, then flushes, so an early
-            // return still lets the host see CONNECTION_CLOSE.
-            let exchange = |conn: quinn::Connection, host_fp: [u8; 32]| async move {
-                use crate::quic::v2::{io as v2io, msg::decode, registry};
-                let (mut send, recv) = conn
-                    .open_bi()
-                    .await
-                    .map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
-                v2io::write_stream_type(&mut send, registry::STREAM_CONTROL).await?;
-                let mut recv = v2io::FrameReader::new(recv);
-                // SPAKE2 as A; bind our fingerprint and the TOFU-observed host cert.
-                let (pake, spake_a) = pake::start(true, &pin, &client_fp, &host_fp);
-                // No `device_key`: this client's identity is its certificate, which the
-                // transport re-proves on every connection.
-                let req = PairRequest {
-                    name: label,
-                    spake_a,
-                    device_key: Vec::new(),
-                    rollover: offer,
-                };
-                v2io::send(&mut send, &req).await?;
-                let (ty, body) = recv.read_frame().await?;
-                let challenge = decode::<PairChallenge>(ty, &body)?;
-                let confirms = pake.finish(&challenge.spake_b)?;
-                // Host confirm = same key (PIN + certs). Pin only after this.
-                if !pake::verify(&confirms.host, &challenge.confirm) {
-                    return Err(PunktfunkError::Crypto); // wrong PIN or MITM
+            let first = Ceremony {
+                identity,
+                offer,
+                pin,
+                name,
+            };
+            let refused = match first.run(remote, timeout).await {
+                Ok((host_fp, result)) => {
+                    let pq = match (pq, result.rollover) {
+                        (Some(pq), Some(host_pq)) => Some(confirm(remote, pq, host_pq, name).await),
+                        _ => None,
+                    };
+                    return Ok(PairedHost { host: host_fp, pq });
                 }
-                let proof = PairProof {
-                    confirm: confirms.client,
-                };
-                v2io::send(&mut send, &proof).await?;
-                let (ty, body) = recv.read_frame().await?;
-                let result = decode::<PairResult>(ty, &body)?;
-                if result.ok {
-                    Ok((host_fp, result.rollover))
-                } else {
-                    Err(PunktfunkError::Crypto) // host rejected post-confirm
-                }
+                Err(e) => e,
             };
-
-            let ceremony = async {
-                let conn = ep
-                    .connect(remote, "punktfunk")
-                    .map_err(|_| PunktfunkError::InvalidArg("connect"))?
-                    .await
-                    .map_err(|e| match endpoint::refused_alpn(&e) {
-                        true => PunktfunkError::Rejected(
-                            crate::reject::RejectReason::WireVersionMismatch,
-                            String::new(),
-                        ),
-                        false => PunktfunkError::Io(std::io::Error::other(e.to_string())),
-                    })?;
-                let host_fp = observed.lock().unwrap().ok_or(PunktfunkError::Crypto)?;
-                let outcome = match exchange(conn.clone(), host_fp).await {
-                    // Prefer a typed host close (not armed / wrong device / rate-limit)
-                    // over the transport error from the aborted stream. Same race as
-                    // connect: 300 ms for CONNECTION_CLOSE to land.
-                    Err(e) => {
-                        if conn.close_reason().is_none() {
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_millis(300),
-                                conn.closed(),
-                            )
-                            .await;
-                        }
-                        Err(match reject_from_close(&conn) {
-                            Some((r, said)) => PunktfunkError::Rejected(r, said),
-                            None => e,
-                        })
-                    }
-                    ok => ok,
-                };
-                // Close so the host unblocks its read: 0 = ok, 1 = refused/aborted.
-                let code: u32 = if outcome.is_ok() { 0 } else { 1 };
-                conn.close(code.into(), b"pair done");
-                outcome
+            let wire = crate::reject::RejectReason::WireVersionMismatch;
+            let (Some(pq), PunktfunkError::Rejected(r, _)) = (pq, &refused) else {
+                return Err(refused);
             };
-            let outcome = tokio::time::timeout(timeout, ceremony)
-                .await
-                .map_err(|_| PunktfunkError::Timeout)?;
-            // Drain CONNECTION_CLOSE before dropping the runtime; else the host
-            // waits the full pairing timeout. 2 s is enough for a local flush.
-            let _ = tokio::time::timeout(Duration::from_secs(2), ep.wait_idle()).await;
-            let (host_fp, host_pq) = outcome?;
-            let pq = match (pq, host_pq) {
-                (Some(pq), Some(host_pq)) => Some(confirm(remote, pq, host_pq, name).await),
-                _ => None,
+            if *r != wire {
+                return Err(refused);
+            }
+            tracing::info!("the host turned the P-256 certificate away — pairing on ML-DSA-87");
+            let alone = Ceremony {
+                identity: pq,
+                offer: None,
+                ..first
             };
-            Ok(PairedHost { host: host_fp, pq })
+            match alone.run(remote, timeout).await {
+                Ok((host_pq, result)) => Ok(PairedHost {
+                    host: result.name.unwrap_or(host_pq),
+                    pq: Some(PqPin::Confirmed(host_pq)),
+                }),
+                // No ML-DSA-87 certificate there: the host's first answer stands.
+                Err(PunktfunkError::Io(_)) => Err(refused),
+                Err(e) => Err(e),
+            }
         })
     }
 
@@ -212,6 +152,126 @@ impl NativeClient {
                 Err(e) => Err(e),
             }
         })
+    }
+}
+
+/// One PIN ceremony: the certificate this device shows, the ML-DSA-87 fingerprint it offers
+/// the host to hold, the PIN and the label the host stores.
+#[derive(Clone, Copy)]
+struct Ceremony<'a> {
+    identity: (&'a str, &'a str),
+    offer: Option<[u8; 32]>,
+    pin: &'a str,
+    name: &'a str,
+}
+
+impl Ceremony<'_> {
+    /// Run SPAKE2 as A at `remote`, at most `timeout`. The fingerprint of the certificate the
+    /// host showed, which the PIN proved, and the host's result.
+    async fn run(
+        self,
+        remote: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> Result<([u8; 32], crate::quic::PairResult)> {
+        use crate::quic::{pake, PairChallenge, PairProof, PairRequest, PairResult};
+        let Ceremony {
+            identity,
+            offer,
+            pin,
+            name,
+        } = self;
+        let client_fp = endpoint::fingerprint_of_pem(identity.0)
+            .map_err(|_| PunktfunkError::InvalidArg("client cert pem"))?;
+        // quinn's driver is spawned on the current runtime.
+        let (ep, observed) =
+            endpoint::client_pinned_with_identity(None, Some(identity), remote.ip());
+        let ep = ep.map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
+
+        // Never close here; the caller does, then flushes, so an early
+        // return still lets the host see CONNECTION_CLOSE.
+        let exchange = |conn: quinn::Connection, host_fp: [u8; 32]| async move {
+            use crate::quic::v2::{io as v2io, msg::decode, registry};
+            let (mut send, recv) = conn
+                .open_bi()
+                .await
+                .map_err(|e| PunktfunkError::Io(std::io::Error::other(e.to_string())))?;
+            v2io::write_stream_type(&mut send, registry::STREAM_CONTROL).await?;
+            let mut recv = v2io::FrameReader::new(recv);
+            // SPAKE2 as A; bind our fingerprint and the TOFU-observed host cert.
+            let (pake, spake_a) = pake::start(true, pin, &client_fp, &host_fp);
+            // No `device_key`: this client's identity is its certificate, which the
+            // transport re-proves on every connection.
+            let req = PairRequest {
+                name: name.to_string(),
+                spake_a,
+                device_key: Vec::new(),
+                rollover: offer,
+            };
+            v2io::send(&mut send, &req).await?;
+            let (ty, body) = recv.read_frame().await?;
+            let challenge = decode::<PairChallenge>(ty, &body)?;
+            let confirms = pake.finish(&challenge.spake_b)?;
+            // Host confirm = same key (PIN + certs). Pin only after this.
+            if !pake::verify(&confirms.host, &challenge.confirm) {
+                return Err(PunktfunkError::Crypto); // wrong PIN or MITM
+            }
+            let proof = PairProof {
+                confirm: confirms.client,
+            };
+            v2io::send(&mut send, &proof).await?;
+            let (ty, body) = recv.read_frame().await?;
+            let result = decode::<PairResult>(ty, &body)?;
+            if result.ok {
+                Ok((host_fp, result))
+            } else {
+                Err(PunktfunkError::Crypto) // host rejected post-confirm
+            }
+        };
+
+        let ceremony = async {
+            let conn = ep
+                .connect(remote, "punktfunk")
+                .map_err(|_| PunktfunkError::InvalidArg("connect"))?
+                .await
+                .map_err(|e| match endpoint::refused_alpn(&e) {
+                    true => PunktfunkError::Rejected(
+                        crate::reject::RejectReason::WireVersionMismatch,
+                        String::new(),
+                    ),
+                    false => PunktfunkError::Io(std::io::Error::other(e.to_string())),
+                })?;
+            let host_fp = observed.lock().unwrap().ok_or(PunktfunkError::Crypto)?;
+            let outcome = match exchange(conn.clone(), host_fp).await {
+                // Prefer a typed host close (not armed / wrong device / rate-limit)
+                // over the transport error from the aborted stream. Same race as
+                // connect: 300 ms for CONNECTION_CLOSE to land.
+                Err(e) => {
+                    if conn.close_reason().is_none() {
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(300),
+                            conn.closed(),
+                        )
+                        .await;
+                    }
+                    Err(match reject_from_close(&conn) {
+                        Some((r, said)) => PunktfunkError::Rejected(r, said),
+                        None => e,
+                    })
+                }
+                ok => ok,
+            };
+            // Close so the host unblocks its read: 0 = ok, 1 = refused/aborted.
+            let code: u32 = if outcome.is_ok() { 0 } else { 1 };
+            conn.close(code.into(), b"pair done");
+            outcome
+        };
+        let outcome = tokio::time::timeout(timeout, ceremony)
+            .await
+            .map_err(|_| PunktfunkError::Timeout);
+        // Drain CONNECTION_CLOSE before dropping the runtime; else the host
+        // waits the full pairing timeout. 2 s is enough for a local flush.
+        let _ = tokio::time::timeout(Duration::from_secs(2), ep.wait_idle()).await;
+        outcome?
     }
 }
 

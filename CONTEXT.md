@@ -33,7 +33,8 @@ list of routes in `punktfunk_core::mgmt_routes` and nothing else.
 ## Identity
 
 **Name**: the fingerprint of a host's or a device's first certificate, ECDSA P-256, or of the
-key a browser first paired with. Every record about that host or device is keyed by it, for good.
+key a browser first paired with. A device that pairs with a host that refuses P-256 is named by
+its ML-DSA-87 certificate. Every record about that host or device is keyed by it, for good.
 
 **Pin**: the fingerprint of the certificate or key a peer must show. It is the name until the
 pin moves: a host's or a device's to its ML-DSA-87 certificate, a browser's to its P-384 or

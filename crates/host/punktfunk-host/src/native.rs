@@ -43,7 +43,7 @@ pub(crate) mod gamepad;
 use gamepad::{resolve_gamepad, resolve_pad_kind, route_decision};
 
 mod pairing;
-pub(crate) use pairing::{pair_ceremony, PairWire};
+pub(crate) use pairing::{pair_ceremony, PairWire, Tells};
 
 /// The session's expiry clock and live grant watch.
 mod access;
@@ -575,15 +575,16 @@ async fn serve_connection(
         at.done.notify_one();
     }
     let peer = conn.remote_address();
-    if endpoint::negotiated_alpn(&conn).as_deref() != Some(punktfunk_core::quic::v2::registry::ALPN)
-    {
-        serve_pkf1(conn, media, &at.fingerprint, &host.np, &at.pairing_clocks).await;
-        return;
-    }
+    // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too.
     if host.np.refuses(presented_key(&conn)) {
         let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
         conn.close(reason.close_code().into(), reason.to_string().as_bytes());
         tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
+        return;
+    }
+    if endpoint::negotiated_alpn(&conn).as_deref() != Some(punktfunk_core::quic::v2::registry::ALPN)
+    {
+        serve_pkf1(conn, media, &at.fingerprint, &host.np, &at.pairing_clocks).await;
         return;
     }
     tracing::info!(%peer, "client connected");
@@ -1105,15 +1106,12 @@ async fn serve_session(
         .map_err(|_| anyhow!("first message timeout"))??;
     if let Ok(req) = v2msg::decode::<PairRequest>(ty, &body) {
         let wire = pairing::PairWire::V2 { send, recv };
-        return serve_pairing(
-            &conn,
-            wire,
-            req,
-            (&host_fp, Some(&host_pq)),
-            np,
-            pairing_clocks,
-        )
-        .await;
+        // SPAKE2 binds the certificate this dial was served, and the device saw only that one.
+        let host = match conn.on_mldsa87() {
+            true => (&host_pq, pairing::Tells::Name(&host_fp)),
+            false => (&host_fp, pairing::Tells::Pin(&host_pq)),
+        };
+        return serve_pairing(&conn, wire, req, host, np, pairing_clocks).await;
     }
     let first = v2msg::decode::<ClientHello>(ty, &body)
         .map_err(|e| anyhow!("ClientHello decode: {e:?}"))?;
@@ -1171,16 +1169,14 @@ async fn serve_session(
                 );
             };
             let fp_hex = hex::encode(fp);
-            // A record is named by a P-256 certificate, so an ML-DSA-87 certificate no record
-            // knows is never parked: the device knocks with the certificate that names it.
-            if let link::SessionLink::QuicV2(quic, _) = &conn {
-                let unnamed = presented_key(quic) == Some(crate::https::KeyAlgorithm::MlDsa87)
-                    && !np.listed(&fp_hex);
-                if unnamed {
-                    let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
-                    close_rejected(&conn, reason).await;
-                    anyhow::bail!("an unknown ML-DSA-87 certificate refused");
-                }
+            // A host that admits P-256 names a record by that certificate, so an ML-DSA-87
+            // one no record knows is sent to knock with it. A host that refuses P-256 parks
+            // this one, and the record is named by it.
+            let p256 = Some(crate::https::KeyAlgorithm::P256);
+            if conn.on_mldsa87() && !np.listed(&fp_hex) && !np.refuses(p256) {
+                let reason = punktfunk_core::reject::RejectReason::PairingNotArmed;
+                close_rejected(&conn, reason).await;
+                anyhow::bail!("an unknown ML-DSA-87 certificate refused");
             }
             // Sanitize the wire name before log/console (escapes / bidi). Empty → fingerprint label.
             let label = crate::native_pairing::sanitize_device_name(
@@ -1205,6 +1201,7 @@ async fn serve_session(
                     anyhow::bail!("pairing request refused: {reason}");
                 }
             };
+            np.note_mldsa87(&conn, &fp_hex);
         }
     }
     let Some(permit) = permit else {
@@ -1242,13 +1239,13 @@ async fn serve_session(
 }
 
 /// A `PairRequest`: the PIN gate, then the ceremony. Pairing is its own connection; no session
-/// follows on it. `host` is the certificate this connection was served, and the ML-DSA-87
-/// fingerprint that answers a device's offered pin where the framing can carry one.
+/// follows on it. `host` is the certificate this connection was served, and what the result
+/// tells the device beside its outcome.
 async fn serve_pairing<W, R>(
     conn: &link::SessionLink,
     wire: pairing::PairWire<W, R>,
     req: PairRequest,
-    host: (&[u8; 32], Option<&[u8; 32]>),
+    host: (&[u8; 32], pairing::Tells<'_>),
     np: &NativePairing,
     pairing_clocks: &PairingClocks,
 ) -> Result<Served>
@@ -1342,7 +1339,8 @@ async fn serve_pkf1(
                 Arc::new(link::V2Link::new(conn.clone(), media_socket)),
             );
             let wire = pairing::PairWire::Pkf1 { send, recv };
-            match serve_pairing(&link, wire, req, (host_fp, None), np, pairing_clocks).await {
+            let host = (host_fp, pairing::Tells::Nothing);
+            match serve_pairing(&link, wire, req, host, np, pairing_clocks).await {
                 Ok(_) => tracing::info!(%peer, "pairing over punktfunk/1 complete"),
                 Err(e) => {
                     tracing::warn!(%peer, error = %format!("{e:#}"), "pairing over punktfunk/1 failed")
@@ -2386,7 +2384,7 @@ async fn place_profile(
         }
         None => None,
     };
-    let pq = conn.presented_pin();
+    let pq = conn.on_mldsa87();
     // A dial with an announced unlock starts its stopped seat when that unlock opened the
     // lock, or as a wake would.
     if claim.is_none()

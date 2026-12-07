@@ -286,7 +286,7 @@ v2_message!(PairRequest = reg::MSG_PAIR_REQUEST,
     check |m| m.name.len() <= HELLO_NAME_MAX);
 v2_message!(PairChallenge = reg::MSG_PAIR_CHALLENGE, { 1 => spake_b, 2 => confirm });
 v2_message!(PairProof = reg::MSG_PAIR_PROOF, { 1 => confirm });
-v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok, 2 => rollover });
+v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok, 2 => rollover, 3 => name });
 v2_message!(AuthChallenge = reg::MSG_AUTH_CHALLENGE, { 1 => nonce });
 v2_message!(AuthResponse = reg::MSG_AUTH_RESPONSE, { 1 => device_key, 2 => signature });
 v2_message!(Refused = reg::MSG_REFUSED,
@@ -1086,6 +1086,12 @@ mod tests {
         round_trip(PairResult {
             ok: true,
             rollover: Some([0x4b; 32]),
+            name: None,
+        });
+        round_trip(PairResult {
+            ok: true,
+            rollover: None,
+            name: Some([0x4e; 32]),
         });
         round_trip(Rollover { pin: [0x4b; 32] });
         round_trip(AuthChallenge { nonce: [6; 32] });

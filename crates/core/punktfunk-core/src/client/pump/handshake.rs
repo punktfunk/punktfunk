@@ -101,6 +101,28 @@ fn falls_back(e: &PunktfunkError, unproven: bool) -> bool {
     }
 }
 
+/// Whether the box turned this device's P-256 certificate away with the wire-version close,
+/// while the device holds a pin for the box and an ML-DSA-87 identity. A host that refuses
+/// P-256 closes so before it reads the hello.
+fn p256_turned_away(e: &PunktfunkError, p: &ConnectParams, certs: Certs) -> bool {
+    let wire = RejectReason::WireVersionMismatch;
+    let held = !certs.pq && p.pin.is_some() && p.pq.is_some();
+    held && matches!(e, PunktfunkError::Rejected(r, _) if *r == wire)
+}
+
+/// What a connect [`p256_turned_away`] ends on. A host that shows an ML-DSA-87 certificate
+/// moved to it without this device, which pairs again. Any other host keeps its answer.
+async fn after_p256_turned_away(host: &str, port: u16, e: PunktfunkError) -> PunktfunkError {
+    let shows = match dial_addr(host, port).await {
+        Ok(remote) => endpoint::shows_mldsa87(remote).await,
+        Err(_) => None,
+    };
+    match shows {
+        Some(true) => PunktfunkError::Rejected(RejectReason::PairAgain, String::new()),
+        _ => e,
+    }
+}
+
 /// `unlock` goes to the first dial the host answers; the one a `Redirect` sends gets none.
 /// A held ML-DSA-87 pin is dialed first; a redirect keeps the certificates the box was dialed
 /// on. The box is dialed on the other certificates at most once each way: on P-256 when the
@@ -148,6 +170,9 @@ pub(super) async fn connect_and_handshake(
                     pq: false,
                 };
                 continue;
+            }
+            Err(e) if !redirected && p256_turned_away(&e, p, certs) => {
+                return Err(after_p256_turned_away(&host, port, e).await);
             }
             r => r?,
         };

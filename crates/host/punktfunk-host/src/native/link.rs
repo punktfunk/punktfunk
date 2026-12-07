@@ -419,8 +419,8 @@ impl SessionLink {
     }
 
     /// The device this session is keyed by: on the native plane the paired record's name, which
-    /// stays its first certificate's fingerprint after its pin moved; the admitted device key's on
-    /// the browser plane. `None` for an anonymous client.
+    /// stays the fingerprint of the certificate it paired with after its pin moved; the admitted
+    /// device key's on the browser plane. `None` for an anonymous client.
     pub(crate) fn peer_fingerprint(&self) -> Option<[u8; 32]> {
         match self {
             SessionLink::QuicV2(_, v2) => v2.device,
@@ -428,11 +428,14 @@ impl SessionLink {
         }
     }
 
-    /// The client presented its record's pin, not its name. A client presents its ML-DSA-87
-    /// identity exactly when it dials the host's ML-DSA-87 certificate.
-    pub(crate) fn presented_pin(&self) -> bool {
-        let device = self.peer_fingerprint();
-        device.is_some() && self.presented_fingerprint() != device
+    /// The client dialed on the ML-DSA-87 certificates. A client presents its ML-DSA-87
+    /// identity exactly when it offers the host only ML-DSA-87, so the host showed its own.
+    pub(crate) fn on_mldsa87(&self) -> bool {
+        let mldsa87 = Some(crate::https::KeyAlgorithm::MlDsa87);
+        match self {
+            SessionLink::QuicV2(c, _) => super::presented_key(c) == mldsa87,
+            SessionLink::Web(..) => false,
+        }
     }
 
     /// The fingerprint of the certificate the client presented on this connection: the record's

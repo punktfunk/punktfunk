@@ -108,6 +108,10 @@ pub struct PairResult {
     /// The SHA-256 of the host's ML-DSA-87 certificate when the host now holds
     /// [`PairRequest::rollover`] as the device's next pin. `punktfunk/2` framing only.
     pub rollover: Option<[u8; 32]>,
+    /// The SHA-256 of the host's P-256 certificate, which names the host, for a device that
+    /// paired on ML-DSA-87 and saw only the host's ML-DSA-87 certificate. `punktfunk/2`
+    /// framing only.
+    pub name: Option<[u8; 32]>,
 }
 
 /// `host → client`: the close that follows, in words. `code` is one of
@@ -255,7 +259,7 @@ impl PairResult {
         }
         Ok(PairResult {
             ok: b[5] != 0,
-            rollover: None,
+            ..Default::default()
         })
     }
 }

@@ -328,7 +328,7 @@ async fn pair(
         crate::native::PairWire::V2 { send: tx, recv: rx },
         req,
         &client_fp,
-        (&serving.cert_hash, None),
+        (&serving.cert_hash, crate::native::Tells::Nothing),
         &serving.plane.pairing,
         &pin,
     )
