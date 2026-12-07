@@ -6,7 +6,7 @@
 //! mango destroys headless outputs only all at once (`destroy_all_virtual_output`), which would
 //! take a user's own with ours. Teardown disables ours, the next `create` re-enables a disabled
 //! `PF-*` output before it makes another, and the last teardown destroys them all when no other
-//! headless output exists. Names are Hyprland's ([`head_name`]).
+//! headless output exists. Names are Hyprland's ([`crate::hyprland::head_name`]).
 //! mango places the outputs itself, in a row: it ignores a place that does not change, so the
 //! registry cannot hold one output still while it moves another.
 //! The desk around the output (tags, `exclusive`, the darken, windows) is [`desktop`].
@@ -14,7 +14,7 @@
 pub(crate) mod desktop;
 
 use super::{Mode, VirtualDisplay, VirtualOutput};
-use crate::hyprland::{head_name, is_managed_output};
+use crate::hyprland::{is_managed_output, next_output_name};
 use crate::output_mgmt::{self, HeadState, Set};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
@@ -166,21 +166,20 @@ pub(crate) fn focus_output(name: &str) {
     }
 }
 
-/// `PF-<pid>-<n>`, the name of an output made for a device without a slot.
+/// `PF-<pid>-<n>`, the name of an output made while its standing name was lit.
 fn is_counter_name(name: &str) -> bool {
     is_managed_output(name) && name.matches('-').count() == 2
 }
 
 /// The output `create` streams, and whether mango lists it already. A disabled `PF-*` output is
-/// ours and free. `PF-<slot>` for a device with a slot; else a disabled counter-named output;
-/// else a new name.
+/// ours and free. The standing `PF-<slot>`, `PF-0` with no slot, unless lit; else a disabled
+/// counter-named output; else a new counter name.
 fn pick_output(slot: Option<u32>, heads: &[HeadState]) -> (String, bool) {
-    if let Some(standing) = slot.map(|s| format!("PF-{s}")) {
-        match heads.iter().find(|h| h.name == standing) {
-            None => return (standing, false),
-            Some(h) if !h.enabled => return (standing, true),
-            Some(_) => {}
-        }
+    let standing = format!("PF-{}", slot.unwrap_or(0));
+    match heads.iter().find(|h| h.name == standing) {
+        None => return (standing, false),
+        Some(h) if !h.enabled => return (standing, true),
+        Some(_) => {}
     }
     if let Some(free) = heads
         .iter()
@@ -188,7 +187,7 @@ fn pick_output(slot: Option<u32>, heads: &[HeadState]) -> (String, bool) {
     {
         return (free.name.clone(), true);
     }
-    (head_name(None, |_| false), false)
+    (next_output_name(), false)
 }
 
 fn wait_listed(name: &str) -> Result<()> {
@@ -456,23 +455,26 @@ mod tests {
         }
     }
 
-    /// A device's own name first, a disabled counter output next, a new one last. A lit output
-    /// and a user's own disabled head are never taken.
+    /// A standing name first (`PF-0` with no slot), a disabled counter output next, a new one
+    /// last. A lit output and a user's own disabled head are never taken.
     #[test]
     fn a_disabled_output_of_ours_is_taken_before_a_new_one() {
         let pick = |slot, heads: &[HeadState]| pick_output(slot, heads);
         assert_eq!(pick(Some(3), &[]), ("PF-3".into(), false));
         assert_eq!(pick(Some(3), &[head("PF-3", false)]), ("PF-3".into(), true));
+        assert_eq!(pick(None, &[]), ("PF-0".into(), false));
+        assert_eq!(pick(None, &[head("PF-0", false)]), ("PF-0".into(), true));
         let heads = [
             head("DP-1", false),
             head("PF-office", false),
             head("PF-3", true),
+            head("PF-0", true),
             head("PF-77-2", true),
             head("PF-77-1", false),
         ];
         assert_eq!(pick(Some(3), &heads), ("PF-77-1".into(), true));
         assert_eq!(pick(None, &heads), ("PF-77-1".into(), true));
-        let (fresh, listed) = pick(None, &heads[..4]);
+        let (fresh, listed) = pick(None, &heads[..5]);
         assert!(is_counter_name(&fresh) && !listed, "{fresh}");
         assert!(!heads.iter().any(|h| h.name == fresh));
     }
