@@ -1,6 +1,7 @@
 package io.unom.punktfunk.kit.security
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -70,7 +71,8 @@ sealed interface IdentityLoad {
      * A blob exists and the Keystore answers that no key is stored under the alias that wraps
      * it. A Keystore key never comes back, so the blob can't be read again: remove it and mint
      * a new identity. A device transfer that copied the blob without the key leaves this state.
-     * `KeyStore.getKey` returns null for that answer only and throws on every other error.
+     * From Android 12, `KeyStore.getKey` returns null for that answer only and throws on every
+     * other error. Before it, a transfer never carries the blob, and this state is never read.
      */
     object Orphaned : IdentityLoad
 
@@ -312,11 +314,15 @@ class IdentityStore(context: Context) {
                 return IdentityLoad.Unrecoverable("identity blob truncated (${blob.size} B)", null)
             }
             // `containsAlias` and `getEntry` read a Keystore error as a missing key. Only
-            // `getKey` returns null for KEY_NOT_FOUND alone.
+            // Keystore 2's `getKey` returns null for KEY_NOT_FOUND alone.
             val key = when (val k = keyStore().getKey(alias, null)) {
-                null -> return IdentityLoad.Orphaned
+                null -> return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    IdentityLoad.Orphaned
+                } else {
+                    IdentityLoad.Unrecoverable("blob present but Keystore key missing", null)
+                }
                 is SecretKey -> k
-                else -> return IdentityLoad.Unrecoverable("Keystore key isn't an AES key", null)
+                else -> return IdentityLoad.Unrecoverable("alias holds no AES key", null)
             }
             val iv = blob.copyOfRange(0, IV_LEN)
             val ct = blob.copyOfRange(IV_LEN, blob.size)
