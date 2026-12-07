@@ -2386,6 +2386,7 @@ async fn place_profile(
         }
         None => None,
     };
+    let pq = conn.presented_pin();
     // A dial with an announced unlock starts its stopped seat when that unlock opened the
     // lock, or as a wake would.
     if claim.is_none()
@@ -2393,13 +2394,12 @@ async fn place_profile(
         && (unlocked
             || crate::mgmt::may_wake(Some(&host.np), &host.profiles, &resolved.id, fp.as_deref()))
     {
-        snap = start_for_dial(conn, send, &seats, snap, &resolved.os_account).await?;
+        snap = start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
     }
     let follows = first
         .features
         .has(punktfunk_core::quic::v2::registry::FEATURE_PROFILES);
     let browser = conn.is_web();
-    let pq = conn.presented_pin();
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
@@ -2452,20 +2452,21 @@ const SEAT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(180)
 /// The ledger once `account`'s made seat is up, started for this dial when it was down, with
 /// `Pending` to the client every [`PENDING_EVERY`] meanwhile. A seat already up, a person's own
 /// account, one that went down again and one still down after [`SEAT_START_WAIT`] come back as
-/// they stand, and placement answers for them.
+/// they stand, and placement answers for them. `pq` is whether the dial is on ML-DSA-87.
 async fn start_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
     seats: &Arc<dyn crate::mgmt::owner::Seats>,
     snap: crate::seats::Snapshot,
     account: &crate::profiles::OsAccount,
+    pq: bool,
 ) -> Result<crate::seats::Snapshot> {
     let Some(id) = snap.row_of(account).map(str::to_string) else {
         return Ok(snap);
     };
     let mut moved = false;
     match snap.seat(&id) {
-        Some((s, _)) if !s.kind.starts_on_proof() && !start_settled(Some(s), &mut moved) => {}
+        Some((s, _)) if !s.kind.starts_on_proof() && !start_settled(Some(s), pq, &mut moved) => {}
         _ => return Ok(snap),
     }
     tracing::info!(seat = %id, "starting the seat for a dial");
@@ -2488,7 +2489,7 @@ async fn start_for_dial(
                 let now = tokio::task::spawn_blocking(move || asked.ledger())
                     .await
                     .context("seat ledger task")?;
-                let settled = start_settled(now.seat(&id).map(|(s, _)| s), &mut moved);
+                let settled = start_settled(now.seat(&id).map(|(s, _)| s), pq, &mut moved);
                 if settled || tokio::time::Instant::now() >= deadline {
                     return Ok(now);
                 }
@@ -2497,15 +2498,20 @@ async fn start_for_dial(
     }
 }
 
-/// Whether a dial stops waiting on `seat`: up with its host's pin, gone, or down again once
-/// `moved` saw it starting.
-fn start_settled(seat: Option<&pf_seats::Seat>, moved: &mut bool) -> bool {
+/// Whether a dial stops waiting on `seat`: up with the pin of its host this dial is sent with
+/// (the ML-DSA-87 one for a `pq` dial), gone, or down again once `moved` saw it starting. A
+/// seat host mints its ML-DSA-87 certificate after its P-256 one.
+fn start_settled(seat: Option<&pf_seats::Seat>, pq: bool, moved: &mut bool) -> bool {
     use pf_seats::RuntimeState::{Failed, Running, Starting, Stopped};
     let Some(seat) = seat else {
         return true;
     };
+    let pin = match pq {
+        true => &seat.pq_fingerprint,
+        false => &seat.fingerprint,
+    };
     match seat.runtime.state {
-        Running if seat.fingerprint.is_some() => true,
+        Running if pin.is_some() => true,
         Starting | Running => {
             *moved = true;
             false

@@ -25,24 +25,38 @@ fn a_dial_holds_until_its_seat_runs_or_falls_back() {
     let pin = Some("5eed5eed00000000000000000000000000000000000000000000000000005eed");
     let mut moved = false;
     assert!(
-        !start_settled(Some(&seat(Stopped, None)), &mut moved),
+        !start_settled(Some(&seat(Stopped, None)), false, &mut moved),
         "not yet started"
     );
     assert!(
-        !start_settled(Some(&seat(Failed, None)), &mut moved),
+        !start_settled(Some(&seat(Failed, None)), false, &mut moved),
         "an old failure"
     );
-    assert!(!start_settled(Some(&seat(Starting, None)), &mut moved));
+    assert!(!start_settled(
+        Some(&seat(Starting, None)),
+        false,
+        &mut moved
+    ));
     assert!(
-        !start_settled(Some(&seat(Running, None)), &mut moved),
+        !start_settled(Some(&seat(Running, None)), false, &mut moved),
         "its pin isn't listed yet"
     );
-    assert!(start_settled(Some(&seat(Running, pin)), &mut moved));
     assert!(
-        start_settled(Some(&seat(Failed, None)), &mut moved),
+        !start_settled(Some(&seat(Running, pin)), true, &mut moved),
+        "an ML-DSA-87 dial waits for that pin"
+    );
+    let mut both = seat(Running, pin);
+    both.pq_fingerprint = Some("cd".repeat(32));
+    assert!(start_settled(Some(&both), true, &mut moved));
+    assert!(start_settled(Some(&seat(Running, pin)), false, &mut moved));
+    assert!(
+        start_settled(Some(&seat(Failed, None)), false, &mut moved),
         "down again after it moved"
     );
-    assert!(start_settled(None, &mut false), "a row the ledger dropped");
+    assert!(
+        start_settled(None, false, &mut false),
+        "a row the ledger dropped"
+    );
 }
 
 /// Two sessions on one profile at once: `<seat>` then `<seat>-2`, each with its own sink,
