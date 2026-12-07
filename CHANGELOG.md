@@ -16,7 +16,7 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v0.49.0
 
-837 commits since v0.48.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 83**. The
+841 commits since v0.48.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 83**. The
 transition release of #2664: hosts and clients mint ML-DSA-87 identities beside P-256 and roll a
 paired pin over without a PIN; 1.0.0 refuses P-256. Punktfunk peers offer SecP384r1MLKEM1024. A
 client sends the picture's physical size, each further screen's place and panel, and a new size
