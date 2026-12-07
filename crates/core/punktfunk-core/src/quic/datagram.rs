@@ -552,7 +552,8 @@ pub enum HidOutput {
         period: u16,
         count: u16,
     },
-    /// Raw report for as-is passthrough (reverse of [`RichInput::HidReport`]).
+    /// Raw report for as-is passthrough (reverse of [`RichInput::HidReport`]), or a virtual
+    /// Switch Pro Controller's `0x10` rumble report for a client that holds a Pro.
     /// `kind` is [`HID_RAW_OUTPUT`] or [`HID_RAW_FEATURE`]; `data` is the full report,
     /// id first, ≤ [`HID_REPORT_MAX`]. Triton rumble re-sends every ~40 ms against a
     /// ~50 ms hardware timeout, so a lost one heals. A feature report goes on the control

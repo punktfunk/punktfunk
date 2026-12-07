@@ -13,8 +13,8 @@
 //! Suspend/resume re-runs the whole init; nothing probe-specific is latched here.
 
 use super::switch_proto::{
-    parse_output, player_leds_bits, serialize_for, Half, SwitchOutput, SwitchState, SWITCH_PRODUCT,
-    SWITCH_VENDOR,
+    parse_output, player_leds_bits, serialize_for, Half, HdRumble, SwitchOutput, SwitchState,
+    SWITCH_PRODUCT, SWITCH_VENDOR,
 };
 use crate::uhid_abi::{UhidDevice, UhidEvent};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
@@ -69,8 +69,10 @@ pub struct SwitchPad {
     timer: u8,
     /// Last written state. Subcommand replies embed this header so probe reports stay coherent.
     state: SwitchState,
-    /// The last output's rumble as `(side 0, side 1)`; a half drives only its own side.
+    /// The last output's rumble as `switch_proto::decode_rumble` reads it; a half drives only its own side.
     rumble: (u16, u16),
+    /// A Pro Controller's rumble reports for a client holding one; `None` on a Joy-Con half.
+    hd: Option<HdRumble>,
 }
 
 impl SwitchPad {
@@ -91,6 +93,7 @@ impl SwitchPad {
             timer: 0,
             state: SwitchState::neutral(),
             rumble: (0, 0),
+            hd: half.is_none().then(HdRumble::default),
         })
     }
 
@@ -109,15 +112,15 @@ impl SwitchPad {
     /// Drain UHID events. Each probe step blocks `hid-nintendo` until answered; call often.
     /// A handshake command or subcommand is answered as the Windows driver does. Every `0x80`
     /// is acked, including no-timeout (0x04): that skips the driver's 2 × 100 ms wait. Rumble
-    /// comes back as `(side 0, side 1)`.
+    /// comes back as levels, and on a Pro also as its raw report.
     pub fn service(&mut self, pad: u8) -> PadFeedback {
         let mut fb = PadFeedback::default();
         let (timer, state, index, dt) =
             (&mut self.timer, &self.state, self.index, self.device_type);
-        let last = &mut self.rumble;
+        let (last, hd) = (&mut self.rumble, &mut self.hd);
         self.dev.poll(|dev, ev| match ev {
             UhidEvent::Output(data) => {
-                match parse_output(data) {
+                match parse_output(data, dt) {
                     Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                         *last = rumble;
                         // No trigger motors on this protocol — see `PadFeedback::rumble`.
@@ -135,6 +138,9 @@ impl SwitchPad {
                         fb.rumble = Some((r.0, r.1, 0, 0));
                     }
                     Some(SwitchOutput::UsbCmd(_)) | None => {}
+                }
+                if let Some(raw) = hd.as_mut().and_then(|hd| hd.forward(pad, data)) {
+                    fb.hidout.push(raw);
                 }
                 *timer = timer.wrapping_add(1);
                 let report = serialize_for(dt, state, *timer);

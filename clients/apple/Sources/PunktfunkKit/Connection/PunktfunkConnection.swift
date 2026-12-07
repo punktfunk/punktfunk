@@ -2222,7 +2222,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         /// to replay verbatim on the physical device: `kind` is `PUNKTFUNK_HID_RAW_OUTPUT` (0,
         /// an OUTPUT report — Triton rumble/haptics) or `PUNKTFUNK_HID_RAW_FEATURE` (1, a
         /// SET_REPORT — lizard mode, IMU enable); `data` the full report, id byte first, ≤ 64
-        /// bytes (feature frames arrive whole/zero-padded by design).
+        /// bytes (feature frames arrive whole/zero-padded by design). It also carries a game's
+        /// rumble report to a virtual Switch Pro: `kind` 0, `data` 10 bytes, id `0x10`, then
+        /// the packet number and 4 bytes per side.
         case hidRaw(pad: UInt8, kind: UInt8, data: [UInt8])
         /// DualSense mic-mute LED: `mode` 0 off, 1 on, 2 pulse.
         case micLED(pad: UInt8, mode: UInt8)

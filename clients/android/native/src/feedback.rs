@@ -140,7 +140,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeNextHidout(
                     (*pad, TAG_TRIGGER, &[*which], effect.as_slice())
                 }
                 // As-is SC2 passthrough: the host's hidraw consumer (Steam) wrote this report to
-                // the virtual pad; Kotlin replays it verbatim on the physical controller.
+                // the virtual pad; Kotlin replays it verbatim on the physical controller. A Switch
+                // Pro's rumble report rides here too, and only a capture on its index takes it.
                 // `kind` 0 = output report, 1 = feature report.
                 HidOutput::HidRaw { pad, kind, data } => {
                     (*pad, TAG_HID_RAW, &[*kind], data.as_slice())

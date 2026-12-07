@@ -16,8 +16,9 @@
 // queue; the drain routes rumble under a lock and hops HID to main. A controller that leaves the
 // forwarded set is reset (triggers off, player index unset) and its renderer silenced.
 //
-// `.hidRaw` (Steam's raw writes to an as-is Steam Controller 2) never reaches main: the drain
-// hands it to `setHidRawSink`'s sink, as no GameController profile is involved.
+// `.hidRaw` never reaches main, as no GameController profile is involved. The drain hands it to
+// `setHidRawSink`'s sink (Steam's raw writes to an as-is Steam Controller 2). On macOS a virtual
+// Switch Pro's rumble report also goes to the pad's RumbleRenderer, for a physical Switch Pro.
 
 import Combine
 import CoreHaptics
@@ -256,7 +257,10 @@ public final class GamepadFeedback {
             silenced = on
             return on ? Array(rumbleByPad.values) : []
         }
-        for renderer in playing { renderer.apply(low: 0, high: 0, leftTrigger: 0, rightTrigger: 0) }
+        for renderer in playing {
+            renderer.apply(low: 0, high: 0, leftTrigger: 0, rightTrigger: 0)
+            renderer.releaseSwitch()
+        }
         if !on { for (pad, slot) in slots { replay(pad, slot) } }
     }
 
@@ -284,9 +288,16 @@ public final class GamepadFeedback {
     }
 
     private func render(_ ev: PunktfunkConnection.HidOutputEvent) {
-        // Raw SC2 reports stay on the drain thread — no GameController profile is touched, and
-        // the main-actor hop would only add latency to rumble's ~40 ms resends.
+        // Raw reports stay on the drain thread — no GameController profile is touched, and the
+        // main-actor hop would only add latency to rumble's ~40 ms resends.
         if case let .hidRaw(pad, kind, data) = ev {
+            #if os(macOS)
+            // The renderer plays it only on a Switch Pro; controller rumble off drops it.
+            if kind == 0, !Self.rumbleOff, let report = SwitchRumble.report(data),
+               let renderer = withRouting({ silenced ? nil : rumbleByPad[pad] }) {
+                renderer.playSwitchReport(report)
+            }
+            #endif
             let sink = withRouting { hidRawSink }
             // Controller rumble off plays Steam's rumble report as a stop, like every pad's.
             let muted = Self.rumbleOff && kind == 0 && data.first == 0x80
