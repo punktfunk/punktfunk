@@ -259,8 +259,9 @@ private fun mintMldsa87(store: IdentityStore, id: ClientIdentity): ClientIdentit
  * Persists the identity PEM blob to app-private storage, wrapped with an AndroidKeyStore AES-256-GCM
  * key (never exportable; StrongBox-backed where available, TEE otherwise). On-disk layout:
  * `[12-byte IV][GCM ciphertext+tag]`. The wrapping key never leaves the secure element, and Keystore
- * keys don't survive backup/restore — so a restored device reads [IdentityLoad.Absent] (the blob is
- * excluded from backup; see the manifest) and re-mints, rather than carrying a dead identity.
+ * keys don't survive backup/restore — so a restored device reads [IdentityLoad.Absent] (both files
+ * are excluded from backup and device transfer; see `data_extraction_rules.xml`) and re-mints,
+ * rather than carrying a dead identity.
  * The ML-DSA-87 pair has a file of its own beside it, wrapped by the same key.
  */
 class IdentityStore(context: Context) {
