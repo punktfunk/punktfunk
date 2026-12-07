@@ -10,7 +10,7 @@
     {"id": "reject_identity_required", "params": {}, "english": "The host's own English.", "sentence": "The host requires pairing — pair this device (PIN or request access) first."},
     {"id": "reject_host_needs_update", "params": {}, "english": "The host's own English.", "sentence": "This host runs an older version of Punktfunk — update the host, then connect again."},
     {"id": "reject_launch_not_permitted", "params": {}, "english": "The host's own English.", "sentence": "This device isn't permitted to launch games on the host — connect without picking a game, or ask the host's owner to allow launching."},
-    {"id": "reject_pair_again", "params": {}, "english": "The host's own English.", "sentence": "This host changed its key while this device was away — pair again with the PIN the host shows."},
+    {"id": "reject_pair_again", "params": {}, "english": "The host's own English.", "sentence": "This device and the host no longer recognize each other — pair again with the PIN the host shows."},
     {"id": "reject_no_seat", "params": {}, "english": "The host's own English.", "sentence": "All seats are taken."},
     {"id": "reject_not_armed", "params": {}, "english": "The host's own English.", "sentence": "Pairing isn't started on the host — start it on the Devices page of the host's web console, then try again."},
     {"id": "reject_profile_locked", "params": {}, "english": "The host's own English.", "sentence": "This profile is locked. Enter its password."},

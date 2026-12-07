@@ -7,7 +7,7 @@
 	"reject_host_power": "L’hôte passe en veille ou s’éteint — réveillez-le quand vous voudrez rejouer.",
 	"reject_identity_required": "L’hôte exige une association — associez d’abord cet appareil (par PIN ou en demandant l’accès).",
 	"reject_host_needs_update": "Cet hôte utilise une version plus ancienne de Punktfunk — mettez l’hôte à jour, puis reconnectez-vous.",
-	"reject_pair_again": "Cet hôte a changé de clé pendant que cet appareil n’était pas connecté — associez-le de nouveau avec le PIN affiché par l’hôte.",
+	"reject_pair_again": "Cet appareil et l’hôte ne se reconnaissent plus — associez-le de nouveau avec le PIN affiché par l’hôte.",
 	"reject_launch_not_permitted": "Cet appareil n’est pas autorisé à lancer des jeux sur l’hôte — connectez-vous sans choisir de jeu, ou demandez au propriétaire de l’hôte d’autoriser le lancement.",
 	"reject_no_seat": "Tous les postes sont occupés.",
 	"reject_not_armed": "L’association n’est pas démarrée sur l’hôte — démarrez-la depuis la page Appareils de la console web de l’hôte, puis réessayez.",

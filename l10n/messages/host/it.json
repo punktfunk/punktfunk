@@ -7,7 +7,7 @@
 	"reject_host_power": "L’host sta per sospendersi o spegnersi — riattivalo quando vuoi giocare di nuovo.",
 	"reject_identity_required": "L’host richiede l’associazione — associa prima questo dispositivo (con PIN o richiesta di accesso).",
 	"reject_host_needs_update": "Questo host usa una versione più vecchia di Punktfunk — aggiorna l’host, poi connettiti di nuovo.",
-	"reject_pair_again": "Questo host ha cambiato chiave mentre questo dispositivo non era connesso — associalo di nuovo con il PIN mostrato dall’host.",
+	"reject_pair_again": "Questo dispositivo e l’host non si riconoscono più — associalo di nuovo con il PIN mostrato dall’host.",
 	"reject_launch_not_permitted": "Questo dispositivo non può avviare giochi sull’host — connettiti senza scegliere un gioco, oppure chiedi al proprietario dell’host di consentire l’avvio.",
 	"reject_no_seat": "Tutte le postazioni sono occupate.",
 	"reject_not_armed": "L’associazione non è avviata sull’host — avviala dalla pagina Dispositivi della console web dell’host, poi riprova.",

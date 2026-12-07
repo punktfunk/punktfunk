@@ -7,7 +7,7 @@
 	"reject_host_power": "Der Host geht in den Ruhezustand oder fährt herunter – wecke ihn, wenn du wieder spielen willst.",
 	"reject_identity_required": "Der Host verlangt eine Kopplung – kopple dieses Gerät zuerst, per PIN oder Zugriffsanfrage.",
 	"reject_host_needs_update": "Dieser Host läuft mit einer älteren Version von Punktfunk – aktualisiere den Host und verbinde dich dann erneut.",
-	"reject_pair_again": "Dieser Host hat seinen Schlüssel geändert, während dieses Gerät nicht verbunden war – kopple es erneut mit der PIN, die der Host anzeigt.",
+	"reject_pair_again": "Dieses Gerät und der Host erkennen sich nicht mehr – kopple es erneut mit der PIN, die der Host anzeigt.",
 	"reject_launch_not_permitted": "Dieses Gerät darf auf dem Host keine Spiele starten – verbinde dich ohne Spielauswahl oder bitte den Besitzer des Hosts, das Starten zu erlauben.",
 	"reject_no_seat": "Alle Seats sind belegt.",
 	"reject_not_armed": "Die Kopplung ist auf dem Host nicht gestartet – starte sie auf der Seite „Geräte“ der Web-Konsole des Hosts und versuch es dann erneut.",

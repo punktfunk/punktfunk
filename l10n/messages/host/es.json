@@ -7,7 +7,7 @@
 	"reject_host_power": "El host se está suspendiendo o apagando: actívalo cuando quieras volver a jugar.",
 	"reject_identity_required": "El host exige emparejamiento: empareja primero este dispositivo (con un PIN o solicitando acceso).",
 	"reject_host_needs_update": "Este host usa una versión anterior de Punktfunk: actualiza el host y vuelve a conectarte.",
-	"reject_pair_again": "Este host ha cambiado su clave mientras este dispositivo no estaba conectado: vuelve a emparejarlo con el PIN que muestra el host.",
+	"reject_pair_again": "Este dispositivo y el host ya no se reconocen: vuelve a emparejarlo con el PIN que muestra el host.",
 	"reject_launch_not_permitted": "Este dispositivo no tiene permiso para iniciar juegos en el host: conéctate sin elegir un juego o pide al propietario del host que permita iniciarlos.",
 	"reject_no_seat": "Todos los puestos están ocupados.",
 	"reject_not_armed": "El emparejamiento no está iniciado en el host: inícialo en la página Dispositivos de la consola web del host y vuelve a intentarlo.",

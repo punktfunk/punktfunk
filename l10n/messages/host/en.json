@@ -7,7 +7,7 @@
 	"reject_host_power": "The host is going to sleep or shutting down — wake it when you want to play again.",
 	"reject_identity_required": "The host requires pairing — pair this device (PIN or request access) first.",
 	"reject_host_needs_update": "This host runs an older version of Punktfunk — update the host, then connect again.",
-	"reject_pair_again": "This host changed its key while this device was away — pair again with the PIN the host shows.",
+	"reject_pair_again": "This device and the host no longer recognize each other — pair again with the PIN the host shows.",
 	"reject_launch_not_permitted": "This device isn't permitted to launch games on the host — connect without picking a game, or ask the host's owner to allow launching.",
 	"reject_no_seat": "All seats are taken.",
 	"reject_not_armed": "Pairing isn't started on the host — start it on the Devices page of the host's web console, then try again.",
