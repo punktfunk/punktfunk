@@ -55,9 +55,10 @@ const MLDSA87: Pair = (
 /// This client's ML-DSA-87 identity and the ML-DSA-87 pin it holds for the host named
 /// `name`, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). A host with no
 /// record here is offered the identity too; the session keeps the host's answer once the
-/// record exists ([`keep_pq_pin`]). `Ok(None)` when the identity can't be read and no pin is
-/// held: the connect stays on P-256. With a pin held that is `PairAgain`, because the host
-/// admits only the ML-DSA-87 certificate and a pairing starts the record over.
+/// record exists ([`keep_pq_pin`]). `Ok(None)` when the identity can't be read and no
+/// confirmed pin is held: the connect stays on P-256, and the host answers. With a confirmed
+/// pin that is `PairAgain`, because the host admits only the ML-DSA-87 certificate and a
+/// pairing starts the record over.
 pub fn pq_trust(name: &[u8; 32]) -> Result<Option<PqTrust>, PunktfunkError> {
     let known = KnownHosts::load();
     let host = known.find_by_fp(&super::hex(name));
@@ -83,9 +84,10 @@ fn trust_of(
         (Err(e), held) => {
             tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable");
             let again = punktfunk_core::reject::RejectReason::PairAgain;
-            held.map_or(Ok(None), |_| {
-                Err(PunktfunkError::Rejected(again, String::new()))
-            })
+            match held {
+                Some(PqPin::Confirmed(_)) => Err(PunktfunkError::Rejected(again, String::new())),
+                _ => Ok(None),
+            }
         }
     }
 }
@@ -373,7 +375,7 @@ mod tests {
     use super::*;
 
     /// A host is offered the identity with or without a pin held. An identity that can't be
-    /// read keeps a connect on P-256, except where the host already moved off P-256.
+    /// read keeps a connect on P-256, except where the host confirmed it moved off P-256.
     #[test]
     fn an_unreadable_identity_with_a_pin_held_pairs_again() {
         let identity = ("cert".to_string(), "key".to_string());
@@ -383,6 +385,8 @@ mod tests {
         let held = trust_of(Ok(&identity), pin).unwrap().unwrap();
         assert_eq!(held.host_pin, pin);
         assert!(trust_of(Err(anyhow!("denied")), None).unwrap().is_none());
+        let pending = Some(PqPin::Pending([7; 32]));
+        assert!(trust_of(Err(anyhow!("denied")), pending).unwrap().is_none());
         let again = punktfunk_core::reject::RejectReason::PairAgain;
         match trust_of(Err(anyhow!("denied")), pin) {
             Err(PunktfunkError::Rejected(reason, _)) => assert_eq!(reason, again),
