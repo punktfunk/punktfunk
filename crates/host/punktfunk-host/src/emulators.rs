@@ -31,9 +31,10 @@ pub(crate) mod exchange;
 
 /// hermir on [`prefix`]. With seats on the box a copy serves every account: a Linux Flatpak goes
 /// into the system installation, a Linux archive into the box's folder ([`machine_prefix`]), and
-/// a Windows archive keeps each account's data in its profile. The
-/// SYSTEM host on Windows resolves that data in the session player's profile, and keeps what its
-/// own `apply` changed under [`state_dir`], so a seat's revert never touches another's bindings.
+/// a Windows archive keeps each account's data in its profile. A made seat also runs the copies
+/// the owner adopted ([`machine_adopted`]). The SYSTEM host on Windows resolves that data in the
+/// session player's profile, and keeps what its own `apply` changed under [`state_dir`], so a
+/// seat's revert never touches another's bindings.
 pub fn open() -> hermir::Result<Hermir> {
     open_in(None)
 }
@@ -50,6 +51,8 @@ fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
         http: Box::new(Fetch(hermir::Ureq::new())),
         #[cfg(windows)]
         runner: Box::new(AsPlayer),
+        #[cfg(target_os = "linux")]
+        runner: runner(),
         #[cfg(windows)]
         shared_install: pf_paths::seat::role().is_seat_host() || crate::seats::enabled(),
         #[cfg(windows)]
@@ -61,8 +64,53 @@ fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
         },
         state_dir: state_dir(),
         machine_prefix: machine_prefix(),
+        machine_adopted: machine_adopted(),
         ..Options::default()
     })
+}
+
+/// The emulators the box owner adopted that a made seat may run, beside the library its
+/// supervisor copies ([`pf_seats::linux::adoptions::LIST`]); `None` on any other host.
+fn machine_adopted() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if pf_paths::seat::made_seat() {
+        let list = pf_seats::linux::adoptions::LIST;
+        return Some(pf_paths::seat::library_dir().join(list));
+    }
+    None
+}
+
+/// What runs hermir's commands: a firmware or content installer, a Flatpak install. A made
+/// seat's host can't see its user's document portal, so there a `flatpak run` goes without it,
+/// as a library launch does.
+#[cfg(target_os = "linux")]
+fn runner() -> Box<dyn hermir::Runner> {
+    match pf_paths::seat::made_seat() {
+        true => Box::new(NoDocumentPortal),
+        false => Box::new(hermir::Process),
+    }
+}
+
+/// [`hermir::Process`] with each `flatpak run` started without the document portal.
+#[cfg(target_os = "linux")]
+struct NoDocumentPortal;
+
+#[cfg(target_os = "linux")]
+impl hermir::Runner for NoDocumentPortal {
+    fn run(&self, program: &str, args: &[&str]) -> hermir::Result<hermir::Output> {
+        let args = without_document_portal(program, args);
+        hermir::Runner::run(&hermir::Process, program, &args)
+    }
+}
+
+/// `args` with `--no-documents-portal` after their `run` when `program` is `flatpak run`.
+#[cfg(target_os = "linux")]
+fn without_document_portal<'a>(program: &str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut args = args.to_vec();
+    if program == "flatpak" && args.first() == Some(&"run") {
+        args.insert(1, "--no-documents-portal");
+    }
+    args
 }
 
 /// The folder where the seat supervisor keeps a Linux box's archive emulators for every account
@@ -2381,6 +2429,31 @@ pub(crate) mod handover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made seat's installer run goes without the document portal; anything else passes as is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_flatpak_run_goes_without_the_document_portal() {
+        let run = [
+            "run",
+            "--filesystem=/fw:ro",
+            "net.rpcs3.RPCS3",
+            "--installfw",
+        ];
+        assert_eq!(
+            without_document_portal("flatpak", &run),
+            [
+                "run",
+                "--no-documents-portal",
+                "--filesystem=/fw:ro",
+                "net.rpcs3.RPCS3",
+                "--installfw"
+            ]
+        );
+        let install = ["install", "--system", "-y", "flathub", "io.mgba.mGBA"];
+        assert_eq!(without_document_portal("flatpak", &install), install);
+        assert_eq!(without_document_portal("/opt/eden/eden", &run), run);
+    }
 
     /// The service SID of `name`: S-1-5-80, then the SHA-1 of the upper-case name in UTF-16LE
     /// read as five little-endian words.

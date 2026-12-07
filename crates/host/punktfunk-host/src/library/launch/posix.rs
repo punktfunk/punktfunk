@@ -18,11 +18,14 @@ pub(super) const LAUNCHER_UI_STORES: &[&str] = &[
 #[cfg(not(target_os = "linux"))]
 pub(super) const LAUNCHER_UI_STORES: &[&str] = &[];
 
-/// No command ⇒ nothing to launch; same `None` as an unknown id.
+/// No command ⇒ nothing to launch; same `None` as an unknown id. Every Linux launch of a library
+/// title gets its command here, whichever session it then runs in.
 pub(super) fn launch_target(entry: GameEntry, game: GameRef) -> Option<LaunchTarget> {
     let command = exec_recipe(&entry)
         .map(|r| r.shell_command())
         .or_else(|| entry.launch.as_ref().and_then(command_for))?;
+    #[cfg(target_os = "linux")]
+    let command = for_this_namespace(command);
     Some(LaunchTarget {
         game,
         launcher: entry.role == GameRole::Launcher,
@@ -31,6 +34,17 @@ pub(super) fn launch_target(entry: GameEntry, game: GameRef) -> Option<LaunchTar
         own_workspace: entry.on_window.own_workspace(),
         on_window: entry.on_window,
     })
+}
+
+/// `command` as this host can run it. A made seat's document portal mounts in the namespace of
+/// the seat user's manager, which this host can't see. flatpak would bind that missing mount and
+/// bwrap would refuse to start, so a Flatpak launch there goes without the portal.
+#[cfg(target_os = "linux")]
+fn for_this_namespace(command: String) -> String {
+    if !pf_paths::seat::made_seat() {
+        return command;
+    }
+    crate::vdisplay::flatpak_without_document_portal(&command).unwrap_or(command)
 }
 
 /// The command a `steam_ui` tile with `value` runs, or `None` for a value outside the set.

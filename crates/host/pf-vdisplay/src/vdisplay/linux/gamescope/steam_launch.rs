@@ -249,16 +249,7 @@ pub(super) const FLATPAK_WAYLAND: &str = "ln -sfn \"$GAMESCOPE_WAYLAND_DISPLAY\"
 /// Every other launch keeps `WAYLAND_DISPLAY` unset, as gamescope does: pressure-vessel rewrites
 /// any value to `wayland-0`, which Proton's Wayland switch and the WSI layer both act on.
 pub(super) fn shape_flatpak_command(cmd: &str) -> Option<String> {
-    // Exec templates single-quote every element; desktop entries name `/usr/bin/flatpak`.
-    let word = |t: &str| t.trim_matches('\'').to_string();
-    let run = cmd
-        .split_whitespace()
-        .skip_while(|t| word(t).rsplit('/').next() != Some("flatpak"))
-        .skip(1)
-        .find(|t| !word(t).starts_with('-'))
-        .filter(|t| word(t) == "run")?;
-    // `run` is a subslice of `cmd`, so its end is a char boundary of `cmd`.
-    let at = run.as_ptr() as usize - cmd.as_ptr() as usize + run.len();
+    let at = flatpak_run_end(cmd)?;
     Some(format!(
         "{FLATPAK_WAYLAND}{} --socket=x11 --env={}={} --env={}={}{}",
         &cmd[..at],
@@ -268,6 +259,28 @@ pub(super) fn shape_flatpak_command(cmd: &str) -> Option<String> {
         QT_X11.1,
         &cmd[at..]
     ))
+}
+
+/// `cmd` with `args`, each word led by a space, right after the `run` of its `flatpak run`;
+/// `None` when it runs no flatpak.
+pub(crate) fn flatpak_with_args(cmd: &str, args: &str) -> Option<String> {
+    let at = flatpak_run_end(cmd)?;
+    Some(format!("{}{args}{}", &cmd[..at], &cmd[at..]))
+}
+
+/// Where the `run` of `cmd`'s `flatpak run` ends, a char boundary of `cmd`; `None` when `cmd`
+/// runs no flatpak. It is the first word named `flatpak` whose next word but options is `run`:
+/// a working folder named `flatpak` comes first in some commands. Exec templates single-quote
+/// every element; desktop entries name `/usr/bin/flatpak` and may put a global option first.
+fn flatpak_run_end(cmd: &str) -> Option<usize> {
+    let word = |t: &str| t.trim_matches('\'').to_string();
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let flatpak = |at: &usize| word(words[*at]).rsplit('/').next() == Some("flatpak");
+    let run = (0..words.len()).filter(flatpak).find_map(|at| {
+        let next = words[at + 1..].iter().find(|t| !word(t).starts_with('-'));
+        next.filter(|t| word(t) == "run")
+    })?;
+    Some(run.as_ptr() as usize - cmd.as_ptr() as usize + run.len())
 }
 
 /// The box session is DRM master, so Exclusive needs it gone. A Steam launch, which stops it
@@ -573,6 +586,34 @@ mod tests {
                 "{socket}/usr/bin/flatpak --user run --socket=x11 {pins} \
                  --branch=stable org.xonotic.Xonotic"
             ))
+        );
+    }
+
+    /// Words go right after `run`, quoted or not, and gamescope's shaping still lands there
+    /// after them. A command that runs no flatpak is left alone.
+    #[test]
+    fn words_after_flatpak_run_stack_with_gamescopes() {
+        let flag = " --no-documents-portal";
+        assert_eq!(flatpak_with_args("flatpak-spawn --host mygame", flag), None);
+        assert_eq!(flatpak_with_args("flatpak update -y", flag), None);
+        let exec = "'flatpak' 'run' '--filesystem=/roms' 'io.mgba.mGBA' '-f' '/roms/a b.zip'";
+        let seat = flatpak_with_args(exec, flag).unwrap();
+        assert_eq!(
+            seat,
+            "'flatpak' 'run' --no-documents-portal '--filesystem=/roms' 'io.mgba.mGBA' '-f' \
+             '/roms/a b.zip'"
+        );
+        let shaped = shape_flatpak_command(&seat).unwrap();
+        let pins = "--env=GDK_BACKEND=x11 --env=QT_QPA_PLATFORM=xcb";
+        let tail = format!("'run' --socket=x11 {pins} --no-documents-portal '--filesystem=/roms'");
+        assert!(shaped.contains(&tail), "{shaped}");
+        assert_eq!(
+            flatpak_with_args("gamemoderun /usr/bin/flatpak --user run org.x.X", flag).as_deref(),
+            Some("gamemoderun /usr/bin/flatpak --user run --no-documents-portal org.x.X")
+        );
+        assert_eq!(
+            flatpak_with_args("cd '/g/flatpak' && 'flatpak' 'run' 'org.x.X'", flag).as_deref(),
+            Some("cd '/g/flatpak' && 'flatpak' 'run' --no-documents-portal 'org.x.X'")
         );
     }
 

@@ -12,7 +12,7 @@
 //! [`refresh_box_library`] copies it for the door's group ([`door_reader`]).
 
 use super::resources::{Order, UnitChange};
-use super::{accounts, library_copy, logind, session, socket, trust_copy};
+use super::{accounts, adoptions, library_copy, logind, session, socket, trust_copy};
 use super::{run, Inner, LinuxBackend};
 use crate::backend::BackendError;
 use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat};
@@ -64,20 +64,23 @@ pub(super) fn door_reader(inner: &Inner) -> Option<trust_copy::Reader> {
     Some(trust_copy::Reader::group(gid))
 }
 
-/// Copies the owner's library into the box's library copy, once the owner's row is known.
-/// Returns whether anything changed.
+/// Copies the owner's library into the box's library copy, once the owner's row is known, and
+/// the emulators the owner adopted that a made seat may run ([`adoptions::refresh`]). Returns
+/// whether anything changed. The adoptions follow even when the library can't; the first failure
+/// is the answer.
 pub(super) fn refresh_box_library(inner: &Inner) -> Result<bool, BackendError> {
-    let home = inner
+    let owner = inner
         .owner
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .map(|owner| owner.home.clone());
-    let Some(home) = home else { return Ok(false) };
-    match door_reader(inner) {
-        Some(reader) => library_copy::refresh_box_library(&home, &inner.state, reader),
-        None => Ok(false),
-    }
+        .map(|owner| (owner.home.clone(), owner.uid));
+    let (Some((home, uid)), Some(reader)) = (owner, door_reader(inner)) else {
+        return Ok(false);
+    };
+    let library = library_copy::refresh_box_library(&home, &inner.state, reader);
+    let adopted = adoptions::refresh(&home, uid, &inner.state, reader);
+    Ok(library? | adopted?)
 }
 
 /// Whether the owner has a session at the machine. A `loginctl` that doesn't answer reads as no.
