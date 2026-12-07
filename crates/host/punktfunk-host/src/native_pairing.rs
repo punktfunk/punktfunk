@@ -140,7 +140,9 @@ pub struct NativePairing {
 
 /// Whether this host refuses every P-256 device credential: a client certificate, a browser's
 /// device key. Off until 1.0.0 (#2664). An old app is refused with a sentence that says to
-/// update, and a browser with one that says to pair again.
+/// update, and a browser with one that says to pair again. A device's PIN pairing and its
+/// knock both dial with a P-256 certificate, so with this on no new device can pair: it
+/// stays off until both work with an ML-DSA-87 certificate alone.
 const REFUSE_P256: bool = false;
 
 /// Session counts and last-out generations behind one lock so a reconnect cannot
