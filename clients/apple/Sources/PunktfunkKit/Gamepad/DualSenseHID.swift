@@ -59,12 +59,17 @@ final class DualSenseHID {
         IOHIDDeviceGetProperty(dev, kIOHIDLocationIDKey as CFString) as? UInt32
     }
 
-    /// Every connected DualSense/Edge, by location id — what a caller pairs against its controllers.
-    static func attachedLocationIDs() -> [UInt32] {
-        let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let matches = productIDs.map { pid in
+    /// A DualSense and a DualSense Edge, as IOKit matching dictionaries.
+    private static var productMatches: [CFDictionary] {
+        productIDs.map { pid in
             [kIOHIDVendorIDKey: vendorSony, kIOHIDProductIDKey: pid] as CFDictionary
         }
+    }
+
+    /// Every connected device that `matches` names, a DualSense or Edge by default, by location
+    /// id — what a caller pairs against its controllers.
+    static func attachedLocationIDs(matching matches: [CFDictionary] = productMatches) -> [UInt32] {
+        let mgr = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         IOHIDManagerSetDeviceMatchingMultiple(mgr, matches as CFArray)
         guard IOHIDManagerOpen(mgr, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
             return []
@@ -97,10 +102,7 @@ final class DualSenseHID {
     /// Find and open a connected DualSense, preferring the one at `preferredLocationID`. Returns
     /// false if none is present or it can't be opened (caller then falls back to CoreHaptics).
     func open(preferringLocationID preferred: UInt32? = nil) -> Bool {
-        let matches = Self.productIDs.map { pid in
-            [kIOHIDVendorIDKey: Self.vendorSony, kIOHIDProductIDKey: pid] as CFDictionary
-        }
-        IOHIDManagerSetDeviceMatchingMultiple(manager, matches as CFArray)
+        IOHIDManagerSetDeviceMatchingMultiple(manager, Self.productMatches as CFArray)
         guard IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {
             log.info("rumble: DualSense HID manager open failed — falling back to CoreHaptics")
             return false
