@@ -210,6 +210,29 @@ describe("deviceKey", () => {
 		expect(kept).toBe(1);
 	});
 
+	it("keeps the moved answer when the offered key is refused without a code", async () => {
+		const next: Signer = {
+			spki: () => Promise.resolve("bmV4dA=="),
+			sign: () => Promise.resolve(new Uint8Array(96).fill(0x22)),
+		};
+		const cred = deviceKey({
+			url: "https://h",
+			hostFingerprint: "cd".repeat(32),
+			signer: recordingSigner(),
+			next,
+			fetch: async (i, init) => {
+				if (String(i).endsWith("/challenge")) return Response.json({ nonce: "ab".repeat(32) });
+				const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+				if (body.device_key !== "bmV4dA==") {
+					return Response.json({ error: "moved", code: "device_key_moved" }, { status: 401 });
+				}
+				return Response.json({ error: "unknown" }, { status: 401 });
+			},
+		});
+		const refused = await cred.header().catch((e: unknown) => e);
+		expect((refused as DeviceRefused).code).toBe("device_key_moved");
+	});
+
 	it("says why a key that signed correctly is refused, and asks no second time", async () => {
 		let tokens = 0;
 		const cred = deviceKey({

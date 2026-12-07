@@ -198,7 +198,12 @@ export const deviceKey = (opts: DeviceKeyOptions): Credential => {
 			// refusal with no code may be a nonce the host lost in a restart: ask once more.
 			moved = e.code === "device_key_moved" && next !== undefined;
 			if (e.code !== undefined && !moved) throw e;
-			return moved && next ? attempt(next, undefined) : attempt(signer, next);
+			if (!moved || !next) return attempt(signer, next);
+			// An uncoded refusal of the next key says less than the host's first answer did.
+			return attempt(next, undefined).catch((again: unknown) => {
+				const uncoded = again instanceof DeviceRefused && again.status === 401 && !again.code;
+				throw uncoded ? e : again;
+			});
 		});
 		token = grant.token;
 		expiresAt = grant.expires_at;
