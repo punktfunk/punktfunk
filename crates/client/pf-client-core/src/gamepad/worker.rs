@@ -489,6 +489,8 @@ struct Slot {
     hd: Option<switch_rumble::Pacer>,
     /// SDL refused a Switch rumble report; wire rumble plays for the rest of the slot's life.
     hd_refused: bool,
+    /// The last level SDL was given moved a motor, and when it was given.
+    sdl_level: Option<(bool, Instant)>,
 }
 
 impl Slot {
@@ -525,6 +527,7 @@ impl Slot {
             raw_rumble: false,
             hd: None,
             hd_refused: false,
+            sdl_level: None,
         }
     }
 
@@ -540,6 +543,15 @@ struct RumbleWake;
 /// After its rumble is stopped, SDL can still write two rumble reports it queued, 30 ms apart.
 /// The first Switch rumble report waits until both are out and a gap has passed.
 const SDL_SETTLE: Duration = Duration::from_millis(90);
+
+/// When the first Switch rumble report may be written. Only a level SDL may still hold or have
+/// queued makes it wait; a pad SDL never rumbled takes it at once.
+fn hd_start(sdl_level: Option<(bool, Instant)>, now: Instant) -> Instant {
+    match sdl_level {
+        Some((held, at)) if held || now.duration_since(at) < SDL_SETTLE => now + SDL_SETTLE,
+        _ => now,
+    }
+}
 
 pub(super) struct Worker {
     subsystem: sdl3::GamepadSubsystem,
@@ -1803,6 +1815,7 @@ impl Worker {
         if slot.audio_caps != 0 {
             crate::pad_audio::note_rumble(slot.index, low, high, dur_ms);
         }
+        slot.sdl_level = Some(((low, high) != (0, 0), Instant::now()));
         match slot.pad.set_rumble(low, high, dur_ms) {
             Err(e) => {
                 tracing::warn!(pad = slot.index, low, high, error = %e, "rumble: SDL set_rumble failed")
@@ -1928,8 +1941,9 @@ impl Worker {
             HidPlan::SwitchRumble(report) => {
                 Self::host_owns_motors(slot);
                 let now = Instant::now();
+                let start = hd_start(slot.sdl_level, now);
                 slot.hd
-                    .get_or_insert_with(|| switch_rumble::Pacer::not_before(now + SDL_SETTLE))
+                    .get_or_insert_with(|| switch_rumble::Pacer::not_before(start))
                     .take(report, now);
             }
             HidPlan::Ignore => {}
@@ -2074,6 +2088,30 @@ pub(super) fn run(
         w.battery_poll();
         w.render_feedback();
     }
+}
+
+/// The first Switch report waits only while SDL may still write a level of its own.
+#[cfg(test)]
+#[test]
+fn the_first_switch_report_waits_only_for_sdl() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(hd_start(None, now), now, "SDL never rumbled");
+    assert_eq!(
+        hd_start(Some((true, now - ms(5000))), now),
+        now + SDL_SETTLE,
+        "a held level"
+    );
+    assert_eq!(
+        hd_start(Some((false, now - ms(10))), now),
+        now + SDL_SETTLE,
+        "a queued stop"
+    );
+    assert_eq!(
+        hd_start(Some((false, now - ms(500))), now),
+        now,
+        "a stop long out"
+    );
 }
 
 #[cfg(test)]

@@ -143,6 +143,8 @@ final class RumbleRenderer: @unchecked Sendable {
     /// evdev's `FF_RUMBLE` each carry exactly two magnitudes).
     private var target: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16) =
         (0, 0, 0, 0)
+    /// When `target` last changed.
+    private var targetChangedAt: ContinuousClock.Instant?
     /// Runs while anything is (or should be) audible: segment re-arm, throttled-level catch-up,
     /// engine rebuild after a reset, HID keepalive. Nil while silent,
     /// so an idle controller costs no timer wakeups and no radio traffic.
@@ -251,6 +253,7 @@ final class RumbleRenderer: @unchecked Sendable {
             }
             guard next != self.target else { return }
             self.target = next
+            self.targetChangedAt = .now
             self.render()
         }
     }
@@ -751,7 +754,10 @@ final class RumbleRenderer: @unchecked Sendable {
             ticker?.cancel()
             ticker = nil
             switchHID = hid
-            switchPacer = SwitchRumble.Pacer(notBefore: now + SwitchRumble.settle)
+            // Only level players that may still be writing make the first report wait.
+            let recent = targetChangedAt.map { now - $0 < SwitchRumble.settle } ?? false
+            let levels = target != (0, 0, 0, 0) || recent
+            switchPacer = SwitchRumble.Pacer(notBefore: levels ? now + SwitchRumble.settle : nil)
         }
         switchPacer?.take(report, now: now)
         tickSwitch()
