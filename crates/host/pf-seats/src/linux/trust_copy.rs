@@ -9,7 +9,7 @@
 //!   lets on. So does the seat of a locked profile, with the lock and without the PIN.
 //! - The door owns the box's files and an account may own its copy, so both sides are read and
 //!   written through directory handles ([`sync_file`], [`put_file`]) and no link is followed.
-//! - [`copy_pin`] keeps root's copy of the certificate a seat host serves.
+//! - [`copy_pin`] keeps root's copy of the certificates a seat host serves.
 //!
 //! The box library's files that a seat finds in its trust copy are copied by
 //! [`super::library_copy`].
@@ -67,7 +67,7 @@ fn stamp(st: &rustix::fs::Stat) -> Stamp {
     )
 }
 
-/// Where the supervisor keeps its copy of a seat host's certificate.
+/// Where the supervisor keeps its copy of a seat host's certificates.
 pub(super) fn pin_dir(state: &Path, id: &SeatId) -> PathBuf {
     seat_dir(state, id).join("pin")
 }
@@ -76,8 +76,8 @@ pub(super) fn pin_dir(state: &Path, id: &SeatId) -> PathBuf {
 const CERTS: [&str; 2] = ["native-cert.pem", "native-mldsa87-cert.pem"];
 
 /// Copies the certificates the host in `home` serves into `dst`, root's alone, and removes the
-/// copy of one the host has none of. `home` is a seat user's or the owner's, so it goes through
-/// [`safe_open`].
+/// copy of a certificate the host no longer has. `home` is a seat user's or the owner's, so it
+/// goes through [`safe_open`].
 pub(super) fn copy_pin(home: &Path, dst: &Path) -> std::io::Result<()> {
     copy_cert(home, &[".config", "punktfunk"], dst)
 }
