@@ -384,15 +384,27 @@ pub fn media_keys(
     Some(keys)
 }
 
-/// Whether a dial failed because the peer speaks none of the offered protocols: TLS alert 120
-/// (`no_application_protocol`), from either end.
-pub fn refused_alpn(e: &quinn::ConnectionError) -> bool {
-    let alert = quinn::TransportErrorCode::crypto(120);
+/// Whether a dial ended on TLS alert `alert`, from either end.
+fn ended_on_alert(e: &quinn::ConnectionError, alert: u8) -> bool {
+    let alert = quinn::TransportErrorCode::crypto(alert);
     match e {
         quinn::ConnectionError::ConnectionClosed(c) => c.error_code == alert,
         quinn::ConnectionError::TransportError(t) => t.code == alert,
         _ => false,
     }
+}
+
+/// Whether a dial failed because the peer speaks none of the offered protocols: TLS alert 120
+/// (`no_application_protocol`).
+pub fn refused_alpn(e: &quinn::ConnectionError) -> bool {
+    ended_on_alert(e, 120)
+}
+
+/// Whether a dial failed because the host has no certificate of a type this client offered:
+/// TLS alert 40 (`handshake_failure`). A client that offers only ML-DSA-87 gets it from a host
+/// that has none, which is a host older than 0.49.
+pub fn no_shared_certificate(e: &quinn::ConnectionError) -> bool {
+    ended_on_alert(e, 40)
 }
 
 /// The ALPN a connection settled on, `None` before the handshake or without one.
@@ -487,6 +499,29 @@ impl rustls::server::danger::ClientCertVerifier for AcceptAnyClientCert {
 #[cfg(test)]
 mod handshake_cost;
 
+/// A host as before 0.49, with a P-256 certificate and no ML-DSA-87 one, and that
+/// certificate's fingerprint.
+#[cfg(test)]
+pub(crate) fn host_without_mldsa87() -> (quinn::Endpoint, [u8; 32]) {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let (p256, p256_key) = generate_identity().unwrap();
+    let chain = vec![CertificateDer::from_pem_slice(p256.as_bytes()).unwrap()];
+    let key = PrivateKeyDer::from_pem_slice(p256_key.as_bytes()).unwrap();
+    let provider = Arc::new(crate::tls::peer_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .unwrap();
+    tls.alpn_protocols = vec![super::v2::registry::ALPN.to_vec()];
+    let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
+    let cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    let host = quinn::Endpoint::server(cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
+    (host, fingerprint_of_pem(&p256).unwrap())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::quic::endpoint;
@@ -547,6 +582,34 @@ mod tests {
         let verify = PinVerify::with_observed(Some(pq), seen.clone()).offering(&[ML_DSA_87]);
         dial(&host, verify, None).await;
         assert_eq!(*seen.lock().unwrap(), Some(pq));
+    }
+
+    /// A host with no ML-DSA-87 certificate, as before 0.49, fails the handshake of a client
+    /// that offers only ML-DSA-87, and the client can tell that from a wrong pin.
+    #[tokio::test]
+    async fn a_host_without_mldsa87_reads_as_an_older_host() {
+        let (host, name) = super::host_without_mldsa87();
+        let addr = host.local_addr().unwrap();
+        let accept = host.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accept.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        let dial = |verify: PinVerify| async move {
+            let cfg = super::client_config(verify, None, &[ALPN]).unwrap();
+            let client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            client.connect_with(cfg, addr, "punktfunk").unwrap().await
+        };
+        let pq_only = PinVerify::new(Some([7; 32])).offering(&[ML_DSA_87]);
+        let failed = dial(pq_only).await.expect_err("no certificate in common");
+        assert!(endpoint::no_shared_certificate(&failed), "{failed:?}");
+        assert!(dial(PinVerify::new(Some(name))).await.is_ok());
+        let wrong_pin = dial(PinVerify::new(Some([7; 32]))).await.unwrap_err();
+        assert!(
+            !endpoint::no_shared_certificate(&wrong_pin),
+            "{wrong_pin:?}"
+        );
     }
 
     /// The host checks an ML-DSA-87 client's handshake signature and fingerprints its leaf. That

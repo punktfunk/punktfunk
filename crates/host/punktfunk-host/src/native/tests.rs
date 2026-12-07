@@ -2267,9 +2267,9 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
     let name = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());
     let pq_fp = endpoint::fingerprint_of_pem(&pq.0).unwrap();
     np.add_with_access("Desk", &name, None).unwrap();
-    // Completed handshakes: 2 + 1 + 2 + 1 + 2 + 3. A dial on a pin the host does not serve
+    // Completed handshakes: 2 + 1 + 1 + 2 + 1 + 2 + 3. A dial on a pin the host does not serve
     // completes none.
-    let host = spawn_access_host(19816, 11, np.clone());
+    let host = spawn_access_host(19816, 12, np.clone());
     std::thread::sleep(std::time::Duration::from_millis(500));
     let mode = punktfunk_core::Mode {
         width: 1280,
@@ -2309,6 +2309,24 @@ fn a_device_pin_rolls_over_to_ml_dsa_87() {
         Ok(_) => panic!("a retired P-256 certificate must be refused"),
         Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
             assert_eq!(r, RejectReason::WireVersionMismatch)
+        }
+        Err(other) => panic!("expected a typed refusal, got {other:?}"),
+    }
+
+    // A current build whose ML-DSA-87 key is not the one the record moved to pairs again.
+    let other_key = ConnectParams {
+        pin: Some(host_name),
+        identity: Some(p256.clone()),
+        pq: Some(PqTrust {
+            identity: endpoint::generate_identity_mldsa87().unwrap(),
+            host_pin: None,
+        }),
+        ..ConnectParams::new("127.0.0.1", 19816, mode, std::time::Duration::from_secs(10))
+    };
+    match NativeClient::connect(other_key) {
+        Ok(_) => panic!("a retired P-256 certificate must be refused"),
+        Err(punktfunk_core::PunktfunkError::Rejected(r, _)) => {
+            assert_eq!(r, RejectReason::PairAgain)
         }
         Err(other) => panic!("expected a typed refusal, got {other:?}"),
     }

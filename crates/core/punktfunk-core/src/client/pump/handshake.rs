@@ -82,10 +82,12 @@ fn confirm_beside(p: &ConnectParams, host_pq: [u8; 32]) -> Option<tokio::task::J
 
 /// Whether a dial on the ML-DSA-87 certificates failed in a way the P-256 ones may answer.
 /// A host that does not know this device's ML-DSA-87 certificate says pairing is not armed.
-/// A pin that never finished a handshake (`unproven`) may be gone from the host.
+/// A pin that never finished a handshake (`unproven`) may be gone from the host, or the host
+/// may be an older one again.
 fn falls_back(e: &PunktfunkError, unproven: bool) -> bool {
     match e {
         PunktfunkError::Rejected(RejectReason::PairingNotArmed, _) => true,
+        PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _) => unproven,
         PunktfunkError::Crypto | PunktfunkError::Io(_) => unproven,
         _ => false,
     }
@@ -330,6 +332,11 @@ async fn dial(
                         crate::reject::RejectReason::WireVersionMismatch,
                         String::new(),
                     ));
+                }
+                // This dial offered only ML-DSA-87, and the host has no such certificate.
+                if certs.pq && endpoint::no_shared_certificate(&e) {
+                    let older = crate::reject::RejectReason::HostNeedsUpdate;
+                    return Err(PunktfunkError::Rejected(older, String::new()));
                 }
                 // Only TimedOut (host never answered) is retryable.
                 let host_silent = matches!(e, quinn::ConnectionError::TimedOut);
@@ -671,13 +678,44 @@ mod tests {
     fn an_ml_dsa_dial_falls_back_on_the_hosts_word() {
         let not_armed = PunktfunkError::Rejected(RejectReason::PairingNotArmed, String::new());
         let locked = PunktfunkError::Rejected(RejectReason::ProfileLocked, String::new());
+        let older = PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, String::new());
         let io = || PunktfunkError::Io(std::io::Error::other("reset"));
         for unproven in [false, true] {
             assert!(falls_back(&not_armed, unproven));
+            assert_eq!(falls_back(&older, unproven), unproven);
             assert!(!falls_back(&locked, unproven));
             assert!(!falls_back(&PunktfunkError::Timeout, unproven));
             assert_eq!(falls_back(&io(), unproven), unproven);
             assert_eq!(falls_back(&PunktfunkError::Crypto, unproven), unproven);
+        }
+    }
+
+    /// A device that holds a host's confirmed ML-DSA-87 pin is told to update a host that
+    /// has no such certificate. The P-256 certificate is not dialed.
+    #[test]
+    fn a_confirmed_pin_reads_an_older_host() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (host, name) = endpoint::host_without_mldsa87();
+        let port = host.local_addr().unwrap().port();
+        let accept = host.clone();
+        rt.spawn(async move {
+            while let Some(incoming) = accept.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        let params = ConnectParams {
+            pin: Some(name),
+            identity: Some(endpoint::generate_identity().unwrap()),
+            pq: Some(crate::client::PqTrust {
+                identity: endpoint::generate_identity_mldsa87().unwrap(),
+                host_pin: Some(PqPin::Confirmed([7; 32])),
+            }),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        };
+        match crate::client::NativeClient::connect(params).map(|_| ()) {
+            Err(PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, _)) => {}
+            other => panic!("{other:?}"),
         }
     }
 

@@ -1143,16 +1143,18 @@ async fn serve_session(
             .unwrap_or(false);
         if !authorized {
             // A certificate its record's pin retired proves nothing. A device that offers that
-            // pin lost its copy of the host's: it is told to dial with it. Any other is an
-            // older build, told to update.
+            // pin lost its copy of the host's and is told to dial with it. One that offers
+            // another lost its own key and pairs again. One that offers none is an older build.
             if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
-                if first
-                    .rollover
-                    .is_some_and(|pin| np.pinned_to(&retired, &pin))
-                {
-                    rollover(&conn, &mut send, &host_pq).await;
-                }
-                let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
+                use punktfunk_core::reject::RejectReason;
+                let reason = match first.rollover {
+                    Some(pin) if np.pinned_to(&retired, &pin) => {
+                        rollover(&conn, &mut send, &host_pq).await;
+                        RejectReason::WireVersionMismatch
+                    }
+                    Some(_) => RejectReason::PairAgain,
+                    None => RejectReason::WireVersionMismatch,
+                };
                 close_rejected(&conn, reason).await;
                 anyhow::bail!("a device's retired P-256 certificate refused");
             }

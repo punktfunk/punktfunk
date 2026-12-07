@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 84
+#define PUNKTFUNK_ABI_VERSION 85
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1428,6 +1428,15 @@
 // `PATH_SHRANK_CLOSE_CODE`.
 #define PROFILE_LOCKED_CLOSE_CODE 116
 
+// The keys this device and this host hold for each other no longer match, and only a PIN
+// pairing starts them over. A host sends it to a certificate its record retired whose
+// hello offers a pin the record does not hold.
+#define PAIR_AGAIN_CLOSE_CODE 117
+
+// A client's own verdict, never sent: the host has no ML-DSA-87 certificate, and this
+// client holds the host's confirmed ML-DSA-87 pin. The host is older than 0.49.
+#define HOST_NEEDS_UPDATE_CLOSE_CODE 118
+
 // Under-render floor; presenter upscales.
 #define PUNKTFUNK_MIN_SCALE 0.5
 
@@ -1487,6 +1496,8 @@ enum PunktfunkStatus
     PUNKTFUNK_STATUS_REJECTED_SEAT_OCCUPIED = -35,
     PUNKTFUNK_STATUS_REJECTED_SEAT_UNAVAILABLE = -36,
     PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED = -37,
+    PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN = -38,
+    PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE = -39,
     PUNKTFUNK_STATUS_PANIC = -99,
 };
 #ifndef __cplusplus

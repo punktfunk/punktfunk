@@ -37,6 +37,8 @@ pub fn connect_reject_message(reason: punktfunk_core::reject::RejectReason) -> S
         R::SeatOccupied => m::reject_seat_occupied(),
         R::SeatUnavailable => m::reject_seat_unavailable(),
         R::ProfileLocked => m::reject_profile_locked(),
+        R::PairAgain => m::reject_pair_again(),
+        R::HostNeedsUpdate => m::reject_host_needs_update(),
     }
     .into()
 }

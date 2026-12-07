@@ -386,6 +386,10 @@ pub fn exit_route(
                 None => ExitRoute::Banner(msg.clone()),
             }
         }
+        // The host's own sentence, on the screen where the PIN is entered.
+        ConnectOutcome::Refused { msg, reason } if *reason == RejectReason::PairAgain => {
+            ExitRoute::Repair(msg.clone())
+        }
         ConnectOutcome::Refused { msg, .. } => ExitRoute::Banner(msg.clone()),
         o if wake_armed && o.warrants_wake() => ExitRoute::Wake,
         ConnectOutcome::TrustRejected(msg) if tofu => ExitRoute::Repair(msg.clone()),
@@ -1062,6 +1066,13 @@ pub(crate) mod tests {
                 Repair("pin".into()),
             ),
             (O::TrustRejected("pin".into()), false, None, true, changed),
+            (
+                refused(R::PairAgain),
+                false,
+                None,
+                true,
+                Repair("no".into()),
+            ),
             (refused(R::ProfileUnknown), false, Some("kid"), true, redial),
             (
                 refused(R::ProfileUnknown),
