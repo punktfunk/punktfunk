@@ -2573,7 +2573,8 @@ fn a_refused_p256_client_certificate_is_told_to_update() {
 
 /// Once P-256 is refused, a new device pairs by PIN on its ML-DSA-87 certificate alone and
 /// learns the host's name from the result, a new device knocks on it and is approved, and
-/// both records are named by that certificate. A device that never moved off P-256 is told
+/// both records are named by that certificate. A record approved after its device left learns
+/// the algorithm on the device's next connect. A device that never moved off P-256 is told
 /// to pair again.
 #[test]
 fn a_new_device_pairs_on_ml_dsa_87_once_p256_is_refused() {
@@ -2597,9 +2598,9 @@ fn a_new_device_pairs_on_ml_dsa_87_once_p256_is_refused() {
         let found = np.list().into_iter().find(|c| c.fingerprint == name);
         found.expect("the record is named by the ML-DSA-87 certificate")
     };
-    // Completed handshakes: the refused P-256 ceremony and the ML-DSA-87 one, a session, the
-    // knock, the refused P-256 dial and the read of the host's certificate.
-    let host = spawn_access_host(19870, 6, np.clone());
+    // Completed handshakes: the refused P-256 ceremony and the ML-DSA-87 one, two sessions,
+    // the knock, the refused P-256 dial and the read of the host's certificate.
+    let host = spawn_access_host(19870, 7, np.clone());
     std::thread::sleep(std::time::Duration::from_millis(500));
     let timeout = std::time::Duration::from_secs(10);
     let mode = punktfunk_core::Mode {
@@ -2677,6 +2678,23 @@ fn a_new_device_pairs_on_ml_dsa_87_once_p256_is_refused() {
         record(&np, &phone).key_algorithm.as_deref(),
         Some("mldsa87")
     );
+
+    let (p256, pq, late) = identities();
+    np.add_with_access("Late", &late, None).unwrap();
+    assert_eq!(record(&np, &late).key_algorithm, None);
+    let client = NativeClient::connect(ConnectParams {
+        pin: Some(paired.host),
+        identity: Some(p256),
+        pq: Some(PqTrust {
+            identity: pq,
+            host_pin: Some(PqPin::Confirmed(host_pq)),
+        }),
+        ..ConnectParams::new("127.0.0.1", 19870, mode, timeout)
+    })
+    .expect("a record named by the ML-DSA-87 certificate streams");
+    drop(client);
+    let noted = record(&np, &late).key_algorithm;
+    assert_eq!(noted.as_deref(), Some("mldsa87"));
 
     let (p256, pq, _) = identities();
     let old = hex::encode(endpoint::fingerprint_of_pem(&p256.0).unwrap());

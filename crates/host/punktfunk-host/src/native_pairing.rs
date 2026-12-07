@@ -295,9 +295,9 @@ impl NativePairing {
         self.arm.armed_access()
     }
 
-    /// PIN for an attempt from `client_fp_hex` knocking from `source`. `BoundToOther` and
-    /// `UnboundForWan` both mean reject without consuming the window; `Disarmed` means none
-    /// is armed.
+    /// PIN for an attempt from `client_fp_hex` knocking from `source`. A window bound to a
+    /// record's name also answers that record's pin. `BoundToOther` and `UnboundForWan` both
+    /// mean reject without consuming the window; `Disarmed` means none is armed.
     pub fn pin_for_attempt(&self, client_fp_hex: &str, source: KnockSource) -> PinAttempt {
         if self.pairing_refused() {
             return PinAttempt::Disarmed;
@@ -388,7 +388,7 @@ impl NativePairing {
         loop {
             let unknown = self.store.device(&hex, None) == Device::Unknown;
             if !unknown || tokio::time::Instant::now() >= deadline {
-                return self.device_name(presented);
+                return self.device_name(presented, None);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -834,8 +834,12 @@ impl NativePairing {
     }
 
     /// [`Self::device_hex`] for a certificate's fingerprint.
-    pub fn device_name(&self, presented: &[u8; 32]) -> Option<[u8; 32]> {
-        let name = self.device_hex(&hex::encode(presented), None)?;
+    pub fn device_name(
+        &self,
+        presented: &[u8; 32],
+        alg: Option<crate::https::KeyAlgorithm>,
+    ) -> Option<[u8; 32]> {
+        let name = self.device_hex(&hex::encode(presented), alg)?;
         punktfunk_core::fp::parse_hex32(&name).or(Some(*presented))
     }
 
@@ -2019,7 +2023,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             box_np.add("Deck", &hex::encode(name)).unwrap();
             assert!(box_np.hold_pin(&name, &pin));
-            assert_eq!(box_np.device_name(&pin), Some(name));
+            assert_eq!(box_np.device_name(&pin, None), Some(name));
             later_mtime(&p, 5);
         };
         let wait = Duration::from_secs(3);

@@ -165,9 +165,12 @@ impl V2Link {
     }
 
     /// Key the session by the name of the record the presented certificate names or pins
-    /// ([`crate::native_pairing::NativePairing::device_name`]).
+    /// ([`crate::native_pairing::NativePairing::device_name`]). An ML-DSA-87 certificate is
+    /// noted on that record, so a record approved after its device left still lists it.
     pub(crate) fn keyed_by(self, np: &crate::native_pairing::NativePairing) -> V2Link {
-        let device = self.device.and_then(|fp| np.device_name(&fp));
+        let mldsa87 = Some(crate::https::KeyAlgorithm::MlDsa87);
+        let alg = super::presented_key(&self.conn).filter(|k| Some(*k) == mldsa87);
+        let device = self.device.and_then(|fp| np.device_name(&fp, alg));
         V2Link { device, ..self }
     }
 
