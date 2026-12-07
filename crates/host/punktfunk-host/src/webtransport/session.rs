@@ -272,10 +272,14 @@ async fn pair(
     serving: &Serving,
     via: &Arc<Via>,
 ) -> Result<()> {
-    anyhow::ensure!(
-        DeviceKey::parse(&req.device_key).is_some(),
-        "a browser must pair with a P-256, P-384 or ML-DSA-87 device key"
-    );
+    let key = DeviceKey::parse(&req.device_key)
+        .context("a browser must pair with a P-256, P-384 or ML-DSA-87 device key")?;
+    let alg = key.alg;
+    // A key this host admits nowhere is not paired: the PIN would be spent on a record that
+    // opens nothing. The page is an older one.
+    if serving.plane.pairing.refuses(Some(alg)) {
+        return Err(rejected(RejectReason::WireVersionMismatch));
+    }
     // The class picks the clock and tells the peer nothing. The charge comes before arming is
     // consulted, on every outcome: otherwise this plane answers "is pairing armed?" for free, to
     // anyone. A stranger's attempts hold only the strict clock.
@@ -329,11 +333,11 @@ async fn pair(
         &pin,
     )
     .await?;
-    if let Some(origin) = &via.origin {
-        serving
-            .plane
-            .pairing
-            .remember_origin(&hex::encode(client_fp), origin);
+    // The record is named by the browser's first key, and lists the algorithm of this one.
+    let pairing = &serving.plane.pairing;
+    let record = pairing.device_hex(&hex::encode(client_fp), Some(alg));
+    if let (Some(record), Some(origin)) = (record, &via.origin) {
+        pairing.remember_origin(&record, origin);
     }
     Ok(())
 }
@@ -602,6 +606,19 @@ mod tests {
             PAIR_NOT_ARMED_CLOSE_CODE,
             "a direct loopback attempt runs on the local clock"
         );
+    }
+
+    /// A host that admits no P-256 key pairs none: the page is told it is too old, before the
+    /// pairing clock is charged.
+    #[tokio::test]
+    async fn a_p256_key_is_not_paired_once_p256_is_refused() {
+        let np = store("refused-pair");
+        np.refuse_p256();
+        let s = serving(np);
+        let too_old = RejectReason::WireVersionMismatch.close_code();
+        for _ in 0..2 {
+            assert_eq!(pair_over_loopback(&s, Relay::Unnamed).await, too_old);
+        }
     }
 
     /// An admitted browser is its device for the rest of the session, as a native client is its

@@ -298,7 +298,15 @@ impl NativePairing {
         if self.pairing_refused() {
             return PinAttempt::Disarmed;
         }
-        self.arm.pin_for_attempt(client_fp_hex, source)
+        // A window is bound to the name a knock was filed under, and a device that moved
+        // off that name shows its pin.
+        match self.arm.pin_for_attempt(client_fp_hex, source) {
+            PinAttempt::BoundToOther => match self.paired_as(client_fp_hex) {
+                Some(name) => self.arm.pin_for_attempt(&name, source),
+                None => PinAttempt::BoundToOther,
+            },
+            attempt => attempt,
+        }
     }
 
     /// A seat host: devices pair with the box, so no PIN window opens and no knock parks.
@@ -412,9 +420,16 @@ impl NativePairing {
     /// the knock and wakes waiters — [`Self::wait_for_decision`] requires a woken waiter to
     /// observe paired and no longer pending — then publishes to live watchers.
     pub fn add_with_access(&self, name: &str, fp_hex: &str, access: Option<Access>) -> Result<()> {
-        self.store.add_with_access(name, fp_hex, access)?;
-        self.paired(name, fp_hex, access.is_some());
+        // A device that moved pairs with its pin: its knock is filed under the record's name.
+        let record = self.store.add_with_access(name, fp_hex, access)?;
+        self.paired(name, &record, access.is_some());
         Ok(())
+    }
+
+    /// The name of the record a pairing with the credential `hex` pairs again
+    /// ([`store::TrustStore::add_with_access`]), if any.
+    pub fn paired_as(&self, hex: &str) -> Option<String> {
+        self.store.paired_as(hex)
     }
 
     /// What follows a record's write, for a PIN pairing and an approval alike: the knock
@@ -1634,6 +1649,20 @@ mod tests {
         );
         assert!(matches!(
             np.pin_for_attempt("bb22", KnockSource::Lan),
+            PinAttempt::BoundToOther
+        ));
+        // A device that moved off the bound name shows its pin, and the window is its own.
+        np.add("Browser", "aa11").unwrap();
+        let moved = |hex: &str| <[u8; 32] as hex::FromHex>::from_hex(hex.repeat(16)).unwrap();
+        np.add("Browser", &hex::encode(moved("cc33"))).unwrap();
+        assert!(np.hold_pin(&moved("cc33"), &moved("dd44")));
+        let pin = np.arm_for(Duration::from_secs(60), Some("CC33".repeat(16)), None);
+        let shown = hex::encode(moved("dd44"));
+        assert!(
+            matches!(np.pin_for_attempt(&shown, KnockSource::Wan), PinAttempt::Pin(x) if x == pin)
+        );
+        assert!(matches!(
+            np.pin_for_attempt("aa11", KnockSource::Wan),
             PinAttempt::BoundToOther
         ));
         np.disarm();
