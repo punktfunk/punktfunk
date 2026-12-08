@@ -567,6 +567,15 @@ with _tf.TemporaryDirectory() as _root:
     _triton = (Path(_root) / "controller_base" / "templates" / steam_input.TRITON_TEMPLATE).read_text()
     check("layouts: the triton copy is typed triton", '"controller_type"\t\t"controller_triton"' in _triton)
     check("layouts: no neptune type left in it", '"controller_neptune"' not in _triton)
+    # A handheld's touchpad reaches the host only as Steam's mouse: one group changes, nothing else.
+    _deck = (Path(_root) / "controller_base" / "templates" / steam_input.CONTROLLER_TEMPLATE).read_text()
+    _go = (Path(_root) / "controller_base" / "templates" / "punktfunk_legion_go.vdf").read_text()
+    check("layouts: the Legion Go copy is typed legion_go", '"controller_type"\t\t"controller_legion_go"' in _go)
+    check("layouts: its right trackpad is a mouse with a left click",
+          '"id"\t\t"12"\n\t\t"mode"\t\t"absolute_mouse"' in _go and _go.count('"mouse_button LEFT"') == 1)
+    check("layouts: every other binding kept",
+          _go.count("xinput_button") == _deck.count("xinput_button") - 1 and "ts_n" in _go)
+    check("layouts: the Deck's own trackpad stays a stick", '"mouse_button' not in _deck)
 
 # ---- host: this device's punktfunk-host, through its own CLI -------------------------------
 #

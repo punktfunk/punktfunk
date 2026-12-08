@@ -8,10 +8,13 @@ configset entry for the shortcut's name at it. Steam keys a non-Steam game by it
 name, so the shortcuts named "Punktfunk" share one entry.
 
 The client forwards a Steam Controller raw, so every key or mouse binding of its Deck-side
-layout doubles on the host. Both Steam Controllers get a gamepad-only layout too.
+layout doubles on the host. Both Steam Controllers get a gamepad-only layout too. The client
+reads no touchpad from a handheld's built-in controls, so a handheld's copy moves the mouse with
+the right trackpad.
 """
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -20,13 +23,23 @@ import decky
 CONTROLLER_TEMPLATE = "punktfunk.vdf"
 TRITON_TEMPLATE = "punktfunk_triton.vdf"
 
+# Steam's handheld types besides the Deck, from its own controller type table.
+HANDHELDS = (
+    "controller_steamos_handheld",
+    "controller_legion_go",
+    "controller_legion_go_s",
+    "controller_rog_ally",
+    "controller_zotac_zone",
+)
+
 # Steam's controller type → the template its configset entry names. The Steam Controller 2
 # (triton) has the Deck's inputs, so it takes our layout retyped; the 2015 one (gordon) takes
-# Steam's own "Gamepad with Joystick Camera".
+# Steam's own "Gamepad with Joystick Camera". Each handheld takes its own trackpad-mouse copy.
 LAYOUTS = {
     "controller_neptune": CONTROLLER_TEMPLATE,
     "controller_triton": TRITON_TEMPLATE,
     "controller_steamcontroller_gordon": "gamepad_joystick.vdf",
+    **{t: f"punktfunk_{t.removeprefix('controller_')}.vdf" for t in HANDHELDS},
 }
 
 
@@ -47,6 +60,18 @@ def _chown_like_parent(path: Path) -> None:
         os.chown(path, st.st_uid, st.st_gid)
     except OSError:
         pass
+
+
+def handheld_layout(text: str, ctype: str) -> str:
+    """Our layout typed ``ctype``, its active right-trackpad group turned into Steam's
+    trackpad mouse: motion moves the pointer, a click is a left click."""
+    gid = re.search(r'"(\d+)"\t\t"right_trackpad active"', text).group(1)
+    start = text.index(f'"id"\t\t"{gid}"')
+    end = text.index("\n\t}\n", start)
+    group = re.sub(r'"mode"\t\t"\w+"', '"mode"\t\t"absolute_mouse"', text[start:end], count=1)
+    group = re.sub(r'"binding"\t\t"[^"]*"', '"binding"\t\t"mouse_button LEFT"', group)
+    body = text[:start] + group + text[end:]
+    return body.replace('"controller_neptune"', f'"{ctype}"')
 
 
 def _configset_dirs() -> list[Path]:
@@ -139,13 +164,18 @@ async def apply_controller_config(name: str) -> dict:
     applied: list[str] = []
     errors: list[str] = []
     # 1) Ship ours as selectable templates (also the fallback if Steam clobbers the configset
-    #    write on exit). The triton copy differs only in its controller_type line.
+    #    write on exit). The triton copy differs only in its controller_type line, a
+    #    handheld's in its right trackpad too.
     try:
         tdir = _steam_root() / "controller_base" / "templates"
         tdir.mkdir(parents=True, exist_ok=True)
         text = src.read_text(encoding="utf-8")
-        triton = text.replace('"controller_neptune"', '"controller_triton"')
-        for file, body in ((CONTROLLER_TEMPLATE, text), (TRITON_TEMPLATE, triton)):
+        bodies = {
+            CONTROLLER_TEMPLATE: text,
+            TRITON_TEMPLATE: text.replace('"controller_neptune"', '"controller_triton"'),
+        }
+        bodies.update({LAYOUTS[t]: handheld_layout(text, t) for t in HANDHELDS})
+        for file, body in bodies.items():
             dst = tdir / file
             dst.write_text(body, encoding="utf-8")
             _chown_like_parent(dst)

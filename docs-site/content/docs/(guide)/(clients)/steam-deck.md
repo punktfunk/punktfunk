@@ -104,6 +104,8 @@ While a stream runs, the panel opens with a **Streaming** section.
   overlay shows the game's name. A Steam Controller connected to the Deck gets a gamepad-only
   layout too. The Punktfunk layout sends the touchscreen as real touch. A different layout stops
   touch, and any key or mouse binding in it reaches the host on top of the controller.
+  Other handhelds running SteamOS, such as a Legion Go or ROG Ally, get the layout too, and a
+  touchpad on one moves the host's mouse.
 
 ## Games in Steam
 
