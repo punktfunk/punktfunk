@@ -608,9 +608,6 @@ impl Encoder for EncoderProxy {
                 .and_then(|age| (clocks.now)().checked_sub(age))
         };
         Some(pf_frame::health::EncoderTelemetry {
-            // Before the first access unit the encoder's open time stands in, so a
-            // never-producing encoder is silent from a known instant.
-            last_au: stamp(h.last_au_qpc).unwrap_or(self.opened_at),
             opened_at: self.opened_at,
             published_total: h.published_total,
             detached: h.detached,

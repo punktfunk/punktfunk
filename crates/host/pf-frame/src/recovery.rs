@@ -10,8 +10,9 @@
 //!
 //! Each stage runs ONCE per episode under a deadline and records its outcome; a stage that
 //! reports success still has to PROVE it — `recover_frames` new source sequences before the
-//! deadline — or the ladder escalates. A stash republish or cursor regeneration keeps the source
-//! sequence and therefore never counts. Episodes are budgeted: a rolling cap per window, and an
+//! deadline — or the ladder escalates, unless nothing is owed by then ([`Event::Owed`]). A
+//! stash republish or cursor regeneration keeps the source sequence and therefore never
+//! counts. Episodes are budgeted: a rolling cap per window, and an
 //! exponential cooldown after a failed one. While an episode owns the display, passive
 //! descriptor reactions must stand down ([`Coordinator::owns_episode`]); a stage can never see its
 //! own generation change as a fresh incident, because the coordinator is the only opener.
@@ -135,6 +136,10 @@ pub enum Event {
         new_source_frames: u32,
         assignment_changed: bool,
     },
+    /// Whether the episode's class still owes progress: `false` once every frame the source
+    /// composed has its access unit. A proving stage that meets its deadline owing nothing
+    /// has recovered — a still desktop composes no proof.
+    Owed(bool),
     /// The clock moved; deadlines are checked.
     Tick,
 }
@@ -170,6 +175,8 @@ struct Episode {
     /// The running stage's actuator has reported `Applied`; frames now prove it.
     proving: bool,
     frames: u32,
+    /// The last [`Event::Owed`]; `true` for a class that never reports it.
+    owed: bool,
     done: Vec<StageRecord>,
 }
 
@@ -283,10 +290,14 @@ impl Coordinator {
                             return self.close(now, ep, true);
                         }
                     }
+                    Event::Owed(owed) => ep.owed = owed,
                     Event::Progress { .. } | Event::Verdict(_) | Event::Tick => {}
                 }
                 // Deadline: the running stage (applied or not) had its chance.
                 if now.saturating_duration_since(ep.stage_started) >= self.budget.stage_deadline {
+                    if ep.proving && !ep.owed {
+                        return self.close(now, ep, true);
+                    }
                     let took = now.saturating_duration_since(ep.stage_started);
                     ep.done.push(StageRecord {
                         stage: ep.stage,
@@ -327,6 +338,7 @@ impl Coordinator {
             stage_started: now,
             proving: false,
             frames: 0,
+            owed: true,
             done: Vec::new(),
         });
         Action::Run(stage)
@@ -410,6 +422,37 @@ mod tests {
             n += 1;
         }
         assert_eq!((s, n), (Stage::DriverCycle, 4));
+    }
+
+    /// A reset on a still desktop yields no access unit to count. Owing nothing at the
+    /// deadline closes the episode; an unanswered frame still escalates.
+    #[test]
+    fn a_stage_that_owes_nothing_at_its_deadline_has_recovered() {
+        let b = Budget::default();
+        let t0 = Instant::now();
+        let open = |c: &mut Coordinator| {
+            assert_eq!(
+                c.step(t0, stalled(StallClass::Encoder)),
+                Action::Run(Stage::EncoderReset)
+            );
+            let applied = Event::StageDone(Stage::EncoderReset, StageOutcome::Applied);
+            assert_eq!(c.step(t0, applied), Action::None);
+        };
+        let mut c = Coordinator::new(b);
+        open(&mut c);
+        assert_eq!(c.step(t0 + S, Event::Owed(false)), Action::None);
+        assert_eq!(
+            c.step(t0 + b.stage_deadline, Event::Owed(false)),
+            Action::Recovered
+        );
+        assert!(c.last_summary().is_some_and(|s| s.recovered));
+
+        let mut c = Coordinator::new(b);
+        open(&mut c);
+        assert_eq!(
+            c.step(t0 + b.stage_deadline, Event::Owed(true)),
+            Action::Run(Stage::SwapChainReset)
+        );
     }
 
     #[test]
