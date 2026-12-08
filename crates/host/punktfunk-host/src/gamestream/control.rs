@@ -1089,7 +1089,8 @@ fn on_receive(
 
 /// Apply a loss-recovery request to what the video thread drains: `rfi_range`,
 /// `force_idr`, the loss counters. An RFI or keyframe ask also pokes the video thread's
-/// wait, so the ask goes out this tick instead of at the next frame.
+/// wait, which then ends unless a tick carried an ask less than a poke window ago
+/// (`send_pacing::ASK_EVERY`).
 fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
     match msg {
         ControlMsg::InvalidateFrames(first, last) => {

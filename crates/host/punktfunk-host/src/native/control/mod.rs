@@ -1087,7 +1087,8 @@ async fn offer_edge(
 /// wait for room outlasts both. Longer, and the session is gone anyway.
 const MUST_ARRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Fire the stream loop's capture poke, so a recovery ask goes out this tick, not the next.
+/// Fire the stream loop's capture poke, so a recovery ask ends the tick's wait, unless a tick
+/// carried an ask less than a poke window ago (`send_pacing::ASK_EVERY`).
 fn poke_capture(poke: &super::wiring::ArrivalPoke) {
     let poke = poke.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(poke) = poke {

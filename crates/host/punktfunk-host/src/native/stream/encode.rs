@@ -974,7 +974,12 @@ impl StreamState {
                 }
             };
             let owed = self.au_owed();
-            waited = gate.resume(&mut *self.live.capturer, &self.pace, &mut self.next, owed);
+            waited = gate.resume(
+                &mut *self.live.capturer,
+                &mut self.pace,
+                &mut self.next,
+                owed,
+            );
         }
         Ok(Flow::Next)
     }
