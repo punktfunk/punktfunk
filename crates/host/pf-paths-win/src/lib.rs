@@ -1,4 +1,5 @@
-//! Windows file-owner and DACL checks, asked before a directory or secret is trusted.
+//! Windows file and kernel-object owner and DACL checks, asked before a directory, secret or
+//! named object is trusted.
 //!
 //! `%ProgramData%` grants Users add-subdirectory + CREATOR OWNER, so anything created there
 //! before the first elevated run belongs to whoever created it. These readers answer who owns
@@ -439,8 +440,8 @@ fn win32_io(e: windows::core::Error) -> std::io::Error {
     }
 }
 
-/// A path's security descriptor. `owner` and `dacl` point into `sd`, the one block
-/// GetNamedSecurityInfoW allocates, which Drop frees.
+/// A path's or kernel object's security descriptor. `owner` and `dacl` point into `sd`, the one
+/// block GetNamedSecurityInfoW or GetSecurityInfo allocates, which Drop frees.
 struct SecurityInfo {
     sd: windows::Win32::Security::PSECURITY_DESCRIPTOR,
     owner: windows::Win32::Security::PSID,
@@ -489,6 +490,35 @@ impl SecurityInfo {
         }
         .ok()
         .map_err(|e| other(format!("GetNamedSecurityInfoW({label}): {e}")))?;
+        Ok(info)
+    }
+
+    /// The owner of the kernel object behind `handle`, which needs `READ_CONTROL`.
+    fn of_object(handle: windows::Win32::Foundation::HANDLE) -> Result<Self> {
+        use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows::Win32::Security::OWNER_SECURITY_INFORMATION;
+
+        let mut info = SecurityInfo {
+            sd: Default::default(),
+            owner: Default::default(),
+            dacl: std::ptr::null_mut(),
+        };
+        // SAFETY: the caller's handle is live for the call; the out-params are fields of `info`,
+        // whose Drop frees the returned descriptor that `owner` points into.
+        unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(&raw mut info.owner),
+                None,
+                None,
+                None,
+                Some(&raw mut info.sd),
+            )
+        }
+        .ok()
+        .map_err(|e| other(format!("GetSecurityInfo(owner): {e}")))?;
         Ok(info)
     }
 
@@ -626,6 +656,15 @@ fn privileged_sids() -> Result<Vec<Vec<u8>>> {
 pub fn is_admin_owned(path: &Path) -> Option<bool> {
     let info = SecurityInfo::read(path, false).ok()?;
     info.owner_in(&privileged_sids().ok()?)
+}
+
+/// Whether SYSTEM, Administrators or TrustedInstaller own the kernel object behind `handle`.
+/// An owner that can't be read counts as not. The handle needs `READ_CONTROL`.
+pub fn object_is_admin_owned(handle: windows::Win32::Foundation::HANDLE) -> bool {
+    let Ok(info) = SecurityInfo::of_object(handle) else {
+        return false;
+    };
+    privileged_sids().is_ok_and(|sids| info.owner_in(&sids) == Some(true))
 }
 
 /// SID of the account this process runs as, as plain bytes.
