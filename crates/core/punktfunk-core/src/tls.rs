@@ -138,19 +138,20 @@ const PLANE_ALGS: [&dyn rustls::pki_types::SignatureVerificationAlgorithm; 3] = 
     webpki::aws_lc_rs::ML_DSA_87,
 ];
 
-/// Check `sig` over `msg` with the key in `cert_der`, in that key's algorithm, and return the
-/// certificate's fingerprint ([`cert_fingerprint`]). An ECDSA signature is ASN.1 DER.
+/// Check `sig` over `msg` with the key in `cert_der`, in that key's algorithm if `algs` holds
+/// it, and return the certificate's fingerprint ([`cert_fingerprint`]). An ECDSA signature is
+/// ASN.1 DER.
 fn verify_by_certificate(
     cert_der: &[u8],
     msg: &[u8],
     sig: &[u8],
+    algs: &[&dyn rustls::pki_types::SignatureVerificationAlgorithm],
 ) -> Result<[u8; 32], rustls::Error> {
     use rustls::{CertificateError, Error};
     let der = rustls::pki_types::CertificateDer::from(cert_der);
     let cert = webpki::EndEntityCert::try_from(&der)
         .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
-    PLANE_ALGS
-        .iter()
+    algs.iter()
         .any(|alg| cert.verify_signature(*alg, msg, sig).is_ok())
         .then(|| cert_fingerprint(cert_der))
         .ok_or(Error::InvalidCertificate(CertificateError::BadSignature))
@@ -169,7 +170,7 @@ pub fn verify_plane_attestation(
     cert_der: &[u8],
 ) -> Result<[u8; 32], rustls::Error> {
     let msg = format!("{PLANE_ATTESTATION_CONTEXT}{cert_hash_hex}");
-    verify_by_certificate(cert_der, msg.as_bytes(), sig)
+    verify_by_certificate(cert_der, msg.as_bytes(), sig, &PLANE_ALGS)
 }
 
 /// What a rollover statement signs: [`PLANE_ROLLOVER_CONTEXT`], then the fingerprints of the
@@ -194,7 +195,42 @@ pub fn verify_plane_rollover(
     mldsa_fp: &[u8; 32],
 ) -> Result<[u8; 32], rustls::Error> {
     let msg = plane_rollover_message(browser_fp, mldsa_fp);
-    verify_by_certificate(host_cert_der, &msg, sig)
+    verify_by_certificate(host_cert_der, &msg, sig, &PLANE_ALGS)
+}
+
+/// Domain separation for a device's ML-DSA-87 statement that it is the device named by a P-256
+/// certificate ([`verify_device_rollover`]).
+pub const DEVICE_ROLLOVER_CONTEXT: &str = "punktfunk-device-pin-v1:";
+
+/// What a device's rollover statement signs: [`DEVICE_ROLLOVER_CONTEXT`], then the fingerprint
+/// of the device's P-256 certificate, which names it, as 64 lowercase hex characters.
+pub fn device_rollover_message(name: &[u8; 32]) -> Vec<u8> {
+    let hex = name.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!("{DEVICE_ROLLOVER_CONTEXT}{hex}").into_bytes()
+}
+
+/// The device's ML-DSA-87 certificate (DER) and its signature over
+/// [`device_rollover_message`] of `name`. `None` when `pq` (certificate and key PEM) is no
+/// ML-DSA-87 identity.
+pub fn sign_device_rollover(pq: (&str, &str), name: &[u8; 32]) -> Option<(Vec<u8>, Vec<u8>)> {
+    use rustls::pki_types::{pem::PemObject as _, CertificateDer, PrivateKeyDer};
+    let cert = CertificateDer::from_pem_slice(pq.0.as_bytes()).ok()?;
+    let key = PrivateKeyDer::from_pem_slice(pq.1.as_bytes()).ok()?;
+    let key = peer_provider().key_provider.load_private_key(key).ok()?;
+    let signer = key.choose_scheme(&[rustls::SignatureScheme::ML_DSA_87])?;
+    let sig = signer.sign(&device_rollover_message(name)).ok()?;
+    Some((cert.to_vec(), sig))
+}
+
+/// Check that the ML-DSA-87 key in `cert_der` signed the statement naming the device `name`,
+/// and return its certificate's fingerprint: the pin the device offers.
+pub fn verify_device_rollover(
+    cert_der: &[u8],
+    sig: &[u8],
+    name: &[u8; 32],
+) -> Result<[u8; 32], rustls::Error> {
+    let msg = device_rollover_message(name);
+    verify_by_certificate(cert_der, &msg, sig, &[webpki::aws_lc_rs::ML_DSA_87])
 }
 
 /// Fingerprint-pinning verifier. `pin = Some(sha256)` rejects a leaf that does
@@ -424,5 +460,35 @@ mod tests {
             .sign(format!("{PLANE_ATTESTATION_CONTEXT}{fps}").as_bytes())
             .unwrap();
         assert!(verify_plane_rollover(&attested, &host, &browser, &mldsa).is_err());
+    }
+
+    /// A device's statement names the device. Another name, another key, a P-256 key, or a
+    /// plane statement by the same key proves nothing.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_device_rollover_proof_binds_the_name() {
+        use rcgen::SigningKey as _;
+        let pq = crate::quic::endpoint::generate_identity_mldsa87().unwrap();
+        let name = [5u8; 32];
+        let (cert, sig) = sign_device_rollover((&pq.0, &pq.1), &name).unwrap();
+        assert_eq!(
+            verify_device_rollover(&cert, &sig, &name).unwrap(),
+            cert_fingerprint(&cert)
+        );
+        assert!(verify_device_rollover(&cert, &sig, &[6; 32]).is_err());
+        let other = crate::quic::endpoint::generate_identity_mldsa87().unwrap();
+        let (other_cert, _) = sign_device_rollover((&other.0, &other.1), &name).unwrap();
+        assert!(verify_device_rollover(&other_cert, &sig, &name).is_err());
+        let (p256, key) = signer(&rcgen::PKCS_ECDSA_P256_SHA256);
+        let p256_sig = key.sign(&device_rollover_message(&name)).unwrap();
+        assert!(verify_device_rollover(&p256, &p256_sig, &name).is_err());
+        let plane = plane_rollover_message(&name, &[0; 32]);
+        let (plane_cert, plane_sig) = {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_87).unwrap();
+            let params = rcgen::CertificateParams::new(vec!["punktfunk".into()]).unwrap();
+            let der = params.self_signed(&key).unwrap().der().to_vec();
+            (der, key.sign(&plane).unwrap())
+        };
+        assert!(verify_device_rollover(&plane_cert, &plane_sig, &name).is_err());
     }
 }

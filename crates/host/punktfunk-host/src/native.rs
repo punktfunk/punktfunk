@@ -575,8 +575,10 @@ async fn serve_connection(
         at.done.notify_one();
     }
     let peer = conn.remote_address();
-    // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too.
-    if host.np.refuses(presented_key(&conn)) {
+    // Before the wire is looked at: a `pkf1` pairing would bind a P-256 certificate too. This
+    // also covers the management lane this connection may carry.
+    let presented = endpoint::peer_fingerprint(&conn).is_some();
+    if presented && host.np.refuses_cert(presented_key(&conn)) {
         let reason = punktfunk_core::reject::RejectReason::WireVersionMismatch;
         conn.close(reason.close_code().into(), reason.to_string().as_bytes());
         tracing::info!(%peer, "P-256 client certificate refused — the app needs an update");
@@ -1145,7 +1147,7 @@ async fn serve_session(
             // another lost its own key and pairs again. One that offers none is an older build.
             if let Some(retired) = conn.presented_fingerprint().filter(|_| fp.is_none()) {
                 use punktfunk_core::reject::RejectReason;
-                let reason = match first.rollover {
+                let reason = match first.rollover.as_ref().map(|o| o.pin) {
                     Some(pin) if np.pinned_to(&retired, &pin) => {
                         rollover(&conn, &mut send, &host_pq).await;
                         RejectReason::WireVersionMismatch
@@ -1513,16 +1515,20 @@ struct Admitted {
 
 /// The host's ML-DSA-87 fingerprint when it now holds the pin `first` offers for this device:
 /// the answer `ServerHello`, `Redirect` or `Rollover` carries. Only a paired device that
-/// presented its record's name as a certificate is heard: a browser's key moves by its token.
+/// presented its record's name as a certificate is heard, and only with the offered key's
+/// signature naming it. A browser's key moves by its token.
 fn hold_offered_pin(
     np: &NativePairing,
     host_pq: &[u8; 32],
     conn: &link::SessionLink,
     first: &ClientHello,
 ) -> Option<[u8; 32]> {
-    let pin = first.rollover.filter(|_| !conn.is_web())?;
+    let offer = first.rollover.as_ref().filter(|_| !conn.is_web())?;
     let name = conn.peer_fingerprint()?;
-    let heard = conn.presented_fingerprint() == Some(name) && np.hold_pin(&name, &pin);
+    let proven = punktfunk_core::tls::verify_device_rollover(&offer.cert, &offer.sig, &name)
+        .is_ok_and(|pin| pin == offer.pin);
+    let heard =
+        proven && conn.presented_fingerprint() == Some(name) && np.hold_pin(&name, &offer.pin);
     if !heard {
         tracing::debug!(device = %hex::encode(name), "offered ML-DSA-87 pin not held");
     }

@@ -40,10 +40,12 @@ its ML-DSA-87 certificate. Every record about that host or device is keyed by it
 pin moves: a host's or a device's to its ML-DSA-87 certificate, a browser's to its P-384 or
 ML-DSA-87 key.
 
-**Rollover**: a pin moving. A device's P-256 dial or pairing offers its ML-DSA-87 fingerprint;
-the host holds it as the record's **next pin**, pending, and answers with its own. The device
-then dials on both ML-DSA-87 certificates, within the same connect or pairing, and that
-handshake makes the pins **confirmed**. From then the device's P-256 certificate is
+**Rollover**: a pin moving. A device's P-256 dial to the box offers its ML-DSA-87 certificate,
+signed by that key over the device's P-256 fingerprint; the host holds it as the record's
+**next pin**, pending, and answers with its own. A pairing holds nothing: the host answers
+with its pin, and the device offers on an access-only dial. The device then dials on both
+ML-DSA-87 certificates, within the same connect or pairing, and that handshake makes the
+pins **confirmed**. From then the device's P-256 certificate is
 **retired**: it admits nothing. A retired certificate that offers the record's pin is told
 to dial on it; one that offers another is told to pair again. A browser offers its next key
 over a token exchange its current key signs. A pairing that shows a record's pin pairs that record again.

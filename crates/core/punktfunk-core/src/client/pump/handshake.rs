@@ -4,8 +4,9 @@
 //! answers no `pkf2` is the wire-version rejection. A host may answer with a `Redirect`
 //! instead: the session runs on another host of the same box, and the dial repeats there, once.
 //! A profile unlock rides the first dial only, right after its `ClientHello`. A client that
-//! holds a host's ML-DSA-87 pin dials it on ML-DSA-87; until then its P-256 dials offer one,
-//! and a dial of its own shows the host the ML-DSA-87 certificate as soon as the host answers.
+//! holds a host's ML-DSA-87 pin dials it on ML-DSA-87; until then its P-256 dials to the box
+//! offer one with proof, and a dial of its own shows the host the ML-DSA-87 certificate as soon
+//! as the host answers. Only a dial that offered takes an answer.
 
 use super::*;
 use crate::client::PqPin;
@@ -158,7 +159,8 @@ pub(super) async fn connect_and_handshake(
         let on_box_pq = certs.pq && !redirected;
         let unconfirmed = moved || matches!(held, Some(PqPin::Pending(_)));
         carried.reached = false;
-        let dialed = match dial(args, (&host, port), certs, deadline, &mut carried).await {
+        let at = (host.as_str(), port);
+        let dialed = match dial(args, at, certs, redirected, deadline, &mut carried).await {
             Err(e)
                 if on_box_pq
                     && !fell_back
@@ -299,11 +301,13 @@ fn follow(
 /// One connection's handshake. The unlock is taken once the host answers, follows the
 /// `ClientHello`, which announces it, and is wiped when the dial ends; a dial the host sends
 /// to ML-DSA-87 hands it on. An unlock without a pin is `InvalidArg` before anything is
-/// dialed. A P-256 dial offers the ML-DSA-87 identity.
+/// dialed. A P-256 dial to the box offers the ML-DSA-87 identity; a `redirected` one
+/// reaches a seat, which holds nothing, so it neither offers nor takes an answer.
 async fn dial(
     args: &WorkerArgs,
     (host, port): (&str, u16),
     certs: Certs,
+    redirected: bool,
     deadline: tokio::time::Instant,
     carried: &mut Carried,
 ) -> Result<Dialed> {
@@ -322,8 +326,14 @@ async fn dial(
         .or(p.identity.as_ref())
         .map(|(c, k)| (c.as_str(), k.as_str()));
     // A P-256 dial that presents this client's name offers its ML-DSA-87 certificate.
-    let offer = p.pq.as_ref().filter(|_| !certs.pq && p.identity.is_some());
-    let offer = offer.and_then(|t| endpoint::fingerprint_of_pem(&t.identity.0).ok());
+    let offering = !certs.pq && !redirected;
+    let offer = match (&p.pq, &p.identity) {
+        (Some(t), Some(id)) if offering => {
+            let pq = (t.identity.0.as_str(), t.identity.1.as_str());
+            crate::client::pairing::rollover_offer(pq, &id.0)
+        }
+        _ => None,
+    };
     let io_err = |e: endpoint::anyhow_result::Error| {
         PunktfunkError::Io(std::io::Error::other(e.to_string()))
     };
@@ -436,7 +446,7 @@ async fn dial(
         let mut recv = CtlRecv::new(recv);
 
         let hello = ClientHello {
-            rollover: offer,
+            rollover: offer.clone(),
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,
@@ -501,7 +511,8 @@ async fn dial(
             view: p.view,
             screen_wish: p.screen_wish.clone(),
             display_mm: p.display_mm,
-        };
+        }
+        .within_cap();
         v2io::send(&mut send, &hello).await?;
         if let Some(unlock) = &unlock {
             // quinn's send buffer holds an unwiped copy until the host acks it; wiping that
@@ -516,7 +527,13 @@ async fn dial(
             let (ty, body) = recv.read_frame().await?;
             match ty {
                 ServerHello::TYPE => break ServerHello::from_body(&body)?,
-                Redirect::TYPE => return Ok(Step::Redirected(Redirect::from_body(&body)?)),
+                Redirect::TYPE => {
+                    let mut to = Redirect::from_body(&body)?;
+                    if offer.is_none() {
+                        to.rollover.clear();
+                    }
+                    return Ok(Step::Redirected(to));
+                }
                 // Only a hello that offered a pin is answered with the host's.
                 Rollover::TYPE if offer.is_some() => {
                     return Ok(Step::Moved(Rollover::from_body(&body)?.pin));
@@ -532,7 +549,8 @@ async fn dial(
         };
         // The host admitted this dial and holds the offered pin: show it the ML-DSA-87
         // certificate now, beside the rest of the handshake.
-        if let Some(host_pq) = server.rollover {
+        let answered = server.rollover.filter(|_| offer.is_some());
+        if let Some(host_pq) = answered {
             *confirming = confirm_beside(p, host_pq);
         }
         let welcome = server.welcome;
@@ -628,7 +646,7 @@ async fn dial(
             Negotiated {
                 welcome,
                 host_fingerprint: fingerprint,
-                pq_pin: server.rollover.map(PqPin::Pending),
+                pq_pin: answered.map(PqPin::Pending),
                 clock_offset_ns,
                 clock_rtt_ns,
                 profile: server.profile.clone(),
@@ -975,6 +993,69 @@ mod tests {
                 assert_eq!(said, "Wrong password. Try again.");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The box's dial offers the ML-DSA-87 certificate with a proof that names this device; the
+    /// dial a `Redirect` sends offers nothing, and a seat's `Rollover` moves nothing.
+    #[test]
+    fn a_redirected_dial_offers_nothing_and_takes_no_answer() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let ([door, seat], pin) = one_box();
+        let door_port = door.local_addr().unwrap().port();
+        let seat_port = seat.local_addr().unwrap().port();
+        let p256 = endpoint::generate_identity().unwrap();
+        let pq = endpoint::generate_identity_mldsa87().unwrap();
+        let name = endpoint::fingerprint_of_pem(&p256.0).unwrap();
+        let door_side = rt.spawn(async move {
+            let (conn, mut tx, _r, h) = hello(&door).await;
+            let to = Redirect {
+                port: seat_port,
+                ..Redirect::default()
+            };
+            crate::quic::v2::io::send(&mut tx, &to).await.unwrap();
+            conn.closed().await;
+            h.rollover
+        });
+        let seat_side = rt.spawn(async move {
+            let (conn, mut tx, _r, h) = hello(&seat).await;
+            let rollover = Rollover { pin: [9; 32] };
+            crate::quic::v2::io::send(&mut tx, &rollover).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let locked = crate::reject::PROFILE_LOCKED_CLOSE_CODE;
+            conn.close(locked.into(), b"locked");
+            let _ = tokio::time::timeout(Duration::from_secs(1), seat.wait_idle()).await;
+            h.rollover
+        });
+
+        let params = ConnectParams {
+            pin: Some(pin),
+            identity: Some(p256.clone()),
+            pq: Some(crate::client::PqTrust {
+                identity: pq.clone(),
+                host_pin: None,
+            }),
+            ..ConnectParams::new("127.0.0.1", door_port, mode(), Duration::from_secs(5))
+        };
+        let got = crate::client::NativeClient::connect(params).map(|_| ());
+        let five = Duration::from_secs(5);
+        let offer = rt.block_on(tokio::time::timeout(five, door_side));
+        let offer = offer.unwrap().unwrap().expect("the box's dial offers");
+        let proven = crate::tls::verify_device_rollover(&offer.cert, &offer.sig, &name);
+        assert_eq!(proven.ok(), Some(offer.pin));
+        assert_eq!(offer.pin, endpoint::fingerprint_of_pem(&pq.0).unwrap());
+        let seat_got = rt.block_on(tokio::time::timeout(five, seat_side));
+        assert_eq!(
+            seat_got.unwrap().unwrap(),
+            None,
+            "the redirected dial offered"
+        );
+        match got {
+            Err(PunktfunkError::Rejected(r, _)) => {
+                assert_eq!(r, crate::reject::RejectReason::ProfileLocked)
+            }
+            other => panic!("the seat's Rollover moved the dial: {other:?}"),
         }
     }
 

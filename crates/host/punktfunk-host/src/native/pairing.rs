@@ -74,8 +74,9 @@ where
 #[derive(Clone, Copy)]
 pub(crate) enum Tells<'a> {
     Nothing,
-    /// The host's ML-DSA-87 fingerprint, once the host holds the pin the device offered:
-    /// [`PairRequest::rollover`]. The device's next dial moves it.
+    /// The host's ML-DSA-87 fingerprint, to a device that offered a pin:
+    /// [`PairRequest::rollover`]. Pairing holds no pin; the device offers it again, with proof,
+    /// on an access-only dial ([`PairResult::prove`]).
     Pin(&'a [u8; 32]),
     /// The host's name, to a device that paired on ML-DSA-87 and saw no certificate that
     /// names the host.
@@ -160,17 +161,15 @@ where
     if !verified {
         tracing::warn!(name = %name, "pairing rejected (wrong PIN) — fingerprint not stored");
     }
-    // The record is the device's, so its offered pin is held like one a session offers.
-    let offered = req.rollover.filter(|_| ok);
-    let held = offered.is_some_and(|pin| np.hold_pin(&client_fp, &pin));
     let result = PairResult {
         ok,
-        rollover: match tells {
-            Tells::Pin(host_pq) if held => Some(*host_pq),
-            _ => None,
-        },
+        rollover: None,
         name: match tells {
             Tells::Name(name) if ok => Some(*name),
+            _ => None,
+        },
+        prove: match tells {
+            Tells::Pin(host_pq) if ok && req.rollover.is_some() => Some(*host_pq),
             _ => None,
         },
     };

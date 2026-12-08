@@ -213,6 +213,14 @@ impl NativePairing {
             && self.refuse_p256.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether this host refuses a device's client certificate whose key is `alg`: with
+    /// [`REFUSE_P256`] on, every key but ML-DSA-87, `None` (a type of no device key) included.
+    /// The caller asks only when a certificate was presented.
+    pub fn refuses_cert(&self, alg: Option<crate::https::KeyAlgorithm>) -> bool {
+        alg != Some(crate::https::KeyAlgorithm::MlDsa87)
+            && self.refuse_p256.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Refuse P-256 as 1.0.0 will.
     #[cfg(test)]
     pub fn refuse_p256(&self) {
@@ -844,8 +852,8 @@ impl NativePairing {
     }
 
     /// Hold `pin` as the next pin of the device that just proved `proven`
-    /// ([`store::TrustStore::hold_pin`]). A failed save is logged and reads `false`: the device
-    /// offers again on its next dial.
+    /// ([`store::TrustStore::hold_pin`]). The caller holds proof that the device owns `pin`'s
+    /// key. A failed save is logged and reads `false`: the device offers again on its next dial.
     pub fn hold_pin(&self, proven: &[u8; 32], pin: &[u8; 32]) -> bool {
         self.store
             .hold_pin(&hex::encode(proven), &hex::encode(pin))
@@ -941,6 +949,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("paired.json");
         (dir, path)
+    }
+
+    /// With P-256 refused, a device certificate passes only on ML-DSA-87; before, all pass.
+    /// The browser floor ([`NativePairing::refuses`]) still lets P-384 through.
+    #[test]
+    fn a_device_certificate_passes_only_on_ml_dsa_87_once_p256_is_refused() {
+        use crate::https::KeyAlgorithm::{MlDsa87, P256, P384};
+        let (_temp, p) = temp();
+        let np = NativePairing::load_with(Some(p), None, false).unwrap();
+        let keys = [Some(P256), Some(P384), Some(MlDsa87), None];
+        assert!(keys.iter().all(|&k| !np.refuses_cert(k)));
+        np.refuse_p256();
+        let refused: Vec<bool> = keys.iter().map(|&k| np.refuses_cert(k)).collect();
+        assert_eq!(refused, [true, true, false, true]);
+        assert!(!np.refuses(Some(P384)));
     }
 
     #[test]
