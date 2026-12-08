@@ -1026,6 +1026,86 @@ pub fn decode<M: V2Message>(ty: u64, body: &[u8]) -> Result<M> {
     M::from_body(body)
 }
 
+/// Hands `$m!` the type of every message a [`reg::FRAMES`] entry names, as paths. The input
+/// event has its own decoder and the retired phase report has no reader, so neither is listed.
+/// A frame type with no message here fails the core build.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! typed_v2_messages {
+    ($m:ident) => {
+        $m!(
+            $crate::quic::v2::hello::ClientHello,
+            $crate::quic::v2::hello::ServerHello,
+            $crate::quic::v2::hello::Ready,
+            $crate::quic::v2::msg::Pending,
+            $crate::quic::v2::msg::Redirect,
+            $crate::quic::Refused,
+            $crate::quic::v2::msg::ProfileUnlock,
+            $crate::quic::v2::msg::Rollover,
+            $crate::quic::PairRequest,
+            $crate::quic::PairChallenge,
+            $crate::quic::PairProof,
+            $crate::quic::PairResult,
+            $crate::quic::AuthChallenge,
+            $crate::quic::AuthResponse,
+            $crate::quic::Reconfigure,
+            $crate::quic::Reconfigured,
+            $crate::quic::v2::msg::StreamConfig,
+            $crate::quic::v2::msg::AudioConfig,
+            $crate::quic::SetBitrate,
+            $crate::quic::BitrateChanged,
+            $crate::quic::PipelineGap,
+            $crate::quic::v2::msg::ScreenLayout,
+            $crate::quic::v2::msg::Screens,
+            $crate::quic::ProbeShaped,
+            $crate::quic::ProbeResult,
+            $crate::quic::CursorShape,
+            $crate::quic::CursorRenderMode,
+            $crate::quic::AccessUpdate,
+            $crate::quic::AudioState,
+            $crate::quic::LaunchOutcome,
+            $crate::quic::PadSlots,
+            $crate::quic::ShardPayloadChanged,
+            $crate::quic::ShardPayloadAck,
+            $crate::quic::ClockProbe,
+            $crate::quic::ClockEcho,
+            $crate::quic::ClipControl,
+            $crate::quic::ClipState,
+            $crate::quic::ClipOffer,
+            $crate::quic::ClipFetch,
+            $crate::quic::ClipFetchHdr,
+            $crate::quic::PadIdentity,
+            $crate::quic::PadFeature,
+        );
+    };
+}
+
+macro_rules! typed {
+    ($($t:ty),* $(,)?) => {
+        const TYPED: &[u64] = &[$(<$t as V2Message>::TYPE),*];
+    };
+}
+crate::typed_v2_messages!(typed);
+
+// A frame type in reg::FRAMES fails this build until typed_v2_messages! names its message.
+const _: () = {
+    let mut i = 0;
+    while i < reg::FRAMES.len() {
+        let ty = reg::FRAMES[i].1;
+        let mut known = ty == reg::MSG_INPUT_EVENT || ty == reg::MSG_PHASE_REPORT;
+        let mut j = 0;
+        while j < TYPED.len() {
+            known |= TYPED[j] == ty;
+            j += 1;
+        }
+        assert!(
+            known,
+            "a frame type in reg::FRAMES has no message in typed_v2_messages!"
+        );
+        i += 1;
+    }
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
