@@ -32,10 +32,15 @@ pub(crate) fn session_sid() -> Option<String> {
 /// `ProfileList`, which only an administrator writes. Never `Volatile Environment\USERPROFILE`:
 /// the user writes that. `None` with nobody signed in, or for a folder off the local disks.
 pub(crate) fn session_profile() -> Option<std::path::PathBuf> {
+    session_account().map(|(_, profile)| profile)
+}
+
+/// [`session_sid`] and that account's [`session_profile`], from one lookup of the SID.
+pub(crate) fn session_account() -> Option<(String, std::path::PathBuf)> {
     let sid = session_sid()?;
     let key = format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
     let profile = std::path::PathBuf::from(read_sz(HKEY_LOCAL_MACHINE, &key, "ProfileImagePath")?);
-    crate::library::on_local_disk(&profile).then_some(profile)
+    crate::library::on_local_disk(&profile).then_some((sid, profile))
 }
 
 /// The user SID of `token`, which must grant `TOKEN_QUERY`, as `S-1-…`.
