@@ -308,16 +308,14 @@ fn grant_store() {
     grant_store_on(&store_state_dir());
 }
 
-/// `dir` grants [`STORE_SID`] Modify, inherited by everything in it. icacls sets the folder's
-/// ACE before it walks the files under it, so a walk that ran to its end leaves
-/// `.store-granted`. A walk that a host exit cut short leaves no mark and runs again. A file in
-/// `app` that a player closed to SYSTEM keeps its own ACL, and that only warns. Once both hold
-/// this is one descriptor read and one stat.
+/// `dir` grants [`STORE_SID`] Modify, inherited by everything in it
+/// (`registry_ace::grant_folder`). Windows writes the folder's ACE, then carries it down to the
+/// files under it, so a grant that ran to its end leaves `.store-granted`. One that a host exit
+/// cut short leaves no mark and runs again. A file in `app` that a player closed to SYSTEM keeps
+/// its own ACL, and that only warns. Once both hold this is one descriptor read and one stat.
 #[cfg(windows)]
 fn grant_store_on(dir: &Path) {
     use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
-    /// `(M)` as icacls writes it.
-    const MODIFY: u32 = 0x0013_01BF;
     let done = dir.join(".store-granted");
     let held = || {
         crate::windows::registry_ace::rights(&dir.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
@@ -329,19 +327,24 @@ fn grant_store_on(dir: &Path) {
     if let Err(error) = std::fs::create_dir_all(dir) {
         return tracing::warn!(%error, dir = %dir.display(), "emulator store folder not created");
     }
-    let grant = format!("*{STORE_SID}:(OI)(CI)M");
-    let walk = std::process::Command::new(pf_paths::system32("icacls.exe"))
-        .arg(dir)
-        .args(["/grant", &grant, "/C", "/Q"])
-        .output();
-    if let Ok(Err(error)) = walk.as_ref().map(|_| std::fs::write(&done, b"")) {
-        tracing::warn!(%error, "emulator store grant mark not written");
-    }
-    if !walk.is_ok_and(|out| out.status.success()) {
-        let landed = held();
-        tracing::warn!(dir = %dir.display(), landed, "emulator store grant did not finish");
+    let walk =
+        crate::windows::registry_ace::grant_folder(&dir.to_string_lossy(), STORE_SID, MODIFY);
+    match walk {
+        Ok(()) => {
+            if let Err(error) = std::fs::write(&done, b"") {
+                tracing::warn!(%error, "emulator store grant mark not written");
+            }
+        }
+        Err(error) => {
+            let landed = held();
+            tracing::warn!(error = %format!("{error:#}"), dir = %dir.display(), landed, "emulator store grant did not finish");
+        }
     }
 }
+
+/// Modify (`(M)`): read, write, execute and delete.
+#[cfg(windows)]
+const MODIFY: u32 = 0x0013_01BF;
 
 /// hermir's HTTP on this host's own token ([`crate::interactive::as_host`]): a thread
 /// [`as_store`] restricted can't check TLS against the machine's trust store. A download lands
@@ -1891,17 +1894,12 @@ pub fn install_content(
 /// Lets a writer's restricted thread read the host's copy folder `dir` and what is made in it
 /// later. Elsewhere there is nothing to grant.
 pub(crate) fn let_store_read(dir: &Path) -> std::io::Result<()> {
+    /// Read and execute (`(RX)`).
     #[cfg(windows)]
-    {
-        let grant = format!("*{STORE_SID}:(OI)(CI)RX");
-        let out = std::process::Command::new(pf_paths::system32("icacls.exe"))
-            .arg(dir)
-            .args(["/grant", &grant, "/Q"])
-            .output()?;
-        if !out.status.success() {
-            return Err(std::io::Error::other("icacls refused the read grant"));
-        }
-    }
+    const READ_EXECUTE: u32 = 0x0012_00A9;
+    #[cfg(windows)]
+    crate::windows::registry_ace::grant_folder(&dir.to_string_lossy(), STORE_SID, READ_EXECUTE)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
     let _ = dir;
     Ok(())
 }
@@ -2762,8 +2760,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A save thread writes its call's work folder and not a folder only the store may write.
-    /// The work folder's ACL names SYSTEM, so the test needs an elevated shell.
+    /// The store's grant lands on a folder and on a file already in it, though no account
+    /// owns [`STORE_SID`].
+    #[cfg(windows)]
+    #[test]
+    fn the_store_grant_reaches_a_folder_and_what_is_in_it() {
+        use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("save.srm");
+        std::fs::write(&file, b"x").unwrap();
+        grant_store_on(dir.path());
+        let rights = |p: &Path| {
+            crate::windows::registry_ace::rights(&p.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
+                .unwrap()
+        };
+        assert_eq!(rights(dir.path()) & MODIFY, MODIFY);
+        assert_eq!(rights(&file) & MODIFY, MODIFY);
+        assert!(dir.path().join(".store-granted").is_file());
+    }
+
+    /// A save thread writes its call's work folder, and an export into the `out` folder the host
+    /// made there, and not a folder only the store may write. The work folder's ACL names SYSTEM,
+    /// so the test needs an elevated shell.
     #[cfg(windows)]
     #[test]
     #[ignore = "needs an elevated shell"]
@@ -2773,13 +2791,17 @@ mod tests {
         let prefix = base.path().join("prefix");
         let store = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{STORE_SID})");
         pf_paths_win::create_dir_with(&prefix, &store).unwrap();
+        let out = work.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
         let sids = [USERS, AUTHENTICATED_USERS, work.sid.as_str()];
-        let (own, store) = crate::interactive::as_restricted(&sids, || {
+        let (own, tar, store) = crate::interactive::as_restricted(&sids, || {
             let write = |p: PathBuf| std::fs::write(p, b"x");
-            (write(work.path().join("x")), write(prefix.join("x")))
+            let tar = std::fs::write(out.join("unit.tar"), vec![0u8; 2 << 20]);
+            (write(work.path().join("x")), tar, write(prefix.join("x")))
         })
         .unwrap();
         own.unwrap();
+        tar.unwrap();
         assert!(store.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
     }
 
