@@ -282,11 +282,11 @@ macro_rules! v2_message {
 }
 
 v2_message!(PairRequest = reg::MSG_PAIR_REQUEST,
-    { 1 => name, 2 => spake_a, 3 => device_key, 4 => rollover },
+    { 1 => name, 2 => spake_a, 3 => device_key, 4 => rollover, 5 => device_sig },
     check |m| m.name.len() <= HELLO_NAME_MAX);
 v2_message!(PairChallenge = reg::MSG_PAIR_CHALLENGE, { 1 => spake_b, 2 => confirm });
 v2_message!(PairProof = reg::MSG_PAIR_PROOF, { 1 => confirm });
-v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok, 2 => rollover, 3 => name });
+v2_message!(PairResult = reg::MSG_PAIR_RESULT, { 1 => ok, 2 => rollover, 3 => name, 4 => prove });
 v2_message!(AuthChallenge = reg::MSG_AUTH_CHALLENGE, { 1 => nonce });
 v2_message!(AuthResponse = reg::MSG_AUTH_RESPONSE, { 1 => device_key, 2 => signature });
 v2_message!(Refused = reg::MSG_REFUSED,
@@ -1026,6 +1026,86 @@ pub fn decode<M: V2Message>(ty: u64, body: &[u8]) -> Result<M> {
     M::from_body(body)
 }
 
+/// Hands `$m!` the type of every message a [`reg::FRAMES`] entry names, as paths. The input
+/// event has its own decoder and the retired phase report has no reader, so neither is listed.
+/// A frame type with no message here fails the core build.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! typed_v2_messages {
+    ($m:ident) => {
+        $m!(
+            $crate::quic::v2::hello::ClientHello,
+            $crate::quic::v2::hello::ServerHello,
+            $crate::quic::v2::hello::Ready,
+            $crate::quic::v2::msg::Pending,
+            $crate::quic::v2::msg::Redirect,
+            $crate::quic::Refused,
+            $crate::quic::v2::msg::ProfileUnlock,
+            $crate::quic::v2::msg::Rollover,
+            $crate::quic::PairRequest,
+            $crate::quic::PairChallenge,
+            $crate::quic::PairProof,
+            $crate::quic::PairResult,
+            $crate::quic::AuthChallenge,
+            $crate::quic::AuthResponse,
+            $crate::quic::Reconfigure,
+            $crate::quic::Reconfigured,
+            $crate::quic::v2::msg::StreamConfig,
+            $crate::quic::v2::msg::AudioConfig,
+            $crate::quic::SetBitrate,
+            $crate::quic::BitrateChanged,
+            $crate::quic::PipelineGap,
+            $crate::quic::v2::msg::ScreenLayout,
+            $crate::quic::v2::msg::Screens,
+            $crate::quic::ProbeShaped,
+            $crate::quic::ProbeResult,
+            $crate::quic::CursorShape,
+            $crate::quic::CursorRenderMode,
+            $crate::quic::AccessUpdate,
+            $crate::quic::AudioState,
+            $crate::quic::LaunchOutcome,
+            $crate::quic::PadSlots,
+            $crate::quic::ShardPayloadChanged,
+            $crate::quic::ShardPayloadAck,
+            $crate::quic::ClockProbe,
+            $crate::quic::ClockEcho,
+            $crate::quic::ClipControl,
+            $crate::quic::ClipState,
+            $crate::quic::ClipOffer,
+            $crate::quic::ClipFetch,
+            $crate::quic::ClipFetchHdr,
+            $crate::quic::PadIdentity,
+            $crate::quic::PadFeature,
+        );
+    };
+}
+
+macro_rules! typed {
+    ($($t:ty),* $(,)?) => {
+        const TYPED: &[u64] = &[$(<$t as V2Message>::TYPE),*];
+    };
+}
+crate::typed_v2_messages!(typed);
+
+// A frame type in reg::FRAMES fails this build until typed_v2_messages! names its message.
+const _: () = {
+    let mut i = 0;
+    while i < reg::FRAMES.len() {
+        let ty = reg::FRAMES[i].1;
+        let mut known = ty == reg::MSG_INPUT_EVENT || ty == reg::MSG_PHASE_REPORT;
+        let mut j = 0;
+        while j < TYPED.len() {
+            known |= TYPED[j] == ty;
+            j += 1;
+        }
+        assert!(
+            known,
+            "a frame type in reg::FRAMES has no message in typed_v2_messages!"
+        );
+        i += 1;
+    }
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1067,6 +1147,15 @@ mod tests {
             spake_a: vec![1; 33],
             device_key: vec![2; 91],
             rollover: Some([0xc1; 32]),
+            device_sig: vec![6; 104],
+        });
+        // The largest a browser sends: an ML-DSA-87 SPKI (2614 bytes) and its signature (4627).
+        round_trip(PairRequest {
+            name: "n".repeat(crate::quic::HELLO_NAME_MAX),
+            spake_a: vec![1; 33],
+            device_key: vec![2; 2614],
+            rollover: Some([0xc1; 32]),
+            device_sig: vec![6; 4627],
         });
         round_trip(PairChallenge {
             spake_b: vec![3; 33],
@@ -1087,11 +1176,13 @@ mod tests {
             ok: true,
             rollover: Some([0x4b; 32]),
             name: None,
+            prove: None,
         });
         round_trip(PairResult {
             ok: true,
             rollover: None,
             name: Some([0x4e; 32]),
+            prove: Some([0x50; 32]),
         });
         round_trip(Rollover { pin: [0x4b; 32] });
         round_trip(AuthChallenge { nonce: [6; 32] });
@@ -1715,6 +1806,7 @@ mod tests {
             spake_a: vec![],
             device_key: vec![],
             rollover: None,
+            device_sig: Vec::new(),
         };
         assert!(PairRequest::from_body(&bad_name.fields().into_body()).is_err());
         let short_pin = Fields::new().bool(1, true).bytes(2, &[0x4b; 31]);

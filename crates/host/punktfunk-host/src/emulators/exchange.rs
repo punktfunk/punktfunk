@@ -12,9 +12,23 @@
 use std::path::{Path, PathBuf};
 
 /// A seat as the host with the plugins reaches its saves: on Windows its account's profile
-/// folder, on Linux its exchange folder.
+/// folder and SID, on Linux its exchange folder.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-pub(crate) struct Seat(PathBuf);
+#[derive(Clone)]
+pub(crate) struct Seat {
+    dir: PathBuf,
+    /// The account's SID, from the same lookup as `dir`.
+    #[cfg(windows)]
+    sid: String,
+}
+
+#[cfg(windows)]
+impl Seat {
+    /// The seat account's SID and profile folder.
+    pub(crate) fn account(&self) -> (String, PathBuf) {
+        (self.sid.clone(), self.dir.clone())
+    }
+}
 
 /// The seat `id` names, when this host reaches its saves. Blocking: Windows reads the ledger.
 pub(crate) fn seat(id: &str) -> Option<Seat> {
@@ -23,12 +37,12 @@ pub(crate) fn seat(id: &str) -> Option<Seat> {
     {
         let ledger = crate::seats::ledger();
         let (row, _) = ledger.seat(id.as_str())?;
-        pf_seats::windows::account_profile(&row.account).map(Seat)
+        pf_seats::windows::account_sid_profile(&row.account).map(|(sid, dir)| Seat { dir, sid })
     }
     #[cfg(target_os = "linux")]
     {
         let dir = pf_seats::linux::saves_dir(&id);
-        dir.is_dir().then_some(Seat(dir))
+        dir.is_dir().then_some(Seat { dir })
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -47,31 +61,33 @@ pub(crate) fn units(
     #[cfg(target_os = "linux")]
     {
         let _ = game;
-        Ok(linux::exported(&seat.0, id, platform)
+        Ok(linux::exported(&seat.dir, id, platform)
             .map(|e| e.units.into_iter().map(|u| u.unit).collect())
             .unwrap_or_default())
     }
     #[cfg(not(target_os = "linux"))]
-    super::units(Some(seat.0.as_path()), id, platform, game)
+    super::units(Some(seat), id, platform, game)
 }
 
-/// [`super::export_units`] of `seat`. On Linux the files are the seat's last export, and a unit
-/// it didn't export is left out.
+/// [`super::export_units`] of `seat`, into `work`. On Linux the files are the seat's last export,
+/// and a unit it didn't export is left out.
 pub(crate) fn export_units(
     seat: &Seat,
+    work: &super::SaveWork,
     id: &str,
     platform: &str,
     game: Option<&Path>,
     units: &[(hermir::SaveKind, String)],
-    out: &Path,
 ) -> hermir::Result<Vec<(hermir::SaveKind, hermir::ExportedUnit)>> {
     #[cfg(target_os = "linux")]
     {
         let _ = game;
-        linux::copy_out(&seat.0, id, platform, units, out)
+        let out = work.path().join("out");
+        std::fs::create_dir_all(&out).map_err(|e| linux::io("create", &out, e))?;
+        linux::copy_out(&seat.dir, id, platform, units, &out)
     }
     #[cfg(not(target_os = "linux"))]
-    super::export_units(Some(seat.0.as_path()), id, platform, game, units, out)
+    super::export_units(Some(seat), work, id, platform, game, units)
 }
 
 /// [`super::import_unit`] into `seat`. On Linux the unit waits in `in/` for the seat host, which
@@ -79,6 +95,7 @@ pub(crate) fn export_units(
 #[allow(clippy::too_many_arguments)] // `super::import_unit`'s, with the seat for the account
 pub(crate) fn import_unit(
     seat: &Seat,
+    work: &super::SaveWork,
     id: &str,
     platform: &str,
     game: Option<&Path>,
@@ -89,12 +106,13 @@ pub(crate) fn import_unit(
 ) -> hermir::Result<hermir::PrepareStep> {
     #[cfg(target_os = "linux")]
     {
-        let _ = game;
-        linux::hand_in(&seat.0, id, platform, kinds, name, from, others)
+        let _ = (game, work);
+        linux::hand_in(&seat.dir, id, platform, kinds, name, from, others)
     }
     #[cfg(not(target_os = "linux"))]
     super::import_unit(
-        Some(seat.0.as_path()),
+        Some(seat),
+        Some(work),
         id,
         platform,
         game,
@@ -114,10 +132,10 @@ pub(crate) fn firmware_status(
 ) -> Option<hermir::Result<Option<hermir::FirmwareStatus>>> {
     #[cfg(target_os = "linux")]
     {
-        linux::exported(&seat.0, id, platform).map(|e| Ok(e.firmware))
+        linux::exported(&seat.dir, id, platform).map(|e| Ok(e.firmware))
     }
     #[cfg(not(target_os = "linux"))]
-    Some(super::firmware_status(Some(seat.0.as_path()), id, platform))
+    Some(super::firmware_status(Some(seat), id, platform))
 }
 
 /// Before a seat's launch hold: the title's units into `out/`, listed in `out/units.json`.
@@ -284,6 +302,7 @@ mod linux {
             }
             let from = input.join(name);
             match super::super::import_unit(
+                None,
                 None,
                 emulator,
                 platform,
@@ -475,7 +494,7 @@ mod linux {
         std::fs::rename(&staged, path)
     }
 
-    fn io(op: &'static str, path: &Path, source: std::io::Error) -> hermir::Error {
+    pub(super) fn io(op: &'static str, path: &Path, source: std::io::Error) -> hermir::Error {
         hermir::Error::Io {
             op,
             path: path.to_path_buf(),

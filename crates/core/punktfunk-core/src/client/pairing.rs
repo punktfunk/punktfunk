@@ -1,13 +1,15 @@
 //! The two ways a client gets paired: the PIN ceremony (SPAKE2, `NativeClient::pair`) and a
 //! request the host's operator approves (`NativeClient::request_access`). Neither streams.
 //! Both offer this device's ML-DSA-87 certificate and dial once more with it, so a device
-//! leaves pairing on the certificate the host keeps. A host that refuses the P-256
-//! certificate runs the PIN ceremony on the ML-DSA-87 one alone.
+//! leaves pairing on the certificate the host keeps. The host holds the offer only with proof
+//! that the device has that key, which rides an access-only dial. A host that refuses the
+//! P-256 certificate runs the PIN ceremony on the ML-DSA-87 one alone.
 
 use super::worker::reject_from_close;
 use super::{dial_addr, NativeClient, PqPin};
 use crate::error::{PunktfunkError, Result};
 use crate::quic::endpoint;
+use crate::quic::v2::hello::RolloverOffer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,13 +27,23 @@ pub struct PairedHost {
 /// host answers it at once: it is one handshake and one frame.
 const CONFIRM_WAIT: Duration = Duration::from_secs(5);
 
+/// This device's ML-DSA-87 certificate (`pq`, certificate and key PEM) offered as its pin, with
+/// its proof for the device that the P-256 certificate `named_by` names. An offer whose
+/// signing fails goes bare, which only an older host holds.
+pub(crate) fn rollover_offer(pq: (&str, &str), named_by: &str) -> Option<RolloverOffer> {
+    let pin = endpoint::fingerprint_of_pem(pq.0).ok()?;
+    let name = endpoint::fingerprint_of_pem(named_by).ok()?;
+    let (cert, sig) = crate::tls::sign_device_rollover(pq, &name).unwrap_or_default();
+    Some(RolloverOffer { pin, cert, sig })
+}
+
 impl NativeClient {
     /// Pair over TOFU QUIC: the PIN, not the handshake, authenticates the certs. Returns the
     /// host fingerprint to pin. Pass the same PEM identity later to [`NativeClient::connect`].
     /// The host stores `name` against this client. `pq` is this device's ML-DSA-87 identity:
-    /// the host holds it as the device's pin, and one more dial with it moves the device. A
-    /// host that turns the P-256 certificate away is paired on `pq` alone, and its record
-    /// names the device by that certificate.
+    /// an access-only dial proves it to the host, which then holds it as the device's pin, and
+    /// one more dial with it moves the device. A host that turns the P-256 certificate away is
+    /// paired on `pq` alone, and its record names the device by that certificate.
     pub fn pair(
         host: &str,
         port: u16,
@@ -56,8 +68,12 @@ impl NativeClient {
             };
             let refused = match first.run(remote, timeout).await {
                 Ok((host_fp, result)) => {
-                    let pq = match (pq, result.rollover) {
-                        (Some(pq), Some(host_pq)) => Some(confirm(remote, pq, host_pq, name).await),
+                    let pq = match (pq, result.prove, result.rollover) {
+                        (Some(pq), Some(_), _) => prove(remote, identity, pq, host_fp, name).await,
+                        // An older host held the offer at pairing.
+                        (Some(pq), None, Some(host_pq)) => {
+                            Some(confirm(remote, pq, host_pq, name).await)
+                        }
                         _ => None,
                     };
                     return Ok(PairedHost { host: host_fp, pq });
@@ -119,11 +135,11 @@ impl NativeClient {
             let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
             let cancel = cancel.as_deref();
             let paired = |pq| PairedHost { host: pin, pq };
-            let offer = pq.and_then(|(cert, _)| endpoint::fingerprint_of_pem(cert).ok());
+            let offer = pq.and_then(|pq| rollover_offer(pq, identity.0));
             let first = Knock {
                 identity,
                 pin,
-                offer,
+                offer: offer.as_ref(),
             };
             let host_pq = match first.dial(remote, name, left(), cancel).await? {
                 Knocked::Granted => return Ok(paired(None)),
@@ -206,6 +222,7 @@ impl Ceremony<'_> {
                 spake_a,
                 device_key: Vec::new(),
                 rollover: offer,
+                device_sig: Vec::new(),
             };
             v2io::send(&mut send, &req).await?;
             let (ty, body) = recv.read_frame().await?;
@@ -275,6 +292,32 @@ impl Ceremony<'_> {
     }
 }
 
+/// Offer the host at `remote`, pinned to `host_fp`, this device's ML-DSA-87 certificate with
+/// proof on an access-only dial, then [`confirm`] the pin the host answers with. `None` when
+/// the host holds nothing: the next connect offers again.
+async fn prove(
+    remote: std::net::SocketAddr,
+    identity: (&str, &str),
+    pq: (&str, &str),
+    host_fp: [u8; 32],
+    name: &str,
+) -> Option<PqPin> {
+    let offer = rollover_offer(pq, identity.0)?;
+    let knock = Knock {
+        identity,
+        pin: host_fp,
+        offer: Some(&offer),
+    };
+    match knock.dial(remote, name, CONFIRM_WAIT, None).await {
+        Ok(Knocked::Rollover(host_pq)) => Some(confirm(remote, pq, host_pq, name).await),
+        Ok(Knocked::Granted) => None,
+        Err(e) => {
+            tracing::info!(error = %e, "the host didn't take this device's ML-DSA-87 pin yet");
+            None
+        }
+    }
+}
+
 /// Show the host at `remote` this device's ML-DSA-87 certificate, pinned to `host_pq`, so the
 /// host makes the pin it holds this device's credential. `Confirmed` once the host answered
 /// that dial; `Pending` when it didn't, and the next connect tries the pin again.
@@ -299,12 +342,12 @@ pub(crate) async fn confirm(
 }
 
 /// One access-only dial: the certificate this device shows, the fingerprint the host must
-/// show, and the ML-DSA-87 fingerprint the hello offers the host to hold.
+/// show, and the ML-DSA-87 certificate the hello offers the host to hold.
 #[derive(Clone, Copy)]
 struct Knock<'a> {
     identity: (&'a str, &'a str),
     pin: [u8; 32],
-    offer: Option<[u8; 32]>,
+    offer: Option<&'a RolloverOffer>,
 }
 
 /// A host's answer to an access-only dial.
@@ -396,7 +439,7 @@ impl Knock<'_> {
 async fn knock_once(
     conn: &quinn::Connection,
     name: &str,
-    offer: Option<[u8; 32]>,
+    offer: Option<&RolloverOffer>,
 ) -> Result<Knocked> {
     use crate::quic::v2::hello::{ClientHello, ServerHello};
     use crate::quic::v2::msg::Rollover;
@@ -409,7 +452,7 @@ async fn knock_once(
     let mut recv = v2io::FrameReader::new(recv);
     // A mode, codec and suite an older host can admit, so it reaches its `ServerHello`.
     let hello = ClientHello {
-        rollover: offer,
+        rollover: offer.cloned(),
         hello: crate::quic::Hello {
             mode: crate::config::Mode {
                 width: 1280,
@@ -452,7 +495,8 @@ async fn knock_once(
         view: None,
         screen_wish: None,
         display_mm: None,
-    };
+    }
+    .within_cap();
     v2io::send(&mut send, &hello).await?;
     let mut waiting = false;
     loop {

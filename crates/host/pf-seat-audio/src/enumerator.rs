@@ -85,9 +85,8 @@ pub(crate) fn wrap(session: u32, base: IMMDeviceEnumerator) -> Result<IMMDeviceE
     .into())
 }
 
-/// Whether `session`'s host serves `slot` now: its presence section holds the magic. Only a
-/// privileged process can make that section and only SYSTEM may write it, so a user of another
-/// session can neither fake a pad here nor keep one listed.
+/// Whether `session`'s host serves `slot` now: its presence section holds the magic. Only
+/// SYSTEM may write a section the seat host made; this does not check who made the section.
 fn present(session: u32, slot: u8) -> bool {
     let name = HSTRING::from(proto::presence_name(session, slot));
     // SAFETY: opens a named section for reading; the handle is closed below.

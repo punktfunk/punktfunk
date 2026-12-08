@@ -219,9 +219,9 @@ pub trait Feed {
         Paced::Due
     }
 
-    /// A handle that ends a running [`Self::wait_paced`] now with [`Paced::Poked`], so a
-    /// recovery ask from the control task goes out at once. `None`: the ask waits for the
-    /// next tick.
+    /// A handle that ends a running [`Self::wait_paced`] now with [`Paced::Poked`], so the loop
+    /// can carry a recovery ask from the control task before its next tick. `None`: the ask
+    /// waits for the next tick.
     fn arrival_poke(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         None
     }
@@ -329,8 +329,8 @@ pub trait RemoteEncoder {
     /// refused open ends the session (the driver's own refusal is `DriverEncodeOpenError`).
     fn open(&self, params: &DriverEncodeParams) -> Result<Box<dyn pf_encode_core::Encoder>>;
 
-    /// A handle that ends the proxy's running `ready_aus` wait now with nothing owed, so a
-    /// recovery ask from the control task goes out at once. It reaches each proxy opened after.
+    /// A handle that ends the proxy's running `ready_aus` wait now with nothing owed, so the loop
+    /// can carry a recovery ask before its next tick. It reaches each proxy opened after.
     fn arrival_poke(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         None
     }

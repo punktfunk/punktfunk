@@ -22,7 +22,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::core::PCWSTR;
 
-use super::{Drive, FrameSource, MAX_SUBMIT_FAILURES, Rates, Slot};
+use super::{Drive, FrameSource, MAX_SUBMIT_FAILURES, REPUBLISH_EVERY, Rates, Slot};
 use crate::section::{AuSection, Ctl, EncodeSession, SectionView};
 use crate::{Fail, lock};
 
@@ -158,6 +158,8 @@ struct ScriptedPool<'a> {
     stop: Event,
     /// The host frees each slot it has read; `false` leaves them published.
     frees: bool,
+    /// A stash to re-encode for a recovery ask.
+    stash: bool,
     state: Mutex<PoolState>,
 }
 
@@ -193,7 +195,7 @@ impl FrameSource for ScriptedPool<'_> {
     }
 
     fn republish(&self) -> Option<Slot> {
-        None
+        self.stash.then_some((0, 0, 0))
     }
 
     fn cursor_pending(&self) -> bool {
@@ -281,6 +283,7 @@ fn drive(
         wake: event(false),
         stop: event(true),
         frees,
+        stash: false,
         state: Mutex::new(PoolState {
             script: script.into(),
             ..PoolState::default()
@@ -502,4 +505,41 @@ fn a_stream_takes_its_fraction_from_the_panel() {
             "{fps} {panel_mhz}"
         );
     }
+}
+
+/// A recovery ask re-encodes the stash at once. One more inside the window waits, stays owed,
+/// and the timer wakes the loop when the window ends.
+#[test]
+fn a_recovery_storm_republishes_once_a_window() {
+    let mem = Mem::new();
+    let session = session(&mem, 100);
+    let pool = ScriptedPool {
+        session: &session,
+        mem: mem.clone(),
+        wake: event(false),
+        stop: event(true),
+        frees: true,
+        stash: true,
+        state: Mutex::new(PoolState::default()),
+    };
+    let live = AtomicBool::new(true);
+    let rates = Rates::off_panel(1000, 1_000_000);
+    let enc = Box::new(FakeEncoder::new(WAVE));
+    let mut drive = Drive::new(enc, &pool, &session, raw(pool.stop), &live, rates, 0, None);
+    drive.want_republish = true;
+    assert!(
+        drive.take_next().is_some(),
+        "the first ask re-encodes the stash"
+    );
+    drive.want_republish = true;
+    assert!(drive.take_next().is_none(), "the second waits");
+    assert!(drive.want_republish, "and stays owed");
+    let due = drive.timer_due();
+    assert!(
+        due.is_some_and(|d| !d.is_zero() && d <= REPUBLISH_EVERY),
+        "{due:?}"
+    );
+    drop(drive);
+    close(pool.wake);
+    close(pool.stop);
 }

@@ -317,13 +317,15 @@ impl SessionPads {
     /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
     /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
     /// wire index; feedback from a slot this session does not hold is dropped. Buddy posts are
-    /// followed here, and the rumble goes to the slot's buddies too.
-    fn pump_rumble(&mut self, mut rumble: impl FnMut(u16, u16, u16, u16, u16)) {
+    /// followed here, and the rumble goes to the slot's buddies too. With `forward` false the
+    /// handshakes are still answered, and the rumble goes nowhere.
+    fn pump_rumble(&mut self, forward: bool, mut rumble: impl FnMut(u16, u16, u16, u16, u16)) {
         self.release_removed(std::time::Instant::now());
         self.follow_buddies();
         let (slots, buddy) = (&self.slots, &mut self.buddy);
         let to_wire = |slot: u16, low, high, lt, rt| {
-            if let Some(wire) = u8::try_from(slot).ok().and_then(|s| slots.wire_of(s)) {
+            let wire = u8::try_from(slot).ok().and_then(|s| slots.wire_of(s));
+            if let Some(wire) = wire.filter(|_| forward) {
                 buddy.lead_rumble(slot as u8, (low, high, lt, rt));
                 rumble(wire as u16, low, high, lt, rt);
             }
@@ -583,6 +585,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                 // below then tells the client.
                 state.end_if_preempted();
                 tick_access(&mut access, &state, &mut peer, &inj_tx);
+                peer.follow_desk(crate::native::gamepad::pads_play(), &inj_tx);
                 let quiet = peer.id.is_none()
                     && state
                         .launch
@@ -762,6 +765,10 @@ struct ControlPeer {
     drops: GrantDrops,
     /// The client's last pad mask, so a withdrawn GAMEPAD grant rests exactly its pads.
     pads_active: u16,
+    /// Whether the pads play: false on macOS while another login session holds the console.
+    desk: bool,
+    /// Wire pads owed a rumble stop, sent with the next outbound pump.
+    rumble_stop: u16,
     /// One host→client seq for every outbound message (rumble, HDR, termination). The GCM
     /// nonce is derived from it; a per-type counter would reuse (key, nonce) pairs.
     host_seq: u32,
@@ -783,6 +790,8 @@ impl ControlPeer {
             repeat: super::input::KeyRepeat::for_this_host(),
             drops: GrantDrops::new(Plane::Gamestream),
             pads_active: 0,
+            desk: true,
+            rumble_stop: 0,
             host_seq: 0,
             last_key: None,
         }
@@ -823,6 +832,23 @@ impl ControlPeer {
         }
     }
 
+    /// Follows whether the pads play ([`crate::native::gamepad::pads_play`]). Off the console
+    /// the pads rest in place as on a withdrawn grant, the client's rumble stops, and nothing a
+    /// game writes goes back. Back on the console the next packet plays.
+    fn follow_desk(&mut self, desk: bool, inj_tx: &Sender<InputEvent>) {
+        if desk == self.desk {
+            return;
+        }
+        self.desk = desk;
+        if desk {
+            tracing::info!("gamestream: pads play, this login session holds the console again");
+            return;
+        }
+        tracing::info!("gamestream: pads at rest while another login session holds the console");
+        self.withdraw(GRANT_GAMEPAD, inj_tx);
+        self.rumble_stop = self.pads_active;
+    }
+
     /// Inject the held key's repeat when it falls due, under the same grant as the key.
     fn pump_repeat(&mut self, inj_tx: &Sender<InputEvent>, grants: u32) {
         if let Some(ev) = self.repeat.due(std::time::Instant::now()) {
@@ -847,6 +873,7 @@ impl ControlPeer {
         self.hdr_signalled = None;
         self.pads = SessionPads::new();
         self.pads_active = 0;
+        self.rumble_stop = 0;
         self.pointer = super::pen::GsPointer::new();
         self.repeat = super::input::KeyRepeat::for_this_host();
         for ev in self.held.release() {
@@ -878,13 +905,14 @@ impl ControlPeer {
     }
 
     /// Pump force-feedback every tick (games block in EVIOCSFF until answered) and send the
-    /// HDR-mode cue ahead of rumble. Legacy GCM nonces have no direction byte, so `host_seq`
+    /// HDR-mode cue ahead of rumble, then any rumble stops owed since the pads came to rest
+    /// ([`Self::follow_desk`]). Legacy GCM nonces have no direction byte, so `host_seq`
     /// and the client's seq share (key, nonce) space; V2 separates them with `iv[10..12]`.
     /// Do not invent a per-type counter to "fix" it.
     fn pump_outbound<S: rusty_enet::Socket>(&mut self, host: &mut Host<S>, state: &AppState) {
         let (Some(pid), Some(scheme)) = (self.id, self.scheme) else {
             // No client/scheme yet: still answer FF uploads so games do not block.
-            self.pads.pump_rumble(|_, _, _, _, _| {});
+            self.pads.pump_rumble(self.desk, |_, _, _, _, _| {});
             return;
         };
         let key = state
@@ -914,11 +942,20 @@ impl ControlPeer {
         // Handle motors only. `0x010B` has no trigger-rumble id on this plane, and uinput
         // `FF_RUMBLE` has two fields anyway.
         let seq = &mut self.host_seq;
-        self.pads.pump_rumble(|index, low, high, _lt, _rt| {
-            let pt = super::gamepad::rumble_plaintext(index, low, high);
-            out.push(encrypt_control(&key, &scheme, *seq, &pt));
-            *seq = seq.wrapping_add(1);
-        });
+        self.pads
+            .pump_rumble(self.desk, |index, low, high, _lt, _rt| {
+                let pt = super::gamepad::rumble_plaintext(index, low, high);
+                out.push(encrypt_control(&key, &scheme, *seq, &pt));
+                *seq = seq.wrapping_add(1);
+            });
+        // The stops owed since the pads came to rest. Taken past both early returns, so each
+        // one is sealed.
+        let stop = std::mem::take(&mut self.rumble_stop);
+        for index in (0..MAX_PADS as u16).filter(|i| stop & (1 << i) != 0) {
+            let pt = super::gamepad::rumble_plaintext(index, 0, 0);
+            let seq = self.next_seq();
+            out.push(encrypt_control(&key, &scheme, seq, &pt));
+        }
         for wire in out {
             if let Err(e) = host.peer_mut(pid).send(0, &Packet::reliable(&wire[..])) {
                 tracing::warn!(error = ?e, "control send failed");
@@ -961,12 +998,26 @@ impl ControlPeer {
     /// Inject one input plaintext under the grant mask, each class one mask test: gamepad to
     /// this session's pads, pen/touch through the pointer, keys and mouse to the injector.
     /// Decodable input lifts the suspend veto whether or not it is granted; a keepalive is
-    /// not input and lifts nothing.
+    /// not input and lifts nothing. While the pads rest off the console a pad packet only
+    /// removes pads: its mask goes through on a frame at rest.
     fn inject(&mut self, state: &AppState, pt: &[u8], inj_tx: &Sender<InputEvent>, grants: u32) {
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
         if let Some(gp) = super::gamepad::decode(pt) {
             crate::sleep_inhibit::note_input();
+            if !self.desk {
+                if let GamepadEvent::State(f) = &gp {
+                    if f.active_mask != self.pads_active && f.active_mask & !self.pads_active == 0 {
+                        self.pads_active = f.active_mask;
+                        self.pads.handle(&GamepadEvent::State(GamepadFrame {
+                            index: f.index,
+                            active_mask: f.active_mask,
+                            ..Default::default()
+                        }));
+                    }
+                }
+                return;
+            }
             if self.drops.permitted(grants, GrantClass::Gamepad) {
                 state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
                 if let GamepadEvent::State(f) = &gp {
@@ -1038,7 +1089,8 @@ fn on_receive(
 
 /// Apply a loss-recovery request to what the video thread drains: `rfi_range`,
 /// `force_idr`, the loss counters. An RFI or keyframe ask also pokes the video thread's
-/// wait, so the ask goes out this tick instead of at the next frame.
+/// wait, which then ends unless a tick carried an ask less than a poke window ago
+/// (`send_pacing::ASK_EVERY`).
 fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
     match msg {
         ControlMsg::InvalidateFrames(first, last) => {
@@ -1577,10 +1629,15 @@ mod tests {
 
     /// Gen5+ multi-controller frame: pad 0 active, one button down.
     fn gamepad_msg() -> Vec<u8> {
+        gamepad_msg_with(1)
+    }
+
+    /// Pad 0 holding a button, under active mask `mask`.
+    fn gamepad_msg_with(mask: u8) -> Vec<u8> {
         let mut b = 30u32.to_be_bytes().to_vec();
         b.extend_from_slice(&0x0Cu32.to_le_bytes());
         let mut body = [0u8; 26];
-        body[4] = 1; // active mask
+        body[4] = mask; // active mask
         body[8] = 0x10; // buttons, low half
         b.extend_from_slice(&body);
         msg(0x0206, &b)
@@ -2121,6 +2178,31 @@ mod tests {
         super::tick_access(&mut access, &state, &mut peer, &tx);
         assert!(rx.try_iter().next().is_none());
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// While another login session holds the console the pads rest and a move drops, uncounted.
+    /// A removal still goes through, and once the console is back the next move plays.
+    #[test]
+    fn pads_rest_while_another_session_holds_the_console() {
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+        let rich = || state.counters.input_rich.load(Ordering::Relaxed);
+        let send = |peer: &mut super::ControlPeer, seq, msg: &[u8]| {
+            super::on_receive(&state, &client_seal(seq, msg), peer, &tx, GRANT_ALL)
+        };
+        send(&mut peer, 0, &gamepad_msg());
+        assert_eq!((rich(), peer.pads_active), (1, 1));
+        peer.follow_desk(false, &tx);
+        assert_eq!((peer.pads_active, peer.rumble_stop), (1, 1));
+        send(&mut peer, 1, &gamepad_msg());
+        assert_eq!(rich(), 1);
+        assert!(peer.drops.summary().is_none(), "a rest is not a grant drop");
+        send(&mut peer, 2, &gamepad_msg_with(0));
+        assert_eq!(peer.pads_active, 0, "a removal goes through");
+        peer.follow_desk(true, &tx);
+        send(&mut peer, 3, &gamepad_msg());
+        assert_eq!((rich(), peer.pads_active), (2, 1));
     }
 
     /// A Moonlight pad takes a host-wide slot: alone, wire 0 is slot 0; beside a native

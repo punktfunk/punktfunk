@@ -18,6 +18,10 @@ anyhow = "1"
 punktfunk-core = { path = "../crates/core/punktfunk-core", features = ["quic"] }
 # `test-vectors` for the access-unit splitters the crate's own tests feed the planners with.
 pf-bitstream = { path = "../crates/codec/pf-bitstream", features = ["test-vectors"] }
+# The translators that turn each plan into a V4L2, VAAPI or D3D11VA submission.
+pf-v4l2dec = { path = "../crates/codec/pf-v4l2dec" }
+pf-vaapi = { path = "../crates/codec/pf-vaapi" }
+pf-dxvadec = { path = "../crates/codec/pf-dxvadec" }
 # The host's control codec is included by path (`control_wire`); this is its one dependency.
 aes-gcm = "0.11"
 

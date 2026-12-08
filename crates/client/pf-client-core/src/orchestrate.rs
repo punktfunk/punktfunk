@@ -212,33 +212,29 @@ impl ConnectPlan {
         )
     }
 
-    /// Session argv for this plan. Assembled once so shells cannot spawn different sessions.
+    /// Session argv for this plan, assembled once so shells cannot spawn different sessions.
+    /// Every value rides in its flag's element (`--flag=value`), so no value reads as a flag.
     pub fn session_args(&self) -> Vec<String> {
-        let mut args = vec![
-            "--connect".into(),
-            punktfunk_core::client::join_host_port(&self.host.addr, self.host.port),
-        ];
+        let mut args = vec![format!(
+            "--connect={}",
+            punktfunk_core::client::join_host_port(&self.host.addr, self.host.port)
+        )];
         if let Some(fp) = self.host.pin() {
-            args.push("--fp".into());
-            args.push(fp.to_string());
+            args.push(format!("--fp={fp}"));
         }
         if let Some(launch) = &self.launch {
-            args.push("--launch".into());
-            args.push(launch.clone());
+            args.push(format!("--launch={launch}"));
         }
         if let Some(profile) = &self.profile {
-            args.push("--as".into());
-            args.push(profile.clone());
+            args.push(format!("--as={profile}"));
         }
         // Only a one-off rides the flag. Without it the session resolves the host binding
         // through the same helper this plan used.
         if let Some(preset) = &self.preset_override {
-            args.push("--preset".into());
-            args.push(preset.clone());
+            args.push(format!("--preset={preset}"));
         }
         if let Some(secs) = self.connect_timeout_secs {
-            args.push("--connect-timeout".into());
-            args.push(secs.to_string());
+            args.push(format!("--connect-timeout={secs}"));
         }
         if self.settings.fullscreen_on_stream || self.settings.fullscreen_always() {
             args.push("--fullscreen".into());
@@ -1022,8 +1018,7 @@ pub fn session_command(plan: &ConnectPlan) -> (Command, Option<std::path::PathBu
     let mut args = plan.session_args();
     let spec_path = match plan.spec(plan.clipboard).write_temp() {
         Ok(path) => {
-            args.push("--resolved-spec".into());
-            args.push(path.to_string_lossy().into_owned());
+            args.push(format!("--resolved-spec={}", path.to_string_lossy()));
             Some(path)
         }
         Err(e) => {
@@ -1288,24 +1283,27 @@ mod tests {
         assert_eq!(
             plan.session_args(),
             vec![
-                "--connect",
-                "192.168.1.50:9777",
-                "--fp",
-                &"a".repeat(64),
-                "--launch",
-                "steam:570",
-                "--as",
-                "9a3f1c2b7e40"
+                "--connect=192.168.1.50:9777".to_string(),
+                format!("--fp={}", "a".repeat(64)),
+                "--launch=steam:570".to_string(),
+                "--as=9a3f1c2b7e40".to_string(),
             ]
         );
+
+        // A host's id led by `--` stays the value of its own element.
+        plan.launch = Some("--browse".into());
+        let args = plan.session_args();
+        assert!(args.contains(&"--launch=--browse".to_string()));
+        assert!(!args.contains(&"--browse".to_string()));
+        plan.launch = Some("steam:570".into());
 
         plan.preset_override = Some("aaaaaaaaaaaa".into());
         plan.connect_timeout_secs = Some(185);
         plan.settings.fullscreen_on_stream = true;
         plan.prompts_unlock = true;
         let args = plan.session_args();
-        assert!(args.windows(2).any(|w| w == ["--preset", "aaaaaaaaaaaa"]));
-        assert!(args.windows(2).any(|w| w == ["--connect-timeout", "185"]));
+        assert!(args.contains(&"--preset=aaaaaaaaaaaa".to_string()));
+        assert!(args.contains(&"--connect-timeout=185".to_string()));
         assert!(args.contains(&"--fullscreen".to_string()));
         assert!(args.contains(&PROMPTS_UNLOCK_ARG.to_string()));
         // Fullscreen Always outranks a preset that turned streams fullscreen off.
@@ -1316,20 +1314,24 @@ mod tests {
         // "Connect with ▸ Default settings" on a bound host is an empty override, not
         // the same as no override — it has to survive as a flag.
         plan.preset_override = Some(String::new());
-        let args = plan.session_args();
-        let i = args.iter().position(|a| a == "--preset").unwrap();
-        assert_eq!(args[i + 1], "");
+        assert!(plan.session_args().contains(&"--preset=".to_string()));
 
         // An IPv6 address keeps its port: the session splits `--connect` on the last colon.
         plan.host.addr = "fd00::5".into();
         plan.host.port = 9800;
-        assert_eq!(plan.session_args()[1], "[fd00::5]:9800");
+        assert_eq!(plan.session_args()[0], "--connect=[fd00::5]:9800");
+
+        // An address shaped like another flag stays inside `--connect`.
+        plan.host.addr = "--resolved-spec=/x".into();
+        let args = plan.session_args();
+        assert_eq!(args[0], "--connect=--resolved-spec=/x:9800");
+        assert!(!args.iter().any(|a| a.starts_with("--resolved-spec")));
 
         // A card saved without a pin asks as `Some("")`, never a typed address, and dials no pin.
         plan.host = HostTarget::from(&host("Typed", "10.0.0.3", "2", ""));
         assert_eq!(plan.host.asked(), Some(""));
         assert_eq!(plan.host.pin(), None);
-        assert!(!plan.session_args().contains(&"--fp".to_string()));
+        assert!(!plan.session_args().iter().any(|a| a.starts_with("--fp")));
     }
 
     /// Unknown host is a prompt, a contradicted pin is a refusal, an unhonorable

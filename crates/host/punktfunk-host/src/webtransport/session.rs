@@ -22,7 +22,9 @@ use anyhow::{Context, Result};
 use punktfunk_core::quic::v2::hello::ClientHello;
 use punktfunk_core::quic::v2::io as v2io;
 use punktfunk_core::quic::v2::msg::decode;
-use punktfunk_core::quic::{auth_signed_message, AuthChallenge, AuthResponse, PairRequest};
+use punktfunk_core::quic::{
+    auth_signed_message, pair_signed_message, AuthChallenge, AuthResponse, PairRequest,
+};
 use punktfunk_core::reject::RejectReason;
 use rand::Rng;
 use std::sync::Arc;
@@ -263,7 +265,8 @@ fn verify(
 /// is the SHA-256 of the device key it just sent, the host's is the hash of the certificate this
 /// endpoint presented — which the browser had to pin to connect at all, so a man in the middle
 /// cannot hold it without the host's private key. A relayed attempt, or one from an unfamiliar
-/// public page, is strict. A paired device keeps its page on its record.
+/// public page, is strict. A paired device keeps its page on its record. Only a request the
+/// device key signed pairs an existing record again; an unsigned one is told to update.
 async fn pair(
     conn: &Connection,
     tx: CtlSend,
@@ -291,6 +294,19 @@ async fn pair(
         ));
     }
     let client_fp = sha256(&req.device_key);
+    // Anyone can name a paired browser's public key, so only a signature over this request
+    // pairs its record again. An unsigned request still pairs a new browser.
+    let signed = pair_signed_message(&serving.cert_hash, &req.spake_a, &req.name);
+    if !req.device_sig.is_empty() && !key.verifies(&signed, &req.device_sig) {
+        return Err(refused(
+            punktfunk_core::reject::PAIR_DENIED_CLOSE_CODE,
+            "the device key's signature over the pairing request does not verify",
+        ));
+    }
+    let pairing = &serving.plane.pairing;
+    if req.device_sig.is_empty() && pairing.paired_as(&hex::encode(client_fp)).is_some() {
+        return Err(rejected(RejectReason::WireVersionMismatch));
+    }
     let pin = match serving
         .plane
         .pairing
@@ -334,7 +350,6 @@ async fn pair(
     )
     .await?;
     // The record is named by the browser's first key, and lists the algorithm of this one.
-    let pairing = &serving.plane.pairing;
     let record = pairing.device_hex(&hex::encode(client_fp), Some(alg));
     if let (Some(record), Some(origin)) = (record, &via.origin) {
         pairing.remember_origin(&record, origin);
@@ -567,7 +582,13 @@ mod tests {
             spake_a: vec![0; 33],
             device_key: key.subject_public_key_info(),
             rollover: None,
+            device_sig: Vec::new(),
         };
+        send_pair_request(s, relay, req).await
+    }
+
+    /// [`pair_over_loopback`] for a request the test built.
+    async fn send_pair_request(s: &Serving, relay: Relay, req: PairRequest) -> u32 {
         let (server, dial) = loopback();
         let browser = async {
             let (conn, mut tx, _rx) = dial.await;
@@ -606,6 +627,52 @@ mod tests {
             PAIR_NOT_ARMED_CLOSE_CODE,
             "a direct loopback attempt runs on the local clock"
         );
+    }
+
+    /// A request naming a paired browser's key pairs that record again only with the key's
+    /// signature over the request. Unsigned, it is told to update; signed by another key or over
+    /// another name, it is denied. An unsigned request for a new key goes on as before. Pairing
+    /// is never armed here, so "not armed" means the request passed the signature check.
+    #[tokio::test]
+    async fn only_a_signed_request_pairs_a_browser_again() {
+        use punktfunk_core::reject::{PAIR_DENIED_CLOSE_CODE, PAIR_NOT_ARMED_CLOSE_CODE};
+        let np = store("repair");
+        let victim = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let name = hex::encode(sha256(&victim.subject_public_key_info()));
+        np.add("Enrico's browser", &name).unwrap();
+        // A fresh serving per attempt: each has its own pairing clock.
+        let attempt = |req| {
+            let s = serving(np.clone());
+            async move { send_pair_request(&s, Relay::Direct, req).await }
+        };
+        let binding = serving(np.clone()).cert_hash;
+        let sign = |key: &KeyPair, name: &str| {
+            key.sign(&pair_signed_message(&binding, &[7; 33], name))
+                .unwrap()
+        };
+        let request = |name: &str, device_sig| PairRequest {
+            name: name.into(),
+            spake_a: vec![7; 33],
+            device_key: victim.subject_public_key_info(),
+            rollover: None,
+            device_sig,
+        };
+
+        let too_old = RejectReason::WireVersionMismatch.close_code();
+        assert_eq!(attempt(request("Squat", Vec::new())).await, too_old);
+        let other = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let forged = request("Squat", sign(&other, "Squat"));
+        assert_eq!(attempt(forged).await, PAIR_DENIED_CLOSE_CODE);
+        let renamed = request("Squat", sign(&victim, "Enrico's browser"));
+        assert_eq!(attempt(renamed).await, PAIR_DENIED_CLOSE_CODE);
+        let signed = request("Enrico's browser", sign(&victim, "Enrico's browser"));
+        assert_eq!(attempt(signed).await, PAIR_NOT_ARMED_CLOSE_CODE);
+        let s = serving(np.clone());
+        assert_eq!(
+            pair_over_loopback(&s, Relay::Direct).await,
+            PAIR_NOT_ARMED_CLOSE_CODE
+        );
+        assert_eq!(np.list()[0].name, "Enrico's browser");
     }
 
     /// A host that admits no P-256 key pairs none: the page is told it is too old, before the

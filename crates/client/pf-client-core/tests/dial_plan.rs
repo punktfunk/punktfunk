@@ -112,7 +112,5 @@ fn plan_in(_home: &Path) {
     let plan = plan_for(&defaults_req, WhoPlays::default());
     assert_eq!(plan.settings.bitrate_kbps, 200_000, "back to the globals");
     assert_eq!(plan.preset, None);
-    let args = plan.session_args();
-    let i = args.iter().position(|a| a == "--preset").unwrap();
-    assert_eq!(args[i + 1], "");
+    assert!(plan.session_args().contains(&"--preset=".to_string()));
 }

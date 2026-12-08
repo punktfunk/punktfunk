@@ -69,6 +69,10 @@ pub struct PairedClient {
     /// makes it `pin`. Until then the credential the device moves off proves it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_pin: Option<String>,
+    /// The host held `next_pin` on proof that the device has its key. A read drops a next pin
+    /// without it: an older host held offers nobody proved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub next_pin_proven: bool,
     /// The algorithm of the browser key the device last proved itself with, as an id
     /// ([`crate::https::KeyAlgorithm`]). Display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,8 +159,16 @@ fn read_plain(path: &Path) -> PairedClients {
 }
 
 /// `None` when the file is missing or doesn't parse. A file with no clients is an answer.
+/// A next pin held without proof is dropped; the next write leaves it out of the file.
 fn try_read(path: &Path) -> Option<PairedClients> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    let mut read: PairedClients = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    for c in &mut read.clients {
+        if c.next_pin.is_some() && !c.next_pin_proven {
+            tracing::info!(device = %c.fingerprint, "dropped a next pin held without proof");
+            c.next_pin = None;
+        }
+    }
+    Some(read)
 }
 
 /// The record a pairing with the credential `hex` pairs again: the one named `hex`, else the
@@ -297,7 +309,7 @@ impl TrustStore {
         let before = c.clone();
         let c = &mut p.clients.clients[i];
         if confirms {
-            c.pin = c.next_pin.take();
+            (c.pin, c.next_pin_proven) = (c.next_pin.take(), false);
         }
         if let Some(a) = alg {
             c.key_algorithm = Some(a.to_string());
@@ -337,6 +349,7 @@ impl TrustStore {
         }
         let before = p.clients.clients[i].clone();
         p.clients.clients[i].next_pin = Some(pin_hex);
+        p.clients.clients[i].next_pin_proven = true;
         if let Err(e) = save(&p) {
             p.clients.clients[i] = before;
             return Err(e);
@@ -416,6 +429,7 @@ impl TrustStore {
                     // The algorithm is the next proof's to note.
                     existing.pin = (!named(existing)).then(|| fp_hex.to_ascii_lowercase());
                     (existing.next_pin, existing.key_algorithm) = (None, None);
+                    existing.next_pin_proven = false;
                 }
                 if let Some(a) = access {
                     existing.grants = Some(a.grants);
@@ -441,6 +455,7 @@ impl TrustStore {
                     platform: None,
                     pin: None,
                     next_pin: None,
+                    next_pin_proven: false,
                     key_algorithm: None,
                 });
                 fp_hex.to_string()
@@ -688,6 +703,31 @@ mod tests {
         assert_eq!(store.device("rr", None), Device::Unknown);
     }
 
+    /// A next pin an older host held, with no proof behind it, is gone once the store is read:
+    /// a dial on it proves nothing, the record's name still does, and the next write leaves it
+    /// out of the file. A next pin held on proof stays.
+    #[test]
+    fn a_next_pin_held_without_proof_is_dropped_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("punktfunk1-paired.json");
+        let file = r#"{"clients":[
+            {"name":"Squat","fingerprint":"aa","next_pin":"victim"},
+            {"name":"Phone","fingerprint":"bb","next_pin":"cc","next_pin_proven":true}]}"#;
+        std::fs::write(&path, file).unwrap();
+        let store = TrustStore::at(path.clone(), false);
+        let known = |n: &str| Device::Known(n.to_string());
+        assert_eq!(store.get("aa").unwrap().next_pin, None);
+        assert_eq!(store.device("victim", None), Device::Unknown);
+        assert_eq!(store.device("aa", None), known("aa"));
+        assert_eq!(store.get("bb").unwrap().next_pin.as_deref(), Some("cc"));
+        assert!(store.hold_pin("aa", "dd").unwrap());
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("victim"), "{written}");
+        let reopened = TrustStore::at(path, false);
+        assert_eq!(reopened.get("aa").unwrap().next_pin.as_deref(), Some("dd"));
+        assert_eq!(reopened.device("cc", None), known("bb"));
+    }
+
     /// Only an unmarked record lifts `0xFF`; both kinds lift the two older Fulls.
     #[test]
     fn a_marked_full_minus_the_screen_choice_reads_as_written() {
@@ -708,6 +748,7 @@ mod tests {
             platform: None,
             pin: None,
             next_pin: None,
+            next_pin_proven: false,
             key_algorithm: None,
         };
         let marked = Some(GRANTS_REV);

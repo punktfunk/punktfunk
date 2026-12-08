@@ -4,8 +4,11 @@
 //! For every DualSense the seat host serves, it creates two `Global\` sections named for its
 //! session and the pad's OS slot. The presence section holds [`PRESENT_MAGIC`] while the host
 //! serves the slot: then the enumerator lists the slot's render endpoint in that session alone.
-//! Only a privileged process can create a `Global\` section and only SYSTEM may write this one,
-//! so another session's user can neither fake it nor keep it present. The ring section carries a
+//! Only SYSTEM may write the presence section. Making a `Global\` section outside session 0
+//! takes `SeCreateGlobalPrivilege`, which LocalService holds and a signed-in user lacks; any
+//! account may make the wake event. So the seat host keeps an existing section or event only when
+//! SYSTEM or Administrators own it. The enumerator reads the presence section without checking
+//! who made it. The ring section carries a
 //! [`RingHeader`] and a ring of 4-channel S16 frames; the endpoint object inside audiodg writes
 //! what the engine renders, and the seat host reads it for the `0xD1` plane. The seat host
 //! creates both on the pad's arrival and zeroes the magic when the pad goes.
@@ -131,7 +134,8 @@ pub fn ring_name(session: u32, slot: u8) -> alloc::string::String {
 }
 
 /// `Global\punktfunk-seat-pad-<session>-<slot>-wake`: an auto-reset event the seat host creates
-/// with the ring, so its reader can sleep until an endpoint publishes.
+/// with the ring, so its reader can sleep until an endpoint publishes. Any account can make
+/// this name, so the seat host checks its owner.
 #[must_use]
 pub fn wake_name(session: u32, slot: u8) -> alloc::string::String {
     alloc::format!("Global\\punktfunk-seat-pad-{session}-{slot}-wake")
