@@ -276,17 +276,20 @@ pub(crate) async fn prepare_emulator(
     // No session here: pads not up yet are taken as the default Xbox 360.
     let pad = punktfunk_core::config::GamepadPref::Xbox360;
     let prepared = blocking("emulator_manager", move || {
-        // hermir reads a copy of a plugin's firmware, never its folder.
+        // hermir reads a copy of the firmware, never its folder: a writer's restricted thread
+        // reads the copy wherever the operator or plugin keeps it.
+        let copy = |dir: &handover::Dir| {
+            handover::staged(dir).map_err(|e| moved("copy", &handover::scratch_base(), e))
+        };
         let staged = match &firmware {
-            Some(Folder::Held(dir)) => Some(
-                handover::staged(dir).map_err(|e| moved("copy", &handover::scratch_base(), e))?,
-            ),
-            _ => None,
+            Some(Folder::Held(dir)) => Some(copy(dir)?),
+            Some(Folder::Path(p)) => Some(copy(
+                &handover::Dir::open(p, std::path::Path::new(""), false)
+                    .map_err(|e| moved("open", p, e))?,
+            )?),
+            None => None,
         };
-        let dir = match &firmware {
-            Some(Folder::Path(p)) => Some(p.as_path()),
-            _ => staged.as_ref().map(handover::Scratch::path),
-        };
+        let dir = staged.as_ref().map(handover::Scratch::path);
         crate::emulators::prepare(&id, platform.as_deref(), dir, pad)
     })
     .await;
@@ -1470,27 +1473,52 @@ pub(crate) async fn install_emulator_content(
             .and_then(crate::plugins::manifest::for_provider);
         // An emulator that copies the add-on in reads a mirror that goes after the install.
         // One that keeps the path it is given gets the file where it lies, and nothing is copied.
+        // The writer's restricted thread reads the mirror, and an operator's file it can't read
+        // where it lies is mirrored too.
         let keeps = crate::emulators::content_keeps_path(&cid, &cplatform, &ckind);
-        let scratch = match lane.is_operator() || keeps {
-            true => None,
-            false => Some(handover::Scratch::new().map_err(refusal)?),
+        let new_scratch = || -> Result<handover::Scratch, Refusal> {
+            let scratch = handover::Scratch::new().map_err(refusal)?;
+            crate::emulators::let_store_read(scratch.path()).map_err(refusal)?;
+            Ok(scratch)
         };
-        let copy = scratch.as_ref().map(handover::Scratch::path);
+        let mut scratch = match lane.is_operator() || keeps {
+            true => None,
+            false => Some(new_scratch()?),
+        };
         let mut held = Vec::new();
-        let files = named
-            .iter()
-            .map(|f| {
+        let files = if lane.is_operator() {
+            let mut files = Vec::new();
+            for f in &named {
                 let path = std::path::Path::new(f);
-                if !lane.is_operator() {
-                    let (id, states) = (plugin.as_deref(), plugin_states());
-                    plugin_content(id, manifest.as_ref(), path, &states, copy, &mut held)
-                } else if path.is_absolute() {
-                    Ok(path.to_path_buf())
-                } else {
-                    Err(MISSING)
+                let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                    return Err(MISSING);
+                };
+                if !path.is_absolute() {
+                    return Err(MISSING);
                 }
-            })
-            .collect::<Result<Vec<_>, Refusal>>()?;
+                if crate::emulators::store_reads(path) {
+                    files.push(path.to_path_buf());
+                    continue;
+                }
+                let into = match &scratch {
+                    Some(s) => s,
+                    None => scratch.insert(new_scratch()?),
+                };
+                let name = std::path::Path::new(name);
+                files.push(handover::mirror(parent, name, into.path()).map_err(refusal)?);
+            }
+            files
+        } else {
+            let copy = scratch.as_ref().map(handover::Scratch::path);
+            let (id, states) = (plugin.as_deref(), plugin_states());
+            named
+                .iter()
+                .map(|f| {
+                    let path = std::path::Path::new(f);
+                    plugin_content(id, manifest.as_ref(), path, &states, copy, &mut held)
+                })
+                .collect::<Result<Vec<_>, Refusal>>()?
+        };
         Ok((files, (scratch, held)))
     })
     .await;
