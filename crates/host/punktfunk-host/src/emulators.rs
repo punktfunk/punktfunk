@@ -2273,12 +2273,17 @@ pub(crate) mod handover {
 
     /// The host's file `from` copied into `into` under its own name. The copy is written
     /// beside it and renamed over it, so what was there stays whole until the new bytes are.
+    /// The copy's handle closes before the rename: Windows refuses to rename a file that a
+    /// handle without delete sharing holds open.
     pub(crate) fn place(from: &Path, into: &Dir) -> io::Result<()> {
         let name = plain(from.file_name().ok_or_else(|| refused(from))?)?;
         let mut part = name.to_os_string();
         part.push(".punktfunk-part");
-        let written = io::copy(&mut File::open(from)?, &mut into.create(&part)?)
-            .and_then(|_| sys::rename(into, &part, name));
+        let copied = File::open(from).and_then(|mut source| {
+            let mut copy = into.create(&part)?;
+            io::copy(&mut source, &mut copy)
+        });
+        let written = copied.and_then(|_| sys::rename(into, &part, name));
         if written.is_err() {
             let _ = sys::remove(into, &part);
         }
@@ -2758,6 +2763,21 @@ mod tests {
         assert_eq!(std::fs::read(to.join("kept.srm")).unwrap(), b"old");
         assert!(!to.join("link").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A placed file replaces the one of its name and leaves no part file behind.
+    #[test]
+    fn a_placed_file_replaces_the_one_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("PPSA21564.tar"), tmp.path().join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("PPSA21564.tar"), b"old").unwrap();
+        let to = to.canonicalize().unwrap();
+        let dir = handover::Dir::open(&to, Path::new(""), false).unwrap();
+        handover::place(&from, &dir).unwrap();
+        assert_eq!(std::fs::read(to.join("PPSA21564.tar")).unwrap(), b"new");
+        assert!(!to.join("PPSA21564.tar.punktfunk-part").exists());
     }
 
     /// The store's grant lands on a folder and on a file already in it, though no account
