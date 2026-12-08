@@ -102,7 +102,7 @@ const SHELL = "/bin/sh";
 
 // Gated in storage so Steam's config dir is not rewritten on every launch; bump after a
 // layout or `LAYOUTS` in steam_input.py changes.
-const CONFIG_VERSION = 2;
+const CONFIG_VERSION = 3;
 
 /** Point shortcut `name` at the touch layout unless `marker` already records CONFIG_VERSION. */
 async function configOnce(marker: string, name: string): Promise<void> {

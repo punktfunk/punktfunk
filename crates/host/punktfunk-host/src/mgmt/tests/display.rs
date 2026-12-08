@@ -723,7 +723,7 @@ async fn a_device_without_the_screen_grant_may_not_choose() {
     assert_eq!(body["code"], "screen_choice_not_granted");
     assert_eq!(
         body["error"],
-        "This host decides the screen for this device."
+        "Only the host's owner can change the screen for this device."
     );
 
     let mut vouched = put(&fp, own);

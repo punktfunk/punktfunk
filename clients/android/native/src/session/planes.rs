@@ -961,7 +961,7 @@ mod panel_tests {
     fn a_panel_below_the_stream_is_named() {
         assert_eq!(
             panel_warning(60.0, 120.0, 120, 60).as_deref(),
-            Some("⚠ app capped 60 Hz by the system")
+            Some("⚠ app capped at 60 Hz by the system")
         );
         assert_eq!(
             panel_warning(60.0, 60.0, 120, 60).as_deref(),

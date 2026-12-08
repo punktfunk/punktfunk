@@ -52,7 +52,7 @@ describe("describePolicy (en)", () => {
 		],
 		[
 			"workstation",
-			"Each device gets the only screen — your monitors turn off. The screen stays 10 s after the device disconnects. A second device shares the screen.",
+			"Each device gets the only screen, and your monitors turn off. The screen stays 10 s after the device disconnects. A second device shares the screen.",
 		],
 	])("%s", (id, expected) => {
 		expect(describePolicy(PRESETS[id])).toBe(expected);
@@ -61,17 +61,17 @@ describe("describePolicy (en)", () => {
 	// `auto` is the host deciding per setup. Naming an outcome would be a guess it has not made.
 	test("auto topology commits to nothing", () => {
 		expect(describePolicy(policy({ topology: "auto" }))).toContain(
-			"a screen chosen to fit this host",
+			"The host decides which screen each device gets",
 		);
 	});
 
 	// The tail is true only while a session is holding the old policy.
 	test("the next-connect tail appears only while a session is live", () => {
 		expect(describePolicy(base)).not.toContain(
-			"Applies to the next connection.",
+			"Changes take effect at the next connection.",
 		);
 		expect(describePolicy(base, { live: true })).toEndWith(
-			"Applies to the next connection.",
+			"Changes take effect at the next connection.",
 		);
 	});
 
@@ -98,7 +98,7 @@ describe("describePolicy (en)", () => {
 		[
 			"exclusive",
 			null,
-			"Tablet gets the only screen — your monitors turn off.",
+			"Tablet gets the only screen, and your monitors turn off.",
 		],
 		["primary", null, "Tablet gets the main screen."],
 		["extend", null, "Tablet gets its own screen next to your monitors."],
@@ -122,7 +122,7 @@ describe("describePolicy (de)", () => {
 		try {
 			const sentence = describePolicy(PRESETS["gaming-rig"], { live: true });
 			expect(sentence).toBe(
-				"Jedes Gerät bekommt den Hauptbildschirm. Der Bildschirm bleibt, bis du ihn freigibst. Ein zweites Gerät übernimmt. Gilt ab der nächsten Verbindung.",
+				"Jedes Gerät bekommt den Hauptbildschirm. Der Bildschirm bleibt, bis du ihn freigibst. Ein zweites Gerät übernimmt. Änderungen gelten ab der nächsten Verbindung.",
 			);
 			// A missed clause shows up as English inside a German sentence.
 			expect(sentence).not.toContain("device");

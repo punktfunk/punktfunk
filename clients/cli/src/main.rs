@@ -2852,7 +2852,7 @@ from the config directory for a true factory reset."
                 (CONNECT_FAILED, decided)
             );
             let held = desk(serde_json::json!({"may_choose": false}));
-            let note = "This host decides the screen for this device.".to_string();
+            let note = "Only the host's owner can change the screen for this device.".to_string();
             assert_eq!(
                 screen_pick(&held, None, "only").unwrap_err(),
                 (CONNECT_FAILED, note)
@@ -2867,7 +2867,7 @@ from the config directory for a true factory reset."
                 screen_lines(&held, None),
                 [
                     "second\tSecond screen\t\tOne more screen beside the host's monitors.\t*",
-                    "This host decides the screen for this device.",
+                    "Only the host's owner can change the screen for this device.",
                 ]
             );
         }

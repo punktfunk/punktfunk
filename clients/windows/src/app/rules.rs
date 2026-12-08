@@ -210,7 +210,7 @@ mod tests {
         }
         assert_eq!(
             client::link_session_running(),
-            "A session is already running \u{2014} end it first."
+            "A stream is already running. End it first."
         );
     }
 
@@ -219,7 +219,7 @@ mod tests {
         let msg = deeplink::parse("punktfunk://pair").unwrap_err().message();
         assert_eq!(
             msg,
-            "Pairing can't be done from a link \u{2014} pair the host in Punktfunk first."
+            "You can't pair a host from a link. Pair it in Punktfunk first."
         );
         for s in [
             Screen::Home,

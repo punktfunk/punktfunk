@@ -87,7 +87,7 @@ internal class StreamPeripherals(
         // it so the host skips the keep-alive linger, unlike a host-ended / backgrounded drop.
         activity?.requestStreamExit = { NativeBridge.nativeDisconnectQuit(handle); onSessionEnded(SessionEndReason.LOCAL) }
         router.onExitChord = { activity?.requestStreamExit?.invoke() }
-        // "Hold to quit…" while an End stream hold counts down. Runs on the main thread.
+        // "Keep holding to leave…" while an End stream hold counts down. Runs on the main thread.
         router.onExitArmed = { armed -> ui.exitArming = armed }
         // A captured Sony pad whose motion this session cannot carry. Fires once per pad, at the
         // moment it is claimed, on the main thread.

@@ -3477,7 +3477,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             0,
             closed(
                 SeatUnavailable,
-                "This profile needs its account password. Update Punktfunk on this device.",
+                "This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.",
             ),
         ),
         (
@@ -3943,7 +3943,7 @@ fn a_locked_profile_opens_with_its_pin() {
             closed(ProfileLocked, ""),
             closed(
                 SeatUnavailable,
-                "This profile needs its PIN. Update Punktfunk on this device."
+                "This profile needs a PIN, and this version of Punktfunk can't send one. Update Punktfunk on this device."
             ),
             closed(
                 ProfileLocked,

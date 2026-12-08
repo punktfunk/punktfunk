@@ -125,7 +125,7 @@ mod tests {
         };
         assert_eq!(
             quality_lines(mode, false, 8, 160, wifi),
-            "1.6 Gbit/s\nPyroWave needs a wired link; this device is on Wi-Fi."
+            "1.6 Gbit/s\nPyroWave needs a wired network, but this device is on Wi-Fi."
         );
     }
 

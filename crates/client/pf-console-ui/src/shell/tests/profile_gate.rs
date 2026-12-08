@@ -192,7 +192,7 @@ fn a_profile_gone_at_the_dial_is_forgotten_once_the_list_drops_it() {
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     bus.drain();
     s.session_ended(gone(
-        "That profile is gone from this host. Pick another one.",
+        "That profile is no longer on this host. Pick another one.",
     ));
     let sent = bus.drain();
     assert!(!sets_profile(&sent), "the list settles it first");

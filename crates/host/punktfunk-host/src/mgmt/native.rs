@@ -778,9 +778,9 @@ pub(crate) async fn approve_pending_device(
             let (code, text) = if relayed {
                 (
                     "device_admit_relayed",
-                    "Couldn't admit this device: it came through the web client, where the name \
-                     it sent proves nothing. Arm a PIN bound to its fingerprint instead, then read \
-                     the PIN out to whoever is holding it.",
+                    "Couldn't approve this device — the request came through the web client, so \
+                     its name can't be trusted. Create a PIN for this device and give it to the \
+                     person using it.",
                 )
             } else if unfamiliar_origin {
                 (
@@ -792,9 +792,9 @@ pub(crate) async fn approve_pending_device(
             } else {
                 (
                     "device_admit_internet",
-                    "Couldn't admit this device: it knocked from the internet, where the name it \
-                     sent proves nothing. Arm a PIN bound to its fingerprint instead, then read \
-                     the PIN out to whoever is holding it.",
+                    "Couldn't approve this device — the request came from the internet, so its \
+                     name can't be trusted. Create a PIN for this device and give it to the \
+                     person using it.",
                 )
             };
             api_error_coded(StatusCode::CONFLICT, code, text)

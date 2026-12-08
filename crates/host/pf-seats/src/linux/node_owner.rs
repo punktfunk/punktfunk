@@ -115,8 +115,8 @@ fn lending_row(installed: bool) -> Diagnostic {
     } else {
         Diagnostic::warning(
             "pad_lending",
-            "The installed seat rule can't give a controller to a profile, so a controller \
-             given away stays with this PC. Reinstall the punktfunk-seats package.",
+            "The installed seat rule can't give controllers to profiles, so a controller given to \
+             a profile stays on the host's own desktop. Reinstall the punktfunk-seats package.",
         )
         .worded("seatcheck_pad_lending_missing")
     }

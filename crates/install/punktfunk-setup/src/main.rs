@@ -674,7 +674,9 @@ mod tests {
             gate_floor(&ui, &facts, Action::Install, false),
             Err(ExitCode::FAILURE)
         );
-        assert!(buf.borrow().contains("Debian 12 is below the glibc floor"));
+        assert!(buf
+            .borrow()
+            .contains("Debian 12 is too old for the host package"));
         assert_eq!(gate_floor(&ui, &facts, Action::Uninstall, false), Ok(()));
         facts.floor = Some(Floor::Confirm(FloorCause::UbuntuOld("24.04".into())));
         assert_eq!(

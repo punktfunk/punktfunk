@@ -172,7 +172,7 @@ export const PairSheetMoonlight: Story = {
 };
 
 /** Every Access state at once: full/permanent, a live countdown, a custom mask, an Expired row
- * (kept listed), a host OLDER than the access fields ("—"), and Moonlight's "Full (ungoverned)". */
+ * (kept listed), a host OLDER than the access fields ("—"), and Moonlight's "Always full control". */
 export const AccessColumn: Story = {
 	args: {
 		waiting: [],

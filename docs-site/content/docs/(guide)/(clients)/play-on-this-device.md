@@ -52,7 +52,7 @@ when you switch away. The Linux and Windows apps keep their library, which marks
 running.
 
 **End game** closes the game like any other: [Ending a game](/docs/game-library#ending-a-game).
-The web console's **Home** lists it as **On this PC's screen**, with **End now**. A game at the
+The web console's **Home** lists it as **On the host's monitor**, with **End now**. A game at the
 desk ends only when named: a call that ends every game nobody streams, such as
 `punktfunk-host ctl end-game`, leaves it.
 
@@ -138,7 +138,7 @@ The app's access lacks **Launch games**, or the owner profile is
 A seat has none. Neither has a box with **Reachable without logging in** on while nobody is signed
 in at it. Sign in at the box, or stream from another device.
 
-### Nobody is signed in on this PC. Sign in, then start the game again.
+### Nobody is signed in on this host. Sign in, then start the game again.
 
 A Windows host starts games for the signed-in user. Sign in at the PC.
 
@@ -155,6 +155,6 @@ under **Games in Steam**.
 
 The host on this device is older than the app. [Update](/docs/updating) it.
 
-### This is this device's own host — there is nothing to stream.
+### This host runs on this device, so there's nothing to stream.
 
 The app was asked to stream to the host on its own machine. Start a game from its library instead.

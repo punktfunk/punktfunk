@@ -4,6 +4,6 @@
   + sudo pacman -Rns --noconfirm punktfunk-host punktfunk-web punktfunk-scripting
   + sudo sed -i '/^\[punktfunk\(-canary\)\{0,1\}\]$/,/^Server = /d' /etc/pacman.conf
 
-  Removed. Kept for a reinstall: ~/.config/punktfunk, the punktfunk, punktfunk-door and
-  punktfunk-update groups, and your firewall rules.
-  The one-command cleanups for each are on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts
+  Punktfunk was removed. Kept for a reinstall: ~/.config/punktfunk, the punktfunk, punktfunk-door
+  and punktfunk-update groups, and your firewall rules.
+  To remove those too, use the commands on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts

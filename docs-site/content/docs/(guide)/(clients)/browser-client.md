@@ -60,13 +60,13 @@ The container finds hosts that announce themselves on your network. Settings, un
    device** in the console and type its PIN into the page. A host you added by its address is
    offered the PIN only.
 
-Two kinds of request have no **Approve** in the console. Click **Arm PIN** on the row instead, and
+Two kinds of request have no **Approve** in the console. Click **Pair with PIN** on the row instead, and
 type that PIN into the page:
 
 - **Through the web client**: the browser reaches the host through the page's machine, from
   outside your network or where UDP is blocked. A browser on the host's network that connects to it
   directly pairs as above.
-- **From a new page**: the page is served from a public name that is not in **Browser origins** and
+- **From an unknown website**: the page is served from a public name that is not in **Browser origins** and
   that no paired device has used yet. Later devices from that page are approved as usual.
 
 The browser stays paired. Clearing the site's data unpairs it, and a private window is a new device
@@ -83,7 +83,7 @@ every time.
   bitrate follows the connection unless you turn **Automatic bitrate** off.
 
 The page uses what the browser offers: HEVC and AV1 where it decodes them, HDR on an HDR display
-where it has WebGPU (unless **Video plane** is **WebGL2**), controller rumble where it drives the
+where it has WebGPU (unless **Video renderer** is **WebGL2**), controller rumble where it drives the
 pad's motors, and the microphone from the quick menu where it can encode Opus.
 
 ## From outside your network

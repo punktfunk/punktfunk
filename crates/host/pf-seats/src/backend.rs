@@ -216,7 +216,7 @@ pub struct PresentPad {
 pub(crate) fn no_lending() -> BackendError {
     BackendError::new(
         "pads_unsupported",
-        "Giving a controller to a profile isn't available on this system.",
+        "Giving a controller to a profile isn't available on this host.",
     )
     .said("pads_unsupported")
 }

@@ -194,7 +194,7 @@ The overlay only shows the last second. To record a whole run, use **Diagnostics
 
 1. Press **Start capture**. Arming it costs the stream nothing.
 2. Reproduce the problem. The live graphs fill in as it runs.
-3. Press **Stop & save**. The recording appears under **Recordings** and survives a host restart.
+3. Press **Stop and save**. The recording appears under **Recordings** and survives a host restart.
 
 **Latency by stage** stacks the host's stages against a dashed line at one frame for the stream's
 rate. A stage near the line is using most of its frame. The stages depend on how the host encodes:

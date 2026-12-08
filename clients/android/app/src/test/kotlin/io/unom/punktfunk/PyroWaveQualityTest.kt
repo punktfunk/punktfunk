@@ -32,7 +32,7 @@ class PyroWaveQualityTest {
         assertEquals(PyroWaveQuality.Cost(1920, 1080, 60, "199 Mbit/s", null), view)
         assertEquals(listOf(1920, 1080, 60), asked)
 
-        val warning = "Needs 1.6 Gbit/s — more than a 1 GbE link carries."
+        val warning = "Needs 1.6 Gbit/s, more than gigabit Ethernet carries."
         val hdr = PyroWaveQuality.lines(Settings(), Triple(3840, 2160, 120), wire) { _, _, _, _, depth, _, _, _ ->
             asked = listOf(depth)
             "1.6 Gbit/s\n$warning"

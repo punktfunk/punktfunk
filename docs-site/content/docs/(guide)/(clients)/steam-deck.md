@@ -104,6 +104,8 @@ While a stream runs, the panel opens with a **Streaming** section.
   overlay shows the game's name. A Steam Controller connected to the Deck gets a gamepad-only
   layout too. The Punktfunk layout sends the touchscreen as real touch. A different layout stops
   touch, and any key or mouse binding in it reaches the host on top of the controller.
+  Other handhelds running SteamOS, such as a Legion Go or ROG Ally, get the layout too, and a
+  touchpad on one moves the host's mouse.
 
 ## Games in Steam
 
@@ -142,7 +144,7 @@ appears, install the plugin from the same URL again; Decky replaces it in place.
 
 For host-side problems, start at [Troubleshooting](/docs/troubleshooting).
 
-### The panel says "Update the Punktfunk client"
+### The panel says "Update the Punktfunk app"
 
 The client is older than v0.22.0. Tap **Update Punktfunk** in the panel, or update it in Desktop
 Mode.

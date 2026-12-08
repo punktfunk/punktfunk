@@ -2640,7 +2640,7 @@ mod tests {
         let second = Some(&ScreenWish::Second);
         assert_eq!(
             start_line(false, second, echo(RoleReason::NotAllowed)).as_deref(),
-            Some("Second screen wasn't applied: this host decides the screen for this device.")
+            Some("Couldn't use Second screen — only the host's owner can change the screen for this device.")
         );
         assert_eq!(start_line(false, second, echo(RoleReason::AsAsked)), None);
         assert_eq!(start_line(false, second, None), None, "an older host");
@@ -2839,7 +2839,7 @@ mod tests {
                 assert_eq!(retry_caps, CODEC_H264);
                 // Toast for a person: names the codec and says what happens next.
                 assert!(msg.contains("HEVC"), "{msg}");
-                assert!(msg.contains("reconnect"), "{msg}");
+                assert!(msg.contains("Reconnecting"), "{msg}");
             }
             _ => panic!("expected a CodecFallback"),
         }

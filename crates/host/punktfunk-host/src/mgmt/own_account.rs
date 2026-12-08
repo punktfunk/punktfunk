@@ -12,7 +12,7 @@ use axum::middleware::Next;
 /// The code of each sentence's host message `apierr_<code>`, and its English.
 const PLUGINS: (&str, &str) = (
     "plugins_own_account",
-    "Plugins don't run on a profile that uses an existing Linux account yet.",
+    "This profile plays on someone's existing Linux account, where plugins don't run yet.",
 );
 const EMULATORS: (&str, &str) = (
     "emulators_own_account",
@@ -22,8 +22,8 @@ const EMULATORS: (&str, &str) = (
 /// What any other lane reads where the person's lane is open.
 const PLUGINS_BY_PERSON: (&str, &str) = (
     "plugins_own_account_person",
-    "Plugins on a profile that uses an existing account are installed by that person, from \
-     their own desktop.",
+    "This profile plays on someone's existing account, so they install its plugins themselves, \
+     from their own desktop.",
 );
 
 /// Why `method` on `path` is refused there, if it is: a write to a route that runs code as the

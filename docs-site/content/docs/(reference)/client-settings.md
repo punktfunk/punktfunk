@@ -53,7 +53,7 @@ three roles.
 The host keeps the pick for this device. The web console shows it, and can change it, in the
 device's [display settings](/docs/virtual-displays#per-device-settings). Picking needs **Choose
 its screen** in this device's [access](/docs/access-levels#individual-grants). Without it the
-section shows what the host chose and says **This host decides the screen for this device.**
+section shows what the host chose and says **Only the host's owner can change the screen for this device.**
 
 ### Host screen in a preset
 
@@ -80,10 +80,10 @@ When the host doesn't give what was asked, the stream says why once, as it start
 
 | The stream says | Because |
 |---|---|
-| **Second screen wasn't applied: this host decides the screen for this device.** | This device lacks **Choose its screen**. It gets what the host chose. |
-| **The host's monitors stayed as they were: another device was streaming first.** | The [first session decides](/docs/virtual-displays#two-devices-at-once) what the monitors do. The rest of the pick applies. |
-| **HDMI-A-1 wasn't applied: that monitor can't be streamed now.** | The monitor is off, streamed by another device, or not on this host. This device gets a screen of its own. |
-| **Second screen wasn't applied: this desktop has no monitors.** | The session plays on a [seat](/docs/profiles#what-a-seat-can-do) or a desktop with no monitors. |
+| **Couldn't use Second screen — only the host's owner can change the screen for this device.** | This device lacks **Choose its screen**. It gets what the host chose. |
+| **The host's monitors weren't changed because another device was already streaming.** | The [first session decides](/docs/virtual-displays#two-devices-at-once) what the monitors do. The rest of the pick applies. |
+| **Couldn't use HDMI-A-1 — that monitor can't be streamed right now.** | The monitor is off, streamed by another device, or not on this host. This device gets a screen of its own. |
+| **Couldn't use Second screen — the desktop you're streaming has no monitors.** | The session plays on a [seat](/docs/profiles#what-a-seat-can-do) or a desktop with no monitors. |
 
 ## Reset all settings
 
@@ -143,7 +143,7 @@ the rate instead of **Bitrate**.
 | **Keep host audio playing** | Off | Off, the host goes quiet while you stream. On, its own speakers keep playing too. With several clients, one asking is enough. | All |
 | **Stream microphone** | Off | Sends this device's microphone to the host. A shortcut [mutes it](/docs/shortcuts#muting-your-microphone). | All but Apple TV |
 | **Echo cancellation** | On | Keeps the host's audio, playing from your speakers, out of the microphone. Turn it off if your microphone does its own processing. See [Why do I hear myself](/docs/echo). | All but Apple TV |
-| **Spatial audio** | On | On, the sound comes from the window. Off plays the game's own mix straight to your ears. | Apple Vision Pro |
+| **Spatial audio** | On | When on, the sound comes from the window. When off, you hear the game's own mix as it is. | Apple Vision Pro |
 | **Speaker**, **Microphone** | System default | Which output plays the stream and which input feeds the microphone. | Linux, Windows, Mac (plus **Microphone channel**) |
 
 ## Input
@@ -157,7 +157,7 @@ Touch and mouse modes are explained on [Mouse, touch and pen](/docs/input), the 
 |---|---|---|---|
 | **Forward controllers** | On | Off, this device's controllers aren't sent. Use it when a pad reaches the host another way, such as [USB passthrough](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). On Linux and Windows, off also disables the [controller exit chord](/docs/shortcuts#leaving-with-a-controller). | All |
 | **Controller type** | Automatic | The virtual pad the host creates; Automatic matches each controller. An Xbox pad has no gyro: for motion, pick DualSense, DualShock 4 or Steam Deck. | All. **Steam Controller 2**: Linux, Windows, console. |
-| **Controller rumble** | On | Off, controllers don't vibrate from the stream or in the menus, whatever the game sends. A DualSense's haptics follow **Controller haptics**; a Steam Controller 2 in passthrough follows Steam on the host. | Linux, Windows, Android, Apple |
+| **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's haptics follow **Controller haptics**; a Steam Controller 2 in passthrough follows Steam on the host. | Linux, Windows, Android, Apple |
 | **Use controller** | Automatic (all controllers) | Forward only the controller you pick. | Linux, Windows, Apple, console |
 | **Guide button** | Automatic | Where the guide and quick-access buttons go: **Send to host** or **This device**. Automatic keeps them on the device only in Steam Deck Gaming Mode. See [the guide button](/docs/shortcuts#the-guide-button-xbox--ps--steam-and-quick-access). | All |
 | **Controller haptics** | On | Plays a DualSense's voice-coil haptics, over USB or Bluetooth (Android: USB). See [Controller audio](/docs/controller-audio). | Linux, Windows, Android |
@@ -231,7 +231,7 @@ device's touch and remote controls. See [Changing a shortcut](/docs/shortcuts#ch
 | **Advanced statistics** | Off | Off shows the figures Moonlight's overlay also shows. On shows Punktfunk's capture-to-screen timings. | All |
 | **Statistics position** | Top left (Apple: top right) | The overlay's corner. | All |
 | **Statistics size** | 100 % | 75 % to 200 %, on top of your display's scaling. The overlay only. | All |
-| **Exit hint** | On | Shows how to leave for a few seconds when a stream starts. | All |
+| **Exit hint** | On | When a stream starts, briefly shows how to leave it. | All |
 
 ## Settings that are facts about your device
 

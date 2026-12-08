@@ -94,7 +94,7 @@ test("an install shows its download while it runs, and its failure until the nex
 		failed: [{ path: app, error: "GET https://x: timed out" }],
 	});
 	expect(failed).toContain(
-		"cemu didn&#x27;t install — GET https://x: timed out",
+		"Couldn&#x27;t install cemu — GET https://x: timed out",
 	);
 	expect(failed).toContain(">Install</button>");
 });

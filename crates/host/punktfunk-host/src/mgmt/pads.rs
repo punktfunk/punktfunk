@@ -130,7 +130,7 @@ fn bad_key() -> Response {
     api_error_coded(
         StatusCode::BAD_REQUEST,
         "pad_key_invalid",
-        "That isn't one of this PC's controllers. Reload the page, then try again.",
+        "That isn't one of this host's controllers. Reload the page, then try again.",
     )
 }
 
@@ -138,7 +138,7 @@ fn unsupported() -> Response {
     api_error_coded(
         StatusCode::CONFLICT,
         UNSUPPORTED,
-        "Giving a controller to a profile isn't available on this system.",
+        "Giving a controller to a profile isn't available on this host.",
     )
 }
 

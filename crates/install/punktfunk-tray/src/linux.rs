@@ -6,7 +6,7 @@
 //! start all three. KDE renders SNI natively; GNOME needs the AppIndicator extension
 //! or the icon is missing. `--autostart` then exits silently instead of failing every login.
 //!
-//! "Start at log-in" enables or disables the host unit, without starting or stopping it. The
+//! "Start at sign-in" enables or disables the host unit, without starting or stopping it. The
 //! tray's own autostart entry follows the host's `tray_autostart` setting, set in the console.
 //!
 //! One instance per session (`flock` on `$XDG_RUNTIME_DIR/punktfunk-tray.lock`).

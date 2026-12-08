@@ -214,7 +214,7 @@ fn a_subset_is_refused() {
     let mut fx = Outbox::default();
     with(&device, &store, |ctx| row.commit(None, ctx, &mut fx));
     let line = row.line.clone().expect("refused");
-    assert!(line.starts_with("L1 + R1 would fire before"), "{line}");
+    assert!(line.starts_with("L1 + R1 would trigger before"), "{line}");
     assert!(store.load().shortcuts.is_empty());
     assert_eq!(row.replace, None);
 }

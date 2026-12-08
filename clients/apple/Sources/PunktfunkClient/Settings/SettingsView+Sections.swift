@@ -5,7 +5,7 @@
 // helper in SettingsView+Support), so a description is never separated from its row.
 // Where a picker's meaning depends on the selection (touch mode, modifier layout, prioritize),
 // the description is DYNAMIC — it explains the current choice. The only footers are the
-// one-line "Applies from the next session." form notes.
+// one-line "Takes effect when the next stream starts." form notes.
 //
 // The SAME builders edit settings presets (design/client-settings-profiles.md §5.1 —
 // SettingsView+Scope): a control's binding comes from `scoped(...)` rather than `@AppStorage`, so

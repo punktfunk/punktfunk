@@ -894,15 +894,16 @@ impl PlatformBackend for LinuxBackend {
                 let (id, message) = if missed.listed() {
                     (
                         "seatcheck_steam_libraries_unreachable",
-                        "Its Steam can't open the host's game libraries, so their games are \
-                         missing here. Restart the seat, and report a bug if they're still missing.",
+                        "Its Steam can't open the host's game libraries, so those games are \
+                         missing on this seat. Restart the seat. If they're still missing, \
+                         report a bug.",
                     )
                 } else {
                     (
                         "seatcheck_steam_sandboxed",
-                        "Its Steam is a Flatpak or Snap app, which doesn't see the host's game \
-                         libraries, so their games are missing here. Install the distribution's \
-                         Steam package on the host to share them.",
+                        "Its Steam is a Flatpak or Snap app, so it can't see the host's game \
+                         libraries. To get those games on this seat, install your distribution's \
+                         Steam package on the host.",
                     )
                 };
                 out.push(Diagnostic {

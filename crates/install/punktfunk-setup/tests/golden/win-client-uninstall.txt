@@ -1,6 +1,6 @@
 ==> Detected Windows (build 26200), x64 — client installer
   ok existing install: 0.35.0 at C:\Users\me\AppData\Local\Programs\Punktfunk
-==> Uninstalling the client (https://docs.punktfunk.unom.io/docs/uninstall)
+==> Uninstalling the Punktfunk app (https://docs.punktfunk.unom.io/docs/uninstall)
   + taskkill /F /IM punktfunk-client.exe
   + taskkill /F /IM punktfunk-session.exe
   + taskkill /F /IM punktfunk-console.exe

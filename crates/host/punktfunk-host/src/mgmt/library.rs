@@ -44,14 +44,14 @@ pub(super) async fn box_library_is_read_only(
         let (code, why) = if person_lane {
             (
                 "library_own_account_person",
-                "Games only for a profile that uses an existing account are added by that \
-                 person, from their own desktop.",
+                "Only the person whose account this profile uses can add its own games, from \
+                 their own desktop.",
             )
         } else {
             (
                 "library_own_account",
-                "Games can't be added to a profile that uses an existing account, because they \
-                 would run as that person.",
+                "Games can't be added to a profile on someone's own account, because they would \
+                 run as that person.",
             )
         };
         return api_error_coded(StatusCode::FORBIDDEN, code, why);
@@ -200,8 +200,7 @@ impl axum::extract::FromRequestParts<Arc<MgmtState>> for AsProfile {
             return Err(api_error_coded(
                 StatusCode::FORBIDDEN,
                 "profile_layer_console_only",
-                "Couldn't change this profile's own settings. Change them in the host's web \
-                 console.",
+                "This profile's settings can only be changed in the host's web console.",
             ));
         }
         Ok(who)
@@ -213,7 +212,7 @@ pub(super) fn profile_unknown() -> Response {
     api_error_coded(
         StatusCode::NOT_FOUND,
         "profile_unknown",
-        "That profile is gone from this host. Pick another one.",
+        "That profile is no longer on this host. Pick another one.",
     )
 }
 
@@ -576,7 +575,7 @@ pub(crate) async fn get_library_page(
                 return api_error_coded(
                     StatusCode::BAD_REQUEST,
                     "library_page_marker_invalid",
-                    "That page marker isn't valid. Load the list again from the start",
+                    "Couldn't load that page of the list. Load the list again from the start.",
                 )
             }
         },
@@ -975,7 +974,7 @@ pub(crate) async fn update_custom_game(
         Ok(MutateOutcome::StoreClaimed { .. }) => api_error_coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             "library_entry_not_updated",
-            "The entry wasn't updated — the host hit an unexpected state",
+            "Couldn't update the entry",
         ),
         Err(e) => host_error("library change refused", &e),
     }
@@ -1023,7 +1022,7 @@ pub(crate) async fn delete_custom_game(
         Ok(MutateOutcome::StoreClaimed { .. }) => api_error_coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             "library_entry_not_deleted",
-            "The entry wasn't deleted — the host hit an unexpected state",
+            "Couldn't delete the entry",
         ),
         Err(e) => host_error("library change refused", &e),
     }
@@ -1272,7 +1271,7 @@ fn reconcile_provider_now(
         Ok(_) => api_error_coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             "library_not_updated",
-            "The library wasn't updated — the host hit an unexpected state",
+            "Couldn't update the library",
         ),
         Err(e) => host_error("library change refused", &e),
     }

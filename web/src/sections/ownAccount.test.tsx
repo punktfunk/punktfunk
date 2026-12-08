@@ -79,7 +79,7 @@ function render(page: ReactNode, on: SeatPage, own?: OwnAccount): string {
 }
 
 const UNMANAGED =
-	"Mia&#x27;s desktop runs on their own account, so the console manages no plugins or emulators there.";
+	"Mia&#x27;s desktop runs on their own account, so the web console doesn&#x27;t manage plugins or emulators there.";
 const sources = <SourcesSection activeFilter={null} onFilter={() => {}} />;
 const browse = <BrowseTab onInstall={() => {}} onInstallSpec={() => {}} />;
 

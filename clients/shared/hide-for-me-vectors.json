@@ -87,8 +87,8 @@
       "name": "the profile is gone",
       "profile": "a1b2c3d4e5f6", "id": "steam:570", "hidden": true,
       "path": "/api/v1/library/hidden/steam:570?as=a1b2c3d4e5f6", "body": {"hidden": true},
-      "reply": {"status": 404, "body": {"error": "That profile is gone from this host. Pick another one.", "code": "profile_unknown"}},
-      "outcome": "refused", "said": "That profile is gone from this host. Pick another one."
+      "reply": {"status": 404, "body": {"error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"}},
+      "outcome": "refused", "said": "That profile is no longer on this host. Pick another one."
     },
     {
       "name": "a sentence with no code is the operator's line, never shown: the client words the failure",
@@ -167,7 +167,7 @@
       "name": "a failed page fails the list: no retry without as, no other route",
       "profile": "a1b2c3d4e5f6",
       "host": {
-        "/api/v1/library/page?limit=200&hidden=true&as=a1b2c3d4e5f6": {"status": 404, "body": {"error": "That profile is gone from this host. Pick another one.", "code": "profile_unknown"}}
+        "/api/v1/library/page?limit=200&hidden=true&as=a1b2c3d4e5f6": {"status": 404, "body": {"error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"}}
       },
       "asked": ["/api/v1/library/page?limit=200&hidden=true&as=a1b2c3d4e5f6"],
       "ids": null

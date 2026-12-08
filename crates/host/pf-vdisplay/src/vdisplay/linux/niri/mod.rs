@@ -46,8 +46,8 @@ impl std::error::Error for NoVirtualOutputs {}
 impl NoVirtualOutputs {
     /// The sentence the client shows.
     pub fn user_message(&self) -> &'static str {
-        "The host's niri can't create a display for this stream. Its owner can install biri; the \
-         web console shows how."
+        "The host's niri desktop can't create a virtual display for this stream. The host's owner \
+         can install biri to fix it. The web console shows how."
     }
 }
 

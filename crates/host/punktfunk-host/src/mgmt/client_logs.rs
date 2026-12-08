@@ -33,7 +33,7 @@ pub(crate) struct ClientLogUploaded {
         (status = FORBIDDEN, description = "The device's access has expired (per-client access)", body = ApiError),
         (status = PAYLOAD_TOO_LARGE, description = "Bundle exceeds the size cap", body = ApiError),
         (status = UNPROCESSABLE_ENTITY, description = "Empty body", body = ApiError),
-        (status = INTERNAL_SERVER_ERROR, description = "Couldn't store the log bundle", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "Couldn't save the logs", body = ApiError),
     )
 )]
 pub(crate) async fn client_logs_upload(
@@ -98,7 +98,7 @@ pub(crate) async fn client_logs_upload(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "log_bundle_not_stored",
-            "Couldn't store the log bundle",
+            "Couldn't save the logs",
             &e,
         ),
     }

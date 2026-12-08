@@ -19,7 +19,7 @@ final class PyroWaveQualityTests: XCTestCase {
         XCTAssertNil(fits.warning)
         XCTAssertEqual(
             PyroWaveQuality.lines(s, mode: s.streamMode(native: native), link: (0, 0), displayHDR: true).warning,
-            "Needs 1.6 Gbit/s — more than a 1 GbE link carries.")
+            "Needs 1.6 Gbit/s, more than gigabit Ethernet carries.")
         s.width = 1920
         s.height = 1080
         s.refreshHz = 60

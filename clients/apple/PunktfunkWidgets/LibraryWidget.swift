@@ -28,7 +28,7 @@ struct LibraryWidgetConfigIntent: WidgetConfigurationIntent {
     static let description = IntentDescription(
         LocalizedStringResource(
             "apple_widget_library_intent_desc",
-            defaultValue: "Pick whose game library this widget opens."))
+            defaultValue: "Choose which host's game library this widget opens."))
 
     @Parameter(
         title: LocalizedStringResource("apple_intent_param_host", defaultValue: "Host"),

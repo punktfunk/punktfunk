@@ -205,8 +205,8 @@ fn os_probe(verb: PowerVerb) -> Availability {
         Ok(ans) if ans == "yes" => Availability::yes(),
         Ok(ans) if ans == "challenge" => Availability::refused(
             "host_power_needs_authorization",
-            "The host would need interactive authorization — is the host user in group \
-             'punktfunk' (and no second local user logged in)?",
+            "Linux would ask for a password first. Add the account the host runs as to the \
+             punktfunk group, and check that no other user is signed in.",
         ),
         Ok(ans) if ans == "na" => Availability::refused(
             "host_power_not_supported_here",

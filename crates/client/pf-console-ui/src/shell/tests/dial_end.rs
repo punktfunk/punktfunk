@@ -133,7 +133,7 @@ fn dialed(s: &mut Shell) -> Option<Option<String>> {
     })
 }
 
-const GONE: &str = "That profile is gone from this host. Pick another one.";
+const GONE: &str = "That profile is no longer on this host. Pick another one.";
 
 #[test]
 fn a_dials_end_routes_by_its_kind() {
@@ -172,7 +172,7 @@ fn a_dials_end_routes_by_its_kind() {
             Seen {
                 toast: Some((
                     "info",
-                    "Session ended \u{2014} The host went to sleep.".into(),
+                    "Stream ended \u{2014} The host went to sleep.".into(),
                 )),
                 top: home(),
                 ..Seen::default()
@@ -437,7 +437,7 @@ fn a_dials_end_routes_by_its_kind() {
                 seen(&mut s)
             },
             Seen {
-                toast: error("This device isn't allowed to start another profile's seat."),
+                toast: error("This device isn't allowed to start another profile's desktop."),
                 top: home(),
                 ..Seen::default()
             },
@@ -470,7 +470,7 @@ fn a_dials_end_routes_by_its_kind() {
                 seen(&mut s)
             },
             Seen {
-                toast: error("Kid is gone from this host."),
+                toast: error("Kid is no longer on this host."),
                 top: home(),
                 ..Seen::default()
             },
@@ -486,7 +486,7 @@ fn a_dials_end_routes_by_its_kind() {
                 seen(&mut s)
             },
             Seen {
-                toast: error("Kid is gone from this host."),
+                toast: error("Kid is no longer on this host."),
                 top: home(),
                 ..Seen::default()
             },

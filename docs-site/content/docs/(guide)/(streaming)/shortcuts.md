@@ -89,7 +89,7 @@ Hold **L1 + R1 + Start + Select** (LB + RB + Start + Back on an Xbox pad) on any
 |---|---|---|
 | Linux, Windows | Releases input and leaves fullscreen, unless the stream started fullscreen. Press again to capture and go back | Disconnects |
 | Steam Deck in Gaming Mode, macOS, iPhone, iPad, Apple TV | Nothing | Disconnects |
-| Android | Shows **Hold to quit…** | Disconnects |
+| Android | Shows **Keep holding to leave…** | Disconnects |
 
 On Linux and Windows the chord needs [**Forward controllers**](/docs/client-settings#input) on.
 With it off, use **Ctrl+Alt+Shift+D** or the client's own controls.
@@ -185,7 +185,7 @@ edit a [preset](/docs/presets-and-links), the page edits that preset's shortcuts
 applies from the next stream.
 
 - One button on its own only works as a hold. A short press still reaches the game.
-- A press can't be part of a longer one: Select + A would fire before Select + A + B can complete.
+- A press can't be part of a longer one: Select + A would trigger before you finish pressing Select + A + B.
 - The same buttons can be a press and a hold, like the leave chord: the press fires if you let go
   before a second.
 - On a keyboard: Ctrl, Alt or Shift plus a key, or a function key alone. ⌘ and Win stay the host's.

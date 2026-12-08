@@ -24,7 +24,7 @@ Click one under **When a device connects**; hover a preset to preview it on the 
 | **Desk PC** | A PC you also use in person | Removed at once | Stay on | Gets its own screen |
 | **Hot-desk** | One person, roaming between their devices | Kept 5 min | Turn off | Is told it's busy |
 | **Workstation** | A multi-monitor daily driver, arranged by you | Kept 5 min | Turn off | Gets its own screen |
-| **Headless box** | A machine with no monitor | Kept until released | Turn off | Takes over |
+| **No monitor** | A machine with no monitor | Kept until released | Turn off | Takes over |
 
 Hot-desk remembers display settings per device and resolution; the others per device.
 
@@ -33,9 +33,9 @@ Hot-desk remembers display settings per device and resolution; the others per de
 rename it, update it to the current settings, or delete it. The built-in presets leave Dedicated game
 sessions as they are.
 
-## Customise
+## Customize
 
-**Customise** asks the questions below that your host acts on, including
+**Customize** asks the questions below that your host acts on, including
 [Dedicated game sessions](#dedicated-game-sessions). Each answer saves at once.
 
 ### After a device disconnects [#keep-alive]
@@ -44,7 +44,7 @@ sessions as they are.
 - **Keep for** a number of seconds (up to 24 hours). A reconnect inside the window drops straight
   back in.
 - **Keep until released**. The screen stays until you click **Release** on it in **Displays**, or
-  **Release all kept**.
+  **Release all kept screens**.
 
 Stopping the stream on the client skips the **Keep for** window and removes the screen at once. A
 dropped connection is noticed after the **Disconnect timeout** (8 s, an advanced setting in
@@ -163,7 +163,7 @@ To show every device one of your real monitors instead of a virtual screen, see
 
 ## Dedicated game sessions
 
-**Linux hosts with gamescope installed.** The last question in **Customise**:
+**Linux hosts with gamescope installed.** The last question in **Customize**:
 
 - **Dedicated** (default): each library launch gets its own headless gamescope at the device's
   resolution and refresh, with only the game inside. On KDE and GNOME, this is how a game streams
@@ -263,7 +263,7 @@ A real monitor is being streamed, and those settings only apply to virtual scree
 
 ### My couch box's TV stayed on the stream after I disconnected
 
-**Headless box** keeps the screen until released. Click **Release** on its row in **Displays**,
+**No monitor** keeps the screen until released. Click **Release** on its row in **Displays**,
 return to Game Mode on the box, or restart the host.
 
 A few display knobs in `host.env` apply only while the console has never saved a display setting;
