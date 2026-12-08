@@ -2885,6 +2885,8 @@ mod tests {
         assert!(spec.env.is_empty(), "{:?}", spec.env);
     }
 
+    // A sysfs name holds colons, which a Windows folder can't.
+    #[cfg(unix)]
     #[test]
     fn a_uhid_pad_has_no_usb_parent_so_hidapi_reads_its_hid_name_and_release_0() {
         let sys = tempfile::tempdir().unwrap();
@@ -2920,6 +2922,7 @@ mod tests {
     // pad under xpad, a DualSense under hid-playstation, a left Joy-Con under hid-nintendo
     // (BTN_TL, no BTN_SOUTH), a keyboard. Expected GUIDs are derived; each says how.
     const XPAD_KEYS: &str = "B: KEY=7cdb000000000000 0 0 0 0";
+    #[cfg(unix)]
     const DS_KEYS: &str = "B: KEY=7fdb000000000000 0 0 0 0";
     const JOYCON_L_KEYS: &str = "B: KEY=f00000000 0 0 0 27e0000000000000 0 0 0 0";
     const KBD_KEYS: &str =
@@ -2941,7 +2944,8 @@ mod tests {
 
     /// A HID pad's sysfs facts under `sys`: its HID name and hidraw node, and for a USB pad the
     /// USB device's manufacturer, product and release two folders up. Answers the folder that
-    /// holds its input nodes.
+    /// holds its input nodes. A sysfs name holds colons, which a Windows folder can't.
+    #[cfg(unix)]
     fn hid_pad(sys: &Path, hid: &str, name: &str, hidraw: &str, usb: Option<[&str; 3]>) -> String {
         let dir = sys.join(hid.trim_start_matches('/'));
         std::fs::create_dir_all(dir.join("hidraw").join(hidraw)).unwrap();
@@ -2979,6 +2983,7 @@ mod tests {
         assert!(desk_pads_in(&text, nowhere, &none, &lent).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dualsense_at_the_desk_is_named_on_usb_only() {
         let sys = tempfile::tempdir().unwrap();
