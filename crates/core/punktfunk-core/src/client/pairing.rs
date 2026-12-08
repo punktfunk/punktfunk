@@ -222,6 +222,7 @@ impl Ceremony<'_> {
                 spake_a,
                 device_key: Vec::new(),
                 rollover: offer,
+                device_sig: Vec::new(),
             };
             v2io::send(&mut send, &req).await?;
             let (ty, body) = recv.read_frame().await?;

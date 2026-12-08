@@ -282,7 +282,7 @@ macro_rules! v2_message {
 }
 
 v2_message!(PairRequest = reg::MSG_PAIR_REQUEST,
-    { 1 => name, 2 => spake_a, 3 => device_key, 4 => rollover },
+    { 1 => name, 2 => spake_a, 3 => device_key, 4 => rollover, 5 => device_sig },
     check |m| m.name.len() <= HELLO_NAME_MAX);
 v2_message!(PairChallenge = reg::MSG_PAIR_CHALLENGE, { 1 => spake_b, 2 => confirm });
 v2_message!(PairProof = reg::MSG_PAIR_PROOF, { 1 => confirm });
@@ -1147,6 +1147,7 @@ mod tests {
             spake_a: vec![1; 33],
             device_key: vec![2; 91],
             rollover: Some([0xc1; 32]),
+            device_sig: vec![6; 104],
         });
         round_trip(PairChallenge {
             spake_b: vec![3; 33],
@@ -1797,6 +1798,7 @@ mod tests {
             spake_a: vec![],
             device_key: vec![],
             rollover: None,
+            device_sig: Vec::new(),
         };
         assert!(PairRequest::from_body(&bad_name.fields().into_body()).is_err());
         let short_pin = Fields::new().bool(1, true).bytes(2, &[0x4b; 31]);

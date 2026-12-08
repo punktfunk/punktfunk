@@ -1994,6 +1994,7 @@ fn a_pkf1_client_pairs_and_is_told_to_update() {
             spake_a,
             device_key: Vec::new(),
             rollover: None,
+            device_sig: Vec::new(),
         };
         pkf1::write(&mut send, &req.encode_pkf1()).await.unwrap();
         let challenge = PairChallenge::decode_pkf1(&pkf1::read(&mut recv).await.unwrap()).unwrap();
@@ -2467,6 +2468,7 @@ fn a_pin_pairing_holds_no_offered_pin() {
             spake_a,
             device_key: Vec::new(),
             rollover: Some([0x77; 32]),
+            device_sig: Vec::new(),
         };
         v2io::send(&mut send, &req).await.unwrap();
         let (ty, body) = recv.read_frame().await.unwrap();

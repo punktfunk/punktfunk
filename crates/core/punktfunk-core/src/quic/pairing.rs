@@ -44,6 +44,23 @@ pub fn auth_signed_message(binding: &[u8; 32], nonce: &[u8; 32]) -> Vec<u8> {
     m
 }
 
+/// What a [`PairRequest::device_sig`] signs: the pairing request's own `spake_a` and `name`,
+/// on the channel `binding` names (the raw SHA-256 of the host's transport certificate). Only
+/// the signer can finish the ceremony that `spake_a` opens, so a captured request replays to
+/// nothing.
+pub fn pair_signed_message(binding: &[u8; 32], spake_a: &[u8], name: &str) -> Vec<u8> {
+    let mut m = Vec::with_capacity(PAIR_SIG_CONTEXT.len() + 36 + spake_a.len() + name.len());
+    m.extend_from_slice(PAIR_SIG_CONTEXT);
+    m.extend_from_slice(binding);
+    m.extend_from_slice(&(spake_a.len() as u32).to_be_bytes());
+    m.extend_from_slice(spake_a);
+    m.extend_from_slice(name.as_bytes());
+    m
+}
+
+/// Domain separation for [`pair_signed_message`].
+pub const PAIR_SIG_CONTEXT: &[u8] = b"punktfunk-device-pair-v1:";
+
 /// `client → host`: begin pairing. `name` is the host-stored label (at most
 /// [`HELLO_NAME_MAX`] bytes UTF-8); `spake_a` is the client's SPAKE2 message (see
 /// [`super::pake::start`]).
@@ -58,9 +75,14 @@ pub struct PairRequest {
     /// Trailing and optional: a host that predates it rejects a message carrying one, and only
     /// carriers without mTLS send it. Those carriers are newer than the field.
     pub device_key: Vec<u8>,
-    /// The SHA-256 of this device's ML-DSA-87 certificate, offered as its pin.
-    /// [`PairResult::rollover`] answers it. `punktfunk/2` framing only.
+    /// The SHA-256 of this device's ML-DSA-87 certificate, offered as its pin. An older host
+    /// answers it with [`PairResult::rollover`]; this one holds nothing at pairing and asks for
+    /// proof with [`PairResult::prove`]. `punktfunk/2` framing only.
     pub rollover: Option<[u8; 32]>,
+    /// `device_key`'s signature over [`pair_signed_message`], or empty. A host re-pairs a record
+    /// only for a device that signs: the key is public, so naming it proves nothing.
+    /// `punktfunk/2` framing only.
+    pub device_sig: Vec<u8>,
 }
 
 /// `host → client`: prove you still hold the device key you paired with.
@@ -199,6 +221,7 @@ impl PairRequest {
             spake_a: spake_a.to_vec(),
             device_key: device_key.to_vec(),
             rollover: None,
+            device_sig: Vec::new(),
         })
     }
 }
@@ -356,6 +379,7 @@ mod tests {
             spake_a: vec![1, 2, 3, 4, 5],
             device_key: Vec::new(),
             rollover: None,
+            device_sig: Vec::new(),
         };
         assert_eq!(PairRequest::decode_pkf1(&pr.encode_pkf1()).unwrap(), pr);
         let keyed = PairRequest {
@@ -401,6 +425,7 @@ mod tests {
             spake_a: vec![1, 2, 3],
             device_key: Vec::new(),
             rollover: None,
+            device_sig: Vec::new(),
         };
         let dec = PairRequest::decode_pkf1(&pr.encode_pkf1()).unwrap();
         assert!(dec.name.len() <= HELLO_NAME_MAX && dec.name.starts_with('x'));
@@ -419,6 +444,7 @@ mod tests {
             spake_a: vec![7; 33],
             device_key: Vec::new(),
             rollover: None,
+            device_sig: Vec::new(),
         };
         let bytes = pr.encode_pkf1();
         let mut expected = Vec::new();
