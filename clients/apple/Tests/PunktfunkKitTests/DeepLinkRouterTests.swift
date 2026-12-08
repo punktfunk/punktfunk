@@ -46,7 +46,7 @@ final class DeepLinkRouterTests: XCTestCase {
             link: try link("punktfunk://connect/\(saved.id.uuidString)?fp=\(other)"),
             hosts: [saved], catalog: PresetCatalog(presets: []), session: idle, browse: false)
         guard case .notice(let text) = out else { return XCTFail("got \(out)") }
-        XCTAssertTrue(text.contains("fingerprint"), text)
+        XCTAssertTrue(text.contains("identity"), text)
     }
 
     func testALiveSessionIsNeverPreempted() throws {
@@ -118,6 +118,6 @@ final class DeepLinkRouterTests: XCTestCase {
             return XCTFail("expected notices")
         }
         XCTAssertTrue(c.contains("9777"), "connect names the address it pointed at: \(c)")
-        XCTAssertTrue(b.contains("browsed on a saved host"), b)
+        XCTAssertTrue(b.contains("browse its library"), b)
     }
 }

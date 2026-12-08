@@ -94,7 +94,7 @@ final class HideForMeTests: XCTestCase {
             "Dota 2 is hidden for Kid")
         XCTAssertEqual(
             HideForMe.Outcome.done.notice(hidden: false, title: "Dota 2", name: "Kid"),
-            "Dota 2 is back for Kid")
+            "Dota 2 is back in Kid's library")
         XCTAssertEqual(
             HideForMe.Outcome.failed("no answer").notice(hidden: false, title: "Dota 2", name: "Kid"),
             "Couldn't show Dota 2 — no answer")
