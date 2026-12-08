@@ -2290,6 +2290,64 @@ mod recovery_tests {
         (nvenc(cycle).0, Session { s, floor: false })
     }
 
+    /// Losses `period` frames apart, `lost` frames each, against a client that acknowledges
+    /// what it decoded clean, the anchor that ended a loss included. Its feedback arrives
+    /// `delay` frames late. Returns the frames a wave or an IDR answered.
+    fn close_losses(period: i64, lost: i64, delay: i64) -> Vec<i64> {
+        let mut s = stub_session(Codec::H265, 128);
+        s.ltr_frames = crate::nvenc_core::LTR_FRAMES;
+        let (mut prev, mut clean, mut last, mut mask) = (None::<i64>, false, None::<i64>, 0u16);
+        let mut acks: Vec<(i64, Acked)> = Vec::new();
+        let mut asks: Vec<(i64, (i64, i64))> = Vec::new();
+        let mut fell = Vec::new();
+        for f in 0..120i64 {
+            if let Some(&(_, a)) = acks.iter().rev().find(|(at, _)| *at <= f) {
+                (s.confirmed, s.reference_floor) = (Some(a), Some(a));
+            }
+            for (_, (first, to)) in asks.iter().filter(|(at, _)| *at == f) {
+                if !s.invalidate_ref_frames(*first, *to) {
+                    s.force_kf = true;
+                }
+            }
+            let p = encode(&mut s).expect("the stub driver accepts every picture");
+            let fresh = p.idr_hint || p.anchor;
+            if f > 0 && (p.idr_hint || p.mark != WaveMark::None) {
+                fell.push(f);
+            }
+            if (40..100).contains(&f) && (f - 40) % period < lost {
+                continue;
+            }
+            let follows = prev.is_some_and(|p| p + 1 == f);
+            if let Some(p) = prev.filter(|_| !follows && !fresh) {
+                asks.push((f + delay, (p + 1, f - 1)));
+            }
+            prev = Some(f);
+            clean = fresh || (follows && clean);
+            if !clean {
+                continue;
+            }
+            mask = match last.map(|l| f - l) {
+                Some(d @ 1..=16) => ((u32::from(mask) << d) | 1 << (d - 1)) as u16,
+                _ => 0,
+            };
+            last = Some(f);
+            acks.push((f + delay, Acked { last: f, mask }));
+        }
+        fell
+    }
+
+    /// A second of losses a few frames apart heals on anchors alone: each loss still finds a
+    /// picture the client confirmed.
+    #[test]
+    fn a_run_of_close_losses_keeps_its_anchor() {
+        for delay in 1..=2 {
+            for (period, lost) in [(5, 2), (6, 2), (7, 2), (7, 3)] {
+                let fell = close_losses(period, lost, delay);
+                assert!(fell.is_empty(), "{period}/{lost} at {delay}: {fell:?}");
+            }
+        }
+    }
+
     /// A client no wave heals: a loss with no anchor arms no wave and is the caller's keyframe.
     #[test]
     fn a_client_no_wave_heals_gets_the_keyframe() {

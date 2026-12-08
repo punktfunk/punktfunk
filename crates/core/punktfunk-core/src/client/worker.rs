@@ -245,17 +245,28 @@ impl ClientShared {
         ev: super::RecoveryEvent,
         report: bool,
     ) -> super::recovery::RecoveryStep {
-        let (step, armed) = {
+        use crate::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR as ANCHOR};
+        let restart = matches!(ev, super::RecoveryEvent::Decoded(d)
+            if d.keyframe || d.flags & (u32::from(FLAG_SOF) | ANCHOR) != 0);
+        let (step, armed, held) = {
             let mut r = self.recovery.lock().unwrap();
             if report {
                 r.engage(self.frames_dropped.load(Ordering::Relaxed));
             }
             let was = r.pending();
+            let held = r.holding();
             let step = r.step(ev, Instant::now());
-            (step, !was && r.pending())
+            (step, !was && r.pending(), held)
         };
         if armed {
             self.wake_pump();
+        }
+        // An IDR or an anchor that leaves the freeze up is one the decoder could not use.
+        if restart && held {
+            let ack = self.feedback.lock().unwrap().lifted(!step.hold);
+            if let Some(fb) = ack {
+                self.send_feedback(&fb);
+            }
         }
         super::send_recovery(self, step.ask);
         step
