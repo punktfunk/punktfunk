@@ -590,6 +590,7 @@ pub(crate) async fn update_native_client_access(
                     platform: current.platform,
                     pin: current.pin,
                     next_pin: current.next_pin,
+                    next_pin_proven: current.next_pin_proven,
                     key_algorithm: current.key_algorithm,
                 });
             Json(NativeClient::from_record(stored)).into_response()
