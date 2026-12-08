@@ -105,8 +105,11 @@ What turning it on does:
   games with the box's emulators and its own saves. An emulator installed while seats were off
   or by an earlier version plays on your desktop only until you reinstall it under **Library** →
   **Sources** → **Emulators**. RPCS3, shadPS4, KytyPS5, Vita3K and Xenia Canary move over on
-  their own at the host's daily update check. Your own custom emulators and games from other
-  launchers play on your desktop only.
+  their own at the host's daily update check. An emulator you added with **Use my copy** plays
+  on a seat when it is outside your home folder, every account can open it, and no other
+  account can change it or a folder above it. **Doctor** names a copy that doesn't fit and the
+  folder at fault. Your own custom emulators and games from other launchers play on your
+  desktop only.
   Change the library on your own **Library** page; another seat's is read only.
 - **A seat has Game Mode too.** **Return to Gaming Mode** on a seat's desktop opens Steam's Game
   Mode on that seat, and Steam's **Switch to Desktop** goes back. The stream carries on, and

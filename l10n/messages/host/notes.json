@@ -157,6 +157,8 @@
 	"seatcheck_account_set_up": "Seat check about one seat. {account} is a Windows account name.",
 	"seatcheck_account_set_up_adopted": "Seat check about one seat. {account} is a Windows account name.",
 	"seatcheck_account_unreadable": "Seat check about one seat. {account} is a Windows account name; {error} is Windows' own text, English.",
+	"seatcheck_adopted_emulator_kept": "Seat check on a Linux host. {path} is the path of an emulator program the owner added as their own copy.",
+	"seatcheck_adopted_emulator_writable": "Seat check on a Linux host. {path} is the path of an emulator program the owner added as their own copy; {writable} is the path of a file or folder above or beside it.",
 	"seatcheck_architecture_unknown": "Seat check. {error} is Windows' own error text, English, shown as is.",
 	"seatcheck_box_pin_changed": "Seat check. {path} is the pin file.",
 	"seatcheck_child_state_running_session": "Seat state in the seat doctor. {session} is a Windows session number.",

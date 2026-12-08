@@ -822,6 +822,11 @@ impl PlatformBackend for LinuxBackend {
     fn doctor(&self, ledger: &Ledger) -> Result<Vec<Diagnostic>, BackendError> {
         let mut out = self.recheck();
         out.extend(node_owner::diagnostics());
+        // Only a made seat runs the owner's copies; a person's seat runs their own.
+        let made = |seat: &Seat| SeatAccount::of(&seat.kind).made();
+        if ledger.seats.iter().any(made) {
+            out.extend(adoptions::diagnostics());
+        }
         for seat in &ledger.seats {
             let found = accounts::lookup(&seat.account)?;
             let kind = SeatAccount::of(&seat.kind);
