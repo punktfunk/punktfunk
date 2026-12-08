@@ -105,7 +105,7 @@ Bluetooth settings by holding Y while you press the Steam button.
 ### My controller stopped working at the PC
 
 It is given to a profile, and the PC's desktop doesn't see a controller a profile has. On
-**Profiles**, set **Used by** on its row of **Controllers on this PC** to **This PC**; it
+**Profiles**, set **Used by** on its row of **Controllers on this host** to **This host**; it
 reconnects once. To play it on that profile's seat instead, start the seat.
 [Give a controller plugged into the PC to a profile](/docs/profiles#give-a-controller-plugged-into-the-pc-to-a-profile)
 has the rest.

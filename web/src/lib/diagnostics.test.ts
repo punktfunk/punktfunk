@@ -28,7 +28,7 @@ test("summary, impact and remedy are worded by their own ids", () => {
 		params: { count: "2" },
 	});
 	expect(checkSummary(c)).toBe(
-		"The controller speaker endpoint takes the host's open (2 controller slots).",
+		"The controller speakers are ready for 2 controllers.",
 	);
 	overwriteGetLocale(() => "de");
 	expect(checkSummary(c)).toBe(

@@ -1093,7 +1093,10 @@ mod tests {
         let (ended, said) = tokio::join!(session, read);
         assert!(ended.is_err(), "the session is refused");
         assert_eq!(said.code, RejectReason::SeatUnavailable.close_code());
-        assert_eq!(said.reason, "Open this profile from the Punktfunk app.");
+        assert_eq!(
+            said.reason,
+            "This profile can't be opened in a browser. Open it in the Punktfunk app."
+        );
         assert_eq!(said.reason_id, "close_unlock_from_browser");
         assert!(sup.asked().is_empty(), "nothing asked of the supervisor");
     }

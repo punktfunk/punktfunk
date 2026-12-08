@@ -56,7 +56,7 @@
       "pick": "a1b2c3d4e5f6",
       "host": {
         "/api/v1/library/page?limit=200&as=a1b2c3d4e5f6": {"status": 404, "body": {
-          "error": "That profile is gone from this host. Pick another one.", "code": "profile_unknown"
+          "error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"
         }},
         "/api/v1/library/page?limit=200": {"status": 200, "body": {"items": [
           {"id": "steam:570", "store": "steam", "title": "Dota 2", "art": {}},
@@ -76,7 +76,7 @@
           {"id": "custom:kid1", "store": "custom", "title": "Quail", "art": {}}
         ], "next_cursor": "c2", "event_seq": 10}},
         "/api/v1/library/page?limit=200&cursor=c2&as=a1b2c3d4e5f6": {"status": 404, "body": {
-          "error": "That profile is gone from this host. Pick another one.", "code": "profile_unknown"
+          "error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"
         }},
         "/api/v1/library/page?limit=200": {"status": 200, "body": {"items": [
           {"id": "steam:570", "store": "steam", "title": "Dota 2", "art": {}},
@@ -110,7 +110,7 @@
       "pick": "a1b2c3d4e5f6",
       "host": {
         "/api/v1/library/page?limit=200&as=a1b2c3d4e5f6": {"status": 404, "body": {
-          "error": "That profile is gone from this host. Pick another one.", "code": "profile_unknown"
+          "error": "That profile is no longer on this host. Pick another one.", "code": "profile_unknown"
         }},
         "/api/v1/library/page?limit=200": {"status": 500, "body": {"error": "The library stopped responding."}}
       },

@@ -275,7 +275,7 @@ pub(crate) async fn require_auth(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "client_update_required",
-            "This host no longer accepts this version of the app — update the app, then connect again.",
+            "This host no longer accepts this version of the app. Update the app, then connect again.",
         );
     }
     let device = st.native.as_ref().zip(presented);

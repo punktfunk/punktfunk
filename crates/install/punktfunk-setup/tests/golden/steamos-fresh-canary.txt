@@ -1,13 +1,13 @@
 ==> Detected steamos → on-device build (guide: https://docs.punktfunk.unom.io/docs/steamos-host)
 ==> Choices (nothing below has run yet)
-  Full controller (joins the punktfunk group — grants usbip attach): yes  (the SteamOS installer always joins it)
+  Full controller (joins the punktfunk group — grants usbip attach): yes  (the SteamOS installer always enables it)
   Third-party clients (Moonlight, Artemis): no
   Shared clipboard: yes
   Start at boot with nobody logged in: yes  (the SteamOS installer always enables it)
   Web console reachable from: This local network
 ==> Installing: host web-console plugin-runner (built on this device)
   + [ -d ~/punktfunk/.git ] || git clone --branch main https://git.unom.io/unom/punktfunk ~/punktfunk
-  !! The build runs on this device — it asks for your sudo password first, then takes about 20 minutes on a first run (about a minute on a re-run) and prints nothing until it finishes
+  !! The host is built on this device. The build asks for your sudo password, then takes about 20 minutes the first time and about a minute on later runs. It prints nothing until it's done.
   + bash ~/punktfunk/scripts/steamdeck/install.sh --web-bind=0.0.0.0
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json
 ==> Checking for Sunshine / Apollo / Vibeshine
@@ -15,22 +15,22 @@
 ==> Options (each one can be changed later)
   ok would set PUNKTFUNK_UI_BIND=0.0.0.0 in /box/config/punktfunk/host.env
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json
-==> Starting at boot with nobody logged in
+==> Starting at boot, before anyone signs in
   + sudo loginctl enable-linger "$USER"
 ==> Controller access
   + sudo usermod -aG input "$USER"
   + sudo usermod -aG punktfunk "$USER"
 ==> Firewall
-  ok No active firewall found — nothing to open (https://docs.punktfunk.unom.io/docs/ports if you add one later)
+  ok No active firewall found, so nothing needs opening. Ports to open if you add one: https://docs.punktfunk.unom.io/docs/ports
 ==> Starting the host and the web console
   + systemctl --user enable --now punktfunk-host punktfunk-web
   + certutil -A -d sql:/box/home/.pki/nssdb -n punktfunk-console -t P,, -i /box/config/punktfunk/native-cert.pem
-==> Checking
+==> Checking the host
 
-  Done. Next: let a device in.
-  On the device you play on, open Punktfunk and pick this host. Approve it in the notification on this device, or in the web console.
-  Web console: https://192.168.1.10:47992  (its certificate is this host's own)
-  Password — this prints it, until you first sign in: sed -n 's/^PUNKTFUNK_UI_PASSWORD=//p' ~/.config/punktfunk/web.env
-  Group changes apply after a restart of this device (controllers won't work until then).
+  Done. Next: pair a device.
+  On the device you play on, open Punktfunk and pick this host. Then approve the request from the notification on this computer, or in the web console.
+  Web console: https://192.168.1.10:47992  (if your browser warns about the certificate, continue past it)
+  To print the password before your first sign-in, run: sed -n 's/^PUNKTFUNK_UI_PASSWORD=//p' ~/.config/punktfunk/web.env
+  Restart this computer to apply the group changes. Controllers won't work until then.
   https://docs.punktfunk.unom.io/docs/troubleshooting · https://docs.punktfunk.unom.io/docs/steamos-host
 

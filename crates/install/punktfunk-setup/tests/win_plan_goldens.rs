@@ -307,7 +307,7 @@ fn a_loopback_console_is_opened_at_loopback() {
     let text = render(&facts, &choices, Artifact::Host, false);
     assert!(text.contains("Web console reachable from: This device only"));
     assert!(text.contains("  1. Open the web console:  https://127.0.0.1:47992"));
-    assert!(text.contains("     It answers on this device only."));
+    assert!(text.contains("     Only this PC can open it."));
 }
 
 // Silent installs never touch a network profile. Skip is a warning only.

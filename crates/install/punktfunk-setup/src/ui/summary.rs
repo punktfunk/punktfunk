@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn the_group_row_always_states_the_usbip_grant() {
         let s = screen();
-        assert!(s.value(Field::Group).contains("usbip attach"));
+        assert!(s.value(Field::Group).contains("can attach USB devices"));
         assert!(Screen::why(Field::Group).contains("can attach USB devices"));
     }
 

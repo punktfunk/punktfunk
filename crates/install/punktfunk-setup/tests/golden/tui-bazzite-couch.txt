@@ -4,9 +4,9 @@
 │
 │  ▸ Install now with these settings
 │  ──────────────────────────────────────────────────────────
-│    This device is           The PC I stream from (host)
+│    This device is           The computer I stream from (host)
 │    Channel                  stable
-│    Full controller support  Yes — Bazzite — virtual Steam Deck controller
+│    Full controller support  Yes — for the virtual Steam Deck controller on Bazzite
 │    Third-party clients      No  — Punktfunk's own apps don't need it
 │    Shared clipboard         Yes
 │    Start at boot            Yes — Bazzite hosts are usually headless

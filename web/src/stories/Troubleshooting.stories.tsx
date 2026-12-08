@@ -56,7 +56,7 @@ const VHCI_RELOGIN = check({
 
 const UINPUT_OK = check({
 	id: "uinput_access",
-	summary: "The input device nodes are reachable.",
+	summary: "The host can create virtual controllers.",
 });
 
 const CONFLICT_OK = check({

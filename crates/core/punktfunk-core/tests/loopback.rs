@@ -315,8 +315,8 @@ fn head_drops_wake_the_shape_within_two_windows() {
                 Shape::Wake,
                 None
             ),
-            "Link 1 Gbit/s \u{2014} host 1 GbE, this device 1 GbE \u{00b7} paced for a receiver \
-             that loses frame heads"
+            "Link 1 Gbit/s \u{2014} host 1 GbE, this device 1 GbE \u{00b7} paced because this \
+             device loses the start of frames"
         );
     }
 }

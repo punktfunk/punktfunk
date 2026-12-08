@@ -1,6 +1,6 @@
 │
-◆  For paddles, trackpads and gyro; the punktfunk group can attach USB devices, so only on a host
-│  you trust.
+◆  For paddles, trackpads and gyro. The punktfunk group can attach USB devices: use it only on a
+│  host you trust.
 │  ● Yes
 │  ○ No
 │

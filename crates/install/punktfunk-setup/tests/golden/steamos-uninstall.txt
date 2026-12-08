@@ -2,8 +2,8 @@
 ==> Uninstalling the host (https://docs.punktfunk.unom.io/docs/uninstall)
   + systemctl --user disable --now punktfunk-host punktfunk-web punktfunk-scripting 2>/dev/null || true
   + systemctl --user disable --now punktfunk-rebuild-check 2>/dev/null || true
-  !! The on-device build has no uninstall script — the build container, the files under your home and the root-owned tuning come off by hand: https://docs.punktfunk.unom.io/docs/uninstall#steamos--steam-deck-host-on-device-build
+  !! There's no uninstall script for the on-device build. Remove the build container, the files in your home folder and the system tuning by hand: https://docs.punktfunk.unom.io/docs/uninstall#steamos--steam-deck-host-on-device-build
 
-  Removed. Kept for a reinstall: ~/.config/punktfunk, the punktfunk, punktfunk-door and
-  punktfunk-update groups, and your firewall rules.
-  The one-command cleanups for each are on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts
+  Punktfunk was removed. Kept for a reinstall: ~/.config/punktfunk, the punktfunk, punktfunk-door
+  and punktfunk-update groups, and your firewall rules.
+  To remove those too, use the commands on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts

@@ -224,8 +224,8 @@ impl AccountManager {
             return Err(backend_error(
                 "account_is_administrator",
                 format!(
-                    "{account} is an administrator. A seat is a standard user: make {account} a \
-                     standard user in Windows, or pick another account."
+                    "{account} is an administrator, and seats only work with standard users. Make \
+                     {account} a standard user in Windows, or pick another account."
                 ),
             )
             .said("account_is_administrator")
@@ -622,7 +622,7 @@ fn typed_credential(password: &Secret) -> WinResult<Credential> {
             }
             _ => (
                 "credential_invalid_control_char",
-                "The password can't hold a tab or a line break.",
+                "The password can't contain a tab or a line break.",
             ),
         };
         backend_error(&error.code, sentence).said(said)
@@ -670,9 +670,9 @@ fn network_logon_denied(account: &str) -> BackendError {
     backend_error(
         "account_policy",
         format!(
-            "Couldn't check {account}'s password — this PC's security policy denies it sign-in \
-             from the network. In Local Security Policy, remove the entry that covers it from \
-             Deny access to this computer from the network, then try again."
+            "Couldn't check {account}'s password — a security policy blocks it from signing in \
+             over the network. In Local Security Policy, remove it from Deny access to this \
+             computer from the network."
         ),
     )
     .said("account_network_denied")

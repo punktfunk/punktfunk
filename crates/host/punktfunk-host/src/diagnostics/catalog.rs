@@ -34,7 +34,10 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
             reg.register(probe);
         }
     };
-    let no_device = ("diag_door_no_device_summary", "The door opens no device.");
+    let no_device = (
+        "diag_door_no_device_summary",
+        "This check runs in your own session, which isn't running right now.",
+    );
     let device = |id, probe| local(id, probe, no_device);
     device(ids::TAKEOVER_PRIVILEGE, takeover_privilege);
     device(ids::VIRTUAL_DECK_VHCI, virtual_deck_vhci);
@@ -53,7 +56,7 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
     device(ids::VIRTUAL_CONTROLLERS, virtual_controllers);
     let no_plugins = (
         "diag_plugin_sandbox_door_summary",
-        "The door runs no plugins. The owner's host runs them.",
+        "Plugins run in your own session, which isn't running right now.",
     );
     local(ids::PLUGIN_SANDBOX, plugin_sandbox, no_plugins);
     reg.register(restart_pending);
@@ -79,7 +82,7 @@ pub(crate) fn restart_pending() -> HostCheck {
         CheckStatus::Warn,
         Severity::Warning,
         format!("Restart the host to apply: {}", names.join(", ")),
-        "Until then the host runs with the values it started with.",
+        "The host keeps using its old settings until it restarts.",
     )
     .with_remedy(Remedy {
         text: "Restart it from Host → Settings in the web console.".into(),
@@ -129,7 +132,7 @@ fn runner_stopped(id: &str, why: &str, start: &str) -> HostCheck {
         ),
     )
     .with_remedy(Remedy {
-        text: "Repair what it names, then start the plugin runner again.".into(),
+        text: "Fix what the error names, then start the plugin runner again.".into(),
         command: Some(start.into()),
         relogin_required: false,
     })
@@ -163,7 +166,7 @@ fn plugin_sandbox() -> HostCheck {
                 .to_string(),
         )
         .with_remedy(Remedy {
-            text: "Remove PUNKTFUNK_PLUGIN_SANDBOX from the plugin runner's override, then restart it."
+            text: "Remove PUNKTFUNK_PLUGIN_SANDBOX from the plugin runner's override file, then restart the plugin runner."
                 .into(),
             command: Some("systemctl --user edit punktfunk-scripting".into()),
             relogin_required: false,
@@ -395,8 +398,8 @@ fn plugin_sandbox() -> HostCheck {
             CheckStatus::Warn,
             Severity::Critical,
             "Plugin sandboxing is turned off",
-            "Every installed plugin runs with the plugin runner's whole access: each other's \
-             files, the launchers' folders, and the loopback management port."
+            "Every installed plugin has the plugin runner's full access: other plugins' files, \
+             the game launchers' folders and the host's management port."
                 .to_string(),
         )
         .with_remedy(Remedy {
@@ -489,16 +492,16 @@ fn pad_audio() -> HostCheck {
         .worded("diag_pad_audio_na_off", None, None),
         PadAudioHealth::Provisioning => HostCheck::ok(
             id,
-            "The host is still setting up the controller speaker endpoint.",
+            "The host is still setting up the controller speaker.",
         )
         .worded("diag_pad_audio_provisioning_summary", None, None),
         PadAudioHealth::NotProvisioned => HostCheck::problem(
             id,
             CheckStatus::Warn,
             Severity::Warning,
-            "The controller speaker endpoint is not set up",
-            "Games see no DualSense speaker, so haptics fall back to rumble. The host retries \
-             at the next connect.",
+            "The controller speaker isn't set up",
+            "Games find no DualSense speaker, so haptics fall back to rumble. The host tries \
+             again the next time a device connects.",
         )
         .worded(
             "diag_pad_audio_missing_summary",
@@ -521,7 +524,7 @@ fn pad_audio() -> HostCheck {
             id,
             CheckStatus::Fail,
             Severity::Warning,
-            "The controller speaker endpoint refuses the 4-channel format",
+            "The controller speaker doesn't accept 4-channel audio",
             "Games can't pair the DualSense with its speaker, so haptics fall back to rumble \
              and the pad stays silent.",
         )
@@ -544,11 +547,11 @@ fn pad_audio() -> HostCheck {
 
 #[cfg(not(windows))]
 fn pad_audio() -> HostCheck {
-    HostCheck::inapplicable(
-        ids::PAD_AUDIO,
-        "The controller speaker endpoint is a Windows component.",
+    HostCheck::inapplicable(ids::PAD_AUDIO, "This check runs only on Windows.").worded(
+        "diag_pad_audio_na_windows_only",
+        None,
+        None,
     )
-    .worded("diag_pad_audio_na_windows_only", None, None)
 }
 
 /// Replace the `pad_audio` row with a fresh reading. Pad audio's listener, so a console that
@@ -562,8 +565,11 @@ pub(crate) fn push_pad_audio() {
 fn encoder_sharing() -> HostCheck {
     let id = ids::ENCODER_SHARING;
     if !crate::encoder_sessions::available() {
-        return HostCheck::inapplicable(id, "Only NVIDIA GPUs report who uses the video encoder.")
-            .worded("diag_encoder_sharing_na_not_nvidia", None, None);
+        return HostCheck::inapplicable(
+            id,
+            "Only NVIDIA graphics cards report which apps use the video encoder.",
+        )
+        .worded("diag_encoder_sharing_na_not_nvidia", None, None);
     }
     let others = crate::encoder_sessions::foreign();
     if others.is_empty() {
@@ -585,9 +591,9 @@ fn encoder_sharing() -> HostCheck {
         ),
     )
     .with_remedy(Remedy {
-        text: "Close or pause the other recorder (NVIDIA Instant Replay, OBS, Discord) while you \
-               stream. On Windows, Pause Instant Replay in the host settings handles Instant \
-               Replay by itself."
+        text: "Close or pause the other app, such as NVIDIA Instant Replay, OBS or Discord, while \
+               you stream. On Windows, the Pause Instant Replay host setting can pause Instant \
+               Replay for you."
             .to_string(),
         command: None,
         relogin_required: false,
@@ -665,8 +671,8 @@ fn pad_driver() -> HostCheck {
     use crate::inject::PadDriverVerdict as V;
     let id = ids::PAD_DRIVER;
     let reinstall = || Remedy {
-        text: "Reinstall the host (the installer bundles the matching controller drivers), then \
-               reconnect the controller."
+        text: "Reinstall the host, then reconnect the controller. The installer includes the \
+               matching controller drivers."
             .to_string(),
         command: None,
         relogin_required: false,
@@ -683,7 +689,7 @@ fn pad_driver() -> HostCheck {
             id,
             CheckStatus::Warn,
             Severity::Warning,
-            format!("The virtual controller driver is revision {driver_rev}; this host needs {host_rev}"),
+            format!("The virtual controller driver is revision {driver_rev}, but this host needs {host_rev}"),
             "Controllers work, but with the old driver's bugs.",
         )
         .with_remedy(reinstall())
@@ -705,7 +711,7 @@ fn pad_driver() -> HostCheck {
                 "The virtual controller driver speaks protocol {driver_proto}; this host needs \
                  {host_proto}"
             ),
-            "Games see the controller, but it never moves: the driver refuses the host.",
+            "Games see the controller, but its input never arrives because the driver doesn't accept this host.",
         )
         .with_remedy(reinstall())
         .with_param("driver_protocol", driver_proto.to_string())
@@ -788,7 +794,7 @@ const SCREEN_RECORDING: MacGrant = MacGrant {
     ),
     impact: (
         "diag_screen_recording_impact",
-        "Every stream fails to start: the host can't capture the screen without it.",
+        "No stream can start, because the host can't capture the screen.",
     ),
     remedy: (
         "diag_screen_recording_remedy",
@@ -807,7 +813,7 @@ const INPUT_CONTROL: MacGrant = MacGrant {
     ),
     ok: (
         "diag_input_control_ok_summary",
-        "Punktfunk Host may control the keyboard and mouse.",
+        "Punktfunk Host is allowed to control the keyboard and mouse.",
     ),
     summary: (
         "diag_input_control_summary",
@@ -815,7 +821,7 @@ const INPUT_CONTROL: MacGrant = MacGrant {
     ),
     impact: (
         "diag_input_control_impact",
-        "Streams show the screen, but keyboard and mouse input from clients does nothing.",
+        "Streams show the screen, but keyboard and mouse input from devices does nothing.",
     ),
     remedy: (
         "diag_input_control_remedy",
@@ -843,7 +849,7 @@ const VIRTUAL_CONTROLLERS: MacGrant = MacGrant {
     ),
     impact: (
         "diag_virtual_controllers_impact",
-        "Games see no controller from clients. Keyboard and mouse still work.",
+        "Games see no controller from your devices. Keyboard and mouse still work.",
     ),
     remedy: (
         "diag_virtual_controllers_remedy",
@@ -921,7 +927,7 @@ fn vdisplay_driver() -> HostCheck {
 fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
     let id = ids::VDISPLAY_DRIVER;
     let reinstall = || Remedy {
-        text: "Reinstall the host — the installer bundles the matching driver.".to_string(),
+        text: "Reinstall Punktfunk Host. Its installer includes the matching driver.".to_string(),
         command: None,
         relogin_required: false,
     };
@@ -946,10 +952,10 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
             id,
             CheckStatus::Fail,
             Severity::Critical,
-            "The virtual display driver is not answering",
-            "Every stream connects with audio and a black screen: the host can't create its \
-             virtual monitor, so no video is ever captured, and the stuck sessions keep the host \
-             reporting busy.",
+            "The virtual display driver isn't responding",
+            "Every stream connects with sound but shows a black screen, because the host can't \
+             create a virtual display. The stuck streams also make the host report that it's \
+             busy.",
         )
         .with_remedy(Remedy {
             text: "Restart the Punktfunk host. If it happens again, disable and re-enable the \
@@ -970,7 +976,7 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
             CheckStatus::Fail,
             Severity::Critical,
             "The virtual display driver is not installed",
-            "No virtual monitor can be created, so every stream is a black screen.",
+            "The host can't create a virtual display, so every stream shows a black screen.",
         )
         .with_remedy(reinstall())
         .worded(
@@ -983,7 +989,7 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
             CheckStatus::Fail,
             Severity::Critical,
             format!("The virtual display driver speaks protocol {driver}; this host needs {host}"),
-            "The host refuses a mismatched driver, so no virtual monitor can be created."
+            "The host won't use a driver with a different protocol, so it can't create a virtual display."
                 .to_string(),
         )
         .with_remedy(reinstall())
@@ -1005,8 +1011,8 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
             ),
         )
         .with_remedy(Remedy {
-            text: "Wait a moment and refresh. If it stays, check the punktfunk Virtual Display \
-                   adapter in Device Manager, or reboot."
+            text: "Wait a moment, then refresh. If the problem continues, check the punktfunk \
+                   Virtual Display adapter in Device Manager or restart the host computer."
                 .to_string(),
             command: None,
             relogin_required: false,
@@ -1048,7 +1054,7 @@ fn hyprland_permissions() -> HostCheck {
     if !enforced {
         return HostCheck::ok(
             id,
-            "Hyprland is not enforcing per-application permissions, so nothing needs granting.",
+            "Hyprland isn't enforcing app permissions, so nothing needs to be granted.",
         )
         .worded("diag_hyprland_permissions_ok_summary", None, None);
     }
@@ -1058,7 +1064,7 @@ fn hyprland_permissions() -> HostCheck {
         // Warn, not Critical: this probe sees enforcement, not grant. A granted host streams
         // fine; from outside the compositor the two are indistinguishable.
         Severity::Warning,
-        "Hyprland is enforcing permissions and this host may not be granted".to_string(),
+        "Hyprland enforces app permissions and may be blocking this host".to_string(),
         "Hyprland denies screencopy and virtual input SILENTLY — the client sees black frames and \
          input that does nothing, and neither the host nor the compositor logs an error. If \
          streaming already works, the host is already granted and there is nothing to do."
@@ -1156,7 +1162,7 @@ fn niri_verdict(probe: anyhow::Result<()>, monitor_pinned: bool) -> HostCheck {
         id,
         status,
         severity,
-        "This niri can't create virtual displays",
+        "This version of niri can't create virtual displays",
         impact,
     )
     .with_remedy(Remedy {
@@ -1269,8 +1275,7 @@ fn takeover_inapplicable_reason(why: TakeoverInapplicable) -> (&'static str, &'s
     match why {
         TakeoverInapplicable::Root => (
             "diag_takeover_privilege_na_root",
-            "The host runs as root, so it stops the display manager directly and never needs the \
-             privilege helper.",
+            "The host runs as root, so it can stop the display manager itself and needs no group.",
         ),
         TakeoverInapplicable::NoDisplayManager => (
             "diag_takeover_privilege_na_no_dm",
@@ -1283,16 +1288,16 @@ fn takeover_inapplicable_reason(why: TakeoverInapplicable) -> (&'static str, &'s
         ),
         TakeoverInapplicable::NoPackagedHelper => (
             "diag_takeover_privilege_na_unpackaged",
-            "This is an unpackaged install: it has no privilege helper and no group, and uses the \
+            "This host wasn't installed from a package, so there's no group to check. It uses the \
              polkit rule from the documentation instead.",
         ),
         TakeoverInapplicable::UnknownUser => (
             "diag_takeover_privilege_na_unknown_user",
-            "The host's user name couldn't be resolved, so no group membership could be checked.",
+            "The host couldn't look up its user name, so it didn't check group membership.",
         ),
         TakeoverInapplicable::NotLinux => (
             "diag_takeover_privilege_na_not_linux",
-            "The managed gamescope takeover is a Linux feature.",
+            "The display-manager takeover is a Linux feature.",
         ),
     }
 }
@@ -1356,8 +1361,8 @@ fn virtual_deck_vhci() -> HostCheck {
                 impact,
             )
             .with_remedy(Remedy {
-                text: "Load the vhci_hcd module (the packages install a modules-load rule that \
-                       does this at boot; on an unpackaged install, load it by hand)."
+                text: "Load the vhci_hcd module. The Punktfunk packages load it at boot. If you \
+                       installed without them, load it by hand."
                     .to_string(),
                 command: Some("sudo modprobe vhci-hcd".to_string()),
                 relogin_required: false,
@@ -1421,14 +1426,14 @@ fn not_writable_check(id: &str, group: &str, path: String) -> HostCheck {
         // Member in userdb and in this process: the udev rule never chgrp'd the node. Do not
         // send the operator back through `usermod`.
         (Some(true), Some(true)) => base(
-            "The vhci attach node is not owned by the expected group",
+            "The vhci attach node belongs to the wrong group",
             pad_impact,
         )
         .with_remedy(Remedy {
             text: format!(
-                "Install the udev rule that grants the “{group}” group access to the vhci nodes \
-                 (scripts/60-punktfunk.rules — the packages install it), then reload the rules or \
-                 reboot."
+                "Install the udev rule that lets the “{group}” group use the vhci nodes \
+                 (scripts/60-punktfunk.rules), then reload the rules or restart the computer. \
+                 The Punktfunk packages install this rule."
             ),
             command: Some("sudo udevadm control --reload && sudo udevadm trigger".to_string()),
             relogin_required: false,
@@ -1471,7 +1476,7 @@ fn session_predates(
         id,
         CheckStatus::Fail,
         severity,
-        format!("The group “{group}” was granted but this session predates it"),
+        format!("The “{group}” group was granted after Punktfunk started"),
         impact,
     )
     .with_remedy(Remedy {
@@ -1497,11 +1502,10 @@ fn uinput_access() -> HostCheck {
     match crate::inject::uinput_probe() {
         UinputVerdict::Inapplicable => HostCheck::inapplicable(
             id,
-            "Virtual controllers are created through this platform's own driver stack rather than \
-             uinput.",
+            "This system creates virtual controllers with its own drivers, not uinput.",
         )
         .worded("diag_uinput_access_na_platform", None, None),
-        UinputVerdict::Ok => HostCheck::ok(id, "The input device nodes are reachable.").worded(
+        UinputVerdict::Ok => HostCheck::ok(id, "The host can create virtual controllers.").worded(
             "diag_uinput_access_ok_summary",
             None,
             None,
@@ -1600,9 +1604,9 @@ fn input_group_remedy() -> (&'static str, Remedy) {
         ("diag_uinput_access_ublue_remedy", remedy)
     } else {
         let remedy = Remedy {
-            text: "Add the user to the “input” group, then restart the computer. If the group \
-                   already lists the user, the udev rule granting it access may be missing \
-                   (scripts/60-punktfunk.rules)."
+            text: "Add the user to the “input” group, then restart the host computer. If the user \
+                   is already in the group, the udev rule scripts/60-punktfunk.rules may be \
+                   missing."
                 .to_string(),
             command: Some(format!("sudo usermod -aG {INPUT_GROUP} {user}")),
             relogin_required: true,
@@ -1638,12 +1642,12 @@ fn server_conflict() -> HostCheck {
         CheckStatus::Fail,
         Severity::Critical,
         format!("Another game-streaming server is active: {servers}"),
-        "Both servers bind the same ports, so whichever won the bind answers — pairing and \
-         connections can land on the other server while this host looks installed and healthy."
+        "Both servers use the same ports, so pairing and connections may go to the other server \
+         while this host looks healthy."
             .to_string(),
     )
     .with_remedy(Remedy {
-        text: "Stop the other server (and disable it if it starts on its own), then restart this \
+        text: "Stop the other server and keep it from starting automatically, then restart this \
                host."
             .to_string(),
         command: None,

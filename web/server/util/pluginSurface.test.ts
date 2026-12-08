@@ -172,7 +172,7 @@ test("with the password it saves and grants the new folder", async () => {
 
 test("a refused grant relays the host's code and params with its English", async () => {
 	refusal = {
-		error: "Couldn't record the decision",
+		error: "Couldn't change the plugin's access",
 		code: "plugin_access_decision_not_recorded",
 		params: { reason: "disk" },
 	};
@@ -182,7 +182,7 @@ test("a refused grant relays the host's code and params with its English", async
 	expect(body.access.refused).toEqual([
 		{
 			path: "/games/new",
-			error: "Couldn't record the decision",
+			error: "Couldn't change the plugin's access",
 			code: "plugin_access_decision_not_recorded",
 			params: { reason: "disk" },
 		},

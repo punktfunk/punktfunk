@@ -260,7 +260,7 @@ impl PlatformBackend for WindowsBackend {
         if !pf_paths::seat::seat_slots(self.seat_limit).contains(&seat.display_slot) {
             return Err(backend_error(
                 "seat_over_limit",
-                "This seat is past the host's seat limit. Raise the limit, then start it again.",
+                "This seat is over the host's seat limit. Raise the Seat limit setting, then start the seat again.",
             )
             .said("seat_over_limit"));
         }

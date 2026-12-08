@@ -720,11 +720,11 @@ mod tests {
         use crate::library::LibraryError;
         assert_eq!(
             wake_failed("Kid", &LibraryError::Http(403)),
-            "This device isn't allowed to start another profile's seat."
+            "This device isn't allowed to start another profile's desktop."
         );
         assert_eq!(
             wake_failed("Kid", &LibraryError::Http(500)),
-            "Couldn't get Kid's desktop ready \u{2014} the host refused it (500)"
+            "Couldn't get Kid's desktop ready \u{2014} the host refused the request (500)"
         );
         #[cfg(desktop)]
         {

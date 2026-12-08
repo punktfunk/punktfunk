@@ -142,7 +142,7 @@ appears, install the plugin from the same URL again; Decky replaces it in place.
 
 For host-side problems, start at [Troubleshooting](/docs/troubleshooting).
 
-### The panel says "Update the Punktfunk client"
+### The panel says "Update the Punktfunk app"
 
 The client is older than v0.22.0. Tap **Update Punktfunk** in the panel, or update it in Desktop
 Mode.

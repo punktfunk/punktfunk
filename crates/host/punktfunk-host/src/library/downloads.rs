@@ -493,7 +493,9 @@ impl Waited {
             ),
             Self::Paused => (
                 "launch_download_paused",
-                format!("{title}'s download was paused. Start it again to resume."),
+                format!(
+                    "{title}'s download was paused. Start the game again to continue downloading."
+                ),
             ),
             Self::Stalled => (
                 "launch_download_stalled",

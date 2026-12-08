@@ -386,7 +386,7 @@ fn write(body: serde_json::Map<String, serde_json::Value>) -> Option<Response> {
         return Some(api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_policy_not_saved",
-            "Couldn't save the display policy",
+            "Couldn't save the display settings",
             &format!("{e:#}"),
         ));
     }
@@ -547,7 +547,7 @@ pub(super) fn screen_choice_refused() -> Response {
     api_error_coded(
         StatusCode::FORBIDDEN,
         "screen_choice_not_granted",
-        "This host decides the screen for this device.",
+        "Only the host's owner can change the screen for this device.",
     )
 }
 

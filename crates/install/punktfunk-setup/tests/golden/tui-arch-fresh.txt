@@ -4,9 +4,9 @@
 │
 │  ▸ Install now with these settings
 │  ──────────────────────────────────────────────────────────
-│    This device is           The PC I stream from (host)
+│    This device is           The computer I stream from (host)
 │    Channel                  stable
-│    Full controller support  Yes — joins the punktfunk group (grants usbip attach)
+│    Full controller support  Yes — you join the punktfunk group, which can attach USB devices
 │    Third-party clients      No  — Punktfunk's own apps don't need it
 │    Shared clipboard         Yes
 │    Host service             Yes

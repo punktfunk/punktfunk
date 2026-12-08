@@ -1,7 +1,7 @@
 clients/apple/PunktfunkWidgets/HostsWidget.swift	Living Room
 clients/apple/PunktfunkWidgets/LibraryWidget.swift	Choose Host
+clients/apple/PunktfunkWidgets/LibraryWidget.swift	Choose which host's game library this widget opens.
 clients/apple/PunktfunkWidgets/LibraryWidget.swift	Leave empty to follow your most recent host.
-clients/apple/PunktfunkWidgets/LibraryWidget.swift	Pick whose game library this widget opens.
 clients/apple/Sources/PunktfunkClient/Home/DemoMode.swift	Demo Host
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Connect to Host
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Connect to {} in {}
@@ -12,15 +12,15 @@ clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Game Librar
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Open Game Library
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Open a host's game library in Punktfunk, without starting a stream.
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Open {} library in {}
-clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Optional store id like steam:570
-clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Send a Wake-on-LAN magic packet to a host.
+clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Optional store ID, like steam:570
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Show {} games in {}
-clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Start a Punktfunk streaming session with a host.
+clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Start a Punktfunk stream from a host.
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Stream {} with {}
+clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	The settings preset to use. Leave empty for the host's default.
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Wake Host
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Wake Host
+clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Wake a sleeping host.
 clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Wake {} with {}
-clients/apple/Sources/PunktfunkClient/Intents/SessionShortcuts.swift	Which settings preset to use — leave empty for the host's default
 clients/apple/Sources/PunktfunkClient/PunktfunkClientApp.swift	Curved screen
 clients/apple/Sources/PunktfunkClient/Screenshots/ScreenshotScenes.swift	Bedroom Mini
 clients/apple/Sources/PunktfunkClient/Screenshots/ScreenshotScenes.swift	DualSense HID · Bluetooth
@@ -133,4 +133,4 @@ clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	{}; {}) — client lo
 clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	… {} older lines evicted from the ring …
 clients/apple/Sources/PunktfunkShared/ProfileEntity.swift	Settings Preset
 clients/apple/Sources/PunktfunkShared/SessionIntents.swift	End Punktfunk Stream
-clients/apple/Sources/PunktfunkShared/SessionIntents.swift	Ends the active Punktfunk streaming session.
+clients/apple/Sources/PunktfunkShared/SessionIntents.swift	End the current Punktfunk stream.

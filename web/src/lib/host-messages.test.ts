@@ -93,7 +93,7 @@ test("a failed update fills its message from the result's own versions", () => {
 		error_code: "rolled_back",
 	});
 	expect(updateError(rolledBack)).toBe(
-		"The host restarted still running 0.46.0 (expected 0.47.0) — the installer aborted or rolled back; see its log",
+		"The host restarted on version 0.46.0 instead of 0.47.0. The installer stopped or rolled back the update. Its log shows why.",
 	);
 	overwriteGetLocale(() => "de");
 	expect(updateError(rolledBack)).toContain(

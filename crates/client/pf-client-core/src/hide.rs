@@ -244,7 +244,7 @@ mod tests {
         );
         assert_eq!(
             Outcome::Done.notice(false, "Dota 2", "Kid"),
-            "Dota 2 is back for Kid"
+            "Dota 2 is back in Kid's library"
         );
         let failed = Outcome::Failed("no answer".into());
         assert_eq!(

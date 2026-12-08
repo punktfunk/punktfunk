@@ -361,7 +361,7 @@ fn take_turns_seat(st: &MgmtState, display_name: &str, account: &str) -> SeatPub
             SeatState::Unavailable,
             Some((
                 "seatline_windows_account_gone",
-                "This Windows account is gone.".to_string(),
+                "This profile's Windows account no longer exists.".to_string(),
             )),
         ),
     };
@@ -465,7 +465,7 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         } else {
             (
                 "seatline_seat_gone",
-                "This profile's seat is gone. Remove the profile and add it again.",
+                "This profile's seat is missing. Remove the profile and add it again.",
             )
         };
         return line(SeatState::Unavailable, 0, Some(why));
@@ -480,7 +480,7 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         } else {
             (
                 "seatline_seats_off",
-                "This host needs seats turned on for a second profile.",
+                "This profile needs seats, which are turned off on this host.",
             )
         };
         return line(SeatState::Unavailable, port, Some(why));
@@ -701,7 +701,7 @@ fn seats_off() -> Refusal {
         StatusCode::CONFLICT,
         ApiError::coded(
             "seats_off_for_desktop",
-            "Turn seats on before adding a profile with a desktop of its own.",
+            "Turn seats on before adding an Own desktop profile.",
         ),
     )
 }
@@ -866,7 +866,7 @@ fn reseal_refusal() -> Refusal {
         StatusCode::CONFLICT,
         ApiError::coded(
             "profile_no_password_to_update",
-            "Only a profile with a desktop of its own on an existing Windows account has a password to update.",
+            "Only an Own desktop profile that uses an existing Windows account has a password to update.",
         ),
     )
 }
@@ -1171,7 +1171,7 @@ pub(crate) async fn wake_profile(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "device_not_allowed_to_wake_seat",
-            "This device isn't allowed to start another profile's seat.",
+            "This device isn't allowed to start another profile's desktop.",
         );
     }
     // A take-turns profile has no ledger row: waking a switchable seat attaches its Windows
@@ -1320,7 +1320,7 @@ pub(crate) async fn create_profile(
         return api_error_coded(
             StatusCode::CONFLICT,
             "profile_seat_needs_door",
-            "Turn on Reachable without logging in before adding a profile with a desktop of its own.",
+            "Turn on Reachable without logging in before adding an Own desktop profile.",
         );
     }
     let made = if input.seat {
@@ -1403,13 +1403,13 @@ fn adopt_refusal(input: &ProfileCreate) -> Option<Refusal> {
         (
             StatusCode::BAD_REQUEST,
             "existing_account_needs_desktop",
-            "An existing account needs a desktop of its own.",
+            "To use an existing account, pick Own desktop.",
         )
     } else if !cfg!(any(windows, target_os = "linux")) {
         (
             StatusCode::CONFLICT,
             "existing_account_seat_platforms",
-            "A seat on an existing account is only on Windows Server and Linux.",
+            "A seat on an existing account needs a Linux or Windows Server host.",
         )
     } else if input.seat_password.is_none() {
         (
@@ -1437,7 +1437,7 @@ async fn create_take_turns(
         return api_error_coded(
             StatusCode::CONFLICT,
             "take_turns_windows_only",
-            "Take-turns profiles are only on Windows.",
+            "Own account profiles need a Windows host.",
         );
     }
     let store = profiles.clone();
@@ -1766,7 +1766,7 @@ pub(super) fn seat_of(
             StatusCode::CONFLICT,
             ApiError::coded(
                 "profile_has_no_seat",
-                "This profile plays on the host's own desktop; it has no seat to start or stop.",
+                "This profile plays on the host's own desktop, so it has no seat to start or stop.",
             ),
         )),
     }
@@ -1896,13 +1896,11 @@ pub(crate) async fn end_profile_session(
     .await;
     match ended {
         Ok(true) => {}
-        Ok(false) => {
-            return api_error_coded(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "seat_no_answer_stop",
-                "The seat didn't answer. Stop it instead to disconnect whoever plays there.",
-            )
-        }
+        Ok(false) => return api_error_coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "seat_no_answer_stop",
+            "The seat didn't answer. Stop the seat instead to disconnect whoever is playing there.",
+        ),
         Err(resp) => return resp,
     }
     let Some(profiles) = st.app.profiles.get() else {

@@ -1566,8 +1566,8 @@ fn launch_verdict(
             Kind::Adopted,
             "launch_adopted",
             format!(
-                "{title} was already running from an earlier session — this picked that copy up \
-                 instead of starting a second one."
+                "{title} was already running from an earlier stream, so it wasn't started a \
+                 second time."
             ),
         ),
         // Adopted on the in-flight window: the host reused a launch it cannot see.
@@ -1575,8 +1575,8 @@ fn launch_verdict(
             Kind::AdoptedUnknown,
             "launch_adopted_unknown",
             format!(
-                "{title} was started a moment ago, so this picked that launch up rather than \
-                 starting a second copy. Start it again if nothing comes up."
+                "{title} was started a moment ago, so it wasn't started a second time. If it \
+                 doesn't open, start it again."
             ),
         ),
         None => (
@@ -2377,7 +2377,7 @@ mod tests {
         assert!(!blind.must_spawn());
         let out = launch_verdict("Quail", Some(&blind), false);
         assert_eq!(out.kind, Kind::AdoptedUnknown);
-        assert!(out.message.contains("Start it again"));
+        assert!(out.message.contains("start it again"));
         assert!(out.kind.needs_telling());
         blind.abandon();
         drop(first);

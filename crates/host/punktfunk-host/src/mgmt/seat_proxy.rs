@@ -58,7 +58,7 @@ pub(crate) async fn proxy_profile_seat(
         return api_error_coded(
             StatusCode::NOT_FOUND,
             "seat_gone",
-            "This profile's seat is gone.",
+            "This profile's seat no longer exists.",
         );
     };
     // The owner's session starts on demand: the console asked for its library, and nobody has

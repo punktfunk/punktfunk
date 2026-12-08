@@ -145,9 +145,9 @@ pub(crate) fn report_rows(facts: BoxFacts) -> Vec<Diagnostic> {
     if facts.rdp_local_only && facts.rdp_reachable {
         rows.push(Diagnostic::warning(
             "rdp_network",
-            "A firewall rule lets other computers reach Remote Desktop, which seats keep to this \
-             PC. Turn the rule off in Windows Defender Firewall, or turn on Allow Remote Desktop \
-             from the network under Profiles → Seats.",
+            "A firewall rule lets other computers reach Remote Desktop, which seats limit to this \
+             host. Turn the rule off in Windows Firewall, or allow Remote Desktop from the \
+             network under Profiles → Seats.",
         )
         .worded("seatcheck_rdp_network"));
     }
@@ -156,9 +156,8 @@ pub(crate) fn report_rows(facts: BoxFacts) -> Vec<Diagnostic> {
         rows.push(
             Diagnostic::warning(
                 "seat_listener_rules",
-                "The Remote Desktop port that seats sign in through is open to other computers, \
-                 because its firewall rules are gone or turned off. Turn seats off and on under \
-                 Profiles → Seats.",
+                "The Remote Desktop port that seats use is open to other computers. Its firewall \
+                 rules are missing or turned off. Turn seats off and on under Profiles → Seats.",
             )
             .worded("seatcheck_seat_listener_rules"),
         );
@@ -209,14 +208,14 @@ fn build_row(build: &Result<u32, String>) -> Diagnostic {
     match build {
         Ok(build) if *build >= 22621 => Diagnostic::info(
             "windows_build",
-            format!("This Windows is new enough for seats (build {build})."),
+            format!("This version of Windows is new enough for seats (build {build})."),
         )
         .worded("seatcheck_windows_build_ok")
         .param("build", build),
         Ok(build) => Diagnostic::error(
             "windows_build",
             format!(
-                "This Windows is too old for seats (build {build}). Seats need Windows Server 2025 or newer."
+                "This version of Windows is too old for seats (build {build}). Seats need Windows Server 2025 or newer."
             ),
         )
         .worded("seatcheck_windows_build_old")
@@ -259,19 +258,20 @@ fn session_row(server: Option<bool>, wrapper: bool) -> Diagnostic {
 
 fn driver_row(driver: &DriverState) -> Diagnostic {
     match driver {
-        DriverState::Current => {
-            Diagnostic::info("seat_display_driver", "The seat display driver is installed.")
-                .worded("seatcheck_seat_display_driver_ok")
-        }
+        DriverState::Current => Diagnostic::info(
+            "seat_display_driver",
+            "The seat display driver is installed.",
+        )
+        .worded("seatcheck_seat_display_driver_ok"),
         DriverState::Outdated => Diagnostic::warning(
             "seat_display_driver",
-            "The seat display driver is older than this Punktfunk. Seats update it when they next start.",
+            "The seat display driver is out of date. Seats update it the next time they start.",
         )
         .worded("seatcheck_seat_display_driver_outdated"),
         DriverState::Missing => Diagnostic::error(
             "seat_display_driver",
-            "The seat display driver isn't installed. Seats put it back when they next start; \
-             if this stays, turn seats off and on under Profiles → Seats.",
+            "The seat display driver isn't installed. Seats reinstall it the next time they \
+             start. If this message stays, turn seats off and on under Profiles → Seats.",
         )
         .worded("seatcheck_seat_display_driver_missing"),
         DriverState::Unstaged => Diagnostic::error(
@@ -393,11 +393,11 @@ fn account_row(seat: &Seat, inspection: &AccountInspection, group: &str) -> Diag
     let problem = if !inspection.identity_matches {
         Some(if adopted {
             ("seatcheck_account_gone", format!(
-                "Its Windows account {account} is gone, or was made again. Remove the profile and add it again."
+                "Its Windows account {account} was deleted or recreated. Remove the profile and add it again."
             ))
         } else {
             ("seatcheck_account_not_ours", format!(
-                "Its Windows account {account} is missing or isn't Punktfunk's. Remove the profile and add it again."
+                "Its Windows account {account} is missing or wasn't created by Punktfunk. Remove the profile and add it again."
             ))
         })
     } else if !inspection.credential_blob {
@@ -405,27 +405,27 @@ fn account_row(seat: &Seat, inspection: &AccountInspection, group: &str) -> Diag
             (
                 "seatcheck_account_password_lost_adopted",
                 format!(
-                "Punktfunk has lost {account}'s password. Enter it again on the profile's card."
+                "Punktfunk's saved password for {account} is missing. Enter it again on the profile's card."
             ),
             )
         } else {
             ("seatcheck_account_password_lost", format!(
-                "Punktfunk has lost the password of its Windows account {account}. Remove the profile and add it again."
+                "Punktfunk's saved password for the Windows account {account} is missing. Remove the profile and add it again."
             ))
         })
     } else if inspection.administrator {
         Some((
             "seatcheck_account_administrator",
             format!(
-                "Its Windows account {account} is an administrator, which a seat must not be. \
-             Remove it from Administrators."
+                "Its Windows account {account} is an administrator, but a seat's account must be \
+             a standard user. Change it to a standard user in Windows."
             ),
         ))
     } else if !inspection.rdp_member || !inspection.deny_console || inspection.deny_remote {
         Some((
             "seatcheck_account_rights",
             format!(
-                "Its Windows account {account} lost a right it needs to sign in to its seat. \
+                "Its Windows account {account} no longer has the sign-in rights a seat needs. \
              Remove the profile and add it again."
             ),
         ))
@@ -440,7 +440,7 @@ fn account_row(seat: &Seat, inspection: &AccountInspection, group: &str) -> Diag
             DiagnosticLevel::Warning,
             "account",
             format!(
-                "Its Windows account {account} left the {group} group. It's put back when the seat next starts."
+                "Its Windows account {account} is no longer in the {group} group. The seat adds it back the next time it starts."
             ),
             seat,
         )
@@ -476,13 +476,13 @@ fn steam_client_row(seat: &Seat, box_steam: bool, seat_steam: bool) -> Diagnosti
         (true, true) => (
             DiagnosticLevel::Info,
             "seatcheck_steam_client_ok",
-            "Has its own Steam. Steam opened on this seat starts that copy.",
+            "This seat has its own copy of Steam.",
         ),
         (true, false) => (
             DiagnosticLevel::Warning,
             "seatcheck_steam_client_pending",
-            "Its own Steam isn't set up yet. It's copied the first time the seat starts; \
-             Steam games start on the seat once that's done.",
+            "This seat doesn't have its own Steam yet. It gets a copy the first time it starts, \
+             and Steam games work after that.",
         ),
     };
     seat_diagnostic(level, "steam_client", message.into(), seat).worded(id)
@@ -631,7 +631,7 @@ mod tests {
                 (
                     Info,
                     "windows_build",
-                    "This Windows is new enough for seats (build 26100)."
+                    "This version of Windows is new enough for seats (build 26100)."
                 ),
                 (Info, "reservation", "Seats are on."),
                 (
@@ -667,14 +667,14 @@ mod tests {
             row(Ok(22621)),
             (
                 Info,
-                "This Windows is new enough for seats (build 22621).".into()
+                "This version of Windows is new enough for seats (build 22621).".into()
             )
         );
         assert_eq!(
             row(Ok(22620)),
             (
                 Error,
-                "This Windows is too old for seats (build 22620). Seats need Windows Server 2025 or newer."
+                "This version of Windows is too old for seats (build 22620). Seats need Windows Server 2025 or newer."
                     .into()
             )
         );
@@ -846,9 +846,9 @@ mod tests {
             pick(&rows(true, true), "rdp_network"),
             (
                 Warning,
-                "A firewall rule lets other computers reach Remote Desktop, which seats keep to \
-                 this PC. Turn the rule off in Windows Defender Firewall, or turn on Allow Remote \
-                 Desktop from the network under Profiles → Seats."
+                "A firewall rule lets other computers reach Remote Desktop, which seats limit to \
+                 this host. Turn the rule off in Windows Firewall, or allow Remote Desktop from \
+                 the network under Profiles → Seats."
                     .into()
             )
         );
@@ -870,9 +870,9 @@ mod tests {
                 pick(&rows, "seat_listener_rules"),
                 (
                     Warning,
-                    "The Remote Desktop port that seats sign in through is open to other \
-                     computers, because its firewall rules are gone or turned off. Turn seats \
-                     off and on under Profiles → Seats."
+                    "The Remote Desktop port that seats use is open to other computers. Its \
+                     firewall rules are missing or turned off. Turn seats off and on under \
+                     Profiles → Seats."
                         .into()
                 )
             );
@@ -914,7 +914,7 @@ mod tests {
             row(DriverState::Outdated),
             (
                 Warning,
-                "The seat display driver is older than this Punktfunk. Seats update it when they next start."
+                "The seat display driver is out of date. Seats update it the next time they start."
                     .into()
             )
         );
@@ -922,8 +922,8 @@ mod tests {
             row(DriverState::Missing),
             (
                 Error,
-                "The seat display driver isn't installed. Seats put it back when they next start; \
-                 if this stays, turn seats off and on under Profiles → Seats."
+                "The seat display driver isn't installed. Seats reinstall it the next time they \
+                 start. If this message stays, turn seats off and on under Profiles → Seats."
                     .into()
             )
         );
@@ -1142,11 +1142,7 @@ mod tests {
             shown(&rows),
             [
                 (Info, "account", "Its Windows account pfs-one is set up."),
-                (
-                    Info,
-                    "steam_client",
-                    "Has its own Steam. Steam opened on this seat starts that copy."
-                ),
+                (Info, "steam_client", "This seat has its own copy of Steam."),
                 (Info, "child_state", "Running, in Windows session 3."),
             ]
         );
@@ -1189,13 +1185,12 @@ mod tests {
         };
         let missing = (
             Error,
-            "Its Windows account pfs-one is missing or isn't Punktfunk's. Remove the profile and add it again."
+            "Its Windows account pfs-one is missing or wasn't created by Punktfunk. Remove the profile and add it again."
                 .to_string(),
         );
         let lost = (
             Error,
-            "Its Windows account pfs-one lost a right it needs to sign in to its seat. \
-             Remove the profile and add it again."
+            "Its Windows account pfs-one no longer has the sign-in rights a seat needs. Remove the profile and add it again."
                 .to_string(),
         );
         assert_eq!(
@@ -1216,7 +1211,7 @@ mod tests {
             }),
             (
                 Error,
-                "Punktfunk has lost the password of its Windows account pfs-one. Remove the profile and add it again."
+                "Punktfunk's saved password for the Windows account pfs-one is missing. Remove the profile and add it again."
                     .into()
             )
         );
@@ -1227,8 +1222,7 @@ mod tests {
             }),
             (
                 Error,
-                "Its Windows account pfs-one is an administrator, which a seat must not be. \
-                 Remove it from Administrators."
+                "Its Windows account pfs-one is an administrator, but a seat's account must be a standard user. Change it to a standard user in Windows."
                     .into()
             )
         );
@@ -1250,7 +1244,7 @@ mod tests {
         }
         let left = (
             Warning,
-            "Its Windows account pfs-one left the punktfunk-seats group. It's put back when the seat next starts."
+            "Its Windows account pfs-one is no longer in the punktfunk-seats group. The seat adds it back the next time it starts."
                 .to_string(),
         );
         assert_eq!(
@@ -1306,7 +1300,7 @@ mod tests {
             }),
             (
                 Error,
-                "Its Windows account Bärbel Ott is gone, or was made again. Remove the profile and add it again."
+                "Its Windows account Bärbel Ott was deleted or recreated. Remove the profile and add it again."
                     .into()
             )
         );
@@ -1317,7 +1311,7 @@ mod tests {
             }),
             (
                 Error,
-                "Punktfunk has lost Bärbel Ott's password. Enter it again on the profile's card."
+                "Punktfunk's saved password for Bärbel Ott is missing. Enter it again on the profile's card."
                     .into()
             )
         );
@@ -1328,8 +1322,7 @@ mod tests {
             }),
             (
                 Error,
-                "Its Windows account Bärbel Ott is an administrator, which a seat must not be. \
-                 Remove it from Administrators."
+                "Its Windows account Bärbel Ott is an administrator, but a seat's account must be a standard user. Change it to a standard user in Windows."
                     .into()
             )
         );
@@ -1340,8 +1333,7 @@ mod tests {
             }),
             (
                 Error,
-                "Its Windows account Bärbel Ott lost a right it needs to sign in to its seat. \
-                 Remove the profile and add it again."
+                "Its Windows account Bärbel Ott no longer has the sign-in rights a seat needs. Remove the profile and add it again."
                     .into()
             )
         );
@@ -1352,7 +1344,7 @@ mod tests {
             }),
             (
                 Warning,
-                "Its Windows account Bärbel Ott left the punktfunk-seats group. It's put back when the seat next starts."
+                "Its Windows account Bärbel Ott is no longer in the punktfunk-seats group. The seat adds it back the next time it starts."
                     .into()
             )
         );
@@ -1396,17 +1388,14 @@ mod tests {
         assert_eq!(row(false, true), none);
         assert_eq!(
             row(true, true),
-            (
-                Info,
-                "Has its own Steam. Steam opened on this seat starts that copy.".into()
-            )
+            (Info, "This seat has its own copy of Steam.".into())
         );
         assert_eq!(
             row(true, false),
             (
                 Warning,
-                "Its own Steam isn't set up yet. It's copied the first time the seat starts; \
-                 Steam games start on the seat once that's done."
+                "This seat doesn't have its own Steam yet. It gets a copy the first time it \
+                 starts, and Steam games work after that."
                     .into()
             )
         );

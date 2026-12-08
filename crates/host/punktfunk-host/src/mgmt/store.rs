@@ -362,14 +362,14 @@ fn an_update_is_only_ever_newer() {
 /// and a catalog source: the code of its host message `apierr_<code>`, and its English.
 pub(super) const REVIEWED_ONLY: (&str, &str) = (
     "plugin_own_account_unreviewed",
-    "Only plugins reviewed for the Punktfunk store install on a profile that uses an existing \
-     account, because they run as that person.",
+    "This profile's desktop runs on a person's own account, so only Verified plugins can be \
+     installed on it.",
 );
 
 /// What a Windows seat host answers its person for a plugin from outside the built-in source.
 const SEAT_REVIEWED_ONLY: (&str, &str) = (
     "plugin_seat_unreviewed",
-    "Only plugins reviewed for the Punktfunk store install from your own Punktfunk.",
+    "Only Verified plugins can be installed on a seat.",
 );
 
 /// Why a plan of `tier` doesn't install, if it doesn't: a person's own account takes reviewed
@@ -644,7 +644,7 @@ fn job_running(e: &anyhow::Error) -> Response {
     api_error_logged(
         StatusCode::CONFLICT,
         "plugin_job_running",
-        "Another plugin operation is already running",
+        "A plugin is still being installed or removed. Try again when it's done.",
         &format!("{e:#}"),
     )
 }
@@ -860,7 +860,7 @@ pub(crate) async fn set_runtime(
         Ok(Err(e)) => api_error_logged(
             StatusCode::BAD_REQUEST,
             "host_error",
-            "The host hit an error",
+            "Something went wrong on the host. The host log has the details.",
             &format!("{e:#}"),
         ),
         Ok(Ok(v)) => {

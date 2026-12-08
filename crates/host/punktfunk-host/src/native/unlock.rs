@@ -31,11 +31,11 @@ type Words = (&'static str, &'static str);
 
 const FROM_A_BROWSER: Words = (
     "close_unlock_from_browser",
-    "Open this profile from the Punktfunk app.",
+    "This profile can't be opened in a browser. Open it in the Punktfunk app.",
 );
 const UPDATE: Words = (
     "close_unlock_update_app",
-    "This profile needs its account password. Update Punktfunk on this device.",
+    "This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.",
 );
 const UNREADABLE: Words = (
     "close_unlock_unreadable",

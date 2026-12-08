@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(couch.group_why, Some(Why::CouchPad(Couch::Bazzite)));
         assert_eq!(
             couch.group_why.map(Why::text).as_deref(),
-            Some("Bazzite — virtual Steam Deck controller")
+            Some("for the virtual Steam Deck controller on Bazzite")
         );
 
         let mut seatless = fresh("debian", Family::Apt);
@@ -344,17 +344,17 @@ mod tests {
             ),
             (
                 Why::CouchHeadless(Couch::Other),
-                "Game Mode / HTPC box hosts are usually headless",
+                "Game Mode and HTPC hosts are usually headless",
             ),
             (
                 Why::CouchPad(Couch::Other),
-                "Game Mode / HTPC box — virtual Steam Deck controller",
+                "for the virtual Steam Deck controller in Game Mode",
             ),
             (
                 Why::SteamosLinger,
                 "the SteamOS installer always enables it",
             ),
-            (Why::SteamosGroup, "the SteamOS installer always joins it"),
+            (Why::SteamosGroup, "the SteamOS installer always enables it"),
         ] {
             assert_eq!(why.text(), text);
         }

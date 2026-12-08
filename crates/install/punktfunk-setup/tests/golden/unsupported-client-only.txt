@@ -3,9 +3,9 @@
   Channel: stable
 ==> Installing: client (stable channel)
   + flatpak install --user -y https://flatpak.unom.io/io.unom.punktfunk.flatpakref
-==> Checking
+==> Checking the host
 
-  Done. Next: let a device in.
-  Open Punktfunk on this device and pick your host — then approve this device in that host's web console.
+  Done. Next: pair a device.
+  Open Punktfunk on this device and pick your host. Then approve this device in the host's web console.
   https://docs.punktfunk.unom.io/docs/install-client · https://docs.punktfunk.unom.io/docs/pairing
 
