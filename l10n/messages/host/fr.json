@@ -574,6 +574,8 @@
 	"seatcheck_account_set_up": "Son compte Windows {account} est configuré.",
 	"seatcheck_account_set_up_adopted": "Son compte Windows {account} est configuré. Tant qu’il sert de poste, personne ne peut ouvrir de session avec ce compte sur l’ordinateur hôte.",
 	"seatcheck_account_unreadable": "Impossible de lire son compte Windows {account} — {error}.",
+	"seatcheck_adopted_emulator_kept": "Les postes ne peuvent pas lancer votre copie de l’émulateur située à {path}. Placez-la hors de votre dossier personnel, dans un dossier que tous les comptes peuvent ouvrir et qu’aucun autre compte ne peut modifier.",
+	"seatcheck_adopted_emulator_writable": "Les postes ne peuvent pas lancer votre copie de l’émulateur située à {path} — {writable} peut être modifié par son groupe ou par tout le monde. Retirez ce droit d’écriture, ou déplacez la copie dans un dossier que vous seul pouvez modifier.",
 	"seatcheck_architecture_not_x64": "Les postes nécessitent un hôte x64.",
 	"seatcheck_architecture_unknown": "Impossible de déterminer si cet hôte est en x64 — {error}. Les postes nécessitent un hôte x64.",
 	"seatcheck_box_identity_missing": "L’hôte n’a pas encore d’identité. Démarrez Punktfunk une fois pour la créer.",

@@ -613,6 +613,8 @@
 	"seatcheck_account_set_up": "Sein Windows-Konto {account} ist eingerichtet.",
 	"seatcheck_account_set_up_adopted": "Sein Windows-Konto {account} ist eingerichtet. Solange es ein Seat ist, kann sich niemand am Host-Rechner damit anmelden.",
 	"seatcheck_account_unreadable": "Sein Windows-Konto {account} ließ sich nicht lesen – {error}.",
+	"seatcheck_adopted_emulator_kept": "Seats können deine Emulator-Kopie unter {path} nicht starten. Leg sie außerhalb deines persönlichen Ordners ab, in einem Ordner, den jedes Konto öffnen und kein anderes Konto ändern kann.",
+	"seatcheck_adopted_emulator_writable": "Seats können deine Emulator-Kopie unter {path} nicht starten – {writable} darf von der Gruppe oder von allen geändert werden. Nimm diese Schreibrechte weg oder leg die Kopie in einen Ordner, den nur du ändern kannst.",
 	"seatcheck_architecture_not_x64": "Seats brauchen einen x64-Host.",
 	"seatcheck_architecture_unknown": "Es ließ sich nicht feststellen, ob dieser Host x64 ist – {error}. Seats brauchen einen x64-Host.",
 	"seatcheck_box_identity_missing": "Der Host hat noch keine Identität. Starte Punktfunk einmal, um sie anzulegen.",

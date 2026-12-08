@@ -634,6 +634,8 @@
 	"seatcheck_account_set_up": "Its Windows account {account} is set up.",
 	"seatcheck_account_set_up_adopted": "Its Windows account {account} is set up. While it's a seat, nobody can sign in to it at the host computer.",
 	"seatcheck_account_unreadable": "Couldn't read its Windows account {account} — {error}.",
+	"seatcheck_adopted_emulator_kept": "Seats can't run your emulator copy at {path}. Keep it outside your home folder, in a folder every account can open and no other account can change.",
+	"seatcheck_adopted_emulator_writable": "Seats can't run your emulator copy at {path} — {writable} can be changed by its group or by everyone. Remove that write access, or move the copy to a folder only you can change.",
 	"seatcheck_architecture_not_x64": "Seats need an x64 host.",
 	"seatcheck_architecture_unknown": "Couldn't tell whether this host is x64 — {error}. Seats need an x64 host.",
 	"seatcheck_box_identity_missing": "The host has no identity yet. Start Punktfunk once to create it.",
