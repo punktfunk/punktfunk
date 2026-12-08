@@ -1149,6 +1149,14 @@ mod tests {
             rollover: Some([0xc1; 32]),
             device_sig: vec![6; 104],
         });
+        // The largest a browser sends: an ML-DSA-87 SPKI (2614 bytes) and its signature (4627).
+        round_trip(PairRequest {
+            name: "n".repeat(crate::quic::HELLO_NAME_MAX),
+            spake_a: vec![1; 33],
+            device_key: vec![2; 2614],
+            rollover: Some([0xc1; 32]),
+            device_sig: vec![6; 4627],
+        });
         round_trip(PairChallenge {
             spake_b: vec![3; 33],
             confirm: [4; 32],
