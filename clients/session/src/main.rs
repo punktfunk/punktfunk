@@ -155,12 +155,27 @@ mod session_main {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// The value following `flag` in argv, if present (`--flag value`).
+    /// The value of `flag` in argv: `--flag=value`, or the element after `--flag` unless that
+    /// is another flag. The first element naming the flag decides, either way.
     pub(crate) fn arg_value(flag: &str) -> Option<String> {
-        std::env::args()
-            .skip_while(|a| a != flag)
-            .nth(1)
-            .filter(|v| !v.starts_with("--"))
+        arg_value_in(std::env::args(), flag)
+    }
+
+    /// [`arg_value`] over `args`, so the rule is testable without the process argv.
+    pub(crate) fn arg_value_in(
+        args: impl IntoIterator<Item = String>,
+        flag: &str,
+    ) -> Option<String> {
+        let mut args = args.into_iter();
+        while let Some(a) = args.next() {
+            if a == flag {
+                return args.next().filter(|v| !v.starts_with("--"));
+            }
+            if let Some(v) = a.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
+                return Some(v.to_string());
+            }
+        }
+        None
     }
 
     pub(crate) fn arg_flag(flag: &str) -> bool {
@@ -302,13 +317,13 @@ mod session_main {
     /// `--preset <id|name>` — the preset this one session runs with, overriding the host's own
     /// binding for this launch only (never rebinding it): the shells' "Connect with ▸ X" and a
     /// `punktfunk://…&preset=` link both land here. Absent = honor the host's binding;
-    /// `--preset ""` (or a bare `--preset`) forces the global defaults, which is how "Connect
-    /// with ▸ Default settings" reaches a bound host. `--profile` is the pre-rename spelling.
+    /// `--preset ""`, `--preset=` or a bare `--preset` forces the global defaults, which is how
+    /// "Connect with ▸ Default settings" reaches a bound host. `--profile` is the pre-rename
+    /// spelling.
     fn preset_arg() -> Option<String> {
         ["--preset", "--profile"]
             .into_iter()
-            .find(|flag| arg_flag(flag))
-            .map(|flag| arg_value(flag).unwrap_or_default())
+            .find_map(|flag| arg_value(flag).or_else(|| arg_flag(flag).then(String::new)))
     }
 
     /// Handshake budget. `--connect-timeout SECS` overrides the default.
@@ -1221,6 +1236,28 @@ mod session_main {
     mod tests {
         use super::*;
         use trust::StatsVerbosity as V;
+
+        /// A value rides in its flag's element, so a dash-led value stays the value. The
+        /// first element naming the flag decides.
+        #[test]
+        fn a_flag_led_value_stays_the_value() {
+            let value =
+                |args: &[&str], flag: &str| arg_value_in(args.iter().map(|a| a.to_string()), flag);
+            assert_eq!(
+                value(&["--launch=--browse"], "--launch").as_deref(),
+                Some("--browse")
+            );
+            assert_eq!(value(&["--preset="], "--preset").as_deref(), Some(""));
+            assert_eq!(
+                value(&["--launch", "steam:570"], "--launch").as_deref(),
+                Some("steam:570")
+            );
+            assert_eq!(value(&["--launch", "--browse"], "--launch"), None);
+            assert_eq!(value(&["--launch", "--x", "--launch=y"], "--launch"), None);
+            assert_eq!(value(&["--assume=x"], "--as"), None);
+            let spec = ["--connect=--resolved-spec=/x:9777"];
+            assert_eq!(value(&spec, "--resolved-spec"), None);
+        }
 
         /// `--stats` is a floor, never a ceiling: it lifts Off to Normal and leaves every
         /// richer chosen tier alone. Both run modes' presenter options AND the per-launch
