@@ -29,7 +29,7 @@ pub(crate) struct RfiRecovery {
     /// `observe`, `tail_short` or `flush` after the window opens. Otherwise a second gap
     /// inside the window (a lost recovery anchor) asks nothing until the 500 ms backstop.
     pending: Option<(u32, u32)>,
-    /// Frames already asked for at their tail, newest last.
+    /// Frames an ask at a tail already named, newest last.
     asked: std::collections::VecDeque<u32>,
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
@@ -126,18 +126,27 @@ impl RfiRecovery {
 
     /// The pump saw `frame_index`'s last shard arrive short of what its parity can
     /// rebuild. Asks now, a frame interval before the next frame shows the gap, so the
-    /// host's next encode is the anchor. A frame the decoder already passed, or one
-    /// asked for before, asks nothing new.
+    /// host's next encode is the anchor. The host builds that anchor on the frame before
+    /// the ask, so the ask starts at the first frame the decoder has not taken: a frame
+    /// lost whole shows no tail. A frame the decoder already passed, or one asked for
+    /// before, asks nothing new.
     pub(crate) fn tail_short(&mut self, frame_index: u32, now: Instant) -> RecoveryAsk {
         let passed = self
             .next_expected
             .is_some_and(|exp| ahead_of(exp, frame_index));
         if !passed && !self.asked.contains(&frame_index) {
-            if self.asked.len() == ASKED_TAILS {
-                self.asked.pop_front();
+            let exp = self.next_expected.unwrap_or(frame_index);
+            let (first, _) = self
+                .unasked(exp, frame_index)
+                .unwrap_or((frame_index, frame_index));
+            let back = frame_index.wrapping_sub(first).min(ASKED_TAILS as u32 - 1);
+            for frame in (0..=back).rev().map(|b| frame_index.wrapping_sub(b)) {
+                if self.asked.len() == ASKED_TAILS {
+                    self.asked.pop_front();
+                }
+                self.asked.push_back(frame);
             }
-            self.asked.push_back(frame_index);
-            self.widen((frame_index, frame_index));
+            self.widen((first, frame_index));
         }
         self.flush(now)
     }
@@ -1177,8 +1186,22 @@ mod rfi_recovery_tests {
         assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::Rfi(102, 102)));
         let mut r = RfiRecovery::default();
         r.observe(100, t);
-        assert_eq!(r.tail_short(102, t), RecoveryAsk::Rfi(102, 102));
-        assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::Rfi(101, 101)));
+        assert_eq!(r.tail_short(102, t), RecoveryAsk::Rfi(101, 102));
+        assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::None));
+    }
+
+    /// The host anchors on the frame before the ask. One that named only the short frame
+    /// would put the anchor on 102, which never arrived, and the anchor ends the gap unasked.
+    #[test]
+    fn a_short_tail_names_the_frames_lost_whole_before_it() {
+        let mut r = RfiRecovery::default();
+        let t = base();
+        r.observe(100, t);
+        assert_eq!(r.tail_short(103, t), RecoveryAsk::Rfi(101, 103));
+        r.anchored(104);
+        let later = t + RFI_THROTTLE;
+        assert_eq!(r.observe(104, later), (Gap(3), RecoveryAsk::None));
+        assert_eq!(r.flush(later + RFI_THROTTLE), RecoveryAsk::None);
     }
 
     #[test]
@@ -1192,7 +1215,7 @@ mod rfi_recovery_tests {
         assert_eq!(r.observe(103, t1), (InOrder, RecoveryAsk::None));
         assert_eq!(r.observe(104, t1), (InOrder, RecoveryAsk::None));
         assert_eq!(r.observe(106, t1), (Gap(1), RecoveryAsk::None));
-        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(105, 105));
+        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(103, 105));
         assert_eq!(r.flush(t0 + RFI_THROTTLE * 2), RecoveryAsk::None);
     }
 
@@ -1221,7 +1244,10 @@ mod rfi_recovery_tests {
         let t1 = t0 + Duration::from_millis(30);
         assert_eq!(r.tail_short(0, t1), RecoveryAsk::None);
         assert_eq!(r.tail_short(u32::MAX, t1), RecoveryAsk::None);
-        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(u32::MAX, 0));
+        assert_eq!(
+            r.flush(t0 + RFI_THROTTLE),
+            RecoveryAsk::Rfi(u32::MAX - 1, 0)
+        );
     }
 
     #[test]
@@ -1692,7 +1718,8 @@ mod driver_tests {
     }
 
     /// A loss after the anchor lifted the last one asks at once, not when the window that
-    /// ask opened ends: one ask per answered ask.
+    /// ask opened ends: one ask per answered ask. Frames 104 to 107 never arrive, so the
+    /// ask at 108's tail names them too.
     #[test]
     fn a_loss_after_the_lift_asks_at_once() {
         let script = [
@@ -1707,7 +1734,7 @@ mod driver_tests {
             replay(&mut engaged(), &script, 1_000),
             [
                 (1, RecoveryAsk::Rfi(101, 101)),
-                (41, RecoveryAsk::Rfi(108, 108))
+                (41, RecoveryAsk::Rfi(104, 108))
             ]
         );
     }
