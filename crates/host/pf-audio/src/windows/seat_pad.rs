@@ -104,7 +104,7 @@ fn adopt(handle: HANDLE, name: &str) -> Result<HANDLE> {
     }
     // SAFETY: the caller hands over `handle` and does not use it after a refusal.
     let _ = unsafe { CloseHandle(handle) };
-    bail!("adopt {name}: an unprivileged account made it")
+    bail!("adopt {name}: SYSTEM or Administrators do not own it")
 }
 
 /// The slot's presence, shared with a live source of this process, else published here. An
