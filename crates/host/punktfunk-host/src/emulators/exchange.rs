@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 /// A seat as the host with the plugins reaches its saves: on Windows its account's profile
 /// folder and SID, on Linux its exchange folder.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[derive(Clone)]
 pub(crate) struct Seat {
     dir: PathBuf,
     /// The account's SID, from the same lookup as `dir`.

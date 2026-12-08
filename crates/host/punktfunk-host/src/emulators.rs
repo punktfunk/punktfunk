@@ -1947,6 +1947,26 @@ pub fn firmware_status(
     })
 }
 
+/// Whether a save of `platform` on the best copy among `seat`'s copies ([`on_saves`]) lies
+/// beside its game, so that a save call needs the game's folder. A Linux seat's never does: its
+/// host hands over the units.
+pub fn saves_beside_game(
+    seat: Option<&exchange::Seat>,
+    id: &str,
+    platform: &str,
+) -> hermir::Result<bool> {
+    if cfg!(target_os = "linux") && seat.is_some() {
+        return Ok(false);
+    }
+    on_saves(seat, None, id, |h, e, i| {
+        let saves = e.saves(i, Some(&platform_id(h, platform)))?;
+        Ok(saves
+            .iter()
+            .flat_map(|s| &s.locations)
+            .any(|l| l.beside_game))
+    })
+}
+
 /// The command that starts `file` in the best copy of `id`, fullscreen. On Windows without
 /// hermir's per-user variables ([`drop_home_vars`]).
 pub fn launch_spec(

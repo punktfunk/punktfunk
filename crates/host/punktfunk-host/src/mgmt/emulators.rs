@@ -982,6 +982,32 @@ fn game_dir(
     }
 }
 
+/// [`game_dir`] for a save call. A folder the plugin may not reach is left out when no save of
+/// `platform` on the copy lies beside its game, since hermir would not read it then: a PS3 game
+/// on a network share still has its saves moved. Any doubt keeps the refusal.
+async fn save_game_dir(
+    lane: AuthLane,
+    plugin: Option<&str>,
+    game: Option<&str>,
+    seat: Option<&crate::emulators::exchange::Seat>,
+    id: &str,
+    platform: &str,
+) -> Result<Option<HeldGame>, Response> {
+    let (status, why) = match game_dir(lane, plugin, game) {
+        Ok(g) => return Ok(g),
+        Err(refused) => refused,
+    };
+    let (seat, id, platform) = (seat.cloned(), id.to_string(), platform.to_string());
+    let beside = blocking("emulator_manager", move || {
+        crate::emulators::saves_beside_game(seat.as_ref(), &id, &platform)
+    })
+    .await;
+    match beside {
+        Ok(Ok(false)) => Ok(None),
+        _ => Err(api_error(status, why)),
+    }
+}
+
 /// A game folder: `real` below `root`, both canonical. For a plugin's, `root` is the outermost
 /// root that holds it; an operator's is its own root. Its owner may rewrite it while the host
 /// works, so hermir gets copies of its units in the call's [`SaveWork`], and each copy moves
@@ -1126,12 +1152,22 @@ pub(crate) async fn get_emulator_saves(
     if !valid_platform(&q.platform) {
         return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
     }
-    let game = match game_dir(lane, plugin.as_deref(), q.game.as_deref()) {
-        Ok(g) => g,
-        Err((status, why)) => return api_error(status, why),
-    };
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
+        Err(r) => return r,
+    };
+    let asked = q.game.as_deref();
+    let game = match save_game_dir(
+        lane,
+        plugin.as_deref(),
+        asked,
+        seat.as_ref(),
+        &id,
+        &q.platform,
+    )
+    .await
+    {
+        Ok(g) => g,
         Err(r) => return r,
     };
     let game = game.as_ref().map(|g| g.real.clone());
@@ -1203,12 +1239,22 @@ pub(crate) async fn export_emulator_saves(
     if !valid_platform(&req.platform) {
         return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
     }
-    let game = match game_dir(lane, plugin.as_deref(), req.game.as_deref()) {
-        Ok(g) => g,
-        Err((status, why)) => return api_error(status, why),
-    };
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
+        Err(r) => return r,
+    };
+    let asked = req.game.as_deref();
+    let game = match save_game_dir(
+        lane,
+        plugin.as_deref(),
+        asked,
+        seat.as_ref(),
+        &id,
+        &req.platform,
+    )
+    .await
+    {
+        Ok(g) => g,
         Err(r) => return r,
     };
     let out = match folder(lane, plugin.as_deref(), &req.dir, &plugin_states(), true) {
@@ -1330,12 +1376,22 @@ pub(crate) async fn import_emulator_saves(
     if !valid_platform(&req.platform) {
         return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
     }
-    let game = match game_dir(lane, plugin.as_deref(), req.game.as_deref()) {
-        Ok(g) => g,
-        Err((status, why)) => return api_error(status, why),
-    };
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
+        Err(r) => return r,
+    };
+    let asked = req.game.as_deref();
+    let game = match save_game_dir(
+        lane,
+        plugin.as_deref(),
+        asked,
+        seat.as_ref(),
+        &id,
+        &req.platform,
+    )
+    .await
+    {
+        Ok(g) => g,
         Err(r) => return r,
     };
     // One row per name, its kinds in the order given.
