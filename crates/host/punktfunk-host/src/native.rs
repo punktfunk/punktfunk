@@ -1770,16 +1770,6 @@ async fn wire_session(
         shard_reneg,
     );
     let gamescope_xwayland = pf_clipboard::GamescopeXwayland::default();
-    // Control task flips on `ClipControl`; lifecycle clears it if CLIPBOARD is revoked.
-    let clip_enabled = Arc::new(AtomicBool::new(false));
-    let clip = start_clipboard(
-        conn,
-        who.grants,
-        clip_enabled.clone(),
-        clip_target(n.terms.compositor, &gamescope_xwayland),
-    )
-    .await;
-    let clip_available = clip.available;
     let Lanes {
         access: (access_tx, access_rx),
         audio_rx,
@@ -1790,6 +1780,16 @@ async fn wire_session(
         controls,
         planes,
     } = session_lanes(host, who, n);
+    // Control task flips on `ClipControl`; lifecycle clears it if CLIPBOARD is revoked.
+    let clip_enabled = Arc::new(AtomicBool::new(false));
+    let clip = start_clipboard(
+        conn,
+        controls.grants.clone(),
+        clip_enabled.clone(),
+        clip_target(n.terms.compositor, &gamescope_xwayland),
+    )
+    .await;
+    let clip_available = clip.available;
     let to_control = ToControl {
         ctrl_send,
         ctrl_recv,
@@ -2774,21 +2774,22 @@ fn spawn_end_watch(scope: &SessionScope) {
     });
 }
 
-/// The clipboard coordinator. Without CLIPBOARD it never starts (a watcher that doesn't exist
-/// can't leak): an inert handle (`available: false`) keeps the control task's arms uniform —
-/// NOT_PERMITTED, and the decline loop still answers stray fetches. Fetch transfers are quinn
-/// streams, so a browser takes the inert arm until the control plane is carrier-agnostic.
+/// The clipboard coordinator. Without CLIPBOARD at the start it never starts (a watcher that
+/// doesn't exist can't leak): an inert handle (`available: false`) keeps the control task's arms
+/// uniform — NOT_PERMITTED, and the decline loop still answers stray fetches. A running
+/// coordinator reads the live `grants` at each use. Fetch transfers are quinn streams, so a
+/// browser takes the inert arm until the control plane is carrier-agnostic.
 async fn start_clipboard(
     conn: &link::SessionLink,
-    grants: u32,
+    grants: Arc<AtomicU32>,
     enabled: Arc<AtomicBool>,
     target: pf_clipboard::ClipTarget,
 ) -> pf_clipboard::ClipCoord {
-    let quic = (grants & GRANT_CLIPBOARD != 0)
+    let quic = (grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0)
         .then(|| conn.as_quic().cloned())
         .flatten();
     if let Some(quic) = quic {
-        return pf_clipboard::start(quic, enabled, target).await;
+        return pf_clipboard::start(quic, enabled, grants, target).await;
     }
     let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();

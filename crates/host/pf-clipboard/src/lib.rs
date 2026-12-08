@@ -9,10 +9,17 @@
 //! on every host platform; the OS split is behind [`start`]. Evidence:
 //! `design/clipboard-and-file-transfer.md`.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use punktfunk_core::quic::ClipOffer;
+use punktfunk_core::quic::{ClipOffer, GRANT_CLIPBOARD};
+
+/// Sync runs only while the session holds `GRANT_CLIPBOARD` and its device turned sync on. Every
+/// clipboard gate calls this at use, so a revoke by any path stops both directions. It takes the
+/// atomics, not their values, so no caller can pass a stale copy.
+pub fn sync_permitted(grants: &AtomicU32, enabled: &AtomicBool) -> bool {
+    grants.load(Ordering::Relaxed) & GRANT_CLIPBOARD != 0 && enabled.load(Ordering::SeqCst)
+}
 
 /// Per-OS backends and the backend-agnostic [`host::session`] coordinator.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -96,24 +103,25 @@ impl GamescopeXwayland {
 }
 
 /// Open the backend `target` names and spawn [`host::session`], or return an inert handle
-/// (`available = false`).
+/// (`available = false`). `grants` is the session's live grant mask, read by [`sync_permitted`].
 pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
+    grants: Arc<AtomicU32>,
     target: ClipTarget,
 ) -> ClipCoord {
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (offer_tx, offer_rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let available = if !matches!(target, ClipTarget::None) && enabled() {
-        host::session::start(conn, clip_enabled, target, cmd_rx, offer_tx).await
+        host::session::start(conn, clip_enabled, grants, target, cmd_rx, offer_tx).await
     } else {
-        drop((conn, clip_enabled, cmd_rx, offer_tx));
+        drop((conn, clip_enabled, grants, cmd_rx, offer_tx));
         false
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     let available = {
-        let _ = (conn, clip_enabled, cmd_rx, offer_tx, target);
+        let _ = (conn, clip_enabled, grants, cmd_rx, offer_tx, target);
         false
     };
     ClipCoord {
@@ -150,4 +158,27 @@ pub fn spawn_decline_loop(conn: quinn::Connection) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use punktfunk_core::quic::GRANT_ALL;
+
+    #[test]
+    fn sync_needs_the_live_grant() {
+        let permitted =
+            |grants: u32, on: bool| sync_permitted(&AtomicU32::new(grants), &AtomicBool::new(on));
+        assert!(permitted(GRANT_ALL, true));
+        assert!(!permitted(GRANT_ALL & !GRANT_CLIPBOARD, true));
+        assert!(!permitted(0, true));
+        assert!(!permitted(GRANT_ALL & !GRANT_CLIPBOARD, false));
+        assert!(!permitted(GRANT_ALL, false));
+
+        let grants = AtomicU32::new(GRANT_ALL);
+        let on = AtomicBool::new(true);
+        assert!(sync_permitted(&grants, &on));
+        grants.store(GRANT_ALL & !GRANT_CLIPBOARD, Ordering::Relaxed);
+        assert!(!sync_permitted(&grants, &on));
+    }
 }
