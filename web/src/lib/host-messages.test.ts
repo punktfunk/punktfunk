@@ -97,7 +97,7 @@ test("a failed update fills its message from the result's own versions", () => {
 	);
 	overwriteGetLocale(() => "de");
 	expect(updateError(rolledBack)).toContain(
-		"läuft noch mit 0.46.0 (erwartet: 0.47.0)",
+		"mit Version 0.46.0 statt 0.47.0 neu gestartet",
 	);
 	expect(updateError(result({ error: "Disk full." }))).toBe("Disk full.");
 	expect(updateError(result({ error: "Odd.", error_code: "from_newer" }))).toBe(

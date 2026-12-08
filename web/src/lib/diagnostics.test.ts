@@ -32,10 +32,14 @@ test("summary, impact and remedy are worded by their own ids", () => {
 	);
 	overwriteGetLocale(() => "de");
 	expect(checkSummary(c)).toBe(
-		"Der Lautsprecher-Endpunkt für Controller nimmt die Verbindung des Hosts an (2 Controller-Plätze).",
+		"Die Controller-Lautsprecher sind für 2 Controller bereit.",
 	);
-	expect(checkImpact(c)).toStartWith("Spiele können den DualSense nicht");
-	expect(remedyText(c)).toStartWith("Aktualisiere Steam");
+	expect(checkImpact(c)).toStartWith(
+		"Spiele können den DualSense-Lautsprecher nicht",
+	);
+	expect(remedyText(c)).toStartWith(
+		"Der Controller-Lautsprecher nutzt den Streaming-Audiotreiber von Steam",
+	);
 });
 
 test("each field falls back to the host's English on its own", () => {
@@ -46,7 +50,7 @@ test("each field falls back to the host's English on its own", () => {
 		remedy: { text: "English remedy." },
 		params: { count: "1" },
 	});
-	expect(checkSummary(c)).toContain("1 Controller-Platz");
+	expect(checkSummary(c)).toContain("für 1 Controller bereit");
 	expect(checkImpact(c)).toBe("English impact.");
 	expect(remedyText(c)).toBe("English remedy.");
 	expect(remedyText(check({}))).toBeUndefined();

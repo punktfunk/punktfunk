@@ -122,7 +122,7 @@ describe("describePolicy (de)", () => {
 		try {
 			const sentence = describePolicy(PRESETS["gaming-rig"], { live: true });
 			expect(sentence).toBe(
-				"Jedes Gerät bekommt den Hauptbildschirm. Der Bildschirm bleibt, bis du ihn freigibst. Ein zweites Gerät übernimmt. Gilt ab der nächsten Verbindung.",
+				"Jedes Gerät bekommt den Hauptbildschirm. Der Bildschirm bleibt, bis du ihn freigibst. Ein zweites Gerät übernimmt. Änderungen gelten ab der nächsten Verbindung.",
 			);
 			// A missed clause shows up as English inside a German sentence.
 			expect(sentence).not.toContain("device");
