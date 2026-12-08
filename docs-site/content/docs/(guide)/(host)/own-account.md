@@ -84,7 +84,7 @@ The profile's card under **Profiles** lists each device signed in to it, as **Si
 
 ## Troubleshooting
 
-### The app says `This profile needs its account password. Update Punktfunk on this device.`
+### The app says `This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.`
 
 That app can't ask for a password. Update it, or connect from the Apple, Android phone, Linux or
 Windows app.

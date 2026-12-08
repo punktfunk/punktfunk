@@ -31,7 +31,7 @@ test("a local game is a title on this PC's screen, never a device's", () => {
 	const row = text(local());
 	expect(row).toContain("Dota 2");
 	expect(row).toContain("Running");
-	expect(row).toContain("On this PC's screen");
+	expect(row).toContain("On the host's monitor");
 	expect(row).toContain("End now");
 	expect(row).not.toContain("desk");
 	expect(row).not.toContain("GameStream");
@@ -52,7 +52,7 @@ test("a launch that died says why, and offers no End", () => {
 	);
 	expect(row).toContain("Ended");
 	expect(row).toContain("Dota 2 didn't download.");
-	expect(row).not.toContain("On this PC's screen");
+	expect(row).not.toContain("On the host's monitor");
 	expect(row).not.toContain("End now");
 });
 
@@ -64,7 +64,7 @@ test("an outcome this console has no words for leaves the plane's line", () => {
 			outcome: { code: "launch_from_the_future", params: {} },
 		}),
 	);
-	expect(row).toContain("On this PC's screen");
+	expect(row).toContain("On the host's monitor");
 });
 
 test("a GameStream game still names its client and its plane, and offers End", () => {

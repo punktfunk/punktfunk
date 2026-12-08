@@ -62,7 +62,7 @@ The device appears under **Paired devices**. See [Pairing & Trust](/docs/pairing
 
 Moonlight lists **Desktop** and the games in the host's [library](/docs/game-library). The host
 creates a display at the resolution and frame rate set in Moonlight's settings. **Resume** returns
-to a session you left; the console's **Stop session** ends it.
+to a session you left; the console's **End stream** ends it.
 
 An `apps.json` in the host's config directory replaces that list, **Desktop** included.
 

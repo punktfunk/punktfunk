@@ -73,7 +73,7 @@ Windows signs the seat in. [Moonlight](/docs/moonlight) and other apps that can'
 play on the owner's desktop. A seat carries the game's sound; a player's microphone doesn't reach
 a seat.
 
-On **Profiles**, a seat's card has **Start**, **Stop** and **End session**. A seat nobody plays on
+On **Profiles**, a seat's card has **Start**, **Stop** and **End stream**. A seat nobody plays on
 stops after **Stop an idle seat after** under **Host** → **Seats**. The rest a seat shares with
 Linux seats is under [What a seat can do](/docs/profiles#what-a-seat-can-do).
 

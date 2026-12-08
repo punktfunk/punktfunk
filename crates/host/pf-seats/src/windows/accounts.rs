@@ -212,7 +212,7 @@ impl AccountManager {
         else {
             return Err(backend_error(
                 "account_not_owned",
-                format!("No Windows account {account} on this PC."),
+                format!("There is no Windows account called {account} on this host."),
             )
             .said("account_missing_windows")
             .param("account", account));
@@ -224,8 +224,8 @@ impl AccountManager {
             return Err(backend_error(
                 "account_is_administrator",
                 format!(
-                    "{account} is an administrator. A seat is a standard user: make {account} a \
-                     standard user in Windows, or pick another account."
+                    "{account} is an administrator, and seats only work with standard users. Make \
+                     {account} a standard user in Windows, or pick another account."
                 ),
             )
             .said("account_is_administrator")
@@ -234,7 +234,7 @@ impl AccountManager {
         if has_account_right(account, DENY_REMOTE)? {
             return Err(backend_error(
                 "account_policy",
-                format!("{account} isn't allowed to sign in over Remote Desktop on this PC."),
+                format!("{account} isn't allowed to sign in over Remote Desktop on this host."),
             )
             .said("account_policy")
             .param("account", account));
@@ -575,8 +575,8 @@ fn logon_fault(account: &str, code: u32, denied: bool) -> BackendError {
             backend_error(
                 "credential_must_change",
                 format!(
-                    "Windows wants {account}'s password changed. Remove the profile, sign in to \
-                     {account} at the PC and set the new password, then add the profile again."
+                    "Windows requires a new password for {account}. Remove the profile, sign in to \
+                     {account} at the host and set a new password, then add the profile again."
                 ),
             ),
             "credential_must_change_windows_made",
@@ -585,8 +585,8 @@ fn logon_fault(account: &str, code: u32, denied: bool) -> BackendError {
             backend_error(
                 "credential_must_change",
                 format!(
-                    "Windows wants {account}'s password changed. Sign in to {account} at the PC \
-                     once and set it, then enter the new one here."
+                    "Windows requires a new password for {account}. Sign in to {account} at the host, \
+                     set a new password, then enter it here."
                 ),
             ),
             "credential_must_change_windows",
@@ -622,7 +622,7 @@ fn typed_credential(password: &Secret) -> WinResult<Credential> {
             }
             _ => (
                 "credential_invalid_control_char",
-                "The password can't hold a tab or a line break.",
+                "The password can't contain a tab or a line break.",
             ),
         };
         backend_error(&error.code, sentence).said(said)
@@ -670,9 +670,9 @@ fn network_logon_denied(account: &str) -> BackendError {
     backend_error(
         "account_policy",
         format!(
-            "Couldn't check {account}'s password — this PC's security policy denies it sign-in \
-             from the network. In Local Security Policy, remove the entry that covers it from \
-             Deny access to this computer from the network, then try again."
+            "Couldn't check {account}'s password — a security policy blocks it from signing in \
+             over the network. In Local Security Policy, remove it from Deny access to this \
+             computer from the network."
         ),
     )
     .said("account_network_denied")
@@ -1206,8 +1206,10 @@ mod tests {
     /// person to the PC at adopt, and through Remove once the console deny is in place.
     #[test]
     fn a_refused_password_answers_by_its_logon_code() {
-        const AT_PC: &str = "Windows wants Bärbel's password changed. Sign in to Bärbel at the PC";
-        const REMOVE: &str = "Windows wants Bärbel's password changed. Remove the profile, sign in";
+        const AT_PC: &str =
+            "Windows requires a new password for Bärbel. Sign in to Bärbel at the host";
+        const REMOVE: &str =
+            "Windows requires a new password for Bärbel. Remove the profile, sign in";
         for (code, denied, want, sentence) in [
             (
                 1326,

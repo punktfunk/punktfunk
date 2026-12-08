@@ -174,10 +174,7 @@ fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
 pub(crate) async fn get_emulators() -> Response {
     match blocking("emulator_manager", statuses).await {
         Ok(Ok(rows)) => Json(rows).into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulators_not_listed", "The emulators couldn't be listed"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, ("emulators_not_listed", "Couldn't list the emulators")),
         Err(r) => r,
     }
 }
@@ -223,7 +220,7 @@ pub(crate) async fn install_emulator(Path(id): Path<String>) -> Response {
         }
         Ok(Err(e)) => hermir_err(
             &e,
-            ("emulator_not_installed", "The emulator didn't install"),
+            ("emulator_not_installed", "Couldn't install the emulator"),
         ),
         Err(r) => r,
     }
@@ -315,7 +312,7 @@ pub(crate) async fn prepare_emulator(
         .into_response(),
         Ok(Err(e)) => hermir_err(
             &e,
-            ("emulator_not_prepared", "The emulator wasn't prepared"),
+            ("emulator_not_prepared", "Couldn't set up the emulator"),
         ),
         Err(r) => r,
     }
@@ -607,7 +604,7 @@ pub(crate) async fn remove_emulator(
             emit(EventKind::EmulatorsChanged { id });
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(Err(e)) => hermir_err(&e, ("emulator_not_removed", "The emulator wasn't removed")),
+        Ok(Err(e)) => hermir_err(&e, ("emulator_not_removed", "Couldn't remove the emulator")),
         Err(r) => r,
     }
 }
@@ -640,7 +637,7 @@ pub(crate) async fn get_emulator_registry() -> Response {
             &e,
             (
                 "emulator_registry_not_read",
-                "The registry couldn't be read",
+                "Couldn't read the emulator catalog",
             ),
         ),
         Err(r) => r,
@@ -777,7 +774,7 @@ pub(crate) async fn get_emulator_firmware(
             &e,
             (
                 "emulator_firmware_not_checked",
-                "The firmware couldn't be checked",
+                "Couldn't check the firmware",
             ),
         ),
         Ok(None) => api_error(
@@ -1174,10 +1171,7 @@ pub(crate) async fn get_emulator_saves(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulator_saves_not_listed", "The saves couldn't be listed"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, ("emulator_saves_not_listed", "Couldn't list the saves")),
         Err(r) => r,
     }
 }
@@ -1296,10 +1290,7 @@ pub(crate) async fn export_emulator_saves(
         .into_response(),
         Ok(Err(e)) => hermir_err(
             &e,
-            (
-                "emulator_saves_not_exported",
-                "The saves weren't copied out",
-            ),
+            ("emulator_saves_not_exported", "Couldn't export the saves"),
         ),
         Err(r) => r,
     }
@@ -1429,7 +1420,7 @@ pub(crate) async fn import_emulator_saves(
         Ok(Ok(steps)) => Json(steps).into_response(),
         Ok(Err(e)) => hermir_err(
             &e,
-            ("emulator_saves_not_imported", "The saves weren't put back"),
+            ("emulator_saves_not_imported", "Couldn't restore the saves"),
         ),
         Err(r) => r,
     }
@@ -1538,7 +1529,7 @@ pub(crate) async fn install_emulator_content(
             &e,
             (
                 "emulator_addons_not_installed",
-                "The add-ons weren't installed",
+                "Couldn't install the update or DLC",
             ),
         ),
         Err(r) => r,
@@ -1587,7 +1578,7 @@ pub(crate) async fn adopt_emulator(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "emulator_adopt_own_account",
-            "An emulator copy can't be added by hand on a profile that uses an existing account, \
+            "An emulator copy can't be added by hand to a profile on someone's own account, \
              because it would run as that person.",
         );
     }
@@ -1608,7 +1599,13 @@ pub(crate) async fn adopt_emulator(
             }))
             .into_response()
         }
-        Ok(Err(e)) => hermir_err(&e, ("emulator_copy_not_adopted", "The copy wasn't adopted")),
+        Ok(Err(e)) => hermir_err(
+            &e,
+            (
+                "emulator_copy_not_adopted",
+                "Couldn't use that emulator copy",
+            ),
+        ),
         Err(r) => r,
     }
 }

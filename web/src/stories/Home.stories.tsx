@@ -106,7 +106,7 @@ export const SessionsWithProfiles: Story = {
 						profile={leon}
 						occupant={leon.seat?.occupant}
 						facts="Own desktop"
-						action={{ label: "End session", onClick: noop, busy: false }}
+						action={{ label: "End stream", onClick: noop, busy: false }}
 					/>
 				)}
 				{mia && (
@@ -151,7 +151,7 @@ const PROBLEMS: HostCheck[] = [
 		id: "uinput_access",
 		status: "ok",
 		severity: "info",
-		summary: "The input device nodes are reachable.",
+		summary: "The host can create virtual controllers.",
 		impact: "",
 		params: {},
 		source: "startup",

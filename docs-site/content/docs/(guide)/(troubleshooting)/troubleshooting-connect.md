@@ -44,7 +44,7 @@ pairing again.
 
 Over a VPN other than Tailscale or NetBird, the host can count the device as coming from the
 internet: there is no **Approve**, and a PIN from **Pair a device** fails with "Pairing isn't
-started on the host". Click **Arm PIN** on the device's row under **Waiting for approval**, and set
+started on the host". Click **Pair with PIN** on the device's row under **Waiting for approval**, and set
 its access yourself: the default is for a friend.
 
 ## After connecting

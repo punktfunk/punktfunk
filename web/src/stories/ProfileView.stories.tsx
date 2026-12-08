@@ -200,7 +200,7 @@ export const AnnasLibraryFailed: Story = {
 					isLoading: false,
 					error: new ApiError(404, {
 						code: "profile_unknown",
-						error: "That profile is gone from this host. Pick another one.",
+						error: "That profile is no longer on this host. Pick another one.",
 					}),
 					refetch: noop,
 				}}

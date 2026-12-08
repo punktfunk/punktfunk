@@ -88,7 +88,7 @@ if [ -n "${PUNKTFUNK_SETUP_BIN:-}" ]; then
     exec "$PUNKTFUNK_SETUP_BIN" "$@"
 fi
 
-command -v curl >/dev/null 2>&1 || die "curl is required (install it with your package manager first)"
+command -v curl >/dev/null 2>&1 || die "This installer needs curl. Install it with your package manager first."
 
 TMP=$(mktemp -d) || die "could not create a temporary directory"
 trap 'rm -rf "$TMP"' EXIT INT TERM

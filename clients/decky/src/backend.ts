@@ -124,7 +124,7 @@ export interface HostProfile {
   display_name: string;
   accent?: string | null;
   owner: boolean;
-  /** The one line under it: `Steam sign-in once`, `In use by Ben's Apple TV`. */
+  /** The one line under it: `Sign in to Steam on the first stream`, `In use by Ben's Apple TV`. */
   note?: string | null;
   /** Its picture as a data URL. A client older than this field sends none. */
   picture?: string | null;

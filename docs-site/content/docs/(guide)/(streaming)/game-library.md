@@ -62,8 +62,8 @@ optional:
 | **Media** | **Portrait**, **Hero**, **Header**, **Logo** | The title's art, previewed as you type. See [Cover art](#cover-art). |
 | **Media** | **Brand mark** | Drawn on a launcher tile that has no cover art. |
 | **Launch** | **This entry opens a launcher** | Puts it in the **Launchers** row above your games. |
-| **Launch** | **Executable path**, **Install directory** or **Process name** | How the host recognizes the running game. Without one it can't see the game exit, end it on disconnect or count play time. |
-| **Launch** | **Who hears this title** | On a [shared display](/docs/virtual-displays): **Everyone**, **The display owner only**, **Joined sessions only** or **The session that launched it**. |
+| **Launch** | **Executable path**, **Install folder** or **Process name** | How the host recognizes the running game. Without one it can't see the game exit, end it on disconnect or count play time. |
+| **Launch** | **Who hears this game** | On a [shared display](/docs/virtual-displays): **Everyone**, **Only the device that owns the display**, **Only devices that joined the display** or **Only the device that launched the game**. |
 
 Hand-added entries live in `library.json` in the host config directory (`~/.config/punktfunk/`
 on Linux, `%ProgramData%\punktfunk\` on Windows), readable by the host user only. Steps that run

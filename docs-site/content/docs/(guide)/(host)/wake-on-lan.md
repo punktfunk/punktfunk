@@ -38,7 +38,7 @@ A saved host's menu also has **Wake host** while it is offline and its MAC is kn
 | Windows | Sends the packet | Under **Edit…** |
 | macOS · iOS · iPadOS · tvOS | Waits on the waking screen | On the host's page |
 | Android · Android TV | Waits on the waking screen | Under **Edit…** |
-| Punktfunk Console | In the host's options; on an asleep host's card the hint bar reads **Wake & connect** | Not offered |
+| Punktfunk Console | In the host's options; on an asleep host's card the hint bar reads **Wake and connect** | Not offered |
 
 - The Apple apps add a **Wake Host** action to Shortcuts; on iPhone and iPad say *"Wake ⟨host⟩
   with Punktfunk"*.

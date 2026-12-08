@@ -429,11 +429,11 @@ got = asyncio.run(main.Plugin().pick_screen("2f1c-desk", "second"))
 check("pick screen: argv is `screen <ref> --pick <id> --json`",
       seen[-1][0] == ["screen", "2f1c-desk", "--pick", "second", "--json"])
 check("pick screen: the rows read back", got["ok"] is True and got["rows"][0]["id"] == "second")
-client._run_cli = _cli_answers(2, "This host decides the screen for this device.\n")
+client._run_cli = _cli_answers(2, "Only the host's owner can change the screen for this device.\n")
 got = asyncio.run(main.Plugin().pick_screen("2f1c-desk", "HDMI-A-1"))
 check("pick screen: a refusal keeps its sentence",
       got == {"ok": False, "error": "unreachable",
-              "notice": "This host decides the screen for this device."})
+              "notice": "Only the host's owner can change the screen for this device."})
 client._run_cli = _cli_answers(0, "not json")
 check("pick screen: unreadable rows are a failure",
       asyncio.run(main.Plugin().pick_screen("2f1c-desk", "only"))["ok"] is False)

@@ -230,7 +230,7 @@ test("a profile the host no longer has is reported once per failed call", async 
 		defaultOptions: { queries: { retry: false } },
 	});
 	const gone = new ApiError(404, {
-		error: "That profile is gone from this host. Pick another one.",
+		error: "That profile is no longer on this host. Pick another one.",
 		code: "profile_unknown",
 	});
 	const seen: boolean[] = [];

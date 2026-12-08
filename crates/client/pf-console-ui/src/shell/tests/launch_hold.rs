@@ -205,7 +205,7 @@ fn the_hold_ignores_state_read_before_the_launch_and_says_so_without_a_lease() {
     );
     assert_eq!(
         s.connect.launching().and_then(|l| l.failed.as_deref()),
-        Some("The host didn't start Dota 2 — nothing is running for it.")
+        Some("The host didn't start Dota 2.")
     );
     s.handle_menu(MenuEvent::Confirm);
     assert!(s.in_stream, "and a press is \"show the desktop anyway\"");
@@ -245,7 +245,7 @@ fn the_hold_gives_up_on_the_states_that_produced_no_game() {
     let long = LAUNCH_HOLD_MAX + 1.0;
     assert_eq!(
         launch_gave_up("Eden", Some("exited"), 0.5).as_deref(),
-        Some("Eden closed right after starting.")
+        Some("Eden exited right after starting.")
     );
     assert_eq!(
         launch_gave_up("Eden", Some("launching"), long).as_deref(),
@@ -744,7 +744,7 @@ fn a_connect_with_no_title_on_this_device_starts_nothing() {
     assert!(!bus.drain().iter().any(asks));
     assert_eq!(
         s.toast.as_ref().map(|t| t.text.as_str()),
-        Some("This is this device's own host — there is nothing to stream.")
+        Some("This host runs on this device, so there's nothing to stream.")
     );
 }
 

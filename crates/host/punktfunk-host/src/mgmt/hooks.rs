@@ -22,16 +22,15 @@ fn refuses_secret_file(windows: bool, lane: AuthLane, cfg: &crate::hooks::HooksC
 /// `apierr_<code>`, and its English. Where it is closed, [`crate::hooks::own_account_refusal`].
 const SET_BY_PERSON: (&str, &str) = (
     "hooks_own_account_person",
-    "Hooks on a profile that uses an existing account are set by that person, from their own \
-     desktop.",
+    "Only the person whose account this profile uses can set its hooks, from their own desktop.",
 );
 
 /// What a person on a Windows seat reads for a hook that names a secret file: their seat host is
 /// SYSTEM, and would read any file as the key of a webhook they direct.
 const PERSON_SECRET_FILE: (&str, &str) = (
     "hooks_secret_file_person",
-    "Hooks you set yourself can't sign a webhook with a secret file on this PC. Remove the \
-     secret file, then save again.",
+    "Your hooks can't sign a webhook with a secret file on this host. Remove the secret file, \
+     then save again.",
 );
 
 /// Get the hook configuration

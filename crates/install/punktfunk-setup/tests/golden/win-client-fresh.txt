@@ -20,7 +20,7 @@
   ok would create <start menu>\Punktfunk Console.lnk → %LocalAppData%\Programs\Punktfunk\punktfunk-console.exe
 ==> Windows App Runtime
   ok would ensure the Windows App Runtime (x64; downloaded when missing — a failure warns and never aborts)
-==> Register the uninstaller
+==> Registering the uninstaller
   ok would register 'Punktfunk' in Add/Remove Programs (HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{52464E61-68A1-4621-B6B3-5B8BBB823D1A}_is1)
 
   Done. Next:

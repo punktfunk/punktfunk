@@ -1033,20 +1033,20 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
         if crate::vdisplay::in_use() == Some(crate::vdisplay::Compositor::Mango) {
             return Some(Said::new(
                 "close_mango_no_capture",
-                "This mango session can't be captured directly; the stream needs a GPU encoder.",
+                "The host can't stream this mango session without a GPU encoder.",
             ));
         }
         return Some(Said::new(
             "close_umbriel_no_capture",
-            "This Umbriel session can't be captured directly; the stream needs a GPU encoder.",
+            "The host can't stream this Umbriel session without a GPU encoder.",
         ));
     }
     #[cfg(target_os = "linux")]
     if e.downcast_ref::<pf_capture::SharedCaptureTaken>().is_some() {
         return Some(Said::new(
             "close_join_other_codec",
-            "Couldn't join the shared screen — this device streams with a video codec that \
-             can't share it. Set the same video codec on both devices, then join again.",
+            "Couldn't join the shared screen — it streams in a format this device's video codec \
+             can't use. Set the same video codec on both devices, then join again.",
         ));
     }
     #[cfg(target_os = "macos")]

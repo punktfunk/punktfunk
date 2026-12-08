@@ -1564,7 +1564,7 @@ mod tests {
         let (_, warning) = sdr.pyrowave_quality_lines(native, LinkFacts::default());
         assert_eq!(
             warning.as_deref(),
-            Some("Needs 1.6 Gbit/s \u{2014} more than a 1 GbE link carries.")
+            Some("Needs 1.6 Gbit/s, more than gigabit Ethernet carries.")
         );
     }
 

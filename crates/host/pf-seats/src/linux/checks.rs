@@ -73,7 +73,7 @@ impl LinuxBackend {
             Path::new("/run/systemd/system").is_dir(),
             "systemd",
             ["seatcheck_systemd_ok", "seatcheck_systemd_missing"],
-            "systemd is the init system",
+            "This host runs systemd",
             "This machine doesn't run systemd, which seats need.",
         );
         let logind = std::process::Command::new("systemctl")
@@ -85,7 +85,7 @@ impl LinuxBackend {
             "logind",
             ["seatcheck_logind_ok", "seatcheck_logind_missing"],
             "systemd-logind is running",
-            "systemd-logind isn't running, so a seat can't get a session.",
+            "systemd-logind isn't running, so seats can't start.",
         );
         let group = |name: &str| accounts::group_gid(name).ok().flatten().is_some();
         check(
@@ -93,7 +93,7 @@ impl LinuxBackend {
             "door_group",
             ["seatcheck_door_group_ok", "seatcheck_door_group_missing"],
             "The punktfunk-door group exists",
-            "The punktfunk-door group doesn't exist; reinstall the package that creates it.",
+            "The punktfunk-door group doesn't exist. Reinstall the host package.",
         );
         check(
             group("render"),
@@ -114,7 +114,7 @@ impl LinuxBackend {
             render_node,
             "render_node",
             ["seatcheck_render_node_ok", "seatcheck_render_node_missing"],
-            "A GPU render node is present",
+            "A graphics card render node is present",
             "No graphics card render node was found, so seats can't stream.",
         );
         check(
@@ -122,7 +122,7 @@ impl LinuxBackend {
             "compositor",
             ["seatcheck_compositor_ok", "seatcheck_compositor_missing"],
             "A seat compositor is installed",
-            "Neither kwin_wayland nor gamescope is installed.",
+            "Neither kwin_wayland nor gamescope is installed. Seats need one of them.",
         );
         let missing: Vec<&str> = [
             "useradd",
@@ -141,7 +141,7 @@ impl LinuxBackend {
             missing.is_empty(),
             "tools",
             ["seatcheck_tools_ok", "seatcheck_tools_missing"],
-            "The account and ACL tools are installed",
+            "The tools seats need are installed",
             &format!("These tools are missing: {}.", missing.join(", ")),
         );
         // What systemd would run, wherever the package put it.
@@ -169,8 +169,8 @@ impl LinuxBackend {
             installed,
             "seat_unit",
             ["seatcheck_seat_unit_ok", "seatcheck_seat_unit_missing"],
-            "The seat unit and its scripts are installed",
-            "The seat unit or its scripts are missing; reinstall the host package.",
+            "The seat service and its scripts are installed",
+            "The seat service or its scripts are missing. Reinstall the punktfunk-seats package.",
         );
         let box_dir = &self.inner.box_dir;
         check(

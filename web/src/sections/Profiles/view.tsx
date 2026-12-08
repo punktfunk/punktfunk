@@ -170,7 +170,7 @@ export const ProfilesView: FC<{
 	devices?: (p: ProfileAdmin) => ReactNode;
 	/** Opens the lock dialog of `holder`, the profile whose lock a card shows. */
 	onLock?: (holder: string, locked: boolean) => void;
-	/** A host that can give a controller to a profile, with one plugged in: **Controllers on this PC**. */
+	/** A host that can give a controller to a profile, with one plugged in: **Controllers on this host**. */
 	pads?: PadLending;
 }> = ({
 	profiles,

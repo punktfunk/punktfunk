@@ -78,8 +78,10 @@ test("each device says how it gets back on, and who opens the desktop", () => {
 	expect(html).toContain("Unlocks with a fingerprint or face");
 	expect(html).toContain("Stays signed in");
 	expect(html).toContain("Signed in for now");
-	expect(html).toContain("Only mia&#x27;s password or a device they signed in");
-	expect(html).toContain("This machine never keeps the password.");
+	expect(html).toContain(
+		"Only mia&#x27;s password or one of their signed-in devices",
+	);
+	expect(html).toContain("The host never stores the password.");
 	expect(html.match(/>Sign out</g)).toHaveLength(3);
 	expect(html).toContain("Sign out everywhere");
 });

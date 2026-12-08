@@ -1533,9 +1533,8 @@ mod tests {
             let confirm = confirm.map(str::to_string);
             Ok(LinkStep::Connect { req, wake, confirm })
         };
-        let guess = "It names the host by its label or address, which anything that can open a \
-                     link could guess. Shortcuts made in Punktfunk name the host's id and connect \
-                     without asking.";
+        let guess = "It names the host by its name or address, so any app or website could have \
+                     made it. Shortcuts made in Punktfunk connect without asking.";
         let asks = format!("A link asks to connect to Desk (192.168.1.50).\n\n{guess}");
         let asks_title = format!(
             "A link asks to connect to Desk (192.168.1.50).\n\nIt also asks the host to launch \
@@ -1798,7 +1797,7 @@ mod tests {
             (
                 O::RendererFailed { code: -1 },
                 Some(
-                    "The controller interface was killed — out of memory, or stopped by the system"
+                    "The system closed the controller interface — this device may be low on memory"
                         .into(),
                 ),
             ),

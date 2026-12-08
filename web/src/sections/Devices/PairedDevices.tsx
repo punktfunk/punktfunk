@@ -314,7 +314,7 @@ export function usePairedDevices() {
  * fingerprint is the line's tooltip. What can be changed is
  * what you click, each with a pencil: the name (a Moonlight device's, whose certificate carries
  * none), the access chip, the display line. Unpair is the row's one button. A Moonlight row
- * carries no access fields and reads "Full (ungoverned)".
+ * carries no access fields and reads "Always full control".
  */
 export const PairedRowView: FC<{
 	row: PairedRow;

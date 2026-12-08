@@ -279,7 +279,7 @@ internal fun TrustDialog() {
         title = { Text("Trust this host?") },
         text = {
             Column {
-                Text("First connection to 192.168.1.61:9777.")
+                Text("This device hasn't connected to 192.168.1.61:9777 before.")
                 Text("Fingerprint 9f8e7d6c5b4a3928…")
                 Text(
                     "This host allows trust-on-first-use, but that can't tell an impostor " +

@@ -271,32 +271,31 @@ pub(crate) async fn post_device_token(
         return api_error_coded(
             StatusCode::UNAUTHORIZED,
             "device_key_retired",
-            "This host no longer accepts this browser's key — pair this browser with the host again.",
+            "This host no longer accepts this browser's key. Pair this browser with the host again.",
         );
     }
     // One error for a key that proved nothing, deliberately. Telling "this key is not paired"
     // apart from "that signature is wrong" would let an unauthenticated caller enumerate
     // paired devices.
     let unauthorized = StatusCode::UNAUTHORIZED;
-    let proven =
-        match proven_device(&st, &req) {
-            Ok(proven) => proven,
-            Err(Unproven::Refused) => {
-                return api_error(unauthorized, "the device signature was not accepted")
-            }
-            Err(Unproven::Moved) => {
-                return api_error_coded(
-                    unauthorized,
-                    "device_key_moved",
-                    "This browser moved to a newer key — reload the page.",
-                )
-            }
-            Err(Unproven::Expired) => return api_error_coded(
+    let proven = match proven_device(&st, &req) {
+        Ok(proven) => proven,
+        Err(Unproven::Refused) => {
+            return api_error(unauthorized, "the device signature was not accepted")
+        }
+        Err(Unproven::Moved) => {
+            return api_error_coded(
                 unauthorized,
-                "device_access_expired",
-                "This device's access to the host has expired — ask the host's owner to grant it again.",
-            ),
-        };
+                "device_key_moved",
+                "This browser now uses a newer key. Reload the page.",
+            )
+        }
+        Err(Unproven::Expired) => return api_error_coded(
+            unauthorized,
+            "device_access_expired",
+            "This device's access to the host has expired. Ask the host's owner to grant it again.",
+        ),
+    };
     let next_key = req
         .next_key
         .as_ref()

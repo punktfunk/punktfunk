@@ -10,7 +10,7 @@
   Web console reachable from: This local network
 ==> Files → C:\Program Files\punktfunk
   ok would unpack the payload into C:\Program Files\punktfunk
-==> Register the uninstaller
+==> Registering the uninstaller
   ok would register 'Punktfunk Host' in Add/Remove Programs (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7C9E6A52-1F4B-4E8D-A3C7-2B5D8F1E0A93}_is1)
 ==> Registry
   + "C:\Program Files\punktfunk\punktfunk-host.exe" settings set tray_autostart true
@@ -21,7 +21,7 @@
   ok would add C:\Program Files\punktfunk to the machine PATH
 ==> Checking for Sunshine / Apollo / Vibeshine
   ok No conflicting game-streaming host detected.
-==> Drivers (a hiccup warns and never aborts)
+==> Drivers (a failure here doesn't stop setup)
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver install --dir <staging>\pfvdisplay
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver install --gamepad --dir <staging>\gamepad
 ==> Plugin runner
@@ -40,8 +40,8 @@
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver check
 
   Done. Next:
-  1. Open the web console:  https://PUNKT-PC:47992  (the certificate is the host's own — continue past the warning)
-     Password: punktfunk-host web password  (from an elevated PowerShell)
-  2. Install a client on the device you play on (https://docs.punktfunk.unom.io/docs/install-client), connect, and approve it in the web console.
+  1. Open the web console:  https://PUNKT-PC:47992  (continue past the warning about the host's own certificate)
+     Password: run  punktfunk-host web password  in PowerShell as administrator
+  2. Install the Punktfunk app on the device you play on (https://docs.punktfunk.unom.io/docs/install-client), connect, and approve the device in the web console.
   Stuck? https://docs.punktfunk.unom.io/docs/troubleshooting
 

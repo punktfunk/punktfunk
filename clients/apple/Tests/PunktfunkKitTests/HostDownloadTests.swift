@@ -31,7 +31,7 @@ final class HostDownloadTests: XCTestCase {
         XCTAssertEqual(failed.stopped(title: "Quail"), "Quail didn't download \u{2014} the server is down")
         XCTAssertEqual(
             HostDownload(appID: "a", state: "paused").stopped(title: "Quail"),
-            "Quail's download was paused. Start it again to resume.")
+            "Quail's download was paused. Start the game again to continue downloading.")
         XCTAssertEqual(HostDownload(appID: "a", state: "installing", phase: "Verifying").line, "Verifying")
         XCTAssertEqual(
             HostDownload(appID: "a", state: "downloading", doneBytes: 3_100_000_000).line,

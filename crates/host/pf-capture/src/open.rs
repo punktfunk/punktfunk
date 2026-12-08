@@ -71,8 +71,8 @@ impl std::error::Error for NoScreenRecording {}
 impl NoScreenRecording {
     /// The sentence the client shows.
     pub fn user_message(&self) -> &'static str {
-        "The host isn't allowed to record its screen. Its owner can allow it in the host's System \
-         Settings; the web console shows how."
+        "The host isn't allowed to record its screen. Its owner can allow it in System Settings \
+         on the host. The web console shows how."
     }
 }
 

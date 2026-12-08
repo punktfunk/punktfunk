@@ -174,7 +174,7 @@ impl Fault {
                 "The seat's screen didn't start. The graphics card or the seat display driver failed its check."
             }
             Code::HostReadyTimeout | Code::HostExited => {
-                "Punktfunk didn't start on the seat. The seat's log has the cause."
+                "Punktfunk didn't start on the seat. The seat's log says why."
             }
             Code::AccountNotOwned
             | Code::AccountIsAdministrator
@@ -926,7 +926,7 @@ mod tests {
     const CHECKING: &str = "Checking the seat's screen and graphics card…";
     const STARTING_HOST: &str = "Starting Punktfunk on the seat…";
     const NO_SCREEN: &str = "The seat's screen didn't start. The graphics card or the seat display driver failed its check.";
-    const NO_HOST: &str = "Punktfunk didn't start on the seat. The seat's log has the cause.";
+    const NO_HOST: &str = "Punktfunk didn't start on the seat. The seat's log says why.";
     const GATE_OUT_OF_TIME: &str =
         "same-session virtual-display quality gate did not finish within 60 seconds";
     const STOPPED_EARLY: (&str, &str) = ("seat_stopping", "seat stopped before startup completed");

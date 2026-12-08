@@ -30,7 +30,7 @@ Under **Advanced** in the access dialog:
 | Grant | Covers |
 |---|---|
 | **Controller** | Buttons, sticks and motion, the host's virtual pads, rumble and pad audio. |
-| **Mouse, touch & pen** | Mouse, scroll, touch and pen input. |
+| **Mouse, touch and pen** | Mouse, scroll, touch and pen input. |
 | **Keyboard** | Key presses. |
 | **Clipboard** | The [shared clipboard](/docs/clipboard), when the host's own clipboard setting allows it too. Without it the client's clipboard control is greyed out. |
 | **Microphone** | Sending the client's microphone to the host. |
@@ -90,7 +90,7 @@ requests are never restricted; they shape only that device's own stream.
 > **A view-only guest still sees your whole desktop.** Access governs what a device sends in, not
 > what it sees. A guest on a shared desktop watches and hears everything, notifications included.
 
-- **Moonlight devices** always have full control. The console shows **Full (ungoverned)**.
+- **Moonlight devices** always have full control. The console shows **Always full control**.
 - **Older Punktfunk clients** are enforced the same way but can't explain it: no access chip, no
   expiry warnings, and an ungranted keyboard does nothing. If a guest says their keyboard is dead,
   check their access, then their client version.

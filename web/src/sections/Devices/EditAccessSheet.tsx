@@ -31,7 +31,7 @@ export interface EditAccessTarget {
 
 /**
  * The per-device access editor (native rows only — a Moonlight row carries no access fields and
- * reads "Full (ungoverned)"). Preset + Advanced toggles, extend / expire now / make permanent
+ * reads "Always full control"). Preset + Advanced toggles, extend / expire now / make permanent
  * (= Expires: Forever), and remove.
  *
  * The PATCH is PARTIAL: only what changed is sent — an untouched mask stays omitted, and the

@@ -29,7 +29,7 @@ A new window opens on the focused monitor, and something took focus from the str
 physical monitor, or a launcher (Steam Big Picture, Heroic) that opens the game window later.
 
 - Leave the host's keyboard and mouse alone until the game is up.
-- Set **Displays** → **Customise** → **Your monitors while streaming** → **Turn off**. Every window
+- Set **Displays** → **Customize** → **Your monitors while streaming** → **Turn off**. Every window
   then lands on the stream.
 - Or give each launch its own session: **Displays** → **Dedicated game sessions** → **Dedicated**
   (needs `gamescope`; see [Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions)).
@@ -78,7 +78,7 @@ names the cause and its cures:
   Windows reacting.
 - **…with no Windows display event**: the cause is below Windows, such as a sleeping screen the
   GPU driver services, display-poller software (SteelSeries GG, SignalRGB) or the refresh rate. Try
-  another refresh rate. A laptop panel settles with **Displays** → **Customise** → **Your monitors
+  another refresh rate. A laptop panel settles with **Displays** → **Customize** → **Your monitors
   while streaming** → **Stay on, stream is main**.
 
 A freeze with no steady rhythm logs `repeat without a stable period` with the same fields.
