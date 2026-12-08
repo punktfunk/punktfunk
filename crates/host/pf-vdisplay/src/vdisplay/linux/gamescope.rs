@@ -252,12 +252,14 @@ impl VirtualDisplay for GamescopeDisplay {
         if !self.can_resize_kept() {
             return false;
         }
+        stop_unwatched_session();
         // The size first, so Steam fits its interface to the new mode on the new screen.
         set_output_size(seat, self.display_mm);
         resize_kept_output(seat, mode)
     }
 
     fn rejoin_kept(&mut self, seat: Option<&str>) {
+        stop_unwatched_session();
         set_output_size(seat, self.display_mm);
     }
 
@@ -329,10 +331,12 @@ impl VirtualDisplay for GamescopeDisplay {
 
 impl GamescopeDisplay {
     /// Bare headless gamescope at `mode`, running [`VirtualDisplay::set_launch_command`]. The
-    /// output owns the process. `exclusive` is the topology `create` sampled.
+    /// output owns the process. `exclusive` is the topology `create` sampled. Our held managed
+    /// session stops first ([`stop_unwatched_session`]), which also frees Steam's one instance.
     fn create_spawn(&mut self, mode: Mode, exclusive: bool) -> Result<VirtualOutput> {
         // Diagnostic only: warns on known-deadlock-prone versions.
         check_gamescope_version();
+        stop_unwatched_session();
         // Resolve once before the gate and hand the same answer to [`spawn`]. Gating on `self.cmd`
         // alone while spawn fell back to `PUNKTFUNK_GAMESCOPE_APP` would pass `--steam` with no
         // instance free.
@@ -646,7 +650,8 @@ fn managed_session_matches(mode: Mode, hdr: bool) -> bool {
 }
 
 /// Box-level session: restore is this module's (`schedule_restore_tv_session`), so
-/// [`DisplayOwnership::SessionManaged`] — the registry does not pool it.
+/// [`DisplayOwnership::SessionManaged`] — the registry does not pool it. Its keepalive counts
+/// the session as a [`ManagedViewer`].
 fn managed_output(node_id: u32, mode: Mode) -> VirtualOutput {
     VirtualOutput {
         node_id,
@@ -654,7 +659,7 @@ fn managed_output(node_id: u32, mode: Mode) -> VirtualOutput {
         preferred_mode: Some((mode.width, mode.height, mode.refresh_hz)),
         // The session's own launcher starts gamescope, with `-r` in whole hertz.
         refresh_mhz: Some(mode.refresh_hz.saturating_mul(1000)),
-        keepalive: Box::new(()),
+        keepalive: Box::new(ManagedViewer::new()),
         ownership: DisplayOwnership::SessionManaged,
         reused_gen: None,
         pool_gen: None,
