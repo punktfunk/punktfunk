@@ -6,10 +6,10 @@
 //!
 //! Two ground-truth clocks decide, both from the driver's AU-section header: the drain worker's
 //! heartbeat, and encode progress — the pool's source counter against the last published access
-//! unit. A stale heartbeat convicts the worker; a source that keeps moving while access units
-//! stop convicts the encoder; both moving while the OS present stamp ages past
-//! [`Thresholds::arrival_late`] is a late frame — reported, never a rung. A gap with no activity
-//! evidence at all is IDLE: a static desktop composes nothing, and that is healthy.
+//! unit. A stale heartbeat convicts the worker; a source frame no access unit has answered for
+//! the stall floor ([`AuDebt`]) convicts the encoder; both moving while the OS present stamp
+//! ages past [`Thresholds::arrival_late`] is a late frame — reported, never a rung. A gap with
+//! no activity evidence at all is IDLE: a static desktop composes nothing, and that is healthy.
 
 use std::time::{Duration, Instant};
 
@@ -66,9 +66,6 @@ pub struct DriverSplit {
 /// owns no pixels has of the display's frame path, and the operator surface's numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderTelemetry {
-    /// The last access unit's publish time (`last_au_qpc`); the encoder's open time before the
-    /// first one, so an encoder that never produces still reads as silent from a known instant.
-    pub last_au: Instant,
     /// When this encoder opened. Another value is another encoder, and its counters are its own.
     pub opened_at: Instant,
     /// Access units published so far — an encoder episode's proof clock.
@@ -112,6 +109,48 @@ impl EncoderTelemetry {
     }
 }
 
+/// Since when the encoder owes an access unit. A source frame opens the debt and any access
+/// unit pays it, so a frame still inside the encoder owes for milliseconds. The last access
+/// unit's age cannot stand in: after a still desktop it is old the moment a frame arrives.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AuDebt {
+    source_seq: u64,
+    /// The driver encoder's `(opened_at, published_total)` at the last sample.
+    encoder: Option<(Instant, u64)>,
+    since: Option<Instant>,
+    /// The last sample the source moved at.
+    moved: Option<Instant>,
+}
+
+impl AuDebt {
+    /// One sample of the source counter ([`EncoderTelemetry::drain_progress`]) and the driver
+    /// encoder's `(opened_at, published_total)`; returns [`Snapshot::au_owed_since`]. An access
+    /// unit pays the debt and another encoder owes nothing yet. A frame after `floor` of
+    /// stillness owes from its own arrival: frames further apart cannot show a stall that long.
+    pub fn sample(
+        &mut self,
+        now: Instant,
+        source_seq: u64,
+        encoder: Option<(Instant, u64)>,
+        floor: Duration,
+    ) -> Option<Instant> {
+        let moved = source_seq != self.source_seq;
+        if encoder != self.encoder {
+            self.since = None;
+        } else if encoder.is_some() && moved {
+            let run_on = self
+                .moved
+                .is_some_and(|t| now.saturating_duration_since(t) < floor);
+            self.since = self.since.filter(|_| run_on).or(Some(now));
+        }
+        if moved {
+            self.moved = Some(now);
+        }
+        (self.source_seq, self.encoder) = (source_seq, encoder);
+        self.since
+    }
+}
+
 /// Everything the classifier looks at, sampled at `now`. `None` clocks mean "never observed".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -122,8 +161,8 @@ pub struct Snapshot {
     pub last_source: Option<Instant>,
     /// The source counter: [`EncoderTelemetry::drain_progress`], never its raw `source_seq`.
     pub source_seq: u64,
-    /// [`EncoderTelemetry::last_au`]; `None` before the driver's encoder is open.
-    pub last_au: Option<Instant>,
+    /// Since when the encoder owes an access unit ([`AuDebt::sample`]); `None` while it owes none.
+    pub au_owed_since: Option<Instant>,
     /// [`EncoderTelemetry::present_to_arrival`] for the newest access unit.
     pub present_to_arrival: Option<Duration>,
     /// The strongest activity evidence newer than `last_source` ([`Activity::strongest_since`]).
@@ -266,11 +305,11 @@ pub fn classify(th: &Thresholds, snap: &Snapshot, start: Instant) -> Verdict {
         .is_none_or(|t| snap.now.saturating_duration_since(t) >= th.heartbeat_stale);
     if source_gap < th.suspect_after() {
         // The pool keeps taking composed frames, so the only leg that can still be silent is the
-        // encoder: the source counter advances while the last access unit stands still.
-        let au_gap = snap
-            .last_au
-            .map_or(source_gap, |t| snap.now.saturating_duration_since(t));
-        if snap.last_source.is_some() && au_gap >= th.stall_floor {
+        // encoder: it has owed an access unit for the whole floor.
+        let owed = snap
+            .au_owed_since
+            .map_or(Duration::ZERO, |t| snap.now.saturating_duration_since(t));
+        if owed >= th.stall_floor {
             return verdict(HealthClass::Stalled(encode_class()), false);
         }
         return verdict(HealthClass::Healthy, false);
@@ -387,7 +426,7 @@ mod tests {
             drain_heartbeat: Some(now),
             last_source: None,
             source_seq: 0,
-            last_au: None,
+            au_owed_since: None,
             present_to_arrival: None,
             activity: None,
             topology_in_transaction: false,
@@ -402,7 +441,6 @@ mod tests {
         Snapshot {
             last_source: Some(now),
             source_seq: seq,
-            last_au: Some(now),
             present_to_arrival: Some(Duration::from_millis(20)),
             ..quiet(start)
         }
@@ -438,7 +476,6 @@ mod tests {
         let wedged_at = start + S;
         let now = wedged_at + th.stall_floor + S;
         let t = EncoderTelemetry {
-            last_au: wedged_at,
             opened_at: start,
             published_total: 600,
             detached: 0,
@@ -454,7 +491,7 @@ mod tests {
         assert_eq!(t.drain_progress(), 1_800, "takes plus drops");
 
         let base = Snapshot {
-            last_au: Some(wedged_at),
+            au_owed_since: Some(wedged_at),
             ..quiet(start)
         }
         .at(now);
@@ -515,14 +552,14 @@ mod tests {
         }
     }
 
-    /// The encoder wedge §2.5 names: the pool keeps taking frames, `last_au_qpc` stands still.
+    /// The encoder wedge §2.5 names: the pool keeps taking frames and no access unit answers.
     #[test]
     fn source_moving_with_the_access_units_stopped_is_the_encoder() {
         let th = Thresholds::default();
         let s = t0();
         let now = s + 40 * S;
         let snap = Snapshot {
-            last_au: Some(now - 16 * S),
+            au_owed_since: Some(now - 16 * S),
             ..flowing(s, now, 2_000)
         };
         assert_eq!(
@@ -531,10 +568,69 @@ mod tests {
         );
         // Fourteen seconds of encoder silence is still inside the floor.
         let snap = Snapshot {
-            last_au: Some(now - 14 * S),
+            au_owed_since: Some(now - 14 * S),
             ..snap
         };
         assert_eq!(classify(&th, &snap, s).class, HealthClass::Healthy);
+    }
+
+    /// A frame after a still desktop, read before its access unit is out, owes for
+    /// milliseconds. The last access unit is a minute old and the encoder is healthy.
+    #[test]
+    fn a_frame_after_a_still_desktop_does_not_convict_the_encoder() {
+        let th = Thresholds::default();
+        let s = t0();
+        let mut debt = AuDebt::default();
+        assert_eq!(debt.sample(s, 100, Some((s, 100)), th.stall_floor), None);
+        let tick = s + 60 * S;
+        let owed = debt.sample(tick, 101, Some((s, 100)), th.stall_floor);
+        assert_eq!(owed, Some(tick));
+        let snap = Snapshot {
+            au_owed_since: owed,
+            ..flowing(s, tick, 101)
+        };
+        assert_eq!(classify(&th, &snap, s).class, HealthClass::Healthy);
+        assert_eq!(
+            debt.sample(tick + S / 4, 101, Some((s, 101)), th.stall_floor),
+            None
+        );
+    }
+
+    #[test]
+    fn the_debt_runs_from_the_first_unanswered_frame() {
+        let (s, floor) = (t0(), 15 * S);
+        let mut debt = AuDebt::default();
+        debt.sample(s, 1, Some((s, 1)), floor);
+        assert_eq!(debt.sample(s + S, 2, Some((s, 1)), floor), Some(s + S));
+        assert_eq!(debt.sample(s + 2 * S, 3, Some((s, 1)), floor), Some(s + S));
+        assert_eq!(
+            debt.sample(s + 16 * S, 3, Some((s, 1)), floor),
+            Some(s + S),
+            "a still source pays nothing"
+        );
+        assert_eq!(
+            debt.sample(s + 16 * S, 4, Some((s, 1)), floor),
+            Some(s + S),
+            "frames 14 s apart are one run"
+        );
+        assert_eq!(
+            debt.sample(s + 40 * S, 5, Some((s, 1)), floor),
+            Some(s + 40 * S),
+            "a frame after a floor of stillness owes from its own arrival"
+        );
+        assert_eq!(debt.sample(s + 41 * S, 6, Some((s, 2)), floor), None);
+        debt.sample(s + 42 * S, 7, Some((s, 2)), floor);
+        assert_eq!(
+            debt.sample(s + 43 * S, 8, Some((s + 43 * S, 2)), floor),
+            None,
+            "another encoder owes nothing yet"
+        );
+        assert_eq!(debt.sample(s + 44 * S, 9, None, floor), None);
+        assert_eq!(
+            debt.sample(s + 45 * S, 10, None, floor),
+            None,
+            "no driver encoder owes nothing"
+        );
     }
 
     /// The heartbeat itself going stale is driver-level: the worker never finished a pass, so
@@ -598,7 +694,7 @@ mod tests {
         let s = t0();
         let now = s + 40 * S;
         let wedged = Snapshot {
-            last_au: Some(now - 16 * S),
+            au_owed_since: Some(now - 16 * S),
             ..flowing(s, now, 2_000)
         };
         assert_eq!(

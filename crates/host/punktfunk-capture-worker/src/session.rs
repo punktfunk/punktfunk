@@ -97,7 +97,12 @@ fn run(stop: RawHandle, ctx: ThreadCtx) {
     let fail = |status, f| {
         let _ = ctx.opened.send(fail_reply(status, f));
     };
-    let opened = open_listed(&session.request, &source.adapter, &source.device, &knob);
+    let opened = open_listed(
+        &session.open_request(),
+        &source.adapter,
+        &source.device,
+        &knob,
+    );
     let (mut enc, spec, reply) = match opened {
         Ok(x) => x,
         Err(reply) => {

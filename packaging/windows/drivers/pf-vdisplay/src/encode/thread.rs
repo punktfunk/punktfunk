@@ -119,14 +119,14 @@ fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>) {
         Ok(d) => d,
         Err(f) => return fail(wire::SET_ENCODE_NO_DEVICE, f),
     };
-    // `set_encode` refused a request without one; a reset reopens the same request.
+    // `set_encode` refused a request without one; a reset reopens it at the rate last applied.
     let Some(framing) = ctx.session.request.framing() else {
         return fail(wire::SET_ENCODE_POOL, (-2, "framing"));
     };
     let request = SetEncodeRequest {
         width: framing.encode.0,
         height: framing.encode.1,
-        ..ctx.session.request
+        ..ctx.session.open_request()
     };
     let opened = open_listed(&request, &adapter, &device, &crate::log::knob);
     let (mut enc, spec, reply) = match opened {

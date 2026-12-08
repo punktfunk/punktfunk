@@ -409,6 +409,17 @@ fn a_detached_thread_drains_no_mailbox() {
 /// The host's reset: the thread stops, the session rebases, a fresh encoder starts. The old
 /// slots are freed and the next stream opens with an IDR on the new base.
 #[test]
+fn a_reset_reopens_at_the_rate_last_applied() {
+    let mem = Mem::new();
+    let mut s = session(&mem, 0);
+    s.request.bitrate_kbps = 16_000;
+    assert_eq!(s.open_request().bitrate_kbps, 16_000, "nothing applied yet");
+    s.section
+        .store_u32(offset_of!(AuHeader, applied_bitrate_kbps), 93_262);
+    assert_eq!(s.open_request().bitrate_kbps, 93_262);
+}
+
+#[test]
 fn a_reset_frees_the_slots_and_restamps_from_the_new_base() {
     let mem = Mem::new();
     let session = session(&mem, 100);

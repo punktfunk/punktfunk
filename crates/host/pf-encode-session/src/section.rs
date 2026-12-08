@@ -172,6 +172,10 @@ impl AuSection {
         self.u64_at(off).store(v, Ordering::Relaxed);
     }
 
+    pub fn load_u32(&self, off: usize) -> u32 {
+        self.u32_at(off).load(Ordering::Relaxed)
+    }
+
     pub fn load_u64(&self, off: usize) -> u64 {
         self.u64_at(off).load(Ordering::Relaxed)
     }
@@ -283,6 +287,22 @@ impl EncodeSession {
     /// Everything queued, in order.
     pub fn take_ctl(&self) -> Vec<Ctl> {
         lock(&self.ctl).drain(..).collect()
+    }
+
+    /// What a thread opens: the request, at the rate the section says is encoding. A reset
+    /// reopens here, and the request's own rate is stale once the host retargeted.
+    pub fn open_request(&self) -> SetEncodeRequest {
+        let applied = self
+            .section
+            .load_u32(offset_of!(AuHeader, applied_bitrate_kbps));
+        SetEncodeRequest {
+            bitrate_kbps: if applied == 0 {
+                self.request.bitrate_kbps
+            } else {
+                applied
+            },
+            ..self.request
+        }
     }
 
     /// Install the running thread; whatever it displaces is handed back to stop with no lock
