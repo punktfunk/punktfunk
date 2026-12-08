@@ -1451,6 +1451,8 @@ pub fn revert_players(held: Option<u64>) {
 /// Reverts what launches wrote, each kind of copy as its own writer ([`launch_hermir`],
 /// [`as_writer`]). An outside copy's revert with nobody signed in waits for the next launch.
 fn revert_with() {
+    #[cfg(windows)]
+    drain_shared_snapshots();
     let kinds: &[bool] = if cfg!(windows) {
         &[true, false]
     } else {
@@ -1477,6 +1479,61 @@ fn revert_with() {
                 tracing::info!(emulator = %id, target = %s.target.display(), outcome = ?s.outcome, note = s.note.as_deref().unwrap_or(""), "player bindings reverted");
             }
         }
+    }
+}
+
+/// Reverts the snapshots a host before the split writers left in the shared
+/// `emulator-state\.snapshots`. They move, as SYSTEM, into `legacy`, which grants a SID minted
+/// for this drain, and revert on a thread restricted to the player's set and that SID: no
+/// other thread can forge a manifest there. `legacy` goes once nothing is outstanding; until
+/// then each revert tries again.
+#[cfg(windows)]
+fn drain_shared_snapshots() {
+    let Some(state) = state_dir() else { return };
+    let (shared, legacy) = (state.join(".snapshots"), state.join("legacy"));
+    let moved = legacy.join(".snapshots");
+    if shared.is_dir() && !moved.exists() {
+        let made = std::fs::create_dir_all(&legacy).and_then(|()| std::fs::rename(&shared, &moved));
+        if let Err(error) = made {
+            return tracing::warn!(%error, "shared emulator snapshots not moved");
+        }
+    }
+    if !moved.is_dir() {
+        return;
+    }
+    // One SID a host run: drains run one at a time ([`revert_players`]), and a drain that
+    // keeps failing then adds one ACE a host start, not one a game.
+    let sid = format!("{STORE_SID}-{}-0-0", std::process::id());
+    let granted =
+        crate::windows::registry_ace::grant_folder(&legacy.to_string_lossy(), &sid, MODIFY);
+    if let Err(error) = granted {
+        let error = format!("{error:#}");
+        return tracing::warn!(%error, "shared emulator snapshots not reverted");
+    }
+    let player = crate::windows::theme::session_sid();
+    let mut sids = vec![USERS, AUTHENTICATED_USERS, STORE_SID, sid.as_str()];
+    sids.extend(player.as_deref());
+    let reverted = open_with(None, Some(legacy.clone()))
+        .and_then(|h| restricted("bindings", &sids, || h.revert_all(true)));
+    match reverted {
+        Ok(reverted) => {
+            for (id, steps) in reverted {
+                for s in steps {
+                    tracing::info!(emulator = %id, target = %s.target.display(), outcome = ?s.outcome, note = s.note.as_deref().unwrap_or(""), "player bindings reverted");
+                }
+            }
+        }
+        Err(error) => return tracing::warn!(%error, "shared emulator snapshots not reverted"),
+    }
+    let outstanding = std::fs::read_dir(&moved)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().join("manifest.json").is_file())
+        })
+        .unwrap_or(true);
+    if !outstanding && let Err(error) = std::fs::remove_dir_all(&legacy) {
+        tracing::warn!(%error, "drained emulator snapshots not removed");
     }
 }
 
