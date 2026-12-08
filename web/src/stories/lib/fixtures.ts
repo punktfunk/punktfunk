@@ -939,7 +939,7 @@ export const seatsDoctor: SeatsDoctor = {
 		{
 			level: "info",
 			code: "windows_build",
-			message: "This Windows is new enough for seats (build 26100).",
+			message: "This version of Windows is new enough for seats (build 26100).",
 		},
 		{ level: "info", code: "reservation", message: "Seats are on." },
 		{
@@ -971,7 +971,7 @@ export const seatsDoctor: SeatsDoctor = {
 		{
 			level: "info",
 			code: "child_state",
-			message: "Running, in Windows session 3.",
+			message: "Running in Windows session 3.",
 			seat_id: "0123456789abcdef0123456789abcdef",
 			seat_name: "Kid",
 		},

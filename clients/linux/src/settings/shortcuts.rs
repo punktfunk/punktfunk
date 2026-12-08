@@ -860,7 +860,7 @@ mod tests {
         assert!(matches!(err, Conflict::PressSubset(_)), "{err:?}");
         assert_eq!(
             problem(err, &rest, &longer, &cfg),
-            "Select + A would fire before Select + A + B can complete"
+            "Select + A would trigger before you finish pressing Select + A + B"
         );
 
         let same = pad(&["select", "a"], false, Action::Slot(SlotId::Stats));

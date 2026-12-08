@@ -126,7 +126,7 @@ mod tests {
 
     const LOST: &str = "Connection lost. Reconnecting…";
     const WAKE: &str = "The host isn't ready to stream yet — trying again.";
-    const FELL_BACK: &str = "HEVC decoding failed on this device — reconnecting";
+    const FELL_BACK: &str = "This device couldn't decode HEVC. Reconnecting with another codec.";
 
     fn failed(trust_rejected: bool, refused: Option<RejectReason>) -> SessionEvent {
         SessionEvent::Failed {

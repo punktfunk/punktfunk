@@ -1792,7 +1792,7 @@ mod tests {
             ),
             (
                 O::RendererFailed { code: 4 },
-                Some("The controller interface didn't start. Check the app's log.".into()),
+                Some("The controller interface didn't start. Check the client log.".into()),
             ),
             (
                 O::RendererFailed { code: -1 },

@@ -346,7 +346,7 @@ fn refused_on_seat() -> Option<Response> {
             api_error_coded(
                 StatusCode::CONFLICT,
                 "seat_display_read_only",
-                "A seat's display can't be changed here. Change display settings on the box.",
+                "A seat's display settings can't be changed here. Change them in the host's web console.",
             )
         })
 }

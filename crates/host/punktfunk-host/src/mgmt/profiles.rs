@@ -820,7 +820,7 @@ fn bindable_account(
             StatusCode::BAD_REQUEST,
             ApiError::coded(
                 "windows_account_missing",
-                "No Windows account by that name on this PC.",
+                "There's no Windows account with that name on this host.",
             ),
         ));
     };

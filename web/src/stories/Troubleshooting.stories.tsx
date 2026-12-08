@@ -44,7 +44,7 @@ const VHCI_RELOGIN = check({
 	id: "virtual_deck_vhci",
 	status: "fail",
 	severity: "warning",
-	summary: "The group “punktfunk” was granted but this session predates it",
+	summary: "The “punktfunk” group was granted after Punktfunk started",
 	impact:
 		"The virtual Steam Deck controller cannot attach, so Steam Input never sees it — in Game Mode that means nothing can be navigated with a pad.",
 	remedy: {

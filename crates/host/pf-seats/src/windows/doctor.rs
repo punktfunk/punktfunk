@@ -372,7 +372,7 @@ fn resources_row(seat: &Seat) -> Option<Diagnostic> {
             DiagnosticLevel::Error,
             "seat_resources",
             format!(
-                "Its display slot and ports don't match ({}, {}, {}). Remove the profile and add it again.",
+                "Its display slot ({}) doesn't match its ports ({}, {}). Remove the profile and add it again.",
                 seat.display_slot, seat.native_port, seat.mgmt_port
             ),
             seat,
@@ -493,7 +493,7 @@ fn state_row(seat: &Seat, status: &RuntimeStatus, session_id: Option<u32>) -> Op
         |message: String| seat_diagnostic(DiagnosticLevel::Info, "child_state", message, seat);
     Some(match status.state {
         RuntimeState::Running => match session_id {
-            Some(id) => row(format!("Running, in Windows session {id}."))
+            Some(id) => row(format!("Running in Windows session {id}."))
                 .worded("seatcheck_child_state_running_session")
                 .param("session", id),
             None => row("Running.".into()).worded("seatcheck_child_state_running"),
@@ -551,7 +551,7 @@ fn port_row(
         };
         Some(
             row(format!(
-                "Another program holds its port {port}, so the seat can't start. Restart the PC."
+                "Another program is using its port {port}, so the seat can't start. Restart the host."
             ))
             .worded("seatcheck_seat_port_taken")
             .param("port", port),
@@ -1143,7 +1143,7 @@ mod tests {
             [
                 (Info, "account", "Its Windows account pfs-one is set up."),
                 (Info, "steam_client", "This seat has its own copy of Steam."),
-                (Info, "child_state", "Running, in Windows session 3."),
+                (Info, "child_state", "Running in Windows session 3."),
             ]
         );
     }
@@ -1162,7 +1162,7 @@ mod tests {
             Some((
                 Error,
                 format!(
-                    "Its display slot and ports don't match ({slot}, {native}, {mgmt}). Remove the profile and add it again."
+                    "Its display slot ({slot}) doesn't match its ports ({native}, {mgmt}). Remove the profile and add it again."
                 ),
             ))
         };
@@ -1416,7 +1416,7 @@ mod tests {
         let info = |message: &str| Some((Info, message.to_string()));
         assert_eq!(
             row(state(RuntimeState::Running, None), Some(7)),
-            info("Running, in Windows session 7.")
+            info("Running in Windows session 7.")
         );
         assert_eq!(
             row(state(RuntimeState::Running, None), None),
@@ -1472,8 +1472,9 @@ mod tests {
     #[test]
     fn a_port_held_by_an_idle_seat_blames_another_program() {
         let native =
-            "Another program holds its port 9779, so the seat can't start. Restart the PC.";
-        let mgmt = "Another program holds its port 47995, so the seat can't start. Restart the PC.";
+            "Another program is using its port 9779, so the seat can't start. Restart the host.";
+        let mgmt =
+            "Another program is using its port 47995, so the seat can't start. Restart the host.";
         for idle in [
             RuntimeState::Stopped,
             RuntimeState::Unknown,

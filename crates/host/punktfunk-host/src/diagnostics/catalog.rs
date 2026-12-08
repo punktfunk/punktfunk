@@ -203,7 +203,10 @@ fn plugin_sandbox() -> HostCheck {
             None,
         ),
         Err(Some(why)) => (
-            format!("bubblewrap refused the sandbox — {why}"),
+            format!(
+                "The plugin runner won't run plugins without a sandbox, so it stops and the game \
+                 library stays empty. bubblewrap couldn't create the sandbox — {why}"
+            ),
             "Allow unprivileged user namespaces and use bubblewrap 0.8 or newer, then start the \
              plugin runner again.",
             (
@@ -511,11 +514,9 @@ fn pad_audio() -> HostCheck {
         PadAudioHealth::Ok { slots } => HostCheck::ok(
             id,
             if slots == 1 {
-                "The controller speaker endpoint takes the host's open (1 pad slot).".to_string()
+                "The controller speaker is ready for 1 controller.".to_string()
             } else {
-                format!(
-                    "The controller speaker endpoint takes the host's open ({slots} pad slots)."
-                )
+                format!("The controller speakers are ready for {slots} controllers.")
             },
         )
         .with_param("count", slots.to_string())
@@ -648,8 +649,8 @@ fn gpu_firmware_verdict(firmware: Option<crate::encode::VcnFirmware>) -> HostChe
     )
     .with_remedy(Remedy {
         text: format!(
-            "Update the system's firmware package once it carries video firmware {fixed} or \
-             newer, then restart the computer. See {GPU_FIRMWARE_DOCS}"
+            "Update the system's firmware package once it includes video firmware {fixed} or \
+             newer, then restart the host computer. See {GPU_FIRMWARE_DOCS}"
         ),
         command: None,
         relogin_required: false,
@@ -708,8 +709,8 @@ fn pad_driver() -> HostCheck {
             CheckStatus::Fail,
             Severity::Critical,
             format!(
-                "The virtual controller driver speaks protocol {driver_proto}; this host needs \
-                 {host_proto}"
+                "The virtual controller driver uses protocol {driver_proto}, but this host \
+                 needs {host_proto}"
             ),
             "Games see the controller, but its input never arrives because the driver doesn't accept this host.",
         )
@@ -988,7 +989,7 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
             id,
             CheckStatus::Fail,
             Severity::Critical,
-            format!("The virtual display driver speaks protocol {driver}; this host needs {host}"),
+            format!("The virtual display driver uses protocol {driver}, but this host needs {host}"),
             "The host won't use a driver with a different protocol, so it can't create a virtual display."
                 .to_string(),
         )
@@ -1132,7 +1133,9 @@ fn niri_verdict(probe: anyhow::Result<()>, monitor_pinned: bool) -> HostCheck {
             CheckStatus::Warn,
             Severity::Warning,
             "niri didn't answer the virtual display check",
-            format!("Until niri answers, a stream may get no display of its own. ({e:#})"),
+            format!(
+                "Until niri answers, streams may not get a virtual display of their own — {e:#}"
+            ),
         )
         .with_param("error", format!("{e:#}"))
         .worded(

@@ -507,34 +507,33 @@ pub(crate) async fn install_plugin(
     Extension(lane): Extension<AuthLane>,
     ApiJson(req): ApiJson<InstallRequest>,
 ) -> Response {
-    let plan =
-        match (
-            req.source.as_deref(),
-            req.id.as_deref(),
-            req.spec.as_deref(),
-        ) {
-            (Some(source), Some(id), None) => {
-                let found = match blocking("plugin_store", {
-                    let (source, id) = (source.to_string(), id.to_string());
-                    move || store::find_entry(&source, &id)
-                })
-                .await
-                {
-                    Ok(f) => f,
-                    Err(e) => return e,
-                };
-                let Some((entry, verified)) = found else {
-                    return api_error(
-                        StatusCode::BAD_REQUEST,
-                        "no such plugin in that source's catalog",
-                    );
-                };
-                if let Some(why) = entry.incompatibility() {
-                    let refusal = match why {
+    let plan = match (
+        req.source.as_deref(),
+        req.id.as_deref(),
+        req.spec.as_deref(),
+    ) {
+        (Some(source), Some(id), None) => {
+            let found = match blocking("plugin_store", {
+                let (source, id) = (source.to_string(), id.to_string());
+                move || store::find_entry(&source, &id)
+            })
+            .await
+            {
+                Ok(f) => f,
+                Err(e) => return e,
+            };
+            let Some((entry, verified)) = found else {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "no such plugin in that source's catalog",
+                );
+            };
+            if let Some(why) = entry.incompatibility() {
+                let refusal = match why {
                         index::Incompatible::Platforms(list) => ApiError::coded(
                             "plugin_needs_platform",
                             format!(
-                                "This plugin can't run on this host — requires {}",
+                                "This plugin doesn't run on this host's operating system. It supports {}.",
                                 list.join(", ")
                             ),
                         )
@@ -542,36 +541,38 @@ pub(crate) async fn install_plugin(
                         index::Incompatible::Host(min) => ApiError::coded(
                             "plugin_needs_newer_host",
                             format!(
-                            "This plugin can't run on this host — needs Punktfunk {min} or newer"
+                            "This plugin needs Punktfunk {min} or newer. Update this host, then try again."
                         ),
                         )
                         .param("version", min),
                     };
-                    return refusal.respond(StatusCode::BAD_REQUEST);
-                }
-                match jobs::Plan::from_entry(&entry, source, verified) {
-                    Ok(p) => p,
-                    Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-                }
+                return refusal.respond(StatusCode::BAD_REQUEST);
             }
-            (None, None, Some(spec)) => {
-                if !req.accept_unverified {
-                    return api_error(
-                        StatusCode::BAD_REQUEST,
-                        "installing from a raw package spec runs unreviewed code with operator \
+            match jobs::Plan::from_entry(&entry, source, verified) {
+                Ok(p) => p,
+                Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+            }
+        }
+        (None, None, Some(spec)) => {
+            if !req.accept_unverified {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "installing from a raw package spec runs unreviewed code with operator \
                      privileges — set `accept_unverified` to confirm",
-                    );
-                }
-                match jobs::Plan::from_spec(spec) {
-                    Ok(p) => p,
-                    Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-                }
+                );
             }
-            _ => return api_error(
+            match jobs::Plan::from_spec(spec) {
+                Ok(p) => p,
+                Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+            }
+        }
+        _ => {
+            return api_error(
                 StatusCode::BAD_REQUEST,
                 "provide either {source, id} for a catalogued plugin or {spec} for a raw package",
-            ),
-        };
+            )
+        }
+    };
 
     let windows_seat = cfg!(windows) && pf_paths::seat::role().is_seat_host();
     let own = pf_paths::seat::own_account();
