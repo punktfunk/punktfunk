@@ -781,20 +781,21 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * A TV stream's pin and the player's own mode it decides from ([setTvStreamMode]). The
-     * presenter's seed reads the same player's mode ([streamPanelFps]), so the seed and the pin agree.
+     * A TV stream's pin and the player's own mode and choice it decides from ([setTvStreamMode]).
+     * The presenter's seed reads the same two ([streamPanelFps]), so the seed and the pin agree.
      */
     internal val tvModePin = TvModePin()
 
     /**
      * Pin a TV in low-latency mode to the mode a [hz] stream of [size] needs and the frame-rate
-     * vote can't reach ([tvStreamPin]). Without such a mode the TV follows the vote. The decision
-     * starts from the player's own mode ([TvModePin]). [setConsoleHighRefreshRate] drops the pin.
+     * vote can't reach ([tvStreamPin]). Without such a mode, or with the player's "Match content
+     * frame rate" set to Never, the TV follows the vote. The decision starts from the player's own
+     * mode ([TvModePin]). [setConsoleHighRefreshRate] drops the pin.
      */
     fun setTvStreamMode(hz: Float, size: Pair<Int, Int>?) {
         val d = ownDisplay() ?: return
-        val seamlessOnly = seamlessOnlyVote()
-        val pin = tvModePin.next(d.mode.modeId) { d.tvPinFor(hz, size, it, seamlessOnly)?.modeId ?: 0 }
+        val match = matchContentRate()
+        val pin = tvModePin.next(d.mode.modeId, match) { d.tvPinFor(hz, size, it, match)?.modeId ?: 0 }
         if (window.attributes.preferredDisplayModeId == pin) return
         window.attributes = window.attributes.apply { preferredDisplayModeId = pin }
     }
