@@ -271,18 +271,24 @@ object VideoDecoders {
 
     /**
      * Whether [caps] decodes [need]'s size at its rate: the performance points where listed and
-     * trusted, which the vendor guarantees; else the size and rate limits, either way round.
+     * trusted, which the vendor guarantees ([pointsFit]); else the size and rate limits, either
+     * way round.
      */
     private fun fits(caps: CodecCapabilities, need: DecodeNeed, trustPoints: Boolean): Boolean {
         val video = caps.videoCapabilities ?: return false
         val (w, h, fps) = need
         if (fps <= 0) return video.isSizeSupported(w, h) || video.isSizeSupported(h, w)
+        val limits = video.areSizeAndRateSupported(w, h, fps.toDouble()) ||
+            video.areSizeAndRateSupported(h, w, fps.toDouble())
         if (trustPoints && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val points = video.supportedPerformancePoints
-            if (!points.isNullOrEmpty()) return points.any { it.covers(PerformancePoint(w, h, fps)) }
+            if (!points.isNullOrEmpty()) {
+                return pointsFit(w, h, fps, limits) { pw, ph, pf ->
+                    points.any { it.covers(PerformancePoint(pw, ph, pf)) }
+                }
+            }
         }
-        return video.areSizeAndRateSupported(w, h, fps.toDouble()) ||
-            video.areSizeAndRateSupported(h, w, fps.toDouble())
+        return limits
     }
 
     /**
@@ -477,6 +483,22 @@ internal fun decodableSize(
     if (limits.isEmpty()) return width to height
     return largestFit(width, height) { w, h -> limits.any { it(w, h) } }
 }
+
+/**
+ * Whether a decoder's performance points vouch for [w]×[h] at [fps]; [covers] asks them about
+ * one mode. A point at that rate or faster must cover the mode. Else a point covering k times
+ * the frame's 16×16 blocks at 1/k of the rate (k up to 8) proves the block rate, and the size
+ * and rate limits ([limits]) must take the mode: vendors often list only 4K60, which then
+ * vouches for 1080p120.
+ */
+internal fun pointsFit(
+    w: Int,
+    h: Int,
+    fps: Int,
+    limits: Boolean,
+    covers: (Int, Int, Int) -> Boolean,
+): Boolean = covers(w, h, fps) ||
+    limits && (2..8).any { k -> covers(w, (h + 15) / 16 * 16 * k, (fps + k - 1) / k) }
 
 /**
  * [width]×[height] when [fits] takes it, else the widest smaller size of its shape that does:
