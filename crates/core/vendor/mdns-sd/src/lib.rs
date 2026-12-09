@@ -187,6 +187,14 @@ mod log {
             }
         };
     }
+    // punktfunk vendored patch (P2): the cache-full line.
+    macro_rules! warn {
+        ($($tt:tt)*) => {
+            if false {
+                let _ = ::std::format_args!($($tt)*);
+            }
+        };
+    }
 }
 
 mod dns_cache;

@@ -32,6 +32,8 @@ pub enum DiscoveryEvent {
     Removed {
         fullname: String,
     },
+    /// Every advert before this one is void. The live ones follow.
+    Reset,
 }
 
 /// The adverts on the LAN, one per [`DiscoveredHost::key`] however many instance names a host
@@ -43,7 +45,7 @@ pub struct Adverts {
 
 impl Adverts {
     /// Refresh wins (newer address). An mDNS fullname holds one advert: a new `key` under it
-    /// replaces the old one. Removal drops by fullname, not `key`.
+    /// replaces the old one. Removal drops by fullname, not `key`. A reset drops every advert.
     pub fn fold(&mut self, event: DiscoveryEvent) {
         match event {
             DiscoveryEvent::Resolved(host) => {
@@ -54,6 +56,7 @@ impl Adverts {
             DiscoveryEvent::Removed { fullname } => {
                 self.by_key.retain(|_, h| h.fullname != fullname);
             }
+            DiscoveryEvent::Reset => self.by_key.clear(),
         }
     }
 
@@ -316,6 +319,18 @@ pub(crate) mod tests {
         let out: Vec<DiscoveredHost> = adverts.into_values().collect();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].key, "id-49");
+    }
+
+    /// A reset leaves only the adverts that follow it.
+    #[test]
+    fn a_reset_drops_every_advert() {
+        let mut adverts = Adverts::default();
+        adverts.fold(DiscoveryEvent::Resolved(host("id-1", "a.", "192.168.1.9")));
+        adverts.fold(DiscoveryEvent::Resolved(host("id-2", "b.", "192.168.1.10")));
+        adverts.fold(DiscoveryEvent::Reset);
+        adverts.fold(DiscoveryEvent::Resolved(host("id-2", "b.", "192.168.1.10")));
+        let keys: Vec<String> = adverts.into_values().map(|h| h.key).collect();
+        assert_eq!(keys, ["id-2"]);
     }
 
     /// The rows of a host list, as the GTK shell, the WinUI shell and the console all draw them.

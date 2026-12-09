@@ -156,7 +156,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 # The mDNS browse (`discovery`), which Android and the PS5 take without `desktop`.
 [target.'cfg(any(target_os = "linux", windows, target_os = "android", all(target_os = "freebsd", target_vendor = "sie"), target_os = "horizon"))'.dependencies]
 mdns-sd = { version = "0.22", optional = true }
-async-channel = { version = "2", optional = true }
+async-channel = { version = "2.3", optional = true }
 
 [features]
 # `desktop` separates the full Linux/Windows stack — session pump, the native decode ladder,
