@@ -89,7 +89,7 @@ punktfunk://connect/<id>?host=203.0.113.5&fp=<64 hex>
 
 Strangers will knock once the port is open. An unpaired device gets nothing. A knock from the
 internet shows **From the internet** and has no **Approve**, because the name it shows is one it
-chose itself. Click **Arm PIN** on that row: the PIN works only for that device, and its access
+chose itself. Click **Pair with PIN** on that row: the PIN works only for that device, and its access
 starts at Controller only until they disconnect. Read the PIN out over voice chat.
 
 A pairing that keeps failing usually means a stranger is hitting the same rate limit. Wait a

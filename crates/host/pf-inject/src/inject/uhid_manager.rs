@@ -56,8 +56,9 @@ pub trait PadState: Copy {
     }
 
     /// Reset rich-plane fields (touch + motion) to a fresh pad, leaving buttons, sticks, and
-    /// feedback cursors. Used on [`Sweep::reclaimed`](crate::pad_slots::Sweep::reclaimed): a
-    /// different controller inherits a live virtual pad without `reset_pad`.
+    /// feedback cursors. Used on [`Sweep::reclaimed`](crate::pad_slots::Sweep::reclaimed), where
+    /// a different controller inherits a live virtual pad without `reset_pad`, and by
+    /// [`UhidManager::rest`].
     fn clear_rich(&mut self) {}
 }
 
@@ -405,6 +406,21 @@ impl<B: PadProto> UhidManager<B> {
             self.last_motion[idx] = Some(Instant::now());
         }
         self.backend.apply_rich(&mut self.state[idx], rich);
+        self.write_unpaced(idx);
+    }
+
+    /// Rests pad `idx` (OS-slot space) for a client that has stopped playing it. Touch and motion
+    /// clear, and the rumble and HID-output dedup forget what the game wrote, so nothing latched
+    /// while the client was away is renewed to it later. Buttons and sticks are the caller's.
+    /// Dropped if the pad is not present.
+    pub fn rest(&mut self, idx: usize) {
+        if idx >= MAX_PADS || self.slots.get(idx).is_none() {
+            return;
+        }
+        self.state[idx].clear_rich();
+        self.last_motion[idx] = None;
+        self.last_rumble[idx] = (0, 0, 0, 0);
+        self.hidout_dedup[idx].clear();
         self.write_unpaced(idx);
     }
 
@@ -1130,6 +1146,42 @@ mod tests {
             },
         );
         assert_eq!(out.into_inner(), 2); // 10 forwarded once, 20 forwarded; the repeat dropped
+    }
+
+    /// A rested pad lifts touch and motion, keeps its buttons, and renews no output its game
+    /// wrote before the rest.
+    #[test]
+    fn a_rested_pad_lifts_touch_and_motion_and_forgets_its_output() {
+        let mut m = mgr();
+        m.handle(&frame(0, 0b1, 0x10));
+        m.apply_rich(touch(0, 4242));
+        m.apply_rich(motion(0, 900, 10_000));
+        *m.backend.feedback.borrow_mut() = vec![PadFeedback {
+            rumble: Some((1, 2, 0, 0)),
+            hidout: vec![HidOutput::Led {
+                pad: 0,
+                r: 10,
+                g: 0,
+                b: 0,
+            }],
+            rumble_drove: Some(true),
+            resync: false,
+        }];
+        m.pump(|_, _, _, _, _| {}, |_| {});
+        let writes = |m: &UhidManager<MockProto>| m.slots.get(0).unwrap().writes.borrow().clone();
+        let before = writes(&m).len();
+        m.rest(0);
+        let after = writes(&m);
+        assert_eq!(after.len(), before + 1);
+        let last = after.last().unwrap();
+        assert_eq!((last.rich_marker, last.gyro, last.buttons), (0, 0, 0x10));
+        assert_eq!(m.last_rumble[0], (0, 0, 0, 0));
+        let later = Instant::now() + Duration::from_secs(5);
+        assert!(m.hidout_dedup[0].renewals(0, later).is_empty());
+        m.rest(1);
+        m.rest(MAX_PADS);
+        assert_eq!(writes(&m).len(), before + 1);
+        assert!(m.slots.get(1).is_none());
     }
 
     #[test]

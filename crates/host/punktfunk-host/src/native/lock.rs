@@ -30,7 +30,7 @@ const NOT_ALLOWED: Words = (
 );
 const PIN_UPDATE: Words = (
     "close_lock_pin_update",
-    "This profile needs its PIN. Update Punktfunk on this device.",
+    "This profile needs a PIN, and this version of Punktfunk can't send one. Update Punktfunk on this device.",
 );
 const PIN_WRONG: Words = ("close_lock_pin_wrong", "That isn't this profile's PIN.");
 const PIN_UNREADABLE: Words = (
@@ -43,7 +43,7 @@ const FULL: Words = (
 );
 const NOT_SAVED: Words = (
     "close_lock_not_saved",
-    "This host couldn't save that. Try again in a moment.",
+    "Couldn't sign this device in to this profile. Try again in a moment.",
 );
 pub(super) const SIGNED_OUT: Words = (
     "close_lock_signed_out",

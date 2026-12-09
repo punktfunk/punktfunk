@@ -393,11 +393,14 @@ fn a_chord_and_a_group_read_as_one_line() {
         [
             "Keyboard",
             "Touchscreen (Trackpad and Direct pointer modes)",
-            "Controller (Select is Back or View)"
+            "Controller (Select is also called Back or View)"
         ]
     );
     let pad = desktop.last().unwrap();
-    assert_eq!(pad.note().as_deref(), Some("Select is Back or View"));
+    assert_eq!(
+        pad.note().as_deref(),
+        Some("Select is also called Back or View")
+    );
     let ps5 = groups(Client::Ps5, true).pop().unwrap();
     assert_eq!((ps5.title(), ps5.note()), ("DualSense", None));
     let switch = groups(Client::Switch, false);
@@ -410,7 +413,10 @@ fn a_chord_and_a_group_read_as_one_line() {
         .find(|i| i.keys == Keys("Control+Command+F"))
         .unwrap()
         .text();
-    assert!(fullscreen.contains("(after Command+Esc,"), "{fullscreen}");
+    assert!(
+        fullscreen.contains("after you press Command+Esc,"),
+        "{fullscreen}"
+    );
     assert!(mac[0]
         .items
         .iter()

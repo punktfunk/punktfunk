@@ -6,7 +6,7 @@
 //! lives in [`super::switch_proto`], the replies in `pf_driver_proto::switch`.
 
 use super::switch_proto::{
-    parse_output, player_leds_bits, serialize_for, SwitchOutput, SwitchState,
+    parse_output, player_leds_bits, serialize_for, HdRumble, SwitchOutput, SwitchState,
 };
 use crate::hid_user_device::{HidUserDevice, Identity};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
@@ -24,6 +24,8 @@ pub struct SwitchProMacPad {
     timer: u8,
     /// Last written state: a subcommand reply carries its header.
     state: SwitchState,
+    /// The rumble reports, for a client holding a Pro Controller.
+    hd: HdRumble,
 }
 
 impl SwitchProMacPad {
@@ -35,13 +37,13 @@ impl SwitchProMacPad {
             .write_input(&serialize_for(DEVTYPE_SWITCH_PRO, st, self.timer));
     }
 
-    /// Answer every queued command and subcommand. Rumble rides each `0x01` and `0x10`;
-    /// subcommand `0x30` sets the player lights.
+    /// Answer every queued command and subcommand. Rumble rides each `0x01` and `0x10`, as
+    /// levels and as its raw report; subcommand `0x30` sets the player lights.
     fn service(&mut self, pad: u8) -> PadFeedback {
         let mut fb = PadFeedback::default();
-        let (timer, state, index) = (&mut self.timer, &self.state, self.index);
+        let (timer, state, index, hd) = (&mut self.timer, &self.state, self.index, &mut self.hd);
         self.dev.poll(|dev, data| {
-            match parse_output(data) {
+            match parse_output(data, DEVTYPE_SWITCH_PRO) {
                 Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                     fb.rumble = Some((rumble.0, rumble.1, 0, 0));
                     if let (0x30, Some(&arg)) = (id, args.first()) {
@@ -53,6 +55,9 @@ impl SwitchProMacPad {
                 }
                 Some(SwitchOutput::Rumble(r)) => fb.rumble = Some((r.0, r.1, 0, 0)),
                 Some(SwitchOutput::UsbCmd(_)) | None => {}
+            }
+            if let Some(raw) = hd.forward(pad, data) {
+                fb.hidout.push(raw);
             }
             *timer = timer.wrapping_add(1);
             let report = serialize_for(DEVTYPE_SWITCH_PRO, state, *timer);
@@ -101,6 +106,7 @@ impl PadProto for SwitchProMacProto {
             index: idx,
             timer: 0,
             state: SwitchState::neutral(),
+            hd: HdRumble::default(),
         })
     }
 

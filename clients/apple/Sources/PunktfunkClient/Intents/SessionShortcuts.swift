@@ -31,19 +31,19 @@ private func loadStoredHost(_ id: UUID) -> StoredHost? {
 struct ConnectToHostIntent: AppIntent {
     static let title: LocalizedStringResource = LocalizedStringResource("apple_intent_connect_title", defaultValue: "Connect to Host")
     static let description = IntentDescription(
-        LocalizedStringResource("apple_intent_connect_desc", defaultValue: "Start a Punktfunk streaming session with a host."))
+        LocalizedStringResource("apple_intent_connect_desc", defaultValue: "Start a Punktfunk stream from a host."))
     static let openAppWhenRun = true
 
     @Parameter(title: LocalizedStringResource("apple_intent_param_host", defaultValue: "Host")) var host: HostEntity
     @Parameter(
         title: LocalizedStringResource("apple_intent_param_game_id", defaultValue: "Game ID"),
-        description: LocalizedStringResource("apple_intent_param_game_id_desc", defaultValue: "Optional store id like steam:570"))
+        description: LocalizedStringResource("apple_intent_param_game_id_desc", defaultValue: "Optional store ID, like steam:570"))
     var launchID: String?
     @Parameter(
         title: LocalizedStringResource("apple_intent_param_preset", defaultValue: "Preset"),
         description: LocalizedStringResource(
             "apple_intent_param_preset_desc",
-            defaultValue: "Which settings preset to use — leave empty for the host's default"))
+            defaultValue: "The settings preset to use. Leave empty for the host's default."))
     var profile: ProfileEntity?
 
     func perform() async throws -> some IntentResult {
@@ -80,7 +80,7 @@ struct OpenLibraryIntent: AppIntent {
 struct WakeHostIntent: AppIntent {
     static let title: LocalizedStringResource = LocalizedStringResource("apple_intent_wake_title", defaultValue: "Wake Host")
     static let description = IntentDescription(
-        LocalizedStringResource("apple_intent_wake_desc", defaultValue: "Send a Wake-on-LAN magic packet to a host."))
+        LocalizedStringResource("apple_intent_wake_desc", defaultValue: "Wake a sleeping host."))
 
     @Parameter(title: LocalizedStringResource("apple_intent_param_host", defaultValue: "Host")) var host: HostEntity
 

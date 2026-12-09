@@ -329,6 +329,50 @@ impl Drop for Launching {
     }
 }
 
+/// Sessions holding an output on our managed session. Zero while the session is only held.
+static MANAGED_VIEWERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A session's hold on our managed session: the keepalive of the output it streams.
+pub(super) struct ManagedViewer;
+
+impl ManagedViewer {
+    pub(super) fn new() -> ManagedViewer {
+        MANAGED_VIEWERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ManagedViewer
+    }
+}
+
+impl Drop for ManagedViewer {
+    fn drop(&mut self) {
+        MANAGED_VIEWERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Stop our managed session while no stream shows it: a spawn is about to be streamed beside
+/// it, and that session's Steam would read the spawn's pads and play its menu into the stream.
+/// The box stays idled; the hand-back still runs when the keep-alive says.
+pub(super) fn stop_unwatched_session() {
+    let held = || takeover().owes(|s| matches!(s, TakeoverStep::StopSession));
+    if !held() {
+        return;
+    }
+    // A launch in flight finishes first, and its output is a viewer before it ends.
+    let _launching = Launching::begin();
+    let watched = MANAGED_VIEWERS.load(std::sync::atomic::Ordering::SeqCst) > 0;
+    if !held() || watched || !session_unit_running() {
+        return;
+    }
+    takeover().managed = None;
+    let our_steam = stop_our_session(true);
+    tracing::info!(
+        "gamescope: stopped the held game session — its Steam would also read this session's \
+         controllers"
+    );
+    if our_steam {
+        give_desktop_steam_back();
+    }
+}
+
 /// After an in-stream desktop switch, refuse managed relaunch until the DM session can come up.
 pub(super) const SWITCH_HONOR_GRACE: Duration = Duration::from_secs(120);
 
@@ -2912,6 +2956,55 @@ mod tests {
             assert!(calls.contains(&format!("--user stop {UNIT}")), "{calls:?}");
             assert!(!ours(), "a session that took the box ends with the switch");
             assert!(!takeover().live(), "nothing is left to hand back");
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
+    /// A spawn stops our held session only once no stream holds an output on it, and the box
+    /// stays idled for the hand-back. `systemctl` is a fake on the child's PATH that reports
+    /// every unit active.
+    #[test]
+    fn a_spawn_stops_our_session_only_while_no_stream_shows_it() {
+        let name = "a_spawn_stops_our_session_only_while_no_stream_shows_it";
+        let (fake, path) = crate::gamescope::tests::fake_systemctl(name);
+        crate::fake::in_child(module_path!(), name, &[("PATH", &path)], || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+            std::fs::write(home.join("systemctl-exit"), "0").unwrap();
+            std::fs::write(home.join("systemctl-is-active"), "active\n").unwrap();
+            let stop = format!("--user stop {SESSION_UNIT}");
+            let stops = || {
+                (crate::fake::home_lines("systemctl-calls").iter())
+                    .filter(|l| **l == stop)
+                    .count()
+            };
+            let mode = Mode {
+                width: 1280,
+                height: 800,
+                refresh_hz: 90,
+                refresh_mhz: 0,
+            };
+            {
+                let mut t = takeover();
+                t.owe_units(vec![UNIT.into()]);
+                t.owe_once(TakeoverStep::StopSession);
+                t.managed = Some(SessionState {
+                    width: 1280,
+                    height: 800,
+                    refresh_hz: 90,
+                    hdr: false,
+                });
+            }
+            let shown = managed_output(7, mode);
+            stop_unwatched_session();
+            assert_eq!(stops(), 0, "a stream shows it");
+            drop(shown);
+            stop_unwatched_session();
+            assert_eq!(stops(), 1);
+            assert!(
+                takeover().managed.is_none(),
+                "the next connect launches it again"
+            );
+            assert!(takeover().live(), "the box stays idled for the hand-back");
         });
         let _ = std::fs::remove_dir_all(&fake);
     }

@@ -303,18 +303,18 @@ fn apply_here(st: &MgmtState, force: bool) -> Option<Response> {
         update::ApplyError::Unsupported => api_error_coded(
             StatusCode::CONFLICT,
             "update_no_one_click",
-            "This install kind has no one-click apply — use the update command shown in status",
+            "This host can't update in one click. Update it with the command shown on the Host page.",
         ),
         update::ApplyError::DiskImage => api_error_coded(
             StatusCode::CONFLICT,
             "update_disk_image",
-            "Punktfunk Host can't update itself. Download the new disk image, then drag it into \
-             Applications.",
+            "Punktfunk Host can't update itself. Download the new disk image, then drag the app \
+             into Applications.",
         ),
         update::ApplyError::Disabled => api_error_coded(
             StatusCode::CONFLICT,
             "update_apply_disabled",
-            "One-click apply is disabled on this host (PUNKTFUNK_UPDATE_APPLY=0)",
+            "One-click updates are disabled on this host (PUNKTFUNK_UPDATE_APPLY=0)",
         ),
         update::ApplyError::JobRunning => api_error(
             StatusCode::CONFLICT,

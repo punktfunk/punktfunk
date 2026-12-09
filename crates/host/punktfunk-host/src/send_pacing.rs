@@ -594,7 +594,13 @@ pub(crate) struct CaptureCredit {
     idle: u32,
     /// The last fresh tick, grab to wait: how long a repeat tick holds the loop.
     busy: Duration,
+    /// The last tick that heard a poke: the next poke-caused tick waits a window after it.
+    poked: Option<Instant>,
 }
+
+/// The shortest gap between two ticks a poke causes, when an interval is shorter. 100 ms is the
+/// native client's own ask throttle (`RFI_THROTTLE`), so its asks never wait.
+pub(crate) const ASK_EVERY: Duration = Duration::from_millis(100);
 
 impl CaptureCredit {
     /// At most this many frames may follow a stall back-to-back. One frame of
@@ -607,6 +613,32 @@ impl CaptureCredit {
             last: now,
             idle: 0,
             busy: Duration::ZERO,
+            poked: None,
+        }
+    }
+
+    /// The end of the poke window, while one is open at `now`: a tick heard a poke less than
+    /// `window` ago.
+    fn poke_held(&self, now: Instant, window: Duration) -> Option<Instant> {
+        self.poked.map(|p| p + window).filter(|&end| end > now)
+    }
+
+    /// How long a poke at `now` waits: as [`Self::ask_waits`] rules, from where a wait to the open
+    /// poke window's end ([`Self::poke_held`]) ends when one is open, else from `now`. `None`
+    /// ticks at once.
+    fn poke_waits(
+        &self,
+        now: Instant,
+        not_before: Instant,
+        period: Duration,
+        window: Duration,
+    ) -> Option<Instant> {
+        match self.poke_held(now, window) {
+            Some(end) => {
+                let ends = end.max(not_before);
+                Some(self.ask_waits(ends, not_before, period).unwrap_or(end))
+            }
+            None => self.ask_waits(now, not_before, period),
         }
     }
 
@@ -740,7 +772,7 @@ pub(crate) enum Waited {
 }
 
 /// One tick's feed wait as [`wait_tick_or_au`] set it: the credit gate, the keep-alive
-/// deadline and the source period. An AU-ready wake hands it back unchanged.
+/// deadline, the source period and the poke window. An AU-ready wake hands it back as it is.
 pub(crate) struct TickGate {
     not_before: Instant,
     deadline: Instant,
@@ -748,6 +780,10 @@ pub(crate) struct TickGate {
     /// bounds a ring that never comes: the tick after it runs the stall watch.
     held: Instant,
     period: Duration,
+    /// An interval or [`ASK_EVERY`], whichever is longer.
+    window: Duration,
+    /// This wait heard a poke, so the tick it ends stamps [`CaptureCredit::poked`].
+    heard: bool,
 }
 
 /// Wait for the next tick: the capturer's arrival under the credit pacer, the next access
@@ -755,9 +791,11 @@ pub(crate) struct TickGate {
 ///
 /// `fresh` is a new frame's capture instant. A repeat (`None`) spends no credit and holds no
 /// slot: the real frame after it goes out on arrival. An arrival or an AU restarts the grid
-/// at `next`. A poke (a recovery ask) ends a feed's wait, the credit gate included, unless
-/// the next fresh frame carries the ask sooner ([`CaptureCredit::ask_waits`]). An encoder's
-/// finished access unit ends it too, as [`Waited::AuReady`].
+/// at `next`. A poke (a recovery ask) ends the wait at once, the credit gate included, unless
+/// the next fresh frame carries the ask sooner or a tick heard a poke less than a window ago;
+/// then it ends at the window's end ([`CaptureCredit::poke_waits`]). The window is an interval
+/// or [`ASK_EVERY`], whichever is longer. An encoder's finished access unit ends the wait too,
+/// as [`Waited::AuReady`].
 ///
 /// `owed`: the encoder still holds an access unit whose completion ends this wait. No repeat
 /// goes out ahead of it: a repeat then costs a busy encoder one frame's work, and a late
@@ -778,6 +816,7 @@ pub(crate) fn wait_tick_or_au(
         sleep_to_grid(next);
         return Waited::Tick;
     }
+    let window = interval.max(ASK_EVERY);
     if capturer.feed().is_some() {
         let not_before = match fresh {
             Some(t_cap) => {
@@ -795,25 +834,42 @@ pub(crate) fn wait_tick_or_au(
             deadline: *next + keepalive_wait(interval, src_period_ns, credit.idle),
             held: *next + owed_wait(interval, period),
             period,
+            window,
+            heard: false,
         };
         return gate.resume(capturer, credit, next, owed);
     }
-    if owed_aus(frame, enc, *next).is_none() {
+    // No feed: an answer of 0 before `until` is a poke, held while the poke window is open.
+    let (mut until, mut heard) = (*next, false);
+    let mut owed = owed_aus(frame, enc, until);
+    if owed.is_none() {
         sleep_to_grid(next);
         return Waited::Tick;
     }
+    while owed == Some(0) && Instant::now() < until {
+        heard = true;
+        match credit.poke_held(Instant::now(), window) {
+            Some(end) if end < until => until = end,
+            Some(_) => {}
+            None => break,
+        }
+        owed = owed_aus(frame, enc, until);
+    }
     *next = Instant::now();
+    if heard {
+        credit.poked = Some(*next);
+    }
     Waited::Tick
 }
 
 impl TickGate {
     /// The feed wait under this gate, until the tick is due, an access unit is ready or the
-    /// pointer moved.
-    /// `owed` as [`wait_tick_or_au`] takes it, read again on every resume.
+    /// pointer moved. `owed` as [`wait_tick_or_au`] takes it, read again on every resume. A
+    /// tick that ends a wait which heard a poke stamps `credit`'s poke window.
     pub(crate) fn resume(
         mut self,
         capturer: &mut dyn crate::capture::Capturer,
-        credit: &CaptureCredit,
+        credit: &mut CaptureCredit,
         next: &mut Instant,
         owed: bool,
     ) -> Waited {
@@ -829,7 +885,9 @@ impl TickGate {
                     pf_capture::Paced::Encoded => return Waited::AuReady(self),
                     pf_capture::Paced::Pointer => return Waited::Pointer(self),
                     pf_capture::Paced::Poked => {
-                        match credit.ask_waits(Instant::now(), self.not_before, self.period) {
+                        self.heard = true;
+                        let now = Instant::now();
+                        match credit.poke_waits(now, self.not_before, self.period, self.window) {
                             Some(latest) => {
                                 self.deadline = self.deadline.min(latest);
                                 self.held = self.held.min(latest);
@@ -842,6 +900,9 @@ impl TickGate {
         }
         // On its own phase the grid would hold a finished frame for up to a period.
         *next = Instant::now();
+        if self.heard {
+            credit.poked = Some(*next);
+        }
         Waited::Tick
     }
 }
@@ -1603,7 +1664,7 @@ mod tests {
 
     /// How the arrival wait meets a poke: `Asleep` sleeps out the credit gate (the default
     /// [`pf_capture::Feed::wait_paced`]), `Deaf` hears none (a feed with no `arrival_poke`),
-    /// `PokeAware` asks [`CaptureCredit::ask_waits`].
+    /// `PokeAware` asks [`CaptureCredit::poke_waits`].
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Gate {
         Asleep,
@@ -1621,7 +1682,8 @@ mod tests {
 
     /// The tick loop on a virtual clock over a mailbox: frames at `arrivals`, asks (each
     /// with its poke) at `asks`, every tick `busy` long. Each wait is `wait_next_tick`'s,
-    /// over the real [`CaptureCredit`], computed instead of slept.
+    /// over the real [`CaptureCredit`], computed instead of slept. A tick whose wait heard a
+    /// poke stamps the poke window.
     fn simulate(
         gate: Gate,
         interval: Duration,
@@ -1661,6 +1723,7 @@ mod tests {
                 }
             };
             let mut deadline = start + interval + keepalive_wait(interval, period_ns, credit.idle);
+            let (window, mut heard) = (interval.max(ASK_EVERY), false);
             t = loop {
                 let arrival = arrivals.get(a).copied().unwrap_or(end + interval * 9);
                 let natural = not_before.max(arrival.min(deadline));
@@ -1672,14 +1735,18 @@ mod tests {
                 };
                 let seen = q.max(start);
                 poked += asks[poked..].iter().take_while(|&&x| x <= seen).count();
+                heard = true;
                 match gate {
-                    Gate::PokeAware => match credit.ask_waits(seen, not_before, period) {
+                    Gate::PokeAware => match credit.poke_waits(seen, not_before, period, window) {
                         Some(latest) => deadline = deadline.min(latest),
                         None => break seen,
                     },
                     _ => break seen.max(not_before),
                 }
             };
+            if heard && gate == Gate::PokeAware {
+                credit.poked = Some(t);
+            }
         }
         ticks
     }
@@ -1803,6 +1870,161 @@ mod tests {
                 asks.len()
             );
         }
+    }
+
+    /// Asks one per interval at half an interval after each arrival, and asks every 200 µs,
+    /// add at most one tick a poke window, at any rate and on a source at the rate or at 1 Hz.
+    /// No fresh frame waits on the source at the rate.
+    #[test]
+    fn a_timed_ask_storm_adds_at_most_one_tick_a_window() {
+        let busy = Duration::from_millis(3);
+        for hz in [60u32, 120, 240] {
+            let interval = Duration::from_secs(1) / hz;
+            let window = interval.max(ASK_EVERY);
+            for source in [interval, Duration::from_secs(1)] {
+                let t0 = Instant::now();
+                let span = Duration::from_secs(10);
+                let n = (span.as_nanos() / source.as_nanos()) as u32;
+                let arrivals: Vec<Instant> = (0..=n).map(|k| t0 + source * k).collect();
+                let phased: Vec<Instant> = (1..hz * 10)
+                    .map(|k| t0 + interval * k + interval / 2)
+                    .collect();
+                let storm: Vec<Instant> = (1..50_000u32)
+                    .map(|k| t0 + Duration::from_micros(200) * k)
+                    .collect();
+                let quiet = simulate(Gate::PokeAware, interval, &arrivals, &[], busy).len();
+                let most = quiet + (span.as_nanos() / window.as_nanos()) as usize + 1;
+                for asks in [&phased, &storm] {
+                    let ticks = simulate(Gate::PokeAware, interval, &arrivals, asks, busy);
+                    assert!(
+                        ticks.len() <= most,
+                        "{hz} Hz, {source:?}: {} > {most}",
+                        ticks.len()
+                    );
+                    if source == interval {
+                        let late = ticks.iter().filter_map(|t| t.took.map(|a| t.at - a)).max();
+                        assert_eq!(late, Some(Duration::ZERO), "{hz} Hz: a fresh frame waited");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two ticks a feed pokes: the first ends on its poke; the second, inside the poke window,
+    /// waits on until the window ends.
+    #[test]
+    fn a_second_poke_inside_the_window_waits_for_its_end() {
+        let interval = Duration::from_millis(10);
+        let mut feed = Scripted {
+            pokes: [true, true, false].into(),
+            waits: Vec::new(),
+        };
+        let mut credit = CaptureCredit::new(Instant::now() - interval * 4);
+        let frame = crate::capture::CapturedFrame {
+            width: 4,
+            height: 4,
+            pts_ns: 0,
+            format: crate::capture::PixelFormat::Bgrx,
+            payload: pf_frame::FramePayload::Cpu(vec![0; 64]),
+            cursor: None,
+            provenance: Default::default(),
+        };
+        let mut enc = Owes {
+            owes: None,
+            asks: 0,
+        };
+        let mut next = Instant::now() + Duration::from_secs(1);
+        let mut tick = |credit: &mut CaptureCredit, next: &mut Instant| {
+            *next = Instant::now() + Duration::from_secs(1);
+            wait_next_tick(
+                &mut feed, &mut enc, &frame, credit, next, None, interval, None,
+            );
+            feed.waits.len()
+        };
+        assert_eq!(
+            tick(&mut credit, &mut next),
+            1,
+            "the first poke ended the wait"
+        );
+        let poked = credit.poked.expect("the first tick heard its poke");
+        assert_eq!(tick(&mut credit, &mut next), 3, "the second poke waited on");
+        let waits = &feed.waits;
+        assert!(waits[2].1 <= poked + ASK_EVERY, "{:?}", waits[2].1 - poked);
+    }
+
+    /// Answers the first ask at once with nothing owed, a poke; every later one at its
+    /// deadline. `deadlines` records each ask's deadline.
+    struct PokesOnce {
+        deadlines: Vec<Instant>,
+    }
+
+    impl crate::encode::Encoder for PokesOnce {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn ready_aus(&mut self, deadline: Instant) -> Option<usize> {
+            self.deadlines.push(deadline);
+            if self.deadlines.len() > 1 {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            }
+            Some(0)
+        }
+    }
+
+    /// A capturer with no feed, as the driver's and the capture worker's are.
+    struct NoFeed;
+
+    impl crate::capture::Capturer for NoFeed {
+        fn next_frame(
+            &mut self,
+            _budget: pf_capture::FirstFrame,
+        ) -> anyhow::Result<crate::capture::CapturedFrame> {
+            anyhow::bail!("no frames")
+        }
+    }
+
+    /// A pixel-less poke less than a window after the last one waits for the window's end,
+    /// not the grid's, and the tick it ends stamps the window again.
+    #[test]
+    fn a_pixel_less_poke_inside_the_window_waits() {
+        let interval = Duration::from_millis(10);
+        let frame = crate::capture::CapturedFrame {
+            width: 4,
+            height: 4,
+            pts_ns: 0,
+            format: crate::capture::PixelFormat::Bgrx,
+            payload: pf_frame::FramePayload::Pixelless,
+            cursor: None,
+            provenance: Default::default(),
+        };
+        let mut credit = CaptureCredit::new(Instant::now());
+        let poked = Instant::now() - Duration::from_millis(50);
+        credit.poked = Some(poked);
+        let mut enc = PokesOnce {
+            deadlines: Vec::new(),
+        };
+        let mut next = Instant::now() + Duration::from_secs(1);
+        let waited = wait_tick_or_au(
+            &mut NoFeed,
+            &mut enc,
+            &frame,
+            &mut credit,
+            &mut next,
+            None,
+            interval,
+            None,
+            false,
+        );
+        assert!(matches!(waited, Waited::Tick));
+        assert_eq!(enc.deadlines.len(), 2, "the poke was held");
+        assert!(enc.deadlines[1] <= poked + ASK_EVERY);
+        assert!(credit.poked.is_some_and(|p| p >= poked + ASK_EVERY));
     }
 
     #[test]

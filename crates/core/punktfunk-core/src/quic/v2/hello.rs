@@ -84,9 +84,20 @@ pub struct ClientHello {
     /// The OS the client runs on, as [`platform_id`] reads it ([`PLATFORM`] in core's own
     /// dials). Shown beside a paired device; never a fact the host acts on.
     pub platform: Option<String>,
-    /// The fingerprint of this client's ML-DSA-87 certificate, offered on a dial with its P-256
-    /// one for the host to hold as this device's pin. [`ServerHello::rollover`] answers it.
-    pub rollover: Option<[u8; 32]>,
+    /// This client's ML-DSA-87 certificate, offered on a dial with its P-256 one for the host to
+    /// hold as this device's pin. [`ServerHello::rollover`] answers it.
+    pub rollover: Option<RolloverOffer>,
+}
+
+/// A device's offer of its ML-DSA-87 certificate as its pin: tag 37 the fingerprint, tags 38
+/// and 39 the proof. A host holds only an offer whose proof verifies.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RolloverOffer {
+    pub pin: [u8; 32],
+    /// The certificate (DER) and its key's signature over
+    /// [`crate::tls::device_rollover_message`] of the device's name. Empty from an older client.
+    pub cert: Vec<u8>,
+    pub sig: Vec<u8>,
 }
 
 impl ClientHello {
@@ -95,6 +106,18 @@ impl ClientHello {
     /// hello reads `false`.
     pub fn unlock_follows(&self) -> bool {
         self.features.has(reg::FEATURE_UNLOCK_FOLLOWS)
+    }
+
+    /// This hello, with its offer's proof left off when the hello would pass its cap. The host
+    /// then holds nothing, and the dial still lands.
+    pub fn within_cap(mut self) -> Self {
+        if self.fields().into_body().len() > reg::max_body(Self::TYPE) {
+            if let Some(offer) = &mut self.rollover {
+                offer.cert.clear();
+                offer.sig.clear();
+            }
+        }
+        self
     }
 }
 
@@ -193,7 +216,10 @@ impl V2Message for ClientHello {
                 f.bytes(36, areas.as_deref().unwrap_or_default())
             })
             .when(self.rollover.is_some(), |f| {
-                f.bytes(37, &self.rollover.unwrap_or_default())
+                let offer = self.rollover.clone().unwrap_or_default();
+                f.bytes(37, &offer.pin)
+                    .when(!offer.cert.is_empty(), |f| f.bytes(38, &offer.cert))
+                    .when(!offer.sig.is_empty(), |f| f.bytes(39, &offer.sig))
             })
     }
 
@@ -227,6 +253,7 @@ impl V2Message for ClientHello {
         let (mut screens, mut view, mut views, mut areas) = (Vec::new(), None, None, None);
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
         let (mut platform, mut rollover) = (None, None);
+        let (mut rollover_cert, mut rollover_sig) = (Vec::new(), Vec::new());
         let mut seen = Vec::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
@@ -293,9 +320,16 @@ impl V2Message for ClientHello {
                 36 => areas = Some(v),
                 // A fingerprint of another length offers nothing.
                 37 => rollover = <[u8; 32]>::try_from(v).ok(),
+                38 => rollover_cert = v.to_vec(),
+                39 => rollover_sig = v.to_vec(),
                 _ => {}
             }
         }
+        let rollover = rollover.map(|pin| RolloverOffer {
+            pin,
+            cert: rollover_cert,
+            sig: rollover_sig,
+        });
         h.mode = h.mode.stating(exact_mhz);
         super::msg::read_screen_views(&mut screens, views.unwrap_or_default());
         super::msg::read_screen_areas(&mut screens, areas.unwrap_or_default());
@@ -1017,12 +1051,40 @@ mod tests {
     fn a_rollover_offer_rides_both_hellos() {
         let mut ch = ClientHello::from_body(&Fields::new().into_body()).unwrap();
         assert_eq!(ch.rollover, None);
-        ch.rollover = Some([0xc1; 32]);
+        let offer = RolloverOffer {
+            pin: [0xc1; 32],
+            cert: vec![1; 7_500],
+            sig: vec![2; 4_627],
+        };
+        ch.rollover = Some(offer.clone());
         let back = ClientHello::from_body(&ch.fields().into_body()).unwrap();
-        assert_eq!(back.rollover, Some([0xc1; 32]));
+        assert_eq!(back.rollover, Some(offer.clone()));
+        // An older client's offer is the fingerprint alone.
+        ch.rollover = Some(RolloverOffer {
+            pin: [0xc1; 32],
+            ..RolloverOffer::default()
+        });
+        let bare = ClientHello::from_body(&ch.fields().into_body()).unwrap();
+        assert_eq!(bare.rollover, ch.rollover);
         // A fingerprint of another length offers nothing and fails no handshake.
-        let short = Fields::new().bytes(37, &[0xc1; 31]).into_body();
+        let short = Fields::new()
+            .bytes(37, &[0xc1; 31])
+            .bytes(38, &[1])
+            .into_body();
         assert_eq!(ClientHello::from_body(&short).unwrap().rollover, None);
+        // A proof fits beside the longest name and launch; past the cap it is left off.
+        ch.hello.name = Some("n".repeat(HELLO_NAME_MAX));
+        ch.hello.launch = Some("l".repeat(HELLO_LAUNCH_MAX));
+        ch.rollover = Some(offer.clone());
+        assert_eq!(ch.clone().within_cap().rollover, Some(offer));
+        ch.hello.launch = Some("l".repeat(reg::max_body(reg::MSG_CLIENT_HELLO)));
+        ch.rollover.as_mut().unwrap().cert = vec![1; reg::max_body(reg::MSG_CLIENT_HELLO)];
+        let fitted = ch.within_cap();
+        assert!(fitted.fields().into_body().len() <= reg::max_body(reg::MSG_CLIENT_HELLO));
+        assert_eq!(
+            fitted.rollover.map(|o| (o.pin, o.cert.len())),
+            Some(([0xc1; 32], 0))
+        );
 
         let mut sh = ServerHello::from_body(&Fields::new().bytes(1, &[0; 16]).into_body()).unwrap();
         assert_eq!(sh.rollover, None);

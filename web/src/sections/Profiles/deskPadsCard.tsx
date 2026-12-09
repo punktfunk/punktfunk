@@ -1,4 +1,4 @@
-// **Controllers on this PC**: each controller plugged into the host, its name, and who plays
+// **Controllers on this host**: each controller plugged into the host, its name, and who plays
 // with it.
 import { Gamepad2, Pencil } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";

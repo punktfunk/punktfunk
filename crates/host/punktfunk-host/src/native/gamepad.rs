@@ -474,6 +474,13 @@ pub(super) fn resolve_gamepad(pref: GamepadPref, steam_force: bool) -> GamepadPr
     chosen
 }
 
+/// Whether this session's virtual pads play. A macOS pad is box-wide and plays into whichever
+/// login session holds the console, so it rests while another one does. A Linux pad stays on
+/// another user's desk, marked gamepad-only; Windows follows the console.
+pub(crate) fn pads_play() -> bool {
+    !cfg!(target_os = "macos") || crate::inject::desk_is_ours()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{pick_gamepad, route_decision, xbox_backend_hid};

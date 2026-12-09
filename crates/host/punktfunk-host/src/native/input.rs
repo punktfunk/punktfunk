@@ -363,6 +363,17 @@ impl Pads {
         }
     }
 
+    /// Rests built wire pad `idx`: touch, motion and its output memory clear. A pad with no
+    /// owner, as a buddy pad has, has nothing to rest.
+    fn rest(&mut self, idx: usize) {
+        let Some(kind) = self.owner.get(idx).copied().flatten() else {
+            return;
+        };
+        if let Some(slot) = self.slots.slot_of(idx) {
+            self.backends.rest(kind, slot);
+        }
+    }
+
     /// One event onto its device, in slot space. A present state carries the slot's buddy
     /// posts too ([`crate::inject::pad_buddy::merge`]).
     fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
@@ -593,8 +604,12 @@ impl Pads {
     /// Only the Windows HID Xbox managers ever report non-zero trigger levels;
     /// every other backend's source packet has no field for them, so v3 goes
     /// out as v2 plus a zero tail (`PadFeedback::rumble`).
+    ///
+    /// With `forward` false the backends still pump, so a game's handshakes are answered, but
+    /// no feedback reaches the client or the buddies.
     fn pump(
         &mut self,
+        forward: bool,
         mut rumble: impl FnMut(u16, u16, u16, u16, u16),
         mut hidout: impl FnMut(punktfunk_core::quic::HidOutput),
     ) {
@@ -605,7 +620,7 @@ impl Pads {
         // cannot also borrow `self.slots`.
         let mut wire_of = [None; MAX_WIRE_PADS];
         for (slot, wire) in wire_of.iter_mut().enumerate() {
-            *wire = self.slots.wire_of(slot as u8);
+            *wire = self.slots.wire_of(slot as u8).filter(|_| forward);
         }
         // No wire index = not this session's pad; drop the feedback. Buddies on the slot
         // play the same rumble; shared output is collected and stored after the pump, since
@@ -1427,15 +1442,62 @@ struct InputLoop {
     rumble_seen: Option<u32>,
     /// Buddy side: the lead output stamp last sent.
     out_seen: Option<u32>,
+    /// Whether the pads play: false on macOS while another login session holds the console.
+    desk: bool,
     #[cfg(target_os = "linux")]
     pad_wake: PadWakeup,
 }
 
 impl InputLoop {
+    /// Follows whether the pads play ([`crate::native::gamepad::pads_play`]). Off the console
+    /// the pads rest in place and stay: client moves drop, nothing a game writes goes back, the
+    /// client's rumble stops and its trigger effects release. Back on the console the seq gates
+    /// open and the output memory clears. An arm that builds or moves a pad checks `desk`.
+    fn on_desk(&mut self) {
+        let desk = crate::native::gamepad::pads_play();
+        if desk == self.desk {
+            return;
+        }
+        self.desk = desk;
+        let attached: Vec<usize> = self.wire.attached().collect();
+        if desk {
+            tracing::info!("gamepad: pads play, this login session holds the console again");
+            self.wire.forget_seqs();
+            for &idx in &attached {
+                self.pads.rest(idx);
+            }
+            return;
+        }
+        tracing::info!("gamepad: pads at rest while another login session holds the console");
+        self.rest_pads();
+        for &idx in &attached {
+            let stop = self.rumble.on_level(idx as u16, (0, 0, 0, 0));
+            self.conn.send_datagram(stop);
+            for h in crate::inject::pad_buddy::BuddyHub::release_triggers() {
+                self.conn.send_datagram(h.with_pad(idx as u16).encode());
+            }
+        }
+    }
+
+    /// Every attached pad back to rest, still attached: buttons and sticks, then touch, motion
+    /// and the output memory, which a pad at neutral buttons can still hold.
+    fn rest_pads(&mut self) {
+        for idx in self.wire.rest_all() {
+            self.apply(idx);
+        }
+        for idx in self.wire.attached().collect::<Vec<_>>() {
+            self.pads.rest(idx);
+        }
+    }
+
     /// Follow the share pick. Pads post into a slot another session holds; with no one
     /// there they build their own device on it, so the next buddy has a lead. Leaving a
-    /// share stops the pads' rumble and releases their trigger effects.
+    /// share stops the pads' rumble and releases their trigger effects. While the pads rest
+    /// off the console the pick waits: leaving would build this session's own devices.
     fn on_shared(&mut self) {
+        if !self.desk {
+            return;
+        }
         let target = match self.shared.load(Ordering::Relaxed) {
             crate::session_status::NO_PAD_SLOT => None,
             slot => Some(slot),
@@ -1512,9 +1574,12 @@ impl InputLoop {
         }
     }
 
-    /// Buddy side: the shared slot's rumble plays on every pad of this session.
+    /// Buddy side: the shared slot's rumble plays on every pad of this session, unless the pads
+    /// rest off the console.
     fn play_shared_rumble(&mut self) {
-        let Some(slot) = self.joined else { return };
+        let Some(slot) = self.joined.filter(|_| self.desk) else {
+            return;
+        };
         let hub = self.pads.buddy.hub();
         let Some(lv) = hub.rumble_since(slot, &mut self.rumble_seen) else {
             return;
@@ -1526,9 +1591,12 @@ impl InputLoop {
     }
 
     /// Buddy side: the lead's light bar, player LEDs and trigger effects show on every pad
-    /// of this session. A client drops what its pad can't render.
+    /// of this session, unless the pads rest off the console. A client drops what its pad can't
+    /// render.
     fn play_shared_output(&mut self) {
-        let Some(slot) = self.joined else { return };
+        let Some(slot) = self.joined.filter(|_| self.desk) else {
+            return;
+        };
         let hub = self.pads.buddy.hub();
         let Some(out) = hub.outputs_since(slot, &mut self.out_seen) else {
             return;
@@ -1571,9 +1639,7 @@ impl InputLoop {
                 let _ = self.held.route.send(ev);
             }
             if lost & GRANT_GAMEPAD != 0 {
-                for idx in self.wire.rest_all() {
-                    self.apply(idx);
-                }
+                self.rest_pads();
             } else if lost & GRANT_POINTER != 0 && self.joined.is_some() {
                 for idx in self.wire.attached().collect::<Vec<_>>() {
                     self.apply(idx);
@@ -1625,7 +1691,8 @@ impl InputLoop {
     /// One item off the datagram reader. A person acting drops a standing suspend veto before
     /// the grant tests: a denied event still means someone is here. The guards repeat
     /// dispatch's grant test: an arm that creates a virtual pad, tablet, touchpad or pad-audio
-    /// streamer stays unreachable if an upstream filter regresses. A missed grant drops the item.
+    /// streamer stays unreachable if an upstream filter regresses. A missed grant drops the item,
+    /// and so does a pad's rich input while the pads rest off the console ([`Self::on_desk`]).
     fn on_input(&mut self, input: ClientInput) {
         use punktfunk_core::quic::{GRANT_GAMEPAD, GRANT_POINTER};
         if is_activity(&input) {
@@ -1633,7 +1700,7 @@ impl InputLoop {
         }
         let mask = self.grants.load(Ordering::Relaxed);
         match input {
-            ClientInput::Rich(rich) if mask & GRANT_GAMEPAD != 0 => self.on_rich(rich),
+            ClientInput::Rich(rich) if mask & GRANT_GAMEPAD != 0 && self.desk => self.on_rich(rich),
             ClientInput::PadIdentity(id) if mask & GRANT_GAMEPAD != 0 => {
                 self.pads.set_identity(&id)
             }
@@ -1672,8 +1739,11 @@ impl InputLoop {
         self.pads.apply_rich(rich);
     }
 
+    /// A button or axis move drops while the pads rest off the console. Arrivals and removals
+    /// pass then too: they move nothing.
     fn on_event(&mut self, ev: InputEvent) {
         match ev.kind {
+            InputKind::GamepadButton | InputKind::GamepadAxis if !self.desk => {}
             InputKind::GamepadButton | InputKind::GamepadAxis => {
                 // Bad index / unknown axis: nothing to apply, and the tick still runs: the
                 // DualSense GET_REPORT handshake is answered there.
@@ -1700,7 +1770,8 @@ impl InputLoop {
     }
 
     /// A pad's whole state. The uplink counts it as it arrived; it holds off the suspend veto
-    /// only when it moves the pad ([`WirePads::changes`]).
+    /// only when it moves the pad ([`WirePads::changes`]). While the pads rest off the console
+    /// it is counted and dropped.
     fn on_snapshot(&mut self, ev: &InputEvent) {
         let Some(snap) = punktfunk_core::input::GamepadSnapshot::from_event(ev) else {
             return;
@@ -1715,6 +1786,9 @@ impl InputLoop {
                  that never arrived. lost near silence_ms / 100 = the path dropped them; 0 = the \
                  client sent none"
             );
+        }
+        if !self.desk {
+            return;
         }
         if self.wire.changes(&snap) {
             crate::sleep_inhibit::note_input();
@@ -1794,10 +1868,12 @@ impl InputLoop {
     /// Every tick (≤1 ms Steam Controller, ≤4 ms else, at once on a pad's wake, after every item
     /// off Linux): games block on EVIOCSFF and HID GET_REPORT. Rumble is 0xCA; rich HID-out is 0xCD, and a feature
     /// report goes to the control task for a client that reads them there.
+    /// While the pads rest off the console the backends pump and nothing goes out.
     fn pump_feedback(&mut self) {
         let (conn, rumble) = (&self.conn, &mut self.rumble);
         let (pad_tx, pad_writes) = (&self.pad_tx, self.pad_writes);
         self.pads.pump(
+            self.desk,
             |pad, low, high, lt, rt| {
                 conn.send_datagram(rumble.on_level(pad, (low, high, lt, rt)));
             },
@@ -1962,6 +2038,7 @@ pub(super) fn input_thread(
         posts_seen: [0; MAX_WIRE_PADS],
         rumble_seen: None,
         out_seen: None,
+        desk: true,
         #[cfg(target_os = "linux")]
         pad_wake: PadWakeup::default(),
     };
@@ -1970,6 +2047,7 @@ pub(super) fn input_thread(
     // Where pads wake the thread, a burst of input runs one tick per interval, not one per item.
     let mut ticked = std::time::Instant::now();
     while !stop.load(Ordering::SeqCst) {
+        lp.on_desk();
         lp.on_grants();
         lp.on_shared();
         lp.resync_feed();

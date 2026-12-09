@@ -10,7 +10,7 @@
 
 use pf_driver_proto::switch::{self as wire, STICK_CENTER, STICK_RANGE};
 use punktfunk_core::input::{gamepad as gs, GamepadFrame};
-use punktfunk_core::quic::RichInput;
+use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_OUTPUT};
 
 pub const SWITCH_VENDOR: u32 = 0x057E; // Nintendo Co., Ltd
 pub const SWITCH_PRODUCT: u32 = 0x2009; // Pro Controller
@@ -326,16 +326,66 @@ pub enum SwitchOutput {
     Rumble((u16, u16)),
 }
 
-pub fn parse_output(data: &[u8]) -> Option<SwitchOutput> {
+/// An output report written to a pad of `device_type`; rumble decodes as [`decode_rumble`].
+pub fn parse_output(data: &[u8], device_type: u8) -> Option<SwitchOutput> {
     match *data.first()? {
         0x80 => Some(SwitchOutput::UsbCmd(*data.get(1)?)),
         0x01 if data.len() >= 11 => Some(SwitchOutput::Subcmd {
             id: data[10],
             args: data.get(11..).map(|s| s.to_vec()).unwrap_or_default(),
-            rumble: decode_rumble(&data[2..10]),
+            rumble: decode_rumble(&data[2..10], device_type),
         }),
-        0x10 if data.len() >= 10 => Some(SwitchOutput::Rumble(decode_rumble(&data[2..10]))),
+        0x10 if data.len() >= 10 => Some(SwitchOutput::Rumble(decode_rumble(
+            &data[2..10],
+            device_type,
+        ))),
         _ => None,
+    }
+}
+
+/// The 8 rumble bytes of an output report that [`parse_output`] reads rumble from.
+fn rumble_bytes(data: &[u8]) -> Option<&[u8]> {
+    match *data.first()? {
+        0x01 if data.len() >= 11 => Some(&data[2..10]),
+        0x10 if data.len() >= 10 => Some(&data[2..10]),
+        _ => None,
+    }
+}
+
+/// Length of the `0x10` report [`HdRumble`] forwards: id, packet number, 4 bytes per side.
+const HD_RUMBLE_LEN: usize = 10;
+
+/// A Pro Controller's rumble as its own `0x10` report, for a client that plays it on a Pro
+/// Controller: both bands at the game's frequencies, each side on its own. Only rumble leaves
+/// the host; subcommands stay. A silence goes out once, since only a playing rumble needs
+/// refreshing.
+#[derive(Default)]
+pub struct HdRumble {
+    /// The last forwarded report played something.
+    playing: bool,
+}
+
+impl HdRumble {
+    /// The `HidRaw` for output report `data` on `pad`, or `None` when it carries no rumble or
+    /// repeats a silence.
+    pub fn forward(&mut self, pad: u8, data: &[u8]) -> Option<HidOutput> {
+        let bytes = rumble_bytes(data)?;
+        let silent = bytes
+            .chunks(4)
+            .all(|side| high_index(side) == 0 && low_index(side) == 0);
+        let was_playing = std::mem::replace(&mut self.playing, !silent);
+        if silent && !was_playing {
+            return None;
+        }
+        let mut report = Vec::with_capacity(HD_RUMBLE_LEN);
+        // SDL numbers the packets itself, so byte 1 goes out zero.
+        report.extend_from_slice(&[0x10, 0]);
+        report.extend_from_slice(bytes);
+        Some(HidOutput::HidRaw {
+            pad,
+            kind: HID_RAW_OUTPUT,
+            data: report,
+        })
     }
 }
 
@@ -356,24 +406,41 @@ const RUMBLE_AMPS: [u16; 101] = [
     1003,
 ];
 
-/// Invert one side, taking the louder band. High band: the even bits of byte 1 are the table
-/// index × 2 (freq is bit 0 only). Low band: byte 3 is `0x40` + index / 2, byte 2's top bit the
-/// odd step. SDL writes a Joy-Con's one motor into a single band, so reading one band loses it.
-fn side_amplitude(side: &[u8]) -> u16 {
-    let high = (side[1] & 0xFE) / 2;
-    let low = side[3].saturating_sub(0x40).saturating_mul(2) | (side[2] >> 7);
-    let idx = high.max(low) as usize;
-    let amp = RUMBLE_AMPS[idx.min(RUMBLE_AMPS.len() - 1)] as u32;
-    // Driver: amp = magnitude * 1003 / 65535 — invert, saturating at full scale.
+/// One side's high-band amplitude index: the even bits of byte 1 are the index × 2 (bit 0 is
+/// the frequency's 9th bit).
+fn high_index(side: &[u8]) -> u8 {
+    (side[1] & 0xFE) / 2
+}
+
+/// One side's low-band amplitude index: byte 3 is `0x40` + index / 2, byte 2's top bit the odd
+/// step.
+fn low_index(side: &[u8]) -> u8 {
+    side[3].saturating_sub(0x40).saturating_mul(2) | (side[2] >> 7)
+}
+
+/// An amplitude index as a motor level. The driver plays magnitude × 1003 / 65535; this inverts
+/// it, saturating at full scale.
+fn level(idx: u8) -> u16 {
+    let amp = RUMBLE_AMPS[(idx as usize).min(RUMBLE_AMPS.len() - 1)] as u32;
     ((amp * 65535) / 1003).min(65535) as u16
 }
 
-/// 8 rumble bytes → (low, high). Left = strong/low, right = weak/high (`joycon_play_effect`).
-pub fn decode_rumble(bytes: &[u8]) -> (u16, u16) {
+/// 8 rumble bytes → (low, high) for a pad of `device_type`. Writers use two layouts on a Pro.
+/// `hid-nintendo` puts the strong motor on the left side and the weak one on the right, each in
+/// both bands. SDL sends one side twice, the strong level in the low band and the weak one in
+/// the high band. A Pro's identical sides therefore read by band, different sides by side, each
+/// taking its louder band. A Joy-Con half plays one side, so it always reads by side: an
+/// emulator gives a half both bands.
+pub fn decode_rumble(bytes: &[u8], device_type: u8) -> (u16, u16) {
     if bytes.len() < 8 {
         return (0, 0);
     }
-    (side_amplitude(&bytes[..4]), side_amplitude(&bytes[4..8]))
+    let (left, right) = (&bytes[..4], &bytes[4..8]);
+    if left == right && Half::of(device_type).is_none() {
+        return (level(low_index(left)), level(high_index(left)));
+    }
+    let louder = |side: &[u8]| level(high_index(side).max(low_index(side)));
+    (louder(left), louder(right))
 }
 
 /// `(flash << 4) | on` → wire bits. A flashing LED counts as on.
@@ -384,6 +451,7 @@ pub fn player_leds_bits(arg: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_driver_proto::gamepad::DEVTYPE_SWITCH_PRO as PRO;
 
     /// Wire south/east/west/north → Switch B/A/Y/X (`JC_BTN_*` for the rest).
     #[test]
@@ -440,31 +508,86 @@ mod tests {
     fn rumble_decode() {
         // Neutral per the driver's tables: freq defaults + amp 0.
         let neutral = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
-        assert_eq!(decode_rumble(&neutral), (0, 0));
+        assert_eq!(decode_rumble(&neutral, PRO), (0, 0));
         // Max amp (0xC8 → index 100 → 1003 → 65535) on the LEFT only → (low=full, high=0).
         let left_max = [0x00, 0xC8, 0x40, 0x72, 0x00, 0x01, 0x40, 0x40];
-        assert_eq!(decode_rumble(&left_max), (65535, 0));
+        assert_eq!(decode_rumble(&left_max, PRO), (65535, 0));
         // Mid-table on the right: amp_high 0x20 → index 16 → 117 → 117*65535/1003 = 7644.
         let right_mid = [0x00, 0x01, 0x40, 0x40, 0x00, 0x20, 0x48, 0x40];
-        assert_eq!(decode_rumble(&right_mid), (0, 7644));
+        assert_eq!(decode_rumble(&right_mid, PRO), (0, 7644));
         // The freq bit riding data[1] bit0 must not disturb the amplitude index.
         let with_freq_bit = [0x00, 0x21, 0x48, 0x40, 0x00, 0x01, 0x40, 0x40];
-        assert_eq!(decode_rumble(&with_freq_bit).0, 7644);
+        assert_eq!(decode_rumble(&with_freq_bit, PRO).0, 7644);
         // Short slice → silence, not a panic.
-        assert_eq!(decode_rumble(&[0x10; 4]), (0, 0));
+        assert_eq!(decode_rumble(&[0x10; 4], PRO), (0, 0));
+    }
+
+    /// SDL's classic rumble: one side twice, strong in the low band, weak in the high band.
+    /// A strong-only rumble must not light the weak motor.
+    #[test]
+    fn sdl_rumble_reads_by_band() {
+        let strong = [0x74, 0x00, 0x3D, 0x72, 0x74, 0x00, 0x3D, 0x72];
+        assert_eq!(decode_rumble(&strong, PRO), (65535, 0));
+        let weak = [0x74, 0xC8, 0x3D, 0x40, 0x74, 0xC8, 0x3D, 0x40];
+        assert_eq!(decode_rumble(&weak, PRO), (0, 65535));
+        // hid-nintendo at equal strengths sends equal sides, both bands: both motors.
+        let even = [0x00, 0xC9, 0x40, 0x72, 0x00, 0xC9, 0x40, 0x72];
+        assert_eq!(decode_rumble(&even, PRO), (65535, 65535));
+    }
+
+    /// Rumble leaves as a `0x10` report from either rumble-carrying id; a silence goes out once.
+    #[test]
+    fn hd_rumble_forwards_rumble_only() {
+        let tick = [0x00, 0x51, 0x40, 0x40, 0x00, 0x51, 0x40, 0x40];
+        let neutral = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
+        let report = |id: u8, rumble: &[u8]| {
+            let mut r = vec![id, 0x07];
+            r.extend_from_slice(rumble);
+            r.extend_from_slice(&[0x30, 0x01]); // subcommand 0x30 (player lights) on an 0x01
+            r
+        };
+        let raw = |rumble: &[u8]| {
+            let mut data = vec![0x10, 0];
+            data.extend_from_slice(rumble);
+            Some(HidOutput::HidRaw {
+                pad: 3,
+                kind: HID_RAW_OUTPUT,
+                data,
+            })
+        };
+        let mut hd = HdRumble::default();
+        assert_eq!(
+            hd.forward(3, &report(0x01, &neutral)),
+            None,
+            "nothing played yet"
+        );
+        assert_eq!(hd.forward(3, &report(0x10, &tick)), raw(&tick));
+        assert_eq!(
+            hd.forward(3, &report(0x01, &tick)),
+            raw(&tick),
+            "a refresh passes"
+        );
+        assert_eq!(hd.forward(3, &report(0x10, &neutral)), raw(&neutral));
+        assert_eq!(
+            hd.forward(3, &report(0x10, &neutral)),
+            None,
+            "a silence goes once"
+        );
+        assert_eq!(hd.forward(3, &[0x80, 0x02]), None);
+        assert_eq!(hd.forward(3, &[0x10, 0, 0x00]), None, "a short report");
     }
 
     #[test]
     fn parse_output_shapes() {
         assert!(matches!(
-            parse_output(&[0x80, 0x02]),
+            parse_output(&[0x80, 0x02], PRO),
             Some(SwitchOutput::UsbCmd(0x02))
         ));
         let mut sub = vec![0x01, 0x05];
         sub.extend_from_slice(&[0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40]);
         sub.push(0x10);
         sub.extend_from_slice(&[0x3D, 0x60, 0x00, 0x00, 0x09]);
-        match parse_output(&sub) {
+        match parse_output(&sub, PRO) {
             Some(SwitchOutput::Subcmd { id, args, rumble }) => {
                 assert_eq!(id, 0x10);
                 assert_eq!(&args[..5], &[0x3D, 0x60, 0x00, 0x00, 0x09]);
@@ -475,11 +598,11 @@ mod tests {
         let mut rum = vec![0x10, 0x06];
         rum.extend_from_slice(&[0x00, 0xC8, 0x40, 0x72, 0x00, 0x01, 0x40, 0x40]);
         assert!(matches!(
-            parse_output(&rum),
+            parse_output(&rum, PRO),
             Some(SwitchOutput::Rumble((65535, 0)))
         ));
-        assert!(parse_output(&[0x21]).is_none());
-        assert!(parse_output(&[]).is_none());
+        assert!(parse_output(&[0x21], PRO).is_none());
+        assert!(parse_output(&[], PRO).is_none());
     }
 
     /// SDL rumbles a pair's left half on the low band only and its right half on the high band
@@ -488,12 +611,31 @@ mod tests {
     fn joycon_rumble_reads_either_band() {
         // Low band at index 100: byte 3 = 0x40 + 50, byte 2 = freq 0x3D with no odd step.
         let left = [0x74, 0x00, 0x3D, 0x72, 0x74, 0x00, 0x3D, 0x72];
-        assert_eq!(Half::Left.rumble(decode_rumble(&left)), 65535);
+        assert_eq!(
+            Half::Left.rumble(decode_rumble(&left, Half::Left.device_type())),
+            65535
+        );
         // Odd low-band step: index 17 → 123.
         let odd = [0x74, 0x00, 0xBD, 0x48, 0x74, 0x00, 0xBD, 0x48];
-        assert_eq!(decode_rumble(&odd).0, (123u32 * 65535 / 1003) as u16);
+        assert_eq!(
+            decode_rumble(&odd, Half::Left.device_type()).0,
+            (123u32 * 65535 / 1003) as u16
+        );
         let right = [0x74, 0xC8, 0x3D, 0x40, 0x74, 0xC8, 0x3D, 0x40];
-        assert_eq!(Half::Right.rumble(decode_rumble(&right)), 65535);
+        assert_eq!(
+            Half::Right.rumble(decode_rumble(&right, Half::Right.device_type())),
+            65535
+        );
+        // An emulator gives a half both bands on both sides: each half keeps the louder one.
+        let both = [0x74, 0x51, 0x3D, 0x40, 0x74, 0x51, 0x3D, 0x40];
+        assert_eq!(
+            Half::Left.rumble(decode_rumble(&both, Half::Left.device_type())),
+            level(40)
+        );
+        assert_eq!(
+            Half::Right.rumble(decode_rumble(&both, Half::Right.device_type())),
+            level(40)
+        );
     }
 
     /// Each half carries only its own controls. The paddles land on the rail buttons SDL reads as

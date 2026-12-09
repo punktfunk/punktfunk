@@ -132,6 +132,9 @@ pub mod rgb;
 pub mod ring;
 // In-stream shortcuts: the bindings, their engine and the reference rows.
 pub mod shortcuts;
+// A Switch Pro's rumble reports from the host, paced for SDL's effect call.
+#[cfg(portable)]
+pub mod switch_rumble;
 // DualSense voice-coil + speaker on the pad's 4-ch device (0xD1 plane): correlation, per-session renderer, tier-A registry the gamepad worker feeds.
 #[cfg(desktop)]
 pub mod pad_audio;

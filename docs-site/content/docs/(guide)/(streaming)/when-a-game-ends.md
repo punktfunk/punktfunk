@@ -12,8 +12,8 @@ host launched for the session, never one you started yourself.
 
 | Setting | Options (default first) |
 |---|---|
-| **When the game exits** | **End the session**: the client returns to its library · **Keep streaming** |
-| **When the session ends** | **Leave it running** · **Close it on Stop**: closing the client closes the game, a dropped connection doesn't · **Always close it**: a dropped connection closes it too, after the reconnect window |
+| **When the game exits** | **End the stream**: the client returns to its library · **Keep streaming** |
+| **When the stream ends** | **Leave it running** · **Close it on Stop**: closing the client closes the game, a dropped connection doesn't · **Always close it**: a dropped connection closes it too, after the reconnect window |
 | **When you launch another game** | **Leave it running** · **Close it first**: only this device's earlier launch |
 | **Reconnect window** | 300 s (10 s to 24 h). Reconnecting cancels it; **Home** shows the countdown and **End now**. |
 
@@ -37,7 +37,7 @@ exactly as long as its screen:
 | the host going to sleep | as a dropped connection, and the sleep counts against the window |
 
 With **Keep until released** the screen outlives every disconnect, Stop included, so the game keeps
-running; **When the session ends** can still close it. To leave a game running on a gamescope box,
+running; **When the stream ends** can still close it. To leave a game running on a gamescope box,
 keep its screen until released. On a desktop session (KWin, GNOME, Sway) the settings above apply
 as written.
 
@@ -46,7 +46,7 @@ Hooks can react to `game.running` and `game.exited`: see [Automation](/docs/auto
 ## At the desk
 
 A game started on the host's own screen with [Play on this device](/docs/play-on-this-device) has
-no session, so **When the game exits**, **When the session ends** and the **Reconnect window** don't
+no session, so **When the game exits**, **When the stream ends** and the **Reconnect window** don't
 act on it. It runs until it exits or someone ends it: see
 [Ending a game](/docs/game-library#ending-a-game).
 

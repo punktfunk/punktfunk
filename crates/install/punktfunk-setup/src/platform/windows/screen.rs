@@ -553,11 +553,11 @@ mod tests {
         };
         let s = screen_of(facts, Artifact::Host);
         let note = s.coexistence_note().unwrap();
-        assert!(note.contains("Sunshine detected"));
-        assert!(note.contains(":47991"));
+        assert!(note.contains("Sunshine was found"));
+        assert!(note.contains("port to 47991"));
         assert!(s
             .why(Field::Gamestream)
-            .contains("Sunshine holds the Moonlight ports"));
+            .contains("while Sunshine is running"));
         assert!(screen_of(fresh_facts(), Artifact::Host)
             .coexistence_note()
             .is_none());
@@ -572,9 +572,9 @@ mod tests {
         };
         let s = screen_of(facts, Artifact::Host);
         let note = s.coexistence_note().unwrap();
-        assert!(note.starts_with("Another streaming host detected"));
+        assert!(note.starts_with("Another streaming host was found"));
         assert!(s
             .why(Field::Gamestream)
-            .contains("Another streaming host holds the Moonlight ports"));
+            .contains("while another streaming host is running"));
     }
 }

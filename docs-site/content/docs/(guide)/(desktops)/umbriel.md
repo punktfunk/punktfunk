@@ -9,8 +9,9 @@ the host first: [Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fed
 
 ## What works
 
-- Each client gets its own virtual output at its size and refresh rate, with a name starting
-  `PF-`, created over Umbriel's IPC and removed when the client leaves. A resize mid-stream works.
+- Each client gets its own virtual output at its size and refresh rate, with a
+  [name your config can use](#output-name), created over Umbriel's IPC and removed when the
+  client leaves. A resize mid-stream works.
 - The host captures it straight from the compositor into the GPU encoder, with no copy. No chooser
   appears. A [real monitor](/docs/stream-a-monitor) streams the
   same way.
@@ -55,6 +56,22 @@ Use your bar's name in place of `default`. To scope the dock, set `enabled` the 
 `[dock]` and `[dock.monitor."DP-1"]`. See
 [Noctalia's bar settings](https://docs.noctalia.dev/noctalia/bar/).
 
+## Configure the streamed output [#output-name]
+
+An `[output.<name>]` section in Umbriel's config applies to a streamed output by its name. A device
+with its own display identity streams on `PF-1`, `PF-2` and so on, the same name on every connect:
+set [Remember display settings](/docs/virtual-displays#remember-display-settings) to
+**Per device**. A Moonlight device, and every device under **Shared**, streams on `PF-0`.
+
+```toml
+[output.PF-0]
+scale = 1.5
+```
+
+`umbriel outputs` lists the name while a device streams. A device whose name is in use already,
+such as a second shared device at once, gets a `PF-<number>-<number>` name that changes on every
+connect.
+
 ## host.env
 
 Nothing is required: the host finds Umbriel on every connect, so you don't export
@@ -90,8 +107,8 @@ lingering so the host starts at boot: `sudo loginctl enable-linger "$USER"`.
   through a screen cast: see [below](#no-direct-capture).
 - SDR only. HDR on Linux needs [gamescope](/docs/gamescope#hdr-on-gamescope) or
   [Hyprland](/docs/hyprland) — see [HDR](/docs/hdr#other-linux-desktops).
-- No per-device scale: the streamed output is always at scale 1, and **Scale its screen at**
-  doesn't apply.
+- No per-device scale from the host: **Scale its screen at** doesn't apply. Set a scale in the
+  output's [config section](#output-name).
 - Saving an output change in Umbriel's config turns your monitors back on mid-stream: see
   [below](#config-save).
 

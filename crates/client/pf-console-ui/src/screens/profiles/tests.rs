@@ -110,7 +110,7 @@ fn a_pick_continues_the_waiting_connect_remembered_only_when_asked() {
         let intent = ConnectIntent::to_host(&h, None);
         let ask = intent.ask.clone().expect("a paired card asks");
         let mut s = ProfilesScreen::before(intent, ask, listed(), Some("Kid".into()), None);
-        assert_eq!(s.line().as_deref(), Some("Kid is gone from this host."));
+        assert_eq!(s.line().as_deref(), Some("Kid is no longer on this host."));
         if remember {
             s.focus = Focus::Remember;
             let fx = press(&mut s, MenuEvent::Confirm, &[]);

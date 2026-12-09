@@ -887,8 +887,8 @@ impl ControlTask {
         }
     }
 
-    /// A grant change. Clearing `clip_enabled` only stops host→client: the selection this
-    /// device installed stays on the host clipboard until `SetEnabled(false)` drops it.
+    /// A grant change. Without CLIPBOARD the device's selection leaves the host clipboard; every
+    /// clipboard gate reads the live grant itself (`pf_clipboard::sync_permitted`).
     async fn on_access(&mut self, update: Option<punktfunk_core::quic::AccessUpdate>) -> Step {
         let Some(u) = update else {
             self.closed.access = true;
@@ -900,14 +900,13 @@ impl ControlTask {
         self.send(&u).await
     }
 
-    /// A host clipboard offer, forwarded only while sync is on: a race with a just-received
-    /// disable would leak a stale offer.
+    /// A host clipboard offer, forwarded only while sync is permitted, read at send time.
     async fn on_host_clip_offer(&mut self, offer: Option<ClipOffer>) -> Step {
         let Some(offer) = offer else {
             self.closed.clip_offer = true;
             return Ok(());
         };
-        if self.task.clip_enabled.load(Ordering::SeqCst) {
+        if pf_clipboard::sync_permitted(&self.task.session_grants, &self.task.clip_enabled) {
             self.send(&offer).await?;
         }
         Ok(())
@@ -1038,12 +1037,6 @@ fn resolve_clip_control(
     }
 }
 
-/// LIVE CLIPBOARD grant ANDed with the last resolved sync state. Both are
-/// read at offer time so a mid-session revoke closes this direction too.
-fn clip_offer_permitted(grants: u32, clip_enabled: bool) -> bool {
-    grants & punktfunk_core::quic::GRANT_CLIPBOARD != 0 && clip_enabled
-}
-
 /// An edge off the control stream joins the datagram plane's queue: the same grant gate
 /// and count, and a press drops when the input thread is behind. A release and a typed
 /// character wait up to [`MUST_ARRIVE_WAIT`] for room: a lost release holds the key down,
@@ -1094,7 +1087,8 @@ async fn offer_edge(
 /// wait for room outlasts both. Longer, and the session is gone anyway.
 const MUST_ARRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Fire the stream loop's capture poke, so a recovery ask goes out this tick, not the next.
+/// Fire the stream loop's capture poke, so a recovery ask ends the tick's wait, unless a tick
+/// carried an ask less than a poke window ago (`send_pacing::ASK_EVERY`).
 fn poke_capture(poke: &super::wiring::ArrivalPoke) {
     let poke = poke.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(poke) = poke {
@@ -1222,7 +1216,7 @@ pub(crate) mod tests {
     use punktfunk_core::quic::{
         CLIP_FLAG_FILES, CLIP_POLICY_FILES, CLIP_POLICY_TEXT, CLIP_REASON_BACKEND_UNAVAILABLE,
         CLIP_REASON_NOT_PERMITTED, CLIP_REASON_NO_FILES, CLIP_REASON_OK,
-        CLIP_REASON_POLICY_DISABLED, GRANT_ALL, GRANT_CLIPBOARD,
+        CLIP_REASON_POLICY_DISABLED,
     };
 
     /// A probe into a 1 GbE port is served at 900 Mbit/s at most; unknown ports bound nothing.
@@ -1806,17 +1800,6 @@ pub(crate) mod tests {
             resolve_clip_control(Some(both), true, true, ON),
             (true, both, CLIP_REASON_OK)
         );
-    }
-
-    #[test]
-    fn clip_offer_needs_the_live_grant() {
-        assert!(clip_offer_permitted(GRANT_ALL, true));
-
-        assert!(!clip_offer_permitted(GRANT_ALL & !GRANT_CLIPBOARD, true));
-        assert!(!clip_offer_permitted(0, true));
-
-        assert!(!clip_offer_permitted(GRANT_ALL & !GRANT_CLIPBOARD, false));
-        assert!(!clip_offer_permitted(GRANT_ALL, false));
     }
 
     /// The bring-up exemption is bounded twice: the step has to be short, and

@@ -5,8 +5,9 @@
 //! No SDL type, so the table tests below run on the Mac and pin every row.
 
 use super::ds5::Ds5Feedback;
+use crate::switch_rumble;
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::quic::HidOutput;
+use punktfunk_core::quic::{HidOutput, HID_RAW_OUTPUT};
 
 /// `audio_caps` bit0: the pad renders the host's haptics audio through its coils.
 const CAP_HAPTICS: u8 = 0x01;
@@ -56,6 +57,9 @@ pub(super) struct HidTarget {
     pub(super) audio_caps: u8,
     /// A raw Steam Controller capture is open.
     pub(super) sc2: bool,
+    /// A Switch Pro Controller that plays the host's rumble reports: rumble is on, and SDL
+    /// has not refused one.
+    pub(super) switch_hd: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub(super) enum HidPlan {
     PlayerLeds(u8),
     /// A raw report for the Steam Controller capture.
     Raw { kind: u8, data: Vec<u8> },
+    /// A Switch rumble report, for a [`switch_rumble::Pacer`].
+    SwitchRumble([u8; switch_rumble::REPORT_LEN]),
     /// This pad has nowhere to put it.
     Ignore,
 }
@@ -93,6 +99,13 @@ pub(super) fn hid_plan(hid: HidOutput, t: HidTarget) -> HidPlan {
             HidPlan::Effect(Ds5Feedback::audio_ctl_packet(flags, &raw))
         }
         HidOutput::HidRaw { kind, data, .. } if t.sc2 => HidPlan::Raw { kind, data },
+        HidOutput::HidRaw {
+            kind: HID_RAW_OUTPUT,
+            data,
+            ..
+        } if t.switch_hd => {
+            switch_rumble::report(&data).map_or(HidPlan::Ignore, HidPlan::SwitchRumble)
+        }
         HidOutput::HidRaw { .. }
         | HidOutput::Trigger { .. }
         | HidOutput::TrackpadHaptic { .. }
@@ -111,11 +124,13 @@ mod tests {
         dualsense: true,
         audio_caps: 0,
         sc2: false,
+        switch_hd: false,
     };
     const XBOX: HidTarget = HidTarget {
         dualsense: false,
         audio_caps: 0,
         sc2: false,
+        switch_hd: false,
     };
 
     #[test]
@@ -263,6 +278,31 @@ mod tests {
             }
         );
         assert_eq!(hid_plan(raw(), XBOX), Ignore);
+    }
+
+    /// A Switch rumble report plays only on a Switch Pro that takes it; anything else of that
+    /// kind is dropped.
+    #[test]
+    fn switch_rumble_reports_need_a_switch_pro() {
+        let raw = |kind: u8, data: &[u8]| HidOutput::HidRaw {
+            pad: 0,
+            kind,
+            data: data.to_vec(),
+        };
+        let pro = HidTarget {
+            switch_hd: true,
+            ..XBOX
+        };
+        let tick = [0x10, 0, 0, 0x51, 0x40, 0x40, 0, 0x51, 0x40, 0x40];
+        assert_eq!(hid_plan(raw(0, &tick), pro), SwitchRumble(tick));
+        assert_eq!(hid_plan(raw(0, &tick), XBOX), Ignore);
+        assert_eq!(hid_plan(raw(1, &tick), pro), Ignore, "a feature report");
+        assert_eq!(hid_plan(raw(0, &tick[..9]), pro), Ignore, "short");
+        let neutral = switch_rumble::NEUTRAL;
+        assert_eq!(hid_plan(raw(0, &neutral), pro), SwitchRumble(neutral));
+        let mut subcmd = tick;
+        subcmd[0] = 0x01;
+        assert_eq!(hid_plan(raw(0, &subcmd), pro), Ignore);
     }
 
     /// The tag is allocated on the wire, and no client renders it.

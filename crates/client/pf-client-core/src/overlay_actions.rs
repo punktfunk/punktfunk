@@ -818,7 +818,7 @@ mod tests {
                 GroupId::Empty
             ]
         );
-        assert_eq!((groups[0].title, groups[6].title), ("Session", "Empty"));
+        assert_eq!((groups[0].title, groups[6].title), ("Stream", "Empty"));
         let pad = &groups[1].entries[2];
         assert_eq!(
             (pad.id.as_str(), pad.note.as_str()),

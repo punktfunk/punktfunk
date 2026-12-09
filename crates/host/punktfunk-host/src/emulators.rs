@@ -36,13 +36,13 @@ pub(crate) mod exchange;
 /// session player's profile, and keeps what its own `apply` changed under [`state_dir`], so a
 /// seat's revert never touches another's bindings.
 pub fn open() -> hermir::Result<Hermir> {
-    open_in(None)
+    open_with(None, state_dir())
 }
 
-/// [`open`], with `account`'s profile folder as hermir's home on Windows: a seat account's copies
-/// rather than the session player's. Elsewhere `account` is never given. Windows fetches on
-/// this host's own token (`Fetch`).
-fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
+/// [`open`], keeping snapshots and the state lock in `state`, and with `account`'s profile folder
+/// as hermir's home on Windows: a seat account's copies rather than the session player's.
+/// Elsewhere `account` is never given. Windows fetches on this host's own token (`Fetch`).
+fn open_with(account: Option<&Path>, state: Option<PathBuf>) -> hermir::Result<Hermir> {
     #[cfg(not(windows))]
     let _ = account;
     Hermir::open(Options {
@@ -62,7 +62,7 @@ fn open_in(account: Option<&Path>) -> hermir::Result<Hermir> {
         } else {
             hermir::FlatpakInstallation::User
         },
-        state_dir: state_dir(),
+        state_dir: state,
         machine_prefix: machine_prefix(),
         machine_adopted: machine_adopted(),
         ..Options::default()
@@ -135,6 +135,73 @@ fn state_dir() -> Option<PathBuf> {
     cfg!(windows).then(|| pf_paths::config_dir().join("emulator-state"))
 }
 
+/// Where a launch's writes into the prefix keep their snapshots: a folder [`STORE_SID`] may
+/// write, under the SYSTEM-only [`state_dir`].
+#[cfg(windows)]
+fn store_state_dir() -> PathBuf {
+    pf_paths::config_dir().join("emulator-state").join("store")
+}
+
+/// Where a launch's writes outside the prefix keep their snapshots: the session player's own
+/// local app data. `None` with nobody signed in.
+#[cfg(windows)]
+fn player_state_dir() -> Option<PathBuf> {
+    session_home().map(|home| home.join(r"AppData\Local\punktfunk\emulator-state"))
+}
+
+/// Whether a copy whose config root is `root` lies in `prefix`, compared by its spelling with
+/// case and a `\\?\` prefix folded. A `..` or a junction in the root can only pick the
+/// prefix's smaller set. A copy with no root writes nothing.
+fn inside(root: Option<&Path>, prefix: &Path) -> bool {
+    let fold = |p: &Path| {
+        PathBuf::from(
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_lowercase(),
+        )
+    };
+    root.is_none_or(|r| fold(r).starts_with(fold(prefix)))
+}
+
+/// [`inside`] the prefix; always on POSIX, where every root is this user's own.
+fn in_prefix(root: Option<&Path>) -> bool {
+    cfg!(not(windows)) || inside(root, &prefix())
+}
+
+/// `run`, which writes a copy's files by path, as [`as_store`] for a copy [`in_prefix`] and as
+/// `as_player` for any other.
+fn as_writer<T>(
+    in_prefix: bool,
+    what: &str,
+    run: impl FnOnce() -> hermir::Result<T>,
+) -> hermir::Result<T> {
+    #[cfg(windows)]
+    if !in_prefix {
+        return as_player(what, run);
+    }
+    let _ = in_prefix;
+    as_store(what, run)
+}
+
+/// hermir for a launch's writes on copies [`in_prefix`] or not: on Windows each kind keeps its
+/// snapshots where only its own writer's set reaches. A manifest there makes a revert write
+/// only where that revert's set already writes. `None` for a copy outside the prefix with
+/// nobody signed in.
+fn launch_hermir(in_prefix: bool) -> hermir::Result<Option<Hermir>> {
+    #[cfg(windows)]
+    return match in_prefix {
+        true => open_with(None, Some(store_state_dir())).map(Some),
+        false => player_state_dir()
+            .map(|state| open_with(None, Some(state)))
+            .transpose(),
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = in_prefix;
+        open().map(Some)
+    }
+}
+
 /// The profile folder of the player signed in to this host's session, as the machine records it
 /// ([`crate::windows::theme::session_profile`]); `None` with nobody signed in, or on a host that
 /// isn't SYSTEM.
@@ -144,8 +211,9 @@ fn session_home() -> Option<PathBuf> {
 }
 
 /// Runs an emulator's own installer (RPCS3's firmware, a `.pkg`) as the player signed in to the
-/// host's session. Every player can write the emulator's folder, so SYSTEM never starts what is
-/// in it. The exit code is all that comes back.
+/// host's session, also from a writer's restricted thread. Every player can write the
+/// emulator's folder, so SYSTEM never starts what is in it. The exit code is all that comes
+/// back.
 #[cfg(windows)]
 struct AsPlayer;
 
@@ -159,11 +227,16 @@ impl hermir::Runner for AsPlayer {
             .map(crate::library::win_quote)
             .collect::<Vec<_>>()
             .join(" ");
-        let code = crate::interactive::run_hidden_as_current_session_user(&cmdline, LIMIT)
-            .map_err(|e| hermir::Error::Place {
-                what: program.into(),
-                why: format!("{e:#}"),
-            })?;
+        // Starting a process as the player takes privileges a restricted writer's thread has
+        // dropped, so the start alone runs on the host's own token.
+        let code = crate::interactive::as_host(|| {
+            crate::interactive::run_hidden_as_current_session_user(&cmdline, LIMIT)
+        })
+        .and_then(|started| started)
+        .map_err(|e| hermir::Error::Place {
+            what: program.into(),
+            why: format!("{e:#}"),
+        })?;
         Ok(hermir::Output {
             ok: code == 0,
             stdout: String::new(),
@@ -179,6 +252,10 @@ impl hermir::Runner for AsPlayer {
 /// `BUILTIN\Users`.
 #[cfg(windows)]
 const USERS: &str = "S-1-5-32-545";
+
+/// `NT AUTHORITY\Authenticated Users`.
+#[cfg(windows)]
+const AUTHENTICATED_USERS: &str = "S-1-5-11";
 
 /// The service SID of `NT SERVICE\PunktfunkEmulators`: S-1-5-80, then the SHA-1 of the
 /// upper-case name in UTF-16LE as five little-endian words. No service runs under it. Only a
@@ -205,7 +282,6 @@ fn as_store<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::R
 /// drive's root that every signed-in account may write.
 #[cfg(windows)]
 fn as_player<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::Result<T> {
-    const AUTHENTICATED_USERS: &str = "S-1-5-11";
     let player = crate::windows::theme::session_sid();
     let mut sids = vec![USERS, AUTHENTICATED_USERS, STORE_SID];
     sids.extend(player.as_deref());
@@ -224,17 +300,22 @@ fn restricted<T>(
     crate::interactive::as_restricted(sids, run).map_err(|e| place(what, format!("{e:#}")))?
 }
 
-/// The prefix grants [`STORE_SID`] Modify, inherited by everything in it. icacls sets the
-/// prefix's ACE before it walks the files under it, so a walk that ran to its end leaves
-/// `.store-granted`. A walk that a host exit cut short leaves no mark and runs again. A file in
-/// `app` that a player closed to SYSTEM keeps its own ACL, and that only warns. Once both hold
-/// this is one descriptor read and one stat.
+/// The prefix and [`store_state_dir`] grant [`STORE_SID`] Modify, inherited by everything in
+/// them.
 #[cfg(windows)]
 fn grant_store() {
+    grant_store_on(&prefix());
+    grant_store_on(&store_state_dir());
+}
+
+/// `dir` grants [`STORE_SID`] Modify, inherited by everything in it
+/// (`registry_ace::grant_folder`). Windows writes the folder's ACE, then carries it down to the
+/// files under it, so a grant that ran to its end leaves `.store-granted`. One that a host exit
+/// cut short leaves no mark and runs again. A file in `app` that a player closed to SYSTEM keeps
+/// its own ACL, and that only warns. Once both hold this is one descriptor read and one stat.
+#[cfg(windows)]
+fn grant_store_on(dir: &Path) {
     use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
-    /// `(M)` as icacls writes it.
-    const MODIFY: u32 = 0x0013_01BF;
-    let dir = prefix();
     let done = dir.join(".store-granted");
     let held = || {
         crate::windows::registry_ace::rights(&dir.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
@@ -243,22 +324,27 @@ fn grant_store() {
     if held() && done.is_file() {
         return;
     }
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        return tracing::warn!(%error, "emulator prefix not created");
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        return tracing::warn!(%error, dir = %dir.display(), "emulator store folder not created");
     }
-    let grant = format!("*{STORE_SID}:(OI)(CI)M");
-    let walk = std::process::Command::new(pf_paths::system32("icacls.exe"))
-        .arg(&dir)
-        .args(["/grant", &grant, "/C", "/Q"])
-        .output();
-    if let Ok(Err(error)) = walk.as_ref().map(|_| std::fs::write(&done, b"")) {
-        tracing::warn!(%error, "emulator prefix grant mark not written");
-    }
-    if !walk.is_ok_and(|out| out.status.success()) {
-        let landed = held();
-        tracing::warn!(dir = %dir.display(), landed, "emulator prefix grant did not finish");
+    let walk =
+        crate::windows::registry_ace::grant_folder(&dir.to_string_lossy(), STORE_SID, MODIFY);
+    match walk {
+        Ok(()) => {
+            if let Err(error) = std::fs::write(&done, b"") {
+                tracing::warn!(%error, "emulator store grant mark not written");
+            }
+        }
+        Err(error) => {
+            let landed = held();
+            tracing::warn!(error = %format!("{error:#}"), dir = %dir.display(), landed, "emulator store grant did not finish");
+        }
     }
 }
+
+/// Modify (`(M)`): read, write, execute and delete.
+#[cfg(windows)]
+const MODIFY: u32 = 0x0013_01BF;
 
 /// hermir's HTTP on this host's own token ([`crate::interactive::as_host`]): a thread
 /// [`as_store`] restricted can't check TLS against the machine's trust store. A download lands
@@ -614,8 +700,8 @@ pub fn cores_dir() -> hermir::Result<Option<PathBuf>> {
 }
 
 /// A libretro core from the buildbot into the cores folder of the RetroArch hermir writes to,
-/// the first it lists, managed first; `progress` hears its download. A folder in the prefix is
-/// written as [`as_store`] lets it, any other as `as_player` does.
+/// the first it lists, managed first; `progress` hears its download. Written as [`as_writer`]
+/// picks for that copy; with no copy, as the store.
 pub fn install_core(
     core: &str,
     progress: &dyn hermir::progress::Progress,
@@ -623,16 +709,12 @@ pub fn install_core(
     let h = open()?;
     let what = format!("core {core}");
     #[cfg(windows)]
-    {
-        let first = h.emulator("retroarch")?.copies()?.into_iter().next();
-        if !first
-            .and_then(|copy| copy.config_root)
-            .is_some_and(|root| root.starts_with(prefix()))
-        {
-            return as_player(&what, || h.install_core(core, progress));
-        }
-    }
-    as_store(&what, || h.install_core(core, progress))
+    let root = (h.emulator("retroarch")?.copies()?.into_iter().next()).and_then(|c| c.config_root);
+    #[cfg(not(windows))]
+    let root: Option<PathBuf> = None;
+    as_writer(in_prefix(root.as_deref()), &what, || {
+        h.install_core(core, progress)
+    })
 }
 
 /// Whether RetroArch's cores folder `dir` already holds `core`, under the name hermir gives it.
@@ -1358,27 +1440,100 @@ fn bindings() -> std::sync::MutexGuard<'static, Bindings> {
 /// prepare already put this one's back and wrote its own. Forced: an emulator rewrites its config
 /// on exit, and that is no edit of the player's. Nothing outstanding is a quiet no-op.
 pub fn revert_players(held: Option<u64>) {
-    let Ok(h) = open() else { return };
     let mut out = bindings();
     if !out.reverts_for(held) {
         return;
     }
-    revert_with(&h);
+    revert_with();
     out.owner = None;
 }
 
-fn revert_with(h: &Hermir) {
-    let reverted = match h.revert_all(true) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "player bindings not reverted");
-            return;
-        }
+/// Reverts what launches wrote, each kind of copy as its own writer ([`launch_hermir`],
+/// [`as_writer`]). An outside copy's revert with nobody signed in waits for the next launch.
+fn revert_with() {
+    #[cfg(windows)]
+    drain_shared_snapshots();
+    let kinds: &[bool] = if cfg!(windows) {
+        &[true, false]
+    } else {
+        &[true]
     };
-    for (id, steps) in reverted {
-        for s in steps {
-            tracing::info!(emulator = %id, target = %s.target.display(), outcome = ?s.outcome, note = s.note.as_deref().unwrap_or(""), "player bindings reverted");
+    for &store in kinds {
+        let h = match launch_hermir(store) {
+            Ok(Some(h)) => h,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(error = %e, "player bindings not reverted");
+                continue;
+            }
+        };
+        let reverted = match as_writer(store, "bindings", || h.revert_all(true)) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "player bindings not reverted");
+                continue;
+            }
+        };
+        for (id, steps) in reverted {
+            for s in steps {
+                tracing::info!(emulator = %id, target = %s.target.display(), outcome = ?s.outcome, note = s.note.as_deref().unwrap_or(""), "player bindings reverted");
+            }
         }
+    }
+}
+
+/// Reverts the snapshots a host before the split writers left in the shared
+/// `emulator-state\.snapshots`. They move, as SYSTEM, into `legacy`, which grants a SID minted
+/// for this drain, and revert on a thread restricted to the player's set and that SID: no
+/// other thread can forge a manifest there. `legacy` goes once nothing is outstanding; until
+/// then each revert tries again.
+#[cfg(windows)]
+fn drain_shared_snapshots() {
+    let Some(state) = state_dir() else { return };
+    let (shared, legacy) = (state.join(".snapshots"), state.join("legacy"));
+    let moved = legacy.join(".snapshots");
+    if shared.is_dir() && !moved.exists() {
+        let made = std::fs::create_dir_all(&legacy).and_then(|()| std::fs::rename(&shared, &moved));
+        if let Err(error) = made {
+            return tracing::warn!(%error, "shared emulator snapshots not moved");
+        }
+    }
+    if !moved.is_dir() {
+        return;
+    }
+    // One SID a host run: drains run one at a time ([`revert_players`]), and a drain that
+    // keeps failing then adds one ACE a host start, not one a game.
+    let sid = format!("{STORE_SID}-{}-0-0", std::process::id());
+    let granted =
+        crate::windows::registry_ace::grant_folder(&legacy.to_string_lossy(), &sid, MODIFY);
+    if let Err(error) = granted {
+        let error = format!("{error:#}");
+        return tracing::warn!(%error, "shared emulator snapshots not reverted");
+    }
+    let player = crate::windows::theme::session_sid();
+    let mut sids = vec![USERS, AUTHENTICATED_USERS, STORE_SID, sid.as_str()];
+    sids.extend(player.as_deref());
+    let reverted = open_with(None, Some(legacy.clone()))
+        .and_then(|h| restricted("bindings", &sids, || h.revert_all(true)));
+    match reverted {
+        Ok(reverted) => {
+            for (id, steps) in reverted {
+                for s in steps {
+                    tracing::info!(emulator = %id, target = %s.target.display(), outcome = ?s.outcome, note = s.note.as_deref().unwrap_or(""), "player bindings reverted");
+                }
+            }
+        }
+        Err(error) => return tracing::warn!(%error, "shared emulator snapshots not reverted"),
+    }
+    let outstanding = std::fs::read_dir(&moved)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().join("manifest.json").is_file())
+        })
+        .unwrap_or(true);
+    if !outstanding && let Err(error) = std::fs::remove_dir_all(&legacy) {
+        tracing::warn!(%error, "drained emulator snapshots not removed");
     }
 }
 
@@ -1415,7 +1570,9 @@ pub fn prepare(
 /// [`prepare`], its bindings `owner`'s: the library id of the launch they are for. `held` gets
 /// the count that names them before anything is written. `pads` are the players': a session's
 /// seat as [`session_players`] does, the desk's as [`desk_patch`]; `None` writes no players.
-/// `session` is the rest of the launch's patch, written and reverted with the players.
+/// `session` is the rest of the launch's patch, written and reverted with the players. Each
+/// copy is written as [`as_writer`] picks for it; a copy outside the prefix with nobody signed
+/// in gets nothing.
 fn prepare_as(
     owner: Option<&str>,
     held: &mut Option<u64>,
@@ -1430,7 +1587,7 @@ fn prepare_as(
     // down with it) still has its bindings out; the next launch is the latest they go back.
     {
         let mut out = bindings();
-        revert_with(&h);
+        revert_with();
         *held = Some(out.prepared_for(owner));
     }
     let emulator = h.emulator(id)?;
@@ -1474,25 +1631,40 @@ fn prepare_as(
         connected: players.connected,
         ..session
     };
-    emulator
-        .copies()?
-        .iter()
-        .map(|copy| {
-            let mut prepared = emulator.prepare(copy, platform, &firmware)?;
-            let applied = emulator.apply(copy, &patch)?;
+    // Each copy's writes run as its own writer, with hermir keeping that writer's snapshots.
+    let mut writers: [Option<Option<Hermir>>; 2] = [None, None];
+    let mut out = Vec::new();
+    for copy in emulator.copies()? {
+        let store = in_prefix(copy.config_root.as_deref());
+        let writer = &mut writers[usize::from(store)];
+        if writer.is_none() {
+            *writer = Some(launch_hermir(store)?);
+        }
+        let Some(Some(writer)) = writer.as_ref() else {
+            tracing::warn!(emulator = %id, reason = "nobody signed in", "emulator bindings not written");
+            continue;
+        };
+        let e = writer.emulator(id)?;
+        let prepared = as_writer(store, id, || {
+            let mut prepared = e.prepare(&copy, platform, &firmware)?;
+            let applied = e.apply(&copy, &patch)?;
             for k in applied.knobs.iter().filter(|k| k.knob != "players") {
                 tracing::info!(emulator = %id, knob = %k.knob, support = ?k.support, note = k.note.as_deref().unwrap_or(""), "emulator setting for the launch");
             }
             prepared.steps.extend(applied.steps);
-            Ok((copy.exe.to_string(), prepared))
-        })
-        .collect()
+            Ok(prepared)
+        })?;
+        out.push((copy.exe.to_string(), prepared));
+    }
+    Ok(out)
 }
 
-/// The emulator opens what a plugin hands it as the session's player, and a plugin's state is
-/// the runner's alone. Each such file gets a read ACE on the file itself: that player's while
-/// it is the plugin's own, every account's while it is the host's copy of it
-/// ([`handover::Scratch`]). Any other file is left as it is.
+/// The emulator opens what a plugin hands it as the session's player, a writer's restricted
+/// thread reads it ([`as_writer`]), and a plugin's state is the runner's alone. Each such file
+/// gets read ACEs on the file itself: the player's and [`STORE_SID`]'s while it is the plugin's
+/// own, every account's while it is the host's copy of it ([`handover::Scratch`]). Any other
+/// file is left as it is. A thread any local user can steer holds `STORE_SID`, so it may read
+/// a plugin's add-on file; such a file holds game data, not a secret.
 #[cfg(windows)]
 fn let_player_read(files: &[PathBuf]) {
     let session = crate::windows::theme::session_sid();
@@ -1517,15 +1689,16 @@ fn let_player_read(files: &[PathBuf]) {
         };
         // A host copy holds game files and no secret, and an installer reads it as whoever is
         // signed in.
-        let sid = match copies.iter().any(|c| real.starts_with(c)) {
-            true => USERS,
-            false => match &session {
-                Some(sid) => sid.as_str(),
-                None => continue,
-            },
+        let sids: Vec<&str> = match copies.iter().any(|c| real.starts_with(c)) {
+            true => vec![USERS],
+            false => std::iter::once(STORE_SID)
+                .chain(session.as_deref())
+                .collect(),
         };
-        if let Err(error) = pf_paths_win::grant_read_inside(&real, &own, sid) {
-            tracing::warn!(file = %real.display(), %error, "plugin file not opened to the player");
+        for sid in sids {
+            if let Err(error) = pf_paths_win::grant_read_inside(&real, &own, sid) {
+                tracing::warn!(file = %real.display(), %error, "plugin file not opened to the player");
+            }
         }
     }
 }
@@ -1555,16 +1728,7 @@ fn on_best<T>(
     id: &str,
     f: impl FnOnce(&Hermir, &hermir::EmulatorHandle<'_>, &hermir::Install) -> hermir::Result<T>,
 ) -> hermir::Result<T> {
-    on_best_in(None, id, f)
-}
-
-/// [`on_best`] on `account`'s copies, as [`open_in`] reads them.
-fn on_best_in<T>(
-    account: Option<&Path>,
-    id: &str,
-    f: impl FnOnce(&Hermir, &hermir::EmulatorHandle<'_>, &hermir::Install) -> hermir::Result<T>,
-) -> hermir::Result<T> {
-    let h = open_in(account)?;
+    let h = open()?;
     let emulator = h.emulator(id)?;
     let install = emulator
         .best()?
@@ -1572,35 +1736,123 @@ fn on_best_in<T>(
     f(&h, &emulator, &install)
 }
 
-/// The save units of `platform` on the best copy; `game` is the game's folder. `account` as
-/// [`open_in`] reads it, for this and the three below.
+/// The folder of one save call, for the host's own files hermir keeps while it works: the state
+/// lock and backups, the file it imports, what it exports, and a plugin's game copy. On Windows
+/// only SYSTEM, Administrators and a SID minted for this call may write it. No account holds
+/// that SID; only the call's restricted thread does ([`on_saves`]).
+pub(crate) struct SaveWork {
+    scratch: handover::Scratch,
+    #[cfg(windows)]
+    sid: String,
+}
+
+impl SaveWork {
+    pub(crate) fn new() -> std::io::Result<SaveWork> {
+        Self::new_in(&handover::scratch_base())
+    }
+
+    pub(crate) fn new_in(base: &Path) -> std::io::Result<SaveWork> {
+        let scratch = handover::Scratch::new_in(base)?;
+        #[cfg(windows)]
+        {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as u32);
+            let sid = format!("{STORE_SID}-{}-{next}-{secs}", std::process::id());
+            let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;{sid})");
+            pf_paths_win::create_dir_with(&scratch.path().join("w"), &sddl)?;
+            Ok(SaveWork { scratch, sid })
+        }
+        #[cfg(not(windows))]
+        Ok(SaveWork { scratch })
+    }
+
+    /// The folder the call's thread may write.
+    pub(crate) fn path(&self) -> PathBuf {
+        match cfg!(windows) {
+            true => self.scratch.path().join("w"),
+            false => self.scratch.path().to_path_buf(),
+        }
+    }
+}
+
+/// One Windows import at a time: each keeps hermir's state lock in its own [`SaveWork`].
+#[cfg(windows)]
+static SAVE_IMPORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs `f` on the best copy of `id` among `seat`'s copies, or the session player's. On Windows
+/// the account's SID and profile come from one lookup. hermir opens and finds the copy as the
+/// host, then `f` runs on a thread restricted to what that account, any user, and `work`'s SID
+/// may write: a link planted in the profile reaches nothing more. hermir keeps its lock and
+/// backups in `work` when one is given. `STORE_SID` stays out of the set, or a link would reach
+/// the prefix's manifests.
+fn on_saves<T>(
+    seat: Option<&exchange::Seat>,
+    work: Option<&SaveWork>,
+    id: &str,
+    f: impl FnOnce(&Hermir, &hermir::EmulatorHandle<'_>, &hermir::Install) -> hermir::Result<T>,
+) -> hermir::Result<T> {
+    #[cfg(windows)]
+    {
+        let account = match seat {
+            Some(seat) => Some(seat.account()),
+            None => crate::windows::theme::session_account(),
+        };
+        let Some((sid, home)) = account else {
+            return Err(hermir::Error::Invalid(
+                "nobody is signed in to this host's session".into(),
+            ));
+        };
+        let state = work.map(|w| w.path().join("state")).or_else(state_dir);
+        let h = open_with(Some(&home), state)?;
+        let emulator = h.emulator(id)?;
+        let install = emulator
+            .best()?
+            .ok_or_else(|| hermir::Error::Invalid(format!("no copy of {id} on this host")))?;
+        let mut sids = vec![USERS, AUTHENTICATED_USERS, sid.as_str()];
+        sids.extend(work.map(|w| w.sid.as_str()));
+        restricted("saves", &sids, || f(&h, &emulator, &install))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (seat, work);
+        on_best(id, f)
+    }
+}
+
+/// The save units of `platform` on the best copy; `game` is the game's folder. `seat` as
+/// [`on_saves`] reads it, for this and the two below.
 pub fn units(
-    account: Option<&Path>,
+    seat: Option<&exchange::Seat>,
     id: &str,
     platform: &str,
     game: Option<&Path>,
 ) -> hermir::Result<Vec<hermir::SaveUnit>> {
-    on_best_in(account, id, |h, e, i| {
+    on_saves(seat, None, id, |h, e, i| {
         e.units(i, &platform_id(h, platform), game)
     })
 }
 
-/// Each named unit written into `out`, a tar for a folder. A unit is one the copy lists
-/// ([`units`]): the listing is where a save folder's own pattern holds.
+/// Each named unit written into `work`'s `out` folder, a tar for a folder; the caller copies
+/// them where they go. A unit is one the copy lists ([`units`]): the listing is where a save
+/// folder's own pattern holds.
 pub fn export_units(
-    account: Option<&Path>,
+    seat: Option<&exchange::Seat>,
+    work: &SaveWork,
     id: &str,
     platform: &str,
     game: Option<&Path>,
     units: &[(hermir::SaveKind, String)],
-    out: &Path,
 ) -> hermir::Result<Vec<(hermir::SaveKind, hermir::ExportedUnit)>> {
-    std::fs::create_dir_all(out).map_err(|e| hermir::Error::Io {
+    let out = work.path().join("out");
+    std::fs::create_dir_all(&out).map_err(|e| hermir::Error::Io {
         op: "create",
-        path: out.to_path_buf(),
+        path: out.clone(),
         source: e,
     })?;
-    on_best_in(account, id, |h, e, i| {
+    on_saves(seat, Some(work), id, |h, e, i| {
         let platform = platform_id(h, platform);
         let listed = e.units(i, &platform, game)?;
         units
@@ -1611,16 +1863,19 @@ pub fn export_units(
                         "no unit {name} on this copy"
                     )));
                 }
-                Ok((*kind, e.export_unit(i, &platform, game, *kind, name, out)?))
+                Ok((*kind, e.export_unit(i, &platform, game, *kind, name, &out)?))
             })
             .collect()
     })
 }
 
-/// One unit put back from the file `from`, into the first of `kinds` with a place for it.
-#[allow(clippy::too_many_arguments)] // hermir's own `import_unit`, plus whose copies
+/// One unit put back from the file `from`, into the first of `kinds` with a place for it. On
+/// Windows `from` lies in `work`, hermir keeps the backup it makes there, and the host then
+/// copies it to [`saves_grant`] ([`keep_backups`]). A Linux seat host passes no `work`.
+#[allow(clippy::too_many_arguments)] // hermir's own `import_unit`, plus whose copies and where
 pub fn import_unit(
-    account: Option<&Path>,
+    seat: Option<&exchange::Seat>,
+    work: Option<&SaveWork>,
     id: &str,
     platform: &str,
     game: Option<&Path>,
@@ -1629,7 +1884,9 @@ pub fn import_unit(
     from: &Path,
     others: &[String],
 ) -> hermir::Result<hermir::PrepareStep> {
-    on_best_in(account, id, |h, e, i| {
+    #[cfg(windows)]
+    let _one = SAVE_IMPORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let step = on_saves(seat, work, id, |h, e, i| {
         e.import_unit(
             i,
             &platform_id(h, platform),
@@ -1639,11 +1896,42 @@ pub fn import_unit(
             from,
             others,
         )
-    })
+    })?;
+    #[cfg(windows)]
+    if let Some(work) = work {
+        let from = work.path().join(r"state\.save-backups").join(id);
+        keep_backups(&from, &saves_grant().join(id))
+            .map_err(|e| place("keep backup", format!("{e:#}")))?;
+    }
+    Ok(step)
 }
 
-/// A game's update or DLC files, installed the way the emulator takes them. On Windows the
-/// player may then read the ones a plugin keeps (`let_player_read`).
+/// Copies the backups under `from` into `to`, keeping each file's place. Plain files only: a
+/// link or other reparse point is skipped, so the host never follows one. A file already in
+/// `to` stays, since two imports in one millisecond share a stamp folder. A copy, not a rename:
+/// each new file takes `to`'s ACL, which holds the plugin runner's read grant.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn keep_backups(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(to)?;
+    for entry in entries.flatten() {
+        let kind = entry.file_type()?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            keep_backups(&src, &dst)?;
+        } else if kind.is_file() && !dst.exists() {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// A game's update or DLC files, installed the way the emulator takes them, by the best copy's
+/// writer ([`as_writer`]). On Windows the player and that writer may then read the ones a
+/// plugin keeps (`let_player_read`). An operator's file the writer can't read comes from a
+/// copy ([`store_reads`]).
 pub fn install_content(
     id: &str,
     platform: &str,
@@ -1653,14 +1941,45 @@ pub fn install_content(
     #[cfg(windows)]
     let_player_read(files);
     on_best(id, |h, e, i| {
-        e.install_content(i, &platform_id(h, platform), kind, files)
+        let platform = platform_id(h, platform);
+        as_writer(in_prefix(i.config_root.as_deref()), id, || {
+            e.install_content(i, &platform, kind, files)
+        })
     })
+}
+
+/// Lets a writer's restricted thread read the host's copy folder `dir` and what is made in it
+/// later. Elsewhere there is nothing to grant.
+pub(crate) fn let_store_read(dir: &Path) -> std::io::Result<()> {
+    /// Read and execute (`(RX)`).
+    #[cfg(windows)]
+    const READ_EXECUTE: u32 = 0x0012_00A9;
+    #[cfg(windows)]
+    crate::windows::registry_ace::grant_folder(&dir.to_string_lossy(), STORE_SID, READ_EXECUTE)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    let _ = dir;
+    Ok(())
+}
+
+/// Whether a writer's restricted thread may read `path`, and everything below it when it is a
+/// folder. [`as_store`]'s set is the smaller, so what it reads every writer reads. A link
+/// below `path` counts as unread. Always on POSIX.
+pub fn store_reads(path: &Path) -> bool {
+    fn reads(path: &Path) -> bool {
+        match std::fs::read_dir(path) {
+            Ok(entries) => entries
+                .flatten()
+                .all(|e| e.file_type().is_ok_and(|t| !t.is_symlink()) && reads(&e.path())),
+            Err(_) => std::fs::File::open(path).is_ok(),
+        }
+    }
+    cfg!(not(windows)) || as_store("read check", || Ok(reads(path))).unwrap_or(false)
 }
 
 /// Whether `id` reads a `kind` add-on of `platform` where it lies, as hermir says
 /// (`ContentMethod::keeps_path`); every other way copies it in or runs an installer on it.
 pub fn content_keeps_path(id: &str, platform: &str, kind: &str) -> bool {
-    let Ok(h) = open_in(None) else { return false };
+    let Ok(h) = open() else { return false };
     let Ok(emulator) = h.emulator(id) else {
         return false;
     };
@@ -1673,14 +1992,35 @@ pub fn content_keeps_path(id: &str, platform: &str, kind: &str) -> bool {
     method.keeps_path()
 }
 
-/// Whether the best copy has `platform`'s firmware; `None` when the platform needs none.
+/// Whether the best copy among `seat`'s copies ([`on_saves`]) has `platform`'s firmware; `None`
+/// when the platform needs none.
 pub fn firmware_status(
-    account: Option<&Path>,
+    seat: Option<&exchange::Seat>,
     id: &str,
     platform: &str,
 ) -> hermir::Result<Option<hermir::FirmwareStatus>> {
-    on_best_in(account, id, |h, e, i| {
+    on_saves(seat, None, id, |h, e, i| {
         e.firmware_status(i, &platform_id(h, platform))
+    })
+}
+
+/// Whether a save of `platform` on the best copy among `seat`'s copies ([`on_saves`]) lies
+/// beside its game, so that a save call needs the game's folder. A Linux seat's never does: its
+/// host hands over the units.
+pub fn saves_beside_game(
+    seat: Option<&exchange::Seat>,
+    id: &str,
+    platform: &str,
+) -> hermir::Result<bool> {
+    if cfg!(target_os = "linux") && seat.is_some() {
+        return Ok(false);
+    }
+    on_saves(seat, None, id, |h, e, i| {
+        let saves = e.saves(i, Some(&platform_id(h, platform)))?;
+        Ok(saves
+            .iter()
+            .flat_map(|s| &s.locations)
+            .any(|l| l.beside_game))
     })
 }
 
@@ -2010,12 +2350,17 @@ pub(crate) mod handover {
 
     /// The host's file `from` copied into `into` under its own name. The copy is written
     /// beside it and renamed over it, so what was there stays whole until the new bytes are.
+    /// The copy's handle closes before the rename: Windows refuses to rename a file that a
+    /// handle without delete sharing holds open.
     pub(crate) fn place(from: &Path, into: &Dir) -> io::Result<()> {
         let name = plain(from.file_name().ok_or_else(|| refused(from))?)?;
         let mut part = name.to_os_string();
         part.push(".punktfunk-part");
-        let written = io::copy(&mut File::open(from)?, &mut into.create(&part)?)
-            .and_then(|_| sys::rename(into, &part, name));
+        let copied = File::open(from).and_then(|mut source| {
+            let mut copy = into.create(&part)?;
+            io::copy(&mut source, &mut copy)
+        });
+        let written = copied.and_then(|_| sys::rename(into, &part, name));
         if written.is_err() {
             let _ = sys::remove(into, &part);
         }
@@ -2472,6 +2817,106 @@ mod tests {
             .join("-")
     }
 
+    /// Backups copy as a tree of plain files. A file already kept stays as it is, and a link is
+    /// never followed.
+    #[test]
+    fn kept_backups_copy_plain_files_and_follow_no_link() {
+        let root = crate::test_support::scratch().join("pf-keep-backups");
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, to) = (root.join("from"), root.join("to"));
+        std::fs::create_dir_all(from.join("2026/slot")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join("2026/slot/save.srm"), b"new").unwrap();
+        std::fs::write(from.join("kept.srm"), b"new").unwrap();
+        std::fs::write(to.join("kept.srm"), b"old").unwrap();
+        std::fs::write(root.join("secret"), b"secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("secret"), from.join("link")).unwrap();
+        keep_backups(&from, &to).unwrap();
+        assert_eq!(
+            std::fs::read(to.join("2026/slot/save.srm")).unwrap(),
+            b"new"
+        );
+        assert_eq!(std::fs::read(to.join("kept.srm")).unwrap(), b"old");
+        assert!(!to.join("link").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A placed file replaces the one of its name and leaves no part file behind.
+    #[test]
+    fn a_placed_file_replaces_the_one_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("PPSA21564.tar"), tmp.path().join("to"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(to.join("PPSA21564.tar"), b"old").unwrap();
+        let to = to.canonicalize().unwrap();
+        let dir = handover::Dir::open(&to, Path::new(""), false).unwrap();
+        handover::place(&from, &dir).unwrap();
+        assert_eq!(std::fs::read(to.join("PPSA21564.tar")).unwrap(), b"new");
+        assert!(!to.join("PPSA21564.tar.punktfunk-part").exists());
+    }
+
+    /// The store's grant lands on a folder and on a file already in it, though no account
+    /// owns [`STORE_SID`].
+    #[cfg(windows)]
+    #[test]
+    fn the_store_grant_reaches_a_folder_and_what_is_in_it() {
+        use ::windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("save.srm");
+        std::fs::write(&file, b"x").unwrap();
+        grant_store_on(dir.path());
+        let rights = |p: &Path| {
+            crate::windows::registry_ace::rights(&p.to_string_lossy(), SE_FILE_OBJECT, STORE_SID)
+                .unwrap()
+        };
+        assert_eq!(rights(dir.path()) & MODIFY, MODIFY);
+        assert_eq!(rights(&file) & MODIFY, MODIFY);
+        assert!(dir.path().join(".store-granted").is_file());
+    }
+
+    /// A save thread writes its call's work folder, and an export into the `out` folder the host
+    /// made there, and not a folder only the store may write. The work folder's ACL names SYSTEM,
+    /// so the test needs an elevated shell.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs an elevated shell"]
+    fn a_save_thread_writes_its_work_folder_and_not_the_prefix() {
+        let base = tempfile::tempdir().unwrap();
+        let work = SaveWork::new_in(&base.path().join("work")).unwrap();
+        let prefix = base.path().join("prefix");
+        let store = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{STORE_SID})");
+        pf_paths_win::create_dir_with(&prefix, &store).unwrap();
+        let out = work.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let sids = [USERS, AUTHENTICATED_USERS, work.sid.as_str()];
+        let (own, tar, store) = crate::interactive::as_restricted(&sids, || {
+            let write = |p: PathBuf| std::fs::write(p, b"x");
+            let tar = std::fs::write(out.join("unit.tar"), vec![0u8; 2 << 20]);
+            (write(work.path().join("x")), tar, write(prefix.join("x")))
+        })
+        .unwrap();
+        own.unwrap();
+        tar.unwrap();
+        assert!(store.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
+    }
+
+    /// A copy is written as the store only when its root lies in the prefix. Another case, a
+    /// `\\?\` prefix or a `..` still reads as inside, which picks the smaller set.
+    #[test]
+    fn a_root_in_the_prefix_writes_as_the_store() {
+        let prefix = Path::new("/data/punktfunk/emulators");
+        let at = |root: &str| inside(Some(Path::new(root)), prefix);
+        assert!(inside(None, prefix));
+        assert!(at("/data/punktfunk/emulators/cemu/app"));
+        assert!(at("/DATA/Punktfunk/Emulators/cemu/app"));
+        assert!(at(r"\\?\/data/punktfunk/emulators/cemu/app"));
+        assert!(at("/data/punktfunk/emulators/x/app/../../../Users/a"));
+        assert!(!at("/data/punktfunk/emulators-x/app"));
+        assert!(!at("/home/player/emulators"));
+    }
+
     /// Every ACL on the box names this SID, so it is the name's for good. TrustedInstaller's is
     /// the known answer that checks the derivation.
     #[test]
@@ -2517,6 +2962,8 @@ mod tests {
         assert!(spec.env.is_empty(), "{:?}", spec.env);
     }
 
+    // A sysfs name holds colons, which a Windows folder can't.
+    #[cfg(unix)]
     #[test]
     fn a_uhid_pad_has_no_usb_parent_so_hidapi_reads_its_hid_name_and_release_0() {
         let sys = tempfile::tempdir().unwrap();
@@ -2552,6 +2999,7 @@ mod tests {
     // pad under xpad, a DualSense under hid-playstation, a left Joy-Con under hid-nintendo
     // (BTN_TL, no BTN_SOUTH), a keyboard. Expected GUIDs are derived; each says how.
     const XPAD_KEYS: &str = "B: KEY=7cdb000000000000 0 0 0 0";
+    #[cfg(unix)]
     const DS_KEYS: &str = "B: KEY=7fdb000000000000 0 0 0 0";
     const JOYCON_L_KEYS: &str = "B: KEY=f00000000 0 0 0 27e0000000000000 0 0 0 0";
     const KBD_KEYS: &str =
@@ -2573,7 +3021,8 @@ mod tests {
 
     /// A HID pad's sysfs facts under `sys`: its HID name and hidraw node, and for a USB pad the
     /// USB device's manufacturer, product and release two folders up. Answers the folder that
-    /// holds its input nodes.
+    /// holds its input nodes. A sysfs name holds colons, which a Windows folder can't.
+    #[cfg(unix)]
     fn hid_pad(sys: &Path, hid: &str, name: &str, hidraw: &str, usb: Option<[&str; 3]>) -> String {
         let dir = sys.join(hid.trim_start_matches('/'));
         std::fs::create_dir_all(dir.join("hidraw").join(hidraw)).unwrap();
@@ -2611,6 +3060,7 @@ mod tests {
         assert!(desk_pads_in(&text, nowhere, &none, &lent).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dualsense_at_the_desk_is_named_on_usb_only() {
         let sys = tempfile::tempdir().unwrap();

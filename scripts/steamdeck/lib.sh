@@ -5,6 +5,7 @@
 
 SRC="${PUNKTFUNK_SRC:-$HOME/punktfunk}"
 BOX="${PUNKTFUNK_BOX:-pf2}"
+BOX_IMAGE="${PUNKTFUNK_BOX_IMAGE:-docker.io/library/debian:trixie}"
 UNITS="$HOME/.config/systemd/user"
 
 # pf_set_src <dir>: the source checkout and the build output under it.
@@ -36,6 +37,48 @@ acquire_sudo() {
     fi
     [ "$SUDO_OK" = 1 ] || return 0
     ( while kill -0 "$$" 2>/dev/null && sudo -n -v 2>/dev/null; do sleep 50; done ) >/dev/null 2>&1 </dev/null &
+}
+
+# The build box, started. One that stops during distrobox's own setup is made afresh: it holds
+# only the apt packages provision_box installs, while the toolchains live in $HOME and the build
+# in $SRC. Sets BOX_NEW=1 when it creates the box. `</dev/null`: distrobox enter eats stdin.
+ensure_box() {
+    BOX_NEW=0
+    if podman container exists "$BOX"; then
+        bash "$SRC/scripts/steamdeck/heal-box.sh" "$BOX"
+        distrobox enter "$BOX" -- true </dev/null && { ok "build box '$BOX' starts"; return 0; }
+        warn "the build box '$BOX' no longer starts, so it is made afresh. Its log ends:"
+        podman logs --tail 40 "$BOX" 2>&1 | grep -v '^+' | tail -3 >&2 || true
+        podman rm -f "$BOX" >/dev/null
+    fi
+    log "Creating the build box '$BOX' ($BOX_IMAGE)"
+    distrobox create --yes --name "$BOX" --image "$BOX_IMAGE" --home "$HOME"
+    BOX_NEW=1
+    distrobox enter "$BOX" -- true </dev/null || die "the build box '$BOX' doesn't start, even freshly made. Nothing was rebuilt or restarted.
+     Report it with this output and 'podman logs --tail 40 $BOX': https://punktfunk.unom.io/community#bugs"
+    ok "created '$BOX'"
+}
+
+# The box's build dependencies; idempotent. APT deps mirror the Linux host build (PipeWire/DRM/
+# EGL/VAAPI dev libs). rustup + bun are per-user under the shared $HOME.
+provision_box() {
+    log "Provisioning build dependencies in '$BOX' (apt + rustup + bun)"
+    distrobox enter "$BOX" -- bash -lc '
+set -e
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    build-essential pkg-config clang cmake curl git ca-certificates \
+    libpipewire-0.3-dev libspa-0.2-dev \
+    libgbm-dev libegl-dev libgl-dev libdrm-dev libva-dev \
+    libxkbcommon-dev libudev-dev libssl-dev libopus-dev libsdl2-dev \
+    nodejs >/dev/null
+command -v rustc >/dev/null 2>&1 || command -v ~/.cargo/bin/rustc >/dev/null 2>&1 || \
+    curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path >/dev/null
+# bun builds AND runs the web console (the Nitro `bun` preset + our Bun.serve TLS entry).
+command -v bun >/dev/null 2>&1 || command -v ~/.bun/bin/bun >/dev/null 2>&1 || \
+    curl -fsSL https://bun.sh/install | bash >/dev/null
+' </dev/null
+    ok "build deps ready"
 }
 
 # Create a missing system group from packaging/linux/punktfunk.sysusers (needs sudo). A udev rule

@@ -13,6 +13,7 @@ import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.kit.security.LearnedPin
+import io.unom.punktfunk.kit.security.parsePaired
 import io.unom.punktfunk.kit.security.parsePqPin
 import io.unom.punktfunk.models.ActiveSession
 import java.util.concurrent.ConcurrentHashMap
@@ -84,10 +85,10 @@ interface HostNative {
     fun probe(address: String, port: Int, timeoutMs: Int): String?
     fun wakeOnLan(macs: List<String>, lastIp: String)
 
-    /** The PIN ceremony: the host's fingerprint, or `""`. Blocking. */
+    /** The PIN ceremony: [parsePaired]'s input, `""` when it failed. Blocking. */
     fun pair(address: String, port: Int, identity: ClientIdentity, pin: String, deviceName: String): String
 
-    /** The no-PIN approval wait: the host's fingerprint, or `""`. Blocking. */
+    /** The no-PIN approval wait: [parsePaired]'s input, `""` when it failed. Blocking. */
     fun requestAccess(
         address: String,
         port: Int,
@@ -124,7 +125,10 @@ class JniHostNative(private val context: Context) : HostNative {
     }
 
     override fun pair(address: String, port: Int, identity: ClientIdentity, pin: String, deviceName: String): String =
-        NativeBridge.nativePair(address, port, identity.certPem, identity.privateKeyPem, pin, deviceName)
+        NativeBridge.nativePair(
+            address, port, identity.certPem, identity.privateKeyPem,
+            identity.pqCertPem, identity.pqKeyPem, pin, deviceName,
+        )
 
     override fun requestAccess(
         address: String,
@@ -133,7 +137,8 @@ class JniHostNative(private val context: Context) : HostNative {
         pinHex: String,
         deviceName: String,
     ): String = NativeBridge.nativeRequestAccess(
-        address, port, identity.certPem, identity.privateKeyPem, pinHex, deviceName,
+        address, port, identity.certPem, identity.privateKeyPem,
+        identity.pqCertPem, identity.pqKeyPem, pinHex, deviceName,
     )
 
     override fun wakeRedialDelayMs(autoWake: Boolean, token: String, sinceFirstMs: Long): Long =
@@ -190,9 +195,9 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
 
     data object Cancelled : Opened, Dialed
 
-    /** The host's fingerprint after a pairing, or the failure token. */
+    /** The host's fingerprint and its ML-DSA-87 pin after a pairing, or the failure token. */
     sealed interface Paired {
-        data class Ok(val fp: String) : Paired
+        data class Ok(val fp: String, val pq: LearnedPin? = null) : Paired
         data class Failed(val token: String) : Paired
     }
 
@@ -337,16 +342,20 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
         deviceName: String,
     ): Paired = paired { native.requestAccess(address, port, identity, pinHex, deviceName) }
 
-    /** Save the host a pairing answered as, paired, under [name]. */
-    fun trustPaired(address: String, port: Int, name: String, fp: String): KnownHost =
-        store.trust(address, port, name, fp, paired = true)
+    /** Save the host a pairing answered as, paired, under [name], with the ML-DSA-87 pin it gave. */
+    fun trustPaired(address: String, port: Int, name: String, paired: Paired.Ok): KnownHost {
+        val host = store.trust(address, port, name, paired.fp, paired = true)
+        val pq = paired.pq ?: return host
+        store.learnPqPin(host, pq)
+        return store.byId(host.id) ?: host
+    }
 
     /** The latest pairing: an older one's answer is stale once another starts. */
     val pairings = Latest()
 
     private fun paired(ask: () -> String): Paired {
-        val fp = runCatching(ask).getOrDefault("")
-        return if (fp.isNotEmpty()) Paired.Ok(fp) else Paired.Failed(native.lastError())
+        val host = parsePaired(runCatching(ask).getOrDefault(""))
+        return if (host != null) Paired.Ok(host.fp, host.pq) else Paired.Failed(native.lastError())
     }
 
     // ---- wake ---------------------------------------------------------------------------------

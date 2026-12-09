@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(id, "stats");
         assert_eq!(row.value.as_deref(), Some("Current"));
         assert_eq!(p.rows.last().map(|(id, _)| id.as_str()), Some(""));
-        assert_eq!(p.rows[0].1.header, Some("Session"));
+        assert_eq!(p.rows[0].1.header, Some("Stream"));
         let mut cfg = s.cfg.clone();
         cfg.ring[0] = None;
         assert_eq!(cfg.ring[0], None, "the empty entry's id is the empty slot");

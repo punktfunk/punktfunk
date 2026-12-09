@@ -130,7 +130,7 @@ pub(super) fn net_said(refusal: NetRefusal) -> (StatusCode, Said) {
     match refusal {
         NetRefusal::SignedOut => (
             StatusCode::SERVICE_UNAVAILABLE,
-            ("net_signed_out", "Nobody is signed in on the host, so the network folder can't be checked. Sign in on the host, then try again."),
+            ("net_signed_out", "Nobody is signed in on the host, so the network folder can't be reached. Sign in on the host, then try again."),
         ),
         NetRefusal::Offline => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -400,7 +400,13 @@ pub(crate) async fn get_plugin_access(State(st): State<Arc<MgmtState>>) -> Respo
                 Err(resp) => resp,
             }
         }
-        Err(e) => console_store_err(e, ("plugin_access_not_read", "Couldn't read plugin access")),
+        Err(e) => console_store_err(
+            e,
+            (
+                "plugin_access_not_read",
+                "Couldn't read the plugin's access",
+            ),
+        ),
     }
 }
 
@@ -454,7 +460,7 @@ pub(crate) async fn decide_plugin_access(
     };
     let said = (
         "plugin_access_decision_not_recorded",
-        "Couldn't record the decision",
+        "Couldn't change the plugin's access",
     );
     if let Some(port) = crate::plugins::access::port_of(&req.path) {
         let id = plugin.clone();
@@ -566,7 +572,7 @@ where
             }
             Err(e) => {
                 crate::plugins::walks::failed(&plugin, &path, e.to_string());
-                let said = ("emulator_not_installed", "The emulator didn't install");
+                let said = ("emulator_not_installed", "Couldn't install the emulator");
                 return Err(super::emulators::hermir_err(&e, said));
             }
         }
@@ -651,7 +657,7 @@ pub(crate) async fn release_plugin_access(
     };
     let said = (
         "plugin_access_release_not_recorded",
-        "Couldn't record the release",
+        "Couldn't remove the plugin's access to the folders it no longer uses",
     );
     settle(&st, plugin, said, work).await
 }

@@ -437,7 +437,7 @@ fn no_such_session() -> Response {
     api_error_coded(
         StatusCode::NOT_FOUND,
         "session_not_streaming",
-        "No session with that id is streaming.",
+        "That stream isn't running.",
     )
 }
 
@@ -447,7 +447,7 @@ fn not_on_this_plane() -> Response {
     api_error_coded(
         StatusCode::CONFLICT,
         "session_gamestream_cannot",
-        "This session is a GameStream one, which can't do that. Stop it or ask its client.",
+        "Moonlight streams don't support that. End the stream, or ask the person using it.",
     )
 }
 
@@ -614,8 +614,8 @@ pub(crate) async fn launch_game(
                 return api_error_coded(
                     StatusCode::FORBIDDEN,
                     "local_not_this_device",
-                    "This host starts games on its own screen only for a client on the same \
-                     device.",
+                    "This host starts games on its own screen only when asked from the host \
+                     computer itself.",
                 );
             }
         }
@@ -666,7 +666,7 @@ fn refusal(refused: crate::desk::Refused) -> Response {
         Refused::NobodySignedIn => api_error_coded(
             StatusCode::CONFLICT,
             "local_nobody_signed_in",
-            "Nobody is signed in on this PC. Sign in, then start the game again.",
+            "Nobody is signed in on this host. Sign in, then start the game again.",
         ),
         Refused::NoSession => api_error_coded(
             StatusCode::CONFLICT,
@@ -1152,7 +1152,7 @@ pub(crate) async fn clear_session_settings(
             Whose::Here | Whose::Owner => return api_error_coded(
                 StatusCode::BAD_REQUEST,
                 "session_settings_need_profile",
-                "Couldn't remove the host's own session settings. Change them instead, or pick a \
+                "The host's own session settings can't be removed. Change them instead, or pick a \
                  profile.",
             ),
         };

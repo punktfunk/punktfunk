@@ -2409,7 +2409,7 @@ mod tests {
                 r#"{"message":"not the envelope"}"#,
                 InstallAction::Pause
             ),
-            "Couldn't pause Quail \u{2014} the host refused it (500)"
+            "Couldn't pause Quail's download \u{2014} the host refused the request (500)"
         );
     }
 
@@ -2446,7 +2446,7 @@ mod tests {
         assert_eq!(from(405, "<html></html>"), LocalLaunch::HostTooOld);
         assert_eq!(
             from(500, ""),
-            LocalLaunch::Failed("the host refused it (500)".into())
+            LocalLaunch::Failed("the host refused the request (500)".into())
         );
         assert_eq!(LocalLaunch::Started.refusal(), None);
         assert_eq!(LocalLaunch::Running.refusal(), None);
@@ -2480,7 +2480,7 @@ mod tests {
         assert_eq!(
             judged(Err(&LibraryError::NotPaired)),
             LocalLaunch::Failed(
-                "the host doesn't recognize this device — pair with it first".into()
+                "the host doesn't recognize this device, so pair with it first".into()
             )
         );
     }
@@ -2500,10 +2500,7 @@ mod tests {
             code: "launch_from_the_future".into(),
             ..Default::default()
         };
-        assert_eq!(
-            unknown.line("Quail"),
-            "The host didn't start Quail — nothing is running for it."
-        );
+        assert_eq!(unknown.line("Quail"), "The host didn't start Quail.");
         let old = row(r#"{"app_id":"steam:1","state":"running"}"#);
         assert!(old.outcome.is_none() && old.plane.is_empty());
     }

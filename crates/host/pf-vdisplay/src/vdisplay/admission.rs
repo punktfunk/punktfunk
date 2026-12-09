@@ -96,7 +96,7 @@ impl FormatGap {
             ),
             FormatGap::Range => (
                 "close_join_range",
-                "Couldn't join the shared screen — its color range is one this device can't \
+                "Couldn't join the shared screen — it streams in a color range this device can't \
                  show. Connect this device first and let the other one join it.",
             ),
         }

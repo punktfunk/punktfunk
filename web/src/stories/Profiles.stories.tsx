@@ -109,7 +109,7 @@ export const WindowsEveryState: Story = {
 	},
 };
 
-/** **Controllers on this PC**: one at this PC, a twin of it live on Leon's seat, a DualSense
+/** **Controllers on this host**: one at this PC, a twin of it live on Leon's seat, a DualSense
  * waiting for Oma's desktop, Kid's Deck live, and Oma's Pro Controller unplugged. */
 export const ControllersOnThisPC: Story = {
 	args: {
@@ -155,7 +155,7 @@ export const WindowsDoctorError: Story = {
 			...seats,
 			doctor: {
 				message:
-					"The seat display driver isn't installed. Seats put it back when they next start; if this stays, turn seats off and on under Profiles → Seats.",
+					"The seat display driver isn't installed. Seats reinstall it the next time they start. If this message stays, turn seats off and on under Profiles → Seats.",
 				notes: 1,
 				onOpen: noop,
 			},

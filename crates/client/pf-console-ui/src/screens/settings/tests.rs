@@ -456,7 +456,8 @@ fn refresh_table_covers_every_rate_the_desktop_shells_write() {
 /// straight off it, and a test must not see the developer's own. Settings go through
 /// `store::file_store`, which in tests is per-thread and in memory.
 ///
-/// Points `trust::config_dir` at a throwaway directory.
+/// Points `trust::config_dir` at a throwaway directory, emptied first: the name carries the
+/// pid, and a recycled pid must not read an earlier run's hosts.
 /// One `OnceLock` for the binary — a second copy races the env write.
 /// A developer override is replaced, so these tests cannot see a real store.
 pub(crate) fn fake_home() {
@@ -464,6 +465,7 @@ pub(crate) fn fake_home() {
     static HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("pf-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let cfg = if cfg!(windows) {
             dir.join("punktfunk")
         } else {

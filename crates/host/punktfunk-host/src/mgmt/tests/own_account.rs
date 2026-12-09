@@ -435,7 +435,9 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
 #[test]
 fn a_person_s_own_linux_account_refuses_every_plugin_and_emulator_write() {
     use crate::mgmt::own_account::refusal;
-    let plugins = Some("Plugins don't run on a profile that uses an existing Linux account yet.");
+    let plugins = Some(
+        "This profile plays on someone's existing Linux account, where plugins don't run yet.",
+    );
     let emulators = Some(
         "The console doesn't manage emulators inside a profile that uses an existing Linux account.",
     );

@@ -670,8 +670,9 @@ jobs:
   #   core_wire       every decoder punktfunk-core runs on the wire: frames, datagrams, the media
   #                   header, the pairing an older client speaks, mDNS text. A decoder with an
   #                   encoder must also settle: what decodes encodes to bytes that decode the same.
-  #   bitstream_plan  the client's H.264, H.265 and AV1 planners on a host's stream, seeded with
-  #                   the vendored vectors as they stand.
+  #   bitstream_plan  the client's H.264, H.265 and AV1 planners on a host's stream, and each plan
+  #                   through the V4L2, VAAPI and D3D11VA translators, seeded with the vendored
+  #                   vectors as they stand.
   #   rtsp            the GameStream RTSP text layer, which a LAN peer reaches before pairing.
   #   control_wire    the GameStream control stream's codec on bytes a connected LAN peer sends.
   #   cursor_shape    a host's cursor shape as the client reads it.

@@ -2,7 +2,8 @@
 //!
 //! One task per streaming session: the platform [`super::HostClipboard`] on one
 //! side, the QUIC clipboard plane on the other. Host copy becomes a [`ClipOffer`]
-//! on `offer_tx`; inbound `accept_bi` fetches read the host selection;
+//! on `offer_tx`; inbound `accept_bi` fetches read the host selection while
+//! [`crate::sync_permitted`];
 //! [`ClipCoordCmd::RemoteOffer`] installs a lazy host source; [`ClipEvent::Paste`]
 //! opens an outbound fetch and fills the [`PasteResponder`].
 //!
@@ -32,6 +33,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 pub async fn start(
     conn: quinn::Connection,
     clip_enabled: Arc<AtomicBool>,
+    grants: Arc<AtomicU32>,
     target: crate::ClipTarget,
     cmd_rx: UnboundedReceiver<ClipCoordCmd>,
     offer_tx: UnboundedSender<ClipOffer>,
@@ -43,6 +45,7 @@ pub async fn start(
                 Arc::new(backend),
                 clip_rx,
                 clip_enabled,
+                grants,
                 cmd_rx,
                 offer_tx,
             ));
@@ -60,6 +63,7 @@ async fn run(
     backend: Arc<HostClipboard>,
     mut clip_rx: UnboundedReceiver<ClipEvent>,
     clip_enabled: Arc<AtomicBool>,
+    grants: Arc<AtomicU32>,
     mut cmd_rx: UnboundedReceiver<ClipCoordCmd>,
     offer_tx: UnboundedSender<ClipOffer>,
 ) {
@@ -87,8 +91,8 @@ async fn run(
                         }
                     }
                     ClipCoordCmd::RemoteOffer { seq, mimes } => {
-                        // Re-check here: lifecycle can clear the flag after this offer was queued.
-                        if clip_enabled.load(Ordering::SeqCst) {
+                        // Re-check here: a revoke can land after this offer was queued.
+                        if crate::sync_permitted(&grants, &clip_enabled) {
                             client_seq = seq;
                             let res = if mimes.is_empty() {
                                 backend.clear_offer()
@@ -106,19 +110,19 @@ async fn run(
                 let Some(ev) = ev else { break };
                 match ev {
                     ClipEvent::Selection { mimes } => {
-                        if clip_enabled.load(Ordering::SeqCst) {
+                        if crate::sync_permitted(&grants, &clip_enabled) {
                             let _ = offer_tx.send(build_offer(&mut next_seq, &host_seq, mimes));
                         }
                     }
                     ClipEvent::Paste { mime, responder } => {
-                        // Off-task: the loop must keep serving. Snapshot `enabled` so a
-                        // revoke racing this paste cannot fetch from the client.
+                        // Off-task: the loop must keep serving. A paste fetches from the client
+                        // only if sync is permitted when the host app asks.
                         tokio::spawn(fetch_into_pipe(
                             conn.clone(),
                             client_seq,
                             mime,
                             responder,
-                            clip_enabled.load(Ordering::SeqCst),
+                            crate::sync_permitted(&grants, &clip_enabled),
                         ));
                     }
                     ClipEvent::Closed => break,
@@ -133,7 +137,8 @@ async fn run(
                     recv,
                     Arc::clone(&backend),
                     Arc::clone(&host_seq),
-                    clip_enabled.load(Ordering::SeqCst),
+                    Arc::clone(&grants),
+                    Arc::clone(&clip_enabled),
                 ));
             }
         }
@@ -157,12 +162,15 @@ fn build_offer(next_seq: &mut u32, host_seq: &AtomicU32, mimes: Vec<String>) -> 
     ClipOffer { seq, kinds }
 }
 
+/// One device fetch of the host selection. Sync is read at use: a stream opened before a revoke
+/// is refused after it, and a read in flight when the revoke lands is not sent.
 async fn serve_fetch(
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
     backend: Arc<HostClipboard>,
     host_seq: Arc<AtomicU32>,
-    enabled: bool,
+    grants: Arc<AtomicU32>,
+    enabled: Arc<AtomicBool>,
 ) {
     let _ = send.set_priority(-1);
     if clipstream::read_stream_header(&mut recv).await.is_err() {
@@ -178,7 +186,7 @@ async fn serve_fetch(
         status,
         total_size: 0,
     };
-    if !enabled {
+    if !crate::sync_permitted(&grants, &enabled) {
         let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_UNAVAILABLE)).await;
         return;
     }
@@ -188,6 +196,9 @@ async fn serve_fetch(
     }
 
     match backend.read_current(&req.mime).await {
+        Ok(_) if !crate::sync_permitted(&grants, &enabled) => {
+            let _ = clipstream::write_fetch_hdr(&mut send, &decline(CLIP_FETCH_UNAVAILABLE)).await;
+        }
         Ok(data) => {
             let hdr = ClipFetchHdr {
                 status: CLIP_FETCH_OK,

@@ -193,23 +193,30 @@ extension ClientIdentityStore {
     /// confirmed on a key lost at exit would lock this device out. Blocking Keychain work on the
     /// first load.
     static func pqTrust(for host: StoredHost) -> PQTrust? {
-        guard let kept = try? postQuantum.load(), kept.persisted else { return nil }
+        guard let identity = pqIdentity() else { return nil }
         let pin = host.pinnedSHA256 == nil ? nil : savedPin(host)
         return PQTrust(
-            identity: kept.identity, hostPin: pin.flatMap { $0.sha256.count == 32 ? $0 : nil })
+            identity: identity, hostPin: pin.flatMap { $0.sha256.count == 32 ? $0 : nil })
+    }
+
+    /// This device's ML-DSA-87 identity, for a connect or a pairing to offer. nil while it lives
+    /// in memory alone. Blocking Keychain work on the first load.
+    static func pqIdentity() -> ClientIdentity? {
+        guard let kept = try? postQuantum.load(), kept.persisted else { return nil }
+        return kept.identity
     }
 }
 
 extension MgmtTarget {
     /// `host`'s management API as this device's stored identity: its ML-DSA-87 one once the
-    /// host's pin is confirmed. Blocking Keychain work on the first load; the app warms both
+    /// host's pin is saved. Blocking Keychain work on the first load; the app warms both
     /// identities at launch.
     static func make(host: StoredHost, port: UInt16? = nil) -> Result<MgmtTarget, MgmtTargetMissing> {
         var host = host
         host.pqPin = ClientIdentityStore.savedPin(host)
-        let confirmed = host.pqPin?.confirmed == true
+        let held = host.pqPin != nil
         return make(
             host: host, port: port, identity: (try? ClientIdentityStore.shared.load())?.identity,
-            pqIdentity: confirmed ? (try? ClientIdentityStore.postQuantum.load())?.identity : nil)
+            pqIdentity: held ? (try? ClientIdentityStore.postQuantum.load())?.identity : nil)
     }
 }

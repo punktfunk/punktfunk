@@ -792,10 +792,10 @@ impl PlatformBackend for LinuxBackend {
         }
     }
 
-    /// A root-owned copy of the certificate the seat's host serves, for the service to pin: from
-    /// `~/.config/punktfunk`, or for a person's row from the row's own config directory. Either
-    /// is a user's, which root doesn't own, so the copy is taken through directory handles and
-    /// never waits on what is there ([`trust_copy::copy_pin`]).
+    /// A root-owned copy of the native certificates the seat's host serves, for the service to
+    /// pin: from `~/.config/punktfunk`, or for a person's row from the row's own config directory.
+    /// Either is a user's, which root doesn't own, so the copy is taken through directory handles
+    /// and never waits on what is there ([`trust_copy::copy_pin`]).
     fn host_config_dir(&self, seat: &Seat) -> Option<PathBuf> {
         let state = &self.inner.state;
         let dir = trust_copy::pin_dir(state, &seat.id);
@@ -822,6 +822,11 @@ impl PlatformBackend for LinuxBackend {
     fn doctor(&self, ledger: &Ledger) -> Result<Vec<Diagnostic>, BackendError> {
         let mut out = self.recheck();
         out.extend(node_owner::diagnostics());
+        // Only a made seat runs the owner's copies; a person's seat runs their own.
+        let made = |seat: &Seat| SeatAccount::of(&seat.kind).made();
+        if ledger.seats.iter().any(made) {
+            out.extend(adoptions::diagnostics());
+        }
         for seat in &ledger.seats {
             let found = accounts::lookup(&seat.account)?;
             let kind = SeatAccount::of(&seat.kind);
@@ -889,15 +894,16 @@ impl PlatformBackend for LinuxBackend {
                 let (id, message) = if missed.listed() {
                     (
                         "seatcheck_steam_libraries_unreachable",
-                        "Its Steam can't open the host's game libraries, so their games are \
-                         missing here. Restart the seat, and report a bug if they're still missing.",
+                        "Its Steam can't open the host's game libraries, so those games are \
+                         missing on this seat. Restart the seat. If they're still missing, \
+                         report a bug.",
                     )
                 } else {
                     (
                         "seatcheck_steam_sandboxed",
-                        "Its Steam is a Flatpak or Snap app, which doesn't see the host's game \
-                         libraries, so their games are missing here. Install the distribution's \
-                         Steam package on the host to share them.",
+                        "Its Steam is a Flatpak or Snap app, so it can't see the host's game \
+                         libraries. To get those games on this seat, install your distribution's \
+                         Steam package on the host.",
                     )
                 };
                 out.push(Diagnostic {

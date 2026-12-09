@@ -10,7 +10,7 @@ final class L10nTests: XCTestCase {
         XCTAssertEqual(String(localized: L10n.playerStatsScalePct), "Statistics size")
         XCTAssertEqual(
             String(localized: L10n.playerStatsScalePctHint),
-            "The overlay's size, on top of your display's scaling.")
+            "Scales the overlay in addition to your display's own scaling.")
     }
 
     func testPluralPicksTheForm() {

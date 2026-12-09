@@ -516,12 +516,12 @@ impl Watch {
         let why = if moved {
             super::Said::new(
                 "close_path_changed",
-                "The network path changed and this stream can't be resized.",
+                "The network changed, so the stream couldn't be resized.",
             )
         } else {
             super::Said::new(
                 "close_path_too_small",
-                "This network path can't carry the stream at its packet size.",
+                "The stream's packets are too large for this network.",
             )
         };
         self.conn.refuse_said(PATH_SHRANK_CLOSE_CODE, &why).await;

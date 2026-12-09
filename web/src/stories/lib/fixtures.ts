@@ -450,7 +450,7 @@ export const pendingDevices: PendingDevice[] = [
 		unfamiliar_origin: false,
 		until_disconnect: false,
 	},
-	// A knock from the internet: badged, and offered an "Arm PIN" instead of Approve.
+	// A knock from the internet: badged, and offered an "Pair with PIN" instead of Approve.
 	{
 		id: 4,
 		name: "Friend's Deck",
@@ -918,7 +918,7 @@ export const seatingRefused: Seating = {
 			level: "error",
 			code: "rds_role",
 			message:
-				"Remote Desktop Session Host isn't installed. Press Set up Remote Desktop in Profiles → Seats to install it; Windows then needs a restart.",
+				"Remote Desktop Session Host isn't installed. Press Set up Remote Desktop in Profiles → Seats to install it. Windows then needs a restart.",
 		},
 		{
 			level: "error",
@@ -939,14 +939,14 @@ export const seatsDoctor: SeatsDoctor = {
 		{
 			level: "info",
 			code: "windows_build",
-			message: "This Windows is new enough for seats (build 26100).",
+			message: "This version of Windows is new enough for seats (build 26100).",
 		},
 		{ level: "info", code: "reservation", message: "Seats are on." },
 		{
 			level: "error",
 			code: "seat_display_driver",
 			message:
-				"The seat display driver isn't installed. Seats put it back when they next start; if this stays, turn seats off and on under Profiles → Seats.",
+				"The seat display driver isn't installed. Seats reinstall it the next time they start. If this message stays, turn seats off and on under Profiles → Seats.",
 		},
 		{
 			level: "info",
@@ -964,14 +964,14 @@ export const seatsDoctor: SeatsDoctor = {
 		{
 			level: "info",
 			code: "steam_client",
-			message: "Has its own Steam. Steam opened on this seat starts that copy.",
+			message: "This seat has its own copy of Steam.",
 			seat_id: "0123456789abcdef0123456789abcdef",
 			seat_name: "Kid",
 		},
 		{
 			level: "info",
 			code: "child_state",
-			message: "Running, in Windows session 3.",
+			message: "Running in Windows session 3.",
 			seat_id: "0123456789abcdef0123456789abcdef",
 			seat_name: "Kid",
 		},
@@ -979,7 +979,7 @@ export const seatsDoctor: SeatsDoctor = {
 			level: "warning",
 			code: "steam_client",
 			message:
-				"Its own Steam isn't set up yet. It's copied the first time the seat starts; Steam games start on the seat once that's done.",
+				"This seat doesn't have its own Steam yet. It gets a copy the first time it starts, and Steam games work after that.",
 			seat_id: "fedcba9876543210fedcba9876543210",
 			seat_name: "Oma",
 		},

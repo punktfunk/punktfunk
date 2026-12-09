@@ -518,11 +518,13 @@ fn run(args: Args) -> Result<()> {
             host,
             port.parse().context("port")?,
             (&identity.0, &identity.1),
+            None,
             pin,
             &args.name,
             std::time::Duration::from_secs(90),
         )
-        .map_err(|e| anyhow!("pairing failed: {e:?} (wrong PIN?)"))?;
+        .map_err(|e| anyhow!("pairing failed: {e:?} (wrong PIN?)"))?
+        .host;
         tracing::info!(
             fingerprint = %hex(&fp),
             "PAIRED — connect with --pin {} from now on",

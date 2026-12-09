@@ -9,7 +9,7 @@
 //!   lets on. So does the seat of a locked profile, with the lock and without the PIN.
 //! - The door owns the box's files and an account may own its copy, so both sides are read and
 //!   written through directory handles ([`sync_file`], [`put_file`]) and no link is followed.
-//! - [`copy_pin`] keeps root's copy of the certificate a seat host serves.
+//! - [`copy_pin`] keeps root's copy of the certificates a seat host serves.
 //!
 //! The box library's files that a seat finds in its trust copy are copied by
 //! [`super::library_copy`].
@@ -18,7 +18,7 @@ use super::acl::{reader_acl, set_acl, ACL_ACCESS, ACL_START, ACL_USER};
 use super::layout::{box_library_dir, io_err, make_dir, seat_dir, trust_dir};
 use super::library_copy::{lock_holder, open_source, sync_flat_dir, OWNER_POLICY};
 use super::safe_open;
-use crate::backend::BackendError;
+use crate::backend::{BackendError, HOST_CERT_FILE, HOST_MLDSA_CERT_FILE};
 use crate::model::SeatId;
 use crate::profile_locks;
 use rustix::fs::{AtFlags, Mode, OFlags};
@@ -67,14 +67,17 @@ fn stamp(st: &rustix::fs::Stat) -> Stamp {
     )
 }
 
-/// Where the supervisor keeps its copy of a seat host's certificate.
+/// Where the supervisor keeps its copy of a seat host's certificates.
 pub(super) fn pin_dir(state: &Path, id: &SeatId) -> PathBuf {
     seat_dir(state, id).join("pin")
 }
 
-/// Copies the certificate the host in `home` serves into `dst`, root's alone, or removes the copy
-/// while the host has none. `home` is a seat user's or the owner's, so it goes through
-/// [`safe_open`].
+/// The native certificates a seat's host serves, each of which the service pins.
+const CERTS: [&str; 2] = [HOST_CERT_FILE, HOST_MLDSA_CERT_FILE];
+
+/// Copies the certificates the host in `home` serves into `dst`, root's alone, and removes the
+/// copy of a certificate the host no longer has. `home` is a seat user's or the owner's, so it
+/// goes through [`safe_open`].
 pub(super) fn copy_pin(home: &Path, dst: &Path) -> std::io::Result<()> {
     copy_cert(home, &[".config", "punktfunk"], dst)
 }
@@ -85,24 +88,26 @@ pub(super) fn copy_person_pin(state: &Path, id: &SeatId, dst: &Path) -> std::io:
     copy_cert(&seat_dir(state, id), &["config"], dst)
 }
 
-/// The certificate in `base`/`below`, as [`copy_pin`] copies it. The directories on the way are
-/// the user's, so each opens without following a link.
+/// Each of [`CERTS`] in `base`/`below`, as [`copy_pin`] copies them. The directories on the way
+/// are the user's, so each opens without following a link.
 fn copy_cert(base: &Path, below: &[&str], dst: &Path) -> std::io::Result<()> {
-    const CERT: &str = "native-cert.pem";
     let config = safe_open::walk(safe_open::dir(base)?, below)?;
-    let found = match config {
-        Some(at) => safe_open::read_at(at, CERT, 64 * 1024)?,
-        None => None,
-    };
-    let Some((bytes, _)) = found else {
-        return match std::fs::remove_file(dst.join(CERT)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+    for cert in CERTS {
+        let found = match &config {
+            Some(at) => safe_open::read_at(at, cert, 64 * 1024)?,
+            None => None,
         };
-    };
-    let text = String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData)?;
-    make_dir(dst, 0o700)?;
-    super::session::write_if_changed(&dst.join(CERT), &text, 0o600).map(drop)
+        let Some((bytes, _)) = found else {
+            match std::fs::remove_file(dst.join(cert)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => continue,
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData)?;
+        make_dir(dst, 0o700)?;
+        super::session::write_if_changed(&dst.join(cert), &text, 0o600)?;
+    }
+    Ok(())
 }
 
 /// Who reads a copy, and so who owns each of its files and folders.
@@ -1040,5 +1045,27 @@ pub(super) mod tests {
             "pem"
         );
         assert_eq!(mode(&pin.join("native-cert.pem")), 0o600);
+    }
+
+    /// Both certificates are copied, so the service learns the ML-DSA-87 pin a redirect needs;
+    /// one the host drops is dropped from the copy.
+    #[test]
+    fn both_host_certificates_are_copied() {
+        let temp = tempfile::tempdir().unwrap();
+        let (home, pin) = (temp.path().join("home"), temp.path().join("pin"));
+        let config = home.join(".config/punktfunk");
+        std::fs::create_dir_all(&config).unwrap();
+        for cert in CERTS {
+            std::fs::write(config.join(cert), cert).unwrap();
+        }
+        copy_pin(&home, &pin).unwrap();
+        for cert in CERTS {
+            assert_eq!(std::fs::read_to_string(pin.join(cert)).unwrap(), cert);
+            assert_eq!(mode(&pin.join(cert)), 0o600);
+        }
+        std::fs::remove_file(config.join("native-mldsa87-cert.pem")).unwrap();
+        copy_pin(&home, &pin).unwrap();
+        assert!(pin.join("native-cert.pem").exists());
+        assert!(!pin.join("native-mldsa87-cert.pem").exists());
     }
 }

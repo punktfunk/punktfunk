@@ -29,7 +29,7 @@ pub(crate) struct RfiRecovery {
     /// `observe`, `tail_short` or `flush` after the window opens. Otherwise a second gap
     /// inside the window (a lost recovery anchor) asks nothing until the 500 ms backstop.
     pending: Option<(u32, u32)>,
-    /// Frames already asked for at their tail, newest last.
+    /// Frames an ask at a tail already named, newest last.
     asked: std::collections::VecDeque<u32>,
     /// The newest anchor the decoder took. It references only frames this client holds, so
     /// the gap it ends asks nothing.
@@ -126,18 +126,27 @@ impl RfiRecovery {
 
     /// The pump saw `frame_index`'s last shard arrive short of what its parity can
     /// rebuild. Asks now, a frame interval before the next frame shows the gap, so the
-    /// host's next encode is the anchor. A frame the decoder already passed, or one
-    /// asked for before, asks nothing new.
+    /// host's next encode is the anchor. The host builds that anchor on the frame before
+    /// the ask, so the ask starts at the first frame the decoder has not taken: a frame
+    /// lost whole shows no tail. A frame the decoder already passed, or one asked for
+    /// before, asks nothing new.
     pub(crate) fn tail_short(&mut self, frame_index: u32, now: Instant) -> RecoveryAsk {
         let passed = self
             .next_expected
             .is_some_and(|exp| ahead_of(exp, frame_index));
         if !passed && !self.asked.contains(&frame_index) {
-            if self.asked.len() == ASKED_TAILS {
-                self.asked.pop_front();
+            let exp = self.next_expected.unwrap_or(frame_index);
+            let (first, _) = self
+                .unasked(exp, frame_index)
+                .unwrap_or((frame_index, frame_index));
+            let back = frame_index.wrapping_sub(first).min(ASKED_TAILS as u32 - 1);
+            for frame in (0..=back).rev().map(|b| frame_index.wrapping_sub(b)) {
+                if self.asked.len() == ASKED_TAILS {
+                    self.asked.pop_front();
+                }
+                self.asked.push_back(frame);
             }
-            self.asked.push_back(frame_index);
-            self.widen((frame_index, frame_index));
+            self.widen((first, frame_index));
         }
         self.flush(now)
     }
@@ -599,13 +608,18 @@ pub(crate) struct AckChain {
     no_wave: bool,
     last: Option<u32>,
     mask: u16,
+    /// The frame that restarted the chain under the freeze. The lift acknowledges it.
+    restart: Option<u32>,
 }
 
 impl AckChain {
     /// Fold one whole AU as the decoder takes it; `Some` when it decodes clean. The flags
     /// say what a frame leans on, not that the decoder could use it. A frame taken while
-    /// the freeze is up (`held`), or one that ends a gap, is not acknowledged, and no later
-    /// acknowledgement vouches for it: the freeze decides for the frames after it.
+    /// the freeze is up (`held`), or one that ends a gap, is not acknowledged here, and no
+    /// later acknowledgement vouches for it. The first one that restarts the chain waits
+    /// for its own picture ([`Self::lifted`]). A loss leaves the pictures before it in the
+    /// decoder, so their acknowledgements stand. A freeze on an unbroken chain is the
+    /// decoder's own, so it forgets them.
     pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<(u32, u16)> {
         if self.prev.is_some_and(|p| !ahead_of(index, p)) {
             return None;
@@ -623,19 +637,44 @@ impl AckChain {
             & (u32::from(crate::packet::FLAG_SOF) | crate::packet::USER_FLAG_RECOVERY_ANCHOR)
             != 0;
         self.clean = fresh || healed || (follows && self.clean);
+        let restart = self.restart.take();
         if !self.clean {
             return None;
         }
         if held || !follows {
-            self.last = None;
+            if fresh || healed {
+                self.restart = restart.or(Some(index));
+            } else if restart.is_none() {
+                self.last = None;
+            } else {
+                self.restart = restart;
+            }
             return None;
         }
+        Some(self.ack(index))
+    }
+
+    /// An IDR or an anchor came out of the decoder under the freeze, `clean` when it lifted
+    /// it. Decodes come in order, so it is the restart waiting here: acknowledged, or
+    /// forgotten when the decoder could not use it. `None` when there is none, or a newer
+    /// frame was acknowledged first.
+    pub(crate) fn lifted(&mut self, clean: bool) -> Option<(u32, u16)> {
+        let index = self.restart.take()?;
+        if !clean || self.last.is_some_and(|l| !ahead_of(index, l)) {
+            return None;
+        }
+        Some(self.ack(index))
+    }
+
+    /// Acknowledge `index`. The mask keeps the frames acknowledged up to sixteen before it;
+    /// the ones a loss or the freeze skipped stay unset.
+    fn ack(&mut self, index: u32) -> (u32, u16) {
         self.mask = match self.last.map(|l| index.wrapping_sub(l)) {
             Some(d @ 1..=16) => ((u32::from(self.mask) << d) | 1 << (d - 1)) as u16,
             _ => 0,
         };
         self.last = Some(index);
-        Some((index, self.mask))
+        (index, self.mask)
     }
 }
 
@@ -854,6 +893,16 @@ impl FeedbackOut {
     /// ([`AckChain`]). Carries the levels, the last window among them, never an ask.
     pub(crate) fn decoded(&mut self, index: u32, flags: u32, held: bool) -> Option<Feedback> {
         let acked = self.acks.decoded(index, flags, held)?;
+        Some(Feedback {
+            acked: Some(acked),
+            ..self.levels()
+        })
+    }
+
+    /// An IDR or an anchor decoded under the freeze: the acknowledgement of the frame it
+    /// lifted on ([`AckChain::lifted`]).
+    pub(crate) fn lifted(&mut self, clean: bool) -> Option<Feedback> {
+        let acked = self.acks.lifted(clean)?;
         Some(Feedback {
             acked: Some(acked),
             ..self.levels()
@@ -1137,8 +1186,22 @@ mod rfi_recovery_tests {
         assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::Rfi(102, 102)));
         let mut r = RfiRecovery::default();
         r.observe(100, t);
-        assert_eq!(r.tail_short(102, t), RecoveryAsk::Rfi(102, 102));
-        assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::Rfi(101, 101)));
+        assert_eq!(r.tail_short(102, t), RecoveryAsk::Rfi(101, 102));
+        assert_eq!(r.observe(103, later), (Gap(2), RecoveryAsk::None));
+    }
+
+    /// The host anchors on the frame before the ask. One that named only the short frame
+    /// would put the anchor on 102, which never arrived, and the anchor ends the gap unasked.
+    #[test]
+    fn a_short_tail_names_the_frames_lost_whole_before_it() {
+        let mut r = RfiRecovery::default();
+        let t = base();
+        r.observe(100, t);
+        assert_eq!(r.tail_short(103, t), RecoveryAsk::Rfi(101, 103));
+        r.anchored(104);
+        let later = t + RFI_THROTTLE;
+        assert_eq!(r.observe(104, later), (Gap(3), RecoveryAsk::None));
+        assert_eq!(r.flush(later + RFI_THROTTLE), RecoveryAsk::None);
     }
 
     #[test]
@@ -1152,7 +1215,7 @@ mod rfi_recovery_tests {
         assert_eq!(r.observe(103, t1), (InOrder, RecoveryAsk::None));
         assert_eq!(r.observe(104, t1), (InOrder, RecoveryAsk::None));
         assert_eq!(r.observe(106, t1), (Gap(1), RecoveryAsk::None));
-        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(105, 105));
+        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(103, 105));
         assert_eq!(r.flush(t0 + RFI_THROTTLE * 2), RecoveryAsk::None);
     }
 
@@ -1181,7 +1244,10 @@ mod rfi_recovery_tests {
         let t1 = t0 + Duration::from_millis(30);
         assert_eq!(r.tail_short(0, t1), RecoveryAsk::None);
         assert_eq!(r.tail_short(u32::MAX, t1), RecoveryAsk::None);
-        assert_eq!(r.flush(t0 + RFI_THROTTLE), RecoveryAsk::Rfi(u32::MAX, 0));
+        assert_eq!(
+            r.flush(t0 + RFI_THROTTLE),
+            RecoveryAsk::Rfi(u32::MAX - 1, 0)
+        );
     }
 
     #[test]
@@ -1295,8 +1361,8 @@ mod feedback_out_tests {
         assert_eq!(acked(9, 0), None, "a straggler");
         assert_eq!(acked(11, 0), None, "still on the broken chain");
         assert_eq!(acked(13, USER_FLAG_RECOVERY_ANCHOR), None, "it ends a gap");
-        assert_eq!(acked(14, 0), Some((14, 0)), "the frame after the anchor");
-        assert_eq!(acked(15, 0), Some((15, 0b1)));
+        assert_eq!(acked(14, 0), Some((14, 0b1110_0000)), "with 8, 7 and 6");
+        assert_eq!(acked(15, 0), Some((15, 0b1_1100_0001)));
         assert_eq!(acked(40, USER_FLAG_RECOVERY_ANCHOR), None);
     }
 
@@ -1311,8 +1377,60 @@ mod feedback_out_tests {
         // 4 is lost. The anchor and the frame after it are taken before the anchor's picture.
         assert_eq!(chain.decoded(5, USER_FLAG_RECOVERY_ANCHOR, true), None);
         assert_eq!(chain.decoded(6, 0, true), None);
-        assert_eq!(chain.decoded(7, 0, false), Some((7, 0)), "the lift");
-        assert_eq!(chain.decoded(8, 0, false), Some((8, 0b1)));
+        assert_eq!(
+            chain.lifted(true),
+            Some((5, 0b110)),
+            "the anchor, with 3 and 2"
+        );
+        assert_eq!(chain.lifted(true), None, "once");
+        assert_eq!(chain.decoded(7, 0, false), Some((7, 0b11010)), "not 6");
+        assert_eq!(chain.decoded(8, 0, false), Some((8, 0b110101)));
+    }
+
+    /// The decoder's own freeze on an unbroken chain takes back what was acknowledged before
+    /// it. A lift with no restart acknowledges nothing, and a late lift never steps back.
+    #[test]
+    fn a_freeze_the_decoder_raised_forgets_the_frames_before_it() {
+        let mut chain = AckChain::default();
+        chain.decoded(1, u32::from(crate::packet::FLAG_SOF), false);
+        assert_eq!(chain.decoded(2, 0, false), Some((2, 0)));
+        assert_eq!(chain.decoded(3, 0, true), None);
+        assert_eq!(chain.lifted(true), None, "no restart");
+        assert_eq!(
+            chain.decoded(4, u32::from(crate::packet::FLAG_SOF), true),
+            None
+        );
+        assert_eq!(chain.lifted(true), Some((4, 0)), "not 2");
+        assert_eq!(chain.decoded(5, 0, false), Some((5, 0b1)));
+        // An anchor taken under the freeze, then a frame acknowledged before the lift is told.
+        assert_eq!(chain.decoded(7, USER_FLAG_RECOVERY_ANCHOR, true), None);
+        assert_eq!(
+            chain.decoded(8, 0, false),
+            Some((8, 0b1100)),
+            "the anchor went unsaid"
+        );
+        assert_eq!(chain.lifted(true), None);
+    }
+
+    /// The anchor that ends a gap is taken before its gap raises the freeze. Its own picture
+    /// acknowledges it, with the frames before the loss. One the decoder could not use is
+    /// forgotten, and a later one taken under the same freeze does not stand in for it.
+    #[test]
+    fn the_anchor_that_ends_a_gap_waits_for_its_own_picture() {
+        let mut chain = AckChain::default();
+        chain.decoded(1, u32::from(crate::packet::FLAG_SOF), false);
+        assert_eq!(chain.decoded(2, 0, false), Some((2, 0)));
+        assert_eq!(chain.decoded(3, 0, false), Some((3, 0b1)));
+        // 4 is lost.
+        assert_eq!(chain.decoded(5, USER_FLAG_RECOVERY_ANCHOR, false), None);
+        assert_eq!(chain.lifted(true), Some((5, 0b110)), "with 3 and 2");
+        assert_eq!(chain.decoded(6, 0, false), Some((6, 0b1101)));
+        // 7 is lost, and the decoder refuses the anchor after it.
+        assert_eq!(chain.decoded(8, USER_FLAG_RECOVERY_ANCHOR, false), None);
+        assert_eq!(chain.decoded(9, USER_FLAG_RECOVERY_ANCHOR, true), None);
+        assert_eq!(chain.lifted(false), None, "8 was refused");
+        assert_eq!(chain.lifted(true), None, "9 was never the restart");
+        assert_eq!(chain.decoded(10, 0, false), Some((10, 0b1101_1000)));
     }
 
     /// A wave's close restarts the chain once the client saw its start and every frame after
@@ -1600,7 +1718,8 @@ mod driver_tests {
     }
 
     /// A loss after the anchor lifted the last one asks at once, not when the window that
-    /// ask opened ends: one ask per answered ask.
+    /// ask opened ends: one ask per answered ask. Frames 104 to 107 never arrive, so the
+    /// ask at 108's tail names them too.
     #[test]
     fn a_loss_after_the_lift_asks_at_once() {
         let script = [
@@ -1615,7 +1734,7 @@ mod driver_tests {
             replay(&mut engaged(), &script, 1_000),
             [
                 (1, RecoveryAsk::Rfi(101, 101)),
-                (41, RecoveryAsk::Rfi(108, 108))
+                (41, RecoveryAsk::Rfi(104, 108))
             ]
         );
     }

@@ -213,13 +213,13 @@ pub(crate) fn elevated_refused() -> Option<(&'static str, &'static str)> {
     if !cfg!(windows) {
         return Some((
             "hooks_elevated_windows_only",
-            "Commands run as administrator on Windows hosts only.",
+            "Running commands as administrator works only on Windows hosts.",
         ));
     }
     (!elevated_on()).then_some((
         "hooks_elevated_off",
-        "Running commands as administrator is off on this host. Turn it on once from an \
-         administrator PowerShell: punktfunk-host hooks elevated on",
+        "Running commands as administrator is off on this host. To turn it on, run this once in \
+         PowerShell as administrator: punktfunk-host hooks elevated on",
     ))
 }
 
@@ -228,7 +228,7 @@ pub(crate) fn elevated_refused() -> Option<(&'static str, &'static str)> {
 /// console's password must not run commands as them.
 pub(crate) fn own_account_refusal() -> Option<&'static str> {
     pf_paths::seat::own_account().then_some(
-        "Hooks can't run on a profile that uses an existing account, because they would run as \
+        "Hooks can't be set for a profile on someone's own account, because they would run as \
          that person.",
     )
 }

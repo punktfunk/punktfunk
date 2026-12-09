@@ -707,66 +707,69 @@ fn dial(
     // `None` must reach the wire as unspecified, not as an explicit 48 000/16.
     let (audio_rate_hz, audio_bits) = hires.unwrap_or(AUDIO_FORMAT_UNSPECIFIED);
     let name = params.pin;
-    NativeClient::connect(ConnectParams {
-        compositor: params.compositor,
-        gamepad: params.gamepad,
-        bitrate_kbps: plan.bitrate_kbps,
-        pyrowave_bpp_x100: params.pyrowave_bpp_x100,
-        video_caps: plan.video_caps,
-        audio_channels: params.audio_channels,
-        audio_rate_hz,
-        audio_bits,
-        // Legacy coupling: this client decodes either, and only NDL-class sinks need the other.
-        audio_layout: punktfunk_core::audio::AudioLayout::Legacy,
-        video_fit: params.video_fit,
-        // The audio thread reopens its plane on a packet in a new format.
-        reopens_audio: true,
-        video_codecs: plan.advertised_codecs,
-        preferred_codec: plan.preferred,
-        // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
-        display_hdr: punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
-        client_caps: client_caps(params, plan.pad_audio_on),
-        // Slice-progressive delivery: off — every rung here is fed whole AUs.
-        frame_parts: false,
-        // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
-        rebuilds_decoder: true,
-        launch: params.launch.clone(),
-        profile: params.profile.clone(),
-        // Host's trust-store label. `None` knocks as the placeholder "device abcd1234".
-        name: Some(crate::trust::device_name()),
-        pin: params.pin,
-        identity: Some(params.identity.clone()),
-        pq: name.and_then(|name| crate::trust::pq_trust(&name)),
-        preset: params.preset_id.as_deref().and_then(|id| {
-            punktfunk_core::quic::SessionPreset::new(id, params.preset.as_deref().unwrap_or(""))
-        }),
-        // Session stop flag, so cancel reaches a dial that has not landed. Without
-        // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
-        // request-access connect the host holds pending) and cancel waits for the return.
-        cancel: Some(stop.clone()),
-        screen_wish: params.screen_wish.clone(),
-        screens: params.screens.clone(),
-        shows_screens: params.shows_screens,
-        prompts_unlock: params.prompts_unlock,
-        unlock: params
-            .unlock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take(),
-        on_pending: Some({
-            let ev_tx = ev_tx.clone();
-            Arc::new(move || {
-                let _ = ev_tx.try_send(SessionEvent::AwaitingApproval);
-            })
-        }),
-        view: params.view,
-        display_mm: params.display_mm,
-        ..ConnectParams::new(
-            &params.host,
-            params.port,
-            params.mode,
-            params.connect_timeout,
-        )
+    let pq = name.map(|name| crate::trust::pq_trust(&name)).transpose();
+    pq.and_then(|pq| {
+        NativeClient::connect(ConnectParams {
+            compositor: params.compositor,
+            gamepad: params.gamepad,
+            bitrate_kbps: plan.bitrate_kbps,
+            pyrowave_bpp_x100: params.pyrowave_bpp_x100,
+            video_caps: plan.video_caps,
+            audio_channels: params.audio_channels,
+            audio_rate_hz,
+            audio_bits,
+            // Legacy coupling: this client decodes either, and only NDL-class sinks need the other.
+            audio_layout: punktfunk_core::audio::AudioLayout::Legacy,
+            video_fit: params.video_fit,
+            // The audio thread reopens its plane on a packet in a new format.
+            reopens_audio: true,
+            video_codecs: plan.advertised_codecs,
+            preferred_codec: plan.preferred,
+            // Env hatch wins so an A/B run can pin an exact peak (`PUNKTFUNK_CLIENT_PEAK_NITS`).
+            display_hdr: punktfunk_core::client::display_hdr_env_override().or(params.display_hdr),
+            client_caps: client_caps(params, plan.pad_audio_on),
+            // Slice-progressive delivery: off — every rung here is fed whole AUs.
+            frame_parts: false,
+            // `Pump::on_frame` rebuilds the decoder on a frame in a new format.
+            rebuilds_decoder: true,
+            launch: params.launch.clone(),
+            profile: params.profile.clone(),
+            // Host's trust-store label. `None` knocks as the placeholder "device abcd1234".
+            name: Some(crate::trust::device_name()),
+            pin: params.pin,
+            identity: Some(params.identity.clone()),
+            pq: pq.flatten(),
+            preset: params.preset_id.as_deref().and_then(|id| {
+                punktfunk_core::quic::SessionPreset::new(id, params.preset.as_deref().unwrap_or(""))
+            }),
+            // Session stop flag, so cancel reaches a dial that has not landed. Without
+            // it this parks the pump for the whole budget (`REQUEST_ACCESS_TIMEOUT` on a
+            // request-access connect the host holds pending) and cancel waits for the return.
+            cancel: Some(stop.clone()),
+            screen_wish: params.screen_wish.clone(),
+            screens: params.screens.clone(),
+            shows_screens: params.shows_screens,
+            prompts_unlock: params.prompts_unlock,
+            unlock: params
+                .unlock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+            on_pending: Some({
+                let ev_tx = ev_tx.clone();
+                Arc::new(move || {
+                    let _ = ev_tx.try_send(SessionEvent::AwaitingApproval);
+                })
+            }),
+            view: params.view,
+            display_mm: params.display_mm,
+            ..ConnectParams::new(
+                &params.host,
+                params.port,
+                params.mode,
+                params.connect_timeout,
+            )
+        })
     })
     .inspect(|c| {
         if let (Some(name), Some(pin)) = (name, c.pq_pin) {
@@ -1335,6 +1338,7 @@ fn pump(
         not_ready: false,
         debug_reconfig,
         pump_start,
+        pq_pin_unkept: connector.pq_pin,
         access,
         planes,
         decoder,
@@ -1361,6 +1365,10 @@ fn pump(
 fn av1_intake(codec: u8) -> Option<crate::video::av1_intake::Av1Intake> {
     (codec == punktfunk_core::quic::CODEC_AV1).then(Default::default)
 }
+
+/// How long a session looks for the app's record of the host to save the host's ML-DSA-87
+/// pin on. An app saves a host first reached by a session as the first frame shows.
+const PQ_PIN_KEEP_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a codec ask may go unanswered before the session redials without the codec. A
 /// rebuild at the host is a pipeline swap: hundreds of milliseconds.
@@ -1403,6 +1411,10 @@ struct Pump {
     /// The `PUNKTFUNK_DEBUG_RECONFIGURE` switch still to send, and when.
     debug_reconfig: Option<(Mode, Duration)>,
     pump_start: Instant,
+    /// The host's ML-DSA-87 pin until a record here holds it. The app writes a host first
+    /// reached by this session when the session is ready, and the device's P-256 certificate
+    /// may already be retired then.
+    pq_pin_unkept: Option<punktfunk_core::client::PqPin>,
     access: crate::access::SessionAccess,
     planes: PlaneThreads,
     decoder: Decoder,
@@ -1834,7 +1846,20 @@ impl Pump {
             decoder: self.dec_path,
             health: self.decoder.decode_health(),
         }));
+        if self.pump_start.elapsed() < PQ_PIN_KEEP_WAIT {
+            self.keep_pq_pin();
+        }
         self.window_start = Instant::now();
+    }
+
+    /// Save the host's ML-DSA-87 pin on its record here, once one exists.
+    fn keep_pq_pin(&mut self) {
+        let name = &self.connector.host_fingerprint;
+        if let Some(pin) = self.pq_pin_unkept
+            && crate::trust::keep_pq_pin(name, pin)
+        {
+            self.pq_pin_unkept = None;
+        }
     }
 
     /// Pick the terminal event, log the reason it carries, then [`end_session`]. The
@@ -1845,6 +1870,7 @@ impl Pump {
             self.connector
                 .set_au_memory(Arc::new(punktfunk_core::au::HeapPool::default()));
         }
+        self.keep_pq_pin();
         let lost = self.connector.end_reason() == punktfunk_core::client::PunktfunkEndReason::Lost
             && self.connector.end_reject().is_none();
         let last = match self.codec_fallback.take() {
@@ -2614,7 +2640,7 @@ mod tests {
         let second = Some(&ScreenWish::Second);
         assert_eq!(
             start_line(false, second, echo(RoleReason::NotAllowed)).as_deref(),
-            Some("Second screen wasn't applied: this host decides the screen for this device.")
+            Some("Couldn't use Second screen — only the host's owner can change the screen for this device.")
         );
         assert_eq!(start_line(false, second, echo(RoleReason::AsAsked)), None);
         assert_eq!(start_line(false, second, None), None, "an older host");
@@ -2813,7 +2839,7 @@ mod tests {
                 assert_eq!(retry_caps, CODEC_H264);
                 // Toast for a person: names the codec and says what happens next.
                 assert!(msg.contains("HEVC"), "{msg}");
-                assert!(msg.contains("reconnect"), "{msg}");
+                assert!(msg.contains("Reconnecting"), "{msg}");
             }
             _ => panic!("expected a CodecFallback"),
         }

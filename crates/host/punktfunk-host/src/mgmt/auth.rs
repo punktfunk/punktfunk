@@ -269,13 +269,17 @@ pub(crate) async fn require_auth(
     // The device is the record the certificate names or pins, keyed by the record's name.
     let presented = req.extensions().get::<PeerCertFingerprint>();
     let presented = presented.and_then(|p| p.0.as_deref());
-    // A certificate this host refuses, paired or not, is an app too old for it.
-    let key = req.extensions().get::<PeerCertKey>().and_then(|k| k.0);
-    if st.native.as_ref().is_some_and(|n| n.refuses(key)) {
+    // A certificate this host refuses, paired or not, is an app too old for it. Only the HTTPS
+    // listener names the key; the QUIC lane refused its certificate at the handshake.
+    let key = req.extensions().get::<PeerCertKey>();
+    let refused = |n: &crate::native_pairing::NativePairing| {
+        presented.is_some() && key.is_some_and(|k| n.refuses_cert(k.0))
+    };
+    if st.native.as_ref().is_some_and(|n| refused(n)) {
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "client_update_required",
-            "This host no longer accepts this version of the app — update the app, then connect again.",
+            "This host no longer accepts this version of the app. Update the app, then connect again.",
         );
     }
     let device = st.native.as_ref().zip(presented);

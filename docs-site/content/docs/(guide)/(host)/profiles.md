@@ -40,7 +40,7 @@ Set it up:
    account. Repeat for each person.
 
 A player who picks a profile whose account isn't on the screen sees `Switching to Kid…` while the PC
-changes over; the stream lands once it does. A card's **Start**, **Stop** and **End session** do the
+changes over; the stream lands once it does. A card's **Start**, **Stop** and **End stream** do the
 same by hand. The owner profile is **this desktop as it is**: picking it streams whoever is signed in
 now and switches nobody, which is what you want for playing at the PC itself.
 
@@ -48,7 +48,7 @@ Each person needs their own Steam account; [Steam Families](https://store.steamp
 shares the games.
 
 An account has to have been signed in since the PC last started before a profile can switch to it;
-until then its card reads `Sign Kid in at the host once.`
+until then its card reads `Sign in to Kid's Windows account on the host computer first.`
 
 ## On Windows Server
 
@@ -105,8 +105,11 @@ What turning it on does:
   games with the box's emulators and its own saves. An emulator installed while seats were off
   or by an earlier version plays on your desktop only until you reinstall it under **Library** →
   **Sources** → **Emulators**. RPCS3, shadPS4, KytyPS5, Vita3K and Xenia Canary move over on
-  their own at the host's daily update check. Your own custom emulators and games from other
-  launchers play on your desktop only.
+  their own at the host's daily update check. An emulator you added with **Use my copy** plays
+  on a seat when it is outside your home folder, every account can open it, and no other
+  account can change it or a folder above it. **Doctor** names a copy that doesn't fit and the
+  folder at fault. Your own custom emulators and games from other launchers play on your
+  desktop only.
   Change the library on your own **Library** page; another seat's is read only.
 - **A seat has Game Mode too.** **Return to Gaming Mode** on a seat's desktop opens Steam's Game
   Mode on that seat, and Steam's **Switch to Desktop** goes back. The stream carries on, and
@@ -135,8 +138,8 @@ it. Give it to one profile that has a seat, and that seat's Steam and games open
 controller: rumble, haptics, gyro, trackpads and its own sound card work as the hardware does them.
 
 1. Plug the controller into the PC and open **Profiles**.
-2. On the card **Controllers on this PC**, open **Used by** on the controller's row.
-3. Pick the profile. **This PC** gives it back.
+2. On the card **Controllers on this host**, open **Used by** on the controller's row.
+3. Pick the profile. **This host** gives it back.
 
 Two controllers of one model show the same name. **Rename** on a row gives that controller a name
 of your own, and an empty name brings back its own.
@@ -177,7 +180,7 @@ has the fixes.
 ## What a seat can do
 
 A player who picks a stopped seat sees `Getting Kid's desktop ready…` while it starts. A card's
-**Start**, **Stop** and **End session** do the same by hand; **End session** keeps the seat
+**Start**, **Stop** and **End stream** do the same by hand; **End stream** keeps the seat
 running.
 
 A seat's desktop is one virtual screen at its player's resolution. It never shows, turns off or
@@ -308,7 +311,7 @@ password.
   every device's picker, and the right PIN puts that device on its list for the visit, or until
   you sign it out when the device stays signed in. A device with a fingerprint reader or face
   unlock can keep that instead, and opens the profile with it from then on. An app that can't
-  ask for a PIN yet says `This profile needs its PIN. Update Punktfunk on this device.`
+  ask for a PIN yet says `This profile needs a PIN, and this version of Punktfunk can't send one. Update Punktfunk on this device.`
 - Wrong PINs make a device wait, as a wrong account password does. Ten wrong PINs for one profile
   within 15 minutes, from any devices, stop PIN entry for it for a while. Each further round of
   ten doubles the wait, up to a day, until the right PIN or a new one; the devices on its list

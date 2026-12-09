@@ -223,7 +223,7 @@ fn plan_display_next(
     if env_pin.is_some() {
         return Err((
             "display_next_fixed_by_settings",
-            "The host's settings file fixes which monitor is streamed.",
+            "The host's settings file sets which monitor is streamed.",
         ));
     }
     let current = stored_pin.ok_or((
@@ -265,7 +265,7 @@ fn next_monitor_target() -> Result<(String, String), Said> {
 /// What `display.next` answers on a host with no mirror backend.
 const NO_MIRROR: Said = (
     "display_next_unsupported",
-    "Switching the streamed monitor needs a Linux or Windows host.",
+    "This host's operating system can't switch the streamed monitor.",
 );
 
 /// The heads `display.next` cycles through.
@@ -535,8 +535,8 @@ async fn busy_with_another_device(
         api_error_coded(
             StatusCode::CONFLICT,
             "host_power_busy_other_device",
-            "Another device is streaming from this host, or a seat that isn't answering might \
-             be. Try again in a moment.",
+            "Another device is streaming from this host, or a seat isn't answering. Try again in \
+             a moment.",
         )
     })
 }
@@ -557,8 +557,8 @@ async fn invoke_update(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "device_not_allowed_to_manage_host",
-            "This device's access doesn't include managing the host — ask the host's owner to \
-             turn on the Manage host grant",
+            "This device isn't allowed to manage the host. Ask the host's owner to give it Manage \
+             host access.",
         );
     }
     if let Some(busy) = busy_with_another_device(st, lane, fp).await {

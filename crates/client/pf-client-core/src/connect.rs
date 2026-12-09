@@ -386,6 +386,10 @@ pub fn exit_route(
                 None => ExitRoute::Banner(msg.clone()),
             }
         }
+        // The host's own sentence, on the screen where the PIN is entered.
+        ConnectOutcome::Refused { msg, reason } if *reason == RejectReason::PairAgain => {
+            ExitRoute::Repair(msg.clone())
+        }
         ConnectOutcome::Refused { msg, .. } => ExitRoute::Banner(msg.clone()),
         o if wake_armed && o.warrants_wake() => ExitRoute::Wake,
         ConnectOutcome::TrustRejected(msg) if tofu => ExitRoute::Repair(msg.clone()),
@@ -1062,6 +1066,13 @@ pub(crate) mod tests {
                 Repair("pin".into()),
             ),
             (O::TrustRejected("pin".into()), false, None, true, changed),
+            (
+                refused(R::PairAgain),
+                false,
+                None,
+                true,
+                Repair("no".into()),
+            ),
             (refused(R::ProfileUnknown), false, Some("kid"), true, redial),
             (
                 refused(R::ProfileUnknown),
@@ -1094,7 +1105,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 true,
-                banner("Stream session was killed — out of memory, or stopped by the system"),
+                banner("The system ended the stream — this device may be low on memory"),
             ),
         ] {
             let got = exit_route(
@@ -1113,7 +1124,7 @@ pub(crate) mod tests {
         }
         assert_eq!(
             O::died_banner(1, Some("C:\\logs\\client.log")),
-            "The session didn't start (punktfunk-session exited with code 1). Check C:\\logs\\client.log."
+            "The stream didn't start \u{2014} punktfunk-session exited with code 1. Check C:\\logs\\client.log."
         );
     }
 
@@ -1600,16 +1611,16 @@ pub(crate) mod tests {
         assert!(other.contains("exception 0xC0000409"), "{other}");
     }
 
-    /// A shell that writes no log has no path to name: the banner says "the client log".
+    /// A shell that writes no log has no path to name: the banner says "the app's log".
     #[test]
     fn a_shell_without_a_log_file_names_none() {
         let with = ConnectOutcome::died_banner(2, Some("/tmp/client.log"));
         assert!(with.ends_with("Check /tmp/client.log."), "{with}");
         for code in [2, -1073741819, 0xC000_0409u32 as i32] {
             let bare = ConnectOutcome::died_banner(code, None);
-            assert!(bare.ends_with("Check the client log."), "{bare}");
+            assert!(bare.ends_with("Check the app's log."), "{bare}");
             let console = ConnectOutcome::RendererFailed { code }.console_banner(None);
-            assert!(console.unwrap().ends_with("Check the client log."));
+            assert!(console.unwrap().ends_with("Check the app's log."));
         }
     }
 }

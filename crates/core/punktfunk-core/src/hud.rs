@@ -2014,7 +2014,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             warn.text,
-            "clock offset suspect — 20/s impossible samples trimmed; e2e & host+network unreliable"
+            "clock offset suspect — 20/s impossible samples trimmed · end-to-end and host+network unreliable"
         );
         assert!(d.len() > 3);
     }
@@ -2330,7 +2330,7 @@ mod tests {
         assert_eq!(
             quality_floor_line(497_664),
             "Weak network: PyroWave is at its lowest quality (0.5 bits per pixel, 497 Mbit/s). \
-             HEVC would look better on this link."
+             HEVC would look better on this network."
         );
     }
 
@@ -2683,8 +2683,8 @@ mod tests {
                 Wake,
                 Some(208)
             ),
-            "Link 180 Mbit/s, Wi-Fi, measured \u{00b7} paced for a receiver that loses frame \
-             heads \u{00b7} receive buffer 208 KB \u{2014} raise net.core.rmem_max"
+            "Link 180 Mbit/s, Wi-Fi, measured \u{00b7} paced because this device loses the start \
+             of frames \u{00b7} receive buffer 208 KB \u{2014} raise net.core.rmem_max"
         );
         assert_eq!(
             link_line(f(0, 0), f(0, 0), (800_000, Floor), Auto, None),

@@ -772,6 +772,8 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
     let identity = identity_of(cert, key);
     let Some(pq) = pq_trust_of((pq_cert_pem, pq_key_pem), &pq_pin_hex, pq_pin_confirmed) else {
         log::error!("nativeConnect: an ML-DSA-87 pin with no identity, or not 64 hex");
+        // The saved pin can't be dialed, and a new pairing replaces it: say so, not "unreachable".
+        note_error(&punktfunk_core::error::PunktfunkError::Crypto);
         return 0;
     };
     // Slice-progressive parts, by decoder truth (Kotlin's FEATURE_PartialFrame probe), or forced
@@ -1177,10 +1179,24 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSessionWake
     })
 }
 
-/// `NativeBridge.nativePair(host, port, certPem, keyPem, pin, name): String` — run the SPAKE2 PIN
-/// ceremony, presenting our persistent identity. On success returns the host's verified fingerprint
-/// (64-hex) to persist + pin; on any failure (wrong PIN / MITM / host reject / unreachable) returns
-/// `""` (logged). Blocking — Kotlin calls it off the UI thread.
+/// What a pairing gave, as the JNI pairing calls return it: the host's fingerprint, 64 hex.
+/// With the host's ML-DSA-87 pin, a space, `1` (pending) or `2` (confirmed) as `nativePqPin`
+/// says it, a space and the pin, 64 hex.
+fn paired_answer(paired: punktfunk_core::client::PairedHost) -> String {
+    use punktfunk_core::client::PqPin;
+    match paired.pq {
+        None => hex(&paired.host),
+        Some(PqPin::Pending(pin)) => format!("{} 1 {}", hex(&paired.host), hex(&pin)),
+        Some(PqPin::Confirmed(pin)) => format!("{} 2 {}", hex(&paired.host), hex(&pin)),
+    }
+}
+
+/// `NativeBridge.nativePair(host, port, certPem, keyPem, pqCertPem, pqKeyPem, pin, name): String`
+/// — run the SPAKE2 PIN ceremony, presenting our persistent identity and offering the
+/// ML-DSA-87 one when both its PEMs are given. Returns [`paired_answer`]: the host's verified
+/// fingerprint to persist and pin, and its ML-DSA-87 pin. `""` on any failure (wrong PIN,
+/// MITM, host reject, unreachable), with the cause in `nativeTakeLastError`. Blocking: Kotlin
+/// calls it off the UI thread.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local>(
@@ -1190,6 +1206,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
     port: jint,
     cert_pem: JString<'local>,
     key_pem: JString<'local>,
+    pq_cert_pem: JString<'local>,
+    pq_key_pem: JString<'local>,
     pin: JString<'local>,
     name: JString<'local>,
 ) -> JString<'local> {
@@ -1200,6 +1218,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
         let host = g(env, &host);
         let cert = g(env, &cert_pem);
         let key = g(env, &key_pem);
+        let pq = identity_of(g(env, &pq_cert_pem), g(env, &pq_key_pem));
         let pin = g(env, &pin);
         let name = g(env, &name);
 
@@ -1211,11 +1230,12 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
                 &host,
                 port as u16,
                 (&cert, &key), // borrowed identity
+                pq.as_ref().map(|(cert, key)| (cert.as_str(), key.as_str())),
                 &pin,
                 &name,
                 Duration::from_secs(60),
             ) {
-                Ok(host_fp) => hex(&host_fp),
+                Ok(paired) => paired_answer(paired),
                 Err(e) => {
                     // Crypto error == wrong PIN / MITM; anything else == transport/host reject.
                     // The token lets Kotlin say WHICH (`nativeTakeLastError`).
@@ -1230,10 +1250,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePair<'local
     .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativeRequestAccess(host, port, certPem, keyPem, pinHex, name): String` — ask
-/// for access with no PIN and wait for the host's operator. `pinHex` is the advertised
-/// fingerprint, `""` to trust on first use. Returns the host fingerprint (64-hex) to persist as
-/// paired, or `""` with the cause in `nativeTakeLastError`. Never streams. Blocking.
+/// `NativeBridge.nativeRequestAccess(host, port, certPem, keyPem, pqCertPem, pqKeyPem, pinHex,
+/// name): String` — ask for access with no PIN and wait for the host's operator, offering the
+/// ML-DSA-87 identity when both its PEMs are given. `pinHex` is the advertised fingerprint.
+/// Returns [`paired_answer`] to persist as paired, or `""` with the cause in
+/// `nativeTakeLastError`. Never streams. Blocking.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAccess<'local>(
@@ -1243,6 +1264,8 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
     port: jint,
     cert_pem: JString<'local>,
     key_pem: JString<'local>,
+    pq_cert_pem: JString<'local>,
+    pq_key_pem: JString<'local>,
     pin_hex: JString<'local>,
     name: JString<'local>,
 ) -> JString<'local> {
@@ -1253,6 +1276,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
         let host = g(env, &host);
         let cert = g(env, &cert_pem);
         let key = g(env, &key_pem);
+        let pq = identity_of(g(env, &pq_cert_pem), g(env, &pq_key_pem));
         let pin = punktfunk_core::fp::parse_hex32(&g(env, &pin_hex));
         let name = g(env, &name);
 
@@ -1264,12 +1288,13 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRequestAcce
                 &host,
                 port as u16,
                 (&cert, &key),
+                pq.as_ref().map(|(cert, key)| (cert.as_str(), key.as_str())),
                 pin,
                 &name,
                 pf_client_core::trust::REQUEST_ACCESS_TIMEOUT,
                 None,
             ) {
-                Ok(host_fp) => hex(&host_fp),
+                Ok(paired) => paired_answer(paired),
                 Err(e) => {
                     log::error!("nativeRequestAccess to {host}:{port} failed: {e}");
                     note_error(&e);

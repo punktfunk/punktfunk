@@ -14,6 +14,11 @@ use crate::secret::Secret;
 use crate::unlock::DeviceList;
 use std::collections::BTreeMap;
 
+/// The certificate a seat's host serves a P-256 dial, in [`PlatformBackend::host_config_dir`].
+pub(crate) const HOST_CERT_FILE: &str = "native-cert.pem";
+/// The certificate a seat's host serves an ML-DSA-87 dial, beside [`HOST_CERT_FILE`].
+pub(crate) const HOST_MLDSA_CERT_FILE: &str = "native-mldsa87-cert.pem";
+
 pub trait PlatformBackend: Send + Sync + 'static {
     fn provision(&self, seat: &Seat) -> Result<(), BackendError>;
     fn start(&self, seat: &Seat) -> Result<RuntimeStatus, BackendError>;
@@ -211,7 +216,7 @@ pub struct PresentPad {
 pub(crate) fn no_lending() -> BackendError {
     BackendError::new(
         "pads_unsupported",
-        "Giving a controller to a profile isn't available on this system.",
+        "Giving a controller to a profile isn't available on this host.",
     )
     .said("pads_unsupported")
 }

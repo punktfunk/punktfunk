@@ -164,7 +164,8 @@ pub(crate) struct NativeClient {
     /// The algorithm of the key the device proves itself with: `p256`, `p384` or `mldsa87`. A
     /// device on `p256` moves off it on its next connect from an app or page of 0.49 or newer;
     /// one that has not moved by 1.0.0 pairs again. Always sent; a host before 0.49 sends none.
-    #[schema(required = false)]
+    // `value_type`: a client that decodes strictly still reads an id a newer host adds.
+    #[schema(value_type = String, required = false, example = "mldsa87")]
     key_algorithm: crate::https::KeyAlgorithm,
 }
 
@@ -589,6 +590,7 @@ pub(crate) async fn update_native_client_access(
                     platform: current.platform,
                     pin: current.pin,
                     next_pin: current.next_pin,
+                    next_pin_proven: current.next_pin_proven,
                     key_algorithm: current.key_algorithm,
                 });
             Json(NativeClient::from_record(stored)).into_response()
@@ -777,9 +779,9 @@ pub(crate) async fn approve_pending_device(
             let (code, text) = if relayed {
                 (
                     "device_admit_relayed",
-                    "Couldn't admit this device: it came through the web client, where the name \
-                     it sent proves nothing. Arm a PIN bound to its fingerprint instead, then read \
-                     the PIN out to whoever is holding it.",
+                    "Couldn't approve this device — the request came through the web client, so \
+                     its name can't be trusted. Create a PIN for this device and give it to the \
+                     person using it.",
                 )
             } else if unfamiliar_origin {
                 (
@@ -791,9 +793,9 @@ pub(crate) async fn approve_pending_device(
             } else {
                 (
                     "device_admit_internet",
-                    "Couldn't admit this device: it knocked from the internet, where the name it \
-                     sent proves nothing. Arm a PIN bound to its fingerprint instead, then read \
-                     the PIN out to whoever is holding it.",
+                    "Couldn't approve this device — the request came from the internet, so its \
+                     name can't be trusted. Create a PIN for this device and give it to the \
+                     person using it.",
                 )
             };
             api_error_coded(StatusCode::CONFLICT, code, text)

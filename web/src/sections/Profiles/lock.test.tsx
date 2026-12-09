@@ -78,7 +78,7 @@ test("an open card has one action, a locked one a status and its wrong PINs", ()
 	).toContain("3 wrong PINs in the last 15 minutes");
 	expect(
 		renderToStaticMarkup(<LockLines lock={{ ...locked, owner: "Enrico" }} />),
-	).toContain("Opens with Enrico&#x27;s lock.");
+	).toContain("Uses Enrico&#x27;s lock.");
 });
 
 const realFetch = globalThis.fetch;
@@ -155,9 +155,11 @@ test("a sign-out says how the device gets back in, PIN or not", () => {
 	const one = signOutAsk("Kid", false, deck);
 	expect(one.title).toBe("Sign Deck out?");
 	expect(one.description).toContain("until you add it back.");
-	expect(signOutAsk("Kid", true, deck).description).toContain("types the PIN");
+	expect(signOutAsk("Kid", true, deck).description).toContain(
+		"needs the PIN unless you add it back",
+	);
 	const all = signOutAsk("Kid", true, null);
 	expect(all.confirmLabel).toBe("Sign out everywhere");
-	expect(all.description).toContain("only with the PIN");
+	expect(all.description).toContain("A device then needs the PIN");
 	expect(all.destructive).toBe(true);
 });

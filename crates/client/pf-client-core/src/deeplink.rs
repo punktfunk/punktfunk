@@ -487,7 +487,8 @@ pub fn parse_addr_port(s: &str) -> Option<(String, u16)> {
 
 /// Printable non-space ASCII without shell metacharacters. Decky puts the id in a
 /// Steam launch-option env token; a quote or backtick breaks downstream. Opaque to us.
-/// No leading `-`: the id rides session argv, where `--browse` would read as a flag.
+/// No leading `-`: Decky hands the id to the CLI as `--game ID`, where a dash-led value reads
+/// as a flag.
 fn is_safe_launch_id(id: &str) -> bool {
     !id.is_empty()
         && !id.starts_with('-')

@@ -37,6 +37,7 @@ pub mod mgmt;
 mod pad_mouse;
 mod pad_touch;
 mod pairing;
+pub use self::pairing::PairedHost;
 mod planes;
 mod probe;
 mod pump;
@@ -1901,8 +1902,9 @@ impl NativeClient {
         self.planes.rumble_sched.set_quirks(pad, quirks);
     }
 
-    /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, and the
-    /// raw reports a Steam Controller backend sends back for passthrough.
+    /// Pad HID output ([`HidOutput`]): DualSense lightbar / LEDs / adaptive triggers, the raw
+    /// reports a Steam Controller backend sends back for passthrough, and a virtual Switch Pro's
+    /// rumble reports.
     pub fn next_hidout(&self, timeout: Duration) -> Result<HidOutput> {
         pull(&self.planes.hidout, timeout)
     }

@@ -6,9 +6,9 @@
   + sudo pacman-key --lsign-key E0CA04465C99C936E0B0C6510A317015A34DDD69
   + grep -q '^\[punktfunk\]' /etc/pacman.conf || printf '\n[punktfunk]\nServer = https://git.unom.io/api/packages/unom/arch/$repo/$arch\n' | sudo tee -a /etc/pacman.conf >/dev/null
   + sudo pacman -Syu --noconfirm punktfunk-client
-==> Checking
+==> Checking the host
 
-  Done. Next: let a device in.
-  Open Punktfunk on this device and pick your host — then approve this device in that host's web console.
+  Done. Next: pair a device.
+  Open Punktfunk on this device and pick your host. Then approve this device in the host's web console.
   https://docs.punktfunk.unom.io/docs/install-client · https://docs.punktfunk.unom.io/docs/pairing
 

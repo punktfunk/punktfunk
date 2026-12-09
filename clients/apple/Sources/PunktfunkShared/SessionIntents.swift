@@ -19,7 +19,7 @@ public struct EndStreamIntent: LiveActivityIntent {
     public static let description = IntentDescription(
         LocalizedStringResource(
             "apple_intent_end_stream_desc",
-            defaultValue: "Ends the active Punktfunk streaming session."))
+            defaultValue: "End the current Punktfunk stream."))
 
     public init() {}
 

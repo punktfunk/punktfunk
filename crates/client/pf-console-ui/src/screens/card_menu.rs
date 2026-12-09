@@ -2778,12 +2778,12 @@ mod tests {
             (
                 screened(true),
                 "LG TV",
-                "The host's settings file fixes which screen is streamed.",
+                "The host's settings file sets which screen is streamed.",
             ),
             (
                 roled(false),
                 "Second screen",
-                "This host decides the screen for this device.",
+                "Only the host's owner can change the screen for this device.",
             ),
         ] {
             let (mut s, rows) = screen_tab(&h);

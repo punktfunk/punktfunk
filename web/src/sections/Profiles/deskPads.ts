@@ -1,10 +1,10 @@
-// The pure side of **Controllers on this PC**: who a controller can go to, the picture it gets,
+// The pure side of **Controllers on this host**: who a controller can go to, the picture it gets,
 // and what its row says under the name.
 import type { DeskPad } from "@/api/gen/model/deskPad";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import { m } from "@/paraglide/messages";
 
-/** The select's value for **This PC**. A profile id is hex, so it never collides. */
+/** The select's value for **This host**. A profile id is hex, so it never collides. */
 export const DESK = "desk";
 
 export type HolderOption = { value: string; label: string };
@@ -28,7 +28,7 @@ export const canHold = (p: ProfileAdmin): boolean =>
 	p.seat != null && (p.seat.kind !== "shared" || p.owner);
 
 /**
- * What the row's select offers: **This PC**, then each profile that can hold a controller. One
+ * What the row's select offers: **This host**, then each profile that can hold a controller. One
  * that isn't plugged in can't be given away, so it offers only its holder.
  */
 export function holderOptions(

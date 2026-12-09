@@ -1682,8 +1682,9 @@ pub unsafe extern "C" fn punktfunk_generate_identity(
 }
 
 /// Generate this device's ML-DSA-87 identity, as [`punktfunk_generate_identity`] does the
-/// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`; pairing and
-/// names stay on the P-256 identity. 16384-byte buffers are ample.
+/// P-256 one. Store it beside that one and pass it as `pq_cert_pem`/`pq_key_pem`, to a
+/// connect and to pairing. The P-256 identity still names this device to a host. 16384-byte
+/// buffers are ample.
 ///
 /// # Safety
 /// `cert_pem_out` is writable for `cert_cap` bytes; `key_pem_out` for `key_cap`.
@@ -1773,7 +1774,8 @@ pub unsafe extern "C" fn punktfunk_probe(
 /// PIN pairing: the host displays a PIN; pass it here. On success the host has
 /// stored this client's identity and the verified host fingerprint is written to
 /// `host_sha256_out` (32 bytes) — persist it as `pin_sha256` for
-/// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN.
+/// [`punktfunk_connect`]. [`PunktfunkStatus::Crypto`] for a wrong PIN. The device stays on its
+/// P-256 identity until a connect moves it: prefer [`punktfunk_pair_pq`].
 ///
 /// # Safety
 /// `host`/`client_cert_pem`/`client_key_pem`/`pin`/`name` are NUL-terminated UTF-8;
@@ -1790,14 +1792,138 @@ pub unsafe extern "C" fn punktfunk_pair(
     host_sha256_out: *mut u8,
     timeout_ms: u32,
 ) -> PunktfunkStatus {
+    let none = std::ptr::null_mut();
+    let identity = PunktfunkPairIdentity {
+        cert_pem: client_cert_pem,
+        key_pem: client_key_pem,
+        pq_cert_pem: std::ptr::null(),
+        pq_key_pem: std::ptr::null(),
+    };
+    // SAFETY: this function's contract is `punktfunk_pair_pq`'s with no ML-DSA-87 identity.
+    unsafe {
+        punktfunk_pair_pq(
+            host,
+            port,
+            &identity,
+            pin,
+            name,
+            host_sha256_out,
+            none,
+            none,
+            timeout_ms,
+        )
+    }
+}
+
+/// The two identities a pairing call presents: the P-256 pair the host files this device
+/// under, and the ML-DSA-87 pair ([`punktfunk_generate_identity_mldsa87`]) the host holds as
+/// the device's pin. The ML-DSA-87 pair is both null or both set; null pairs on P-256 alone.
+#[cfg(feature = "quic")]
+#[repr(C)]
+pub struct PunktfunkPairIdentity {
+    pub cert_pem: *const std::os::raw::c_char,
+    pub key_pem: *const std::os::raw::c_char,
+    pub pq_cert_pem: *const std::os::raw::c_char,
+    pub pq_key_pem: *const std::os::raw::c_char,
+}
+
+/// A certificate and its key, as PEM.
+#[cfg(feature = "quic")]
+type PemPair<'a> = (&'a str, &'a str);
+
+/// The PEM pairs of `identity`, P-256 then ML-DSA-87: `NullPointer` without the P-256 pair,
+/// `InvalidArg` for half an ML-DSA-87 pair.
+///
+/// # Safety
+/// `identity` is null or valid, and each of its strings null or NUL-terminated UTF-8, all
+/// outliving `'a`.
+#[cfg(feature = "quic")]
+unsafe fn pair_identity<'a>(
+    identity: *const PunktfunkPairIdentity,
+) -> Result<(PemPair<'a>, Option<PemPair<'a>>), PunktfunkStatus> {
+    // SAFETY: null or valid, per this function's contract.
+    let id = unsafe { identity.as_ref() }.ok_or(PunktfunkStatus::NullPointer)?;
+    // SAFETY: each string is null or NUL-terminated, per this function's contract.
+    let (cert, key, pq_cert, pq_key) = unsafe {
+        (
+            opt_cstr(id.cert_pem),
+            opt_cstr(id.key_pem),
+            opt_cstr(id.pq_cert_pem),
+            opt_cstr(id.pq_key_pem),
+        )
+    };
+    let (Ok(Some(cert)), Ok(Some(key))) = (cert, key) else {
+        return Err(PunktfunkStatus::NullPointer);
+    };
+    match (pq_cert, pq_key) {
+        (Ok(Some(c)), Ok(Some(k))) => Ok(((cert, key), Some((c, k)))),
+        (Ok(None), Ok(None)) => Ok(((cert, key), None)),
+        _ => Err(PunktfunkStatus::InvalidArg),
+    }
+}
+
+/// What a pairing gave, into the caller's buffers: the host's fingerprint, and the host's
+/// ML-DSA-87 pin as [`punktfunk_connection_pq_pin`] writes it.
+///
+/// # Safety
+/// `host_out` and `pq_pin_out` are null or writable for 32 bytes, `pq_state_out` null or
+/// writable for one.
+#[cfg(feature = "quic")]
+unsafe fn put_paired(
+    paired: punktfunk_core::client::PairedHost,
+    host_out: *mut u8,
+    pq_state_out: *mut u8,
+    pq_pin_out: *mut u8,
+) {
+    use punktfunk_core::client::PqPin;
+    let state = match paired.pq {
+        None => PUNKTFUNK_PQ_PIN_NONE,
+        Some(PqPin::Pending(_)) => PUNKTFUNK_PQ_PIN_PENDING,
+        Some(PqPin::Confirmed(_)) => PUNKTFUNK_PQ_PIN_CONFIRMED,
+    };
+    // SAFETY: each buffer is null or writable for its size, per this function's contract.
+    unsafe {
+        put_sha256(host_out, paired.host);
+        put(pq_state_out, state);
+        if let Some(pin) = paired.pq {
+            put_sha256(pq_pin_out, pin.fingerprint());
+        }
+    }
+}
+
+/// PIN pairing that leaves the device on its ML-DSA-87 identity: [`punktfunk_pair`], and the
+/// host's ML-DSA-87 pin into `pq_state_out` (a `PUNKTFUNK_PQ_PIN_*`) and `pq_pin_sha256_out`.
+/// Save that pin with the pairing and pass it as `pq_pin_sha256`/`pq_pin_confirmed` to
+/// [`punktfunk_connect`]. `NONE` clears a pin saved for this host earlier: the host started
+/// it over.
+///
+/// # Safety
+/// `host`/`pin`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings
+/// NUL-terminated UTF-8 or, for the ML-DSA-87 pair, null; `host_sha256_out` is writable for
+/// 32 bytes; `pq_state_out` is null or writable for one byte, `pq_pin_sha256_out` null or
+/// writable for 32.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_pair_pq(
+    host: *const std::os::raw::c_char,
+    port: u16,
+    identity: *const PunktfunkPairIdentity,
+    pin: *const std::os::raw::c_char,
+    name: *const std::os::raw::c_char,
+    host_sha256_out: *mut u8,
+    pq_state_out: *mut u8,
+    pq_pin_sha256_out: *mut u8,
+    timeout_ms: u32,
+) -> PunktfunkStatus {
     guard(|| {
-        let (Ok(Some(host)), Ok(Some(cert)), Ok(Some(key)), Ok(Some(pin)), Ok(Some(name))) = (
+        // SAFETY: `identity` and its strings are the caller's, under this fn's contract.
+        let ((cert, key), pq) = match unsafe { pair_identity(identity) } {
+            Ok(id) => id,
+            Err(s) => return s,
+        };
+        let (Ok(Some(host)), Ok(Some(pin)), Ok(Some(name))) = (
             // SAFETY: pointers are caller-supplied and null-checked on this path.
             unsafe { opt_cstr(host) },
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(client_cert_pem) },
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(client_key_pem) },
             // SAFETY: pointers are caller-supplied and null-checked on this path.
             unsafe { opt_cstr(pin) },
             // SAFETY: pointers are caller-supplied and null-checked on this path.
@@ -1812,13 +1938,77 @@ pub unsafe extern "C" fn punktfunk_pair(
             host,
             port,
             (cert, key),
+            pq,
             pin,
             name,
             std::time::Duration::from_millis(timeout_ms as u64),
         ) {
-            Ok(fp) => {
-                // SAFETY: `host_sha256_out` is non-null here and writable for 32 bytes.
-                unsafe { put_sha256(host_sha256_out, fp) };
+            Ok(paired) => {
+                // SAFETY: `host_sha256_out` is non-null and writable for 32 bytes; the other
+                // two are null or writable, per this fn's contract.
+                unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
+                PunktfunkStatus::Ok
+            }
+            Err(e) => e.status(),
+        }
+    })
+}
+
+/// [`punktfunk_request_access`] that leaves the device on its ML-DSA-87 identity: the host's
+/// ML-DSA-87 pin comes back as [`punktfunk_pair_pq`]'s does, to save the same way.
+///
+/// # Safety
+/// `host`/`name` are NUL-terminated UTF-8; `identity` is valid, its strings NUL-terminated
+/// UTF-8 or, for the ML-DSA-87 pair, null; `pin_sha256` is valid for 32 bytes;
+/// `host_sha256_out` is writable for 32 bytes; `pq_state_out` is null or writable for one
+/// byte, `pq_pin_sha256_out` null or writable for 32.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_request_access_pq(
+    host: *const std::os::raw::c_char,
+    port: u16,
+    identity: *const PunktfunkPairIdentity,
+    pin_sha256: *const u8,
+    name: *const std::os::raw::c_char,
+    host_sha256_out: *mut u8,
+    pq_state_out: *mut u8,
+    pq_pin_sha256_out: *mut u8,
+    timeout_ms: u32,
+) -> PunktfunkStatus {
+    guard(|| {
+        // SAFETY: `identity` and its strings are the caller's, under this fn's contract.
+        let ((cert, key), pq) = match unsafe { pair_identity(identity) } {
+            Ok(id) => id,
+            Err(s) => return s,
+        };
+        let (Ok(Some(host)), Ok(Some(name))) = (
+            // SAFETY: pointers are caller-supplied and null-checked on this path.
+            unsafe { opt_cstr(host) },
+            // SAFETY: pointers are caller-supplied and null-checked on this path.
+            unsafe { opt_cstr(name) },
+        ) else {
+            return PunktfunkStatus::NullPointer;
+        };
+        if host_sha256_out.is_null() || pin_sha256.is_null() {
+            return PunktfunkStatus::NullPointer;
+        }
+        let mut pin = [0u8; 32];
+        // SAFETY: a non-null pin is valid for 32 bytes (caller contract); copied out here.
+        pin.copy_from_slice(unsafe { std::slice::from_raw_parts(pin_sha256, 32) });
+        match punktfunk_core::client::NativeClient::request_access(
+            host,
+            port,
+            (cert, key),
+            pq,
+            pin,
+            name,
+            std::time::Duration::from_millis(timeout_ms as u64),
+            None,
+        ) {
+            Ok(paired) => {
+                // SAFETY: `host_sha256_out` is non-null and writable for 32 bytes; the other
+                // two are null or writable, per this fn's contract.
+                unsafe { put_paired(paired, host_sha256_out, pq_state_out, pq_pin_sha256_out) };
                 PunktfunkStatus::Ok
             }
             Err(e) => e.status(),
@@ -1829,7 +2019,8 @@ pub unsafe extern "C" fn punktfunk_pair(
 /// Request access without a PIN: blocks until the host's operator approves this device,
 /// refuses it, or `timeout_ms` passes. Never starts a stream. On success the host fingerprint
 /// is written to `host_sha256_out` — persist it as paired, like [`punktfunk_pair`]'s.
-/// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code.
+/// A refusal is its `PUNKTFUNK_STATUS_REJECTED_*` code. The device stays on its P-256
+/// identity until a connect moves it: prefer [`punktfunk_request_access_pq`].
 ///
 /// # Safety
 /// `host`/`client_cert_pem`/`client_key_pem`/`name` are NUL-terminated UTF-8; `pin_sha256`
@@ -1847,47 +2038,60 @@ pub unsafe extern "C" fn punktfunk_request_access(
     host_sha256_out: *mut u8,
     timeout_ms: u32,
 ) -> PunktfunkStatus {
-    guard(|| {
-        let (Ok(Some(host)), Ok(Some(cert)), Ok(Some(key)), Ok(Some(name))) = (
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(host) },
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(client_cert_pem) },
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(client_key_pem) },
-            // SAFETY: pointers are caller-supplied and null-checked on this path.
-            unsafe { opt_cstr(name) },
-        ) else {
-            return PunktfunkStatus::NullPointer;
-        };
-        if host_sha256_out.is_null() || pin_sha256.is_null() {
-            return PunktfunkStatus::NullPointer;
-        }
-        let mut pin = [0u8; 32];
-        // SAFETY: a non-null pin is valid for 32 bytes (caller contract); copied out here.
-        pin.copy_from_slice(unsafe { std::slice::from_raw_parts(pin_sha256, 32) });
-        match punktfunk_core::client::NativeClient::request_access(
+    let none = std::ptr::null_mut();
+    let identity = PunktfunkPairIdentity {
+        cert_pem: client_cert_pem,
+        key_pem: client_key_pem,
+        pq_cert_pem: std::ptr::null(),
+        pq_key_pem: std::ptr::null(),
+    };
+    // SAFETY: this function's contract is `punktfunk_request_access_pq`'s with no ML-DSA-87
+    // identity.
+    unsafe {
+        punktfunk_request_access_pq(
             host,
             port,
-            (cert, key),
-            pin,
+            &identity,
+            pin_sha256,
             name,
-            std::time::Duration::from_millis(timeout_ms as u64),
-            None,
-        ) {
-            Ok(fp) => {
-                // SAFETY: `host_sha256_out` is non-null here and writable for 32 bytes.
-                unsafe { put_sha256(host_sha256_out, fp) };
-                PunktfunkStatus::Ok
-            }
-            Err(e) => e.status(),
-        }
-    })
+            host_sha256_out,
+            none,
+            none,
+            timeout_ms,
+        )
+    }
 }
 
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;
+
+    /// A pairing takes the P-256 pair, and the ML-DSA-87 pair whole or not at all.
+    #[test]
+    fn a_pairing_identity_is_whole() {
+        let (c, k) = (c"cert".as_ptr(), c"key".as_ptr());
+        let none = std::ptr::null();
+        let id = |cert_pem, key_pem, pq_cert_pem, pq_key_pem| PunktfunkPairIdentity {
+            cert_pem,
+            key_pem,
+            pq_cert_pem,
+            pq_key_pem,
+        };
+        let p256 = ("cert", "key");
+        // SAFETY: every string is null or a NUL-terminated literal that outlives the call.
+        unsafe {
+            assert_eq!(pair_identity(&id(c, k, none, none)), Ok((p256, None)));
+            assert_eq!(pair_identity(&id(c, k, c, k)), Ok((p256, Some(p256))));
+            let half = pair_identity(&id(c, k, c, none));
+            assert_eq!(half, Err(PunktfunkStatus::InvalidArg));
+            let keyless = pair_identity(&id(c, none, none, none));
+            assert_eq!(keyless, Err(PunktfunkStatus::NullPointer));
+            assert_eq!(
+                pair_identity(none.cast()),
+                Err(PunktfunkStatus::NullPointer)
+            );
+        }
+    }
 
     /// `video_fit` and the preset reach the dial. A null `preset_id` takes what
     /// `punktfunk_set_session_preset` named; a named one wins over it.

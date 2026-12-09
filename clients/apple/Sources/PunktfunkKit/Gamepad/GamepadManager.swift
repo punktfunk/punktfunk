@@ -532,7 +532,7 @@ public final class GamepadManager: ObservableObject {
     /// DualShock 4, any Xbox pad, then Nintendo Switch pads by category (GameController has no
     /// dedicated subclass for them). A non-extended / absent profile falls back to `.xbox360`
     /// (it's never forwarded anyway).
-    private static func padKind(
+    nonisolated static func padKind(
         _ extended: GCExtendedGamepad?,
         productCategory: String
     ) -> PunktfunkConnection.GamepadType {

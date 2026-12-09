@@ -67,7 +67,13 @@ pub struct WindowsBackend {
 /// The profile folder of the local account `account`, where its own emulator data lives. `None`
 /// for an account that doesn't exist or never signed in.
 pub fn account_profile(account: &str) -> Option<PathBuf> {
-    steam::profile_dir(&accounts::sid_string(account)?)
+    account_sid_profile(account).map(|(_, profile)| profile)
+}
+
+/// `account`'s SID as `S-1-…` and its [`account_profile`], from one lookup of the SID.
+pub fn account_sid_profile(account: &str) -> Option<(String, PathBuf)> {
+    let sid = accounts::sid_string(account)?;
+    steam::profile_dir(&sid).map(|profile| (sid, profile))
 }
 
 /// Whether seats are on: the Seats key exists and no turn-on is unfinished, read through the
@@ -260,7 +266,7 @@ impl PlatformBackend for WindowsBackend {
         if !pf_paths::seat::seat_slots(self.seat_limit).contains(&seat.display_slot) {
             return Err(backend_error(
                 "seat_over_limit",
-                "This seat is past the host's seat limit. Raise the limit, then start it again.",
+                "This seat is over the host's seat limit. Raise the Seat limit setting, then start the seat again.",
             )
             .said("seat_over_limit"));
         }

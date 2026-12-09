@@ -1,7 +1,7 @@
 //! ACEs for one SID on an object named as `SetNamedSecurityInfoW` spells it: `MACHINE\SOFTWARE\…`
 //! for `HKLM`, a path for a folder. A registry key gets a read ACE merged into its DACL, or every
-//! ACE the SID holds there dropped; any object answers the rights its DACL gives the SID. Works
-//! as SYSTEM, which owns the keys.
+//! ACE the SID holds there dropped; a folder gets an inherited ACE merged in; any object answers
+//! the rights its DACL gives the SID. Works as SYSTEM, which owns the keys.
 
 use anyhow::{Context, Result};
 use windows::core::{Owned, PCWSTR, PWSTR};
@@ -9,18 +9,33 @@ use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HLOCAL};
 use windows::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
     ACCESS_MODE, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS,
-    SE_OBJECT_TYPE, SE_REGISTRY_KEY, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACL,
+    AclSizeInformation, EqualSid, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL,
     ACL_SIZE_INFORMATION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
-    PSECURITY_DESCRIPTOR, PSID,
+    OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
 };
 use windows::Win32::System::Registry::KEY_READ;
 
 /// `sid` (`S-1-…`) may read `key` and every key under it.
 pub(crate) fn grant_read(key: &str, sid: &str) -> Result<()> {
-    edit(key, sid, GRANT_ACCESS)
+    edit(
+        key,
+        SE_REGISTRY_KEY,
+        sid,
+        GRANT_ACCESS,
+        KEY_READ.0,
+        CONTAINER_INHERIT_ACE,
+    )
+}
+
+/// `sid` gets `mask` on the folder `path`, inherited by every file and folder in it. The SID needs
+/// no account: icacls looks each SID up and refuses one that names nobody. Windows carries the
+/// ACE down to what is already there, except where a file's own DACL is protected.
+pub(crate) fn grant_folder(path: &str, sid: &str, mask: u32) -> Result<()> {
+    let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    edit(path, SE_FILE_OBJECT, sid, GRANT_ACCESS, mask, inherit)
 }
 
 /// The edit failed because the key does not exist: its launcher is not installed yet.
@@ -33,7 +48,14 @@ pub(crate) fn is_absent(e: &anyhow::Error) -> bool {
 
 /// Every ACE `sid` holds on `key` goes.
 pub(crate) fn revoke(key: &str, sid: &str) -> Result<()> {
-    edit(key, sid, REVOKE_ACCESS)
+    edit(
+        key,
+        SE_REGISTRY_KEY,
+        sid,
+        REVOKE_ACCESS,
+        KEY_READ.0,
+        CONTAINER_INHERIT_ACE,
+    )
 }
 
 /// The access mask `name`'s DACL gives `sid` by name, inherited ACEs included. Reads one descriptor;
@@ -154,13 +176,20 @@ pub(super) fn sid_trustee(psid: PSID) -> TRUSTEE_W {
     }
 }
 
-fn edit(key: &str, sid: &str, mode: ACCESS_MODE) -> Result<()> {
+fn edit(
+    key: &str,
+    object: SE_OBJECT_TYPE,
+    sid: &str,
+    mode: ACCESS_MODE,
+    mask: u32,
+    inherit: ACE_FLAGS,
+) -> Result<()> {
     let (psid, _psid) = parse_sid(sid)?;
-    let (old_dacl, _sd) = read_dacl(key, SE_REGISTRY_KEY)?;
+    let (old_dacl, _sd) = read_dacl(key, object)?;
     let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: KEY_READ.0,
+        grfAccessPermissions: mask,
         grfAccessMode: mode,
-        grfInheritance: CONTAINER_INHERIT_ACE,
+        grfInheritance: inherit,
         Trustee: sid_trustee(psid),
     };
     let mut new_dacl: *mut ACL = std::ptr::null_mut();
@@ -182,7 +211,7 @@ fn edit(key: &str, sid: &str, mode: ACCESS_MODE) -> Result<()> {
     unsafe {
         SetNamedSecurityInfoW(
             PCWSTR(key_w.as_ptr()),
-            SE_REGISTRY_KEY,
+            object,
             DACL_SECURITY_INFORMATION,
             None,
             None,

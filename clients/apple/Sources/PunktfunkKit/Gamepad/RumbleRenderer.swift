@@ -68,7 +68,8 @@ enum RumbleTuning {
 }
 
 /// Rumble → the active physical controller (CoreHaptics; a DualSense on macOS goes over raw HID
-/// instead, see `DualSenseHID`). Rumble is idempotent state on a lossy channel, and the
+/// instead, see `DualSenseHID`, and a Switch Pro on macOS plays the host's Switch rumble reports
+/// once they arrive, see `SwitchProHID`). Rumble is idempotent state on a lossy channel, and the
 /// actuator's divergence from that state is bounded:
 ///  1. **No infinite events.** A motor plays finite `segmentSeconds` segments; while the level
 ///     holds, the successor is scheduled on the engine timeline to start exactly when the
@@ -142,6 +143,8 @@ final class RumbleRenderer: @unchecked Sendable {
     /// evdev's `FF_RUMBLE` each carry exactly two magnitudes).
     private var target: (low: UInt16, high: UInt16, leftTrigger: UInt16, rightTrigger: UInt16) =
         (0, 0, 0, 0)
+    /// When `target` last changed.
+    private var targetChangedAt: ContinuousClock.Instant?
     /// Runs while anything is (or should be) audible: segment re-arm, throttled-level catch-up,
     /// engine rebuild after a reset, HID keepalive. Nil while silent,
     /// so an idle controller costs no timer wakeups and no radio traffic.
@@ -182,6 +185,15 @@ final class RumbleRenderer: @unchecked Sendable {
     private var dualSenseHID: DualSenseHID?
     private var lastHidWrite: (levels: (UInt8, UInt8), at: DispatchTime) =
         ((0, 0), DispatchTime(uptimeNanoseconds: 0))
+    /// Set from the host's first Switch rumble report for a Switch Pro. While set, those reports
+    /// own the motors: `target` still records each level command, and `render` plays none.
+    private var switchHID: SwitchProHID?
+    private var switchPacer: SwitchRumble.Pacer?
+    /// Runs every `SwitchRumble.tickMs` while the pacer is busy; the 50 ms ticker is too slow.
+    private var switchTicker: DispatchSourceTimer?
+    /// This controller plays levels only: it is not a Switch Pro, or its device did not open or
+    /// refused a write. `retarget` clears it.
+    private var levelsOnly = false
     #endif
 
     init(actuator: Actuator = .controller) {
@@ -198,6 +210,7 @@ final class RumbleRenderer: @unchecked Sendable {
         queue.async {
             self.teardown()
             self.closeHID()
+            self.closeSwitch()
             // A RELEASE clears the level; a swap keeps it (see `render` below). `updateTicker`
             // keys off `target`, so a non-zero one left behind here spins a 50 ms timer against
             // no controller for the rest of the process, and deallocates an active source.
@@ -240,6 +253,7 @@ final class RumbleRenderer: @unchecked Sendable {
             }
             guard next != self.target else { return }
             self.target = next
+            self.targetChangedAt = .now
             self.render()
         }
     }
@@ -253,14 +267,19 @@ final class RumbleRenderer: @unchecked Sendable {
             self.wasActive = false
             self.teardown()
             self.closeHID()
+            self.closeSwitch()
         }
     }
 
     // MARK: - Reconciliation (all on `queue`)
 
     /// Drive the actuators toward `target`. Idempotent — safe to call from every wire update,
-    /// tick, and retarget; when everything already matches it does nothing.
+    /// tick, and retarget; when everything already matches it does nothing. A pad playing the
+    /// host's Switch rumble reports gets nothing, and runs no ticker.
     private func render() {
+        #if os(macOS)
+        if switchPacer != nil { return }
+        #endif
         defer { updateTicker() }
         if renderHID() { return }
         guard !broken else { return }
@@ -627,22 +646,27 @@ final class RumbleRenderer: @unchecked Sendable {
         let hid = DualSenseHID()
         // Ask for the device this renderer's controller actually is, so two attached DualSenses
         // do not both get driven through whichever one an unordered Set happened to yield first.
-        guard hid.open(preferringLocationID: Self.hidLocationID(for: c)) else { return }
+        let id = Self.hidLocationID(for: c, among: DualSenseHID.attachedLocationIDs()) {
+            $0.extendedGamepad is GCDualSenseGamepad
+        }
+        guard hid.open(preferringLocationID: id) else { return }
         dualSenseHID = hid
         #endif
     }
 
     #if os(macOS)
-    /// Correlate a `GCController` with an IOKit location id.
+    /// Correlate a `GCController` with an IOKit location id: `ids` are the attached devices of
+    /// the kind that `peer` picks out of GameController's controllers.
     ///
     /// GameController exposes no location id, so there is no direct mapping. What it does expose is
     /// a stable per-controller ordering, and IOKit's location ids are stable per port: pairing the
     /// two by rank makes each renderer pick a *distinct* device. With one pad attached, that
     /// pad's id is the answer.
-    static func hidLocationID(for c: GCController) -> UInt32? {
-        let ids = DualSenseHID.attachedLocationIDs()
+    static func hidLocationID(
+        for c: GCController, among ids: [UInt32], peer: (GCController) -> Bool
+    ) -> UInt32? {
         guard ids.count > 1 else { return ids.first }
-        let peers = GCController.controllers().filter { $0.extendedGamepad is GCDualSenseGamepad }
+        let peers = GCController.controllers().filter(peer)
         guard let rank = peers.firstIndex(where: { $0 === c }), rank < ids.count else {
             return ids.first
         }
@@ -696,6 +720,100 @@ final class RumbleRenderer: @unchecked Sendable {
         dualSenseHID?.close() // writes (0,0) before releasing
         dualSenseHID = nil
         lastHidWrite = ((0, 0), DispatchTime(uptimeNanoseconds: 0))
+        #endif
+    }
+
+    // MARK: - Switch Pro rumble reports (macOS)
+    //
+    // A game's rumble reports to the host's virtual Switch Pro, written to a physical Switch Pro
+    // over raw HID (see `SwitchProHID`). Runs on the serial `queue`, like the rest of the renderer.
+
+    #if os(macOS)
+    /// Play one of the host's Switch rumble reports. Only a Switch Pro whose device opens takes
+    /// them; from the first one they own its motors, and the level players stop.
+    func playSwitchReport(_ report: [UInt8]) {
+        queue.async { self.takeSwitchReport(report) }
+    }
+
+    private func takeSwitchReport(_ report: [UInt8]) {
+        let now = ContinuousClock.now
+        if switchPacer == nil {
+            guard !levelsOnly else { return }
+            guard let c = controller, Self.isSwitchPro(c) else {
+                levelsOnly = true
+                return
+            }
+            let hid = SwitchProHID()
+            let id = Self.hidLocationID(
+                for: c, among: SwitchProHID.attachedLocationIDs(), peer: Self.isSwitchPro)
+            guard hid.open(preferringLocationID: id) else {
+                levelsOnly = true
+                return
+            }
+            teardown()
+            ticker?.cancel()
+            ticker = nil
+            switchHID = hid
+            // Only level players that may still be writing make the first report wait.
+            let recent = targetChangedAt.map { now - $0 < SwitchRumble.settle } ?? false
+            let levels = target != (0, 0, 0, 0) || recent
+            switchPacer = SwitchRumble.Pacer(notBefore: levels ? now + SwitchRumble.settle : nil)
+        }
+        switchPacer?.take(report, now: now)
+        tickSwitch()
+    }
+
+    /// Write the report that is due, and keep the fast ticker running while the pacer is busy.
+    /// A refused write hands the motors back to the level path for this controller.
+    private func tickSwitch() {
+        guard let hid = switchHID else { return }
+        if let report = switchPacer?.due(.now), !hid.write(report) {
+            switchPacer = nil // no stop: the pad ends an unrefreshed rumble on its own
+            closeSwitch()
+            levelsOnly = true
+            render()
+            return
+        }
+        let busy = switchPacer?.busy ?? false
+        if busy, switchTicker == nil {
+            let tick = DispatchTimeInterval.milliseconds(SwitchRumble.tickMs)
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            t.schedule(deadline: .now() + tick, repeating: tick)
+            t.setEventHandler { [weak self] in self?.tickSwitch() }
+            t.resume()
+            switchTicker = t
+        } else if !busy, let t = switchTicker {
+            t.cancel()
+            switchTicker = nil
+        }
+    }
+
+    /// The controller is a Switch Pro Controller, as `GamepadManager` detects one.
+    static func isSwitchPro(_ c: GCController) -> Bool {
+        GamepadManager.padKind(c.extendedGamepad, productCategory: c.productCategory) == .switchPro
+    }
+    #endif
+
+    /// Stop the host's Switch rumble reports now and give the pad back, for a session that no
+    /// longer owns the pads. The next report takes the pad again.
+    func releaseSwitch() {
+        queue.async { self.closeSwitch() }
+    }
+
+    /// Release the Switch Pro. A report still playing gets a stop, written after the gap.
+    private func closeSwitch() {
+        #if os(macOS)
+        if let hid = switchHID, let wait = switchPacer?.stopWait(.now) {
+            let c = wait.components
+            Thread.sleep(forTimeInterval: Double(c.seconds) + Double(c.attoseconds) / 1e18)
+            _ = hid.write(SwitchRumble.neutral)
+        }
+        switchTicker?.cancel()
+        switchTicker = nil
+        switchHID?.close()
+        switchHID = nil
+        switchPacer = nil
+        levelsOnly = false
         #endif
     }
 

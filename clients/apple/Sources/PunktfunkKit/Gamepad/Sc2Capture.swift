@@ -368,13 +368,20 @@ public final class Sc2Capture {
     static let tritonHeldBack: Set<UInt8> = [0x81, 0x85, 0x8E]
 
     /// Why a host write must not reach the pad, or nil to write it. `kind` 1 is a feature
-    /// report; a Steam Controller 2's command is its first byte from `0x80`, else its second.
-    /// pf-client-core `sc2_capture.rs` refuses the same (`clients/shared/pad-write-vectors.json`).
+    /// report; a Steam Controller 2's command is its first byte from `0x80`, else its second. Its
+    /// output reports (`kind` 0) carry an id from `0x80` to `0x89`. pf-client-core
+    /// `sc2_capture.rs` refuses the same (`clients/shared/pad-write-vectors.json`).
     static func refusedWrite(classic: Bool, kind: UInt8, data: [UInt8]) -> String? {
         if classic {
             guard kind == 1 else { return "a 2015 pad takes feature reports only" }
             guard data.count >= 2, data[0] == 0 else { return "not a feature frame with report id 0" }
             return classicHostCommands.contains(data[1]) ? nil : "command is not one the host forwards"
+        }
+        if kind == 0 {
+            guard let id = data.first, (0x80...0x89).contains(id) else {
+                return "not an output report the pad declares"
+            }
+            return nil
         }
         guard kind == 1, let first = data.first else { return nil }
         guard first >= 0x80 || data.count >= 2 else { return nil }

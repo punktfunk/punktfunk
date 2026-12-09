@@ -41,7 +41,7 @@ pub(crate) const EXIT_CONFIRM: Duration = Duration::from_secs(3);
 pub(crate) const SHIM_WINDOW: Duration = Duration::from_secs(5);
 /// 30 s of room in a test's wait for the synced writes a launch and an exit make. A busy disk
 /// takes seconds for each, and such a wait ends as soon as its state arrives.
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) const SLOW_DISK: Duration = Duration::from_secs(30);
 /// 10 s after SIGTERM / WM_CLOSE before SIGKILL. Enough to save.
 const TERM_GRACE: Duration = Duration::from_secs(10);
@@ -440,11 +440,11 @@ fn early_exit_message(
     let failed = |text: String| LaunchOutcome::new(LaunchOutcomeKind::Failed, &text);
     match code {
         Some(127) => failed(format!(
-            "Couldn't start {title} — this host doesn't have that command."
+            "Couldn't start {title} — the host can't find its launch command."
         ))
         .worded("launch_command_missing", &[("title", title)]),
         Some(126) => failed(format!(
-            "Couldn't start {title} — this host can't run that command."
+            "Couldn't start {title} — the host can't run its launch command."
         ))
         .worded("launch_command_not_runnable", &[("title", title)]),
         _ => {
@@ -2043,11 +2043,11 @@ mod tests {
     fn a_dead_launch_says_what_the_player_can_act_on() {
         assert_eq!(
             early_exit_message("Quail", Some(127), 0.2).message,
-            "Couldn't start Quail \u{2014} this host doesn't have that command."
+            "Couldn't start Quail \u{2014} the host can't find its launch command."
         );
         assert_eq!(
             early_exit_message("Quail", Some(126), 0.2).message,
-            "Couldn't start Quail \u{2014} this host can't run that command."
+            "Couldn't start Quail \u{2014} the host can't run its launch command."
         );
         let closed = early_exit_message("Quail", Some(1), 0.24);
         assert_eq!(
@@ -2087,7 +2087,7 @@ mod tests {
         let said = rx.try_recv().expect("the client is told");
         assert_eq!(said.kind, punktfunk_core::quic::LaunchOutcomeKind::Failed);
         assert!(
-            said.message.contains("doesn't have that command"),
+            said.message.contains("can't find its launch command"),
             "{said:?}"
         );
         assert_eq!(shared.state(), GameState::Exited);

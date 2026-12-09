@@ -117,14 +117,14 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
         Some(false) if session_wrapper() => {
             checks.push(Diagnostic::warning(
                 "windows_server",
-                "A Remote Desktop wrapper lets this desktop edition of Windows run concurrent seats. Only Windows Server is supported for that. To take turns instead, add an Own account profile.",
+                "A Remote Desktop wrapper lets this desktop edition of Windows run seats. Playing at the same time is supported only on Windows Server. To take turns instead, add an Own account profile.",
             ).worded("seatcheck_windows_server_wrapper"));
             false
         }
         Some(false) => {
             checks.push(Diagnostic::error(
                 "windows_server",
-                "Playing at the same time needs Windows Server — this is a desktop edition of Windows. To take turns, add an Own account profile instead.",
+                "This is a desktop edition of Windows. Playing at the same time needs Windows Server. To take turns instead, add an Own account profile.",
             ).worded("seatcheck_windows_server_desktop"));
             return checks;
         }
@@ -167,7 +167,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
         "gpu",
         ["seatcheck_gpu_ok", "seatcheck_gpu_missing"],
         "A graphics card is installed.",
-        "No graphics card was found. Seats need a GPU.",
+        "No graphics card was found. Seats need one.",
     ));
     checks
 }
@@ -546,7 +546,7 @@ fn grace_row(days_left: Option<u32>, licence_server: bool) -> Option<Diagnostic>
     Some(match days_left? {
         0 => Diagnostic::error(
             CODE,
-            "Remote Desktop's days without a license server are over, so seats can't sign in. \
+            "Remote Desktop's time without a license server has run out, so seats can't sign in. \
              Set up a license server with CALs.",
         )
         .worded("seatcheck_rds_grace_over"),
@@ -587,7 +587,7 @@ fn apply(host_path: &Path, allow_rdp_from_network: bool) -> WinResult<()> {
     if PACKAGE.iter().any(|name| !dir.join(name).is_file()) {
         return Err(refuse(
             "driver_missing",
-            "The seat display driver isn't on this machine. Reinstall Punktfunk, then try again.",
+            "This Punktfunk install is missing the seat display driver. Reinstall Punktfunk, then try again.",
             dir.display(),
         )
         .said("seat_display_driver"));
@@ -640,7 +640,7 @@ pub(super) fn ensure_driver(host_path: &Path) -> WinResult<()> {
     if PACKAGE.iter().any(|name| !dir.join(name).is_file()) {
         return Err(refuse(
             "seat_display_driver",
-            "The seat display driver isn't on this machine. Reinstall Punktfunk, then try again.",
+            "This Punktfunk install is missing the seat display driver. Reinstall Punktfunk, then try again.",
             dir.display(),
         )
         .said("seat_display_driver"));
@@ -869,7 +869,7 @@ fn open_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't open Remote Desktop to the network.",
+            "Couldn't allow Remote Desktop from the network.",
             cause,
         )
         .said("rdp_firewall_open")
@@ -916,7 +916,7 @@ fn close_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't close Remote Desktop to the network.",
+            "Couldn't block Remote Desktop from the network.",
             cause,
         )
         .said("rdp_firewall_close")
@@ -1088,7 +1088,7 @@ fn role_check(state: &str) -> Diagnostic {
         .worded("seatcheck_rds_role_unknown"),
         _ => Diagnostic::error(
             CODE,
-            "Remote Desktop Session Host isn't installed. Press Set up Remote Desktop in Profiles → Seats to install it; Windows then needs a restart.",
+            "Remote Desktop Session Host isn't installed. Press Set up Remote Desktop in Profiles → Seats to install it. Windows then needs a restart.",
         )
         .worded("seatcheck_rds_role_missing"),
     }

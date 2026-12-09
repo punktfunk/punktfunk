@@ -175,9 +175,7 @@ pub(super) fn unreadable_diagnostic(id: &SeatId, cause: &str) -> Diagnostic {
         seat_id: Some(id.clone()),
         ..Diagnostic::error(
             "device_list",
-            format!(
-                "The profile's device list couldn't be read, so no device is signed in: {cause}"
-            ),
+            format!("Couldn't read the profile's device list — {cause}. No device is signed in."),
         )
         .worded("seatcheck_device_list")
         .param("error", cause)

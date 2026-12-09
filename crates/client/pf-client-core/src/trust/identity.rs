@@ -6,7 +6,7 @@
 use super::{config_dir, same_pin, save_paired, KnownHost, KnownHosts, Paired, StoreLock};
 use crate::connect::{CardKey, HostTarget};
 use anyhow::{anyhow, Context as _, Result};
-use punktfunk_core::client::{NativeClient, PqPin, PqTrust};
+use punktfunk_core::client::{NativeClient, PairedHost, PqPin, PqTrust};
 use punktfunk_core::quic::endpoint;
 use punktfunk_core::PunktfunkError;
 
@@ -52,53 +52,98 @@ const MLDSA87: Pair = (
     endpoint::generate_identity_mldsa87,
 );
 
-/// The ML-DSA-87 pin this client holds for the host named `name`, and its own ML-DSA-87
-/// identity, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). `None` when no
-/// record has that name or the identity can't be made: the connect stays on P-256.
-pub fn pq_trust(name: &[u8; 32]) -> Option<PqTrust> {
-    let identity = load_or_create_pq_identity()
+/// This client's ML-DSA-87 identity and the ML-DSA-87 pin it holds for the host named
+/// `name`, for a connect ([`punktfunk_core::client::ConnectParams::pq`]). A host with no
+/// record here is offered the identity too; the session keeps the host's answer once the
+/// record exists ([`keep_pq_pin`]). `Ok(None)` when the identity can't be read and no
+/// confirmed pin is held: the connect stays on P-256, and the host answers. With a confirmed
+/// pin that is `PairAgain`, because the host admits only the ML-DSA-87 certificate and a
+/// pairing starts the record over.
+pub fn pq_trust(name: &[u8; 32]) -> Result<Option<PqTrust>, PunktfunkError> {
+    let held = KnownHosts::load()
+        .find_by_fp(&super::hex(name))
+        .and_then(KnownHost::pq);
+    pq_trust_of(pq_identity_or_log(), held)
+}
+
+/// What a connect is given ([`PqTrust`]) for this client's ML-DSA-87 identity, `None` when it
+/// can't be read, and the pin the host's record holds. Without the identity the connect stays on
+/// P-256 and the host answers, except under a confirmed pin: the host admits only the ML-DSA-87
+/// certificate there, so that is `PairAgain`.
+pub fn pq_trust_of(
+    identity: Option<&(String, String)>,
+    held: Option<PqPin>,
+) -> Result<Option<PqTrust>, PunktfunkError> {
+    match (identity, held) {
+        (Some(identity), host_pin) => Ok(Some(PqTrust {
+            identity: identity.clone(),
+            host_pin,
+        })),
+        (None, Some(PqPin::Confirmed(_))) => Err(PunktfunkError::Rejected(
+            punktfunk_core::reject::RejectReason::PairAgain,
+            String::new(),
+        )),
+        (None, _) => Ok(None),
+    }
+}
+
+/// [`load_or_create_pq_identity`], with a failure logged and read as no identity.
+fn pq_identity_or_log() -> Option<&'static (String, String)> {
+    load_or_create_pq_identity()
         .inspect_err(
             |e| tracing::warn!(error = %format!("{e:#}"), "ML-DSA-87 identity unavailable"),
         )
-        .ok()?;
-    let known = KnownHosts::load();
-    let host = known.find_by_fp(&super::hex(name))?;
-    let host_pin = super::parse_hex32(&host.pq_pin).map(|pin| match host.pq_confirmed {
-        true => PqPin::Confirmed(pin),
-        false => PqPin::Pending(pin),
-    });
-    Some(PqTrust {
-        identity: identity.clone(),
-        host_pin,
-    })
+        .ok()
 }
 
 /// Keep what a connect to the host named `name` changed of its ML-DSA-87 pin
-/// ([`NativeClient::pq_pin`]). A failed save is logged: the next connect offers again.
-pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) {
+/// ([`NativeClient::pq_pin`]). `false` when no record here names the host yet. A failed save
+/// is logged and reads `true`: the next connect offers again.
+pub fn keep_pq_pin(name: &[u8; 32], pin: PqPin) -> bool {
     let name = super::hex(name);
     let kept = KnownHosts::update_if(|known| {
-        let host = known.hosts.iter_mut().find(|h| h.fp_hex == name)?;
-        host.pq_pin = super::hex(&pin.fingerprint());
-        host.pq_confirmed = matches!(pin, PqPin::Confirmed(_));
+        let named = |h: &&mut KnownHost| same_pin(&h.fp_hex, &name) == Some(true);
+        known.hosts.iter_mut().find(named)?.set_pq(Some(pin));
         Some(())
     });
-    if let Err(e) = kept {
+    kept.unwrap_or_else(|e| {
         tracing::warn!(error = %format!("{e:#}"), "host's ML-DSA-87 pin not saved");
-    }
+        Some(())
+    })
+    .is_some()
 }
 
 /// The identity and pin a management call to the host named `name` goes out with: this
-/// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once a connect confirmed it, else
-/// `identity` and `name`.
+/// client's ML-DSA-87 identity and the host's ML-DSA-87 pin once it holds one, else `identity`
+/// and `name`. A pin not yet confirmed counts: the host drops the P-256 certificate the
+/// moment it sees the ML-DSA-87 one, which can be before this client hears of it.
 pub fn mgmt_certs(identity: &(String, String), name: [u8; 32]) -> (&(String, String), [u8; 32]) {
-    match pq_trust(&name).and_then(|t| t.host_pin) {
-        Some(PqPin::Confirmed(pin)) => match load_or_create_pq_identity() {
-            Ok(pq) => (pq, pin),
-            Err(_) => (identity, name),
-        },
+    let held = KnownHosts::load()
+        .find_by_fp(&super::hex(&name))
+        .and_then(KnownHost::pq);
+    let pq = held.and_then(|_| pq_identity_or_log());
+    mgmt_certs_of(identity, pq, name, held)
+}
+
+/// [`mgmt_certs`] for a record from any store: `pq`, this client's ML-DSA-87 identity or `None`
+/// when it can't be read, and the pin held for the host named `name`.
+pub fn mgmt_certs_of<'a>(
+    identity: &'a (String, String),
+    pq: Option<&'a (String, String)>,
+    name: [u8; 32],
+    held: Option<PqPin>,
+) -> (&'a (String, String), [u8; 32]) {
+    match (pq, held) {
+        (Some(pq), Some(pin)) => (pq, pin.fingerprint()),
         _ => (identity, name),
     }
+}
+
+/// This client's ML-DSA-87 identity as a pairing offers it, or `None` when it can't be made:
+/// the pairing stays on P-256.
+fn pq_offer() -> Option<(&'static str, &'static str)> {
+    let pq = pq_identity_or_log()?;
+    Some((&pq.0, &pq.1))
 }
 
 fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(String, String)> {
@@ -219,18 +264,20 @@ pub fn device_name() -> String {
 }
 
 /// SPAKE2 PIN ceremony. `device_name` is the label the host stores; 90 s covers a
-/// human-typed PIN. Returns the verified host certificate fingerprint.
+/// human-typed PIN. Returns the verified host certificate fingerprint and the host's
+/// ML-DSA-87 pin.
 fn pair_with_host(
     addr: &str,
     port: u16,
     identity: &(String, String),
     pin: &str,
     device_name: &str,
-) -> std::result::Result<[u8; 32], punktfunk_core::PunktfunkError> {
+) -> std::result::Result<PairedHost, punktfunk_core::PunktfunkError> {
     NativeClient::pair(
         addr,
         port,
         (&identity.0, &identity.1),
+        pq_offer(),
         pin.trim(),
         device_name,
         std::time::Duration::from_secs(90),
@@ -248,9 +295,9 @@ pub fn pair_and_save(
     device_name: &str,
 ) -> std::result::Result<Paired, PunktfunkError> {
     let first = at.first().ok_or(PunktfunkError::InvalidArg("host"))?;
-    let fp = pair_with_host(&first.addr, first.port, identity, pin, device_name)?;
-    let host = answered_as(at, &punktfunk_core::fp::hex(&fp)).unwrap_or(first);
-    Ok(save_target(host, fp))
+    let paired = pair_with_host(&first.addr, first.port, identity, pin, device_name)?;
+    let host = answered_as(at, &punktfunk_core::fp::hex(&paired.host)).unwrap_or(first);
+    Ok(save_target(host, paired))
 }
 
 /// Which of the hosts listed at one address a pairing reached, by the fingerprint that
@@ -275,8 +322,9 @@ pub fn listed_at(known: &KnownHosts, picked: &HostTarget) -> Vec<HostTarget> {
 }
 
 /// [`save_paired`] of `host` under its name, address and MACs.
-fn save_target(host: &HostTarget, fp: [u8; 32]) -> Paired {
-    save_paired(&host.name, &host.addr, host.port, fp, &host.mac)
+fn save_target(host: &HostTarget, paired: PairedHost) -> Paired {
+    let PairedHost { host: fp, pq } = paired;
+    save_paired(&host.name, &host.addr, host.port, fp, pq, &host.mac)
 }
 
 /// The host waits `PENDING_APPROVAL_WAIT` for its operator to decide; this outlasts it so the
@@ -292,8 +340,8 @@ pub fn device_code(identity: &(String, String)) -> Option<String> {
 
 /// Request access without a PIN: blocks until the host's operator approves this device or
 /// refuses it. `pin` is the fingerprint the host must show: a host that advertised none pairs
-/// by PIN. Setting `cancel` withdraws the request. Returns the host certificate fingerprint.
-/// Never streams.
+/// by PIN. Setting `cancel` withdraws the request. Returns the host certificate fingerprint
+/// and the host's ML-DSA-87 pin. Never streams.
 fn request_access_to_host(
     addr: &str,
     port: u16,
@@ -301,11 +349,12 @@ fn request_access_to_host(
     pin: [u8; 32],
     device_name: &str,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> std::result::Result<[u8; 32], punktfunk_core::PunktfunkError> {
+) -> std::result::Result<PairedHost, punktfunk_core::PunktfunkError> {
     NativeClient::request_access(
         addr,
         port,
         (&identity.0, &identity.1),
+        pq_offer(),
         pin,
         device_name,
         REQUEST_ACCESS_TIMEOUT,
@@ -325,16 +374,71 @@ pub fn request_access_and_save(
     let pin = (host.pin().and_then(punktfunk_core::fp::parse_hex32))
         .ok_or(PunktfunkError::InvalidArg("fingerprint"))?;
     let asked = cancel.clone();
-    let fp = request_access_to_host(&host.addr, host.port, identity, pin, device_name, asked)?;
+    let paired = request_access_to_host(&host.addr, host.port, identity, pin, device_name, asked)?;
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
         return Err(PunktfunkError::Timeout);
     }
-    Ok(save_target(host, fp))
+    Ok(save_target(host, paired))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host is offered the identity with or without a pin held. An identity that can't be
+    /// read keeps a connect on P-256, except where the host confirmed it moved off P-256.
+    #[test]
+    fn an_unreadable_identity_with_a_pin_held_pairs_again() {
+        let identity = ("cert".to_string(), "key".to_string());
+        let pin = Some(PqPin::Confirmed([7; 32]));
+        let offered = pq_trust_of(Some(&identity), None).unwrap().unwrap();
+        assert_eq!(offered.host_pin, None);
+        let held = pq_trust_of(Some(&identity), pin).unwrap().unwrap();
+        assert_eq!(held.host_pin, pin);
+        assert!(pq_trust_of(None, None).unwrap().is_none());
+        let pending = Some(PqPin::Pending([7; 32]));
+        assert!(pq_trust_of(None, pending).unwrap().is_none());
+        let again = punktfunk_core::reject::RejectReason::PairAgain;
+        match pq_trust_of(None, pin) {
+            Err(PunktfunkError::Rejected(reason, _)) => assert_eq!(reason, again),
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    /// A management call goes out on ML-DSA-87 once any pin is held and the identity reads,
+    /// else on P-256 under the host's name.
+    #[test]
+    fn a_held_pin_moves_management_to_ml_dsa_87() {
+        let (p256, pq) = (
+            ("p".to_string(), "k".to_string()),
+            ("q".to_string(), "k".to_string()),
+        );
+        let name = [1; 32];
+        for held in [PqPin::Pending([2; 32]), PqPin::Confirmed([2; 32])] {
+            assert_eq!(
+                mgmt_certs_of(&p256, Some(&pq), name, Some(held)),
+                (&pq, [2; 32])
+            );
+            assert_eq!(mgmt_certs_of(&p256, None, name, Some(held)), (&p256, name));
+        }
+        assert_eq!(mgmt_certs_of(&p256, Some(&pq), name, None), (&p256, name));
+    }
+
+    /// The record reads back the pin it was given, and `None` clears both fields.
+    #[test]
+    fn a_record_keeps_its_pin() {
+        let mut host = KnownHost::default();
+        assert_eq!(host.pq(), None);
+        for pin in [PqPin::Pending([3; 32]), PqPin::Confirmed([4; 32])] {
+            host.set_pq(Some(pin));
+            assert_eq!(host.pq(), Some(pin));
+        }
+        host.set_pq(None);
+        assert_eq!(
+            (host.pq(), host.pq_pin.as_str(), host.pq_confirmed),
+            (None, "", false)
+        );
+    }
 
     /// A pairing at a dual-boot box's address saves the install that answered: the host pinned
     /// to its fingerprint, else the one with no pin, else the host the player picked.

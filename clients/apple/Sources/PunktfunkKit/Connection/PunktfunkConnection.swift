@@ -261,6 +261,12 @@ public enum HostRejection: Sendable {
     /// this connect sent. A close with no sentence means the password is needed; one with a
     /// sentence is the refusal.
     case profileLocked
+    /// The keys this device and the host hold for each other no longer match. Only a PIN
+    /// pairing starts them over.
+    case pairAgain
+    /// The core's own verdict: this device holds the host's ML-DSA-87 pin and the host has no
+    /// such certificate, so the host runs a version older than 0.49.
+    case hostNeedsUpdate
 
     init?(status: Int32) {
         switch status {
@@ -282,6 +288,8 @@ public enum HostRejection: Sendable {
         case PUNKTFUNK_STATUS_REJECTED_SEAT_OCCUPIED.rawValue: self = .seatOccupied
         case PUNKTFUNK_STATUS_REJECTED_SEAT_UNAVAILABLE.rawValue: self = .seatUnavailable
         case PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue: self = .profileLocked
+        case PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue: self = .pairAgain
+        case PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue: self = .hostNeedsUpdate
         default: return nil
         }
     }
@@ -307,6 +315,8 @@ public enum HostRejection: Sendable {
         case .seatOccupied: return PUNKTFUNK_STATUS_REJECTED_SEAT_OCCUPIED.rawValue
         case .seatUnavailable: return PUNKTFUNK_STATUS_REJECTED_SEAT_UNAVAILABLE.rawValue
         case .profileLocked: return PUNKTFUNK_STATUS_REJECTED_PROFILE_LOCKED.rawValue
+        case .pairAgain: return PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN.rawValue
+        case .hostNeedsUpdate: return PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE.rawValue
         }
     }
 
@@ -331,6 +341,8 @@ public enum HostRejection: Sendable {
         case .seatOccupied: return String(localized: L10n.rejectSeatOccupied)
         case .seatUnavailable: return String(localized: L10n.rejectSeatUnavailable)
         case .profileLocked: return String(localized: L10n.rejectProfileLocked)
+        case .pairAgain: return String(localized: L10n.rejectPairAgain)
+        case .hostNeedsUpdate: return String(localized: L10n.rejectHostNeedsUpdate)
         }
     }
 }
@@ -2210,7 +2222,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         /// to replay verbatim on the physical device: `kind` is `PUNKTFUNK_HID_RAW_OUTPUT` (0,
         /// an OUTPUT report — Triton rumble/haptics) or `PUNKTFUNK_HID_RAW_FEATURE` (1, a
         /// SET_REPORT — lizard mode, IMU enable); `data` the full report, id byte first, ≤ 64
-        /// bytes (feature frames arrive whole/zero-padded by design).
+        /// bytes (feature frames arrive whole/zero-padded by design). It also carries a game's
+        /// rumble report to a virtual Switch Pro: `kind` 0, `data` 10 bytes, id `0x10`, then
+        /// the packet number and 4 bytes per side.
         case hidRaw(pad: UInt8, kind: UInt8, data: [UInt8])
         /// DualSense mic-mute LED: `mode` 0 off, 1 on, 2 pulse.
         case micLED(pad: UInt8, mode: UInt8)

@@ -137,9 +137,10 @@ struct PencilState {
         return Float(px.clamped(to: 0...last) / last)
     }
 
-    /// Pencil Pro roll (radians, −π...π) → wire barrel roll 0...359°.
+    /// Pencil Pro roll (radians, −π...π, counter-clockwise) → wire barrel roll 0...359°,
+    /// clockwise: the flip WebKit makes for pointer-event `twist`.
     private static func rollDeg(_ roll: CGFloat) -> UInt16 {
-        let deg = (roll * 180 / .pi).truncatingRemainder(dividingBy: 360)
+        let deg = (-roll * 180 / .pi).truncatingRemainder(dividingBy: 360)
         return UInt16(((deg + 360).truncatingRemainder(dividingBy: 360)).rounded()) % 360
     }
 }

@@ -1927,10 +1927,16 @@ from the config directory for a true factory reset."
             refresh_hz: 60,
             refresh_mhz: 0,
         };
+        let pq = trust::pq_trust(&pin).map_err(|e| {
+            eprintln!("connect: {e:?}");
+            CONNECT_FAILED
+        })?;
         let params = punktfunk_core::client::ConnectParams {
             name: Some(punktfunk_core::client::device_name()),
             pin: Some(pin),
             identity: Some(identity),
+            // A host this device moved on takes only its ML-DSA-87 certificate.
+            pq,
             probe_only,
             ..punktfunk_core::client::ConnectParams::new(
                 &host.addr,
@@ -1939,10 +1945,16 @@ from the config directory for a true factory reset."
                 Duration::from_secs(15),
             )
         };
-        punktfunk_core::client::NativeClient::connect(params).map_err(|e| {
-            eprintln!("connect: {e:?}");
-            CONNECT_FAILED
-        })
+        punktfunk_core::client::NativeClient::connect(params)
+            .inspect(|c| {
+                if let Some(news) = c.pq_pin {
+                    trust::keep_pq_pin(&pin, news);
+                }
+            })
+            .map_err(|e| {
+                eprintln!("connect: {e:?}");
+                CONNECT_FAILED
+            })
     }
 
     /// `speed-test <host-ref>` — measure the real data plane and print what it recommends.
@@ -2840,7 +2852,7 @@ from the config directory for a true factory reset."
                 (CONNECT_FAILED, decided)
             );
             let held = desk(serde_json::json!({"may_choose": false}));
-            let note = "This host decides the screen for this device.".to_string();
+            let note = "Only the host's owner can change the screen for this device.".to_string();
             assert_eq!(
                 screen_pick(&held, None, "only").unwrap_err(),
                 (CONNECT_FAILED, note)
@@ -2855,7 +2867,7 @@ from the config directory for a true factory reset."
                 screen_lines(&held, None),
                 [
                     "second\tSecond screen\t\tOne more screen beside the host's monitors.\t*",
-                    "This host decides the screen for this device.",
+                    "Only the host's owner can change the screen for this device.",
                 ]
             );
         }

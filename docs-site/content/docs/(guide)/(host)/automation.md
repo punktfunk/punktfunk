@@ -148,7 +148,7 @@ Plugins hold the same stage: see [Plugin recipes](/docs/developers/writing-plugi
 A hook on `host.sleeping` with `hold` set runs before the machine sleeps, and the sleep waits for
 it. It fires for every sleep: a power menu, a closed lid, an idle timer, or
 [Sleep host](/docs/host-power) from a device. In the console, pick **Host going to sleep** under
-**When**; **Hold the sleep until this finishes** is ticked for you.
+**When**; **Delay sleep until this finishes** is ticked for you.
 
 This hook ends the stream and releases a screen
 [kept until released](/docs/virtual-displays#keep-alive) each time the host sleeps:

@@ -113,7 +113,7 @@ export const GameExitFixed: FC<{ name: string; yours?: boolean }> = ({
 );
 
 /**
- * **As the host does**, **End the session**, **Keep streaming**, and while it follows the host,
+ * **As the host does**, **End the stream**, **Keep streaming**, and while it follows the host,
  * what the host does. Loading and a failure stay inside the part.
  */
 export const GameExitView: FC<{

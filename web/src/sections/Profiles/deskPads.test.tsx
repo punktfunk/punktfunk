@@ -1,4 +1,4 @@
-// Controllers on this PC: who a row offers, the name it shows, what it says under it, and its
+// Controllers on this host: who a row offers, the name it shows, what it says under it, and its
 // picture.
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -67,7 +67,7 @@ const values = (p: DeskPad) => holderOptions(p, PROFILES).map((o) => o.value);
 
 test("a plugged-in pad offers this PC and each profile with a seat, by name", () => {
 	expect(holderOptions(AT_DESK, PROFILES)).toEqual([
-		{ value: DESK, label: "This PC" },
+		{ value: DESK, label: "This host" },
 		{ value: KID.id, label: "Kid" },
 		{ value: MIA.id, label: "Mia" },
 	]);
@@ -163,8 +163,10 @@ const card = (pads: DeskPad[]) =>
 test("the card names the rule, each pad, its note and its twins' tell", () => {
 	const twin = pad("usb-045e-0b13-s-ZZ9999");
 	const html = card([AT_DESK, twin, PARKED, GONE]);
-	expect(html).toContain("Controllers on this PC");
-	expect(html).toContain("A controller plugged in here plays at this PC.");
+	expect(html).toContain("Controllers on this host");
+	expect(html).toContain(
+		"A controller works at the host computer until you give it to a profile.",
+	);
 	expect(html.match(/>Used by</g)).toHaveLength(4);
 	expect(html).toContain("Works once Mia&#x27;s desktop starts.");
 	expect(html).toContain("Not plugged in");

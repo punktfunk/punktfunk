@@ -351,7 +351,7 @@ fn a_list_answers_when_the_ledger_cannot_be_saved() {
     assert_eq!(seats[0].runtime, died);
 }
 
-/// A running seat's row carries the pin of the certificate its host wrote, once it wrote one.
+/// A running seat's row carries the pin of each certificate its host wrote, once it wrote it.
 #[test]
 fn a_running_seat_records_its_host_pin() {
     let temp = tempfile::tempdir().unwrap();
@@ -381,6 +381,16 @@ fn a_running_seat_records_its_host_pin() {
         service.ledger().seats[0].fingerprint.as_deref(),
         Some("039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"),
         "SHA-256 of the DER bytes 01 02 03"
+    );
+    assert_eq!(service.ledger().seats[0].pq_fingerprint, None);
+
+    let pem = "-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n";
+    std::fs::write(host.path().join("native-mldsa87-cert.pem"), pem).unwrap();
+    service.dispatch(Command::List).unwrap();
+    assert_eq!(
+        service.ledger().seats[0].pq_fingerprint.as_deref(),
+        Some("787c798e39a5bc1910355bae6d0cd87a36b2e10fd0202a83e3bb6b005da83472"),
+        "SHA-256 of the DER bytes 04 05 06"
     );
 }
 

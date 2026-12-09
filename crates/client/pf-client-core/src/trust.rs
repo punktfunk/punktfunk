@@ -28,17 +28,19 @@ pub use crate::settings::{
     effective_settings, resolve_preset, HudCorner, MouseMode, PresentPriority, Settings,
     StatsVerbosity, TouchMode,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use hosts::save_paired;
 pub(crate) use hosts::StoreLock;
 pub use hosts::{
     add_host, learn_from_advert, learn_from_adverts, learn_mgmt_port_by_fp, persist_host,
-    rekey_addr, same_pin, save_paired, touch_last_used, AddOutcome, FieldError, FileStamp,
-    HostEdit, HostField, KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
+    rekey_addr, same_pin, touch_last_used, AddOutcome, FieldError, FileStamp, HostEdit, HostField,
+    KnownHost, KnownHosts, Paired, PREV_ADDRS_MAX,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{
     answered_as, device_code, device_name, keep_pq_pin, listed_at, load_or_create_identity,
-    load_or_create_pq_identity, mgmt_certs, pair_and_save, pq_trust, request_access_and_save,
-    REQUEST_ACCESS_TIMEOUT,
+    load_or_create_pq_identity, mgmt_certs, mgmt_certs_of, pair_and_save, pq_trust, pq_trust_of,
+    request_access_and_save, REQUEST_ACCESS_TIMEOUT,
 };
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,
