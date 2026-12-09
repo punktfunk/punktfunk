@@ -155,8 +155,8 @@ struct Pacer {
     interval: std::time::Duration,
     /// One frame at the plane's nominal rate.
     nominal: std::time::Duration,
-    /// Start of the current stretch of steady capture, and the samples since.
-    window: Option<(std::time::Instant, usize)>,
+    /// The current stretch of steady capture.
+    window: Option<RateWindow>,
     /// Interleaved samples in one protocol frame.
     frame_len: usize,
     infill: crate::audio::capture_policy::InfillPolicy,
@@ -167,6 +167,28 @@ struct Pacer {
     /// yet, and the wire clock has no anchor to continue from.
     sent_any: bool,
     bonus_taken: bool,
+}
+
+/// A stretch of capture timing the capture clock: `samples` interleaved samples since `start`.
+#[derive(Clone, Copy, Debug)]
+struct RateWindow {
+    start: std::time::Instant,
+    samples: usize,
+    /// How far the last on-time chunk arrived behind the samples counted at the slot in force.
+    on_time_lag_ns: i128,
+    /// The last chunk arrived half a chunk or more behind that.
+    behind: bool,
+}
+
+impl RateWindow {
+    fn new(start: std::time::Instant) -> RateWindow {
+        RateWindow {
+            start,
+            samples: 0,
+            on_time_lag_ns: 0,
+            behind: false,
+        }
+    }
 }
 
 impl Pacer {
@@ -218,42 +240,57 @@ impl Pacer {
         quantum: std::time::Duration,
     ) -> bool {
         let broke = self.infill.chunk_arrived();
-        // On time is one chunk after the last, a missed graph cycle two: past one and a half, the
-        // clock window restarts. A late chunk misread as a miss only delays the estimate.
-        if now.duration_since(self.last_chunk_at) > quantum * 3 / 2 {
-            self.window = None;
-        }
         self.last_chunk_at = now;
         self.max_chunk.note(len, now);
         // The graph's real buffer size, so the infill threshold is one chunk plus one frame and
         // never the middle of a legitimately long cycle.
         self.infill.note_quantum(quantum, now);
-        self.follow_capture(now, len);
+        self.follow_capture(now, len, quantum);
         broke
     }
 
     /// Once [`RATE_WINDOW`] of steady capture has arrived, a slot lasts the time `frame_len` of
-    /// its samples took, within [`RATE_FOLLOW_PPM`] of nominal. A covered hole or a missed cycle
-    /// restarts the window and keeps the slot: the audio lost would read as a slow clock, and
-    /// its lag stays for the hole rule to cover.
-    fn follow_capture(&mut self, now: std::time::Instant, len: usize) {
-        let Some((start, samples)) = self.window else {
-            self.window = Some((now, 0));
+    /// its samples took, within [`RATE_FOLLOW_PPM`] of nominal.
+    ///
+    /// A chunk half a chunk behind its samples is late; still behind on the next chunk, audio
+    /// was lost. Lost audio and a covered hole end the window and keep the slot: the audio lost
+    /// would read as a slow clock, and its lag stays for the hole rule to cover. A window
+    /// closes only on an on-time chunk, so a late capture wake moves no estimate. A window that
+    /// started on a late chunk would time the clock fast and leave the schedule ahead for good.
+    fn follow_capture(
+        &mut self,
+        now: std::time::Instant,
+        len: usize,
+        quantum: std::time::Duration,
+    ) {
+        let Some(mut w) = self.window else {
+            self.window = Some(RateWindow::new(now));
             return;
         };
-        let samples = samples + len;
-        let span = now.duration_since(start);
-        if span < RATE_WINDOW {
-            self.window = Some((start, samples));
+        w.samples += len;
+        let span = now.duration_since(w.start);
+        let counted = w.samples as u128 * self.interval.as_nanos() / self.frame_len as u128;
+        let lag = span.as_nanos() as i128 - counted as i128;
+        let behind = lag - w.on_time_lag_ns >= (quantum.as_nanos() / 2) as i128;
+        if behind && w.behind {
+            self.window = None;
             return;
         }
-        let samples = (samples as u128).max(1);
+        w.behind = behind;
+        if !behind {
+            w.on_time_lag_ns = lag;
+        }
+        if behind || span < RATE_WINDOW {
+            self.window = Some(w);
+            return;
+        }
+        let samples = (w.samples as u128).max(1);
         let ns = (span.as_nanos() * self.frame_len as u128 + samples / 2) / samples;
         let nominal = self.nominal.as_nanos();
         let slack = nominal * RATE_FOLLOW_PPM / 1_000_000;
         let ns = ns.clamp(nominal - slack, nominal + slack);
         self.interval = std::time::Duration::from_nanos(ns as u64);
-        self.window = Some((now, 0));
+        self.window = Some(RateWindow::new(now));
     }
 
     /// Start one wake's releases: at most one bonus frame per wake.
@@ -1270,8 +1307,17 @@ mod tests {
     /// The audio thread's wake loop on simulated time: 48 kHz stereo in `chunk`-sample chunks
     /// from a capture clock `ppm` off the host's, paced into 5 ms frames for `secs`. `miss`: the
     /// graph misses one cycle about every 30 s, and that chunk's audio is lost. `follow: false`
-    /// keeps every slot nominal, the fixed wall-clock grid.
-    fn drift_replay(chunk: usize, ppm: i64, secs: u64, miss: bool, follow: bool) -> DriftRow {
+    /// keeps every slot nominal, the fixed wall-clock grid. `late_every`, when not zero: the
+    /// capture thread wakes 7 ms late once every `late_every` chunks and 12 ms late every 150,
+    /// taking every chunk ready by then as one, and no audio is lost.
+    fn drift_replay(
+        chunk: usize,
+        ppm: i64,
+        secs: u64,
+        miss: bool,
+        follow: bool,
+        late_every: u64,
+    ) -> DriftRow {
         const PER_SEC: u128 = 96_000;
         let frame = 480;
         let t0 = Instant::now();
@@ -1283,6 +1329,12 @@ mod tests {
         let quantum = Duration::from_nanos((chunk as u128 * 1_000_000_000 / PER_SEC) as u64);
         let period = 30 * PER_SEC as u64 / chunk as u64;
         let missed = |k: u64| miss && k > 0 && k % period == 0;
+        let wake_delay = |k: u64| match k {
+            _ if late_every == 0 => Duration::ZERO,
+            k if k % 150 == 75 => MS(12),
+            k if k % late_every == late_every / 2 => MS(7),
+            _ => Duration::ZERO,
+        };
         let mut p = Pacer::new(5_000, frame, MS(5), t0);
         // Each queued chunk's arrival and the samples left of it, oldest first.
         let mut queue = std::collections::VecDeque::<(Instant, usize)>::new();
@@ -1294,12 +1346,17 @@ mod tests {
             if missed(next) {
                 next += 1;
             }
-            let at = arrival(next);
+            let at = arrival(next) + wake_delay(next);
             let wake = p.wake_budget(now, queued);
             if at <= now + wake {
                 now = now.max(at);
-                next += 1;
-                let broke = p.on_chunk(now, chunk, quantum);
+                let mut n = 1;
+                while arrival(next + n) <= at {
+                    n += 1;
+                }
+                next += n;
+                let len = chunk * n as usize;
+                let broke = p.on_chunk(now, len, quantum * n as u32);
                 if !follow {
                     p.window = None;
                 }
@@ -1307,8 +1364,8 @@ mod tests {
                     queue.clear();
                     queued = 0;
                 }
-                queue.push_back((now, chunk));
-                queued += chunk;
+                queue.push_back((now, len));
+                queued += len;
             } else {
                 now += wake;
             }
@@ -1358,29 +1415,63 @@ mod tests {
     #[test]
     fn a_drifting_capture_clock_neither_holds_surplus_nor_dips() {
         for chunk in [480, 2048] {
-            let on_time = drift_replay(chunk, 0, 1200, false, true);
+            let on_time = drift_replay(chunk, 0, 1200, false, true, 0);
             assert_eq!(on_time.infills, 0, "{on_time:?}");
             for ppm in [50, -50] {
-                let row = drift_replay(chunk, ppm, 1200, false, true);
+                let row = drift_replay(chunk, ppm, 1200, false, true, 0);
                 assert_eq!(row.infills, 0, "{chunk}/{ppm} ppm: {row:?}");
                 assert!(
                     row.mean_hold_us <= on_time.mean_hold_us + 1_000,
                     "{chunk}/{ppm} ppm: {row:?}, on time {on_time:?}"
                 );
             }
-            let missing = drift_replay(chunk, 0, 1200, true, true);
+            let missing = drift_replay(chunk, 0, 1200, true, true, 0);
             assert_eq!(
                 missing,
-                drift_replay(chunk, 0, 1200, true, false),
+                drift_replay(chunk, 0, 1200, true, false, 0),
                 "{chunk}"
             );
             for ppm in [50, -50] {
-                let row = drift_replay(chunk, ppm, 1200, true, true);
+                let row = drift_replay(chunk, ppm, 1200, true, true, 0);
                 assert!(
                     row.infills.abs_diff(missing.infills) <= 3,
                     "{chunk}/{ppm} ppm with misses: {row:?}, on time {missing:?}"
                 );
             }
+        }
+    }
+
+    /// A Windows loopback in 10 ms packets whose capture thread wakes late now and then, with
+    /// no audio lost. A clock 50 ppm off is still followed: drift adds no silence and frames
+    /// wait no longer than with an on-time clock and the same late wakes.
+    #[test]
+    fn late_capture_wakes_still_follow_a_drifting_clock() {
+        let on_time = drift_replay(960, 0, 1200, false, true, 97);
+        for ppm in [50, -50] {
+            let row = drift_replay(960, ppm, 1200, false, true, 97);
+            assert!(
+                row.infills <= on_time.infills,
+                "{ppm} ppm: {row:?}, on time {on_time:?}"
+            );
+            assert!(
+                row.mean_hold_us <= on_time.mean_hold_us + 1_000,
+                "{ppm} ppm: {row:?}, on time {on_time:?}"
+            );
+        }
+    }
+
+    /// A late capture wake every 10 or 20 s on a clock that matches the host's. A window that
+    /// starts on a late chunk times the clock fast and leaves the schedule ahead for good, so
+    /// following must cost no more silence than the fixed grid with the same wakes.
+    #[test]
+    fn a_rare_late_capture_wake_leaves_no_lasting_lag() {
+        for every in [997, 1999] {
+            let row = drift_replay(960, 0, 1200, false, true, every);
+            let grid = drift_replay(960, 0, 1200, false, false, every);
+            assert!(
+                row.infills <= grid.infills,
+                "{every}: {row:?}, grid {grid:?}"
+            );
         }
     }
 
