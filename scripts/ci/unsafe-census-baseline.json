@@ -32,6 +32,7 @@
     "crates/host/pf-zerocopy": 53,
     "crates/host/punktfunk-capture-worker": 3,
     "crates/host/punktfunk-host": 74,
+    "crates/host/vendor/rusty_enet": 55,
     "crates/install/punktfunk-tray": 7,
     "packaging/windows/drivers": 55,
     "packaging/windows/pf-vkhdr-layer": 41

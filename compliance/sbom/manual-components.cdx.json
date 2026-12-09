@@ -179,6 +179,42 @@
     },
     {
       "type": "library",
+      "name": "rusty_enet",
+      "version": "0.4.1",
+      "description": "ENet transpiled to Rust, vendored with a patch at crates/host/vendor/rusty_enet via [patch.crates-io]; patch and source checksum in its PROVENANCE.md",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/jabuwu/rusty_enet"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "mdns-sd",
+      "version": "0.22.0",
+      "description": "mDNS service discovery, vendored with a patch at crates/core/vendor/mdns-sd via [patch.crates-io]; patch and source checksum in its README.punktfunk.md",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/keepsimple1/mdns-sd"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "wdk-sys",
       "version": "0.5.1",
       "description": "WDK FFI bindings with an added iddcx ApiSubset, vendored at packaging/windows/drivers/vendor/wdk-sys via [patch.crates-io]",
