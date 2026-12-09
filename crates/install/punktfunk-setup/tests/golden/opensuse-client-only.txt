@@ -1,0 +1,24 @@
+==> Detected opensuse-tumbleweed → zypper (guide: https://docs.punktfunk.unom.io/docs/opensuse)
+==> Choices (nothing below has run yet)
+  Channel: stable
+==> Installing: client (stable channel)
+  + sudo rpm --import https://git.unom.io/api/packages/unom/generic/punktfunk-keys/1/RPM-GPG-KEY-punktfunk
+  + sudo tee /etc/zypp/repos.d/punktfunk.repo >/dev/null <<'REPO'
+[punktfunk]
+name=punktfunk
+baseurl=https://git.unom.io/api/packages/unom/rpm/opensuse-tumbleweed
+enabled=1
+autorefresh=1
+gpgcheck=1
+repo_gpgcheck=1
+pkg_gpgcheck=1
+gpgkey=https://git.unom.io/api/packages/unom/rpm/repository.key
+REPO
+  + sudo zypper --non-interactive --gpg-auto-import-keys refresh punktfunk
+  + sudo zypper --non-interactive install punktfunk-client
+==> Checking the host
+
+  Done. Next: pair a device.
+  Open Punktfunk on this device and pick your host. Then approve this device in the host's web console.
+  https://docs.punktfunk.unom.io/docs/install-client · https://docs.punktfunk.unom.io/docs/pairing
+

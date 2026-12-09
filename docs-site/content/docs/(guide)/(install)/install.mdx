@@ -11,6 +11,7 @@ Install the host on the PC you stream *from*. Pick your system:
   <Card title="Ubuntu 26.04+" href="/docs/ubuntu" description="apt: add the repo, install host, console and plugin runner." />
   <Card title="Debian 13+ (and LMDE)" href="/docs/debian" description="The same apt repo as Ubuntu." />
   <Card title="Fedora 43+" href="/docs/fedora" description="dnf: add the RPM repo, install host, console and plugin runner." />
+  <Card title="openSUSE Tumbleweed" href="/docs/opensuse" description="zypper: the same RPM repo, for Tumbleweed." />
   <Card title="Arch / CachyOS" href="/docs/arch" description="pacman: a signed binary repo, then one full -Syu." />
   <Card title="Omarchy" href="/docs/omarchy" description="The Arch repo, plus one setup command for ufw, autostart and the app menu." />
   <Card title="Bazzite / Fedora Atomic" href="/docs/bazzite" description="A systemd sysext: no layering, no reboot." />
@@ -39,7 +40,8 @@ checks its sha256 and runs it. In a terminal it shows one screen with every choi
 press Enter to install, or edit a row. It then asks for a console password and where the console
 should listen. Without a terminal it takes the defaults.
 
-It covers Ubuntu, Debian, Fedora, Arch and its derivatives, Bazzite / Fedora Atomic and SteamOS.
+It covers Ubuntu, Debian, Fedora, openSUSE Tumbleweed, Arch and its derivatives, Bazzite / Fedora
+Atomic and SteamOS.
 On SteamOS it hands over to the on-device build. For NixOS, Windows and macOS it points you to
 their pages. It doesn't install GPU drivers: it warns when an NVIDIA GPU has no working driver. When
 Sunshine, Apollo or Vibeshine is running, it moves the management API off their port. Re-running
@@ -75,7 +77,7 @@ Each option also has an environment twin (`1` or `0` for on/off options). `--hel
 - **Sunshine, Apollo or Vibeshine installed?** They can run side by side with one port moved:
   [Switching from Sunshine](/docs/switching-from-sunshine). `punktfunk-host detect-conflicts`
   lists what it finds.
-- **Three packages.** `punktfunk-host` (`punktfunk` on Fedora) is the host, `punktfunk-web` the
+- **Three packages.** `punktfunk-host` (`punktfunk` on Fedora and openSUSE) is the host, `punktfunk-web` the
   browser console, `punktfunk-scripting` the plugin runner that fills your
   [game library](/docs/game-library).
 - **Status icon.** The host starts its tray icon at your next log-in. Turn that off under

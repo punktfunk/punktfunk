@@ -27,6 +27,7 @@ fn fresh(id: &str, family: Family) -> Facts {
         Family::Apt if id == "ubuntu" => "ubuntu",
         Family::Apt => "debian",
         Family::Dnf => "fedora",
+        Family::Zypper => "opensuse",
         Family::Sysext => "bazzite",
         Family::Pacman if id == "omarchy" => "omarchy",
         Family::Pacman => "arch",
@@ -79,7 +80,7 @@ fn fresh(id: &str, family: Family) -> Facts {
 
 fn installed(id: &str, family: Family, channel: Channel) -> Facts {
     let pkgs = match family {
-        Family::Dnf => vec!["punktfunk", "punktfunk-web", "punktfunk-scripting"],
+        Family::Dnf | Family::Zypper => vec!["punktfunk", "punktfunk-web", "punktfunk-scripting"],
         Family::Sysext => vec![],
         _ => vec!["punktfunk-host", "punktfunk-web", "punktfunk-scripting"],
     };
@@ -152,6 +153,11 @@ fn fresh_installs() {
     check("arch-fresh", &fresh("arch", Family::Pacman), &pins());
     check("debian-fresh", &fresh("debian", Family::Apt), &pins());
     check("fedora-fresh", &fresh("fedora", Family::Dnf), &pins());
+    check(
+        "opensuse-fresh",
+        &fresh("opensuse-tumbleweed", Family::Zypper),
+        &pins(),
+    );
     check("bazzite-couch", &fresh("bazzite", Family::Sysext), &pins());
     check("omarchy-fresh", &fresh("omarchy", Family::Pacman), &pins());
     check("steamos-fresh", &fresh("steamos", Family::Steamos), &pins());
@@ -172,6 +178,11 @@ fn fresh_installs_on_canary() {
     check(
         "fedora-fresh-canary",
         &fresh("fedora", Family::Dnf),
+        &canary,
+    );
+    check(
+        "opensuse-fresh-canary",
+        &fresh("opensuse-tumbleweed", Family::Zypper),
         &canary,
     );
     check(
@@ -226,6 +237,11 @@ fn channel_switches_in_both_directions() {
     check(
         "fedora-switch-to-stable",
         &installed("fedora", Family::Dnf, Channel::Canary),
+        &to_stable,
+    );
+    check(
+        "opensuse-switch-to-stable",
+        &installed("opensuse-tumbleweed", Family::Zypper, Channel::Canary),
         &to_stable,
     );
     check(
@@ -311,6 +327,11 @@ fn uninstalls() {
     check(
         "fedora-uninstall",
         &installed("fedora", Family::Dnf, Channel::Stable),
+        &un,
+    );
+    check(
+        "opensuse-uninstall",
+        &installed("opensuse-tumbleweed", Family::Zypper, Channel::Stable),
         &un,
     );
     check(
@@ -423,6 +444,11 @@ fn client_installs_per_family() {
             "fedora-client-only",
             fresh("fedora", Family::Dnf),
             "sudo dnf install punktfunk-client",
+        ),
+        (
+            "opensuse-client-only",
+            fresh("opensuse-tumbleweed", Family::Zypper),
+            "sudo zypper install punktfunk-client",
         ),
     ] {
         check(name, &facts, &client);
@@ -687,6 +713,7 @@ fn trap_every_host_install_trusts_the_console_cert_after_the_start() {
     for (id, family) in [
         ("debian", Family::Apt),
         ("fedora", Family::Dnf),
+        ("opensuse-tumbleweed", Family::Zypper),
         ("arch", Family::Pacman),
         ("bazzite", Family::Sysext),
     ] {

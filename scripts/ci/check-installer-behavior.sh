@@ -43,6 +43,10 @@ installer_case ubuntu   'ID=ubuntu\nID_LIKE=debian\nVERSION_ID=26.04\n'  'sudo a
 installer_case mint22   'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID=22.1\n' "can't run the host"
 installer_case fedora   'ID=fedora\nVERSION_ID=44\n'                    'sudo dnf install -y punktfunk punktfunk-web punktfunk-scripting'
 installer_case fedora43 'ID=fedora\nVERSION_ID=43\n'                    '/rpm/bazzite'
+# openSUSE is Tumbleweed only. Leap says `suse` too, has no group, and stops at the pointer.
+TUMBLEWEED='ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"\nVERSION_ID="20261124"\n'
+installer_case tumbleweed "$TUMBLEWEED" 'sudo zypper --non-interactive install punktfunk punktfunk-web punktfunk-scripting'
+installer_case leap     'ID="opensuse-leap"\nID_LIKE="suse opensuse"\nVERSION_ID="16.0"\n' 'build-from-source'
 installer_case arch     'ID=arch\n'                                    'sudo pacman -Syu --noconfirm punktfunk-host punktfunk-web punktfunk-scripting'
 installer_case cachyos  'ID=cachyos\nID_LIKE="arch"\n'                  'sudo pacman -Syu --noconfirm punktfunk-host punktfunk-web punktfunk-scripting'
 # Omarchy: arch family, but its libalpm guard kills any -S+-u transaction, so the install must
@@ -67,6 +71,7 @@ installer_case gentoo   'ID=gentoo\n'                                  'build-fr
 installer_case gentoo-client 'ID=gentoo\n'  'flatpak install --user' --client
 installer_case debian-rm 'ID=debian\nVERSION_ID=13\n'                   'sources.list.d/punktfunk.list' --uninstall
 installer_case fedora-rm 'ID=fedora\nVERSION_ID=44\n'                   'yum.repos.d/punktfunk.repo' --uninstall
+installer_case tumbleweed-rm "$TUMBLEWEED"                             'zypp/repos.d/punktfunk.repo' --uninstall
 installer_case arch-rm   'ID=arch\n'                                   '/etc/pacman.conf' --uninstall
 installer_case omarchy-rm 'ID=omarchy\nID_LIKE=arch\n'                  'punktfunk-omarchy remove' --uninstall
 installer_case bazzite-rm 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' 'punktfunk-sysext remove' --uninstall
@@ -119,6 +124,9 @@ case "$out" in *'debian canary main'*) ;; *)
 esac
 switch_case dnf-up   'ID=fedora\nVERSION_ID=44\n' etc/yum.repos.d/punktfunk.repo \
     'baseurl=https://git.unom.io/api/packages/unom/rpm/fedora-44\n' 'distro-sync' --channel canary
+switch_case zyp-down "$TUMBLEWEED" etc/zypp/repos.d/punktfunk.repo \
+    'baseurl=https://git.unom.io/api/packages/unom/rpm/opensuse-tumbleweed-canary\n' \
+    'dist-upgrade --from punktfunk' --channel stable
 switch_case pac-down 'ID=arch\n' etc/pacman.conf '[punktfunk-canary]\nServer = x\n' \
     "/^Server = /d' /etc/pacman.conf" --channel stable
 switch_case sys-down 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' etc/punktfunk-sysext.conf 'CHANNEL=canary\n' \

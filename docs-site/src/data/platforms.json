@@ -143,6 +143,32 @@
       ]
     },
     {
+      "$comment": "zypper takes one key from the repo file, the one that signs the repo's metadata, so the package key is imported by hand. pkg_gpgcheck=1 makes zypper check each package against it: with only the default, a package installs unchecked behind a NOKEY warning (measured on Tumbleweed 20261124).",
+      "id": "opensuse",
+      "name": "openSUSE Tumbleweed",
+      "installs": "host",
+      "packageManager": "zypper",
+      "docs": "/docs/opensuse",
+      "floor": "Current openSUSE Tumbleweed",
+      "repo": "https://git.unom.io/api/packages/unom/rpm/opensuse-tumbleweed",
+      "install": [
+        "sudo rpm --import https://git.unom.io/api/packages/unom/generic/punktfunk-keys/1/RPM-GPG-KEY-punktfunk",
+        "sudo tee /etc/zypp/repos.d/punktfunk.repo >/dev/null <<'REPO'",
+        "[punktfunk]",
+        "name=punktfunk",
+        "baseurl=https://git.unom.io/api/packages/unom/rpm/opensuse-tumbleweed",
+        "enabled=1",
+        "autorefresh=1",
+        "gpgcheck=1",
+        "repo_gpgcheck=1",
+        "pkg_gpgcheck=1",
+        "gpgkey=https://git.unom.io/api/packages/unom/rpm/repository.key",
+        "REPO",
+        "sudo zypper --gpg-auto-import-keys refresh punktfunk",
+        "sudo zypper install punktfunk punktfunk-web punktfunk-scripting"
+      ]
+    },
+    {
       "id": "bazzite",
       "name": "Bazzite / Fedora Atomic",
       "installs": "host",
@@ -206,7 +232,7 @@
       "installs": "client",
       "packageManager": "flatpak",
       "docs": "/docs/install-client#linux-desktop-flatpak",
-      "floor": "Any distro with Flatpak; native packages on Ubuntu 26.04, Fedora 43 and Arch, or newer",
+      "floor": "Any distro with Flatpak; native packages on Ubuntu 26.04, Fedora 43, openSUSE Tumbleweed and Arch, or newer",
       "install": [
         "flatpak install --user https://flatpak.unom.io/io.unom.punktfunk.flatpakref"
       ]

@@ -22,6 +22,7 @@ always one minor version ahead of stable, so going back to stable is a downgrade
 |---|---|---|
 | **apt** | `canary main` at the end of the line in `/etc/apt/sources.list.d/punktfunk.list` | `stable main` |
 | **dnf / rpm-ostree** | baseurl `…/rpm/fedora-44-canary` (Bazzite: `…/rpm/bazzite-canary`) | `…/rpm/fedora-44` (`…/rpm/bazzite`) |
+| **zypper** | baseurl `…/rpm/opensuse-tumbleweed-canary` | `…/rpm/opensuse-tumbleweed` |
 | **Bazzite sysext** | `sudo punktfunk-sysext install --channel canary` | `sudo punktfunk-sysext install` |
 | **pacman** | a `[punktfunk-canary]` section in `/etc/pacman.conf` | `[punktfunk]` |
 | **Flatpak client** | `https://flatpak.unom.io/io.unom.punktfunk.canary.flatpakref` | `…/io.unom.punktfunk.flatpakref` |
@@ -69,6 +70,10 @@ sudo apt update && sudo apt upgrade
 # dnf (Fedora)
 sudo sed -i 's#/rpm/fedora-44#/rpm/fedora-44-canary#' /etc/yum.repos.d/punktfunk.repo
 sudo dnf upgrade punktfunk punktfunk-web punktfunk-scripting
+
+# zypper (openSUSE Tumbleweed): --from also steps down, on the way back to stable
+sudo sed -i 's#/rpm/opensuse-tumbleweed#/rpm/opensuse-tumbleweed-canary#' /etc/zypp/repos.d/punktfunk.repo
+sudo zypper refresh punktfunk && sudo zypper dist-upgrade --from punktfunk
 
 # rpm-ostree layer (Bazzite / Fedora Atomic)
 sudo sed -i 's#/rpm/bazzite#/rpm/bazzite-canary#' /etc/yum.repos.d/punktfunk.repo   # or fedora-44

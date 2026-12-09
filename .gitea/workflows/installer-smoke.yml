@@ -190,6 +190,15 @@ jobs:
             haveclient: rpm -q punktfunk-client
             oncanary: grep -q 'fedora-44-canary' /etc/yum.repos.d/punktfunk.repo
             onstable: grep -q 'rpm/fedora-44$' /etc/yum.repos.d/punktfunk.repo
+          # No mirror rewrite: ci-core's package mirror carries no openSUSE, so this row's
+          # packages come over the WAN.
+          - family: opensuse-tumbleweed
+            image: opensuse/tumbleweed
+            prep: zypper --non-interactive install curl git nodejs zstd tar gzip
+            rmweb: zypper --non-interactive remove punktfunk-web
+            haveclient: rpm -q punktfunk-client
+            oncanary: grep -q 'rpm/opensuse-tumbleweed-canary$' /etc/zypp/repos.d/punktfunk.repo
+            onstable: grep -q 'rpm/opensuse-tumbleweed$' /etc/zypp/repos.d/punktfunk.repo
           - family: arch
             image: archlinux:base
             prep: echo 'Server = http://192.168.1.58:8090/fastly.mirror.pkgbuild.com/$repo/os/$arch' > /etc/pacman.d/mirrorlist && pacman -Syu --noconfirm --needed curl git nodejs && (pacman-key --init >/dev/null 2>&1 || true)
@@ -299,5 +308,6 @@ jobs:
         run: |
           $PF --yes --uninstall
           ! command -v punktfunk-host
-          ! test -e /etc/apt/sources.list.d/punktfunk.list -o -e /etc/yum.repos.d/punktfunk.repo
+          ! test -e /etc/apt/sources.list.d/punktfunk.list -o -e /etc/yum.repos.d/punktfunk.repo \
+              -o -e /etc/zypp/repos.d/punktfunk.repo
           ! grep -q '^\[punktfunk\]' /etc/pacman.conf 2>/dev/null

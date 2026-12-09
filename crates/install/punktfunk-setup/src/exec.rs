@@ -20,11 +20,27 @@ use crate::ui::Reporter;
 /// A package manager must not stop for its own confirmation: running the installer is the
 /// consent, and the settings screen already listed what it installs. A command takes the first
 /// entry whose prefix it starts with; no two entries match the same command.
-const NONINTERACTIVE: [(&str, &str); 11] = [
+const NONINTERACTIVE: [(&str, &str); 15] = [
     ("flatpak install --user ", "flatpak install --user -y "),
     ("flatpak uninstall --user ", "flatpak uninstall --user -y "),
     ("sudo apt install ", "sudo apt install -y "),
     ("sudo dnf install ", "sudo dnf install -y "),
+    (
+        "sudo zypper --gpg-auto-import-keys refresh ",
+        "sudo zypper --non-interactive --gpg-auto-import-keys refresh ",
+    ),
+    (
+        "sudo zypper install ",
+        "sudo zypper --non-interactive install ",
+    ),
+    (
+        "sudo zypper dist-upgrade ",
+        "sudo zypper --non-interactive dist-upgrade ",
+    ),
+    (
+        "sudo zypper remove ",
+        "sudo zypper --non-interactive remove ",
+    ),
     ("sudo pacman -Syu ", "sudo pacman -Syu --noconfirm "),
     ("sudo pacman -S ", "sudo pacman -S --noconfirm "),
     ("sudo dnf distro-sync ", "sudo dnf distro-sync -y "),
