@@ -25,19 +25,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container:
-      image: oven/bun:1.4.4
+      # Storybook needs Node 22.12 or newer, and Debian's nodejs package is older.
+      image: node:22-bookworm
     timeout-minutes: 30
     defaults:
       run:
         working-directory: web
     steps:
-      # oven/bun ships neither git nor a real node (the driver runs under node), and
-      # the slim Debian base lacks a CA bundle — without it actions/checkout's HTTPS
-      # fetch dies with "Problem with the SSL CA cert" (same as ci.yml's web job).
-      - name: Install git + node + CA certs
-        working-directory: /
-        run: sed -i 's|http://deb.debian.org/|http://192.168.1.58:8090/deb.debian.org/|' /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends ca-certificates git nodejs
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Node image has no bun: ci/install-bun.sh adds the pinned one, checked by SHA-256.
+      # Chromium's apt packages below come through the LAN mirror.
+      - name: Install bun
+        run: |
+          sed -i 's|http://deb.debian.org/|http://192.168.1.58:8090/deb.debian.org/|' /etc/apt/sources.list.d/debian.sources
+          bash ../scripts/ci/retry.sh 3 sh ../ci/install-bun.sh
       # --ignore-scripts skips the prepare→codegen hook (mirrors ci.yml); run codegen
       # explicitly since build-storybook has no prebuild hook of its own.
       # Retried: bun's download-and-extract is single-shot, and a truncated tarball reads as
@@ -48,7 +49,7 @@ jobs:
         run: bun run codegen
       # Pulls the matching Chromium build + the apt libs it needs (root in-container).
       - name: Install Chromium
-        run: bunx playwright install --with-deps chromium
+        run: bun x playwright install --with-deps chromium
       - name: Build Storybook
         run: bun run build-storybook
       - name: Capture screenshots
