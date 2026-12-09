@@ -2230,8 +2230,8 @@ typedef struct {
     // The direction the pen's top (cap end) leans, degrees `0..=359` clockwise from screen-up, or
     // `PUNKTFUNK_PEN_ANGLE_UNKNOWN`. A platform angle for where the tip points needs 180 added.
     uint16_t azimuth_deg;
-    // Barrel roll (Apple Pencil Pro `rollAngle`), degrees `0..=359`, or
-    // `PUNKTFUNK_PEN_ANGLE_UNKNOWN`.
+    // Barrel roll, degrees `0..=359` clockwise seen from the cap end, or
+    // `PUNKTFUNK_PEN_ANGLE_UNKNOWN`. Apple Pencil Pro's `rollAngle` turns the other way.
     uint16_t roll_deg;
     // µs since the previous sample in the same call (`0` for the first) — coalesced
     // capture spacing.

@@ -83,6 +83,8 @@ pub struct PenSample {
     /// The direction the pen's top (cap end) leans, `0..=359` degrees clockwise from screen-up.
     /// A source that reports where the tip points adds 180.
     pub azimuth_deg: u16,
+    /// Barrel roll, `0..=359` degrees clockwise seen from the cap end, as Windows `rotation`,
+    /// libinput and pointer-event `twist` read it.
     pub roll_deg: u16,
     /// µs since the previous sample in this batch, `0` for the first: the capture spacing.
     /// Injectors post a batch as it arrives.

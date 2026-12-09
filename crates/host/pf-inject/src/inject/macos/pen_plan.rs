@@ -162,7 +162,9 @@ impl PenPlanner {
             let axis = |deg: f32| (f64::from(deg) / FULL_TILT_DEG).clamp(-1.0, 1.0);
             (axis(x), axis(-y))
         });
-        self.roll = (s.roll_deg != PEN_ANGLE_UNKNOWN).then(|| f64::from(s.roll_deg % 360));
+        // macOS tablet rotation turns counter-clockwise (Qt flips it); the wire's turns clockwise.
+        self.roll =
+            (s.roll_deg != PEN_ANGLE_UNKNOWN).then(|| f64::from((360 - s.roll_deg % 360) % 360));
     }
 
     fn motion_ty(&self) -> u32 {
@@ -384,9 +386,9 @@ mod tests {
         );
     }
 
-    /// A pen that reports roll says so on entry and posts it in degrees.
+    /// A pen that reports roll says so on entry and posts it in degrees, counter-clockwise.
     #[test]
-    fn roll_is_announced_and_posted_in_degrees() {
+    fn roll_is_announced_and_posted_counter_clockwise() {
         let mut pen = Pen::new();
         let posts = pen.send(PenSample {
             roll_deg: 400,
@@ -399,7 +401,15 @@ mod tests {
         let Post::Tablet { rotation, .. } = posts[1] else {
             panic!("{posts:?}")
         };
-        assert_eq!(rotation, 40.0);
+        assert_eq!(rotation, 320.0);
+        let posts = pen.send(PenSample {
+            roll_deg: 0,
+            ..hover(0.5, 0.5)
+        });
+        let Post::Tablet { rotation, .. } = posts[0] else {
+            panic!("{posts:?}")
+        };
+        assert_eq!(rotation, 0.0);
     }
 
     /// Turning the pen round lifts the pen, leaves range, and enters again as the eraser.
