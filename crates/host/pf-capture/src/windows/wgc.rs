@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{
 
 use crate::windows::remote::broker::RemoteProcess;
 use crate::windows::remote::encoder::nul_tag;
-use crate::windows::remote::link::{Link, Message, Peer};
+use crate::windows::remote::link::{worker_log_takes, Link, Message, Peer};
 use crate::windows::remote::qpc;
 use crate::windows::remote::source::{Geometry, RemoteSource};
 use crate::windows::remote::supervisor::Supervision;
@@ -87,20 +87,37 @@ pub struct WorkerLink {
     pid: u32,
 }
 
-/// The worker's stderr into this process's log, a line at a time and a bounded line at that.
+/// The worker's stderr into this process's log, one line of at most 4096 bytes at a time,
+/// escaped. Every worker draws on one byte budget ([`worker_log_takes`]). A line past it is
+/// counted, not logged; the count and the last such line, cut to 512 characters, go out
+/// before the next logged line and when the pipe ends.
 fn relay(log: File, pid: u32) {
     let mut log = BufReader::new(log);
     let mut line = Vec::new();
+    let (mut dropped, mut last) = (0u64, String::new());
+    let report = |dropped: &mut u64, last: &str| {
+        let n = std::mem::take(dropped);
+        if n > 0 {
+            tracing::warn!(pid, dropped = n, last = %last, "capture worker log lines dropped");
+        }
+    };
     loop {
         line.clear();
         match (&mut log).take(4096).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => break,
             Ok(_) => {
-                let text = String::from_utf8_lossy(&line);
-                tracing::info!(pid, "capture worker: {}", text.trim_end());
+                let shown = format!("{:?}", String::from_utf8_lossy(&line).trim_end());
+                if worker_log_takes(shown.len()) {
+                    report(&mut dropped, &last);
+                    tracing::info!(pid, line = %shown, "capture worker");
+                } else {
+                    dropped += 1;
+                    last = shown.chars().take(512).collect();
+                }
             }
         }
     }
+    report(&mut dropped, &last);
 }
 
 impl WorkerLink {

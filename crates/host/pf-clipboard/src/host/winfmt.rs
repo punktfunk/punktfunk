@@ -203,8 +203,49 @@ pub fn image_to_dib(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The largest decode of a copied DIB: `image`'s own default, set here so it holds.
+const DECODE_CAP: u64 = 512 * 1024 * 1024;
+
+/// The largest CF_DIB a copy reads. 32bpp BI_RGB decodes to 3 of its 4 bytes, the densest a DIB
+/// packs against its decode, so a larger DIB never decodes under [`DECODE_CAP`].
+const MAX_DIB_READ: usize = (DECODE_CAP / 3 * 4) as usize;
+
+/// A CF_DIB over [`MAX_DIB_READ`] is an error before it is copied.
+pub fn dib_within_cap(len: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        len <= MAX_DIB_READ,
+        "clipboard bitmap exceeds the {MAX_DIB_READ}-byte read cap"
+    );
+    Ok(())
+}
+
+/// A `Write` into `out` that errors past `cap` bytes and when memory for the rest runs out.
+struct Capped<'a> {
+    out: &'a mut Vec<u8>,
+    cap: usize,
+}
+
+impl std::io::Write for Capped<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.out.len() + bytes.len() > self.cap {
+            return Err(std::io::Error::other("PNG exceeds the transfer cap"));
+        }
+        self.out
+            .try_reserve(bytes.len())
+            .map_err(std::io::Error::other)?;
+        self.out.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `CF_DIB` → PNG: prepend the BITMAPFILEHEADER a BMP decoder expects
-/// (pixel offset from header + palette/masks). `None` on malformed input.
+/// (pixel offset from header + palette/masks). `None` on malformed input, and when a
+/// copy, the decode or the PNG doesn't fit: the decode under [`DECODE_CAP`], the PNG under
+/// [`CLIP_FETCH_CAP`](punktfunk_core::clipboard::CLIP_FETCH_CAP).
 pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() < 40 {
         return None;
@@ -235,16 +276,24 @@ pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
         0
     };
     let pixel_offset = 14 + hdr_size + palette;
-    let mut bmp = Vec::with_capacity(14 + dib.len());
+    let mut bmp = Vec::new();
+    bmp.try_reserve_exact(14 + dib.len()).ok()?;
     bmp.extend_from_slice(b"BM");
     bmp.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
     bmp.extend_from_slice(&0u32.to_le_bytes()); // reserved
     bmp.extend_from_slice(&(pixel_offset as u32).to_le_bytes());
     bmp.extend_from_slice(dib);
-    let img = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp).ok()?;
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(&bmp), image::ImageFormat::Bmp);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(DECODE_CAP);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    drop(bmp);
     let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
+    let cap = punktfunk_core::clipboard::CLIP_FETCH_CAP;
+    let encoder = image::codecs::png::PngEncoder::new(Capped { out: &mut png, cap });
+    img.write_with_encoder(encoder).ok()?;
     Some(png)
 }
 
@@ -372,6 +421,39 @@ mod tests {
             .unwrap();
         assert!(png.len() < 1024 * 1024, "small on the wire");
         assert!(image_to_dib(&png).is_none());
+    }
+
+    #[test]
+    fn a_dib_over_the_read_cap_is_an_error() {
+        assert!(dib_within_cap(MAX_DIB_READ).is_ok());
+        assert!(dib_within_cap(MAX_DIB_READ + 1).is_err());
+    }
+
+    #[test]
+    fn a_png_past_its_cap_is_an_error() {
+        use std::io::Write as _;
+        let mut out = Vec::new();
+        let mut capped = Capped {
+            out: &mut out,
+            cap: 4,
+        };
+        capped.write_all(b"1234").unwrap();
+        assert!(capped.write_all(b"5").is_err());
+        assert_eq!(out, b"1234");
+    }
+
+    /// A header that declares 20000×20000 at 32bpp and carries no pixels: its decode is over
+    /// the cap, so nothing is allocated for it.
+    #[test]
+    fn a_dib_whose_decode_is_over_the_cap_is_refused() {
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        dib.extend_from_slice(&20000i32.to_le_bytes()); // biWidth
+        dib.extend_from_slice(&20000i32.to_le_bytes()); // biHeight
+        dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&[0u8; 24]); // BI_RGB, then sizes and counts of zero
+        assert!(dib_to_png(&dib).is_none());
     }
 
     #[test]
