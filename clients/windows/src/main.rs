@@ -46,6 +46,8 @@ mod spawn;
 mod trust;
 
 #[cfg(windows)]
+use pf_client_core::host_text::shown;
+#[cfg(windows)]
 use pf_client_core::wol;
 
 #[cfg(windows)]
@@ -167,8 +169,8 @@ fn set_app_user_model_id() {
 }
 
 /// `--headless --speed-test --connect host[:port]`: measure the path over the real data plane and
-/// print the outcome — the Windows analogue of `punktfunk-probe`. Real streaming is
-/// windowed-only.
+/// print the outcome — the Windows analogue of `punktfunk-probe`. A failure's reason prints
+/// without control characters ([`shown`]). Real streaming is windowed-only.
 #[cfg(windows)]
 fn run_headless_cli(args: &[String], identity: (String, String)) {
     let arg = |name: &str| -> Option<String> {
@@ -213,7 +215,7 @@ fn run_headless_cli(args: &[String], identity: (String, String)) {
                 );
             }
             Err(e) => {
-                eprintln!("speed test failed: {e}");
+                eprintln!("speed test failed: {}", shown(&e.to_string()));
                 std::process::exit(1);
             }
         }
@@ -225,7 +227,8 @@ fn run_headless_cli(args: &[String], identity: (String, String)) {
     std::process::exit(2);
 }
 
-/// `--discover`: browse the LAN for punktfunk hosts (mDNS) and print them, then exit.
+/// `--discover`: browse the LAN for punktfunk hosts (mDNS) and print them without control
+/// characters ([`shown`]), then exit.
 #[cfg(windows)]
 fn discover_and_print() {
     use std::time::{Duration, Instant};
@@ -241,15 +244,19 @@ fn discover_and_print() {
             if seen.insert(h.key.clone()) {
                 println!(
                     "  {}  {}:{}  pair={}  fp={}",
-                    h.name,
-                    h.addr,
+                    shown(&h.name),
+                    shown(&h.addr),
                     h.port,
                     if h.pair.is_empty() {
-                        "optional"
+                        "optional".into()
                     } else {
-                        &h.pair
+                        shown(&h.pair)
                     },
-                    if h.fp_hex.is_empty() { "-" } else { &h.fp_hex },
+                    if h.fp_hex.is_empty() {
+                        "-".into()
+                    } else {
+                        shown(&h.fp_hex)
+                    },
                 );
             }
         }

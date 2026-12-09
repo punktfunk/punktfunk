@@ -296,7 +296,8 @@ v2_message!(Refused = reg::MSG_REFUSED,
 v2_message!(Reconfigure = reg::MSG_RECONFIGURE,
     { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm }, exact 4 => mode);
 v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
-    { 1 => accepted, 2 => mode, 3 => exclude_codecs }, exact 4 => mode);
+    { 1 => accepted, 2 => mode, 3 => exclude_codecs }, exact 4 => mode,
+    check |m| m.mode.in_reach());
 v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps });
 v2_message!(PipelineGap = reg::MSG_PIPELINE_GAP, { 1 => gap_ms });
 v2_message!(ProbeShaped = reg::MSG_PROBE_REQUEST,
@@ -715,7 +716,8 @@ pub struct StreamConfig {
 v2_message!(StreamConfig = reg::MSG_STREAM_CONFIG,
     { 1 => epoch, 2 => mode, 3 => codec, 4 => bit_depth, 5 => color, 6 => chroma_format,
       7 => host_iface_kind, 8 => host_link_mbps, 9 => host_sndbuf_kb, 10 => host_forced_shape,
-      11 => stream, 12 => picture }, exact 13 => mode);
+      11 => stream, 12 => picture }, exact 13 => mode,
+    check |m| m.mode.in_reach() && crate::config::picture_in_reach(m.picture));
 
 /// Screens one session carries at most, the first included.
 pub const SCREENS_MAX: usize = 4;
@@ -1872,6 +1874,35 @@ mod tests {
         let many = (0..=CLIP_MAX_KINDS).fold(many, |f, _| f.bytes(2, &[0; 8]));
         assert!(ClipOffer::from_body(&many.into_body()).is_err());
         assert!(decode::<SetBitrate>(reg::MSG_PIPELINE_GAP, &[]).is_err());
+    }
+
+    /// A host's mode past reach does not decode; a codec answer's zero mode does.
+    #[test]
+    fn a_host_mode_past_reach_does_not_decode() {
+        let reached = Mode::exact(16_384, 16_384, 1_000_000_000);
+        let far = Mode::exact(1 << 30, 1080, 60_000);
+        let answer = |mode| Reconfigured {
+            accepted: true,
+            mode,
+            exclude_codecs: 0,
+        };
+        round_trip(answer(reached));
+        assert!(Reconfigured::from_body(&answer(far).fields().into_body()).is_err());
+        round_trip(Reconfigured {
+            accepted: false,
+            mode: Mode::default(),
+            exclude_codecs: CODEC_HEVC,
+        });
+        let config = |mode, picture| StreamConfig {
+            mode,
+            picture,
+            ..StreamConfig::default()
+        };
+        round_trip(config(reached, Some((16_384, 16_384))));
+        let far_config = config(far, None).fields().into_body();
+        assert!(StreamConfig::from_body(&far_config).is_err());
+        let far_picture = config(reached, Some((1 << 30, 1080))).fields().into_body();
+        assert!(StreamConfig::from_body(&far_picture).is_err());
     }
 
     fn unlock(kind: u8, secret: &[u8], stay: bool, alg: u8, key: Vec<u8>) -> ProfileUnlock {

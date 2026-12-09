@@ -212,8 +212,9 @@ pub fn resolve_codec(client_codecs: u8, host_capable: u8, preferred: u8) -> Opti
 }
 
 /// What the client can decode. `0` is a missing codec byte: every pre-negotiation build
-/// decoded HEVC. Spelled once so the pick and [`codec_preference_miss`] cannot disagree.
-fn advertised(client_codecs: u8) -> u8 {
+/// decoded HEVC. Spelled once so the host's pick, [`codec_preference_miss`] and the client's
+/// check of the host's answer can't disagree.
+pub(crate) fn advertised(client_codecs: u8) -> u8 {
     if client_codecs == 0 {
         CODEC_HEVC
     } else {

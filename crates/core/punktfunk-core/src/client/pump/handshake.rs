@@ -69,6 +69,16 @@ fn host_name(pin: Option<[u8; 32]>, first: Option<[u8; 32]>, landed: [u8; 32]) -
     pin.or(first).unwrap_or(landed)
 }
 
+/// The management port a connect reports. A redirected connect lands on a seat, whose port is
+/// no port to save for the box: it reports `0`, which every saver skips.
+fn mgmt_port(redirected: bool, landed: u16) -> u16 {
+    if redirected {
+        0
+    } else {
+        landed
+    }
+}
+
 /// How long a landed session waits for [`Carried::confirming`]. That dial started with the
 /// host's answer, so it is usually done; it ends on its own either way.
 const CONFIRM_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
@@ -130,6 +140,7 @@ async fn after_p256_turned_away(
 /// A held ML-DSA-87 pin is dialed first; a redirect keeps the certificates the box was dialed
 /// on. The box is dialed on the other certificates at most once each way: on P-256 when the
 /// ML-DSA-87 dial [`falls_back`], on ML-DSA-87 when the host says it holds the offered pin.
+/// A redirected session reports management port 0: its record is the box's, not the seat's.
 pub(super) async fn connect_and_handshake(
     args: &WorkerArgs,
     unlock: Option<ProfileUnlock>,
@@ -187,6 +198,7 @@ pub(super) async fn connect_and_handshake(
             Dialed::Session(mut out) => {
                 let n = &mut out.negotiated;
                 n.host_fingerprint = host_name(p.pin, carried.named, n.host_fingerprint);
+                n.welcome.mgmt_port = mgmt_port(redirected, n.welcome.mgmt_port);
                 n.pq_pin = news.or(n.pq_pin);
                 // A redirect's answer is shown only now: a seat reads the box's records, and
                 // one that saw the pin confirmed would turn this P-256 dial away.
@@ -302,7 +314,9 @@ fn follow(
 /// `ClientHello`, which announces it, and is wiped when the dial ends; a dial the host sends
 /// to ML-DSA-87 hands it on. An unlock without a pin is `InvalidArg` before anything is
 /// dialed. A P-256 dial to the box offers the ML-DSA-87 identity; a `redirected` one
-/// reaches a seat, which holds nothing, so it neither offers nor takes an answer.
+/// reaches a seat, which holds nothing, so it neither offers nor takes an answer. A
+/// `ServerHello` outside this client's offer (`ServerHello::within_offer`) ends the dial as a
+/// wire-version refusal.
 async fn dial(
     args: &WorkerArgs,
     (host, port): (&str, u16),
@@ -547,6 +561,22 @@ async fn dial(
                 _ => {}
             }
         };
+        // Every embedder sizes its decoder from this answer, so one outside the offer ends the
+        // dial before any pin is confirmed.
+        if !server.within_offer(p.video_codecs) {
+            let w = &server.welcome;
+            tracing::warn!(
+                mode = ?w.mode,
+                picture = ?server.picture,
+                codec = w.codec,
+                offered = p.video_codecs,
+                "host answer outside this client's offer"
+            );
+            return Err(PunktfunkError::Rejected(
+                RejectReason::WireVersionMismatch,
+                String::new(),
+            ));
+        }
         // The host admitted this dial and holds the offered pin: show it the ML-DSA-87
         // certificate now, beside the rest of the handshake.
         let answered = server.rollover.filter(|_| offer.is_some());
@@ -783,6 +813,13 @@ mod tests {
         assert_eq!(host_name(None, Some(door), seat), door);
         assert_eq!(host_name(Some(pin), Some(door), seat), pin);
         assert_eq!(host_name(None, None, seat), seat);
+    }
+
+    /// A connect a redirect lands on a seat reports no management port for the box.
+    #[test]
+    fn a_redirected_connect_reports_no_mgmt_port() {
+        assert_eq!(mgmt_port(false, 47990), 47990);
+        assert_eq!(mgmt_port(true, 47990), 0);
     }
 
     /// The first redirect moves the dial, an empty address keeps the host, and a second

@@ -559,7 +559,8 @@ fn run(args: Args) -> Result<()> {
 /// Browse the LAN for native (`_punktfunk._udp`) hosts for `secs` seconds and print them, then
 /// exit — the discovery side of the host's mDNS advert (host crate `hostsys/discovery.rs`).
 /// It prints the TXT keys `fp` (host cert fingerprint to pin), `pair` (required|optional) and
-/// `wire` (the protocols the host answers), and dedups on `id` (stable host id).
+/// `wire` (the protocols the host answers), and dedups on `id` (stable host id). A row prints
+/// without control characters.
 fn discover(secs: u64) -> Result<()> {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
     use std::collections::BTreeMap;
@@ -614,7 +615,7 @@ fn discover(secs: u64) -> Result<()> {
                     val("pair"),
                     val("wire"),
                 );
-                hosts.insert(key, row);
+                hosts.insert(key, pf_client_core::host_text::shown(&row));
             }
             Ok(_) => {} // SearchStarted / ServiceFound / removals — ignore
             Err(_) => break,

@@ -3,6 +3,7 @@
 
 use crate::trust::{KnownHost, KnownHosts};
 use gtk::glib;
+use pf_client_core::host_text::shown;
 use relm4::prelude::*;
 
 /// The value following `flag` in argv, if present (`--flag value`).
@@ -125,7 +126,8 @@ fn library_record<'a>(
 /// `--library host[:mgmt_port]` — fetch and print the host's game library over the real
 /// mTLS + pinned-fingerprint client, no GTK window. The pin comes from `--fp HEX` when given,
 /// else the saved record for that address. Without one this refuses: an absent pin is not a
-/// weaker check, it is no check — the verifier accepts any certificate.
+/// weaker check, it is no check — the verifier accepts any certificate. Host text prints
+/// without control characters ([`shown`]).
 pub fn headless_library(target: &str) -> glib::ExitCode {
     // `parse_addr_port` defaults a bare host to the STREAM port, but here a bare host means
     // "ask the saved record" — so a port counts only when the target spelled one out. A bare
@@ -178,7 +180,8 @@ pub fn headless_library(target: &str) -> glib::ExitCode {
             // first three columns is untouched.
             for g in &games {
                 let role = if g.is_launcher() { "launcher" } else { "game" };
-                println!("{}\t{}\t{}\t{}", g.id, g.store, g.title, role);
+                let (id, store, title) = (shown(&g.id), shown(&g.store), shown(&g.title));
+                println!("{id}\t{store}\t{title}\t{role}");
             }
             let launchers = games.iter().filter(|g| g.is_launcher()).count();
             match launchers {
@@ -188,7 +191,7 @@ pub fn headless_library(target: &str) -> glib::ExitCode {
             glib::ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("library: {e}");
+            eprintln!("library: {}", shown(&e.to_string()));
             glib::ExitCode::FAILURE
         }
     }
@@ -226,8 +229,9 @@ impl Selector {
     }
 
     /// The refusal for an address that names two or more pinned hosts: both OS installs of a
-    /// dual-boot box answer at one lease, so the address picks neither. `None` for a
-    /// fingerprint, or an address naming one pinned host and any placeholders.
+    /// dual-boot box answer at one lease, so the address picks neither; it lists each by
+    /// fingerprint and [`shown`] name. `None` for a fingerprint, or an address naming one
+    /// pinned host and any placeholders.
     fn shared_address(&self, known: &KnownHosts, verb: &str) -> Option<String> {
         let Selector::Addr(addr, port) = self else {
             return None;
@@ -246,7 +250,7 @@ impl Selector {
             pinned.len()
         );
         for h in pinned {
-            why.push_str(&format!("\n  {}  {}", h.fp_hex, h.name));
+            why.push_str(&format!("\n  {}  {}", h.fp_hex, shown(&h.name)));
         }
         Some(why)
     }
@@ -291,8 +295,8 @@ fn headless_omarchy_menu(verb: &str) -> glib::ExitCode {
 /// `--set-host <fp|host[:port]> [--host-label NAME] [--addr ADDR] [--port PORT] [--mac LIST]` —
 /// edit a saved host: rename it, re-point its address (remembering the one it leaves), or set
 /// its Wake-on-LAN MACs (`--mac ""` clears them). Identified by fingerprint (survives IP
-/// changes) or current address. Prints `updated <name>`; fails if nothing matched, a value
-/// doesn't parse, or the address names two pinned hosts ([`Selector::shared_address`]).
+/// changes) or current address. Prints `updated <name>` ([`shown`]); fails if nothing matched,
+/// a value doesn't parse, or the address names two pinned hosts ([`Selector::shared_address`]).
 pub fn headless_set_host(selector: &str) -> glib::ExitCode {
     let fail = |msg: String| {
         eprintln!("set-host: {msg}");
@@ -331,7 +335,7 @@ pub fn headless_set_host(selector: &str) -> glib::ExitCode {
     });
     match saved {
         Ok(Some(label)) => {
-            println!("updated {label}");
+            println!("updated {}", shown(&label));
             glib::ExitCode::SUCCESS
         }
         Ok(None) => fail(format!("no saved host matches {selector:?}")),
