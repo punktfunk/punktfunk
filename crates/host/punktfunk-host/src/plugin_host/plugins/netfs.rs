@@ -797,7 +797,7 @@ fn delete(_f: &File, path: &Path, folder: bool) -> io::Result<()> {
 /// the way that refuses is replaced with POSIX semantics where the share takes them, as std's
 /// `rename` does. The move runs on `f`'s own connection to its share.
 #[cfg(windows)]
-fn move_to(f: &File, _from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_to(f: &File, _from: &Path, to: &Path) -> io::Result<()> {
     use std::mem::offset_of;
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Foundation::ERROR_ACCESS_DENIED;

@@ -146,7 +146,8 @@ your whole home, `~/.ssh` and its own config folder.
 **Plugins** → **Installed** lists every grant and denial: remove a grant there, or choose
 **Ask again**. The CLI does the same with `grant`, `access` and `revoke`. Use `--write` only when
 the plugin must change files in that folder. On Windows, write access can't be given inside
-Program Files or ProgramData: every plugin runs as the same account there.
+Program Files or ProgramData: every plugin runs as the same account there. Nor can it be given to
+a Start Menu or another folder Windows runs programs from when you sign in.
 
 On Windows, allowing a whole folder updates every file in it, which can take minutes on a large
 game folder. The console and the CLI show how long it has been running. Plugins that ask for

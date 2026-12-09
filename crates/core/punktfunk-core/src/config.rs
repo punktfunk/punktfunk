@@ -93,6 +93,24 @@ impl Mode {
     pub fn frame_interval(&self) -> std::time::Duration {
         std::time::Duration::from_nanos(millihz_period_ns(self.millihz()))
     }
+
+    /// Whether a client takes this mode from a host: each axis at most [`AXIS_MAX`], the rate
+    /// at most [`HZ_MAX`]. Zero stays legal.
+    pub(crate) fn in_reach(&self) -> bool {
+        self.width <= AXIS_MAX && self.height <= AXIS_MAX && self.refresh_hz <= HZ_MAX
+    }
+}
+
+/// The longest axis a client takes from a host. A host delivers at most its captured size, and
+/// clients size buffers from it. Twice the codecs' 8192.
+pub(crate) const AXIS_MAX: u32 = 16_384;
+
+/// The fastest whole rate a client takes from a host. Its millihertz fits a `u32` with room.
+pub(crate) const HZ_MAX: u32 = 1_000_000;
+
+/// Whether a client takes this picture size from a host. `None` encodes the mode.
+pub(crate) fn picture_in_reach(picture: Option<(u32, u32)>) -> bool {
+    picture.is_none_or(|(w, h)| w <= AXIS_MAX && h <= AXIS_MAX)
 }
 
 /// One period of `mhz` in nanoseconds, rounded. Zero reads as one hertz.

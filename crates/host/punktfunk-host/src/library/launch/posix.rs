@@ -390,9 +390,10 @@ pub fn launch_session_command(
                 .envs(env.iter().copied());
             // Wayland apps take the live session's socket from the host, not its environment.
             pf_host_config::session::export_to(&mut c);
-            // X11 apps (Steam, Lutris, most native games) need a display of their own. A systemd
-            // `--user` host has none to pass on, so take the session's — without it Steam opens
-            // "Unable to open a connection to X" instead of the game.
+            // X11 apps (Steam, Lutris, most native games) need a display this account serves.
+            // A systemd `--user` host has none to pass on, so take the session's. With none,
+            // the host's own DISPLAY failed that check too: the launch gets no DISPLAY unless
+            // its command names one.
             match crate::vdisplay::session_x11_env() {
                 Some((x11, xauthority)) => {
                     c.env("DISPLAY", &x11);
@@ -401,9 +402,14 @@ pub fn launch_session_command(
                     }
                     tracing::debug!(x11_display = %x11, "handed the launch the session's display");
                 }
-                None => tracing::warn!(
-                    "no X display for the launch — an X11 app (Steam, Lutris) will refuse to start"
-                ),
+                None => {
+                    if !env.iter().any(|(k, _)| *k == "DISPLAY") {
+                        c.env_remove("DISPLAY").env_remove("XAUTHORITY");
+                    }
+                    tracing::warn!(
+                        "no X display for the launch — an X11 app (Steam, Lutris) will refuse to start"
+                    )
+                }
             }
             pf_frame::thread_qos::unraised(&mut c);
             // A Steam forwarder's group can hold the Steam client; never signal it as a group.

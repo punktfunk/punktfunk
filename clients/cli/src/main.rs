@@ -23,6 +23,7 @@
 mod cli {
     use pf_client_core::deeplink::{self, DeepLink, HostResolution};
     use pf_client_core::display_targets::{self, BoundPreset, Pick, RowKind, Targets};
+    use pf_client_core::host_text::shown;
     use pf_client_core::orchestrate::{
         self, ConnectOutcome, ConnectPlan, HostTarget, PlanOutcome, SessionEvent, Woken,
         WAKE_TIMEOUT_SECS,
@@ -49,12 +50,6 @@ mod cli {
     /// `PENDING_APPROVAL_WAIT`. The connect is PARKED for that long while an operator decides, so
     /// anything shorter would give up while the approval prompt is still on their screen.
     const REQUEST_ACCESS_TIMEOUT_SECS: u64 = 185;
-
-    /// Host or advert text as this CLI prints it: every control character (C0, DEL, C1) is
-    /// dropped, so a name can't carry a terminal escape, a carriage return or a line break.
-    fn shown(text: &str) -> String {
-        text.chars().filter(|c| !c.is_control()).collect()
-    }
 
     const USAGE: &str = "\
 punktfunk — the Punktfunk client, headless
@@ -2254,13 +2249,10 @@ from the config directory for a true factory reset."
     mod tests {
         use super::*;
 
-        /// An advertised name with an escape sequence, a line break or a C1 control prints as
-        /// its visible characters only, on its own row.
+        /// An advertised name with a line break or a tab prints on its own row, its columns
+        /// intact.
         #[test]
         fn host_text_prints_without_control_characters() {
-            assert_eq!(shown("desk\u{1b}]0;title\u{7}"), "desk]0;title");
-            assert_eq!(shown("a\r\nb\tc\u{9b}2J\u{7f}"), "abc2J");
-            assert_eq!(shown("Wohnzimmer-PC ✓"), "Wohnzimmer-PC ✓");
             let h = KnownHost {
                 name: "x\nfake\t1.2.3.4:1\tpaired".into(),
                 addr: "10.0.0.2".into(),

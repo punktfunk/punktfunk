@@ -251,23 +251,28 @@ impl WinClip {
         let raw = {
             let _open = open_clipboard_retry(self.own_hwnd)?;
             // SAFETY: the clipboard is open until `_open` drops. GetClipboardData hands back a
-            // clipboard-owned HGLOBAL (we must NOT free it); GlobalLock/Size/Unlock are balanced and
-            // we copy exactly GlobalSize bytes out before the lock is released.
+            // clipboard-owned HGLOBAL, never freed here. A non-null GlobalLock maps GlobalSize
+            // bytes until its GlobalUnlock; they are read once, into room reserved before the
+            // lock, so nothing between the two can fail.
             unsafe {
                 let handle = GetClipboardData(fmt).context("GetClipboardData")?;
                 let hg = HGLOBAL(handle.0);
                 let n = GlobalSize(hg);
-                // A bitmap is capped as the PNG it becomes: raw, a multi-monitor screenshot
-                // is over the cap.
-                if !via_dib {
+                // A bitmap is capped by what its decode can hold: raw, a multi-monitor
+                // screenshot is over the transfer cap, which holds its PNG below.
+                if via_dib {
+                    winfmt::dib_within_cap(n)?;
+                } else {
                     within_cap(n)?;
                 }
+                let mut buf = Vec::new();
+                buf.try_reserve_exact(n)
+                    .context("reserve the clipboard copy")?;
                 let p = GlobalLock(hg);
                 if p.is_null() {
                     anyhow::bail!("GlobalLock failed");
                 }
-                let mut buf = vec![0u8; n];
-                std::ptr::copy_nonoverlapping(p as *const u8, buf.as_mut_ptr(), n);
+                buf.extend_from_slice(std::slice::from_raw_parts(p.cast::<u8>(), n));
                 let _ = GlobalUnlock(hg);
                 buf
             }

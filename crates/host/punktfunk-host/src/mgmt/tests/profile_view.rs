@@ -419,6 +419,52 @@ async fn a_device_reads_only_a_profile_it_may_open() {
     }
 }
 
+/// On every read that takes `as` and the plugin lane reaches, naming a profile, a PIN-locked
+/// one too, gets what an unknown id gets. The same read with no `as` answers.
+#[tokio::test]
+async fn the_plugin_lane_reads_no_profile_s_view() {
+    use axum::http::Method;
+    let tmp = ConfigDirOverride::new();
+    write_fixture(tmp.path());
+    let state = profiles_state(tmp.path(), profiles());
+    let store = state.profiles.get().unwrap().clone();
+    let pin = pf_seats::profile_locks::PinHash::new("2468");
+    store.locks().edit(SHARER, |l, _| l.pin = pin).unwrap();
+    let app = test_app(state, None);
+    let plugin = |req| with_bearer(req, "plugin-secret");
+    let doc: serde_json::Value = serde_json::from_str(&crate::mgmt::openapi_json()).unwrap();
+    let mut reads = Vec::new();
+    for (path, ops) in doc["paths"].as_object().unwrap() {
+        let Some(op) = ops.get("get") else {
+            continue;
+        };
+        let takes_as = op["parameters"]
+            .as_array()
+            .is_some_and(|ps| ps.iter().any(|p| p["name"] == "as" && p["in"] == "query"));
+        if takes_as && auth::plugin_may_access(&Method::GET, path) {
+            reads.push(path.clone());
+        }
+    }
+    assert!(reads.contains(&"/api/v1/library".to_string()), "{reads:?}");
+    for path in &reads {
+        // A route's own arguments name a title and an art kind the fixture has.
+        let concrete = path.replace("{kind}", "portrait").replace("{id}", "s1");
+        for id in [SEAT_P, SHARER] {
+            let at = format!("{concrete}?as={id}");
+            let (status, body) = send(&app, plugin(get_req(&at))).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} as {id}: {body}");
+            assert_eq!(body["code"], "profile_unknown", "{path} as {id}");
+            let head = axum::http::Request::head(&at).body(Body::empty()).unwrap();
+            let (status, _) = send(&app, plugin(head)).await;
+            assert!(!status.is_success(), "{path} as {id}: HEAD {status}");
+        }
+        let (status, body) = send(&app, plugin(get_req(&concrete))).await;
+        assert_ne!(body["code"], "profile_unknown", "{path}: {status}");
+    }
+    let (status, _) = send(&app, plugin(get_req("/api/v1/library"))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 /// A profile that shares the owner's desktop lists what the owner lists, less what it hides;
 /// the owner's view is the box's.
 #[tokio::test]

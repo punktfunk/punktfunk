@@ -610,6 +610,18 @@ pub struct ServerHello {
     pub rollover: Option<[u8; 32]>,
 }
 
+#[cfg(feature = "quic")]
+impl ServerHello {
+    /// Whether this answer stays inside what a client offered: a mode and picture in reach,
+    /// and a codec from `video_codecs`, the client's `Hello::video_codecs`.
+    pub(crate) fn within_offer(&self, video_codecs: u8) -> bool {
+        let w = &self.welcome;
+        w.mode.in_reach()
+            && crate::config::picture_in_reach(self.picture)
+            && w.codec & advertised(video_codecs) != 0
+    }
+}
+
 impl V2Message for ServerHello {
     const TYPE: u64 = reg::MSG_SERVER_HELLO;
 
@@ -984,6 +996,39 @@ mod tests {
             let _ = ClientHello::from_body(&body);
             let _ = ServerHello::from_body(&body);
         }
+    }
+
+    /// A client takes a host's answer only with a mode and picture in reach and a codec it
+    /// offered. A client that offered no codec byte decodes HEVC.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_welcome_outside_the_offer_is_refused() {
+        let mut sh = ServerHello::from_body(&Fields::new().bytes(1, &[7; 16]).into_body()).unwrap();
+        sh.welcome.mode = Mode::exact(8192, 8192, 240_000);
+        sh.welcome.codec = CODEC_PYROWAVE;
+        let offer = CODEC_HEVC | CODEC_PYROWAVE;
+        let taken = |change: fn(&mut ServerHello), offer: u8| {
+            let mut s = sh.clone();
+            change(&mut s);
+            s.within_offer(offer)
+        };
+        assert!(taken(|_| {}, offer));
+        assert!(
+            !taken(|_| {}, CODEC_HEVC),
+            "a codec the client never offered"
+        );
+        assert!(taken(|s| s.welcome.mode.width = 16_384, offer));
+        assert!(!taken(|s| s.welcome.mode.width = 16_385, offer));
+        assert!(!taken(|s| s.welcome.mode.refresh_hz = 1_000_001, offer));
+        assert!(
+            taken(|s| s.welcome.mode = Mode::default(), offer),
+            "zero stays legal"
+        );
+        assert!(!taken(|s| s.picture = Some((16_385, 1080)), offer));
+        assert!(
+            taken(|s| s.welcome.codec = CODEC_HEVC, 0),
+            "no codec byte decodes HEVC"
+        );
     }
 
     /// The exact rate rides `ClientHello` tag 33 and echoes in `ServerHello` tag 31. A hello

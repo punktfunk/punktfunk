@@ -215,6 +215,50 @@ impl<P: Peer> Link<P> {
     }
 }
 
+/// Bytes of worker stderr the host log takes per [`LOG_WINDOW`], each line's prefix included.
+/// A worker writes this log as a less privileged user, so it is held to about 90 MiB a day.
+const LOG_BUDGET: usize = 64 * 1024;
+const LOG_WINDOW: Duration = Duration::from_secs(60);
+/// What the host log writes around each line: time, level, target and fields, about 100 bytes.
+const LINE_COST: usize = 128;
+
+/// The bytes of worker stderr logged in the current window, which opens at its first line.
+struct LogBudget {
+    since: Option<Instant>,
+    spent: usize,
+}
+
+impl LogBudget {
+    const fn new() -> Self {
+        Self {
+            since: None,
+            spent: 0,
+        }
+    }
+
+    /// Whether a line of `len` bytes at `now` fits this window's budget; one that fits is
+    /// charged to it.
+    fn take(&mut self, now: Instant, len: usize) -> bool {
+        if self.since.is_none_or(|since| now - since >= LOG_WINDOW) {
+            (self.since, self.spent) = (Some(now), 0);
+        }
+        let fits = self.spent + len <= LOG_BUDGET;
+        if fits {
+            self.spent += len;
+        }
+        fits
+    }
+}
+
+/// One budget for every capture worker, so a respawned or a second worker shares it.
+static WORKER_LOG: Mutex<LogBudget> = Mutex::new(LogBudget::new());
+
+/// Whether a worker's stderr line of `len` bytes may go to the host log now. Each line also
+/// costs [`LINE_COST`], so empty lines can't outrun the budget.
+pub(crate) fn worker_log_takes(len: usize) -> bool {
+    lock(&WORKER_LOG).take(Instant::now(), len + LINE_COST)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +563,16 @@ mod tests {
         let said = refusal(open_source(&link, AMPLE));
         assert!(said.contains("capture worker is closed"), "{said}");
         drop(unstick);
+    }
+
+    #[test]
+    fn worker_stderr_is_held_to_its_budget_per_window() {
+        let mut budget = LogBudget::new();
+        let start = Instant::now();
+        assert!(budget.take(start, LOG_BUDGET - 1));
+        assert!(budget.take(start, 1));
+        assert!(!budget.take(start + LOG_WINDOW / 2, 1));
+        assert!(budget.take(start + LOG_WINDOW, LOG_BUDGET));
     }
 
     #[test]

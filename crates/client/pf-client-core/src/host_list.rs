@@ -42,10 +42,13 @@ pub struct Adverts {
 }
 
 impl Adverts {
-    /// Refresh wins (newer address). Removal drops by mDNS fullname, not `key`.
+    /// Refresh wins (newer address). An mDNS fullname holds one advert: a new `key` under it
+    /// replaces the old one. Removal drops by fullname, not `key`.
     pub fn fold(&mut self, event: DiscoveryEvent) {
         match event {
             DiscoveryEvent::Resolved(host) => {
+                self.by_key
+                    .retain(|k, h| h.fullname != host.fullname || *k == host.key);
                 self.by_key.insert(host.key.clone(), host);
             }
             DiscoveryEvent::Removed { fullname } => {
@@ -297,6 +300,22 @@ pub(crate) mod tests {
         let out: Vec<DiscoveredHost> = adverts.into_values().collect();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].key, "id-2");
+    }
+
+    /// One instance name that keeps changing its `id` leaves one row, the latest.
+    #[test]
+    fn a_rotating_id_under_one_name_keeps_one_advert() {
+        let mut adverts = Adverts::default();
+        for i in 0..50 {
+            adverts.fold(DiscoveryEvent::Resolved(host(
+                &format!("id-{i}"),
+                "desk._punktfunk._udp.local.",
+                "192.168.1.9",
+            )));
+        }
+        let out: Vec<DiscoveredHost> = adverts.into_values().collect();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, "id-49");
     }
 
     /// The rows of a host list, as the GTK shell, the WinUI shell and the console all draw them.

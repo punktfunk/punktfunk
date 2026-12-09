@@ -58,6 +58,7 @@ on:
       - 'crates/host/pf-zerocopy/**'
       - 'crates/host/punktfunk-encode-worker/**'
       - 'crates/host/punktfunk-host/**'
+      - 'crates/host/vendor/rusty_enet/**'
       - 'crates/install/pf-update/**'
       - 'crates/install/punktfunk-tray/**'
       - 'clients/linux/**'

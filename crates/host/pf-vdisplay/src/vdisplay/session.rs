@@ -684,16 +684,23 @@ pub(crate) fn sway_socket() -> Option<String> {
 /// `--user` host has no `DISPLAY` of its own (the unit starts before the session exports one, and
 /// `import-environment` never reaches a running unit).
 ///
-/// Inherited first when its socket is still there, else read off a same-uid process already inside
-/// the session. `/proc` holds the exec-time block, so the compositor's own late `setenv` is
-/// invisible: what answers is something the session launched (plasmashell, the polkit agent).
+/// Inherited first, else read off a same-uid process already inside the session. Either counts
+/// only while this account listens on it ([`x11_socket_live`]), checked once per display per call.
+/// `/proc` holds the exec-time block, so the compositor's own late `setenv` is invisible: what
+/// answers is something the session launched (plasmashell, the polkit agent).
 #[cfg(target_os = "linux")]
 pub fn session_x11_env() -> Option<(String, Option<String>)> {
     let (display, xauthority) = crate::with_env_lock(|| {
         let v = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         (v("DISPLAY"), v("XAUTHORITY"))
     });
-    if let Some(d) = display.filter(|d| x11_socket_live(d)) {
+    let mut verdicts = std::collections::HashMap::new();
+    let mut live = |d: &str| {
+        *verdicts
+            .entry(d.to_owned())
+            .or_insert_with(|| x11_socket_live(d))
+    };
+    if let Some(d) = display.filter(|d| live(d)) {
         return Some((d, xauthority));
     }
     let want_wayland = EnvProbe::sample().wayland_display;
@@ -703,7 +710,7 @@ pub fn session_x11_env() -> Option<(String, Option<String>)> {
         else {
             continue;
         };
-        if !x11_socket_live(&d) {
+        if !live(&d) {
             continue;
         }
         // The compositor we stream is the certain answer; another session's is a last resort.
@@ -726,15 +733,38 @@ fn desktop_x11(env: crate::proc::DisplayEnv) -> Option<(String, Option<String>, 
     Some((env.display?, env.xauthority, env.wayland))
 }
 
-/// Does this `DISPLAY` still have a socket? Guards against a value inherited from an X server that
-/// is gone. Only the local `:N[.S]` form is checkable; a `host:N` passes on trust.
+/// Does this account serve this `DISPLAY`? A local `:N[.S]`, or libxcb's `unix:N[.S]`, is live
+/// when this account listens on `/tmp/.X11-unix/XN` ([`x11_live_at`]). A `host:N` is TCP and
+/// passes on trust.
 #[cfg(target_os = "linux")]
 fn x11_socket_live(display: &str) -> bool {
-    let Some(rest) = display.strip_prefix(':') else {
+    let local = display.strip_prefix("unix").unwrap_or(display);
+    let Some(rest) = local.strip_prefix(':') else {
         return true;
     };
     let n = rest.split('.').next().unwrap_or(rest);
-    !n.is_empty() && std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+    n.parse::<u32>().is_ok_and(|n| {
+        let path = format!("/tmp/.X11-unix/X{n}");
+        x11_live_at(std::path::Path::new(&path), crate::proc::current_uid())
+    })
+}
+
+/// Whether account `me` listens on the X socket at `path`, dialed as libxcb dials it: the
+/// abstract name first, then the path only when nobody listens on the abstract name. Any account
+/// can bind either name; `SO_PEERCRED` names the account that did.
+#[cfg(target_os = "linux")]
+fn x11_live_at(path: &std::path::Path, me: u32) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    use std::os::unix::ffi::OsStrExt;
+    let abstract_name = [&b"\0"[..], path.as_os_str().as_bytes()].concat();
+    let abstract_path = std::path::Path::new(std::ffi::OsStr::from_bytes(&abstract_name));
+    let stream = match connect_within(abstract_path) {
+        Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => connect_within(path),
+        dialed => dialed,
+    };
+    stream
+        .and_then(|s| Ok(rustix::net::sockopt::socket_peercred(&s)?.uid.as_raw()))
+        .is_ok_and(|uid| uid == me)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1303,6 +1333,29 @@ mod tests {
         assert!(connect_within(&rt.dir.join("wayland-9")).is_err());
     }
 
+    /// An X display is live only for the account listening on it, on the path or the abstract
+    /// name. A leftover file has no listener.
+    #[test]
+    fn an_x11_display_is_live_only_for_its_listeners_account() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener};
+        let rt = FakeRuntime::new("x11", &[]);
+        let other = rt.uid.wrapping_add(1);
+        let on_path = rt.dir.join("X7");
+        let _path = UnixListener::bind(&on_path).unwrap();
+        assert!(x11_live_at(&on_path, rt.uid));
+        assert!(!x11_live_at(&on_path, other));
+        let stale = rt.dir.join("X6");
+        drop(UnixListener::bind(&stale).unwrap());
+        assert!(!x11_live_at(&stale, rt.uid));
+        let on_abstract = rt.dir.join("X8");
+        let name = SocketAddr::from_abstract_name(on_abstract.as_os_str().as_bytes()).unwrap();
+        let _abstract = UnixListener::bind_addr(&name).unwrap();
+        assert!(x11_live_at(&on_abstract, rt.uid));
+        assert!(!x11_live_at(&on_abstract, other));
+    }
+
     /// Only the sway, scroll and niri name shapes carry a pid.
     #[test]
     fn only_a_known_ipc_socket_name_carries_a_pid() {
@@ -1398,10 +1451,12 @@ mod tests {
         assert_eq!(x11_env_from_environ(&raw), None);
     }
 
-    /// A dead X server leaves the value behind; the socket is what says it is gone.
+    /// A dead X server leaves the value behind; a listener is what says it is alive. libxcb's
+    /// `unix:N` is the same local display as `:N`.
     #[test]
     fn only_a_display_with_a_socket_is_live() {
         assert!(!x11_socket_live(":99999"));
+        assert!(!x11_socket_live("unix:99999"));
         assert!(!x11_socket_live(":"));
         assert!(
             x11_socket_live("box.lan:0"),

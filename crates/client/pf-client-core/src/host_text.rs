@@ -5,6 +5,7 @@
 //! this build has no message for, such as a newer host's, reads as the host's own English.
 //! The host's screen echo is a reason code this app words itself ([`screen_wish_line`]).
 //! `clients/shared/host-text-vectors.json` pins the sentences for the Kotlin and Swift copies.
+//! [`shown`] is host or advert text as a terminal prints it.
 
 use punktfunk_core::quic::v2::hello::{RoleReason, ScreenWish};
 
@@ -67,6 +68,12 @@ pub fn api_error(body: &str) -> Option<String> {
     (!said.is_empty()).then_some(said)
 }
 
+/// Host or advert text as a command line prints it: every control character (C0, DEL, C1) is
+/// dropped, so a name can't carry a terminal escape, a carriage return or a line break.
+pub fn shown(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// The stream-start line for a screen the session did not get as asked: `reason` from the
 /// host's echo, `wish` the preset's. The held monitors need no wish to name; any other reason
 /// names the wished role, or a monitor wish's connector. `None` when there is nothing to say.
@@ -90,6 +97,14 @@ pub fn screen_wish_line(wish: Option<&ScreenWish>, reason: RoleReason) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An escape sequence, a line break or a C1 control prints as its visible characters only.
+    #[test]
+    fn shown_drops_control_characters() {
+        assert_eq!(shown("desk\u{1b}]0;title\u{7}"), "desk]0;title");
+        assert_eq!(shown("a\r\nb\tc\u{9b}2J\u{7f}"), "abc2J");
+        assert_eq!(shown("Wohnzimmer-PC ✓"), "Wohnzimmer-PC ✓");
+    }
 
     /// Every case of the shared file words as its `sentence`, and an id this build does not
     /// know, or one that is not the host's to ask for, as the host's `english`.

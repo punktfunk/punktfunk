@@ -143,8 +143,8 @@ fn check_privileged_fields(
 /// ([`super::person::check`]) or that profile's person session
 /// ([`super::person::session_refusal`]).
 /// Any other write that names one, and every other device write, is 403. A paired device reads
-/// only a profile it opens with nothing asked ([`crate::profiles::Profiles::opens`]); any other
-/// reads as one this host doesn't hold.
+/// only a profile it opens with nothing asked ([`crate::profiles::Profiles::opens`]), and the
+/// plugin lane reads none; any other reads as one this host doesn't hold.
 #[derive(Deserialize)]
 pub(crate) struct AsProfile {
     #[serde(rename = "as")]
@@ -174,7 +174,11 @@ impl axum::extract::FromRequestParts<Arc<MgmtState>> for AsProfile {
             who.device = Some(device.map(|d| d.0.clone()).unwrap_or_default());
         }
         who.person = lane == Some(AuthLane::PersonVouched);
-        if lane == Some(AuthLane::Admin) || matches!(parts.method, Method::GET | Method::HEAD) {
+        let reads = matches!(parts.method, Method::GET | Method::HEAD);
+        if reads && names && lane == Some(AuthLane::Plugin) {
+            return Err(profile_unknown());
+        }
+        if lane == Some(AuthLane::Admin) || reads {
             return Ok(who);
         }
         if who.person {

@@ -88,6 +88,10 @@ exclude = [
     "tools/win-input-matrix",
     # libFuzzer targets: nightly and `cargo fuzz` only, run weekly by audit.yml.
     "fuzz",
+    # Registry crates vendored with a patch, wired in by [patch.crates-io] below. Upstream code,
+    # so the workspace's clippy and fmt bar does not apply to it.
+    "crates/host/vendor/rusty_enet",
+    "crates/core/vendor/mdns-sd",
 ]
 
 # ndk 0.9.0 with a small maintained patch set: public `MediaCodec::as_ptr` (frame-rendered
@@ -97,6 +101,12 @@ exclude = [
 # through a JNI or codec callback boundary.
 [patch.crates-io]
 ndk = { path = "clients/android/native/vendor/ndk" }
+# rusty_enet 0.4.1, patched: the waiting-data cap counts all a queued command holds, and an
+# unreliable fragment can't claim more fragments than bytes. Its PROVENANCE.md lists the patch.
+rusty_enet = { path = "crates/host/vendor/rusty_enet" }
+# mdns-sd 0.22.0, patched: a daemon that neither browses nor resolves caches no unsolicited
+# record, so an advertising host's cache can't grow. Its README.punktfunk.md lists the patch.
+mdns-sd = { path = "crates/core/vendor/mdns-sd" }
 
 [workspace.package]
 version = "0.49.0"

@@ -69,8 +69,9 @@ bitflags = "2"
 # Umbriel re-lights a returning head over `zwlr_output_manager_v1` (umbriel/output_mgmt.rs).
 # Already in the host's closure through pf-inject.
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-# The memfd behind the copy `render_request` sends. Already in the host's closure through pf-encode.
-rustix = { version = "1", features = ["fs"] }
+# The memfd behind the copy `render_request` sends, and the account behind an X socket
+# (`session::x11_live_at`). Already in the host's closure, `net` included, through pf-seats.
+rustix = { version = "1", features = ["fs", "net"] }
 # The gamescope bare-spawn splash client (gamescope/splash.rs): pure-Rust X11 core protocol (the
 # same no-libxcb-link stance as pf-capture's XFixes cursor source), no extension features needed.
 x11rb = { version = "0.14", default-features = false }
@@ -100,9 +101,8 @@ pf-driver-proto = { path = "../pf-driver-proto" }
 bytemuck = { version = "1.19", features = ["derive"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
-    # The single-instance mutex is created with an explicit SDDL DACL and its owner is checked, so
-    # a lower-privileged process (the LocalService plugin runner) can neither open it nor squat the
-    # name unnoticed — see manager/instance.rs.
+    # The single-instance mutex lives in a private namespace whose boundary keeps other accounts
+    # out; its `Global\` twin only excludes older hosts (manager/instance.rs).
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Devices_DeviceAndDriverInstallation",

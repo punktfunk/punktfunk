@@ -88,6 +88,16 @@ fn ping_matches(datagram: &[u8], expect: &[u8; AV_PING_LEN]) -> bool {
     ascii || raw
 }
 
+/// True when a failed UDP read lost one datagram and the socket still reads. Windows reports a
+/// datagram longer than the buffer (`WSAEMSGSIZE`) and an ICMP error for an earlier send
+/// (`WSAECONNRESET`, `WSAENETRESET`) this way. A reader skips the datagram and keeps reading.
+#[cfg(feature = "gamestream")]
+pub(crate) fn is_dropped_datagram(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, ConnectionReset};
+    matches!(e.kind(), ConnectionReset | ConnectionRefused)
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(10040 | 10052)))
+}
+
 /// Learn a media stream's client UDP endpoint from the first datagram that belongs to this session.
 ///
 /// Source IP is a filter, not a proof: only the launch owner's packets are considered, but a
@@ -97,6 +107,9 @@ fn ping_matches(datagram: &[u8], expect: &[u8; AV_PING_LEN]) -> bool {
 /// The payload check prefers rather than requires. The wire reference does not pin the
 /// encoding, so a hard gate would black-screen a correct client. An unverified owner
 /// datagram is held and adopted only if the grace window expires with nothing better.
+///
+/// A read that lost one datagram ([`is_dropped_datagram`]) is skipped. Any other failed read
+/// ends the wait.
 #[cfg(feature = "gamestream")]
 pub fn learn_client_endpoint(
     sock: &UdpSocket,
@@ -117,8 +130,10 @@ pub fn learn_client_endpoint(
         }
         sock.set_read_timeout(Some(remaining))?;
         // Timeout here is the grace window, not a failure, once a fallback is in hand.
-        let Ok((n, src)) = sock.recv_from(&mut probe) else {
-            break;
+        let (n, src) = match sock.recv_from(&mut probe) {
+            Ok(got) => got,
+            Err(e) if is_dropped_datagram(&e) => continue,
+            Err(_) => break,
         };
         if owner_ip.is_some_and(|ip| ip != src.ip()) {
             continue;
@@ -639,6 +654,37 @@ mod av_ping_tests {
         assert!(!ping_matches(&near, &P), "last raw byte wrong");
         // Another session's ping does not match.
         assert!(!ping_matches(b"0011223344556677", &[0xAB; AV_PING_LEN]));
+    }
+
+    #[test]
+    fn a_lost_datagram_is_not_a_dead_socket() {
+        use super::is_dropped_datagram;
+        use std::io::{Error, ErrorKind};
+        assert!(is_dropped_datagram(&ErrorKind::ConnectionReset.into()));
+        assert!(is_dropped_datagram(&ErrorKind::ConnectionRefused.into()));
+        assert!(!is_dropped_datagram(&ErrorKind::TimedOut.into()));
+        assert!(!is_dropped_datagram(&ErrorKind::WouldBlock.into()));
+        // WSAEMSGSIZE and WSAENETRESET.
+        for code in [10040, 10052] {
+            assert_eq!(
+                is_dropped_datagram(&Error::from_raw_os_error(code)),
+                cfg!(windows)
+            );
+        }
+    }
+
+    /// A datagram larger than the probe buffer, which Windows fails the read on, does not end
+    /// the wait: the ping behind it is learned.
+    #[test]
+    fn an_oversize_datagram_does_not_end_the_wait() {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = sock.local_addr().unwrap();
+        let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        other.send_to(&[0u8; 300], to).unwrap();
+        client.send_to(&P, to).unwrap();
+        let learned = super::learn_client_endpoint(&sock, "t", Some(to.ip()), &P).unwrap();
+        assert_eq!(learned, client.local_addr().unwrap());
     }
 }
 

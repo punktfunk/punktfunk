@@ -454,10 +454,10 @@ impl rusty_enet::Socket for OwnerFilteredSocket {
         &mut self,
         buffer: &mut [u8; rusty_enet::MTU_MAX],
     ) -> Result<Option<(Self::Address, rusty_enet::PacketReceived)>, std::io::Error> {
-        // Any datagram, kept or dropped, turns the reads after it non-blocking; every return
-        // without one turns the socket back to the `idle` wait, so the loop never spins. Past
-        // `MAX_DROPS_PER_RECEIVE` drops it reports none, so ENet's ACK and timeout pass runs.
-        // Timeout is `WouldBlock` on Unix and `TimedOut` on Windows; both mean empty.
+        // A datagram, kept, dropped or lost (`is_dropped_datagram`), turns the reads after it
+        // non-blocking; a return without one restores the `idle` wait, so the loop never spins.
+        // Past `MAX_DROPS_PER_RECEIVE` drops it reports none, so ENet's ACK and timeout pass
+        // runs. Timeout is `WouldBlock` on Unix and `TimedOut` on Windows; both mean empty.
         for _ in 0..MAX_DROPS_PER_RECEIVE {
             match rusty_enet::Socket::receive(&mut self.inner, buffer) {
                 Ok(Some((addr, received))) => {
@@ -480,6 +480,7 @@ impl rusty_enet::Socket for OwnerFilteredSocket {
                 {
                     break
                 }
+                Err(e) if super::is_dropped_datagram(&e) => self.drain(true)?,
                 Err(e) => {
                     self.drain(false)?;
                     return Err(e);
@@ -521,9 +522,11 @@ fn accept_connect(launch: Option<LaunchSession>, from: Option<IpAddr>) -> bool {
 /// few hundred bytes; ENet's default is 32 MiB.
 const MAX_CONTROL_PACKET: usize = 64 * 1024;
 
-/// Most one peer may hold received but not yet dispatched. ENet's default, 32 MiB, is pinned
-/// per peer slot.
-const MAX_WAITING_DATA: usize = 1024 * 1024;
+/// Most one peer may hold received but not yet dispatched, in what each queued command holds:
+/// its payload, its structs and its fragment bitmap. ENet's default, 32 MiB, is pinned per peer
+/// slot. A real sender keeps at most 64 KiB of reliable data in flight, which costs well under
+/// this even in 40-byte messages.
+const MAX_WAITING_DATA: usize = 4 * 1024 * 1024;
 
 /// The control stream's ENet host: Moonlight's channel count, four peers, and the two caps
 /// above in place of ENet's defaults. The session and the tests both build it here.
@@ -1442,6 +1445,262 @@ mod tests {
             "only the control-sized packet is dispatched"
         );
         server.join().unwrap();
+    }
+
+    /// A datagram larger than the receive buffer, which Windows fails the read on, costs that
+    /// datagram only: the owner's next one still arrives.
+    #[test]
+    fn an_oversize_datagram_does_not_fail_receive() {
+        use rusty_enet::{PacketReceived, Socket};
+        let (mut sock, to) = filtered(&launched_state(), std::time::Duration::from_millis(50));
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender.send_to(&[0u8; 5000], to).unwrap();
+        sender.send_to(&[1u8; 3], to).unwrap();
+        let mut buf = [0u8; rusty_enet::MTU_MAX];
+        let small = (0..3).any(|_| {
+            matches!(
+                sock.receive(&mut buf).unwrap(),
+                Some((_, PacketReceived::Complete(3)))
+            )
+        });
+        assert!(small, "the owner's small datagram arrives");
+    }
+
+    /// The session's `control_host` and a stock ENet client, connected on loopback with two
+    /// channels. Tests write their own commands behind the client's header on channel 1, which
+    /// the client never uses.
+    struct EnetPair {
+        host: rusty_enet::Host<std::net::UdpSocket>,
+        client: rusty_enet::Host<std::net::UdpSocket>,
+        /// The client as the host sees it.
+        peer: rusty_enet::PeerID,
+        /// The host as the client sees it.
+        client_peer: rusty_enet::PeerID,
+        to: std::net::SocketAddr,
+    }
+
+    impl EnetPair {
+        fn new() -> EnetPair {
+            use rusty_enet::{Event, Host, HostSettings};
+            use std::time::{Duration, Instant};
+            let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let to = sock.local_addr().unwrap();
+            let mut host = super::control_host(sock).unwrap();
+            let client_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut client = Host::new(client_sock, HostSettings::default()).unwrap();
+            let client_peer = client.connect(to, 2, 0).unwrap().id();
+            let (mut peer, mut up) = (None, false);
+            let end = Instant::now() + Duration::from_secs(20);
+            while peer.is_none() || !up {
+                assert!(Instant::now() < end, "the client connects");
+                if let Ok(Some(Event::Connect { peer: p, .. })) = host.service() {
+                    peer = Some(p.id());
+                }
+                up |= matches!(client.service(), Ok(Some(Event::Connect { .. })));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            EnetPair {
+                host,
+                client,
+                peer: peer.unwrap(),
+                client_peer,
+                to,
+            }
+        }
+
+        /// One datagram of `commands` behind the client's peer id and session. It carries no
+        /// sent time, so the host acknowledges none of them.
+        fn send_raw(&mut self, commands: &[u8]) {
+            let client = format!("{:?}", self.client.peer(self.client_peer));
+            let id = debug_field(&client, "outgoingPeerID") as u16;
+            let session = debug_field(&client, "outgoingSessionID") as u16;
+            let mut datagram = (id | ((session & 3) << 12)).to_be_bytes().to_vec();
+            datagram.extend_from_slice(commands);
+            self.client.socket().send_to(&datagram, self.to).unwrap();
+        }
+
+        /// Lets the host read what reached its socket. A burst of raw datagrams can otherwise
+        /// overflow the receive buffer, which is small on Windows, and nothing resends them.
+        fn read_pending(&mut self) {
+            while let Ok(Some(event)) = self.host.service() {
+                let dispatched = matches!(event, rusty_enet::Event::Receive { .. });
+                assert!(!dispatched, "a held command dispatches nothing");
+            }
+        }
+
+        /// A stock reliable send of `data` on channel 0.
+        fn send(&mut self, data: &[u8]) {
+            let packet = rusty_enet::Packet::reliable(data);
+            self.client
+                .peer_mut(self.client_peer)
+                .send(0, &packet)
+                .unwrap();
+        }
+
+        /// Services both ends until the host dispatches `last`, and returns every payload it
+        /// dispatched.
+        fn pump_until(&mut self, last: &[u8]) -> Vec<Vec<u8>> {
+            use std::time::{Duration, Instant};
+            let mut got: Vec<Vec<u8>> = Vec::new();
+            let end = Instant::now() + Duration::from_secs(20);
+            while !got.iter().any(|p| p == last) {
+                assert!(Instant::now() < end, "the host dispatches {last:?}");
+                while let Ok(Some(_)) = self.client.service() {}
+                while let Ok(Some(event)) = self.host.service() {
+                    if let rusty_enet::Event::Receive { packet, .. } = event {
+                        got.push(packet.data().to_vec());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            got
+        }
+
+        /// What the host counts against `MAX_WAITING_DATA` for the client.
+        fn waiting(&self) -> usize {
+            debug_field(
+                &format!("{:?}", self.host.peer(self.peer)),
+                "totalWaitingData",
+            )
+        }
+    }
+
+    /// A numeric field of a rusty_enet `Debug` struct.
+    fn debug_field(debug: &str, name: &str) -> usize {
+        let at = debug.find(&format!("{name}: ")).expect("field present") + name.len() + 2;
+        let digits: String = debug[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().unwrap()
+    }
+
+    /// `SEND_RELIABLE` on channel 1: header, data length, data.
+    fn reliable_cmd(seq: u16, data: &[u8]) -> Vec<u8> {
+        let len = (data.len() as u16).to_be_bytes();
+        [&[6, 1][..], &seq.to_be_bytes(), &len, data].concat()
+    }
+
+    /// `SEND_UNRELIABLE` on channel 1: header, unreliable sequence, data length, data.
+    fn unreliable_cmd(reliable_seq: u16, seq: u16, data: &[u8]) -> Vec<u8> {
+        let len = (data.len() as u16).to_be_bytes();
+        [
+            &[7, 1][..],
+            &reliable_seq.to_be_bytes(),
+            &seq.to_be_bytes(),
+            &len,
+            data,
+        ]
+        .concat()
+    }
+
+    /// `SEND_UNRELIABLE_FRAGMENT` on channel 1, start sequence 1: header, start sequence, data
+    /// length, then fragment count, number, total length and offset, then data.
+    fn unreliable_fragment_cmd(reliable_seq: u16, frag: [u32; 4], data: &[u8]) -> Vec<u8> {
+        let len = (data.len() as u16).to_be_bytes();
+        let mut cmd = [&[12, 1][..], &reliable_seq.to_be_bytes(), &[0, 1], &len].concat();
+        frag.iter()
+            .for_each(|f| cmd.extend_from_slice(&f.to_be_bytes()));
+        cmd.extend_from_slice(data);
+        cmd
+    }
+
+    /// An unreliable fragment claiming 2^20 fragments of a 1-byte packet is refused: queued, it
+    /// would pin a 128 KiB bitmap. It sits at a future reliable sequence, so it is never freed.
+    #[test]
+    fn an_unreliable_fragment_with_more_fragments_than_bytes_is_refused() {
+        let mut pair = EnetPair::new();
+        pair.send_raw(&unreliable_fragment_cmd(1, [1 << 20, 0, 1, 0], &[0]));
+        pair.send(b"mark");
+        pair.pump_until(b"mark");
+        assert_eq!(pair.waiting(), 0);
+    }
+
+    /// An empty unreliable send held behind a future reliable sequence still counts against the
+    /// cap, so a flood of them is bounded.
+    #[test]
+    fn an_empty_held_command_counts_against_the_cap() {
+        let mut pair = EnetPair::new();
+        pair.send_raw(&unreliable_cmd(1, 1, &[]));
+        pair.send(b"mark");
+        pair.pump_until(b"mark");
+        assert!(pair.waiting() > 0);
+    }
+
+    /// An incomplete unreliable packet, dropped once a reliable one passes it, releases what it
+    /// counted.
+    #[test]
+    fn a_dropped_incomplete_fragment_releases_its_count() {
+        let mut pair = EnetPair::new();
+        // Fragments 0 and 2 of three; fragment 1 never comes.
+        let mut held = unreliable_fragment_cmd(0, [3, 0, 3, 0], &[1]);
+        held.extend(unreliable_fragment_cmd(0, [3, 2, 3, 2], &[3]));
+        pair.send_raw(&held);
+        pair.send(b"mark");
+        pair.pump_until(b"mark");
+        assert!(pair.waiting() > 0, "the incomplete packet is held");
+        pair.send_raw(&reliable_cmd(1, b"next"));
+        assert_eq!(pair.pump_until(b"next"), vec![b"next".to_vec()]);
+        assert_eq!(pair.waiting(), 0);
+    }
+
+    /// A full 64 KiB reliable window of 40-byte messages, held behind one lost message, fits
+    /// under the cap: everything arrives in order once the lost one does.
+    #[test]
+    fn a_held_reliable_window_fits_under_the_cap() {
+        let mut pair = EnetPair::new();
+        let msg = |seq: u16| [&seq.to_be_bytes()[..], &[7; 38]].concat();
+        let last = (64 * 1024 / 40) as u16 + 1;
+        let held: Vec<u16> = (2..=last).collect();
+        for chunk in held.chunks(30) {
+            let cmds: Vec<u8> = chunk
+                .iter()
+                .flat_map(|&s| reliable_cmd(s, &msg(s)))
+                .collect();
+            pair.send_raw(&cmds);
+            pair.read_pending();
+        }
+        pair.send(b"mark");
+        pair.pump_until(b"mark");
+        let peak = pair.waiting();
+        assert!(
+            peak > 0 && peak < super::MAX_WAITING_DATA,
+            "held {peak} bytes"
+        );
+        pair.send_raw(&reliable_cmd(1, &msg(1)));
+        let got = pair.pump_until(&msg(last));
+        let want: Vec<Vec<u8>> = (1..=last).map(msg).collect();
+        assert_eq!(got, want);
+        assert_eq!(pair.waiting(), 0);
+    }
+
+    /// Stock traffic through the session's host: small reliable, unreliable and unsequenced
+    /// sends, then fragmented reliable and unreliable ones. Every reliable one arrives, and the
+    /// count returns to 0.
+    #[test]
+    fn the_count_returns_to_zero_after_stock_traffic() {
+        use rusty_enet::Packet;
+        let mut pair = EnetPair::new();
+        let big = |tag: u8| vec![tag; 3 * 1400];
+        for round in 0..20u8 {
+            let peer = pair.client.peer_mut(pair.client_peer);
+            for i in 0..100u8 {
+                peer.send(0, &Packet::reliable(&[b'R', round, i][..]))
+                    .unwrap();
+                peer.send(0, &Packet::unreliable(&[b'U', round, i][..]))
+                    .unwrap();
+                peer.send(0, &Packet::unreliable_unsequenced(&[b'S', round, i][..]))
+                    .unwrap();
+            }
+            peer.send(0, &Packet::reliable(big(b'B'))).unwrap();
+            peer.send(0, &Packet::always_unreliable(big(b'F'))).unwrap();
+            let end = [b'E', round];
+            pair.send(&end);
+            let got = pair.pump_until(&end);
+            let reliable = got.iter().filter(|p| p[0] == b'R' || p[0] == b'B').count();
+            assert_eq!(reliable, 101, "round {round}");
+        }
+        assert_eq!(pair.waiting(), 0);
     }
 
     /// Wrong type table or reason endianness is ignored by the client (frozen stream or

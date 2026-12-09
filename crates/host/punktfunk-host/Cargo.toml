@@ -161,9 +161,10 @@ hmac = "0.13"
 # GameStream control-stream ENet — a c2rust-style transpile of C ENet (158 unsafe sites; raw
 # pointer arithmetic, manual allocation). Its port binds only while a pairing exists (rust-safety
 # WP0, gamestream/control.rs) and the whole crate exists only behind the `gamestream` feature
-# (WP19) — a native-only build contains no transpiled C ENet at all. Pinned EXACTLY so a bump is
-# a deliberate, reviewed act rather than a lockfile refresh, and left to the cargo-audit job
-# (audit.yml) to flag advisories against it.
+# (WP19) — a native-only build contains no transpiled C ENet at all. Pinned EXACTLY: the root
+# [patch.crates-io] swaps in crates/host/vendor/rusty_enet, which carries a patch its
+# PROVENANCE.md lists. cargo-audit can't see a path crate, so its row in
+# compliance/vendored-components.md is the advisory watch.
 rusty_enet = { version = "=0.4.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

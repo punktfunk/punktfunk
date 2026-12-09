@@ -38,8 +38,10 @@ On Linux a `writes` entry or a write grant also never binds what runs at login, 
 a compositor reload, nor a parent of it: `~/.config/systemd`, `~/.config/autostart`,
 `~/.config/hypr`, `~/.local/bin`, `~/.local/share/applications`, `~/.local/share/gnome-shell`, and
 the shell and X start-up files such as `~/.bashrc`, `~/.profile` and `~/.xinitrc`. Reading those
-with `reads` is fine. Any other `writes` entry outside `/tmp` binds once the owner allows the
-request the host files for it, and stays unbound after a no.
+with `reads` is fine. On Windows a write grant never reaches a profile's Start Menu,
+`AppData\Local\Microsoft\WindowsApps` or Quick Launch folder, nor a parent of one. Any other
+`writes` entry outside `/tmp` binds once the owner allows the request the host files for it, and
+stays unbound after a no.
 
 ## Commands the host runs for you
 
