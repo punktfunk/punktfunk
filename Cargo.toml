@@ -136,18 +136,16 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
-# microsoft/windows-rs at verified commits: crates.io's windows-reactor (0.100.0) lacks the
-# ComponentCompletion and ComponentTimer the Windows client uses. Reactor has no headless
-# harness: after a bump, open the client and walk the wizard on a Windows desktop. Host
-# crates declare crates.io `windows = "0.62"` inline: cargo can't rename a workspace entry
-# per member.
-#
-# Two revs on purpose. Past 58217a690 `windows` projects Win32 with pointer + count for a slice
-# and out-params for return values, which the D3D11 decode path would have to follow. No
-# `windows` COM object reaches reactor, so the two need no common `windows-core`.
+# `windows` stays at a microsoft/windows-rs commit: past 58217a690 it projects Win32 with
+# pointer + count for a slice and out-params for return values, which the D3D11 decode path
+# would have to follow. One git rev only: the Flathub crate vendoring keys a git repo by URL.
+# Reactor has no headless harness: after a bump, open the client and walk the wizard on a
+# Windows desktop. No `windows` COM object reaches reactor, so the two need no common
+# `windows-core`. Host crates declare crates.io `windows = "0.62"` inline: cargo can't rename
+# a workspace entry per member.
 windows = { git = "https://github.com/microsoft/windows-rs", rev = "58217a690" }
-windows-reactor = { git = "https://github.com/microsoft/windows-rs", rev = "bba0bd33e" }
-windows-reactor-setup = { git = "https://github.com/microsoft/windows-rs", rev = "bba0bd33e" }
+windows-reactor = "0.101"
+windows-reactor-setup = "0.101"
 
 windows-sys = "0.61"
 
