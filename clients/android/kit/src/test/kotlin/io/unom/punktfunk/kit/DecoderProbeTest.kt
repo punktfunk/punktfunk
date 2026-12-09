@@ -8,8 +8,8 @@ import org.junit.Test
 /**
  * Pins [codecCaps], the rule behind the Hello's codec bits and 10-bit asks: a codec counts only
  * with a hardware decoder that fits the mode and, with 10-bit asked, decodes Main10. Also the
- * [DecoderSnapshot] a connect reads them and its flags from, the stream's [sizeNoticeDue], and
- * the [decodableSize] Native stays within.
+ * [DecoderSnapshot] a connect reads them and its flags from, the stream's [sizeNoticeDue], the
+ * [decodableSize] Native stays within, and [pointsFit], the performance points' word on a mode.
  * Run: `./gradlew :kit:testDebugUnitTest -PskipRustBuild`.
  */
 class DecoderProbeTest {
@@ -202,5 +202,29 @@ class DecoderProbeTest {
         assertEquals(1280 to 576, largestFit(2400, 1080) { w, _ -> w <= 1281 })
         assertEquals(2400 to 1080, largestFit(2400, 1080) { _, _ -> false })
         assertEquals(0 to 0, largestFit(0, 0) { _, _ -> false })
+    }
+
+    /** A listed point as AOSP's `PerformancePoint.covers` reads it: 16×16 blocks, rate, block rate. */
+    private fun point(pw: Int, ph: Int, pfps: Int): (Int, Int, Int) -> Boolean {
+        val blocks = { w: Int, h: Int -> ((w + 15) / 16).toLong() * ((h + 15) / 16) }
+        return { w, h, fps ->
+            blocks(pw, ph) >= blocks(w, h) && pfps >= fps &&
+                blocks(pw, ph) * pfps >= blocks(w, h) * fps
+        }
+    }
+
+    @Test
+    fun aFasterPointCoversTheModeAndALargerOneItsPixelRate() {
+        // The SHIELD's HEVC decoder lists only 4K60.
+        val shield = point(3840, 2160, 60)
+        assertTrue(pointsFit(3840, 2160, 60, limits = false, covers = shield))
+        assertTrue(pointsFit(1920, 1080, 120, limits = true, covers = shield))
+        assertTrue(pointsFit(1920, 1080, 144, limits = true, covers = shield))
+        // 1080 lines round up to 68 blocks: 1080p240 outruns 4K60's block rate.
+        assertFalse(pointsFit(1920, 1080, 240, limits = true, covers = shield))
+        // Without the limits' word, a slower point vouches only for its own rate.
+        assertFalse(pointsFit(1920, 1080, 120, limits = false, covers = shield))
+        // A point no larger than the frame proves no extra rate.
+        assertFalse(pointsFit(1920, 1080, 120, limits = true, covers = point(1920, 1080, 60)))
     }
 }
