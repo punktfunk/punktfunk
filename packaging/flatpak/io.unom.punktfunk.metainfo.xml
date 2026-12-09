@@ -204,7 +204,7 @@
   </branding>
 
   <releases>
-    <release version="0.49.0" date="2026-12-06">
+    <release version="0.49.0" date="2026-12-09">
       <url type="details">https://git.unom.io/unom/punktfunk/releases/tag/v0.49.0</url>
       <description>
         <p>Pairings that move to post-quantum keys on their own, a library that updates by itself, the right desktop scale on every host, a row of keys above a phone's keyboard, and Steam at your resolution in gamescope.</p>

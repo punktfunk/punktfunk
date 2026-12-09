@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "pf-dxvadec"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "bytemuck",
  "cros-codecs",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "pf-v4l2dec"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "cros-codecs",
  "pf-bitstream",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "pf-vaapi"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "cros-codecs",
  "pf-bitstream",

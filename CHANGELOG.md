@@ -16,9 +16,9 @@ short; the version-bump commit retitles it. Older sections stay as they are.
 
 ## v0.49.0
 
-841 commits since v0.48.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 83**. The
+927 commits since v0.48.0. ALPN `pkf2` stays; driver protocol 11 with floor 9; **C ABI 85**. The
 transition release of #2664: hosts and clients mint ML-DSA-87 identities beside P-256 and roll a
-paired pin over without a PIN; 1.0.0 refuses P-256. Punktfunk peers offer SecP384r1MLKEM1024. A
+paired pin over without a PIN, inside one connect or pairing; 1.0.0 refuses P-256. Punktfunk peers offer SecP384r1MLKEM1024. A
 client sends the picture's physical size, each further screen's place and panel, and a new size
 with a mode request. Clients watch the host's library. gamescope moves to `+pfhdr45`.
 Deep dive: `git log v0.48.0..v0.49.0`
@@ -27,29 +27,38 @@ Deep dive: `git log v0.48.0..v0.49.0`
 
 | | v0.48.0 | v0.49.0 | Notes |
 |---|---|---|---|
-| Wire protocol | punktfunk/2 | **punktfunk/2** | ALPN unchanged. ClientHello 34 picture size in millimetres, 35 platform id, 36 each further screen's area and panel (Screens field 3 mid-session), 37 the client's ML-DSA-87 fingerprint offer; ServerHello 32 and Redirect 9 answer with the host's or seat host's. Reconfigure 5 says what became of the picture size. `AuthResponse` takes 8 KB, for an ML-DSA-87 proof. Buttons gain `BTN_LS_TOUCH` and `BTN_RS_TOUCH`. GameStream timing `0xCF` gains `ready_us`. A host serves P-256 to a client that offers ECDSA P-256 and ML-DSA-87 otherwise. TLS between Punktfunk peers offers SecP384r1MLKEM1024 first; an older host costs one HelloRetryRequest. Old peers skip all of it |
-| C ABI | 75 | **83** | 76 `PunktfunkConnectOpts.display_width_mm`, `display_height_mm` (from `reserved7`); 77 `PunktfunkLibraryWatch`, `punktfunk_library_watch_{open,next,cursor,close}`; 78 `PUNKTFUNK_BTN_LS_TOUCH`, `PUNKTFUNK_BTN_RS_TOUCH`; 79 `PunktfunkScreenArea`, `PunktfunkConnectOpts.screen_areas`, `punktfunk_connection_request_screens_areas`; 80 `punktfunk_generate_identity_mldsa87`, `punktfunk_https_request`, `punktfunk_connection_pq_pin`, `PUNKTFUNK_PQ_PIN_{NONE,PENDING,CONFIRMED}`, `PunktfunkConnectOpts.pq_{cert_pem,key_pem,pin_sha256,pin_confirmed}`; 81 `punktfunk_connection_set_wave_heals`; 82 `punktfunk_connection_request_mode_sized`; 83 `punktfunk_connection_hud_rendered`. New option fields sit past the old `struct_size` |
+| Wire protocol | punktfunk/2 | **punktfunk/2** | ALPN unchanged. ClientHello 34 picture size in millimetres, 35 platform id, 36 each further screen's area and panel (Screens field 3 mid-session), 37 the client's ML-DSA-87 fingerprint offer, 38 and 39 that certificate and its signature over the client's P-256 fingerprint; ServerHello 32 and Redirect 9 answer with the host's or seat host's. A host holds only an offer that verifies, then sends `Rollover` (message `0x08`) in place of ServerHello and the client dials again on ML-DSA-87. PairRequest 4 offers the fingerprint and 5 signs a browser's device key; PairResult 3 names the host by its P-256 certificate and 4 gives the pin the device proves on an access-only dial. PairRequest takes 8 KiB. Close codes `0x75` pair again and `0x76` host needs update. Reconfigure 5 says what became of the picture size. `AuthResponse` takes 8 KB, for an ML-DSA-87 proof. Pen roll runs clockwise seen from the cap end. A virtual Switch Pro Controller's rumble report goes out as a raw output report beside the level pair. Buttons gain `BTN_LS_TOUCH` and `BTN_RS_TOUCH`. GameStream timing `0xCF` gains `ready_us`. A host serves P-256 to a client that offers ECDSA P-256 and ML-DSA-87 otherwise. TLS between Punktfunk peers offers SecP384r1MLKEM1024 first; an older host costs one HelloRetryRequest. Old peers skip all of it |
+| C ABI | 75 | **85** | 76 `PunktfunkConnectOpts.display_width_mm`, `display_height_mm` (from `reserved7`); 77 `PunktfunkLibraryWatch`, `punktfunk_library_watch_{open,next,cursor,close}`; 78 `PUNKTFUNK_BTN_LS_TOUCH`, `PUNKTFUNK_BTN_RS_TOUCH`; 79 `PunktfunkScreenArea`, `PunktfunkConnectOpts.screen_areas`, `punktfunk_connection_request_screens_areas`; 80 `punktfunk_generate_identity_mldsa87`, `punktfunk_https_request`, `punktfunk_connection_pq_pin`, `PUNKTFUNK_PQ_PIN_{NONE,PENDING,CONFIRMED}`, `PunktfunkConnectOpts.pq_{cert_pem,key_pem,pin_sha256,pin_confirmed}`; 81 `punktfunk_connection_set_wave_heals`; 82 `punktfunk_connection_request_mode_sized`; 83 `punktfunk_connection_hud_rendered`; 84 `PunktfunkPairIdentity`, `punktfunk_pair_pq`, `punktfunk_request_access_pq`; 85 `PUNKTFUNK_STATUS_REJECTED_PAIR_AGAIN`, `PUNKTFUNK_STATUS_REJECTED_HOST_NEEDS_UPDATE`. New option fields sit past the old `struct_size` |
 | Rust edition / MSRV | 2024 / 1.85 | **2024 / 1.85** | unchanged |
 | Workspace crate dirs | 47 | **47** | unchanged |
 | Virtual-display driver protocol | 11 | **11** | floor stays 9. `AddRequest` carries `display_mm` in its old tail padding. The AU section header carries the reference floor and confirmations, and the virtual mouse a doorbell stamp, in reserved bytes; an older side reads zeros and keeps the old path |
 | Windows virtual-gamepad channel | 3 | **3** | unchanged |
 | Plugin index schema | 1 | **1** | unchanged; the official index also needs `index.json.mldsa65.sig`. An SLH-DSA-SHA2-256s verifier is in, no key pinned |
 | Host event schema | 1 | **1** | unchanged; new event `host.sleeping`, which a hook can hold. A box host raises `library.changed` with source `box` |
-| `api/openapi.json` | 0.48.0 | **0.49.0** | New: `GET /library/changes` (event stream, paired devices and the operator), `GET /plugin-access/net/tree`, `GET`/`PUT /plugin-access/net/file`, `POST /plugin-access/net/change`. Devices gain `platform`, `last_seen_unix` and `KeyAlgorithm`; device sign-in takes a `NextKey`. Errors `client_update_required` and `device_key_retired`; the library page documents its 404. `/stats/capture/live` takes `tail`. Nothing removed |
+| `api/openapi.json` | 0.48.0 | **0.49.0** | New: `GET /library/changes` (event stream, paired devices and the operator), `GET /plugin-access/net/tree`, `GET`/`PUT /plugin-access/net/file`, `POST /plugin-access/net/change`. Devices gain `platform`, `last_seen_unix` and `key_algorithm`, a plain string; device sign-in takes a `NextKey`. Errors `client_update_required` and `device_key_retired`; a device key that signed and is refused hears `device_key_moved` or `device_access_expired`; the library page documents its 404. `/stats/capture/live` takes `tail`. Nothing removed |
 | gamescope patch level (`+pfhdrN`) | 41 | **45** | 42 Proton's fullscreen-hack views; 43 modifiers for keys injected over EIS; 44 a headless output's physical size (`--output-size-mm`, `GAMESCOPE_SET_OUTPUT_SIZE_MM`); 45 Steam's Xwayland kept at a virtual output's size |
-| `@punktfunk/host` (SDK) | 0.6.0 | **0.7.0** | The device credential signs with P-256, P-384 or ML-DSA-87 and offers a next key. An error without a JSON body is a `StatusCodeError` that keeps the response |
+| `@punktfunk/host` (SDK) | 0.6.0 | **0.8.0** | 0.7.0 the device credential signs with P-256, P-384 or ML-DSA-87 and offers a next key; an error without a JSON body is a `StatusCodeError` that keeps the response. 0.8.0 a refused device exchange carries the host's code, and `device_key_moved` retries once with the next key; `KeyAlgorithm` is no longer exported |
 | `@punktfunk/plugin-kit` | 0.15.0 | **0.17.0** | 0.16.0 `folderFor(outcome)` and `FolderFs` for a local or network-share folder; 0.16.1 reads folder patterns as the host does; 0.17.0 `watchDirs` takes `{ path, recursive: false }` |
 
 ### Breaking
 
-- **C ABI 83.** Re-pin and rebuild against the new header.
+- **C ABI 85.** Re-pin and rebuild against the new header.
+- **Pairing calls** move a device to ML-DSA-87 themselves. `NativeClient::pair` and
+  `request_access` take the device's ML-DSA-87 identity and return `PairedHost`: save its `pq`
+  with the record. In C, `punktfunk_pair_pq` and `punktfunk_request_access_pq` do the same.
+- **SDK 0.8.0** no longer exports `KeyAlgorithm`. Read `key_algorithm` as a string.
+- **A paired browser pairs again** only with a request its device key signed. A page built on
+  an older core hears that it must update; a new browser still pairs unsigned.
+- **Pen roll** is clockwise on the wire. An Apple app and a macOS host on different sides of
+  0.49.0 turn an Apple Pencil Pro's roll the wrong way; Windows and Linux hosts are right with
+  a 0.49.0 app.
 - **`punktfunk_core::quic::Reconfigure`** gains `display_mm`. A struct literal names it,
   `DisplaySize::Kept` for another mode on the same screen. `client::ConnectParams` and
   `SessionParams` gain `display_mm`, and `ConnectParams` gains `pq`.
 - **Match window** sends the window's own size with each resize. A host before 0.49.0 keeps the
   size of the connect, so its desktop scale fits the window as it was then.
 - **A confirmed ML-DSA-87 pin** is the only certificate a client dials that host on. A host taken
-  back below 0.49.0 needs those devices paired again. An embedder that keeps its own host store
+  back below 0.49.0 is told apart as `host needs update` and needs those devices paired again. An embedder that keeps its own host store
   saves `pq_pin` with the record and matches a host by name or pin; the shared vectors list the
   cases.
 - **Desktop management calls** need a saved pin; without one they fail as not paired.
@@ -70,7 +79,7 @@ Deep dive: `git log v0.48.0..v0.49.0`
   `zypper`. No install page yet.
 - **Fedora:** an SELinux CIL module lets pasta take its one no-new-privileges transition; the
   scripting package and the sysext load it. RPMs build with the pinned toolchain.
-- **Linux packages** no longer ship `run-headless-sway.sh`. The tray's **Start at log-in** enables
+- **Linux packages** no longer ship `run-headless-sway.sh`. The tray's **Start at sign-in** enables
   or disables `punktfunk-host.service`.
 - **The door's units** see the file system read-only outside their state folder and run under
   `@system-service`; the seat supervisor sets `LimitCORE=0`. Each plugin runner starts through
@@ -78,6 +87,8 @@ Deep dive: `git log v0.48.0..v0.49.0`
 - **Windows:** the client MSIX declares its firewall rules and signs the five binaries inside it.
   The installer and portable zip ship the Windows App Runtime bootstrap DLL again, for Windows 10.
 - **macOS:** the client disk image is signed and stapled.
+- **Android:** the identity files stay out of a device-to-device transfer
+  (`data_extraction_rules.xml`).
 - **Update manifest:** CI signs `manifest.json.mldsa65.sig` and `.slhdsa256s.sig` when
   `UPDATE_MANIFEST_MLDSA65_KEY` or `UPDATE_MANIFEST_SLHDSA256S_KEY` is set (OpenSSL 3.5 or
   later). A host fetches a signature only for an algorithm it pins, and pins Ed25519 alone.
