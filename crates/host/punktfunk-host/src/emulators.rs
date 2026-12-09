@@ -2350,17 +2350,18 @@ pub(crate) mod handover {
 
     /// The host's file `from` copied into `into` under its own name. The copy is written
     /// beside it and renamed over it, so what was there stays whole until the new bytes are.
-    /// The copy's handle closes before the rename: Windows refuses to rename a file that a
-    /// handle without delete sharing holds open.
+    /// The copy is renamed while still open, on Windows through its own handle, so the file
+    /// written is the file that moves.
     pub(crate) fn place(from: &Path, into: &Dir) -> io::Result<()> {
         let name = plain(from.file_name().ok_or_else(|| refused(from))?)?;
         let mut part = name.to_os_string();
         part.push(".punktfunk-part");
         let copied = File::open(from).and_then(|mut source| {
             let mut copy = into.create(&part)?;
-            io::copy(&mut source, &mut copy)
+            io::copy(&mut source, &mut copy)?;
+            Ok(copy)
         });
-        let written = copied.and_then(|_| sys::rename(into, &part, name));
+        let written = copied.and_then(|copy| sys::rename(into, &copy, &part, name));
         if written.is_err() {
             let _ = sys::remove(into, &part);
         }
@@ -2554,7 +2555,9 @@ pub(crate) mod handover {
         }
 
         /// `from` renamed to `to`, both in `dir`. A file or link at `to` is replaced itself.
-        pub(super) fn rename(dir: &Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        /// Only the Windows form uses `_file`, open on `from`; here `dir`'s descriptor pins the
+        /// folder.
+        pub(super) fn rename(dir: &Dir, _file: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
             let (from, to) = (c(from)?, c(to)?);
             let fd = dir.fd.as_raw_fd();
             // SAFETY: `dir.fd` is open for the call; both names are NUL-terminated and outlive it.
@@ -2746,10 +2749,14 @@ pub(crate) mod handover {
             std::fs::hard_link(dir.path.join(name), dest)
         }
 
-        /// `from` renamed to `to`, both in `dir`, whose folders are all held open. A file or
-        /// link at `to` is replaced itself, never what a link names.
-        pub(super) fn rename(dir: &Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
-            std::fs::rename(dir.path.join(from), dir.path.join(to))
+        /// `file`, open as `from` in `dir`, renamed through its own handle to `to` there. That
+        /// handle denies delete sharing, so a rename by path while it is open fails (error 32).
+        /// The target is a whole path: a bare name would resolve against the current directory.
+        /// Every folder of `dir` is held without delete sharing and none is empty, so none is
+        /// renamed or turned into a link and the path still leads into `dir`. A file or link at
+        /// `to` is replaced itself, never what a link names.
+        pub(super) fn rename(dir: &Dir, file: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+            crate::plugins::netfs::move_to(file, &dir.path.join(from), &dir.path.join(to))
         }
 
         /// The file or link `name` in `dir`, removed through its own handle.
