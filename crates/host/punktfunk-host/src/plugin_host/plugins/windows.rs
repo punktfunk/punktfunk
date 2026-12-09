@@ -1093,7 +1093,7 @@ enum Ace {
 enum Reach {
     /// icacls, one walk of the tree.
     Tree,
-    /// `SetFileSecurityW` on the folder and each file in it.
+    /// The folder's DACL and each file's, each read and written through one handle.
     Files,
     /// A handle on the link object.
     Link,
