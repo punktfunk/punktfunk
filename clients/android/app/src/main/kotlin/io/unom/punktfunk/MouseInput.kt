@@ -154,12 +154,14 @@ internal fun wireScrollSource(motionSource: Int): Int = when {
 
 /**
  * Whether a touch-stream DOWN opens a touchpad scroll, not a click. ChromeOS reports a touchpad's
- * two-finger scroll as a one-pointer mouse drag that holds no button; a click-drag always holds one.
+ * two-finger scroll as a drag from the mouse that holds no button: a mouse tool while it translates
+ * input, a finger tool for an app that declares `android.hardware.type.pc`, as this one does.
+ * A click-drag always holds a button.
  */
 internal fun isTouchpadScrollDown(ev: MotionEvent): Boolean =
     ev.actionMasked == MotionEvent.ACTION_DOWN &&
-        ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE &&
-        ev.buttonState == 0
+        ev.buttonState == 0 &&
+        (ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE || ev.isFromSource(InputDevice.SOURCE_MOUSE))
 
 /**
  * Physical mouse → wire, in two modes (the iPadOS/desktop model):

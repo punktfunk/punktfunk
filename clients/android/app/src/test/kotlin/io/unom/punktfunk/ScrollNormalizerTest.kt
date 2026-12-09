@@ -130,17 +130,20 @@ class ScrollNormalizerTest {
 
     @Test
     fun onlyAButtonlessMouseDownOpensATouchpadScroll() {
-        fun ev(action: Int, tool: Int, buttons: Int): MotionEvent {
+        fun ev(action: Int, tool: Int, buttons: Int, source: Int = InputDevice.SOURCE_MOUSE): MotionEvent {
             val p = MotionEvent.PointerProperties().apply { toolType = tool }
             return MotionEvent.obtain(
                 0L, 0L, action, 1, arrayOf(p), arrayOf(MotionEvent.PointerCoords()),
-                0, buttons, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0,
+                0, buttons, 1f, 1f, 0, 0, source, 0,
             )
         }
         val mouse = MotionEvent.TOOL_TYPE_MOUSE
+        val finger = MotionEvent.TOOL_TYPE_FINGER
+        // ChromeOS translating input, then with translation off (android.hardware.type.pc).
         assertTrue(isTouchpadScrollDown(ev(MotionEvent.ACTION_DOWN, mouse, 0)))
+        assertTrue(isTouchpadScrollDown(ev(MotionEvent.ACTION_DOWN, finger, 0)))
         assertFalse(isTouchpadScrollDown(ev(MotionEvent.ACTION_DOWN, mouse, MotionEvent.BUTTON_PRIMARY)))
-        assertFalse(isTouchpadScrollDown(ev(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, 0)))
+        assertFalse(isTouchpadScrollDown(ev(MotionEvent.ACTION_DOWN, finger, 0, InputDevice.SOURCE_TOUCHSCREEN)))
         assertFalse(isTouchpadScrollDown(ev(MotionEvent.ACTION_MOVE, mouse, 0)))
     }
 
