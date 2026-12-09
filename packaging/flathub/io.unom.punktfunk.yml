@@ -3,8 +3,8 @@
 # the source is a release tag, and Skia builds from source instead of a prebuilt archive.
 #
 # Per release: bump the tag and commit, then regenerate cargo-sources.json from that tag's
-# Cargo.lock with the generator pinned in packaging/flatpak/build-flatpak.sh, after
-# packaging/flatpak/prune-windows-lock.py.
+# Cargo.lock with the generator pinned in packaging/flatpak/build-flatpak.sh and its
+# --git-tarballs flag, which fetches the git dependencies as archives instead of clones.
 id: io.unom.punktfunk
 runtime: org.gnome.Platform
 runtime-version: '51'
@@ -26,10 +26,9 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   # QUIC streaming and mDNS host discovery.
   - --share=network
-  # HDR under gamescope: the bundled WSI layer loads with ENABLE_GAMESCOPE_WSI and engages only
-  # while WAYLAND_DISPLAY is unset or names gamescope's socket. A desktop session leaves it idle.
-  - --env=ENABLE_GAMESCOPE_WSI=1
-  - --env=GAMESCOPE_WAYLAND_DISPLAY=gamescope-0
+  # HDR under gamescope: the bundled WSI layer reaches the compositor over this socket. It
+  # engages on the ENABLE_GAMESCOPE_WSI and GAMESCOPE_WAYLAND_DISPLAY gamescope exports to the
+  # apps it starts, so a desktop session leaves it idle.
   - --filesystem=xdg-run/gamescope-0
 cleanup:
   - /include
@@ -43,12 +42,7 @@ cleanup:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
   env:
-    PKG_CONFIG_PATH: /app/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig
     LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
-  arch:
-    aarch64:
-      env:
-        PKG_CONFIG_PATH: /app/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/lib/pkgconfig
 modules:
   # The runtime's SDL3 trails the sdl3-sys pin in Cargo.lock; keep this version equal to it.
   - name: sdl3
@@ -128,23 +122,15 @@ modules:
     build-options:
       env:
         CARGO_HOME: /run/build/punktfunk-client/cargo
-        CARGO_NET_OFFLINE: 'true'
-        # A source dir makes skia-bindings build Skia offline instead of downloading it.
-        # Image codecs, fonts, ICU and HarfBuzz come from the runtime.
+        # skia-bindings builds Skia from the source dir below instead of trying its prebuilt
+        # download first. Image codecs, fonts, ICU and HarfBuzz come from the runtime.
+        FORCE_SKIA_BUILD: '1'
         SKIA_SOURCE_DIR: /run/build/punktfunk-client/skia
         SKIA_USE_SYSTEM_LIBRARIES: '1'
         SKIA_GN_COMMAND: /app/bin/gn
         SKIA_NINJA_COMMAND: /usr/bin/ninja
     build-commands:
-      # cargo-sources.json leaves out the windows-rs git crates, and cargo --offline needs a
-      # source for every declared dependency. The Windows members leave the workspace and the
-      # Linux members drop their cfg(windows) pins.
-      - sed -i '\#"clients/windows",#d' Cargo.toml
-      - sed -i '\#"crates/install/punktfunk-setup-win",#d' Cargo.toml
-      - sed -i '\#"crates/core/pf-fluent",#d' Cargo.toml
-      - python3 packaging/flatpak/prune-windows-toml.py crates/client/pf-client-core/Cargo.toml
-          crates/client/pf-client-video/Cargo.toml crates/client/pf-presenter/Cargo.toml
-      - cargo --offline build --release -p punktfunk-client-linux -p punktfunk-client-session
+      - cargo --frozen build --release -p punktfunk-client-linux -p punktfunk-client-session
           -p punktfunk-cli
       - install -Dm755 target/release/punktfunk-client -t ${FLATPAK_DEST}/bin
       - install -Dm755 target/release/punktfunk-session -t ${FLATPAK_DEST}/bin
@@ -158,8 +144,7 @@ modules:
     sources:
       - type: git
         url: https://git.unom.io/unom/punktfunk.git
-        tag: v0.49.0
-        commit: 1e6fdab64d1d25b85ba917602ef59da1239a1314
+        commit: 2e0f1395363eca709f776c3449390838afa0d5c4
       - cargo-sources.json
       # rust-skia's Skia fork at the tag skia-bindings 0.158.0 names in its Cargo.toml.
       - type: git
