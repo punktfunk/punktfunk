@@ -102,16 +102,19 @@ internal fun pickStreamMode(
  * The mode a TV in low-latency mode pins for a [hz] stream of [size]: the [pickStreamMode] answer
  * from the player's own mode [playerMode], when it has the stream's rate or a multiple and the
  * TV's frame-rate vote can't reach it. The vote never changes a TV's size, and where it reaches
- * only a seamless change ([seamlessOnly], [seamlessOnlyVote]) it reaches no other mode at all, so
- * there a [playerMode] that already fits the stream is kept. Null leaves the TV to the vote.
+ * only a seamless change ([MatchContentRate.SEAMLESS]) it reaches no other mode at all, so there a
+ * [playerMode] that already fits the stream is kept. Null leaves the TV to the vote, and
+ * [MatchContentRate.NEVER] always does: the player turned every switch off.
  */
 internal fun tvStreamPin(
     modes: List<PanelMode>,
     playerMode: PanelMode,
     hz: Float,
     size: Pair<Int, Int>?,
-    seamlessOnly: Boolean,
+    match: MatchContentRate,
 ): PanelMode? {
+    if (match == MatchContentRate.NEVER) return null
+    val seamlessOnly = match == MatchContentRate.SEAMLESS
     if (seamlessOnly && rateFit(playerMode.hz, hz) > 0) return null
     return pickStreamMode(modes, playerMode, hz, size, tv = true)?.takeIf {
         rateFit(it.hz, hz) > 0 && (
@@ -124,8 +127,8 @@ internal fun tvStreamPin(
 /**
  * The mode a [hz] stream of [size] runs at, by [pickStreamMode] from the [live] mode. On a TV in
  * low-latency mode, [tvPlayer] is the player's mode id ([TvModePin.playerMode]), and the TV runs
- * at its pin or, without one, where the frame-rate vote leaves it: with [seamlessOnly] at the
- * player's mode. 0, or an id [modes] doesn't list, picks from [live].
+ * at its pin or, without one, where the frame-rate vote leaves it: short of
+ * [MatchContentRate.ALWAYS] at the player's mode. 0, or an id [modes] doesn't list, picks from [live].
  */
 internal fun streamModeOf(
     modes: List<PanelMode>,
@@ -133,25 +136,34 @@ internal fun streamModeOf(
     hz: Float,
     size: Pair<Int, Int>?,
     tvPlayer: Int,
-    seamlessOnly: Boolean,
+    match: MatchContentRate,
 ): PanelMode? {
     val playerMode = modes.firstOrNull { it.id == tvPlayer } ?: return pickStreamMode(modes, live, hz, size)
-    if (!seamlessOnly) return pickStreamMode(modes, playerMode, hz, size, tv = true)
-    return tvStreamPin(modes, playerMode, hz, size, seamlessOnly = true) ?: playerMode
+    if (match == MatchContentRate.ALWAYS) return pickStreamMode(modes, playerMode, hz, size, tv = true)
+    return tvStreamPin(modes, playerMode, hz, size, match) ?: playerMode
 }
 
 /**
- * A TV stream's mode pin, and the player's own mode it decides from. A session that starts while
- * the TV still sits in the last session's pin decides from the mode before that pin.
+ * A TV stream's mode pin, and the player's own mode and [MatchContentRate] it decides from. A
+ * session that starts while the TV still sits in the last session's pin decides from the mode
+ * before that pin. The choice is read once per session, so the presenter's seed agrees with the pin.
  */
 internal class TvModePin {
     /** The mode id the player runs the TV at; 0 before the first TV stream. */
     var playerMode = 0
         private set
+
+    /** The player's [MatchContentRate] at the last session's start. */
+    var match = MatchContentRate.SEAMLESS
+        private set
     private var lastPin = 0
 
-    /** The pin for a session that starts at mode [live]. [pinFor] maps the player's mode to a pin, 0 = none. */
-    fun next(live: Int, pinFor: (Int) -> Int): Int {
+    /**
+     * The pin for a session that starts at mode [live] under [match]. [pinFor] maps the player's
+     * mode to a pin, 0 = none.
+     */
+    fun next(live: Int, match: MatchContentRate, pinFor: (Int) -> Int): Int {
+        this.match = match
         if (live != lastPin) playerMode = live
         val pin = pinFor(playerMode)
         // The last pin is kept while the TV still sits in it, so the next session decides from the same mode.
@@ -169,50 +181,62 @@ private fun Display.Mode.row() = PanelMode(
 )
 
 /**
- * True when a TV's frame-rate vote reaches only a seamless mode change: below API 31, and from
- * API 31 unless the player's "Match content frame rate" choice is Always.
+ * The player's "Match content frame rate" choice, and how far a TV's frame-rate vote moves its
+ * mode under it: [NEVER] nowhere, [SEAMLESS] only within a seamless change, [ALWAYS] to any rate
+ * at the TV's size.
  */
-internal fun Context.seamlessOnlyVote(): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-    val choice = getSystemService(DisplayManager::class.java)?.matchContentFrameRateUserPreference
-    return choice != DisplayManager.MATCH_CONTENT_FRAMERATE_ALWAYS
+internal enum class MatchContentRate { NEVER, SEAMLESS, ALWAYS }
+
+/** This device's [MatchContentRate]. Below API 31 there is no choice to read, and the vote is seamless. */
+internal fun Context.matchContentRate(): MatchContentRate {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return MatchContentRate.SEAMLESS
+    return when (getSystemService(DisplayManager::class.java)?.matchContentFrameRateUserPreference) {
+        DisplayManager.MATCH_CONTENT_FRAMERATE_NEVER -> MatchContentRate.NEVER
+        DisplayManager.MATCH_CONTENT_FRAMERATE_ALWAYS -> MatchContentRate.ALWAYS
+        else -> MatchContentRate.SEAMLESS
+    }
 }
 
 /**
  * [streamModeOf] on this display. [size] is the stream's, or null to stay at the current size.
  * [tvPlayer] is the player's mode id on a TV ([TvModePin.playerMode]), 0 elsewhere, and
- * [seamlessOnly] is that TV's [seamlessOnlyVote].
+ * [match] is that TV's [matchContentRate].
  */
 internal fun Display.streamModeFor(
     hz: Float,
     size: Pair<Int, Int>? = null,
     tvPlayer: Int = 0,
-    seamlessOnly: Boolean = true,
+    match: MatchContentRate = MatchContentRate.SEAMLESS,
 ): Display.Mode? {
     val rows = supportedModes.map { it.row() }
-    val id = streamModeOf(rows, mode.row(), hz, size, tvPlayer, seamlessOnly)?.id ?: return null
+    val id = streamModeOf(rows, mode.row(), hz, size, tvPlayer, match)?.id ?: return null
     return supportedModes.firstOrNull { it.modeId == id }
 }
 
 /** [tvStreamPin] on this display from the player's mode id [playerMode]; null when the display lacks it. */
-internal fun Display.tvPinFor(hz: Float, size: Pair<Int, Int>?, playerMode: Int, seamlessOnly: Boolean): Display.Mode? {
+internal fun Display.tvPinFor(
+    hz: Float,
+    size: Pair<Int, Int>?,
+    playerMode: Int,
+    match: MatchContentRate,
+): Display.Mode? {
     val rows = supportedModes.map { it.row() }
     val from = rows.firstOrNull { it.id == playerMode } ?: return null
-    val id = tvStreamPin(rows, from, hz, size, seamlessOnly)?.id ?: return null
+    val id = tvStreamPin(rows, from, hz, size, match)?.id ?: return null
     return supportedModes.firstOrNull { it.modeId == id }
 }
 
 /**
  * The panel refresh a [hz] stream of [size] runs against on this display, from the mode TABLE:
  * `refreshRate` reports a per-uid frame-rate override (games get 60 on Android 15+), not the
- * panel. [tvPlayer] and [seamlessOnly] as in [streamModeFor]. `0` when unresolvable.
+ * panel. [tvPlayer] and [match] as in [streamModeFor]. `0` when unresolvable.
  */
 internal fun Display.streamPanelFps(
     hz: Float,
     size: Pair<Int, Int>? = null,
     tvPlayer: Int = 0,
-    seamlessOnly: Boolean = true,
-): Int = streamModeFor(hz, size, tvPlayer, seamlessOnly)?.refreshRate?.let { kotlin.math.round(it).toInt() } ?: 0
+    match: MatchContentRate = MatchContentRate.SEAMLESS,
+): Int = streamModeFor(hz, size, tvPlayer, match)?.refreshRate?.let { kotlin.math.round(it).toInt() } ?: 0
 
 /**
  * Everything a stream does to the activity's WINDOW, and how to put it back: the wake and Wi-Fi
