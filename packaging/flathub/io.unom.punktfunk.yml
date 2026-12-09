@@ -18,15 +18,16 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  # GPU render node for Vulkan Video and VAAPI decode, evdev pads, and the hidraw nodes
-  # SDL's HIDAPI needs for DualSense touchpad, motion, triggers and lightbar.
+  # GPU render node for Vulkan Video and VAAPI decode, evdev pads, the hidraw nodes SDL's
+  # HIDAPI needs for DualSense touchpad, motion, triggers and lightbar, and the V4L2 decoders
+  # (/dev/video*, /dev/media*) of ARM boards. --device=dri and --device=input miss the last two.
   - --device=all
   # Audio and microphone use the native PipeWire protocol.
   - --filesystem=xdg-run/pipewire-0
   # QUIC streaming and mDNS host discovery.
   - --share=network
-  # HDR under gamescope: the bundled WSI layer reaches gamescope over its own socket and
-  # only activates when this variable names it.
+  # HDR under gamescope: the bundled WSI layer loads with ENABLE_GAMESCOPE_WSI and engages only
+  # while WAYLAND_DISPLAY is unset or names gamescope's socket. A desktop session leaves it idle.
   - --env=ENABLE_GAMESCOPE_WSI=1
   - --env=GAMESCOPE_WAYLAND_DISPLAY=gamescope-0
   - --filesystem=xdg-run/gamescope-0
@@ -63,8 +64,8 @@ modules:
       - /bin
     sources:
       - type: archive
-        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
-        sha256: 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz
+        sha256: f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f
 
   # gamescope's Vulkan WSI layer: the only route to HDR10 surfaces under gamescope, which
   # offers no Wayland colour-management protocol. Only the layer is built, not gamescope.
@@ -157,14 +158,14 @@ modules:
     sources:
       - type: git
         url: https://git.unom.io/unom/punktfunk.git
-        tag: v0.44.1
-        commit: 57d97448db16f12135aa1146e7b5bf51e6fb4462
+        tag: v0.49.0
+        commit: 1e6fdab64d1d25b85ba917602ef59da1239a1314
       - cargo-sources.json
-      # rust-skia's Skia fork at the tag skia-bindings 0.153.3 names in its Cargo.toml.
+      # rust-skia's Skia fork at the tag skia-bindings 0.158.0 names in its Cargo.toml.
       - type: git
         url: https://github.com/rust-skia/skia.git
-        tag: m153-0.101.2
-        commit: 61e7ca4e99062cdd0ab69445d5963fb3365778f6
+        tag: m158.4
+        commit: 3b6062db18ae32ce20a6fe09274a114968fa0ca4
         dest: skia
       # The two Skia externals the runtime cannot supply, at the commits skia/DEPS pins:
       # the Vulkan memory allocator and the wuffs GIF decoder.
@@ -174,5 +175,5 @@ modules:
         dest: skia/third_party/externals/vulkanmemoryallocator
       - type: git
         url: https://skia.googlesource.com/external/github.com/google/wuffs-mirror-release-c.git
-        commit: e3f919ccfe3ef542cfc983a82146070258fb57f8
+        commit: 3bbda65fd6e7266f6cd80bc48f0c7ebce4e8f24b
         dest: skia/third_party/externals/wuffs
