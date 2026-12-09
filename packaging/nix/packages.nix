@@ -15,8 +15,8 @@
 # own, further down.
 #
 # Why crane and not rustPlatform.buildRustPackage:
-#   * The lockfile carries `windows` crates from crates.io (0.62.2) and from two pinned
-#     microsoft/windows-rs git revs (0.100.x and 0.101.x); crane vendors per source. (Those crates
+#   * The lockfile carries `windows` crates from crates.io (0.62.x and 0.101.x) and from one pinned
+#     microsoft/windows-rs git rev (0.100.x); crane vendors per source. (Those crates
 #     are `cfg(windows)`-gated and never COMPILE on Linux — they only need to be vendored to
 #     satisfy the lock.)
 #   * Git checkouts have unpacked hashes so evaluation does not fetch GitHub. This keeps
@@ -93,8 +93,6 @@ let
       outputHashes = {
         "git+https://github.com/microsoft/windows-rs?rev=58217a690#58217a690d6256ee229044a174de67d72d28bc35" =
           "sha256-zarqTTlHYV0NYyBbVhe8UNHYpn8RFcfl8uBQF1T5Nqc=";
-        "git+https://github.com/microsoft/windows-rs?rev=d19f6bbc0#d19f6bbc0485cc4a9f63352d2948168707b84a9f" =
-          "sha256-yhfSwq3gPlZAv40+dxk45X++7rt24usxmEDpwrgYojc=";
         "git+https://github.com/unom-io/usbfs-iso?rev=ff5468ac68cea3de64ecc4a1e16b4dbdba2f8b39#ff5468ac68cea3de64ecc4a1e16b4dbdba2f8b39" =
           "sha256-4y84oeUPEXC3c/45X/sBIYjJwxID6XvZU283/dLgNKk=";
       };

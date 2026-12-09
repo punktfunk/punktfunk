@@ -2,8 +2,8 @@
 """Write a copy of a Cargo.lock with the microsoft/windows-rs git packages removed.
 
 The punktfunk workspace lockfile includes the windows-rs git dependencies — the whole
-microsoft/windows-rs tree (windows-reactor and the `windows-*` crates, at the two git revs the
-root Cargo.toml pins), which members depend on only under cfg(windows). The flatpak
+microsoft/windows-rs tree (`windows` and the `windows-*` crates it pulls, at the git rev the root
+Cargo.toml pins), which members depend on only under cfg(windows). The flatpak
 builds ONLY the Linux binaries, which never compile them, but `flatpak-cargo-generator.py`
 walks the whole lock and emits a `type: git` source for windows-rs; `flatpak-builder` then
 FULL-clones that multi-GB repo at "Downloading sources" → "No space left on device",

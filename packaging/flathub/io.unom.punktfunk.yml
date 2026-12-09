@@ -3,8 +3,8 @@
 # the source is a release tag, and Skia builds from source instead of a prebuilt archive.
 #
 # Per release: bump the tag and commit, then regenerate cargo-sources.json from that tag's
-# Cargo.lock with the generator pinned in packaging/flatpak/build-flatpak.sh, after
-# packaging/flatpak/prune-windows-lock.py.
+# Cargo.lock with the generator pinned in packaging/flatpak/build-flatpak.sh and its
+# --git-tarballs flag, which fetches the git dependencies as archives instead of clones.
 id: io.unom.punktfunk
 runtime: org.gnome.Platform
 runtime-version: '51'
@@ -18,17 +18,17 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  # GPU render node for Vulkan Video and VAAPI decode, evdev pads, and the hidraw nodes
-  # SDL's HIDAPI needs for DualSense touchpad, motion, triggers and lightbar.
+  # GPU render node for Vulkan Video and VAAPI decode, evdev pads, the hidraw nodes SDL's
+  # HIDAPI needs for DualSense touchpad, motion, triggers and lightbar, and the V4L2 decoders
+  # (/dev/video*, /dev/media*) of ARM boards. --device=dri and --device=input miss the last two.
   - --device=all
   # Audio and microphone use the native PipeWire protocol.
   - --filesystem=xdg-run/pipewire-0
   # QUIC streaming and mDNS host discovery.
   - --share=network
-  # HDR under gamescope: the bundled WSI layer reaches gamescope over its own socket and
-  # only activates when this variable names it.
-  - --env=ENABLE_GAMESCOPE_WSI=1
-  - --env=GAMESCOPE_WAYLAND_DISPLAY=gamescope-0
+  # HDR under gamescope: the bundled WSI layer reaches the compositor over this socket. It
+  # engages on the ENABLE_GAMESCOPE_WSI and GAMESCOPE_WAYLAND_DISPLAY gamescope exports to the
+  # apps it starts, so a desktop session leaves it idle.
   - --filesystem=xdg-run/gamescope-0
 cleanup:
   - /include
@@ -42,12 +42,7 @@ cleanup:
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
   env:
-    PKG_CONFIG_PATH: /app/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig
     LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
-  arch:
-    aarch64:
-      env:
-        PKG_CONFIG_PATH: /app/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/lib/pkgconfig
 modules:
   # The runtime's SDL3 trails the sdl3-sys pin in Cargo.lock; keep this version equal to it.
   - name: sdl3
@@ -63,8 +58,8 @@ modules:
       - /bin
     sources:
       - type: archive
-        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
-        sha256: 9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz
+        sha256: f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f
 
   # gamescope's Vulkan WSI layer: the only route to HDR10 surfaces under gamescope, which
   # offers no Wayland colour-management protocol. Only the layer is built, not gamescope.
@@ -127,23 +122,15 @@ modules:
     build-options:
       env:
         CARGO_HOME: /run/build/punktfunk-client/cargo
-        CARGO_NET_OFFLINE: 'true'
-        # A source dir makes skia-bindings build Skia offline instead of downloading it.
-        # Image codecs, fonts, ICU and HarfBuzz come from the runtime.
+        # skia-bindings builds Skia from the source dir below instead of trying its prebuilt
+        # download first. Image codecs, fonts, ICU and HarfBuzz come from the runtime.
+        FORCE_SKIA_BUILD: '1'
         SKIA_SOURCE_DIR: /run/build/punktfunk-client/skia
         SKIA_USE_SYSTEM_LIBRARIES: '1'
         SKIA_GN_COMMAND: /app/bin/gn
         SKIA_NINJA_COMMAND: /usr/bin/ninja
     build-commands:
-      # cargo-sources.json leaves out the windows-rs git crates, and cargo --offline needs a
-      # source for every declared dependency. The Windows members leave the workspace and the
-      # Linux members drop their cfg(windows) pins.
-      - sed -i '\#"clients/windows",#d' Cargo.toml
-      - sed -i '\#"crates/install/punktfunk-setup-win",#d' Cargo.toml
-      - sed -i '\#"crates/core/pf-fluent",#d' Cargo.toml
-      - python3 packaging/flatpak/prune-windows-toml.py crates/client/pf-client-core/Cargo.toml
-          crates/client/pf-client-video/Cargo.toml crates/client/pf-presenter/Cargo.toml
-      - cargo --offline build --release -p punktfunk-client-linux -p punktfunk-client-session
+      - cargo --frozen build --release -p punktfunk-client-linux -p punktfunk-client-session
           -p punktfunk-cli
       - install -Dm755 target/release/punktfunk-client -t ${FLATPAK_DEST}/bin
       - install -Dm755 target/release/punktfunk-session -t ${FLATPAK_DEST}/bin
@@ -157,14 +144,13 @@ modules:
     sources:
       - type: git
         url: https://git.unom.io/unom/punktfunk.git
-        tag: v0.44.1
-        commit: 57d97448db16f12135aa1146e7b5bf51e6fb4462
+        commit: 2e0f1395363eca709f776c3449390838afa0d5c4
       - cargo-sources.json
-      # rust-skia's Skia fork at the tag skia-bindings 0.153.3 names in its Cargo.toml.
+      # rust-skia's Skia fork at the tag skia-bindings 0.158.0 names in its Cargo.toml.
       - type: git
         url: https://github.com/rust-skia/skia.git
-        tag: m153-0.101.2
-        commit: 61e7ca4e99062cdd0ab69445d5963fb3365778f6
+        tag: m158.4
+        commit: 3b6062db18ae32ce20a6fe09274a114968fa0ca4
         dest: skia
       # The two Skia externals the runtime cannot supply, at the commits skia/DEPS pins:
       # the Vulkan memory allocator and the wuffs GIF decoder.
@@ -174,5 +160,5 @@ modules:
         dest: skia/third_party/externals/vulkanmemoryallocator
       - type: git
         url: https://skia.googlesource.com/external/github.com/google/wuffs-mirror-release-c.git
-        commit: e3f919ccfe3ef542cfc983a82146070258fb57f8
+        commit: 3bbda65fd6e7266f6cd80bc48f0c7ebce4e8f24b
         dest: skia/third_party/externals/wuffs
