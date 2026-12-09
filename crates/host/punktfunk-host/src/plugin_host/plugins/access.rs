@@ -744,16 +744,33 @@ const STARTUP_PATHS: &[&str] = &[
     ".pam_environment",
     ".xprofile",
     ".xinitrc",
-    ".config/plasma-workspace/env",
+    ".bashrc.d",
+    ".config/nushell",
+    ".config/plasma-workspace",
     ".config/autostart-scripts",
+    ".config/user-tmpfiles.d",
+    ".config/uwsm",
+    ".config/pipewire",
+    ".config/wireplumber",
     ".local/share/applications",
     ".local/share/gnome-shell",
     ".local/share/dbus-1",
     ".local/share/kwin",
+    ".local/share/plasma",
+    ".local/share/user-tmpfiles.d",
+    ".local/share/wireplumber",
+    ".local/lib",
     ".config/hypr",
     ".config/sway",
     ".config/i3",
     ".config/labwc",
+    ".config/niri",
+    ".config/river",
+    ".config/mango",
+    ".config/cosmic",
+    ".config/xfce4",
+    ".config/omarchy",
+    ".config/waybar",
     ".xsession",
     "Library/LaunchAgents",
     "Library/Preferences",
@@ -872,6 +889,33 @@ const PROFILE_SECRETS: &[&str] = &[
     r".kube",
 ];
 
+/// Inside any Windows profile, folded: what the login and the shell run. A writable root at one,
+/// or at a parent of one, escapes the sandbox; a read-only one is fine.
+#[cfg(windows)]
+const WINDOWS_STARTUP: &[&str] = &[
+    r"appdata\roaming\microsoft\windows\start menu",
+    r"appdata\local\microsoft\windowsapps",
+    r"appdata\roaming\microsoft\internet explorer\quick launch",
+];
+
+/// Is `canonical` a [`WINDOWS_STARTUP`] folder, inside one or a parent of one, in any profile
+/// under `C:\Users` or in `home`, which may sit on another drive? Every profile counts:
+/// [`write_owned`] lets the operator write in another account's profile.
+#[cfg(windows)]
+fn windows_startup(canonical: &Path, home: &Path) -> bool {
+    let in_profile = rel_after(canonical, Path::new(r"C:\Users")).and_then(|rel| {
+        rel.split_once('\\')
+            .map(|(_profile, inner)| inner.to_string())
+    });
+    let in_home = rel_after(canonical, home).filter(|_| !home.as_os_str().is_empty());
+    let below = |p: &str, base: &str| p == base || p.starts_with(&format!("{base}\\"));
+    [in_profile, in_home].into_iter().flatten().any(|inner| {
+        WINDOWS_STARTUP
+            .iter()
+            .any(|s| below(&inner, s) || below(s, &inner))
+    })
+}
+
 /// The safety refusals for a path, in order; `None` means the path is a directory the host
 /// could in principle grant. `operator` is true for a grant the operator makes (CLI, console)
 /// and false for a plugin's request or manifest. `write` also refuses what the session runs and
@@ -948,7 +992,9 @@ fn refusal_rule(
     }
     #[cfg(windows)]
     {
-        protected = protected || windows_protected(canonical);
+        protected = protected
+            || windows_protected(canonical)
+            || (write && windows_startup(canonical, home));
     }
     if protected {
         return Some("protected_path");
@@ -3092,6 +3138,7 @@ mod tests {
                     "/home/u/.config/systemd/user",
                     "/home/u/.config/fish/conf.d",
                     "/home/u/.config/plasma-workspace",
+                    "/home/u/.config/plasma-workspace/shutdown",
                     "/home/u/.local/share/Steam",
                     "/home/u/.local/share/lutris",
                     "/home/u/.local/share/systemd-extra",
@@ -3141,6 +3188,7 @@ mod tests {
                     "/home/u/.config/systemd/user",
                     "/home/u/.config/fish/conf.d",
                     "/home/u/.config/plasma-workspace",
+                    "/home/u/.config/plasma-workspace/shutdown",
                     "/home/u/.local/share/Steam",
                     "/home/u/.local/share/lutris",
                     "/home/u/.local/share/systemd-extra",
@@ -4429,6 +4477,47 @@ mod tests {
             r"C:\Users\ann\.awsx",
         ] {
             assert!(!windows_protected(Path::new(p)), "{p}");
+        }
+    }
+
+    /// What a login runs is refused for write, even through the operator's grant, in every
+    /// profile under `C:\Users` and in a home on another drive, with its parents; reading it is
+    /// fine, and so is writing a launcher's folder beside it.
+    #[cfg(windows)]
+    #[test]
+    fn startup_folder_write_is_refused() {
+        let policy = PathPolicy {
+            home: r"D:\Profiles\ann".into(),
+            config_dir: r"C:\ProgramData\punktfunk".into(),
+            runtime_dir: None,
+            tmp: r"C:\Windows\Temp".into(),
+        };
+        let facts = PathFacts {
+            is_dir: true,
+            owner_uid: None,
+        };
+        let rule = |p: &str, write| {
+            let p = Path::new(p);
+            refusal_rule(p, p, write, true, &policy, facts)
+        };
+        for p in [
+            r"C:\Users\bob\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+            r"c:\users\bob\appdata\roaming\microsoft\windows",
+            r"C:\Users\bob\AppData\Local\Microsoft\WindowsApps",
+            r"C:\Users\bob\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned",
+            r"D:\Profiles\ann\AppData\Roaming\Microsoft\Windows\Start Menu",
+            r"D:\Profiles\ann\AppData\Roaming\Microsoft\Internet Explorer",
+        ] {
+            assert_eq!(rule(p, true), Some("protected_path"), "{p}");
+            assert_eq!(rule(p, false), None, "{p}");
+        }
+        for p in [
+            r"C:\Users\bob\AppData\Roaming\itch",
+            r"C:\Users\bob\AppData\Roaming\Microsoft\Windows Defender",
+            r"D:\Profiles\ann\Games",
+            r"D:\Profiles\annx\AppData\Roaming\Microsoft\Windows",
+        ] {
+            assert_eq!(rule(p, true), None, "{p}");
         }
     }
 
