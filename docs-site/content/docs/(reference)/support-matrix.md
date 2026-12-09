@@ -317,10 +317,8 @@ Apple is one app across macOS, iOS/iPadOS and tvOS. Android TV is the Android ap
 | Android · Android TV | ✅ ¹ | ⚠️ ⁹ | ⚠️ ¹⁰ | ✅ ¹¹ | ✅ ¹² | ✅ |
 | Moonlight | ✅ | ✅ | ❌ ¹³ | ⚠️ ¹⁴ | ⚠️ ¹⁵ | — |
 
-1. Several controllers, each on a stable slot. The pad-type picker on Linux, Windows and the
-   console home offers Automatic, Xbox 360, Xbox One, DualSense, DualShock 4, Steam Deck and Steam
-   Controller 2; Apple and Android offer the first six, with Steam Controller 2 as its own switch.
-   A 2015 Steam Controller on its cable, its dongle or Bluetooth reaches a Linux or Windows host
+1. Several controllers, each on a stable slot. The type each reaches games as, and which host
+   builds which: [Controller types](/docs/controller-types). A 2015 Steam Controller on its cable, its dongle or Bluetooth reaches a Linux or Windows host
    as itself: from the Linux, Windows and Android clients with nothing to set, and from Apple
    devices with the Steam Controller 2 switch on (iPhone, iPad and Apple TV over Bluetooth).
 2. DualSense and DualShock 4 touchpad and motion are forwarded, and adaptive triggers and the

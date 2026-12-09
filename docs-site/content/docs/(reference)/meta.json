@@ -6,6 +6,7 @@
     "support-matrix",
     "configuration",
     "client-settings",
+    "controller-types",
     "host-cli",
     "host-events",
     "ports",
