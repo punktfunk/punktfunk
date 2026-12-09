@@ -2,6 +2,7 @@
 //! capture, with no window and no network.
 //!
 //! `cargo run --release -p pf-client-video --example pyrowave_bench -- <capture> [WxH] [bits] [secs]`
+//! The chroma, 4:2:0 or 4:4:4, is the capture's own.
 //!
 //! Prints the frame rate, the per-frame split (parse, record, GPU) and the decoder's own
 //! GPU stage times. `PYROWAVE_BENCH_GPU=<substring>` picks the adapter. A capture comes
@@ -385,13 +386,21 @@ mod bench {
             matrix: 1,
             full_range: false,
         };
-        let mut dec = PyroWaveDecoder::new(&vkd, w, h, 1408, false, color, bits >= 10)?;
+        // The capture's chroma: bit 26 of its first sequence header's second word, which sits
+        // past a window's 4-byte prefix in a chunk-aligned AU.
+        let chroma444 = aus.first().is_some_and(|(range, aligned, _)| {
+            let at = range.start + if *aligned { 8 } else { 4 };
+            data.get(at..at + 4)
+                .is_some_and(|w| (u32::from_le_bytes([w[0], w[1], w[2], w[3]]) >> 26) & 1 == 1)
+        });
+        let mut dec = PyroWaveDecoder::new(&vkd, w, h, 1408, chroma444, color, bits >= 10)?;
 
         let mean = aus.iter().map(|a| a.0.len()).sum::<usize>() / aus.len();
         println!(
-            "{name}: {w}x{h} {bits}-bit, {} AUs, mean {mean} bytes, float16={float16}, \
+            "{name}: {w}x{h} {bits}-bit 4:{}, {} AUs, mean {mean} bytes, float16={float16}, \
              Vulkan {}.{}, sync2={}, timeline={}, storage8={}, decode on family {qf} \
              (graphics {gfx_qf}, compute {compute_qf:?})",
+            if chroma444 { "4:4" } else { "2:0" },
             aus.len(),
             vk::api_version_major(api),
             vk::api_version_minor(api),

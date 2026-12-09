@@ -12,6 +12,8 @@
 #include "slangmosh_scaler.hpp"
 #include "scaler.hpp"
 #include "thread_id.hpp"
+// PUNKTFUNK (patch 0018): std::bad_alloc for guarded_push.
+#include <new>
 
 using namespace Granite;
 using namespace Vulkan;
@@ -1863,13 +1865,39 @@ void pyrowave_decoder_clear(pyrowave_decoder decoder)
 	decoder->decoder.clear();
 }
 
+// PUNKTFUNK (patch 0018): no C++ exception crosses the C boundary. A throw mid-push clears the
+// decoder, so no half-pushed sequence stays queued: a failed allocation is OUT_OF_HOST_MEMORY,
+// anything else INVALID_ARGUMENT. A build without exceptions has nothing to catch.
+static pyrowave_result guarded_push(pyrowave_decoder decoder, bool (Decoder::*push)(const void *, size_t),
+                                    const void *data, size_t size)
+{
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+	try
+	{
+		return (decoder->decoder.*push)(data, size) ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
+	}
+	catch (const std::bad_alloc &)
+	{
+		decoder->decoder.clear();
+		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
+	}
+	catch (...)
+	{
+		decoder->decoder.clear();
+		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+	}
+#else
+	return (decoder->decoder.*push)(data, size) ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
+#endif
+}
+
 // A frame is potentially split into multiple packets.
 pyrowave_result
 pyrowave_decoder_push_packet(pyrowave_decoder decoder, const void *data, size_t size)
 {
 	Util::set_thread_logging_interface(&null_logger);
-	bool ret = decoder->decoder.push_packet(data, size);
-	return ret ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
+	// PUNKTFUNK (patch 0018): see guarded_push.
+	return guarded_push(decoder, &Decoder::push_packet, data, size);
 }
 
 pyrowave_result
@@ -1894,8 +1922,8 @@ pyrowave_result
 pyrowave_decoder_push_packet_in_place(pyrowave_decoder decoder, const void *data, size_t size)
 {
 	Util::set_thread_logging_interface(&null_logger);
-	bool ret = decoder->decoder.push_packet_in_place(data, size);
-	return ret ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
+	// PUNKTFUNK (patch 0018): see guarded_push.
+	return guarded_push(decoder, &Decoder::push_packet_in_place, data, size);
 }
 
 // For error correction purposes, it may be okay to decode a frame which dropped some packets.

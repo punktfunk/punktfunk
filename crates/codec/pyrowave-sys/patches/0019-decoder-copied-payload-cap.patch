@@ -1,0 +1,57 @@
+Cap a sequence's copied payload at the stream's honest size — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. decode_packet appends every new block of a sequence to payload_data_cpu, and a
+partial access unit decodes without clearing it. A host that kept sending the same sequence
+with new blocks grew the CPU copy, and the device buffer upload_payload sizes from it, to the
+whole block grid: about 3 GB at 8192x8192 4:4:4.
+
+WHAT IT DOES. Decoder::Impl::push_packet refuses a copied block that is new to its sequence
+once it would take payload_data_cpu past max_copied_words, before decode_packet runs.
+max_copied_words is set once in init_block_meta from the decoder's own width, height and
+chroma: twice the client's ring slot for that geometry (6 bits a pixel at 4:2:0, 9 at 4:4:4,
+au_capacity in pf-client-video's payload.rs) plus 1 MiB. One honest sequence is one encoded
+frame's packets, which the host's highest pyrowave_bpp keeps well below one slot. In-place
+pushes copy nothing and are not capped. decode_packet is unchanged. The refusal fails the
+push, and the client clears the decoder.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+@@ -39,6 +39,10 @@
+ 	VkDeviceSize in_place_size = 0;
+ 	VkDeviceSize in_place_reserve = 0;
+ 	bool pushing_in_place = false;
++	// PUNKTFUNK (patch 0019): the most words one sequence's copied packets hold. Twice the
++	// client's ring slot for this geometry (au_capacity in pf-client-video's payload.rs) plus
++	// 1 MiB: an honest sequence is one frame's packets, well below it.
++	uint64_t max_copied_words = 0;
+ 	ImageViewHandle linear_views[3];
+ 	int decoded_blocks = 0;
+ 	int total_blocks_in_sequence = 0;
+@@ -310,6 +314,16 @@
+ 			return false;
+ 		}
+ 
++		// PUNKTFUNK (patch 0019): a copied block that is new to this sequence must fit under
++		// max_copied_words. A block already queued adds nothing; an in-place one copies nothing.
++		if (!pushing_in_place && dequant_offset_buffer_cpu[header->block_index] == UINT32_MAX &&
++		    uint64_t(payload_data_cpu.size()) + header->payload_words > max_copied_words)
++		{
++			LOGE("Copied payload passes %llu words in one sequence.\n",
++			     static_cast<unsigned long long>(max_copied_words));
++			return false;
++		}
++
+ 		if (!decode_packet(header))
+ 			return false;
+ 
+@@ -343,6 +357,9 @@
+ 	dequant_offset_buffer_cpu.resize(block_count_32x32);
+ 
+ 	payload_data_cpu.reserve(1024 * 1024);
++	// PUNKTFUNK (patch 0019): a ring slot is 6 bits a pixel at 4:2:0, 9 at 4:4:4.
++	uint64_t slot = uint64_t(width) * uint64_t(height) * (chroma == ChromaSubsampling::Chroma444 ? 9 : 6) / 8;
++	max_copied_words = (2 * slot + 1024 * 1024) / sizeof(uint32_t);
+ 	return true;
+ }
+ 

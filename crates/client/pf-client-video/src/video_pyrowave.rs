@@ -1338,7 +1338,9 @@ impl PyroWaveDecoder {
     }
 
     /// Decode what the pushes queued. `keep` is the AU the packets lie in, held until its decode
-    /// is done; a frame not decoded clears pyrowave's offsets into it.
+    /// is done. Every exit that records no decode clears pyrowave's queued packets, so an AU that
+    /// is not decoded leaves nothing queued behind it. A decoded partial keeps its packets for
+    /// the next AU of its sequence; vendor patch 0019 caps the copied ones.
     fn submit_parsed(
         &mut self,
         complete: bool,
@@ -1346,10 +1348,8 @@ impl PyroWaveDecoder {
         keep: Option<AuBuf>,
     ) -> Result<Option<PyroWavePlanarFrame>> {
         let skip = |dec: &mut Self| {
-            if keep.is_some() {
-                // SAFETY: `pw_dec` is this decoder's live decoder.
-                unsafe { pw::pyrowave_decoder_clear(dec.pw_dec) };
-            }
+            // SAFETY: `pw_dec` is this decoder's live decoder.
+            unsafe { pw::pyrowave_decoder_clear(dec.pw_dec) };
         };
         if let Some(e) = push_err {
             skip(self);
@@ -1373,11 +1373,15 @@ impl PyroWaveDecoder {
 
         let slot = self.next;
         // Frame N-RING was the slot's last: its command buffer, planes and AU are free after it.
-        self.timeline.wait(self.slot_turn[slot], DECODE_TIMEOUT)?;
+        if let Err(e) = self.timeline.wait(self.slot_turn[slot], DECODE_TIMEOUT) {
+            skip(self);
+            return Err(e);
+        }
         self.inflight[slot] = None;
         self.next = (self.next + 1) % RING;
         let turn = self.turn + 1;
         if let Err(e) = self.record_and_submit(slot, turn) {
+            skip(self);
             // The buffer may still be recording or on the GPU, and the pump keeps this decoder:
             // idle the queue, then reset the buffer so the next frame can begin on it.
             let _guard = self.queue_lock.guard();

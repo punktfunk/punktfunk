@@ -39,6 +39,10 @@ struct Decoder::Impl final : public WaveletBuffers
 	VkDeviceSize in_place_size = 0;
 	VkDeviceSize in_place_reserve = 0;
 	bool pushing_in_place = false;
+	// PUNKTFUNK (patch 0019): the most words one sequence's copied packets hold. Twice the
+	// client's ring slot for this geometry (au_capacity in pf-client-video's payload.rs) plus
+	// 1 MiB: an honest sequence is one frame's packets, well below it.
+	uint64_t max_copied_words = 0;
 	ImageViewHandle linear_views[3];
 	int decoded_blocks = 0;
 	int total_blocks_in_sequence = 0;
@@ -310,6 +314,16 @@ bool Decoder::Impl::push_packet(const void *data_, size_t size)
 			return false;
 		}
 
+		// PUNKTFUNK (patch 0019): a copied block that is new to this sequence must fit under
+		// max_copied_words. A block already queued adds nothing; an in-place one copies nothing.
+		if (!pushing_in_place && dequant_offset_buffer_cpu[header->block_index] == UINT32_MAX &&
+		    uint64_t(payload_data_cpu.size()) + header->payload_words > max_copied_words)
+		{
+			LOGE("Copied payload passes %llu words in one sequence.\n",
+			     static_cast<unsigned long long>(max_copied_words));
+			return false;
+		}
+
 		if (!decode_packet(header))
 			return false;
 
@@ -343,6 +357,9 @@ bool Decoder::Impl::init_block_meta()
 	dequant_offset_buffer_cpu.resize(block_count_32x32);
 
 	payload_data_cpu.reserve(1024 * 1024);
+	// PUNKTFUNK (patch 0019): a ring slot is 6 bits a pixel at 4:2:0, 9 at 4:4:4.
+	uint64_t slot = uint64_t(width) * uint64_t(height) * (chroma == ChromaSubsampling::Chroma444 ? 9 : 6) / 8;
+	max_copied_words = (2 * slot + 1024 * 1024) / sizeof(uint32_t);
 	return true;
 }
 
@@ -1269,10 +1286,15 @@ bool Decoder::push_packet_in_place(const void *data, size_t size)
 		LOGE("In-place packet lies outside the payload memory.\n");
 		return false;
 	}
+	// PUNKTFUNK (patch 0018): the flag drops however the push leaves, a throw included, so a
+	// later copying push is never addressed as in place.
+	struct InPlace
+	{
+		bool &flag;
+		~InPlace() { flag = false; }
+	} in_place{ impl->pushing_in_place };
 	impl->pushing_in_place = true;
-	bool ret = impl->push_packet(data, size);
-	impl->pushing_in_place = false;
-	return ret;
+	return impl->push_packet(data, size);
 }
 
 bool Decoder::decode(Vulkan::CommandBuffer &cmd, const ViewBuffers &views)

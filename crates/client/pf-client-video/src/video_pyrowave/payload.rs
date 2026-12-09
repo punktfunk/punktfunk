@@ -26,7 +26,8 @@ const SLOTS: usize = 8;
 const ROW: usize = 4096;
 
 /// Room for one AU at `width`×`height`: 6 bits a pixel at 4:2:0, 9 at 4:4:4. That is the
-/// host's `pyrowave_bpp` maximum (×1.625 at 4:4:4, `kbps_for`) plus window padding.
+/// host's `pyrowave_bpp` maximum (×1.625 at 4:4:4, `kbps_for`) plus window padding. Vendor
+/// patch 0019 caps the decoder's copied payload at twice this plus 1 MiB: change both together.
 pub(super) fn au_capacity(width: u32, height: u32, chroma444: bool) -> usize {
     let px = width as usize * height as usize;
     let bytes = if chroma444 { px * 9 / 8 } else { px * 3 / 4 };
