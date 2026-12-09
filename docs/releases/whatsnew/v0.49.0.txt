@@ -1,0 +1,6 @@
+• A row of keys above the keyboard: Esc, Ctrl, Alt, the arrows and F1 to F12. Hold one to repeat it.
+• Pairings move to a post-quantum identity on their own, with no new PIN.
+• The library updates by itself when the host's changes.
+• An Android TV switches to the stream's refresh rate when its own mode doesn't fit.
+• Pens: tilt, hover height, pressure and strokes across a fold's hinge come out right.
+• A phone whose decoder can't take its screen's size streams at the largest size it can.

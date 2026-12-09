@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "pf-paths"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "pf-paths-win",
  "tracing",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "pf-paths-win"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "tracing",
  "windows",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "pf-seats"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
@@ -2217,9 +2217,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

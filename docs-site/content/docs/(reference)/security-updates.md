@@ -7,8 +7,8 @@ How long Punktfunk gets security fixes, how they reach you, and who stands behin
 
 ## Support period
 
-Every stable release gets security fixes for at least five years: through December of the fifth
-year after the year it came out.
+Punktfunk gets security fixes for at least five years after a stable release comes out: through
+December of the fifth year after that year.
 
 | Released in | Security fixes until at least |
 |---|---|
