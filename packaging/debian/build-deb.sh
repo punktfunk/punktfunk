@@ -247,7 +247,9 @@ DEPENDS="$SHDEPS, libei1, pipewire, wireplumber, punktfunk-seats (= $VERSION)"
 # don't need them (NVENC comes from the driver) and can --no-install-recommends.
 # punktfunk-web = the management web console (pairing + status) every user needs — a separate
 # .deb; Recommends so `apt install punktfunk-host` pulls it by default, while a
-# headless/encoding-only box can opt out with --no-install-recommends.
+# headless/encoding-only box can opt out with --no-install-recommends. An installed one must come
+# from this release line (Breaks below, canaries included): `ctl console-url` opens nothing for a
+# console that can't answer its check.
 # punktfunk-scripting = the plugin/script runner (host automation on bun). Recommends so it's pulled
 # by default; its postinst enables the systemd --user unit for every user on a first install.
 # punktfunk-gamescope = HDR, the real mode and the cursor in a gamescope session. Recommends because
@@ -270,6 +272,7 @@ Homepage: https://git.unom.io/unom/punktfunk
 Depends: $DEPENDS
 Recommends: $RECOMMENDS
 Suggests: $SUGGESTS
+Breaks: punktfunk-web (<< ${VERSION%%~*}~)
 Description: Low-latency desktop/game streaming host (Moonlight + punktfunk/2)
  punktfunk is a Linux-first, low-latency desktop and game streaming host. It speaks
  the Moonlight/GameStream protocol (pair a stock Moonlight client) and its own native

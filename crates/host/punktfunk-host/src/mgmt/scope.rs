@@ -43,9 +43,11 @@ pub(crate) const SCOPES: &[(&str, &str, Scope)] = &[
     // A device proving its pairing to the box.
     ("POST", "/api/v1/auth/device/challenge", Scope::Box),
     ("POST", "/api/v1/auth/device/token", Scope::Box),
-    // A person proving themselves to their own seat host, reading their own profile there, and
-    // the box asking it whose a session is. Never through a seat's proxy.
-    ("POST", "/api/v1/auth/person/session", Scope::Box),
+    // The console redeeming a person's ticket at their seat host, through the seat proxy with
+    // the box's admin token. The operator redeeming one there widens nothing.
+    ("POST", "/api/v1/auth/person/session", Scope::Host),
+    // A person ending their session on their own seat host, reading their own profile there,
+    // and the box asking it whose a session is. Never through a seat's proxy.
     ("DELETE", "/api/v1/auth/person/session", Scope::Box),
     ("GET", "/api/v1/auth/person/profile", Scope::Box),
     ("GET", "/api/v1/auth/person/profile/avatar", Scope::Box),

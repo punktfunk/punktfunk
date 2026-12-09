@@ -104,8 +104,9 @@ test("the files a person's calls run through hold no admin credential", () => {
 		const text = readFileSync(join(import.meta.dir, "..", file), "utf8");
 		expect(text.match(admin)?.[0], file).toBeUndefined();
 	}
-	// Sign-in alone reads the box with it, once, for the seat host, before the person's cookie
-	// exists. Their name and picture come from their seat host with their own session.
+	// Sign-in alone calls the box with it, before the person's cookie exists: once for the seat
+	// host, once to redeem the ticket through the box's seat proxy. Their name and picture come
+	// from their seat host with their own session.
 	const signIn = readFileSync(
 		join(import.meta.dir, "../routes/_auth/person/index.get.ts"),
 		"utf8",
@@ -113,7 +114,10 @@ test("the files a person's calls run through hold no admin credential", () => {
 	expect(signIn).toContain('from "../../../util/personLookup"');
 	const lookup = readFileSync(join(import.meta.dir, "personLookup.ts"), "utf8");
 	const reads = lookup.match(/mgmtFetch\([^,]+/g) ?? [];
-	expect(reads).toEqual(['mgmtFetch("/api/v1/profiles"']);
+	expect(reads).toEqual([
+		'mgmtFetch("/api/v1/profiles"',
+		"mgmtFetch(seatPath(profile",
+	]);
 	// The route itself never holds the bearer: only the lookup does.
 	const signInImports = [...signIn.matchAll(/from "([^"]+)"/g)].map(
 		(m) => m[1],

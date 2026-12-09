@@ -21,6 +21,7 @@ import {
 	OWNER,
 	PIN,
 	PROFILE,
+	REDEEM,
 	ran,
 	seat,
 	seatCalls,
@@ -42,10 +43,17 @@ beforeEach(() => {
 	seatSays.redeem = "grant";
 	listed.port = 0;
 	boxSays.profiles = null;
+	boxSays.oldBox = false;
 });
 
 const send = (path: string, init: RequestInit & { cookie?: string } = {}) =>
 	handle(local(path, init));
+
+/** Every redemption so far, through the box's seat proxy or straight at a seat host. */
+const redemptions = () =>
+	[...boxCalls, ...seatCalls].filter((c) =>
+		c.path.endsWith("/auth/person/session"),
+	);
 
 /** Opens a person session through the ticket page: the browser's cookies after it. */
 async function signIn(prior = ""): Promise<string> {
@@ -73,13 +81,25 @@ describe("the ticket page", () => {
 		expect(cookies).toMatch(/pf_person=[0-9a-f]{64}/);
 		expect(cookies).toContain("pf_mode=person");
 		expect(cookies).not.toContain(seatSays.token);
-		const redeemed = seatCalls.find(
-			(c) => c.path === "/api/v1/auth/person/session",
-		);
-		expect(redeemed?.authorization).toBeNull();
+		// Through the box's seat proxy, with the admin token the seat host takes it with.
+		const [redeemed, ...more] = redemptions();
+		expect(more).toEqual([]);
+		expect(redeemed?.path).toBe(REDEEM);
+		expect(redeemed?.authorization).toBe(`Bearer ${ADMIN}`);
 		expect(JSON.parse(redeemed?.body ?? "{}").ticket).toMatch(
 			/\.a1b2c3d4e5f6\./,
 		);
+	});
+
+	test("an older box's seat proxy refuses it, and the console redeems at the seat host", async () => {
+		boxSays.oldBox = true;
+		const cookies = await signIn();
+		expect(cookies).toMatch(/pf_person=[0-9a-f]{64}/);
+		const direct = seatCalls.find(
+			(c) => c.path === "/api/v1/auth/person/session",
+		);
+		expect(direct?.authorization).toBeNull();
+		expect(boxCalls.map((c) => c.path)).toContain(REDEEM);
 	});
 
 	const refusedWith = async (path: string, why = "refused", peer?: string) => {
@@ -100,9 +120,9 @@ describe("the ticket page", () => {
 		// Used: the console never relays a ticket twice.
 		const once = ticket();
 		await send(`/_auth/person?ticket=${once}`);
-		const before = seatCalls.length;
+		const before = redemptions().length;
 		await refusedWith(`/_auth/person?ticket=${once}`);
-		expect(seatCalls.length).toBe(before);
+		expect(redemptions().length).toBe(before);
 		// Wrong seat: the seat host refuses a ticket its person token did not sign.
 		seatSays.redeem = 401;
 		await refusedWith(`/_auth/person?ticket=${ticket()}`);
@@ -155,10 +175,10 @@ describe("the ticket page", () => {
 		const body = (await me.json()) as { own: boolean; owner: string | null };
 		expect(body.own).toBe(true);
 		expect(body.owner).toBe("Enrico");
-		const before = seatCalls.length;
+		const before = redemptions().length;
 		await refusedWith(`/_auth/person?ticket=${ticket(OTHER)}`);
 		await refusedWith(`/_auth/person?ticket=${ticket(OWNER)}`);
-		expect(seatCalls.length).toBe(before);
+		expect(redemptions().length).toBe(before);
 	});
 
 	test("the seat host comes from the box, never from the ticket or the request", async () => {
@@ -185,9 +205,7 @@ describe("the ticket page", () => {
 		expect(res.headers.get("location")).toBe("/");
 		expect(decoyHits).toBe(0);
 		expect(boxCalls.map((c) => c.path)).toContain("/api/v1/profiles");
-		expect(
-			seatCalls.some((c) => c.path === "/api/v1/auth/person/session"),
-		).toBe(true);
+		expect(redemptions().map((c) => c.path)).toEqual([REDEEM]);
 		// The profile is the only part of the ticket the console reads.
 		expect(
 			ticketProfile(`1.${"0".repeat(32)}.${PROFILE}.${"c".repeat(64)}`, 1000),
@@ -201,7 +219,8 @@ describe("the ticket page", () => {
 		decoy.stop(true);
 	});
 
-	test("a seat host that presents another certificate never sees the ticket", async () => {
+	test("a seat host that presents another certificate never sees the ticket from an older box's console", async () => {
+		boxSays.oldBox = true;
 		const squatter = Bun.serve({
 			port: 0,
 			hostname: "127.0.0.1",

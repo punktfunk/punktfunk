@@ -335,10 +335,10 @@ setup_webapp() {
     local entry
     entry=$(grep -rl "^Name=$WEBAPP$" "$HOME/.local/share/applications" 2>/dev/null | head -1) || true
     if [[ -n "$entry" ]] && have punktfunk-host; then
-      # `|| echo`: a stopped host makes `ctl console-url` fail, and an EMPTY `--app=` opens a
-      # plain browser window instead of an app window — the bare URL keeps the shape right and
-      # shows the console's own login page.
-      sed -i "s|^Exec=.*|Exec=sh -c 'omarchy-launch-webapp \"\$(punktfunk-host ctl console-url \|\| echo https://127.0.0.1:47992)\"'|" "$entry"
+      # Exit 4 (the console didn't prove it is this host's) opens nothing; ctl shows a
+      # notification. Any other failure opens the bare URL: an EMPTY `--app=` opens a plain
+      # browser window instead of an app window, and the console's own login page shows.
+      sed -i "s|^Exec=.*|Exec=sh -c 'u=\$(punktfunk-host ctl console-url); [ \$? = 4 ] \|\| exec omarchy-launch-webapp \"\${u:-https://127.0.0.1:47992}\"'|" "$entry"
       sed -i "s|^Icon=.*|Icon=$icon|" "$entry"
       grep -q '^Icon=' "$entry" || printf 'Icon=%s\n' "$icon" >> "$entry"
       ok "the console entry opens already logged in, with the Punktfunk mark"
@@ -366,7 +366,7 @@ readonly MENU_END="// <<< punktfunk"
 menu_rows() {
   cat <<'EOF'
   "punktfunk-host": {"icon":"󰒋","label":"Punktfunk Host","aliases":["streaming","hosting"]},
-  "punktfunk-host.console": {"icon":"󰖟","label":"Open web console","description":"Pairing, devices, settings — opens already logged in","action":"sh -c 'omarchy-launch-webapp \"$(punktfunk-host ctl console-url || echo https://127.0.0.1:47992)\"'"},
+  "punktfunk-host.console": {"icon":"󰖟","label":"Open web console","description":"Pairing, devices, settings — opens already logged in","action":"sh -c 'u=$(punktfunk-host ctl console-url); [ $? = 4 ] || exec omarchy-launch-webapp \"${u:-https://127.0.0.1:47992}\"'"},
   "punktfunk-host.dedicated": {"icon":"󰍹","label":"Dedicated display","description":"Stream a virtual display at the client's size","checked":"punktfunk-omarchy mode --status | grep -qx dedicated","action":"punktfunk-omarchy mode dedicated"},
   "punktfunk-host.mirror": {"icon":"󰹑","label":"This screen","description":"Stream the primary monitor on this box","checked":"punktfunk-omarchy mode --status | grep -qx mirror","action":"punktfunk-omarchy mode mirror"},
   "punktfunk-host.pair": {"icon":"󰐕","label":"Pair a device","description":"Open a pairing window and show the PIN","action":"omarchy-launch-or-focus-tui \"bash -c 'punktfunk-host ctl pair arm; echo; read -n1 -r -p \\\"Press any key…\\\"'\""},

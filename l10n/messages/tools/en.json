@@ -444,6 +444,7 @@
 	"tray_toast_client_connected": "Device connected",
 	"tray_toast_streaming_mode": "Streaming {width}×{height} @ {fps} fps",
 	"tray_toast_streaming": "A device is streaming from this host",
+	"tray_console_unverified": "Punktfunk didn't open — this computer couldn't confirm the page was its own. Try again in a moment, or restart this computer if it keeps happening.",
 	"tray_stop_host": "Stop host",
 	"tray_open_logs": "Open logs folder",
 	"tray_stop_and_exit": "Stop host and exit tray",

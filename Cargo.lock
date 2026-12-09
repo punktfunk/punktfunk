@@ -4699,6 +4699,7 @@ dependencies = [
  "pf-gpu",
  "pf-host-config",
  "pf-inject",
+ "pf-l10n",
  "pf-paths",
  "pf-paths-win",
  "pf-portal",

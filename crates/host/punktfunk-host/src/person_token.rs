@@ -51,6 +51,18 @@ pub(crate) fn admits(caller: &PipeCaller, seat_sid: &str, seat_session: u32) -> 
         && !caller.app_container
 }
 
+/// A Windows seat host's pipe answer: the ticket line, then one hex SHA-256 line per
+/// certificate the console may present. `None` when a certificate line is not 64 hex.
+#[cfg(any(windows, test))]
+pub(crate) fn parse_answer(answer: &str) -> Option<(&str, Vec<[u8; 32]>)> {
+    let mut lines = answer.lines().map(str::trim).filter(|l| !l.is_empty());
+    let ticket = lines.next().unwrap_or("");
+    let pins = lines
+        .map(punktfunk_core::fp::parse_hex32)
+        .collect::<Option<_>>()?;
+    Some((ticket, pins))
+}
+
 /// A fresh token in `dir`'s [`FILE`], replacing what was there. `Err` says why the person lane
 /// stays closed: `dir` is not this account's alone, or the file did not come out `0600` and ours.
 #[cfg(unix)]
@@ -314,5 +326,18 @@ mod tests {
         for caller in refused {
             assert!(!admits(&caller, SEAT, 3), "{caller:?}");
         }
+    }
+
+    /// The pipe's answer is a ticket line and a line per certificate; one bad line refuses all.
+    #[test]
+    fn a_pipe_answer_carries_the_ticket_and_the_console_s_pins() {
+        let ticket = sign(TOKEN, 1_000, NONCE, "a1b2c3d4e5f6");
+        let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+        let answer = format!("{ticket}\n{a}\n{b}\n");
+        let (got, pins) = parse_answer(&answer).unwrap();
+        assert_eq!((got, pins), (ticket.as_str(), vec![[0xab; 32], [0xcd; 32]]));
+        let (_, none) = parse_answer(&format!("{ticket}\n")).unwrap();
+        assert!(none.is_empty(), "an older seat host names none");
+        assert!(parse_answer(&format!("{ticket}\n{a}\nzz\n")).is_none());
     }
 }

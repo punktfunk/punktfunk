@@ -354,6 +354,11 @@ pub const PERSON_TOKEN: &str = "person-token";
 /// The seat supervisor's pad broker: a seat host asks here for the pads it cannot make itself.
 pub const PADS_SOCKET: &str = "/run/punktfunk/pads.sock";
 
+/// The SHA-256 of each certificate the door's console may present, one hex line each. The
+/// supervisor writes it, root's and `0644`, so `ctl console-url` in a seat checks the console
+/// without reading the door's files.
+pub const CONSOLE_PINS: &str = "/run/punktfunk/console-pins";
+
 /// The supervisor's uinput proxy for `account`, a CUSE device under `/dev`; the seat's unit
 /// binds it over `/dev/uinput`. Sysfs names it with `!` for each `/`.
 pub fn uinput_devname(account: &str) -> String {

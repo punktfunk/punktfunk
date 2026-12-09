@@ -346,6 +346,7 @@
 	"tray_toast_client_connected": "Windows notification title when a stream starts and the client has no name.",
 	"tray_toast_streaming_mode": "Windows notification body. {width}, {height}, {fps}: numbers.",
 	"tray_toast_streaming": "Windows notification body when the size is unknown.",
+	"tray_console_unverified": "Desktop notification (Windows and Linux) when the console button opened nothing: the page at the console's address did not prove it belongs to this computer, so no browser was opened.",
 	"tray_stop_host": "Windows tray menu item: stop the host service (asks for administrator rights).",
 	"tray_open_logs": "Windows tray menu item: open the host's log folder.",
 	"tray_stop_and_exit": "Windows tray menu item while the host runs: stop it, then close the tray.",

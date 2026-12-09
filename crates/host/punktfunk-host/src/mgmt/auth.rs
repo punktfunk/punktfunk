@@ -241,9 +241,10 @@ pub(crate) async fn require_auth(
     ) {
         return forward(req, next, AuthLane::Public).await;
     }
-    // A person opening or ending their session on their own seat host: the ticket or the
-    // session token in the request is the proof, from loopback as every bearer.
-    if req.uri().path() == "/api/v1/auth/person/session" {
+    // A person ending their session on their own seat host: the session token is the proof,
+    // from loopback as every bearer. Opening one takes the admin bearer below, so only the box
+    // that holds this host's token redeems a ticket here.
+    if req.uri().path() == "/api/v1/auth/person/session" && req.method() == Method::DELETE {
         if !from_loopback {
             return api_error(
                 StatusCode::UNAUTHORIZED,

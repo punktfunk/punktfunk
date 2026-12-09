@@ -1,7 +1,8 @@
 // GET /_auth/person?ticket=… — the page `ctl console-url` writes inside a seat opens this. The
 // profile's seat host, found from the box and never from the ticket or the browser, redeems the
-// ticket; its session token stays here. Any refusal lands on one plain sentence and opens
-// nothing.
+// ticket through the box's seat proxy, which holds that host's admin token; a box too old to
+// carry it (403 `seat_part_is_box`) gets the direct call. The session token stays here. Any
+// refusal lands on one plain sentence and opens nothing.
 import { defineEventHandler, getQuery, sendRedirect } from "h3";
 import { peerAddress } from "../../../util/auth";
 import {
@@ -11,7 +12,7 @@ import {
 	seatFetch,
 	ticketProfile,
 } from "../../../util/person";
-import { lookupSeat } from "../../../util/personLookup";
+import { lookupSeat, redeemAtSeat } from "../../../util/personLookup";
 
 interface Grant {
 	token?: unknown;
@@ -29,14 +30,22 @@ export default defineEventHandler(async (event) => {
 	const found = await lookupSeat(profile);
 	if (!found) return refuse("refused");
 
+	const signal = AbortSignal.timeout(10_000);
 	let res: Response;
 	try {
-		res = await seatFetch(found.seat, null, "/api/v1/auth/person/session", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ ticket }),
-			signal: AbortSignal.timeout(10_000),
-		});
+		res = await redeemAtSeat(profile, ticket, signal);
+		if (res.status === 403) {
+			const refusal = (await res.json().catch(() => null)) as {
+				code?: unknown;
+			} | null;
+			if (refusal?.code === "seat_part_is_box")
+				res = await seatFetch(found.seat, null, "/api/v1/auth/person/session", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ ticket }),
+					signal,
+				});
+		}
 	} catch {
 		return refuse("refused");
 	}

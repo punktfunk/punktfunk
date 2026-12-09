@@ -25,7 +25,8 @@ below subscribes to `stable`; swap `stable` → `canary` for the latest main bui
 The same workflow also publishes **`punktfunk-web`** (the browser management console — pairing +
 status) and **`punktfunk-client`** (the native GTK4/libadwaita Linux client). `punktfunk-host` **Recommends**
 `punktfunk-web`, so a default `apt install punktfunk-host` pulls the console too (alongside the
-udev/sysctl bits) unless you've disabled weak deps; `punktfunk-client` is independent — install it
+udev/sysctl bits) unless you've disabled weak deps. An installed `punktfunk-web` must come from the
+host's release line, so upgrade the two together. `punktfunk-client` is independent — install it
 on the box you stream *to*. (`punktfunk-probe` is the headless reference/test tool, not packaged
 here.) `punktfunk-web` and `punktfunk-scripting` both depend on **`punktfunk-bun`**, the one pinned
 bun they run on, at `/usr/lib/punktfunk-bun/bun`, never on PATH.

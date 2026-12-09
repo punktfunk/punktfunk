@@ -136,13 +136,13 @@ Item {
     })
   }
 
-  // The console opens at a one-shot login page under $XDG_RUNTIME_DIR, so it lands already logged
-  // in with no bearer URL in argv. Shell indirection because the ticket must be minted at CLICK
-  // time — one minted at widget load would be long expired. `|| echo`: a stopped host fails `ctl
-  // console-url`, and an EMPTY --app= opens a plain browser window.
+  // The console opens at a one-shot login page under $XDG_RUNTIME_DIR, minted at click time, with
+  // no bearer URL in argv. Exit 4 (the console didn't prove it is this host's) opens nothing, and
+  // ctl shows a notification. Any other failure opens the bare URL: an EMPTY --app= would open a
+  // plain browser window.
   function openConsole() {
     detached(["sh", "-c",
-              "exec omarchy-launch-webapp \"$(punktfunk-host ctl console-url || echo https://127.0.0.1:47992)\""])
+              "u=$(punktfunk-host ctl console-url); [ $? = 4 ] || exec omarchy-launch-webapp \"${u:-https://127.0.0.1:47992}\""])
   }
 
   Component {

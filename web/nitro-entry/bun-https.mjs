@@ -49,6 +49,9 @@ const ws = import.meta._websocket
 // Any inbound copy is deleted first, so a client cannot forge it.
 // Read back by `peerAddress()` in server/util/auth.ts — keep the two names in sync.
 const PEER_IP_HEADER = "x-pf-peer-ip";
+// The peer's port, stamped the same way. `/_auth/peer` (server/routes/_auth/peer.get.ts) echoes
+// it, so `ctl console-url` can tell its own connection from a relay's.
+const PEER_PORT_HEADER = "x-pf-peer-port";
 
 // PLUGIN ORIGIN — which listener a request arrived on, stamped the same unforgeable way.
 //
@@ -134,6 +137,11 @@ process.env.PUNKTFUNK_UI_BIND_ACTIVE = bind;
 /** The shared `Bun.serve` options both listeners use — only the port and the stamped lane differ. */
 const listenerOptions = (lane) => ({
 	host: bind,
+	// The console's address and port are this process's alone: Bun binds them exclusively
+	// (`SO_EXCLUSIVEADDRUSE` on Windows), so no other account listens there. A loopback console
+	// leaves the port free on other addresses, which never take a loopback connection. Said here
+	// so that holds whatever Bun's default becomes.
+	reusePort: false,
 	// Bun defaults this to 10 s, which is SHORTER than the host's 15 s SSE keep-alive comment — so a
 	// proxied `/api/v1/events` stream (or any other quiet long-lived response) gets cut by us and
 	// reconnects on a loop. 120 s is comfortably above any keep-alive we forward; still overridable.
@@ -154,7 +162,8 @@ const listenerOptions = (lane) => ({
 	websocket: import.meta._websocket ? ws.websocket : undefined,
 	async fetch(req, server) {
 		// Before the body is buffered or a socket upgraded: an internet peer gets nothing to hold.
-		const peer = server.requestIP(req)?.address;
+		const socket = server.requestIP(req);
+		const peer = socket?.address;
 		if (!(await isLocalPeer(peer))) {
 			return new Response(
 				"This console only answers on its own network. Connect from that network or over a VPN.\n",
@@ -172,8 +181,10 @@ const listenerOptions = (lane) => ({
 		// Strip any client-supplied value BEFORE stamping the real one (see PEER_IP_HEADER).
 		const headers = new Headers(req.headers);
 		headers.delete(PEER_IP_HEADER);
+		headers.delete(PEER_PORT_HEADER);
 		headers.delete(LISTENER_HEADER);
 		headers.set(PEER_IP_HEADER, peer);
+		if (socket?.port) headers.set(PEER_PORT_HEADER, String(socket.port));
 		headers.set(LISTENER_HEADER, lane);
 		return nitroApp.localFetch(url.pathname + url.search, {
 			host: url.hostname,

@@ -25,7 +25,8 @@ fn on_both_seats(name: &str) -> String {
     made
 }
 
-/// A person session on `app`, opened from a ticket its person token signed.
+/// A person session on `app`, opened from a ticket its person token signed, with the admin
+/// token the box's seat proxy redeems it with.
 async fn person_session(app: &Router) -> String {
     let now = crate::clock::unix_secs_u64();
     let ticket = crate::person_token::sign(TOKEN, now, &"0".repeat(32), MINE);
@@ -34,7 +35,11 @@ async fn person_session(app: &Router) -> String {
         "/api/v1/auth/person/session",
         json!({ "ticket": ticket }),
     );
-    let resp = app.clone().oneshot(open).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(with_bearer(open, "test-secret"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let grant: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

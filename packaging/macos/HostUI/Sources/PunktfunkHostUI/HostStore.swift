@@ -70,11 +70,12 @@ public final class HostStore {
     @ObservationIgnored private var consoleMisses = 0
     @ObservationIgnored private var edge = ConnectEdge()
     @ObservationIgnored private var updateCheckedAt: Date?
-    @ObservationIgnored private let console = ConsoleProbe()
+    @ObservationIgnored private let console: ConsoleProbe
 
     public init(context: HostContext, live: Bool) {
         self.context = context
         api = live ? HostAPI(files: HostFiles(dir: context.configDir)) : nil
+        console = ConsoleProbe(files: HostFiles(dir: context.configDir))
         if live {
             grants = Permissions.read()
             login = LoginItem.state()
@@ -203,12 +204,23 @@ public final class HostStore {
         }
     }
 
-    /// Signed in, through the host's `ctl console-url --open`.
+    /// Signed in, through the host's `ctl console-url --open`. When ctl finds no console (exit 3)
+    /// or one that isn't this host's (exit 4), it opens nothing and the panel shows the console
+    /// as down until the next probe finds it.
     func openConsole() {
         guard let exe = context.hostExecutable else { return }
         let ctl = Process()
         ctl.executableURL = exe
         ctl.arguments = ["ctl", "console-url", "--open"]
+        ctl.terminationHandler = { [weak self] done in
+            guard [3, 4].contains(done.terminationStatus) else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.consoleMisses = 2
+                self.consoleUp = false
+                self.onChange?()
+            }
+        }
         do {
             try ctl.run()
         } catch {

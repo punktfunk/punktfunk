@@ -77,12 +77,14 @@ a seat host lists with a `seat` already is one a host relayed there, and is neve
 
 ## The console handoff, idling and updates
 
-The door's console also accepts a console handoff signed with the owner's host's token, the one
-the owner's own `ctl console-url` holds: the door keeps it in `owner-handoff-key` in its own
-directory, level with the owner's row, and never a contract seat's, whose user can read their
-own. The owner's row never stops for being idle: it runs the plugins and keeps the library. A
-seat host whose binary an update replaced restarts once nobody plays on it, and its runner
-starts the new one.
+The door's console also accepts a console handoff signed with the owner's host's token, the one the
+owner's own `ctl console-url` holds: the door keeps it in `owner-handoff-key` in its own directory,
+level with the owner's row, and never a contract seat's, whose user can read their own. A seat's
+`ctl console-url` can't read the door's certificates, so the supervisor writes their SHA-256, one
+hex line each, to `/run/punktfunk/console-pins` (root's, `0644`), and the seat checks the console
+against those. The owner's row never stops for being idle: it runs the plugins and keeps the
+library. A seat host whose binary an update replaced restarts once nobody plays on it, and its
+runner starts the new one.
 
 ## Display settings and hooks
 
