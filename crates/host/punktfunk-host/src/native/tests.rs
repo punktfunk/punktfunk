@@ -86,7 +86,9 @@ fn a_second_session_on_a_profile_gets_planes_of_its_own() {
 /// The accept loop's address-validation gate. A first contact is unvalidated; a Retry turns
 /// it into a second, validated arrival, and the client completes anyway. Pins the quinn
 /// behaviour the gate rests on — a release that validated first contact would leave the
-/// branch dead, and one that refused a legal retry would drop every new client.
+/// branch dead, and one that refused a legal retry would drop every new client. The accept
+/// runs as `serve`'s does, through `Turns::off_workers`: quinn's driver starts from a blocking
+/// thread.
 #[test]
 fn an_unvalidated_first_contact_is_retried_then_accepted() {
     use punktfunk_core::quic::endpoint;
@@ -110,7 +112,11 @@ fn an_unvalidated_first_contact_is_retried_then_accepted() {
                     );
                     continue;
                 }
-                let conn = incoming.await.expect("host side of the retried handshake");
+                let conn = accept::Turns::default()
+                    .off_workers(incoming)
+                    .await
+                    .expect("the accept ran")
+                    .expect("host side of the retried handshake");
                 // Hold the endpoint: dropping it would close the connection under the client.
                 return (arrivals, server, conn);
             }
@@ -137,6 +143,98 @@ fn an_unvalidated_first_contact_is_retried_then_accepted() {
         );
         drop(client_conn);
     });
+}
+
+/// A stand-in accept that reports the thread of each step, then waits for its answer.
+struct Reporting {
+    steps: tokio::sync::mpsc::UnboundedSender<std::thread::ThreadId>,
+    answer: tokio::sync::oneshot::Receiver<u32>,
+}
+
+impl std::future::IntoFuture for Reporting {
+    type Output = u32;
+    type IntoFuture = futures_util::future::BoxFuture<'static, u32>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let _ = self.steps.send(std::thread::current().id());
+        Box::pin(async move {
+            // Before the first await, so only the first poll reports.
+            let _ = self.steps.send(std::thread::current().id());
+            self.answer.await.unwrap_or_default()
+        })
+    }
+}
+
+/// quinn's accept is `into_future` and a WebTransport accept is the first poll: both run on the
+/// blocking pool, never on the thread that awaits. A later poll with the awaiting task's waker
+/// finishes the accept.
+#[tokio::test]
+async fn the_accept_runs_off_the_awaiting_thread() {
+    let (steps, mut ran_on) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, waiting) = tokio::sync::oneshot::channel();
+    let accept = accept::Turns::default().off_workers(Reporting {
+        steps,
+        answer: waiting,
+    });
+    let here = std::thread::current().id();
+    let check = async {
+        for step in ["into_future", "the first poll"] {
+            let on = ran_on.recv().await.expect("the step reports");
+            assert_ne!(on, here, "{step} ran on the awaiting thread");
+        }
+        answer.send(7).unwrap();
+    };
+    let both = async { tokio::join!(accept, check) };
+    let (out, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("the accept finishes");
+    assert_eq!(out.unwrap(), 7);
+}
+
+/// A stand-in accept whose `into_future` reports its name, then holds its thread until `go`.
+struct Holding {
+    name: u8,
+    started: tokio::sync::mpsc::UnboundedSender<u8>,
+    go: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+impl std::future::IntoFuture for Holding {
+    type Output = u8;
+    type IntoFuture = std::future::Ready<u8>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        let _ = self.started.send(self.name);
+        if let Some(go) = self.go {
+            let _ = go.recv();
+        }
+        std::future::ready(self.name)
+    }
+}
+
+/// A plane runs one accept at a time: the next starts only once the one ahead has run, though
+/// each runs in a task of its own.
+#[tokio::test]
+async fn a_plane_runs_one_accept_at_a_time() {
+    let turns = accept::Turns::default();
+    let (started, mut names) = tokio::sync::mpsc::unbounded_channel();
+    let (go, hold) = std::sync::mpsc::channel();
+    let first = tokio::spawn(turns.off_workers(Holding {
+        name: 1,
+        started: started.clone(),
+        go: Some(hold),
+    }));
+    assert_eq!(names.recv().await, Some(1));
+    let second = tokio::spawn(turns.off_workers(Holding {
+        name: 2,
+        started,
+        go: None,
+    }));
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), names.recv()).await;
+    assert!(early.is_err(), "the second accept ran beside the first");
+    go.send(()).unwrap();
+    assert_eq!(names.recv().await, Some(2));
+    assert_eq!(first.await.unwrap().unwrap(), 1);
+    assert_eq!(second.await.unwrap().unwrap(), 2);
 }
 
 /// The pipeline raises a pin miss under two layers of `.context`, so the close

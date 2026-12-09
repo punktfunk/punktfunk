@@ -852,8 +852,8 @@ PUNKTFUNK1-HOST OPTIONS:
                                  sources (default: 30)
     --frames <N>                 per-session frame count, synthetic source (default: 300)
     --max-sessions <N>           exit after N sessions; 0 = serve forever (default: 0)
-    --max-concurrent <N>         stream at most N sessions at once (NVENC bound); overflow waits
-                                 in the accept queue; 0 = unlimited (default: 4)
+    --max-concurrent <N>         stream at most N sessions at once (NVENC bound); an admitted
+                                 session past it waits for a slot; 0 = unlimited (default: 4)
     --allow-tofu                 also accept UNPAIRED clients (trust-on-first-use) and advertise
                                  pair=optional. Default: pairing REQUIRED — the host rejects
                                  unpaired clients and logs a 4-digit pairing PIN at startup;

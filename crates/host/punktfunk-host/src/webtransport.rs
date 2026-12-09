@@ -271,11 +271,13 @@ fn mint(port: u16, sans: &[String], attesters: &Attesters) -> Result<(Identity, 
 /// start, so a host that never runs the plane holds none.
 ///
 /// `sem` is the native plane's session pool. A browser takes a slot from it like any client, so
-/// `max_concurrent` means what it says whichever carrier the sessions arrive on.
+/// `max_concurrent` means what it says whichever carrier the sessions arrive on. `unadmitted`
+/// outlives each rotation's accept loop.
 pub(crate) async fn serve(
     plane: Plane,
     host: crate::native::SessionHost,
     sem: Arc<tokio::sync::Semaphore>,
+    unadmitted: Arc<Unadmitted>,
 ) -> Result<()> {
     let port = plane.bind.port();
     let (browser_cert, browser_key) = crate::identity::browser_key().context("the browser key")?;
@@ -329,7 +331,7 @@ pub(crate) async fn serve(
         });
         // Accept until the certificate is due for replacement, then fall out and re-mint.
         tokio::select! {
-            _ = accept_loop(endpoint, serving, sem.clone()) => {}
+            _ = accept_loop(endpoint, serving, sem.clone(), unadmitted.clone()) => {}
             () = tokio::time::sleep(ROTATE_AFTER) => {
                 tracing::info!("WebTransport certificate due for rotation");
             }
@@ -338,16 +340,18 @@ pub(crate) async fn serve(
 }
 
 /// The plane for the life of the process, or on a seat host as the box says ([`follow_box`]).
+/// Its [`Unadmitted`] pool lasts as long.
 pub(crate) async fn run(
     plane: Plane,
     host: crate::native::SessionHost,
     sem: Arc<tokio::sync::Semaphore>,
 ) {
+    let unadmitted = Arc::new(Unadmitted::default());
     if pf_paths::seat::role().is_seat_host() {
-        return follow_box(plane, host, sem).await;
+        return follow_box(plane, host, sem, unadmitted).await;
     }
     let bind = plane.bind;
-    if let Err(e) = serve(plane, host, sem).await {
+    if let Err(e) = serve(plane, host, sem, unadmitted).await {
         tracing::error!(%bind, error = %e, "WebTransport plane stopped");
     }
 }
@@ -366,6 +370,7 @@ async fn follow_box(
     base: Plane,
     host: crate::native::SessionHost,
     sem: Arc<tokio::sync::Semaphore>,
+    unadmitted: Arc<Unadmitted>,
 ) {
     let mut up: Option<(Vec<String>, tokio::task::JoinHandle<()>)> = None;
     let mut retry_at = tokio::time::Instant::now();
@@ -402,8 +407,9 @@ async fn follow_box(
             ..base.clone()
         };
         let (host, sem, bind) = (host.clone(), sem.clone(), plane.bind);
+        let unadmitted = unadmitted.clone();
         let task = tokio::spawn(async move {
-            if let Err(e) = serve(plane, host, sem).await {
+            if let Err(e) = serve(plane, host, sem, unadmitted).await {
                 tracing::warn!(%bind, error = %e, "seat browser plane did not bind");
             }
         });
@@ -442,54 +448,125 @@ const UNADMITTED_PER_ADDR: usize = 8;
 /// Sessions the plane holds before admission, from every address together.
 const UNADMITTED_TOTAL: usize = 64;
 
-/// Sessions accepted and not admitted yet, by peer address. A slot is held from accept until the
-/// session is admitted, the console decides its knock, or it ends.
+/// The plane's sessions before admission: the turns their accepts take, and their slots by
+/// source. A slot is held from accept until the session is admitted, the console decides its
+/// knock, it ends, or a full plane evicts it. The plane owns one for its whole life, across
+/// certificate rotations and a seat's rebinds.
 #[derive(Default)]
-struct Unadmitted(std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>);
+pub(crate) struct Unadmitted {
+    slots: std::sync::Mutex<Slots>,
+    turns: crate::native::accept::Turns,
+}
+
+/// Each source's waiting sessions, oldest first, with the sender that tells one it was evicted.
+#[derive(Default)]
+struct Slots {
+    next: u64,
+    by_source: std::collections::HashMap<
+        std::net::IpAddr,
+        std::collections::VecDeque<(u64, tokio::sync::oneshot::Sender<()>)>,
+    >,
+}
 
 /// One session's place in [`Unadmitted`], given back when dropped.
 pub(crate) struct UnadmittedSlot {
     pool: Arc<Unadmitted>,
     ip: std::net::IpAddr,
+    seq: u64,
 }
 
 impl Unadmitted {
-    /// A slot for a session from `ip`, or `None` when that source or the plane is full. A
+    /// A slot for a session from `ip`, with the receiver that reads `Ok` if a full plane evicts
+    /// it later. `None` when that source holds [`UNADMITTED_PER_ADDR`], or the plane is full and
+    /// no source holds two more than this one. Else a full plane evicts the oldest session of
+    /// the source holding the most; among equals, the one whose oldest session is newest. A
     /// public IPv6 peer's source is its /64.
-    fn take(self: &Arc<Self>, ip: std::net::IpAddr) -> Option<UnadmittedSlot> {
+    fn take(
+        self: &Arc<Self>,
+        ip: std::net::IpAddr,
+    ) -> Option<(UnadmittedSlot, tokio::sync::oneshot::Receiver<()>)> {
         let ip = punktfunk_core::provenance::limit_key(ip);
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let mine = held.get(&ip).copied().unwrap_or(0);
-        if mine >= UNADMITTED_PER_ADDR || held.values().sum::<usize>() >= UNADMITTED_TOTAL {
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let mine = slots.by_source.get(&ip).map_or(0, |q| q.len());
+        if mine >= UNADMITTED_PER_ADDR {
             return None;
         }
-        held.insert(ip, mine + 1);
-        Some(UnadmittedSlot {
+        if slots.by_source.values().map(|q| q.len()).sum::<usize>() >= UNADMITTED_TOTAL {
+            let (busiest, held) = slots
+                .by_source
+                .iter()
+                .map(|(ip, q)| (*ip, q.len(), q.front().map(|(seq, _)| *seq)))
+                .max_by_key(|&(_, len, head)| (len, head))
+                .map(|(ip, len, _)| (ip, len))?;
+            if mine + 1 >= held {
+                return None;
+            }
+            let queue = slots.by_source.get_mut(&busiest)?;
+            if let Some((_, evicted)) = queue.pop_front() {
+                let _ = evicted.send(());
+            }
+        }
+        let seq = slots.next;
+        slots.next += 1;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slots.by_source.entry(ip).or_default().push_back((seq, tx));
+        let slot = UnadmittedSlot {
             pool: self.clone(),
             ip,
-        })
+            seq,
+        };
+        Some((slot, rx))
+    }
+
+    /// Sessions waiting for admission, from every source.
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        let slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        slots.by_source.values().map(|q| q.len()).sum()
+    }
+}
+
+impl UnadmittedSlot {
+    /// Give the slot back at admission. `false` when a full plane evicted this session first.
+    pub(crate) fn admit(self) -> bool {
+        self.release()
+    }
+
+    /// Take this session out of the pool, under the lock eviction takes. `false` if it was gone.
+    fn release(&self) -> bool {
+        let mut slots = self.pool.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(queue) = slots.by_source.get_mut(&self.ip) else {
+            return false;
+        };
+        let Some(at) = queue.iter().position(|(seq, _)| *seq == self.seq) else {
+            return false;
+        };
+        queue.remove(at);
+        if queue.is_empty() {
+            slots.by_source.remove(&self.ip);
+        }
+        true
     }
 }
 
 impl Drop for UnadmittedSlot {
     fn drop(&mut self) {
-        let mut held = self.pool.0.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(n) = held.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                held.remove(&self.ip);
-            }
-        }
+        self.release();
     }
 }
 
+/// Accept browsers until the endpoint closes. A first contact is answered with Retry here. A
+/// validated one takes an unadmitted slot and runs in a task of its own, its accept in the
+/// plane's turns.
 async fn accept_loop(
     endpoint: &Endpoint<wtransport::endpoint::endpoint_side::Server>,
     serving: Arc<Serving>,
     sem: Arc<tokio::sync::Semaphore>,
+    unadmitted: Arc<Unadmitted>,
 ) {
-    let unadmitted = Arc::new(Unadmitted::default());
     loop {
+        // Arrivals can be ready back to back. This lets the worker's other tasks run between.
+        tokio::task::consume_budget().await;
         let incoming = endpoint.accept().await;
         // As on the native plane: a source that has not shown it receives at its address gets a
         // Retry, not a task, so a spoofed-source flood cannot make this host amplify.
@@ -497,16 +574,22 @@ async fn accept_loop(
             incoming.retry();
             continue;
         }
-        let Some(slot) = unadmitted.take(incoming.remote_address().ip()) else {
+        let Some((slot, evicted)) = unadmitted.take(incoming.remote_address().ip()) else {
             tracing::debug!(peer = %incoming.remote_address(), "WebTransport session refused: too many not admitted yet");
             incoming.refuse();
             continue;
         };
+        let accept = unadmitted.turns.off_workers(incoming);
         let serving = serving.clone();
         let sem = sem.clone();
         tokio::spawn(async move {
-            if let Err(e) = session(incoming, &serving, sem, slot).await {
-                tracing::debug!(error = %e, "WebTransport session ended");
+            // Admission drops the sender, which turns the first branch off.
+            tokio::select! {
+                biased;
+                Ok(()) = evicted => tracing::debug!("WebTransport session evicted: the plane is full"),
+                ended = session(accept, &serving, sem, slot) => if let Err(e) = ended {
+                    tracing::debug!(error = %e, "WebTransport session ended");
+                },
             }
         });
     }
@@ -587,20 +670,24 @@ pub fn is_confined(require_pairing: bool, origins: &[String]) -> bool {
     require_pairing || !origins.is_empty()
 }
 
-/// One browser session: check the origin, then hand the connection to [`session::run`], which
-/// takes the session slot. `unadmitted` is held until then; the session request and its answer
-/// share one [`session::HANDSHAKE_TIMEOUT`]. A debug build keeps Phase 1's `/echo` for the
-/// measurement pages.
+/// One browser session, from an accept that ran in the plane's turns: check the origin, then
+/// hand the connection to [`session::run`], which takes the session slot. `unadmitted` is held
+/// until admission; the accept, the session request and its answer share one
+/// [`session::HANDSHAKE_TIMEOUT`]. A debug build keeps Phase 1's `/echo` for the measurement
+/// pages.
 async fn session(
-    incoming: wtransport::endpoint::IncomingSession,
+    accept: crate::native::accept::QuicAccept<
+        Result<wtransport::endpoint::SessionRequest, wtransport::error::ConnectionError>,
+    >,
     serving: &Arc<Serving>,
     sem: Arc<tokio::sync::Semaphore>,
     unadmitted: UnadmittedSlot,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + session::HANDSHAKE_TIMEOUT;
-    let request = tokio::time::timeout_at(deadline, incoming)
+    let request = tokio::time::timeout_at(deadline, accept)
         .await
         .context("session request: handshake timeout")?
+        .context("run the QUIC accept")?
         .context("await session request")?;
     // The peer picks `:path` and nothing upstream value-checks it, so control characters would
     // reach the log ring verbatim and let an unauthenticated peer forge log lines.
@@ -650,7 +737,9 @@ async fn session(
     // The management API for a page that cannot `fetch` the host: no streaming slot, no
     // handshake clock, its own caps (`mgmt`). Every request keeps the page server's relay mark.
     if path == "/mgmt" {
-        drop(unadmitted);
+        if !unadmitted.admit() {
+            return Ok(());
+        }
         return mgmt::serve(connection, serving, relay).await;
     }
 
@@ -905,6 +994,54 @@ mod tests {
             .collect::<Option<_>>()
             .expect("under the total cap");
         assert!(pool.take(other).is_none(), "the plane is full");
+    }
+
+    /// A full plane gives a newcomer the oldest slot of the source holding the most, when that
+    /// source holds at least two more. Among equals, the source whose oldest session is newest
+    /// loses it. An admitted session is out of reach.
+    #[test]
+    fn a_full_plane_evicts_the_oldest_of_the_busiest_source() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let pool = Arc::new(Unadmitted::default());
+        let source = |i: u8| -> std::net::IpAddr { std::net::Ipv4Addr::new(10, 0, 0, i).into() };
+        // Filled in order, so the sources' oldest sessions are 0, 8, …, 56.
+        let mut held: Vec<Vec<_>> = (0..8)
+            .map(|i| {
+                (0..UNADMITTED_PER_ADDR)
+                    .map(|_| pool.take(source(i)).expect("under the caps"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(pool.held(), UNADMITTED_TOTAL);
+
+        let _newcomer = pool.take(source(100)).expect("a newcomer evicts");
+        assert_eq!(pool.held(), UNADMITTED_TOTAL);
+        let (slot, mut evicted) = held[7].remove(0);
+        assert_eq!(
+            evicted.try_recv(),
+            Ok(()),
+            "source 7 filled last, so it loses the tie"
+        );
+        assert!(!slot.admit(), "an evicted session is not admitted");
+        assert!(
+            pool.take(source(7)).is_none(),
+            "seven against eight evicts nobody"
+        );
+
+        let (slot, mut told) = held[6].remove(0);
+        assert!(slot.admit());
+        assert_eq!(told.try_recv(), Err(TryRecvError::Closed));
+        let _second = pool.take(source(101)).expect("a slot given back is free");
+        let _third = pool.take(source(102)).expect("a newcomer evicts");
+        assert_eq!(
+            held[5][0].1.try_recv(),
+            Ok(()),
+            "of the sources holding eight, source 5's oldest session is newest"
+        );
+        for (_, rx) in held[6..].iter_mut().flatten() {
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        }
+        assert_eq!(pool.held(), UNADMITTED_TOTAL);
     }
 
     /// A browser's session comes up under the plane's limits, on the minted P-384 certificate

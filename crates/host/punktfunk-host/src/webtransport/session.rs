@@ -64,7 +64,8 @@ fn rejected(reason: RejectReason) -> anyhow::Error {
 /// device signature holds none. An unpaired device takes one only on approval. A full host
 /// waits here with the session accepted; the plane's keep-alive holds the path meanwhile.
 /// `via` can make its knock and pairing strict. `unadmitted` is given back once admission
-/// returns, or for a knock once the console decides it.
+/// returns, or for a knock once the console decides it. A session a full plane evicted first
+/// ends there.
 pub(crate) async fn run(
     conn: Connection,
     serving: Arc<Serving>,
@@ -99,7 +100,10 @@ pub(crate) async fn run(
         .await?
         .map_err(rejected)?;
     }
-    drop(unadmitted);
+    anyhow::ensure!(
+        unadmitted.admit(),
+        "closed before admission: the plane is full"
+    );
     let permit = crate::native::slot_while_connected(&link, &sem).await?;
     let plane = WebTransportPlane::new(conn, link.v2_session().clone());
     crate::native::run_admitted(
@@ -942,7 +946,7 @@ mod tests {
             waiting
         };
         tokio::select! {
-            () = crate::webtransport::accept_loop(&server, s.clone(), sem) => unreachable!(),
+            () = crate::webtransport::accept_loop(&server, s.clone(), sem, Default::default()) => unreachable!(),
             waiting = browsers => drop(waiting),
         }
     }
@@ -994,7 +998,6 @@ mod tests {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         let fp_hex = hex::encode(sha256(&key.subject_public_key_info()));
         let pool = Arc::new(super::super::Unadmitted::default());
-        let held = || pool.0.lock().unwrap().values().sum::<usize>();
         let (server, dial) = loopback();
         let browser = async {
             let (conn, mut tx, mut rx) = dial.await;
@@ -1009,7 +1012,7 @@ mod tests {
         };
         let host = async {
             let conn = server.accept().await.await.unwrap().accept().await.unwrap();
-            let slot = pool.take(conn.remote_address().ip()).unwrap();
+            let (slot, _evicted) = pool.take(conn.remote_address().ip()).unwrap();
             let sem = Arc::new(tokio::sync::Semaphore::new(1));
             run(conn, s.clone(), sem, Arc::new(Via::DIRECT), slot).await
         };
@@ -1020,12 +1023,12 @@ mod tests {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             };
-            assert_eq!(held(), 1, "a parked knock holds its slot");
+            assert_eq!(pool.held(), 1, "a parked knock holds its slot");
             assert!(np.deny_pending(pending.id));
         };
         let (_browser, ran, ()) = tokio::join!(browser, host, console);
         assert!(ran.is_err(), "denied");
-        assert_eq!(held(), 0);
+        assert_eq!(pool.held(), 0);
     }
 
     /// A browser's close code reaches the session: `QUIT_CLOSE_CODE` is how a player ends the
