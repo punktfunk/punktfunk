@@ -142,11 +142,23 @@ fn store_state_dir() -> PathBuf {
     pf_paths::config_dir().join("emulator-state").join("store")
 }
 
-/// Where a launch's writes outside the prefix keep their snapshots: the session player's own
-/// local app data. `None` with nobody signed in.
-#[cfg(windows)]
-fn player_state_dir() -> Option<PathBuf> {
-    session_home().map(|home| home.join(r"AppData\Local\punktfunk\emulator-state"))
+/// The account signed in to this host's session: its SID and profile folder, from one lookup
+/// ([`crate::windows::theme::session_account`]). `None` with nobody signed in, and on POSIX,
+/// where every copy's writes run as this user.
+fn session_account() -> Option<(String, PathBuf)> {
+    #[cfg(windows)]
+    return crate::windows::theme::session_account();
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// [`session_account`] borrowed, as the writers take it.
+fn borrowed(account: &Option<(String, PathBuf)>) -> Option<(&str, &Path)> {
+    account
+        .as_ref()
+        .map(|(sid, home)| (sid.as_str(), home.as_path()))
 }
 
 /// Whether a copy whose config root is `root` lies in `prefix`, compared by its spelling with
@@ -168,38 +180,159 @@ fn in_prefix(root: Option<&Path>) -> bool {
     cfg!(not(windows)) || inside(root, &prefix())
 }
 
-/// `run`, which writes a copy's files by path, as [`as_store`] for a copy [`in_prefix`] and as
-/// `as_player` for any other.
+/// The account whose SID a writer of the copy at `root` may hold: `sid`, while `root` lies
+/// outside `prefix` and `own` finds it that account's alone ([`players_own`]). `None`, the
+/// store's set, for a copy in the prefix or with no root, with nobody signed in, and for a root
+/// another account can write or move.
+#[cfg(any(windows, test))]
+fn player_for<'a>(
+    root: Option<&Path>,
+    prefix: &Path,
+    sid: Option<&'a str>,
+    own: impl FnOnce(&Path, &str) -> bool,
+) -> Option<&'a str> {
+    match (root, sid) {
+        (Some(root), Some(sid)) if !inside(Some(root), prefix) && own(root, sid) => Some(sid),
+        _ => None,
+    }
+}
+
+/// [`player_for`] on this host, for the copy at `root` with `account` signed in. `also` is one
+/// more folder the call writes, which must be the account's too. Always `None` on POSIX.
+fn copy_player<'a>(
+    root: Option<&Path>,
+    also: Option<&Path>,
+    account: Option<(&'a str, &Path)>,
+) -> Option<&'a str> {
+    #[cfg(windows)]
+    return account.and_then(|(sid, home)| {
+        let own = |root: &Path, sid: &str| {
+            players_own(root, sid, home) && also.is_none_or(|dir| owns(dir, sid, home))
+        };
+        player_for(root, &prefix(), Some(sid), own)
+    });
+    #[cfg(not(windows))]
+    {
+        let _ = (root, also, account);
+        None
+    }
+}
+
+/// Whether only `sid`, SYSTEM and Administrators may write the copy root `root` and the two
+/// folders hermir pairs with it ([`paired`]), or move any of them ([`owns`]).
+#[cfg(windows)]
+fn players_own(root: &Path, sid: &str, home: &Path) -> bool {
+    let mut dirs = vec![root.to_path_buf()];
+    dirs.extend(paired(root));
+    dirs.dedup();
+    dirs.iter().all(|dir| owns(dir, sid, home))
+}
+
+/// Whether only `sid`, SYSTEM and Administrators may write `dir`, judged at its nearest existing
+/// folder, or move it or a folder above it. The folders above `home`, the profile Windows keeps
+/// loaded while `sid` is signed in, count as fixed
+/// ([`pf_paths_win::player::only_writable_by_signed_in`]).
+#[cfg(windows)]
+fn owns(dir: &Path, sid: &str, home: &Path) -> bool {
+    pf_paths_win::player::only_writable_by_signed_in(dir, sid, home)
+}
+
+/// The data and settings folders hermir pairs with a config root: `X/data/<n>` and
+/// `X/config/<n>`, `~/.local/share/<n>` and `~/.config/<n>`, `~/.local/share/<org>/<n>` with
+/// `~/.config/<n>`, else the root itself. hermir keeps its rule private (`config::data_dir`,
+/// `config::settings_dir`), so this is a copy: a change there needs one here, and the test
+/// holds hermir's own cases.
+#[cfg(any(windows, test))]
+fn paired(root: &Path) -> [PathBuf; 2] {
+    let up = |n: usize| root.ancestors().nth(n);
+    let named = |n: usize, name: &str| up(n).and_then(Path::file_name).is_some_and(|d| d == name);
+    let Some(name) = root.file_name() else {
+        return [root.to_path_buf(), root.to_path_buf()];
+    };
+    let data = match up(2) {
+        Some(base) if named(1, "config") => base.join("data").join(name),
+        Some(home) if named(1, ".config") => home.join(".local").join("share").join(name),
+        _ => root.to_path_buf(),
+    };
+    let settings = match (up(2), up(3), up(4)) {
+        (Some(base), _, _) if named(1, "data") => base.join("config").join(name),
+        (_, Some(home), _) if named(1, "share") && named(2, ".local") => {
+            home.join(".config").join(name)
+        }
+        (_, _, Some(home)) if named(2, "share") && named(3, ".local") => {
+            home.join(".config").join(name)
+        }
+        _ => root.to_path_buf(),
+    };
+    [data, settings]
+}
+
+/// `run`, which writes a copy's files by path, on Windows on a thread restricted to
+/// [`writers`]: the store's set, plus `player` for a copy that player owns ([`copy_player`]).
+/// The store's set is wider than [`as_store`]'s, and still reaches only what any player signed
+/// in may write already. POSIX runs `run` as it is.
 fn as_writer<T>(
-    in_prefix: bool,
+    player: Option<&str>,
     what: &str,
     run: impl FnOnce() -> hermir::Result<T>,
 ) -> hermir::Result<T> {
     #[cfg(windows)]
-    if !in_prefix {
-        return as_player(what, run);
+    return restricted(what, &writers(player), run);
+    #[cfg(not(windows))]
+    {
+        let _ = (player, what);
+        run()
     }
-    let _ = in_prefix;
-    as_store(what, run)
 }
 
-/// hermir for a launch's writes on copies [`in_prefix`] or not: on Windows each kind keeps its
-/// snapshots where only its own writer's set reaches. A manifest there makes a revert write
-/// only where that revert's set already writes. `None` for a copy outside the prefix with
-/// nobody signed in.
-fn launch_hermir(in_prefix: bool) -> hermir::Result<Option<Hermir>> {
+/// The SIDs a writer's thread holds: [`SHARED`] and [`STORE_SID`], plus `player`.
+#[cfg(any(windows, test))]
+fn writers(player: Option<&str>) -> Vec<&str> {
+    (SHARED.iter().copied())
+        .chain([STORE_SID])
+        .chain(player)
+        .collect()
+}
+
+/// hermir for a launch's writes, keeping its snapshots where only that writer's set reaches, so
+/// a revert writes only where that set already writes. With `account`, for that player's own
+/// copies: their snapshots go in the profile's `AppData\Local\punktfunk\emulator-state` while
+/// that folder is the player's own ([`owns`]), else nothing is written for them (`None`).
+/// Without, the store's go in [`store_state_dir`]. POSIX keeps every copy's in [`state_dir`].
+fn launch_hermir(account: Option<(&str, &Path)>) -> hermir::Result<Option<Hermir>> {
     #[cfg(windows)]
-    return match in_prefix {
-        true => open_with(None, Some(store_state_dir())).map(Some),
-        false => player_state_dir()
-            .map(|state| open_with(None, Some(state)))
-            .transpose(),
+    return match account {
+        None => open_with(None, Some(store_state_dir())).map(Some),
+        Some((sid, home)) => {
+            let state = home.join(r"AppData\Local\punktfunk\emulator-state");
+            if owns(&state, sid, home) {
+                return open_with(Some(home), Some(state)).map(Some);
+            }
+            let reason = "another account can write the player's state folder";
+            tracing::warn!(dir = %state.display(), reason, "player emulator state folder not used");
+            Ok(None)
+        }
     };
     #[cfg(not(windows))]
     {
-        let _ = in_prefix;
+        let _ = account;
         open().map(Some)
     }
+}
+
+/// The root of a copy outside the prefix that the store's set writes with someone signed in:
+/// another account can write that copy's folder ([`copy_player`]).
+fn shared_root<'r>(
+    root: Option<&'r Path>,
+    signed_in: bool,
+    player: Option<&str>,
+) -> Option<&'r Path> {
+    root.filter(|root| signed_in && player.is_none() && !in_prefix(Some(root)))
+}
+
+/// The operator's line for a file of such a copy ([`shared_root`]) the store's set didn't write.
+fn store_refused(emulator: &str, root: &Path, target: &Path, note: &str) {
+    tracing::warn!(emulator, root = %root.display(), target = %target.display(), note, writer = "store", "emulator file not written");
 }
 
 /// The profile folder of the player signed in to this host's session, as the machine records it
@@ -250,16 +383,22 @@ impl hermir::Runner for AsPlayer {
 }
 
 /// `BUILTIN\Users`.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const USERS: &str = "S-1-5-32-545";
 
 /// `NT AUTHORITY\Authenticated Users`.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const AUTHENTICATED_USERS: &str = "S-1-5-11";
+
+/// The groups a player signed in at the console or over Remote Desktop holds: Users,
+/// Authenticated Users, Everyone and INTERACTIVE. What they may write, that player may already.
+#[cfg(any(windows, test))]
+const SHARED: [&str; 4] = [USERS, AUTHENTICATED_USERS, "S-1-1-0", "S-1-5-4"];
 
 /// The service SID of `NT SERVICE\PunktfunkEmulators`: S-1-5-80, then the SHA-1 of the
 /// upper-case name in UTF-16LE as five little-endian words. No service runs under it. Only a
-/// thread [`as_store`] restricts holds it, and the prefix grants it Modify (`grant_store`).
+/// writer's restricted thread ([`as_store`], [`as_writer`]) holds it, and the prefix grants it
+/// Modify (`grant_store`).
 #[cfg(any(windows, test))]
 const STORE_SID: &str = "S-1-5-80-3906953644-3089366825-1245665305-2930101102-428581851";
 
@@ -275,17 +414,6 @@ fn as_store<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::R
         let _ = what;
         run()
     }
-}
-
-/// [`as_store`], plus `NT AUTHORITY\Authenticated Users` and the player signed in to this
-/// host's session: for a RetroArch outside the prefix, whose folder is that player's or one at a
-/// drive's root that every signed-in account may write.
-#[cfg(windows)]
-fn as_player<T>(what: &str, run: impl FnOnce() -> hermir::Result<T>) -> hermir::Result<T> {
-    let player = crate::windows::theme::session_sid();
-    let mut sids = vec![USERS, AUTHENTICATED_USERS, STORE_SID];
-    sids.extend(player.as_deref());
-    restricted(what, &sids, run)
 }
 
 /// `run` on this thread restricted to `sids` ([`crate::interactive::as_restricted`]), once the
@@ -700,20 +828,26 @@ pub fn cores_dir() -> hermir::Result<Option<PathBuf>> {
 }
 
 /// A libretro core from the buildbot into the cores folder of the RetroArch hermir writes to,
-/// the first it lists, managed first; `progress` hears its download. Written as [`as_writer`]
-/// picks for that copy; with no copy, as the store.
+/// the first it lists, managed first; `progress` hears its download. One read of the session's
+/// account finds the copy and picks its writer ([`copy_player`]); with no copy, the store's.
 pub fn install_core(
     core: &str,
     progress: &dyn hermir::progress::Progress,
 ) -> hermir::Result<PathBuf> {
-    let h = open()?;
+    let account = session_account();
+    let account = borrowed(&account);
+    let h = open_with(account.map(|(_, home)| home), state_dir())?;
     let what = format!("core {core}");
     #[cfg(windows)]
     let root = (h.emulator("retroarch")?.copies()?.into_iter().next()).and_then(|c| c.config_root);
     #[cfg(not(windows))]
     let root: Option<PathBuf> = None;
-    as_writer(in_prefix(root.as_deref()), &what, || {
-        h.install_core(core, progress)
+    let player = copy_player(root.as_deref(), None, account);
+    let shared = shared_root(root.as_deref(), account.is_some(), player);
+    as_writer(player, &what, || h.install_core(core, progress)).inspect_err(|error| {
+        if let Some(root) = shared {
+            store_refused("retroarch", root, &root.join("cores"), &error.to_string());
+        }
     })
 }
 
@@ -1444,22 +1578,18 @@ pub fn revert_players(held: Option<u64>) {
     if !out.reverts_for(held) {
         return;
     }
-    revert_with();
+    revert_with(borrowed(&session_account()));
     out.owner = None;
 }
 
-/// Reverts what launches wrote, each kind of copy as its own writer ([`launch_hermir`],
-/// [`as_writer`]). An outside copy's revert with nobody signed in waits for the next launch.
-fn revert_with() {
+/// Reverts what launches wrote: the store's snapshots on the store's set, then, with `account`
+/// signed in, that player's own on the player's set ([`launch_hermir`], [`as_writer`]). A
+/// player's own snapshots stay until a revert runs with that player signed in.
+fn revert_with(account: Option<(&str, &Path)>) {
     #[cfg(windows)]
     drain_shared_snapshots();
-    let kinds: &[bool] = if cfg!(windows) {
-        &[true, false]
-    } else {
-        &[true]
-    };
-    for &store in kinds {
-        let h = match launch_hermir(store) {
+    for kind in std::iter::once(None).chain(account.map(Some)) {
+        let h = match launch_hermir(kind) {
             Ok(Some(h)) => h,
             Ok(None) => continue,
             Err(e) => {
@@ -1467,7 +1597,8 @@ fn revert_with() {
                 continue;
             }
         };
-        let reverted = match as_writer(store, "bindings", || h.revert_all(true)) {
+        let player = kind.map(|(sid, _)| sid);
+        let reverted = match as_writer(player, "bindings", || h.revert_all(true)) {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e, "player bindings not reverted");
@@ -1570,9 +1701,10 @@ pub fn prepare(
 /// [`prepare`], its bindings `owner`'s: the library id of the launch they are for. `held` gets
 /// the count that names them before anything is written. `pads` are the players': a session's
 /// seat as [`session_players`] does, the desk's as [`desk_patch`]; `None` writes no players.
-/// `session` is the rest of the launch's patch, written and reverted with the players. Each
-/// copy is written as [`as_writer`] picks for it; a copy outside the prefix with nobody signed
-/// in gets nothing.
+/// `session` is the rest of the launch's patch, written and reverted with the players. One
+/// read of the session's account finds the copies and picks each one's writer
+/// ([`copy_player`]). A player's own copies get nothing while another account can write that
+/// player's state folder ([`launch_hermir`]).
 fn prepare_as(
     owner: Option<&str>,
     held: &mut Option<u64>,
@@ -1582,12 +1714,14 @@ fn prepare_as(
     pads: Option<&Pads>,
     session: hermir::Patch,
 ) -> hermir::Result<Vec<(String, hermir::Prepared)>> {
-    let h = open()?;
+    let account = session_account();
+    let account = borrowed(&account);
+    let h = open_with(account.map(|(_, home)| home), state_dir())?;
     // A game that ended without a lease reporting it (its session took the nested gamescope
     // down with it) still has its bindings out; the next launch is the latest they go back.
     {
         let mut out = bindings();
-        revert_with();
+        revert_with(account);
         *held = Some(out.prepared_for(owner));
     }
     let emulator = h.emulator(id)?;
@@ -1635,17 +1769,19 @@ fn prepare_as(
     let mut writers: [Option<Option<Hermir>>; 2] = [None, None];
     let mut out = Vec::new();
     for copy in emulator.copies()? {
-        let store = in_prefix(copy.config_root.as_deref());
-        let writer = &mut writers[usize::from(store)];
+        let root = copy.config_root.as_deref();
+        let player = copy_player(root, None, account);
+        let writer = &mut writers[usize::from(player.is_some())];
         if writer.is_none() {
-            *writer = Some(launch_hermir(store)?);
+            *writer = Some(launch_hermir(account.filter(|_| player.is_some()))?);
         }
+        // `None`: the player's state folder was refused, and `launch_hermir` said so.
         let Some(Some(writer)) = writer.as_ref() else {
-            tracing::warn!(emulator = %id, reason = "nobody signed in", "emulator bindings not written");
             continue;
         };
         let e = writer.emulator(id)?;
-        let prepared = as_writer(store, id, || {
+        let shared = shared_root(root, account.is_some(), player);
+        let prepared = as_writer(player, id, || {
             let mut prepared = e.prepare(&copy, platform, &firmware)?;
             let applied = e.apply(&copy, &patch)?;
             for k in applied.knobs.iter().filter(|k| k.knob != "players") {
@@ -1653,7 +1789,21 @@ fn prepare_as(
             }
             prepared.steps.extend(applied.steps);
             Ok(prepared)
+        })
+        .inspect_err(|error| {
+            if let Some(root) = shared {
+                store_refused(id, root, root, &error.to_string());
+            }
         })?;
+        if let Some(root) = shared {
+            let failed = prepared
+                .steps
+                .iter()
+                .filter(|s| s.outcome == hermir::StepOutcome::Failed);
+            for s in failed {
+                store_refused(id, root, &s.target, s.note.as_deref().unwrap_or(""));
+            }
+        }
         out.push((copy.exe.to_string(), prepared));
     }
     Ok(out)
@@ -1929,8 +2079,10 @@ fn keep_backups(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// A game's update or DLC files, installed the way the emulator takes them, by the best copy's
-/// writer ([`as_writer`]). On Windows the player and that writer may then read the ones a
-/// plugin keeps (`let_player_read`). An operator's file the writer can't read comes from a
+/// writer. One read of the session's account finds the copy and picks that writer
+/// ([`copy_player`]); a Cemu whose settings name its title folder ([`named_mlc`]) needs that
+/// folder to be the player's too. On Windows the player and that writer may then read the ones
+/// a plugin keeps (`let_player_read`). An operator's file the writer can't read comes from a
 /// copy ([`store_reads`]).
 pub fn install_content(
     id: &str,
@@ -1940,12 +2092,41 @@ pub fn install_content(
 ) -> hermir::Result<Vec<hermir::ContentStep>> {
     #[cfg(windows)]
     let_player_read(files);
-    on_best(id, |h, e, i| {
-        let platform = platform_id(h, platform);
-        as_writer(in_prefix(i.config_root.as_deref()), id, || {
-            e.install_content(i, &platform, kind, files)
-        })
-    })
+    let account = session_account();
+    let account = borrowed(&account);
+    let h = open_with(account.map(|(_, home)| home), state_dir())?;
+    let e = h.emulator(id)?;
+    let i = (e.best()?)
+        .ok_or_else(|| hermir::Error::Invalid(format!("no copy of {id} on this host")))?;
+    let platform = platform_id(&h, platform);
+    let root = i.config_root.as_deref();
+    let mlc = cfg!(windows).then(|| named_mlc(&e, &i)).flatten();
+    let player = copy_player(root, mlc.as_deref(), account);
+    let shared = shared_root(root, account.is_some(), player);
+    let steps = as_writer(player, id, || e.install_content(&i, &platform, kind, files))
+        .inspect_err(|error| {
+            if let Some(root) = shared {
+                store_refused(id, root, root, &error.to_string());
+            }
+        })?;
+    if let Some(root) = shared {
+        let failed = steps
+            .iter()
+            .filter(|s| s.outcome == hermir::StepOutcome::Failed);
+        for s in failed {
+            store_refused(id, root, &s.target, s.note.as_deref().unwrap_or(""));
+        }
+    }
+    Ok(steps)
+}
+
+/// The folder a Cemu copy installs titles into when its settings name one (`mlc_path`, which
+/// hermir's Cemu adapter reads the same way). `None` for any other copy, and for a Cemu at
+/// hermir's default beside its root.
+fn named_mlc(e: &hermir::EmulatorHandle<'_>, install: &hermir::Install) -> Option<PathBuf> {
+    let value = e.get_native(install, "main", "", "mlc_path").ok()??;
+    let value = value.trim();
+    (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 /// Lets a writer's restricted thread read the host's copy folder `dir` and what is made in it
@@ -2922,6 +3103,63 @@ mod tests {
         assert!(at("/data/punktfunk/emulators/x/app/../../../Users/a"));
         assert!(!at("/data/punktfunk/emulators-x/app"));
         assert!(!at("/home/player/emulators"));
+    }
+
+    /// A writer holds the player's SID only for a copy outside the prefix that the signed-in
+    /// player owns; every writer holds the shared groups and the store's SID.
+    #[test]
+    fn a_writer_holds_the_players_sid_only_on_the_players_own_copy() {
+        let prefix = Path::new("/data/punktfunk/emulators");
+        let outside = Path::new("/home/player/RetroArch");
+        let managed = Path::new("/data/punktfunk/emulators/retroarch/app");
+        const PLAYER: &str = "S-1-5-21-1-2-3-1001";
+        let sid = Some(PLAYER);
+        let mine = |root: &Path, sid: &str| root == outside && sid == PLAYER;
+        assert_eq!(player_for(Some(outside), prefix, sid, mine), sid);
+        assert_eq!(player_for(Some(outside), prefix, sid, |_, _| false), None);
+        assert_eq!(player_for(Some(outside), prefix, None, mine), None);
+        assert_eq!(player_for(Some(managed), prefix, sid, |_, _| true), None);
+        assert_eq!(player_for(None, prefix, sid, |_, _| true), None);
+
+        let shared = [USERS, AUTHENTICATED_USERS, "S-1-1-0", "S-1-5-4", STORE_SID];
+        assert_eq!(writers(None), shared);
+        assert_eq!(writers(sid)[..5], shared);
+        assert_eq!(writers(sid)[5..], [PLAYER]);
+    }
+
+    /// The folders paired with a root are hermir's own (`config::data_dir` and
+    /// `config::settings_dir`), case for case from hermir's tests.
+    #[test]
+    fn paired_folders_are_hermirs_data_and_settings_folders() {
+        let data = |root: &str| paired(Path::new(root))[0].clone();
+        let settings = |root: &str| paired(Path::new(root))[1].clone();
+        assert_eq!(
+            data("/h/.var/app/x/config/Cemu"),
+            Path::new("/h/.var/app/x/data/Cemu")
+        );
+        assert_eq!(data("/h/.config/Cemu"), Path::new("/h/.local/share/Cemu"));
+        let roaming = r"C:\Users\u\AppData\Roaming\Cemu";
+        assert_eq!(
+            paired(Path::new(roaming)),
+            [roaming, roaming].map(PathBuf::from)
+        );
+        assert_eq!(data("/opt/cemu/portable"), Path::new("/opt/cemu/portable"));
+        assert_eq!(
+            settings("/home/u/.local/share/eden"),
+            Path::new("/home/u/.config/eden")
+        );
+        assert_eq!(
+            settings("/home/u/.var/app/dev.eden_emu.eden/data/eden"),
+            Path::new("/home/u/.var/app/dev.eden_emu.eden/config/eden")
+        );
+        assert_eq!(
+            settings("/home/u/.local/share/Vita3K/Vita3K"),
+            Path::new("/home/u/.config/Vita3K")
+        );
+        assert_eq!(
+            settings("/opt/shadps4/user"),
+            Path::new("/opt/shadps4/user")
+        );
     }
 
     /// Every ACL on the box names this SID, so it is the name's for good. TrustedInstaller's is
