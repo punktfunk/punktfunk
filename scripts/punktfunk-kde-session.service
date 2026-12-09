@@ -28,6 +28,8 @@ ConditionPathExists=!/run/punktfunk-seat-%u
 [Service]
 Type=simple
 ExecStart=/usr/bin/bash %h/punktfunk/scripts/headless/run-headless-kde.sh 1920x1080
+# The display the script exported dies with KWin, and anyone can bind a dead display's socket.
+ExecStopPost=-/usr/bin/systemctl --user unset-environment DISPLAY
 Restart=always
 RestartSec=3
 
