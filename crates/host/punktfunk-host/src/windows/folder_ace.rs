@@ -2,13 +2,15 @@
 //! whole tree below a folder however little changed, so a plugin that reads only a folder's own
 //! files goes through `SetKernelObjectSecurity`, which never descends: the folder, then each file
 //! in it. A file made there later inherits the folder's ACE. Each DACL is read and written through
-//! one handle, so the write lands on the object that was read even if its name now leads
-//! elsewhere. A junction or symbolic link gets its ACE through a handle opened on the link itself:
-//! one opened through the link reaches the target. Never `TreeSetNamedSecurityInfoW`: it lifts
-//! the protection off a child folder.
+//! one handle, and that handle's final path must be the path the caller judged: a folder swapped
+//! for a junction after the judgement is refused, not followed. A file with a second name (a hard
+//! link) keeps its DACL, since that name may lie outside the folder. A junction or symbolic link
+//! gets its ACE through a handle opened on the link itself: one opened through the link reaches
+//! the target. Never `TreeSetNamedSecurityInfoW`: it lifts the protection off a child folder.
 
 use super::registry_ace::{allowed_aces, parse_sid, rights_in, sid_trustee};
-use anyhow::{Context, Result};
+use crate::hostsys::files::{final_path_of, path_eq};
+use anyhow::{bail, Context, Result};
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsRawHandle as _;
@@ -23,14 +25,15 @@ use windows::Win32::Security::{
     DeleteAce, EqualSid, GetSecurityDescriptorControl, InitializeSecurityDescriptor,
     SetKernelObjectSecurity, SetSecurityDescriptorControl, SetSecurityDescriptorDacl, ACE_FLAGS,
     ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, SECURITY_DESCRIPTOR_CONTROL,
-    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR,
+    SECURITY_DESCRIPTOR_CONTROL, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ACCESS_RIGHTS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, SECURITY_IDENTIFICATION,
-    WRITE_DAC,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    SECURITY_IDENTIFICATION, WRITE_DAC,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// `(RX)`: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE.
 pub(crate) const READ_MASK: u32 = 0x0012_00A9;
@@ -41,50 +44,78 @@ static MERGE: Mutex<()> = Mutex::new(());
 /// A parsed SID, allocated until its guard drops.
 type Sid = (PSID, Owned<HLOCAL>);
 
-/// Each SID may read `dir` and the files directly in it, its earlier ACE there replaced. A file
-/// Windows refuses is logged and skipped.
+/// Each SID may read `dir` and the files directly in it, its earlier ACE there replaced. `dir` is
+/// the path the caller judged: a folder that resolves elsewhere now is refused. A file Windows
+/// refuses, or one that lies elsewhere now, is logged and skipped.
 pub(crate) fn place(dir: &Path, sids: &[&str]) -> Result<()> {
     let parsed = parse(sids)?;
     {
         let _one = MERGE.lock().unwrap_or_else(|poison| poison.into_inner());
-        let folder = ACE_FLAGS(OBJECT_INHERIT_ACE.0 | NO_PROPAGATE_INHERIT_ACE.0);
-        merge(dir, false, &entries(&parsed, folder))?;
+        let folder = open(dir, false, READ_CONTROL | WRITE_DAC)?;
+        if !at(&folder, dir) {
+            bail!("{} names another folder now", dir.display());
+        }
+        let inherit = ACE_FLAGS(OBJECT_INHERIT_ACE.0 | NO_PROPAGATE_INHERIT_ACE.0);
+        merge(&folder, dir, &entries(&parsed, inherit))?;
     }
     let own = entries(&parsed, NO_INHERITANCE);
-    each_file(dir, |file| merge(file, false, &own))
+    each_file(dir, false, |file, path| merge(file, path, &own))
 }
 
 /// Each SID may read `link` itself: the junction or symbolic link object, nothing it points at.
-/// A link has nothing below it, so the ACE inherits nowhere.
+/// A link has nothing below it, so the ACE inherits nowhere. `link` is the path the caller
+/// judged: a link that lies elsewhere now, under a parent swapped for a junction, is refused.
 pub(crate) fn place_link(link: &Path, sids: &[&str]) -> Result<()> {
     let parsed = parse(sids)?;
     let _one = MERGE.lock().unwrap_or_else(|poison| poison.into_inner());
-    merge(link, true, &entries(&parsed, NO_INHERITANCE))
+    let file = open(link, true, READ_CONTROL | WRITE_DAC)?;
+    if !at(&file, link) {
+        bail!("{} names another link now", link.display());
+    }
+    merge(&file, link, &entries(&parsed, NO_INHERITANCE))
 }
 
 /// Every ACE of each SID comes off `dir` and the files directly in it, inherited ones too: a file
-/// made after the grant holds only that. A folder that is gone has nothing to remove.
-pub(crate) fn take(dir: &Path, sids: &[&str]) -> Result<()> {
+/// made after the grant holds only that. A folder that is gone has nothing to remove. `false`
+/// when `dir` resolves elsewhere now, and nothing was changed.
+pub(crate) fn take(dir: &Path, sids: &[&str]) -> Result<bool> {
     if !dir.exists() {
-        return Ok(());
+        return Ok(true);
     }
     let parsed = parse(sids)?;
     let psids = psids(&parsed);
     {
         let _one = MERGE.lock().unwrap_or_else(|poison| poison.into_inner());
-        strip(dir, false, &psids)?;
+        let folder = open_to_strip(dir, false, FILE_ACCESS_RIGHTS(0))?;
+        if !at(&folder, dir) {
+            return Ok(false);
+        }
+        strip(&folder, dir, &psids)?;
     }
-    each_file(dir, |file| strip(file, false, &psids))
+    each_file(dir, true, |file, path| strip(file, path, &psids))?;
+    Ok(true)
 }
 
 /// Every ACE of each SID comes off `link` itself. A link that is gone has nothing to remove.
-pub(crate) fn take_link(link: &Path, sids: &[&str]) -> Result<()> {
+/// `false` when `link` lies elsewhere now, and nothing was changed.
+pub(crate) fn take_link(link: &Path, sids: &[&str]) -> Result<bool> {
     if std::fs::symlink_metadata(link).is_err() {
-        return Ok(());
+        return Ok(true);
     }
     let parsed = parse(sids)?;
     let _one = MERGE.lock().unwrap_or_else(|poison| poison.into_inner());
-    strip(link, true, &psids(&parsed))
+    let file = open_to_strip(link, true, FILE_ACCESS_RIGHTS(0))?;
+    if !at(&file, link) {
+        return Ok(false);
+    }
+    strip(&file, link, &psids(&parsed))?;
+    Ok(true)
+}
+
+/// Whether `dir` still resolves to itself: a tree grant asks before icacls walks it by name.
+pub(crate) fn still_at(dir: &Path) -> Result<bool> {
+    let folder = open(dir, false, FILE_ACCESS_RIGHTS(0))?;
+    Ok(at(&folder, dir))
 }
 
 /// The access mask `link`'s own DACL gives `sid`, the link not followed.
@@ -92,6 +123,42 @@ pub(crate) fn link_rights(link: &Path, sid: &str) -> Result<u32> {
     let file = open(link, true, READ_CONTROL)?;
     let (dacl, _sd) = dacl(&file, link)?;
     rights_in(dacl, sid)
+}
+
+/// Whether `link` itself, never followed, is owned by SYSTEM, Administrators, TrustedInstaller or
+/// `operator`. `None` when another account owns it and `operator` is unknown. A link whose owner
+/// can't be read is not trusted.
+pub(crate) fn link_owned(link: &Path, operator: Option<&str>) -> Option<bool> {
+    let Ok(file) = open(link, true, READ_CONTROL) else {
+        return Some(false);
+    };
+    if pf_paths_win::object_is_admin_owned(HANDLE(file.as_raw_handle())) {
+        return Some(true);
+    }
+    let Some(owner) = owner_sid(&file) else {
+        return Some(false);
+    };
+    Some(owner.eq_ignore_ascii_case(operator?))
+}
+
+/// The operator: the account signed in to this host's session, or the host's own account when
+/// the host isn't SYSTEM. `None` while nobody is signed in.
+pub(crate) fn operator_sid() -> Option<String> {
+    if crate::hooks::running_as_system() {
+        return super::theme::session_sid();
+    }
+    let mut token = HANDLE::default();
+    // SAFETY: the current-process pseudo-handle and a live out-param.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.ok()?;
+    // SAFETY: the open succeeded, so `token` is a handle this frame alone owns.
+    let token = unsafe { Owned::new(token) };
+    super::theme::token_sid(*token)
+}
+
+/// Whether `e` is access denied, through any context.
+pub(crate) fn denied(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32))
 }
 
 fn parse(sids: &[&str]) -> Result<Vec<Sid>> {
@@ -134,16 +201,61 @@ fn open(path: &Path, link: bool, access: FILE_ACCESS_RIGHTS) -> Result<File> {
         .with_context(|| format!("open {}", path.display()))
 }
 
-/// `act` on each plain file directly in `dir`. A file it fails on is counted and logged, and
-/// the rest go on.
-fn each_file(dir: &Path, act: impl Fn(&Path) -> Result<()>) -> Result<()> {
+/// [`open`] with `extra` and the right to change the DACL, or for reading it alone where Windows
+/// refuses that: a strip with nothing to take writes nothing.
+fn open_to_strip(path: &Path, link: bool, extra: FILE_ACCESS_RIGHTS) -> Result<File> {
+    match open(path, link, READ_CONTROL | WRITE_DAC | extra) {
+        Err(e) if denied(&e) => open(path, link, READ_CONTROL | extra),
+        opened => opened,
+    }
+}
+
+/// Whether `file` is open on what `judged` names: its final path is `judged`. A handle with no
+/// final path (some network and user-mode file systems) passes, with a debug line.
+fn at(file: &File, judged: &Path) -> bool {
+    match final_path_of(file) {
+        Some(real) => path_eq(&real, judged),
+        None => {
+            tracing::debug!(path = %judged.display(), "no final path to compare");
+            true
+        }
+    }
+}
+
+/// `act` on each plain file directly in `dir`, through a handle whose final path lies in `dir`.
+/// A file with another name keeps its DACL: that name may lie outside `dir`. A file that lies
+/// elsewhere now, or that `act` fails on, is counted and logged, and the rest go on. With
+/// `strip`, a file this account may not change is opened to read alone.
+fn each_file(dir: &Path, strip: bool, act: impl Fn(&File, &Path) -> Result<()>) -> Result<()> {
     let (mut refused, mut first) = (0u32, None);
     let listed = std::fs::read_dir(dir).with_context(|| format!("list {}", dir.display()))?;
     for entry in listed.flatten() {
         if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
-        if let Err(e) = act(&entry.path()) {
+        let path = entry.path();
+        let one = || -> Result<()> {
+            let file = match strip {
+                true => open_to_strip(&path, false, FILE_READ_ATTRIBUTES)?,
+                false => open(
+                    &path,
+                    false,
+                    READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+                )?,
+            };
+            let info = pf_paths_win::file_info(&file)
+                .with_context(|| format!("read {}", path.display()))?;
+            if info.nNumberOfLinks != 1 {
+                tracing::debug!(path = %path.display(), "a file with another name keeps its DACL");
+                return Ok(());
+            }
+            let inside = |real: std::path::PathBuf| real.parent().is_some_and(|p| path_eq(p, dir));
+            if !final_path_of(&file).is_none_or(inside) {
+                bail!("{} lies outside {} now", path.display(), dir.display());
+            }
+            act(&file, &path)
+        };
+        if let Err(e) = one() {
             refused += 1;
             first.get_or_insert(e);
         }
@@ -186,6 +298,31 @@ fn dacl(file: &File, path: &Path) -> Result<(*mut ACL, Owned<HLOCAL>)> {
     Ok((dacl, owned))
 }
 
+/// Who owns what `file` is open on, as `S-1-…`. The handle needs `READ_CONTROL`.
+fn owner_sid(file: &File) -> Option<String> {
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `file` keeps the handle open for the call; both out-params are live locals.
+    let read = unsafe {
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    // SAFETY: `sd` is null or the one LocalAlloc'd descriptor the call returned; `Owned` frees
+    // it once, after the last use of `owner`, which points into it.
+    let _sd = unsafe { Owned::new(HLOCAL(sd.0)) };
+    read.ok().ok()?;
+    // SAFETY: `owner` points into the descriptor `_sd` keeps until this returns.
+    unsafe { super::theme::sid_string(owner) }
+}
+
 /// `dacl` onto what `file` is open on, that object alone, keeping `old`'s control bits: a write
 /// that dropped them would turn a protected DACL into an inheriting one.
 fn put(file: &File, path: &Path, dacl: *const ACL, old: &Owned<HLOCAL>) -> Result<()> {
@@ -216,11 +353,10 @@ fn put(file: &File, path: &Path, dacl: *const ACL, old: &Owned<HLOCAL>) -> Resul
     .with_context(|| format!("write the DACL of {}", path.display()))
 }
 
-/// `entries` merged into the DACL of `path`, on it alone, read and written through one handle.
-/// With `link`, the link itself.
-fn merge(path: &Path, link: bool, entries: &[EXPLICIT_ACCESS_W]) -> Result<()> {
-    let file = open(path, link, READ_CONTROL | WRITE_DAC)?;
-    let (old, sd) = dacl(&file, path)?;
+/// `entries` merged into the DACL of what `file` is open on, that object alone. `path` names it
+/// in an error.
+fn merge(file: &File, path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> Result<()> {
+    let (old, sd) = dacl(file, path)?;
     let mut new: *mut ACL = std::ptr::null_mut();
     // SAFETY: each entry's SID stays allocated with the caller; `old` is null or the DACL `sd`
     // keeps allocated.
@@ -235,18 +371,14 @@ fn merge(path: &Path, link: bool, entries: &[EXPLICIT_ACCESS_W]) -> Result<()> {
     .context("SetEntriesInAclW")?;
     // SAFETY: `new` is the ACL SetEntriesInAclW just allocated; `Owned` frees it once.
     let _new = unsafe { Owned::new(HLOCAL(new.cast())) };
-    put(&file, path, new, &sd)
+    put(file, path, new, &sd)
 }
 
-/// Every ACCESS_ALLOWED ACE of `sids` off `path` alone, read and written through one handle.
-/// With `link`, the link itself. Nothing to take writes nothing, so where Windows refuses the
-/// change the handle only reads.
-fn strip(path: &Path, link: bool, sids: &[PSID]) -> Result<()> {
-    let file = match open(path, link, READ_CONTROL | WRITE_DAC) {
-        Err(e) if denied(&e) => open(path, link, READ_CONTROL)?,
-        opened => opened?,
-    };
-    let (dacl, sd) = dacl(&file, path)?;
+/// Every ACCESS_ALLOWED ACE of `sids` off what `file` is open on, that object alone. Nothing to
+/// take writes nothing, so a handle that may only read the DACL ([`open_to_strip`]) is enough
+/// then.
+fn strip(file: &File, path: &Path, sids: &[PSID]) -> Result<()> {
+    let (dacl, sd) = dacl(file, path)?;
     let named = |one: PSID| {
         sids.iter().copied().any(|s| {
             // SAFETY: `sids` are live with the caller; `one` lies in the DACL `sd` keeps.
@@ -266,24 +398,49 @@ fn strip(path: &Path, link: bool, sids: &[PSID]) -> Result<()> {
         // names its ACE.
         unsafe { DeleteAce(dacl, index) }.context("DeleteAce")?;
     }
-    put(&file, path, dacl, &sd)
-}
-
-/// The open failed on access denied.
-fn denied(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<std::io::Error>()
-        .is_some_and(|io| io.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32))
+    put(file, path, dacl, &sd)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{each_file, place, place_link, take, take_link, READ_MASK};
+    use std::path::{Path, PathBuf};
+
+    const PKG: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-11";
+
+    /// A scratch folder by its real path: TEMP may be spelled `ADMINI~1`, which no final path is.
+    /// Without `\\?\`, which `mklink` does not take.
+    fn scratch() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        let root = PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        (tmp, root)
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    /// What `path`'s own DACL gives [`PKG`].
+    fn rights(path: &Path) -> u32 {
+        use windows::Win32::Security::Authorization::SE_FILE_OBJECT;
+        let name = path.to_string_lossy();
+        crate::windows::registry_ace::rights(&name, SE_FILE_OBJECT, PKG).unwrap()
+    }
+
     /// A revoke on a folder whose DACL it may not change still reads it and, with nothing to
     /// take, writes nothing. Edits ACLs, so `--ignored`.
     #[test]
     #[ignore = "edits ACLs; run on a Windows box"]
     fn a_take_with_nothing_held_needs_no_right_to_change() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("shut");
+        let (_tmp, root) = scratch();
+        let dir = root.join("shut");
         std::fs::create_dir(&dir).unwrap();
         // OWNER RIGHTS denied WRITE_DAC: the owner loses its implicit right to change the DACL.
         let deny = std::process::Command::new("icacls")
@@ -292,7 +449,88 @@ mod tests {
             .output()
             .unwrap();
         assert!(deny.status.success());
-        let pkg = "S-1-15-3-1024-1-2-3-4-5-6-7-11";
-        super::take(&dir, &[pkg]).unwrap();
+        assert!(take(&dir, &[PKG]).unwrap());
+    }
+
+    /// A folder renamed away and replaced by a junction is refused by `place` and by `take`, and
+    /// the folder the junction leads to keeps its DACL. Files listed through a junction lie
+    /// elsewhere and get nothing. Edits ACLs, so `--ignored`.
+    #[test]
+    #[ignore = "edits ACLs; run on a Windows box"]
+    fn a_folder_swapped_for_a_junction_is_refused() {
+        let (_tmp, root) = scratch();
+        let (judged, other) = (root.join("a"), root.join("b"));
+        for dir in [&judged, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("f"), b"x").unwrap();
+        }
+        std::fs::rename(&judged, root.join("a.old")).unwrap();
+        junction(&judged, &other);
+        assert!(place(&judged, &[PKG]).is_err());
+        assert_eq!(rights(&other) & READ_MASK, 0);
+        assert_eq!(rights(&other.join("f")) & READ_MASK, 0);
+
+        place(&other, &[PKG]).unwrap();
+        assert!(!take(&judged, &[PKG]).unwrap());
+        assert_eq!(
+            rights(&other) & READ_MASK,
+            READ_MASK,
+            "the target keeps its ACE"
+        );
+
+        let acted = std::cell::Cell::new(0);
+        each_file(&judged, false, |_, _| {
+            acted.set(acted.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(acted.get(), 0);
+    }
+
+    /// A file with a second name gets no ACE from `place`, and keeps one it holds through `take`.
+    /// Edits ACLs, so `--ignored`.
+    #[test]
+    #[ignore = "edits ACLs; run on a Windows box"]
+    fn a_hard_linked_file_keeps_its_dacl() {
+        let (_tmp, root) = scratch();
+        let dir = root.join("lib");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("plain"), b"x").unwrap();
+        std::fs::write(root.join("outside"), b"x").unwrap();
+        std::fs::hard_link(root.join("outside"), dir.join("twin")).unwrap();
+        place(&dir, &[PKG]).unwrap();
+        assert_eq!(rights(&dir.join("plain")) & READ_MASK, READ_MASK);
+        assert_eq!(rights(&dir.join("twin")) & READ_MASK, 0);
+
+        let grant = std::process::Command::new("icacls")
+            .arg(root.join("outside"))
+            .args(["/grant:r", &format!("*{PKG}:(RX)")])
+            .output()
+            .unwrap();
+        assert!(grant.status.success());
+        assert!(take(&dir, &[PKG]).unwrap());
+        assert_eq!(rights(&dir.join("plain")) & READ_MASK, 0);
+        assert_eq!(rights(&root.join("outside")) & READ_MASK, READ_MASK);
+    }
+
+    /// A link whose parent was swapped for a junction lies elsewhere: `place_link` refuses it and
+    /// `take_link` changes nothing. Edits ACLs, so `--ignored`.
+    #[test]
+    #[ignore = "edits ACLs; run on a Windows box"]
+    fn a_link_under_a_swapped_parent_is_refused() {
+        let (_tmp, root) = scratch();
+        let (parent, other) = (root.join("p"), root.join("q"));
+        let target = root.join("t");
+        for dir in [&parent, &other, &target] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        junction(&parent.join("link"), &target);
+        junction(&other.join("link"), &target);
+        std::fs::rename(&parent, root.join("p.old")).unwrap();
+        junction(&parent, &other);
+        let link = parent.join("link");
+        assert!(place_link(&link, &[PKG]).is_err());
+        assert_eq!(super::link_rights(&other.join("link"), PKG).unwrap(), 0);
+        assert!(!take_link(&link, &[PKG]).unwrap());
     }
 }

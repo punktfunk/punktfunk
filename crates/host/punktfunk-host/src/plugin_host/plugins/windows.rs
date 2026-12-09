@@ -533,13 +533,15 @@ pub(super) fn grant(
 }
 
 /// The inverse of [`grant`] for a folder no plugin holds any more, in one walk. Removing an ACE
-/// of the runner's own takes access away, so this host does it on any folder.
+/// of the runner's own takes access away, so this host does it on any folder. A folder that
+/// resolves elsewhere now is left alone, there and where it leads; the converge drops its record.
 pub(super) fn revoke(plugin: &str, dir: &std::path::Path, files: bool) -> Result<()> {
     let sids = decision_sids(Some(plugin));
     let ace = Ace::of(false, files, false);
     let aces: Vec<(String, Ace)> = sids.iter().map(|sid| (sid.clone(), ace)).collect();
-    revoke_sids(dir, &aces, Some(plugin))?;
-    note(dir, &sids, None);
+    if revoke_sids(dir, &aces, Some(plugin))? {
+        note(dir, &sids, None);
+    }
     Ok(())
 }
 
@@ -631,8 +633,9 @@ fn by_reach(aces: &[(String, Ace)]) -> (Vec<&str>, Vec<&str>, Vec<&(String, Ace)
 /// Each `(SID, ACE)` on one directory, in a single `icacls /grant:r` for what walks the tree: an
 /// earlier ACE for a SID is replaced, never stacked, and the tree below is walked once however
 /// many SIDs share it. One directory only: a service account bypasses traverse checks, so the
-/// locked parents above it stay shut. `plugin` names who the walk is listed for; `hand` places
-/// the ACEs, and with [`Hand::Seat`] reads the folder too.
+/// locked parents above it stay shut. `dir` is the path the caller judged: one that resolves
+/// elsewhere now gets nothing, and `/L` keeps a root turned link on the link. `plugin` names who
+/// the walk is listed for; `hand` places the ACEs, and with [`Hand::Seat`] reads the folder too.
 fn grant_aces(
     dir: &std::path::Path,
     aces: &[(String, Ace)],
@@ -654,66 +657,88 @@ fn grant_aces(
             dir.display()
         )
     };
+    let refused = |e: anyhow::Error| match folder_ace::denied(&e) {
+        true => owner(format!(": {e:#}")),
+        false => e,
+    };
     let (own, links, tree) = by_reach(aces);
     if !own.is_empty() {
         hand.run(|| folder_ace::place(dir, &own))?
-            .map_err(|e| owner(format!(": {e:#}")))?;
+            .map_err(refused)?;
     }
     if !links.is_empty() {
         hand.run(|| folder_ace::place_link(dir, &links))?
-            .map_err(|e| owner(format!(": {e:#}")))?;
+            .map_err(refused)?;
     }
     if tree.is_empty() {
         return Ok(());
     }
+    if !hand.run(|| folder_ace::still_at(dir))?? {
+        bail!("{} names another folder now", dir.display());
+    }
     #[cfg(test)]
     WALKS.with(|w| w.set(w.get() + 1));
     let _walk = walks::begin(plugin, &dir.to_string_lossy(), false);
-    let mut args = vec!["/grant:r".to_string()];
-    args.extend(
-        tree.iter()
-            .map(|(sid, ace)| format!("*{sid}:{}", ace.icacls())),
-    );
-    if !hand.icacls(dir, &args)? {
+    if !hand.icacls(dir, &tree_args(true, &tree))? {
         return Err(owner(String::new()));
     }
     Ok(())
 }
 
+/// icacls arguments for one walk: `/grant:r *sid:ace…`, or `/remove:g *sid…` without `grant`.
+/// Then `/L`: a root that became a link or mount point is changed itself, not its target.
+fn tree_args(grant: bool, tree: &[&(String, Ace)]) -> Vec<String> {
+    let verb = if grant { "/grant:r" } else { "/remove:g" };
+    let sids = tree.iter().map(|(sid, ace)| match grant {
+        true => format!("*{sid}:{}", ace.icacls()),
+        false => format!("*{sid}"),
+    });
+    std::iter::once(verb.to_string())
+        .chain(sids)
+        .chain(["/L".to_string()])
+        .collect()
+}
+
 /// Every ACE of each `(SID, kind)` off one directory: what walks the tree in one walk. A folder
-/// that is gone has nothing to remove; a link whose target is gone is still a link.
-fn revoke_sids(dir: &std::path::Path, aces: &[(String, Ace)], plugin: Option<&str>) -> Result<()> {
+/// that is gone has nothing to remove; a link whose target is gone is still a link. `false` when
+/// `dir` resolves elsewhere now: nothing was removed, there or where it leads.
+fn revoke_sids(
+    dir: &std::path::Path,
+    aces: &[(String, Ace)],
+    plugin: Option<&str>,
+) -> Result<bool> {
     if std::fs::symlink_metadata(dir).is_err() {
-        return Ok(());
+        return Ok(true);
     }
+    let context = || format!("remove the runner's ACE from {}", dir.display());
     let (own, links, tree) = by_reach(aces);
-    if !own.is_empty() {
-        folder_ace::take(dir, &own)
-            .with_context(|| format!("remove the runner's ACE from {}", dir.display()))?;
+    if !own.is_empty() && !folder_ace::take(dir, &own).with_context(context)? {
+        return Ok(false);
     }
-    if !links.is_empty() {
-        folder_ace::take_link(dir, &links)
-            .with_context(|| format!("remove the runner's ACE from {}", dir.display()))?;
+    if !links.is_empty() && !folder_ace::take_link(dir, &links).with_context(context)? {
+        return Ok(false);
     }
     if tree.is_empty() {
-        return Ok(());
+        return Ok(true);
+    }
+    if !folder_ace::still_at(dir).with_context(context)? {
+        return Ok(false);
     }
     #[cfg(test)]
     WALKS.with(|w| w.set(w.get() + 1));
     let _walk = walks::begin(plugin, &dir.to_string_lossy(), true);
     let ok = Command::new(icacls_path())
         .arg(dir)
-        .arg("/remove:g")
-        .args(tree.iter().map(|(sid, _)| format!("*{sid}")))
+        .args(tree_args(false, &tree))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .context("run icacls")?
         .success();
     if !ok {
-        bail!("remove the runner's ACE from {}", dir.display());
+        bail!("{}", context());
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -867,8 +892,9 @@ mod tests {
         assert!(adopted == want);
 
         // An installer stripped the capability's ACE: the recheck sees it and walks once.
-        let strip =
-            |sid: &String| super::revoke_sids(&dir, &[(sid.clone(), Ace::Read)], None).unwrap();
+        let strip = |sid: &String| {
+            assert!(super::revoke_sids(&dir, &[(sid.clone(), Ace::Read)], None).unwrap())
+        };
         strip(&pkg);
         let start = walks();
         let mut healed = want.clone();
@@ -973,9 +999,13 @@ mod tests {
         use super::{held, Ace};
         use crate::windows::folder_ace;
         let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("target");
+        // By its real path without `\\?\`: TEMP may be spelled `ADMINI~1`, which no final path
+        // is, and `mklink` takes no verbatim path.
+        let real = tmp.path().canonicalize().unwrap();
+        let root = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        let target = root.join("target");
         std::fs::create_dir_all(&target).unwrap();
-        let link = tmp.path().join("link");
+        let link = root.join("link");
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&link)
@@ -995,8 +1025,89 @@ mod tests {
             !held(&spell(&target), pkg, Ace::Read),
             "the target is untouched"
         );
-        folder_ace::take_link(&link, &[pkg]).unwrap();
+        assert!(folder_ace::take_link(&link, &[pkg]).unwrap());
         assert!(!held(&spell(&link), pkg, Ace::Link));
+    }
+
+    /// Both icacls verbs end in `/L`, so a root that became a link is changed itself.
+    #[test]
+    fn a_tree_walk_stays_on_a_link() {
+        use super::{tree_args, Ace};
+        let pair = ("S-1-5-19".to_string(), Ace::Read);
+        let tree = [&pair];
+        assert_eq!(
+            tree_args(true, &tree),
+            ["/grant:r", "*S-1-5-19:(OI)(CI)(RX)", "/L"]
+        );
+        assert_eq!(tree_args(false, &tree), ["/remove:g", "*S-1-5-19", "/L"]);
+    }
+
+    /// A root nobody can vouch for yet keeps an ACE only where the grantee's record holds one; a
+    /// sure root gets one either way.
+    #[test]
+    fn an_undecided_root_keeps_only_what_the_record_holds() {
+        use super::{access::RunnerRoot, root_aces, Ace, Placed};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = |name: &str, undecided| {
+            let path = tmp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            RunnerRoot {
+                path,
+                write: false,
+                files: true,
+                link: false,
+                undecided,
+            }
+        };
+        let roots = [
+            root("new", true),
+            root("recorded", true),
+            root("sure", false),
+        ];
+        let key = |r: &RunnerRoot| r.path.to_string_lossy().into_owned();
+        let mut had = Placed::default();
+        had.paths
+            .insert(key(&roots[1]), Ace::of(false, true, false));
+        let got: Vec<String> = root_aces(&roots, &tmp.path().join("home"), &had)
+            .into_keys()
+            .collect();
+        assert_eq!(got, [key(&roots[1]), key(&roots[2])]);
+    }
+
+    /// A recorded root renamed away and replaced by a junction gets no tree ACE, and the folder
+    /// the junction leads to keeps its DACL. Makes a junction in a scratch tree, so `--ignored`.
+    #[test]
+    #[ignore = "edits ACLs; run on a Windows box"]
+    fn a_tree_grant_on_a_root_swapped_for_a_junction_is_refused() {
+        use super::{grant_aces, held, revoke_sids, Ace, Hand};
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        let root = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+        let (judged, other) = (root.join("a"), root.join("b"));
+        std::fs::create_dir(&judged).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::rename(&judged, root.join("a.old")).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&judged)
+            .arg(&other)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let pkg = "S-1-15-3-1024-1-2-3-4-5-6-7-12";
+        let aces = [(pkg.to_string(), Ace::Read)];
+        assert!(grant_aces(&judged, &aces, None, Hand::Host).is_err());
+        let spell = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        assert!(
+            !held(&spell(&other), pkg, Ace::Read),
+            "the target is untouched"
+        );
+        grant_aces(&other, &aces, None, Hand::Host).unwrap();
+        assert!(!revoke_sids(&judged, &aces, None).unwrap());
+        assert!(
+            held(&spell(&other), pkg, Ace::Read),
+            "the target keeps its ACE"
+        );
     }
 }
 
@@ -1190,7 +1301,8 @@ pub(super) fn verify_next() {
 /// next start. The record alone can't see an ACE that went from its folder, so [`verify_next`]
 /// and [`recheck_next`] read the folders: a plugin without the ACE on its own code can't start.
 /// A seat's runner is the seat's account and gets no ACE; a granted folder's ACE there is placed
-/// as that account ([`Hand::named`]).
+/// as that account ([`Hand::named`]). A root nobody can vouch for yet
+/// ([`access::RunnerRoot::undecided`]) keeps what the record holds and gets nothing new.
 pub(super) fn converge_runner_roots(
     roots: &[access::RunnerRoot],
     home: &std::path::Path,
@@ -1203,13 +1315,22 @@ pub(super) fn converge_runner_roots(
             .iter()
             .map(|(id, m)| (id, plugin_keys(id, &m.registry, &sids)))
             .collect();
+    let file = pf_paths::config_dir()
+        .join(RUNNER_DATA_DIR)
+        .join(RUNNER_ACES_FILE);
+    let had: PlacedAces = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let empty = Placed::default();
+    let had_of = |sid: &str| had.grantees.get(sid).unwrap_or(&empty);
     let mut want = PlacedAces::default();
     if !seat_runner() {
+        let sid = LOCAL_SERVICE_SID.trim_start_matches('*').to_string();
         let runner = Placed {
-            paths: root_aces(roots, &home),
+            paths: root_aces(roots, &home, had_of(sid.as_str())),
             keys: declared.values().flatten().cloned().collect(),
         };
-        let sid = LOCAL_SERVICE_SID.trim_start_matches('*').to_string();
         want.grantees.insert(sid, runner);
     }
     // What this host places itself: a plugin's own folders and what its manifest declares.
@@ -1223,8 +1344,9 @@ pub(super) fn converge_runner_roots(
                 own.extend(profiles_root());
             }
             by_host.extend(own.keys().cloned());
-            by_host.extend(root_aces(&store.declared_roots(m), &home).into_keys());
-            let mut paths = root_aces(&store.plugin_roots(id, m), &home);
+            let declared_roots = store.declared_roots(m);
+            by_host.extend(root_aces(&declared_roots, &home, had_of(sid.as_str())).into_keys());
+            let mut paths = root_aces(&store.plugin_roots(id, m), &home, had_of(sid.as_str()));
             paths.extend(own);
             let keys = declared[id].clone();
             want.grantees.insert(sid, Placed { paths, keys });
@@ -1235,13 +1357,6 @@ pub(super) fn converge_runner_roots(
         true => Hand::Host,
         false => named,
     };
-    let file = pf_paths::config_dir()
-        .join(RUNNER_DATA_DIR)
-        .join(RUNNER_ACES_FILE);
-    let had: PlacedAces = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
     let recheck = RECHECK.swap(false, std::sync::atomic::Ordering::Relaxed);
     if recheck {
         REFUSED
@@ -1254,7 +1369,6 @@ pub(super) fn converge_runner_roots(
         return Ok(false);
     }
     let mut placed = had.clone();
-    let empty = Placed::default();
     converge_folders(&want, &had, &mut placed, verify, &hand);
     // Stale keys first: an ACE that outlives its plugin is the leak this file exists to close.
     for (sid, old) in &had.grantees {
@@ -1322,7 +1436,8 @@ pub(super) fn converge_runner_roots(
 /// inheritable ACE makes Windows rewrite every file below, so a folder's SIDs share the walk.
 /// What a grant or revoke already did is recorded without one. With `verify`, a recorded ACE
 /// counts only if the folder's own DACL still carries it. `hand` names who places a folder's ACEs;
-/// this host removes them.
+/// this host removes them. A recorded path that resolves elsewhere now is neither placed nor
+/// stripped there.
 fn converge_folders(
     want: &PlacedAces,
     had: &PlacedAces,
@@ -1396,8 +1511,10 @@ fn converge_folders(
         let gone: Vec<(String, Ace)> = step.remove.iter().filter_map(was).chain(changed).collect();
         if !gone.is_empty() {
             CONVERGE_WALKED.with(|w| w.set(true));
+            // A folder that resolves elsewhere now leaves the record too: the folder that held
+            // the ACE has moved, and the one at its name gets nothing stripped.
             match revoke_sids(dir, &gone, None) {
-                Ok(()) => {
+                Ok(_) => {
                     for (sid, _) in &gone {
                         record(placed, sid, &step.path, None);
                     }
@@ -1457,33 +1574,34 @@ fn record(placed: &mut PlacedAces, sid: &str, path: &str, ace: Option<Ace>) {
     }
 }
 
-/// The roots that get an ACE: existing directories outside the host's own profile.
+/// The roots that get an ACE: existing directories outside the host's own profile. A root
+/// nobody can vouch for yet stays only where `had`, the grantee's record, already holds it.
 fn root_aces(
     roots: &[access::RunnerRoot],
     home: &std::path::Path,
+    had: &Placed,
 ) -> std::collections::BTreeMap<String, Ace> {
     roots
         .iter()
         .filter(|r| !r.path.starts_with(home) && r.path.is_dir())
-        .map(|r| {
-            (
-                r.path.to_string_lossy().into_owned(),
-                Ace::of(r.write, r.files, r.link),
-            )
-        })
+        .map(|r| (r.path.to_string_lossy().into_owned(), r))
+        .filter(|(path, r)| !r.undecided || had.paths.contains_key(path))
+        .map(|(path, r)| (path, Ace::of(r.write, r.files, r.link)))
         .collect()
 }
 
 /// What a plugin's container needs beyond its roots: the runtime, the runner bundle and the
 /// plugin tree it loads code from, its own state, and its inbox when it has one. A state folder
 /// that is a link gets nothing: the runner's account may write in `plugin-state`, and icacls
-/// would follow the link.
+/// would follow the link. Each folder is keyed by its real path where that is another spelling
+/// (a config dir behind a junction): the ACE lands only where a folder's final path is its key.
 fn package_dirs(id: &str) -> std::collections::BTreeMap<String, Ace> {
+    use crate::hostsys::files::real;
     let cfg = pf_paths::config_dir();
     let mut dirs = std::collections::BTreeMap::new();
     let mut code = |dir: Option<std::path::PathBuf>| {
         if let Some(d) = dir.filter(|d| d.is_dir()) {
-            dirs.insert(d.to_string_lossy().into_owned(), Ace::Code);
+            dirs.insert(real(&d).to_string_lossy().into_owned(), Ace::Code);
         }
     };
     code(
@@ -1496,24 +1614,25 @@ fn package_dirs(id: &str) -> std::collections::BTreeMap<String, Ace> {
     let state = cfg.join("plugin-state").join(id);
     let link = std::fs::symlink_metadata(&state).is_ok_and(|m| m.file_type().is_symlink());
     if !link && (state.is_dir() || std::fs::create_dir_all(&state).is_ok()) {
-        dirs.insert(state.to_string_lossy().into_owned(), Ace::Modify);
+        dirs.insert(real(&state).to_string_lossy().into_owned(), Ace::Modify);
     }
     let inbox = cfg.join("ingest").join(id);
     if inbox.is_dir() {
-        dirs.insert(inbox.to_string_lossy().into_owned(), Ace::Read);
+        dirs.insert(real(&inbox).to_string_lossy().into_owned(), Ace::Read);
     }
     dirs
 }
 
 /// `%SystemDrive%\Users`, list only: a per-account source finds each profile's folder there
 /// and asks for the one it reads, as the runner's account can outside the container
-/// (Windows 11 26200).
+/// (Windows 11 26200). Keyed by its real path where that is another spelling.
 fn profiles_root() -> Option<(String, Ace)> {
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let users = std::path::PathBuf::from(format!(r"{drive}\Users"));
-    users
-        .is_dir()
-        .then(|| (users.to_string_lossy().into_owned(), Ace::List))
+    users.is_dir().then(|| {
+        let users = crate::hostsys::files::real(&users);
+        (users.to_string_lossy().into_owned(), Ace::List)
+    })
 }
 
 /// The keys plugin `id` declared, named in every loaded hive of `sids`. A key the policy refuses

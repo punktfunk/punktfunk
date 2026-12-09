@@ -172,11 +172,16 @@ const BASE_ARGV: readonly string[] = [
  *
  * Every network namespace is the sandbox's own. A network plugin's sandbox waits on fd 5 until
  * pasta has connected it (`sandboxCommand`), once bwrap reports on fd 4.
+ *
+ * With `slots`, a folder below one a plugin or another account writes ({@link optionalBinds}'s
+ * `base`) binds from the descriptor its slot names (`openNestedBinds` in runner-linux.ts), or not
+ * at all: never by name, which a rename there could redirect.
  */
 export const bwrapArgv = (
 	manifest: PluginManifest,
 	paths: SandboxPaths,
 	grants: readonly GrantedRoot[] = [],
+	slots?: ReadonlyMap<string, { slot: number; write: boolean }>,
 ): string[] => {
 	// The spawner hands `netlinkFilter()` over on fd 3.
 	const argv = [...BASE_ARGV, "--add-seccomp-fd", "3"];
@@ -220,11 +225,22 @@ export const bwrapArgv = (
 		argv.push("--bind", paths.ui.dir, UI_DIR);
 		argv.push("--setenv", "PUNKTFUNK_UI_PORT", String(paths.ui.port));
 	}
-	// What it said it needs, and what the operator granted. `-try` so an uninstalled launcher's
-	// dir is simply absent rather than a sandbox that refuses to start.
-	for (const bind of optionalBinds(manifest, paths, grants)) {
-		argv.push(bind.write ? "--bind-try" : "--ro-bind-try", bind.path, at(bind.path));
-	}
+	// What it said it needs, and what the operator granted; `-try` leaves a missing one out. A
+	// slot binds where its path's last bind stands, so a later parent bind still covers it. A
+	// slot whose path this pass no longer lists binds last: no handle reaches the plugin unused.
+	const binds = optionalBinds(manifest, paths, grants);
+	const lastAt = new Map(binds.map((b, i) => [b.path, i] as const));
+	const fdBind = (p: string, { slot, write }: { slot: number; write: boolean }) =>
+		argv.push(write ? "--bind-fd" : "--ro-bind-fd", String(slot), at(p));
+	binds.forEach((bind, i) => {
+		const s = slots?.get(bind.path);
+		if (s) {
+			if (lastAt.get(bind.path) === i) fdBind(bind.path, s);
+		} else if (!(slots && bind.base)) {
+			argv.push(bind.write ? "--bind-try" : "--ro-bind-try", bind.path, at(bind.path));
+		}
+	});
+	for (const [p, s] of slots ?? []) if (!lastAt.has(p)) fdBind(p, s);
 	// bwrap fails on a link it can't place, so none lands on, in or above anything placed. A
 	// link is a symlink inside the sandbox, not a bind, so it is judged as a read.
 	const placed = destinations(argv);
@@ -259,6 +275,8 @@ const OPS: Record<string, [number, boolean]> = {
 	"--ro-bind-try": [2, true],
 	"--bind": [2, true],
 	"--bind-try": [2, true],
+	"--ro-bind-fd": [2, true],
+	"--bind-fd": [2, true],
 	"--symlink": [2, true],
 };
 
@@ -479,14 +497,15 @@ export const refusedRoot = (
  *
  * `real` is where `path` leads ({@link followTrusted}), judged by {@link refusedRoot} as well. A
  * path through a link that is, or sits in, a folder a plugin or another account writes is left
- * out, and `dropped` hears it: a write grant swapped for a link is one.
+ * out, and `dropped` hears it: a write grant swapped for a link is one. `base` is the real path
+ * of such a folder that `path` lies below.
  */
 export const optionalBinds = (
 	manifest: PluginManifest,
 	paths: Pick<SandboxPaths, "home" | "configDir">,
 	grants: readonly GrantedRoot[] = [],
 	dropped?: (path: string) => void,
-): { path: string; real: string; write: boolean }[] => {
+): { path: string; real: string; write: boolean; base?: string }[] => {
 	const declared: [string, boolean, boolean][] = [
 		...[...(manifest.reads ?? []), ...(manifest.files ?? [])].map(
 			(p) => [p, false, false] as [string, boolean, boolean],
@@ -498,10 +517,11 @@ export const optionalBinds = (
 	return declared.flatMap(([p, write, operator]) => {
 		const abs = bindable(p, paths, write, operator);
 		if (!abs) return [];
-		const real = followTrusted(abs, written);
-		if (real === undefined) dropped?.(abs);
-		return real !== undefined && !refusedRoot(real, paths.home, paths.configDir, write, operator)
-			? [{ path: abs, real, write }]
+		const found = followTrusted(abs, written);
+		if (found === undefined) dropped?.(abs);
+		return found !== undefined &&
+			!refusedRoot(found.real, paths.home, paths.configDir, write, operator)
+			? [{ path: abs, write, ...found }]
 			: [];
 	});
 };
@@ -548,37 +568,57 @@ const writtenFolders = (
 	]);
 };
 
+/** `lstat` with 64-bit inode numbers. */
+const lstatBig = (p: string): fs.BigIntStats => fs.lstatSync(p, { bigint: true });
+
 /**
- * `abs` with each link on it followed, as the file system spells the result, or `undefined` when a
- * link on the way is one of `written` or sits in or below one: whoever writes there chose its
- * target. A link's `..` steps back from the folder the link sits in, as the kernel's does. A tail
- * that does not exist yet stays as spelled.
+ * `abs` with each link on it followed, as the file system spells the result (`real`), or
+ * `undefined` when a link on the way is one of `written` or sits in or below one: whoever writes
+ * there chose its target. A link's `..` steps back from the folder the link sits in, as the
+ * kernel's does; a `..` below one of `written` is refused. A tail that does not exist yet stays
+ * as spelled.
+ *
+ * Below one of `written`, the result must be that folder's real path and then the names the walk
+ * passed ({@link belowAsWalked}); anything else is a link that came in during the walk. `base` is
+ * that folder's real path when `abs` lies strictly below it. `lstat` is a test seam.
  */
-const followTrusted = (abs: string, written: ReadonlySet<string>): string | undefined => {
+export const followTrusted = (
+	abs: string,
+	written: ReadonlySet<string>,
+	lstat: (p: string) => fs.BigIntStats = lstatBig,
+): { real: string; base?: string } | undefined => {
 	let rest = abs.split("/").filter(Boolean);
 	let at = "/";
-	let inside = false;
 	let last: string | undefined;
+	// Where the walk first stood in one of `written`, and each name it passed below that.
+	let inside: { at: string; tail: string[] } | undefined;
 	try {
 		// Linux follows 40 links and macOS 32; past that the kernel calls it a loop.
 		for (let links = 0; rest.length > 0; ) {
 			const name = rest[0] as string;
-			const next = name === ".." ? path.dirname(at) : path.join(at, name);
+			if (name === "..") {
+				if (inside) return undefined;
+				[at, last] = [path.dirname(at), undefined];
+				rest = rest.slice(1);
+				continue;
+			}
+			const next = path.join(at, name);
 			let s: fs.BigIntStats;
 			try {
-				s = fs.lstatSync(next, { bigint: true });
+				s = lstat(next);
 			} catch {
 				break;
 			}
 			if (s.isSymbolicLink()) {
 				if (inside || written.has(`${s.dev}:${s.ino}`) || ++links > 40) return undefined;
 				const to = fs.readlinkSync(next);
-				if (path.isAbsolute(to)) [at, inside, last] = ["/", false, undefined];
+				if (path.isAbsolute(to)) [at, last] = ["/", undefined];
 				rest = [...to.split("/").filter(Boolean), ...rest.slice(1)];
 				continue;
 			}
 			last = `${s.dev}:${s.ino}`;
-			inside ||= written.has(last);
+			if (inside) inside.tail.push(name);
+			else if (written.has(last)) inside = { at: next, tail: [] };
 			at = next;
 			rest = rest.slice(1);
 		}
@@ -587,12 +627,41 @@ const followTrusted = (abs: string, written: ReadonlySet<string>): string | unde
 		// The same folder by its own spelling (case, normalization), or nothing if it moved meanwhile.
 		const real = fs.realpathSync(at);
 		const now = fs.lstatSync(real, { bigint: true });
-		return last === undefined || `${now.dev}:${now.ino}` === last
-			? path.join(real, ...rest)
-			: undefined;
+		if (last !== undefined && `${now.dev}:${now.ino}` !== last) return undefined;
+		const found = path.join(real, ...rest);
+		if (!inside) return { real: found };
+		const [root, tail] = [fs.realpathSync(inside.at), inside.tail];
+		const same = (fold: boolean) => belowAsWalked(real, root, tail, fold);
+		if (!same(false) && !(foldsCase(root) && same(true))) return undefined;
+		return found === root ? { real: found } : { real: found, base: root };
 	} catch {
 		return undefined;
 	}
+};
+
+/**
+ * `real` is `root` and then `tail`: `root` byte for byte, and the names in any case when `fold`.
+ * A volume that folds case finds a name spelled in another case, and realpath spells it as on disk.
+ */
+export const belowAsWalked = (
+	real: string,
+	root: string,
+	tail: readonly string[],
+	fold: boolean,
+): boolean => {
+	if (tail.length === 0) return real === root;
+	if (!real.startsWith(`${root}/`)) return false;
+	const [have, want] = [real.slice(root.length + 1), tail.join("/")];
+	return fold ? have.toLowerCase() === want.toLowerCase() : have === want;
+};
+
+/** `dir` spelled with its ASCII case swapped is the same entry: macOS's default APFS. */
+const foldsCase = (dir: string): boolean => {
+	const swapped = dir.replace(/[a-z]/gi, (c) =>
+		c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase(),
+	);
+	const id = fileId(dir, false);
+	return swapped !== dir && id !== undefined && fileId(swapped, false) === id;
 };
 
 /** `p` has a `..` component, which the kernel resolves past a link the text check never saw. */
@@ -963,7 +1032,7 @@ export const seatbeltProfile = (
 				!bindable(link.path, paths, false, true)
 			)
 				continue;
-			const parent = followTrusted(path.dirname(link.path), written);
+			const parent = followTrusted(path.dirname(link.path), written)?.real;
 			if (parent !== undefined)
 				add(meta, [link.path, path.join(parent, path.basename(link.path))], "literal");
 		}
@@ -1050,6 +1119,19 @@ export const onPath = (name: string): string | undefined => {
 	return undefined;
 };
 
+/** `true` on PATH: `/bin/true` is an FHS path NixOS does not have. */
+export const trueBin = (): string => onPath("true") ?? "/bin/true";
+
+/**
+ * Exactly the namespaces a real sandbox asks for, the probe's binds, and the folder `bin` is in,
+ * which a `~/bin` on FHS needs: everything before the program. Probing a weaker set reports a
+ * box as capable that then refuses every plugin.
+ */
+export const probeArgv = (bin: string): string[] => {
+	const dir = path.dirname(bin);
+	return [...BASE_ARGV, ...PROBE_BINDS, ...(dir === "/" ? [] : ["--ro-bind-try", dir, dir])];
+};
+
 /** Can this box sandbox at all? The reason, when it cannot, is what the operator needs. */
 export const sandboxProbe = (
 	run: (
@@ -1092,21 +1174,8 @@ export const sandboxProbe = (
 	if (platform !== "linux") {
 		return { ok: false, reason: `sandboxing is not built for ${platform}` };
 	}
-	// The namespace flags `bwrapArgv` actually uses. Probing a weaker set reports a box as
-	// sandbox-capable that then refuses every plugin.
-	// Exactly what a real sandbox asks for, plus a trivial exec. Probing a weaker set reports a
-	// box as capable that then refuses every plugin.
-	// `/bin/true` is an FHS path NixOS does not have.
-	const trueBin = onPath("true") ?? "/bin/true";
-	// A `true` under a PATH dir the sandbox does not bind (a ~/bin on FHS) still execs:
-	// its parent comes along.
-	const dir = path.dirname(trueBin);
-	const probe = run("bwrap", [
-		...BASE_ARGV,
-		...PROBE_BINDS,
-		...(dir === "/" ? [] : ["--ro-bind-try", dir, dir]),
-		trueBin,
-	]);
+	const bin = trueBin();
+	const probe = run("bwrap", [...probeArgv(bin), bin]);
 	if (probe.status === 0) return { ok: true };
 	if (probe.status === null) {
 		return {

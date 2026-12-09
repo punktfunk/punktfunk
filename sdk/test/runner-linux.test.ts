@@ -1,5 +1,6 @@
 // A network plugin's sandbox: refused without unshare or pasta, pasta's lifecycle around it, and
 // how a sandbox is stopped. Shell stand-ins play bwrap and pasta, so this runs on any POSIX box.
+// The handles on folders below a written folder need Linux's /proc and run there alone.
 import { afterAll, describe, expect, test } from "bun:test";
 import { Effect, Exit } from "effect";
 import { type ChildProcess, spawn } from "node:child_process";
@@ -13,6 +14,9 @@ import {
 	type DefaultRoutes,
 	hostDefaultRoutes,
 	infoPid,
+	openNested,
+	openNestedBinds,
+	probeBindFd,
 	runSandboxed,
 	staleRoutes,
 	stopUnitChild,
@@ -270,5 +274,78 @@ describe("hostDefaultRoutes", () => {
 			throw new Error("ENOENT");
 		});
 		expect(routes).toEqual(NONE);
+	});
+});
+
+describe("probeBindFd", () => {
+	test("a trial that fails, throws or never answers keeps its route on names", async () => {
+		const lines: string[] = [];
+		const log = (line: string, level = "info") => {
+			lines.push(`${level} ${line}`);
+		};
+		let stopped = false;
+		const hang = (_: boolean, signal: AbortSignal) =>
+			new Promise<void>(() => signal.addEventListener("abort", () => (stopped = true)));
+		expect(await probeBindFd(log, hang, 50)).toEqual({ plain: false, network: false });
+		expect(stopped).toBe(true);
+		const plainOnly = (network: boolean) => {
+			if (network) throw new Error("unshare from util-linux is not on PATH");
+			return Promise.resolve();
+		};
+		expect(await probeBindFd(log, plainOnly, 50)).toEqual({ plain: true, network: false });
+		expect(lines).toHaveLength(4);
+		expect(lines.filter((l) => l.startsWith("warn"))).toHaveLength(3);
+	});
+
+	test("bwrap before 0.10 keeps names without a warning", async () => {
+		const lines: string[] = [];
+		const old = () => Promise.reject(new Error("bwrap exited with 1: bwrap: Unknown option --ro-bind-fd"));
+		const log = (line: string, level = "info") => {
+			lines.push(`${level} ${line}`);
+		};
+		expect(await probeBindFd(log, old, 50)).toEqual({ plain: false, network: false });
+		expect(lines.every((l) => l.startsWith("info"))).toBe(true);
+	});
+});
+
+describe.skipIf(process.platform !== "linux")("openNested", () => {
+	test("opens a folder or file below a written folder by handle, and nothing through a link", () => {
+		const base = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, "w-")));
+		fs.mkdirSync(`${base}/a/b`, { recursive: true });
+		fs.writeFileSync(`${base}/a/f`, "");
+		fs.symlinkSync(`${base}/a`, `${base}/l`);
+		for (const real of [`${base}/a/b`, `${base}/a/f`]) {
+			const fd = openNested({ base, real }) as number;
+			expect(fs.readlinkSync(`/proc/self/fd/${fd}`)).toBe(real);
+			fs.closeSync(fd);
+		}
+		expect(() => openNested({ base, real: `${base}/l` })).toThrow();
+		expect(() => openNested({ base, real: `${base}/l/b` })).toThrow();
+		expect(openNested({ base, real: `${base}/gone/b` })).toBeUndefined();
+	});
+
+	test("hands each path one descriptor at or above its slots, read-write if any bind writes", () => {
+		const base = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, "w-")));
+		fs.mkdirSync(`${base}/a`);
+		fs.symlinkSync(`${base}/a`, `${base}/l`);
+		const lines: string[] = [];
+		const bind = (p: string, write: boolean) => ({ path: p, real: p, write, base });
+		const { slots, fds, close } = openNestedBinds(
+			[bind(`${base}/a`, false), bind(`${base}/a`, true), bind(`${base}/l`, false)],
+			"demo",
+			(line) => void lines.push(line),
+		);
+		try {
+			expect([...slots]).toEqual([[`${base}/a`, { slot: 6, write: true }]]);
+			expect(fds).toHaveLength(1);
+			expect(fds[0]).toBeGreaterThanOrEqual(8);
+			expect(lines).toEqual([expect.stringContaining(`not sharing ${base}/l`)]);
+			// Until `close`, nothing the spawn opens lands on a slot.
+			const next = fs.openSync("/dev/null", "r");
+			fs.closeSync(next);
+			expect(next).toBeGreaterThanOrEqual(8);
+		} finally {
+			close();
+		}
 	});
 });

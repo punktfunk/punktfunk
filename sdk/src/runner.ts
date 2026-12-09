@@ -44,7 +44,7 @@ import {
 	sandboxProbe,
 } from "./sandbox.js";
 import { reapAll } from "./reaper-macos.js";
-import { pluginToken, runSandboxed } from "./runner-linux.js";
+import { type BindByFd, pluginToken, probeBindFd, runSandboxed } from "./runner-linux.js";
 import { defaultLog, type LogSink, type RunnerLogLevel } from "./runner-log.js";
 import { runSeatbelt } from "./runner-macos.js";
 import { runInContainer, runInOwnProcess } from "./runner-windows.js";
@@ -87,6 +87,12 @@ export interface RunnerOptions {
 	leaseSettle?: Duration.Input;
 	/** Whether this box can build a sandbox (test seam). Default `sandboxProbe`. */
 	sandboxProbe?: () => { ok: true } | { ok: false; reason: string };
+	/**
+	 * Which Linux sandboxes bind a folder inside a plugin's write grant or `/tmp` by handle. Unset,
+	 * the runner's trial at start answers ({@link probeBindFd}); with `sandboxProbe` given, as in a
+	 * test, it stays unset, and those bind by name.
+	 */
+	bindByFd?: BindByFd;
 	/** Run one sandbox attempt without spawning bwrap (test seam). */
 	sandboxRun?: (
 		unit: Unit,
@@ -474,6 +480,8 @@ export const runnerExitStatus = (exit: Exit.Exit<void, SandboxRefused>): number 
  * changed. Every supervisor and the poller share this scope, so shutdown interrupts all of them
  * at once and runs their finalizers: one after another, each sandbox's stop grace would add up.
  * On a Mac it first ends every process an earlier runner's sandboxes left running (`reapAll`).
+ * On Linux, before the first plugin starts, it asks how a folder inside a write grant or `/tmp`
+ * binds ({@link probeBindFd}).
  *
  * Fails with `SandboxRefused` before anything starts when a plugin is installed and this box
  * builds no sandbox. With no plugin installed there is nothing to refuse, and scripts run.
@@ -514,7 +522,15 @@ export const runner = (
 				);
 			}
 
-			const supervised = { ...options, sandbox };
+			// Before the first plugin starts, so none binds by name while the trial runs.
+			const trial =
+				sandbox === "on" &&
+				process.platform === "linux" &&
+				!options.bindByFd &&
+				!options.sandboxProbe &&
+				units.some((unit) => unit.manifest);
+			const bindByFd = trial ? yield* Effect.promise(() => probeBindFd(log)) : options.bindByFd;
+			const supervised = { ...options, sandbox, ...(bindByFd ? { bindByFd } : {}) };
 			const fibers = new Map<string, Fiber.Fiber<void, never>>();
 			for (const unit of units) {
 				log(`[runner] starting ${unit.name} (${unit.file})`);
