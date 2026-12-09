@@ -185,10 +185,12 @@ keeps its driver until its next session.
 
 ### One connector, one lock
 
-A seat host creates its virtual display on its own connector only
-and holds the mutex `Global\punktfunk-vdisplay-manager-seat-<slot>`; the console host holds
-`Global\punktfunk-vdisplay-manager`. Hosts on different connectors start independently. A second
-host on the same connector can't open the display driver.
+A seat host creates its virtual display on its own connector only. It holds the mutex
+`punktfunk-vdisplay-manager-seat-<slot>` in a private namespace only SYSTEM and elevated
+administrators can open, and also the `Global\` name of that scope, so an older host on the same
+connector refuses. The console host does the same with `punktfunk-vdisplay-manager`. Hosts on
+different connectors start independently. A second host on the same connector can't open the
+display driver.
 
 ### Driver calls are per process
 
