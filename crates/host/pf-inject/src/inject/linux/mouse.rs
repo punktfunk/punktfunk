@@ -222,6 +222,15 @@ impl InputInjector for MouseLayer {
         self.inner.inject(event)
     }
 
+    /// What the mouse does not take goes on with its end flag, so a queueing injector behind
+    /// it can still drop an ended session's backlog.
+    fn inject_queued(&mut self, queued: &crate::Queued) -> Result<()> {
+        if self.take(&queued.ev) {
+            return Ok(());
+        }
+        self.inner.inject_queued(queued)
+    }
+
     fn deadline(&self) -> Option<Instant> {
         self.inner.deadline()
     }

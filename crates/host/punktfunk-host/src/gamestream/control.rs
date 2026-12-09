@@ -21,17 +21,17 @@ use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
 use crate::host::AppState;
 use crate::inject::gamepad::GamepadManager;
+use crate::inject::{InputSender, Queued};
 use crate::session_status::GrantDrops;
 use anyhow::{anyhow, Context, Result};
 use pf_frame::HdrMeta;
-use punktfunk_core::input::{GamepadEvent, GamepadFrame, InputEvent, MAX_PADS};
+use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
 use punktfunk_core::quic::{
     classify, GrantClass, GRANT_ALL, GRANT_GAMEPAD, GRANT_KEYBOARD, GRANT_POINTER,
 };
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::{IpAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -704,7 +704,7 @@ fn tick_access(
     access: &mut Option<SessionAccess>,
     state: &AppState,
     peer: &mut ControlPeer,
-    inj_tx: &Sender<InputEvent>,
+    inj_tx: &InputSender,
 ) {
     let owner_fp = state
         .launch
@@ -763,6 +763,10 @@ struct ControlPeer {
     pointer: super::pen::GsPointer,
     /// The injector outlives the peer: whatever it still holds is released when it goes.
     held: crate::inject::held::HeldInput,
+    /// This peer's end flag, on every event it queues. [`ControlPeer::reset`] sets it and puts
+    /// a fresh one in its place, so the injector drops what an ended peer queued, all but its
+    /// releases.
+    ended: Arc<AtomicBool>,
     /// Windows auto-repeat for the last held key; the tick injects what falls due.
     repeat: super::input::KeyRepeat,
     drops: GrantDrops,
@@ -790,6 +794,7 @@ impl ControlPeer {
             pads: SessionPads::new(),
             pointer: super::pen::GsPointer::new(),
             held: Default::default(),
+            ended: Arc::new(AtomicBool::new(false)),
             repeat: super::input::KeyRepeat::for_this_host(),
             drops: GrantDrops::new(Plane::Gamestream),
             pads_active: 0,
@@ -805,11 +810,11 @@ impl ControlPeer {
     /// do this there). Keys, buttons and touches release through the injector and the pen on
     /// its tablet; the pads rest in place on the mask the client last sent, since tearing a
     /// live pad is churn.
-    fn withdraw(&mut self, lost: u32, inj_tx: &Sender<InputEvent>) {
+    fn withdraw(&mut self, lost: u32, inj_tx: &InputSender) {
         let keys = lost & GRANT_KEYBOARD != 0;
         let pointer = lost & GRANT_POINTER != 0;
         for ev in self.held.release_classes(keys, pointer) {
-            let _ = inj_tx.send(ev);
+            let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
         }
         if keys {
             self.repeat = super::input::KeyRepeat::for_this_host();
@@ -838,7 +843,7 @@ impl ControlPeer {
     /// Follows whether the pads play ([`crate::native::gamepad::pads_play`]). Off the console
     /// the pads rest in place as on a withdrawn grant, the client's rumble stops, and nothing a
     /// game writes goes back. Back on the console the next packet plays.
-    fn follow_desk(&mut self, desk: bool, inj_tx: &Sender<InputEvent>) {
+    fn follow_desk(&mut self, desk: bool, inj_tx: &InputSender) {
         if desk == self.desk {
             return;
         }
@@ -853,10 +858,10 @@ impl ControlPeer {
     }
 
     /// Inject the held key's repeat when it falls due, under the same grant as the key.
-    fn pump_repeat(&mut self, inj_tx: &Sender<InputEvent>, grants: u32) {
+    fn pump_repeat(&mut self, inj_tx: &InputSender, grants: u32) {
         if let Some(ev) = self.repeat.due(std::time::Instant::now()) {
             if self.drops.permitted(grants, classify(ev.kind)) {
-                let _ = inj_tx.send(ev);
+                let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
             }
         }
     }
@@ -867,9 +872,12 @@ impl ControlPeer {
         seq
     }
 
-    /// Forget the peer: drop its pads and tablet (destroying the uinput pen releases a held
-    /// tool or tip kernel-side), release what the injector still holds, log the drop totals.
-    fn reset(&mut self, inj_tx: &Sender<InputEvent>) {
+    /// Forget the peer: end what it queued and the injector has not reached, drop its pads and
+    /// tablet (destroying the uinput pen releases a held tool or tip kernel-side), release what
+    /// the injector still holds, log the drop totals. The next peer gets a fresh end flag.
+    fn reset(&mut self, inj_tx: &InputSender) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.ended = Arc::new(AtomicBool::new(false));
         self.id = None;
         self.scheme = None;
         self.decrypt_fails = 0;
@@ -880,7 +888,7 @@ impl ControlPeer {
         self.pointer = super::pen::GsPointer::new();
         self.repeat = super::input::KeyRepeat::for_this_host();
         for ev in self.held.release() {
-            let _ = inj_tx.send(ev);
+            let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
         }
         if let Some(totals) =
             std::mem::replace(&mut self.drops, GrantDrops::new(Plane::Gamestream)).summary()
@@ -1002,8 +1010,9 @@ impl ControlPeer {
     /// this session's pads, pen/touch through the pointer, keys and mouse to the injector.
     /// Decodable input lifts the suspend veto whether or not it is granted; a keepalive is
     /// not input and lifts nothing. While the pads rest off the console a pad packet only
-    /// removes pads: its mask goes through on a frame at rest.
-    fn inject(&mut self, state: &AppState, pt: &[u8], inj_tx: &Sender<InputEvent>, grants: u32) {
+    /// removes pads: its mask goes through on a frame at rest. Keys and mouse carry this
+    /// peer's end flag.
+    fn inject(&mut self, state: &AppState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
         if let Some(gp) = super::gamepad::decode(pt) {
@@ -1034,10 +1043,10 @@ impl ControlPeer {
             crate::sleep_inhibit::note_input();
             if self.drops.permitted(grants, GrantClass::Pointer) {
                 state.counters.input_rich.fetch_add(1, Ordering::Relaxed);
-                let held = &mut self.held;
+                let (held, ended) = (&mut self.held, &self.ended);
                 self.pointer.apply(&p, |ev| {
                     held.note(&ev);
-                    let _ = inj_tx.send(ev);
+                    let _ = inj_tx.send(Queued::of_session(ev, ended));
                 });
             }
             return;
@@ -1058,7 +1067,7 @@ impl ControlPeer {
                 state.counters.input_events.fetch_add(1, Ordering::Relaxed);
                 self.held.note(&ev);
                 self.repeat.note(&ev, std::time::Instant::now());
-                let _ = inj_tx.send(ev);
+                let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
             }
         }
     }
@@ -1070,7 +1079,7 @@ fn on_receive(
     state: &AppState,
     d: &[u8],
     peer: &mut ControlPeer,
-    inj_tx: &Sender<InputEvent>,
+    inj_tx: &InputSender,
     grants: u32,
 ) {
     let Some(key) = state
@@ -1861,13 +1870,48 @@ mod tests {
         });
         let (tx, rx) = std::sync::mpsc::channel();
         peer.reset(&tx);
-        let ups: Vec<_> = rx.try_iter().map(|e| (e.kind, e.code)).collect();
+        let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
         assert_eq!(ups, [(InputKind::KeyUp, 30)]);
         assert!(peer.held.is_empty());
         assert_eq!(peer.decrypt_fails, 0);
         assert!(peer.scheme.is_none() && peer.id.is_none());
         assert_eq!(peer.last_key, Some([7; 16]));
         assert_eq!(peer.next_seq(), 1);
+    }
+
+    /// A key a peer queued before it ended stays untyped and its release still lands; the
+    /// next peer's keys type.
+    #[test]
+    fn a_reset_peer_ends_what_it_queued() {
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let (tx, rx) = channel();
+        super::on_receive(
+            &state,
+            &client_seal(0, &key_msg(true, 30)),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let press = rx.try_recv().expect("the key-down is queued");
+        assert!(press.admitted(), "a live peer's key types");
+        peer.reset(&tx);
+        assert!(
+            !press.admitted(),
+            "the ended peer's queued key no longer types"
+        );
+        let up = rx.try_recv().expect("its release is queued");
+        assert_eq!(up.ev.kind, InputKind::KeyUp);
+        assert!(up.admitted(), "its release still lands");
+        super::on_receive(
+            &state,
+            &client_seal(1, &key_msg(true, 31)),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let next = rx.try_recv().expect("the next peer's key-down is queued");
+        assert!(next.admitted(), "the next peer's key types");
     }
 
     use punktfunk_core::input::InputKind;
@@ -2199,7 +2243,7 @@ mod tests {
             &tx,
             GRANT_KEYBOARD,
         );
-        let got: Vec<_> = rx.try_iter().map(|e| (e.kind, e.code)).collect();
+        let got: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
         assert_eq!(got, [(InputKind::KeyDown, 30)]);
         assert!(!peer.held.is_empty());
         assert_eq!(state.counters.input_events.load(Ordering::Relaxed), 1);
@@ -2426,7 +2470,7 @@ mod tests {
         )
         .unwrap();
         super::tick_access(&mut access, &state, &mut peer, &tx);
-        let ups: Vec<_> = rx.try_iter().map(|e| (e.kind, e.code)).collect();
+        let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
         assert_eq!(ups, [(InputKind::KeyUp, 30)]);
         assert!(peer.held.is_empty());
         assert_eq!(

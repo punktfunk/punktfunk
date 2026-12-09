@@ -8,8 +8,8 @@ use super::{emit_connected, send_hdr_baseline, send_test_feedback};
 #[cfg(target_os = "linux")]
 use super::{plays_seat_mode, seat_id, session_isolation, SeatClaim};
 use super::{Admitted, Agreed, SessionHost, SessionScope, Welcome, Wired};
+use crate::inject::InputSender;
 use anyhow::{Context, Result};
-use punktfunk_core::input::InputEvent;
 use std::sync::Arc;
 
 /// This session's input and mic planes. An isolated gamescope session
@@ -22,7 +22,7 @@ pub(super) struct SessionPlanes {
     /// Pointer and keyboard: the pinned injector, else the host-lifetime one. Swappable.
     pub(super) input_route: input::InputRoute,
     #[cfg(target_os = "linux")]
-    pub(super) inj_session_tx: Option<std::sync::mpsc::Sender<InputEvent>>,
+    pub(super) inj_session_tx: Option<InputSender>,
     /// The 0xCB uplink: this session's `punktfunk-mic-{id}` pump, else the shared one.
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     #[cfg(target_os = "linux")]
@@ -45,7 +45,7 @@ impl SessionPlanes {
         compositor: Option<crate::vdisplay::Compositor>,
         route: Option<&crate::vdisplay::GamescopeRoute>,
         profile: &crate::profiles::Resolved,
-        inj_tx: &std::sync::mpsc::Sender<InputEvent>,
+        inj_tx: &InputSender,
         mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     ) -> SessionPlanes {
         #[cfg(target_os = "linux")]

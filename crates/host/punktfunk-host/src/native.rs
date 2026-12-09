@@ -1068,7 +1068,7 @@ async fn serve_session(
     conn: link::SessionLink,
     opts: &Arc<Punktfunk1Options>,
     audio_cap: &AudioCapSlot,
-    inj_tx: std::sync::mpsc::Sender<InputEvent>,
+    inj_tx: crate::inject::InputSender,
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     &[host_fp, host_pq]: &[[u8; 32]; 2],
     np_arc: &Arc<NativePairing>,
@@ -1363,7 +1363,7 @@ async fn serve_pkf1(
 pub(crate) struct SessionHost {
     pub(crate) opts: Arc<Punktfunk1Options>,
     pub(crate) audio_cap: AudioCapSlot,
-    pub(crate) inj_tx: std::sync::mpsc::Sender<InputEvent>,
+    pub(crate) inj_tx: crate::inject::InputSender,
     pub(crate) mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     pub(crate) np: Arc<NativePairing>,
     /// Resolves each connect's profile before anything is built for it.

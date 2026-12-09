@@ -206,8 +206,8 @@ impl CaptureLossRebuild for StreamState {
 #[cfg(target_os = "linux")]
 fn repoint_session_input(
     input_route: &super::input::InputRoute,
-    shared: &std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>,
-    session: Option<&std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>>,
+    shared: &crate::inject::InputSender,
+    session: Option<&crate::inject::InputSender>,
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) {
