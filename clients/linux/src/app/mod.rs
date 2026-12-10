@@ -221,8 +221,11 @@ impl SimpleComponent for AppModel {
     type Widgets = AppWidgets;
 
     fn init_root() -> Self::Root {
-        // The minimum size is what the narrow breakpoint is checked against.
+        // `init` presents the window before relm4 adds it to the application, and GTK names a
+        // Wayland surface by the application it belongs to when it maps. The minimum size is
+        // what the narrow breakpoint is checked against.
         adw::ApplicationWindow::builder()
+            .application(&relm4::main_application())
             .title("Punktfunk")
             .default_width(1200)
             .default_height(780)
@@ -813,6 +816,8 @@ pub fn run() -> glib::ExitCode {
         return crate::cli::exec_session();
     }
     set_language();
+    // X11's WM_CLASS is the program name; a desktop entry matches the window by it.
+    glib::set_prgname(Some(APP_ID));
 
     // HANDLES_OPEN is what makes `Exec=punktfunk-client %u` work: GApplication turns the URI
     // into an `open` call, and — this is the part that matters — a SECOND invocation forwards

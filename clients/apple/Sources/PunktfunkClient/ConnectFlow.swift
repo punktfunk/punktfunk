@@ -545,10 +545,12 @@ struct ConnectFlow {
             awaiting.wrappedValue = nil
             switch result {
             case .success(let paired):
-                store.pin(req.host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
                 var pinned = req.host
                 (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
-                req.thenConnect?(pinned)
+                // The record that holds the pin now, which is another when this one folded.
+                let kept = store.pin(
+                    req.host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
+                req.thenConnect?(kept ?? pinned)
             case .failure(let error):
                 model.errorMessage = ConnectOffer.failureMessage(
                     error, hostName: req.host.displayName, pinned: false, requestAccess: true,

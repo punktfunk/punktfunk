@@ -86,7 +86,10 @@ struct HostDetailView: View {
             }
             if shows(.presets) { presetsSection(host, a) }
             if shows(.screen) { screenSection(a) }
-            if shows(.connection) { connectionSection(host, a) }
+            if shows(.connection) {
+                addressesSection(host)
+                connectionSection(host, a)
+            }
             if shows(.pairing) { pairingSection(host, a) }
             if shows(.power) { powerSection(a) }
             if shows(.overview) {
@@ -257,8 +260,69 @@ struct HostDetailView: View {
         .accessibilityAddTraits(row.checked ? .isSelected : [])
     }
 
-    /// How to reach the host, edited in place. The speed test's button is the iPhone's: a page of
-    /// sections has a Speed Test section instead.
+    /// The host's addresses: the one in use, the ones the player gave and the ones the host was
+    /// found at, then the field that adds one and the Keep this address switch.
+    private func addressesSection(_ host: StoredHost) -> some View {
+        Section {
+            ForEach(host.addressRows) { row in addressRow(host, row) }
+            HostAddressAdd(host: host) { store.update($0) }
+            Toggle(L10n.hostsKeepAddress, isOn: Binding(
+                get: { host.keepAddress == true },
+                set: { on in
+                    var kept = host
+                    kept.keepAddress = on ? true : nil // nil keeps the key out of the JSON
+                    store.update(kept)
+                }))
+        } header: {
+            Text(L10n.hostsAddressesTitle)
+        }
+    }
+
+    /// One address and what the list says about it. A row not in use offers Use while Keep this
+    /// address is on, since the app then never switches by itself, and one the player gave
+    /// offers Remove.
+    @ViewBuilder
+    private func addressRow(_ host: StoredHost, _ row: HostAddressRow) -> some View {
+        let canUse = host.keepAddress == true && !row.inUse
+        let canRemove = row.added && !row.inUse
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.text)
+                Text(row.label)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if canUse || canRemove {
+                Spacer(minLength: 8)
+                Menu {
+                    if canUse {
+                        Button(L10n.hostsAddressUse, systemImage: "checkmark") {
+                            var moved = host
+                            moved.move(to: row.address, port: row.port)
+                            store.update(moved)
+                        }
+                    }
+                    if canRemove {
+                        Button(L10n.hostsAddressRemove, systemImage: "trash", role: .destructive) {
+                            var trimmed = host
+                            trimmed.removeAddress(row.address, port: row.port)
+                            store.update(trimmed)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel(L10n.hostcardMoreA11y)
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                #endif
+            }
+        }
+    }
+
+    /// The host's name and Wake-on-LAN address, edited in place, and what the connection offers.
+    /// The speed test's button is the iPhone's: a page of sections has a Speed Test section instead.
     private func connectionSection(_ host: StoredHost, _ a: HostActions) -> some View {
         Section {
             HostConnectionFields(host: host) { store.update($0) }
@@ -274,13 +338,6 @@ struct HostDetailView: View {
                     store.update(shared)
                 }))
             #endif
-            Toggle(L10n.hostsKeepAddress, isOn: Binding(
-                get: { host.keepAddress == true },
-                set: { on in
-                    var kept = host
-                    kept.keepAddress = on ? true : nil // nil keeps the key out of the JSON
-                    store.update(kept)
-                }))
             if only == nil, let speedTest = a.speedTest {
                 Button(L10n.hostcardSpeedTest, systemImage: "speedometer", action: speedTest)
             }
@@ -393,6 +450,66 @@ struct HostDetailView: View {
     }
 }
 
+/// The field at the end of a host's address list: what is typed becomes one more address of the
+/// host (`StoredHost.giveAddress`), on Return and when focus leaves the field, on a TV when its
+/// keyboard closes. A pasted `address:port` keeps its port, anything else takes the host's.
+private struct HostAddressAdd: View {
+    let host: StoredHost
+    let onSave: (StoredHost) -> Void
+    #if os(tvOS)
+    @State private var editing = false
+    #else
+    @State private var typed = ""
+    @FocusState private var focused: Bool
+    #endif
+
+    var body: some View {
+        #if os(tvOS)
+        TVFieldRow(
+            label: String(localized: L10n.hostsAddressAdd), value: "",
+            placeholder: String(localized: L10n.hostsFieldAddressPlaceholder)
+        ) { editing = true }
+            .fullScreenCover(isPresented: $editing) {
+                TVTextEntry(title: String(localized: L10n.hostsFieldAddressPlaceholder), text: "") { value in
+                    editing = false
+                    add(value)
+                }
+            }
+        #else
+        LabeledContent(String(localized: L10n.hostsAddressAdd)) {
+            TextField(
+                String(localized: L10n.hostsAddressAdd), text: $typed,
+                prompt: Text(L10n.hostsFieldAddressPlaceholder))
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .autocorrectionDisabled()
+                #if os(iOS) || os(visionOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+                .focused($focused)
+                .onSubmit(commit)
+                .onChange(of: focused) { if !focused { commit() } }
+        }
+        #endif
+    }
+
+    #if !os(tvOS)
+    private func commit() {
+        add(typed)
+        typed = ""
+    }
+    #endif
+
+    private func add(_ text: String) {
+        let draft = HostFormDraft(address: text, port: String(host.port))
+        guard draft.canSave, let port = draft.resolvedPort else { return }
+        var updated = host
+        updated.giveAddress(draft.trimmedAddress, port: port)
+        if updated != host { onSave(updated) }
+    }
+}
+
 /// The Connection section's fields under the host form's rules: a field saves when focus leaves it,
 /// on Return and when the page closes, a TV row when its keyboard closes. What the rules refuse
 /// snaps back to the record.
@@ -409,15 +526,13 @@ private struct HostConnectionFields: View {
     #endif
 
     private enum Field: String, Identifiable {
-        case name, address, port, macs
+        case name, macs
 
         var id: Self { self }
 
         var text: WritableKeyPath<HostFormDraft, String> {
             switch self {
             case .name: \.name
-            case .address: \.address
-            case .port: \.port
             case .macs: \.macs
             }
         }
@@ -427,8 +542,6 @@ private struct HostConnectionFields: View {
         var prompt: String {
             switch self {
             case .name: String(localized: L10n.hostsFieldNamePlaceholder)
-            case .address: String(localized: L10n.hostsFieldAddressPlaceholder)
-            case .port: String(localized: L10n.hostsFieldPort)
             case .macs: String(localized: L10n.appleHostsFieldMacEntry)
             }
         }
@@ -449,22 +562,13 @@ private struct HostConnectionFields: View {
             placeholder: String(localized: L10n.hostsFieldNamePlaceholder)
         ) { editing = .name }
             .fullScreenCover(item: $editing) { field in
-                TVTextEntry(
-                    title: field.prompt, text: form[keyPath: field.text],
-                    keyboardType: field == .port ? .numberPad : .default
-                ) { value in
+                TVTextEntry(title: field.prompt, text: form[keyPath: field.text]) { value in
                     form[keyPath: field.text] = value.trimmingCharacters(in: .whitespaces)
                     editing = nil
                     save()
                 }
             }
             .onChange(of: host) { _, saved in if editing == nil { load(saved) } }
-        TVFieldRow(
-            label: String(localized: L10n.hostsFieldAddress), value: form.address, placeholder: ""
-        ) { editing = .address }
-        TVFieldRow(
-            label: String(localized: L10n.hostsFieldPort), value: form.port, placeholder: ""
-        ) { editing = .port }
         TVFieldRow(
             label: String(localized: L10n.hostsFieldMac), value: form.macs,
             placeholder: String(localized: L10n.hostsFieldMacPlaceholder)
@@ -477,10 +581,6 @@ private struct HostConnectionFields: View {
             .onChange(of: focused) { save() }
             // Leaving the page with a field focused moves no focus. Untouched, a save writes nothing.
             .onDisappear(perform: save)
-        row(
-            String(localized: L10n.hostsFieldAddress), .address,
-            prompt: String(localized: L10n.hostsFieldAddressPlaceholder))
-        row(String(localized: L10n.hostsFieldPort), .port, prompt: String(HostFormDraft.defaultPort))
         row(
             String(localized: L10n.hostsFieldMac), .macs,
             prompt: String(localized: L10n.hostsFieldMacPlaceholder))
@@ -497,7 +597,6 @@ private struct HostConnectionFields: View {
                 .autocorrectionDisabled()
                 #if os(iOS) || os(visionOS)
                 .textInputAutocapitalization(field == .name ? .words : .never)
-                .keyboardType(field == .port ? .numberPad : .default)
                 #endif
                 .focused($focused, equals: field)
                 .onSubmit(save)

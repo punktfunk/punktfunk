@@ -320,6 +320,7 @@ mod tests {
             game_presets: Default::default(),
             id: None,
             prev_addrs: vec![],
+            added_addrs: vec![],
             profile: None,
             advert_name: String::new(),
         }

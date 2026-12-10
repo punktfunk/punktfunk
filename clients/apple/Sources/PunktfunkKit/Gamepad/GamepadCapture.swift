@@ -5,10 +5,10 @@
 // Each forwarded controller gets a `Slot`: its GC handlers plus the wire state for its pad index.
 // A slot opens with GamepadArrival and closes with held state flushed, then GamepadRemove.
 //
-// The wire is incremental (one button/axis transition per event), so every valueChanged snapshots
-// the pad and sends the diff. Sticks are ±32767 with +y up, triggers 0...255. Touchpad contacts
-// (0...65535, +y down) and motion (DualSense units, converted in `GamepadWire`) ride the
-// rich-input plane, which a host Xbox pad does not have.
+// The wire is incremental (one button/axis transition per event), so each burst of valueChanged
+// calls snapshots the pad once (`BurstFold`) and sends the diff. Sticks are ±32767 with +y up,
+// triggers 0...255. Touchpad contacts (0...65535, +y down) and motion (DualSense units,
+// converted in `GamepadWire`) ride the rich-input plane, which a host Xbox pad does not have.
 //
 // A controller cannot click local UI, so forwarding ignores the mouse-capture toggle. Deactivation,
 // a controller switch or stop releases every held control on the wire.
@@ -81,6 +81,8 @@ public final class GamepadCapture {
         /// The element behind each wire grip on this pad (`GamepadCapture.grips`). A pad's
         /// elements never change while it is connected.
         let grips: [UInt32: String]
+        /// Share and the grips as `buttonMask` reads them (`GamepadCapture.named`).
+        let named: [(bit: UInt32, button: GCControllerButtonInput)]
         init(controller: GCController, pad: UInt32, pref: PunktfunkConnection.GamepadType,
              engine: Shortcuts.Engine) {
             self.controller = controller
@@ -88,6 +90,7 @@ public final class GamepadCapture {
             self.pref = pref
             self.engine = engine
             self.grips = GamepadCapture.grips(on: controller.physicalInputProfile)
+            self.named = controller.extendedGamepad.map(GamepadCapture.named(on:)) ?? []
         }
     }
 
@@ -141,8 +144,22 @@ public final class GamepadCapture {
         grips { profile.buttons[$0] != nil }
     }
 
+    /// The buttons a profile has no property for, each with its wire bit: the grips, and Share,
+    /// the wire's misc1. Share is a button apart from View: a pad that reports one physical
+    /// button as both sends back + misc1.
+    ///
+    /// Looked up once per pad and kept. Reading `buttons` copies the profile's whole dictionary,
+    /// about 6 µs, and `buttonMask` runs on every report: five lookups there are a quarter of
+    /// the main thread at 8000 Hz.
+    static func named(on g: GCExtendedGamepad) -> [(bit: UInt32, button: GCControllerButtonInput)] {
+        let buttons = g.buttons
+        var names = grips { buttons[$0] != nil }
+        names[GamepadWire.misc1] = GCInputButtonShare
+        return names.compactMap { bit, name in buttons[name].map { (bit, $0) } }
+    }
+
     /// The wire buttons a profile holds, the guide aside: what the Shortcuts page records.
-    public static func heldButtons(_ g: GCExtendedGamepad) -> UInt32 { buttonMask(g, grips: grips(on: g)) }
+    public static func heldButtons(_ g: GCExtendedGamepad) -> UInt32 { buttonMask(g, named: named(on: g)) }
 
     /// The SF Symbol `controller` prints on the button for wire bit `bit`, or nil.
     public static func symbol(for bit: UInt32, on controller: GCController?) -> String? {
@@ -480,9 +497,11 @@ public final class GamepadCapture {
     private func attach(_ slot: Slot) {
         let c = slot.controller
         guard let ext = c.extendedGamepad else { return }
-        ext.valueChangedHandler = { [weak self, weak slot] g, _ in
-            MainActor.assumeIsolated { if let self, let slot { self.sync(slot, g) } }
+        // Owned by the handler alone: detaching it drops a `sync` still queued.
+        let changes = BurstFold { [weak self, weak slot] in
+            if let self, let slot, let ext = slot.controller.extendedGamepad { self.sync(slot, ext) }
         }
+        ext.valueChangedHandler = { _, _ in MainActor.assumeIsolated { changes.call() } }
         // A button with a system gesture attached is the system's press, not the host's. While
         // forwarding, claim every element; restored to .enabled on close. Forwarding off, claim
         // only what the shortcuts read: on tvOS the exit hold is the only way out.
@@ -575,7 +594,7 @@ public final class GamepadCapture {
     private func sync(_ slot: Slot, _ g: GCExtendedGamepad) {
         guard live else { return }
         // The guide (Home/PS) comes from its own handler (`homeChanged`); it stays held here.
-        feed(slot, Self.buttonMask(g, grips: slot.grips) | (slot.physical & GamepadWire.guide))
+        feed(slot, Self.buttonMask(g, named: slot.named) | (slot.physical & GamepadWire.guide))
         let newAxes = Self.axesOf(g)
         if ringOpen {
             // Adopt, don't send: the flush at open released everything.
@@ -752,7 +771,10 @@ public final class GamepadCapture {
         ]
     }
 
-    private static func buttonMask(_ g: GCExtendedGamepad, grips: [UInt32: String]) -> UInt32 {
+    /// The wire buttons `g` holds, the guide aside. `named` is `named(on: g)`.
+    private static func buttonMask(
+        _ g: GCExtendedGamepad, named: [(bit: UInt32, button: GCControllerButtonInput)]
+    ) -> UInt32 {
         var b: UInt32 = 0
         if g.dpad.up.isPressed { b |= GamepadWire.dpadUp }
         if g.dpad.down.isPressed { b |= GamepadWire.dpadDown }
@@ -760,10 +782,6 @@ public final class GamepadCapture {
         if g.dpad.right.isPressed { b |= GamepadWire.dpadRight }
         if g.buttonMenu.isPressed { b |= GamepadWire.start }
         if g.buttonOptions?.isPressed == true { b |= GamepadWire.back }
-        // The share/create/capture element is the wire's misc1 (the Rust client's
-        // `Button::Misc1`), a button apart from View above: the host reads it as its own
-        // control. A pad that reports one physical button as both sends back + misc1.
-        if g.buttons[GCInputButtonShare]?.isPressed == true { b |= GamepadWire.misc1 }
         if g.leftThumbstickButton?.isPressed == true { b |= GamepadWire.leftStickClick }
         if g.rightThumbstickButton?.isPressed == true { b |= GamepadWire.rightStickClick }
         if g.leftShoulder.isPressed { b |= GamepadWire.leftShoulder }
@@ -777,7 +795,7 @@ public final class GamepadCapture {
         if Self.touchpad(g)?.button.isPressed == true {
             b |= GamepadWire.touchpadClick
         }
-        for (bit, name) in grips where g.buttons[name]?.isPressed == true { b |= bit }
+        for (bit, button) in named where button.isPressed { b |= bit }
         return b
     }
 
@@ -931,6 +949,32 @@ public final class GamepadCapture {
             flush(slot)
         }
         scheduleShortcutTick()
+    }
+}
+
+/// Folds a burst of calls into one `run`, on main behind what main has queued at the first.
+///
+/// GameController calls a profile's handler once per changed element, each call a block on
+/// main: a report that moves both sticks is several, and an 8000 Hz pad tens of thousands a
+/// second. A handler that works per call falls behind them, and the queue grows without bound.
+/// Every call reads the live profile, so the one `run` reads what the last would have.
+@MainActor
+final class BurstFold {
+    private var queued = false
+    private let run: @MainActor () -> Void
+
+    init(_ run: @escaping @MainActor () -> Void) { self.run = run }
+
+    func call() {
+        guard !queued else { return }
+        queued = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.queued = false
+                self.run()
+            }
+        }
     }
 }
 

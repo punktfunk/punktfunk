@@ -461,6 +461,7 @@ impl Service {
                     swept: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
+                    resweep: Arc::default(),
                     wake_cancel: None,
                     woken: WokenSlot::default(),
                     pair_gen: Arc::new(AtomicU64::new(0)),
@@ -504,6 +505,8 @@ struct ServiceState {
     /// When the last sweep ran; `None` runs one on the next tick. Never an instant in the
     /// past: Windows' clock starts at boot, and subtracting past it panics.
     last_probe: Option<Instant>,
+    /// Set by a worker that changed the saved hosts: the loop reads them again and sweeps.
+    resweep: Arc<AtomicBool>,
     /// Cancels the active wake thread (it owns the model's wake status).
     wake_cancel: Option<Arc<AtomicBool>>,
     woken: WokenSlot,
@@ -650,6 +653,11 @@ impl ServiceState {
             }
             if fresh {
                 self.stores.forget();
+                dirty = true;
+            }
+            if self.resweep.swap(false, Ordering::SeqCst) {
+                self.stores.forget();
+                self.last_probe = None;
                 dirty = true;
             }
 
@@ -1430,13 +1438,27 @@ impl ServiceState {
             .ok();
     }
 
-    /// A manual entry has no pin: it edits the placeholder at its address or files one
-    /// ([`trust::add_host`]). A record pinned there is another identity and keeps its name.
+    /// A manual entry has no pin. A worker asks who answers at its address
+    /// ([`trust::add_typed`]): a saved host's address joins that host's card, said in a notice.
+    /// Anything else edits the placeholder at the address or files one. Then the loop sweeps.
     fn save_host(&mut self, name: String, addr: String, port: u16) {
-        if let Err(e) = trust::add_host(&trust::HostEdit::typed(name, addr, port)) {
-            self.save_failed(&e);
-        }
-        self.last_probe = None; // probe it now
+        let (console, bus) = (self.console.clone(), self.bus.clone());
+        let resweep = self.resweep.clone();
+        let thread = std::thread::Builder::new().name("punktfunk-addhost".into());
+        let _ = thread.spawn(move || {
+            match trust::add_typed(&trust::HostEdit::typed(name, addr, port)) {
+                Ok(trust::TypedAdd::Joined { name, .. }) => {
+                    console.set_notice(pf_l10n::client::hosts_address_joined(name));
+                }
+                Ok(trust::TypedAdd::Saved(_)) => {}
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
+                    console.set_notice(pf_l10n::client::error_save_failed(format!("{e:#}")));
+                }
+            }
+            resweep.store(true, Ordering::SeqCst);
+            bus.nudge();
+        });
     }
 
     /// Edited in place, never removed and re-added: the pin, the learned MACs, the pinned

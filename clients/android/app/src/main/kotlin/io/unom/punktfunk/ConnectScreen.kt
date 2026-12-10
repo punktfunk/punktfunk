@@ -448,6 +448,14 @@ fun ConnectScreen(
                 togglePin = { id -> write { HostRecords.togglePin(knownHostStore, it, id) } },
                 pickScreen = { row -> pickScreen(kh, row) },
                 edit = { editTarget = kh },
+                giveAddress = { typed ->
+                    write {
+                        val (addr, port) = DeepLinks.typedHost(typed, it.port)
+                        if (addr.isNotEmpty()) knownHostStore.save(it.given(addr, port))
+                    }
+                },
+                useAddress = { row -> write { knownHostStore.save(it.movedTo(row.address, row.port)) } },
+                removeAddress = { row -> write { knownHostStore.save(it.withoutAddress(row.address, row.port)) } },
                 setClipboard = { on -> write { HostRecords.setClipboard(knownHostStore, it, on) } },
                 setKeepAddress = { on -> write { HostRecords.setKeepAddress(knownHostStore, it, on) } },
                 speedTest = { startSpeedTest(HostCardEntry(kh, null)) },

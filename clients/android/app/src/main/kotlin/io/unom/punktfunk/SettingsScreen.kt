@@ -1371,19 +1371,21 @@ private fun InputSettings(
         )
         // Alt+Tab, the Meta chords and the Language key never reach an app; the key service
         // filters them ahead of Android. It is enabled under Accessibility, which we can only
-        // open, and only after [KeyCaptureDisclosure].
+        // open, and only after [KeyCaptureDisclosure]. A build without the service has no row.
         val context = LocalContext.current
         var disclose by remember { mutableStateOf(false) }
         val keysOn = KeyCaptureService.running
-        ClickableRow(
-            title = stringResource(
-                if (keysOn) R.string.android_keyboard_shortcuts_on else R.string.android_keyboard_shortcuts,
-            ),
-            subtitle = stringResource(
-                if (keysOn) R.string.android_keyboard_shortcuts_on_hint else R.string.android_keyboard_shortcuts_hint,
-            ),
-            onClick = { if (KeyCaptureService.running) openAccessibilitySettings(context) else disclose = true },
-        )
+        if (remember { KeyCaptureService.installed(context) }) {
+            ClickableRow(
+                title = stringResource(
+                    if (keysOn) R.string.android_keyboard_shortcuts_on else R.string.android_keyboard_shortcuts,
+                ),
+                subtitle = stringResource(
+                    if (keysOn) R.string.android_keyboard_shortcuts_on_hint else R.string.android_keyboard_shortcuts_hint,
+                ),
+                onClick = { if (KeyCaptureService.running) openAccessibilitySettings(context) else disclose = true },
+            )
+        }
         if (disclose) KeyCaptureDisclosure(onDismiss = { disclose = false })
         // "Shared clipboard" is NOT here: it is a trust decision about one host, so it lives on the
         // host record and is edited from that host's Edit sheet.

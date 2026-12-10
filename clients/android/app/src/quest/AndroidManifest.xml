@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Meta Quest APK (`-Pquest`, app/build.gradle.kts): what the Meta Horizon Store's packaging
+     check reads, on top of the main manifest. Meta prohibits BIND_ACCESSIBILITY_SERVICE, so the
+     key service is left out; KeyCaptureService.installed() hides its prompt and settings row. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:installLocation="auto">
+
+    <!-- A panel app: head tracking is never required. -->
+    <uses-feature
+        android:name="android.hardware.vr.headtracking"
+        android:required="false"
+        android:version="1" />
+
+    <application>
+        <meta-data
+            android:name="com.oculus.supportedDevices"
+            android:value="quest2|questpro|quest3|quest3s" />
+
+        <!-- A 16:9 panel, wider than Horizon OS's 1024 dp default: the panel is sampled at its own
+             pixel size, so a larger window is a sharper picture. -->
+        <activity
+            android:name=".MainActivity"
+            android:excludeFromRecents="true">
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="720dp" />
+        </activity>
+
+        <service
+            android:name=".KeyCaptureService"
+            tools:node="remove" />
+    </application>
+</manifest>

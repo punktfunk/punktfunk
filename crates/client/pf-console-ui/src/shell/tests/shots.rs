@@ -1176,7 +1176,8 @@ fn ps5_shots() {
 /// panel takes the couch k = height / 800: 1.35 at 1080p, 2.7 at 4K. The Deck is twice its
 /// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone and
 /// tablet rows pass none and take the couch k; the Android client passes its own scale
-/// there (`SkiaConsoleShell.kt`). No safe-area insets: the backdrop runs edge to edge.
+/// there (`SkiaConsoleShell.kt`). A Meta Quest panel is 1280×720 dp at density 2, where that
+/// scale is the couch k too. No safe-area insets: the backdrop runs edge to edge.
 #[test]
 #[ignore]
 fn website_shots() {
@@ -1197,6 +1198,7 @@ fn website_shots_in_language() {
         ("deck", 2560, 1600, None, Desktop),
         ("phone", 2400, 1080, None, Android),
         ("tablet", 2560, 1600, None, Android),
+        ("quest", 2560, 1440, None, Android),
     ] {
         if only.as_deref().is_some_and(|o| o != device) {
             continue;

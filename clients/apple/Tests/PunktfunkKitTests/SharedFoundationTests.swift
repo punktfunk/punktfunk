@@ -28,11 +28,13 @@ final class SharedFoundationTests: XCTestCase {
             addedAt: Date(timeIntervalSince1970: 1_600_000_000),
             osChain: "linux/fedora/bazzite", previousAddresses: ["100.64.0.7"],
             gamePresets: ["steam:374320": "0f0f0f0f0f0f"], keepAddress: true,
-            pqPin: PQPin(sha256: Data(repeating: 0xB1, count: 32), confirmed: true))
+            pqPin: PQPin(sha256: Data(repeating: 0xB1, count: 32), confirmed: true),
+            addedAddresses: [HostEndpoint(address: "203.0.113.5", port: 19777)])
 
         let data = try JSONEncoder().encode(host)
         let decoded = try JSONDecoder().decode(StoredHost.self, from: data)
         XCTAssertEqual(decoded, host)
+        XCTAssertEqual(decoded.addedAddresses?.first?.port, 19777)
         XCTAssertEqual(decoded.keepAddress, true)
         XCTAssertEqual(decoded.gamePresets, ["steam:374320": "0f0f0f0f0f0f"])
         XCTAssertEqual(decoded.osChain, "linux/fedora/bazzite")

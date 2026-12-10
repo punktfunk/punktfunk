@@ -18,10 +18,14 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,6 +49,7 @@ import io.unom.punktfunk.components.HostTile
 import io.unom.punktfunk.components.SCREEN_MARGIN
 import io.unom.punktfunk.components.ScreenTitle
 import io.unom.punktfunk.kit.R
+import io.unom.punktfunk.kit.security.AddressRow
 import io.unom.punktfunk.kit.security.KnownHost
 
 /**
@@ -62,6 +67,11 @@ internal class HostPageActs(
     val togglePin: (String) -> Unit,
     val pickScreen: (DisplayTargets.ScreenRow) -> Unit,
     val edit: () -> Unit,
+    /** Gives the host an address as typed, `host` or `host:port` ([KnownHost.given]). */
+    val giveAddress: (String) -> Unit,
+    /** Moves the host to one of its addresses; offered while it keeps its address. */
+    val useAddress: (AddressRow) -> Unit,
+    val removeAddress: (AddressRow) -> Unit,
     val setClipboard: (Boolean) -> Unit,
     val setKeepAddress: (Boolean) -> Unit,
     val speedTest: () -> Unit,
@@ -103,6 +113,7 @@ internal fun HostDetailScreen(
     val res = LocalContext.current.resources
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmUnpair by remember { mutableStateOf(false) }
+    var addingAddress by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle(stringResource(R.string.hostcard_details_hint), onBack = acts.back)
         // Under the title's margin; a wide window does not stretch the rows.
@@ -203,8 +214,24 @@ internal fun HostDetailScreen(
                     }
                 }
 
+                SettingsGroup(header = stringResource(R.string.hosts_addresses_title)) {
+                    host.addressRows().forEach { row ->
+                        AddressListRow(
+                            row,
+                            onUse = if (host.keepAddress && !row.inUse) ({ acts.useAddress(row) }) else null,
+                            onRemove = if (row.added && !row.inUse) ({ acts.removeAddress(row) }) else null,
+                        )
+                    }
+                    ActRow(stringResource(R.string.hosts_address_add)) { addingAddress = true }
+                    ToggleRow(
+                        title = stringResource(R.string.hosts_keep_address),
+                        subtitle = stringResource(R.string.hosts_keep_address_hint),
+                        checked = host.keepAddress,
+                        onCheckedChange = acts.setKeepAddress,
+                    )
+                }
+
                 SettingsGroup(header = stringResource(R.string.hostcard_section_connection)) {
-                    ValueRow(stringResource(R.string.hosts_field_address), "${host.address}:${host.port}")
                     ValueRow(stringResource(R.string.hostcard_management_port), host.effectiveMgmtPort.toString())
                     if (host.mac.isNotEmpty()) {
                         ValueRow(stringResource(R.string.hosts_field_mac), host.mac.joinToString("\n"))
@@ -214,12 +241,6 @@ internal fun HostDetailScreen(
                         subtitle = stringResource(R.string.hosts_clipboard_hint),
                         checked = host.clipboardSync,
                         onCheckedChange = acts.setClipboard,
-                    )
-                    ToggleRow(
-                        title = stringResource(R.string.hosts_keep_address),
-                        subtitle = stringResource(R.string.hosts_keep_address_hint),
-                        checked = host.keepAddress,
-                        onCheckedChange = acts.setKeepAddress,
                     )
                     ActRow(stringResource(R.string.hostcard_edit), onClick = acts.edit)
                     ActRow(stringResource(R.string.hostcard_speed_test), onClick = acts.speedTest)
@@ -308,6 +329,15 @@ internal fun HostDetailScreen(
             ),
         ) { PromptText(stringResource(R.string.hostcard_remove_body)) }
     }
+    if (addingAddress) {
+        AddAddressDialog(
+            onAdd = { typed ->
+                addingAddress = false
+                acts.giveAddress(typed)
+            },
+            onDismiss = { addingAddress = false },
+        )
+    }
 }
 
 /**
@@ -330,6 +360,84 @@ private fun ValueRow(label: String, value: String) {
             modifier = Modifier.weight(3f),
         )
     }
+}
+
+/**
+ * One address of the host and what the list says about it. A row with an act opens a menu on a
+ * tap: [onUse] moves the host there, [onRemove] drops an address the player gave.
+ */
+@Composable
+private fun AddressListRow(row: AddressRow, onUse: (() -> Unit)?, onRemove: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    val acts = onUse != null || onRemove != null
+    Box {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (acts) Modifier.clickable(role = Role.Button) { open = true } else Modifier),
+        ) {
+            Text(row.text, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(
+                    when {
+                        row.added && row.inUse -> R.string.hosts_address_added_in_use
+                        row.added -> R.string.hosts_address_added
+                        row.inUse -> R.string.hosts_address_in_use
+                        else -> R.string.hosts_address_found
+                    },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            onUse?.let { use ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.hosts_address_use)) },
+                    onClick = {
+                        open = false
+                        use()
+                    },
+                )
+            }
+            onRemove?.let { remove ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.hosts_address_remove)) },
+                    onClick = {
+                        open = false
+                        remove()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The one-field form behind Add address: [onAdd] takes what was typed, `host` or `host:port`. */
+@Composable
+private fun AddAddressDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.hosts_address_add)) },
+        text = {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = { Text(stringResource(R.string.hosts_field_address)) },
+                placeholder = { Text(stringResource(R.string.hosts_field_address_placeholder)) },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = typed.isNotBlank(), onClick = { onAdd(typed) }) {
+                Text(stringResource(R.string.common_add))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
 }
 
 /** One act as a row; [danger] draws it in the error colour, [subtitle] says why it is unavailable. */
