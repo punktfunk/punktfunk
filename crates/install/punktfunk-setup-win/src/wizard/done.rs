@@ -18,7 +18,9 @@ fn icon_button(cx: &ViewContext<Wizard>, glyph: &str, name: &str, msg: Msg) -> V
         .width(32.0)
         .height(32.0)
         .automation_name(name)
-        .resource_overrides(ResourceOverrides::new().set("ButtonPadding", Thickness::uniform(0.0)))
+        // Set on the button: its style reads `ButtonPadding` before a resource of its own
+        // exists, and the default leaves a 20 px glyph 8 px of room.
+        .padding(Thickness::uniform(0.0))
         .on_click(cx.message(msg))
         .into()
 }
