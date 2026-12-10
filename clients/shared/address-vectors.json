@@ -1,5 +1,5 @@
 {
-  "$comment": "The addresses of one saved host, replayed by pf-client-core (trust::hosts, trust::probe), the Apple AddressVectorTests and the Android AddressVectorTest. A host is one card however many addresses it has: `addr`:`port` is where it answered last, `added` the addresses the player gave it, each with its own port, and `left` the addresses it left or was advertised at, newest first, three at most, asked at the host's port. `pick`: where a paired host is found, given which candidates answer as its pin. The address it advertises on this network wins, then the address it is at; only when both are silent, the first of `added` then `left` that answers. A host that keeps its address is asked there alone. `expect` null is offline. `move`: the host goes to an address that answered; the one it leaves joins `left` unless the player gave it, in which case it stays in `added`. `give`: the player gives the host an address; it leaves `left` and the host stays where it is. `edit`: the player changes a host's address or port; the new one is in `added`, in place of the one edited when that was in `added`. `typed`: the player adds a host by address and a probe says which pin answers there, or \"\" for none. A saved host's pin joins the address to that host and adds no card; anything else is a new card with no pin, whose address is in `added` from then on. A card with no pin already saved at that address folds into the host. `fold`: a card with no pin answers as a saved host's pin during a sweep; it folds into that host, which moves there only when `host_up` is false. `pair`: a pairing ends at an address with a pin; the card of that pin moves there and keeps the address it leaves, and a card with no pin at that address folds in, which makes the address one the player gave. Cards are listed in store order, a card with no pin as fp \"\".",
+  "$comment": "The addresses of one saved host, replayed by pf-client-core (trust::hosts, trust::probe), the Apple AddressVectorTests and the Android AddressVectorTest. A host is one card however many addresses it has: `addr`:`port` is where it answered last, `added` the addresses the player gave it, each with its own port, and `left` the addresses it left or was advertised at, newest first, three at most, asked at the host's port. `pick`: where a paired host is found, given which candidates answer as its pin. The address it advertises on this network wins, then the address it is at; only when both are silent, the first of `added` then `left` that answers. A host that keeps its address is asked there alone. `expect` null is offline. `move`: the host goes to an address that answered; the one it leaves joins `left` unless the player gave it, in which case it stays in `added`. `give`: the player gives the host an address; it leaves `left` and the host stays where it is. `edit`: the player changes a host's address or port; the new one is in `added`, in place of the one edited when that was in `added`. `typed`: the player adds a host by address and a probe says which pin answers there, or \"\" for none. A saved host's pin joins the address to that host and adds no card; anything else is a new card with no pin, whose address is in `added` from then on. A card with no pin already saved at that address folds into the host. `fold`: a card with no pin answers as a saved host's pin during a sweep; it folds into that host, which moves there only when `host_up` is false. `pair`: a pairing ends at an address with a pin; the card of that pin moves there and keeps the address it leaves, and a card with no pin at that address folds in, which makes the address one the player gave. `list`: the lines of a host's Addresses list, the address in use first, then `added`, then `left`; `text` is the address as shown, with its port only when that is not 9777. Cards are listed in store order, a card with no pin as fp \"\".",
   "version": 1,
   "pick": [
     {
@@ -308,6 +308,41 @@
       "expect": [
         { "fp": "cd34", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
         { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }
+      ]
+    }
+  ],
+  "list": [
+    {
+      "name": "the address in use comes first, then the ones given, then the ones left",
+      "host": {
+        "addr": "192.168.1.50", "port": 9777, "keep": false,
+        "added": [{ "addr": "100.64.0.7", "port": 9777 }, { "addr": "home.example.org", "port": 47000 }],
+        "left": ["10.0.0.9"]
+      },
+      "expect": [
+        { "text": "192.168.1.50", "addr": "192.168.1.50", "port": 9777, "in_use": true, "added": false },
+        { "text": "100.64.0.7", "addr": "100.64.0.7", "port": 9777, "in_use": false, "added": true },
+        { "text": "home.example.org:47000", "addr": "home.example.org", "port": 47000, "in_use": false, "added": true },
+        { "text": "10.0.0.9", "addr": "10.0.0.9", "port": 9777, "in_use": false, "added": false }
+      ]
+    },
+    {
+      "name": "an address given and in use is one line",
+      "host": {
+        "addr": "100.64.0.7", "port": 9777, "keep": true,
+        "added": [{ "addr": "100.64.0.7", "port": 9777 }],
+        "left": ["192.168.1.50"]
+      },
+      "expect": [
+        { "text": "100.64.0.7", "addr": "100.64.0.7", "port": 9777, "in_use": true, "added": true },
+        { "text": "192.168.1.50", "addr": "192.168.1.50", "port": 9777, "in_use": false, "added": false }
+      ]
+    },
+    {
+      "name": "an IPv6 address with a port of its own is written in brackets",
+      "host": { "addr": "fd7a:115c:a1e0::7", "port": 9778, "keep": false, "added": [], "left": [] },
+      "expect": [
+        { "text": "[fd7a:115c:a1e0::7]:9778", "addr": "fd7a:115c:a1e0::7", "port": 9778, "in_use": true, "added": false }
       ]
     }
   ]

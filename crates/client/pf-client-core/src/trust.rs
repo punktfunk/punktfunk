@@ -33,8 +33,8 @@ pub use hosts::save_paired;
 pub(crate) use hosts::StoreLock;
 pub use hosts::{
     learn_from_advert, learn_from_adverts, learn_mgmt_port_by_fp, persist_host, rekey_addr,
-    same_pin, touch_last_used, AddOutcome, AddedAddr, Answered, FieldError, FileStamp, HostEdit,
-    HostField, KnownHost, KnownHosts, Paired, TypedAdd, PREV_ADDRS_MAX,
+    same_pin, touch_last_used, AddOutcome, AddedAddr, AddrRow, Answered, FieldError, FileStamp,
+    HostEdit, HostField, KnownHost, KnownHosts, Paired, TypedAdd, PREV_ADDRS_MAX,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{

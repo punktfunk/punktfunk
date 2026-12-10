@@ -18,7 +18,7 @@ use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::host_status::Status;
 use pf_client_core::orchestrate::{self, HostTarget};
 use pf_client_core::start::StartIn;
-use pf_client_core::trust::KnownHost;
+use pf_client_core::trust::{AddrRow, KnownHost};
 use pf_fluent::Palette;
 use pf_l10n::{client, common, desktop, host};
 use std::rc::Rc;
@@ -71,20 +71,19 @@ pub(crate) enum PageMsg {
 #[derive(Clone, Copy)]
 pub(crate) enum Field {
     Name,
-    Addr,
-    Port,
+    /// The box under the address list: what is typed becomes one more address of the host.
+    Add,
     Mac,
 }
 
 impl Field {
-    const ALL: [Field; 4] = [Field::Name, Field::Addr, Field::Port, Field::Mac];
+    const ALL: [Field; 3] = [Field::Name, Field::Add, Field::Mac];
 
-    /// The record's text for this box.
+    /// The record's text for this box. The Add box holds none: it empties once saved.
     fn stored(self, k: &KnownHost) -> String {
         match self {
             Field::Name => k.name.clone(),
-            Field::Addr => k.addr.clone(),
-            Field::Port => k.port.to_string(),
+            Field::Add => String::new(),
             Field::Mac => k.mac.join(", "),
         }
     }
@@ -93,8 +92,7 @@ impl Field {
     fn label(self) -> &'static str {
         match self {
             Field::Name => client::hosts_field_name(),
-            Field::Addr => client::hosts_field_address(),
-            Field::Port => client::hosts_field_port(),
+            Field::Add => client::hosts_address_add(),
             Field::Mac => client::hosts_field_mac(),
         }
     }
@@ -103,8 +101,7 @@ impl Field {
 #[derive(Default)]
 struct Fields {
     name: Draft<String>,
-    addr: Draft<String>,
-    port: Draft<String>,
+    add: Draft<String>,
     mac: Draft<String>,
 }
 
@@ -135,8 +132,7 @@ impl HostPage {
         let f = &mut self.fields;
         match field {
             Field::Name => &mut f.name,
-            Field::Addr => &mut f.addr,
-            Field::Port => &mut f.port,
+            Field::Add => &mut f.add,
             Field::Mac => &mut f.mac,
         }
     }
@@ -171,7 +167,8 @@ impl Component for HostPage {
     }
 }
 
-/// Save one field as typed. Untouched, it writes nothing; a pasted `address:port` moves both.
+/// Save one field as typed. Untouched, it writes nothing. The Add box gives the host one
+/// more address (`KnownHost::give_addr`), with the port of a pasted `address:port`.
 fn commit(
     svc: &Svc,
     who: &HostRef,
@@ -191,13 +188,9 @@ fn commit(
             name: Some(typed.to_string()),
             ..blank()
         }),
-        Field::Addr => HostEdit::parse_address(typed).map(|(addr, port)| HostEdit {
+        Field::Add => HostEdit::parse_address(typed).map(|(addr, port)| HostEdit {
             addr: Some(addr),
             port,
-            ..blank()
-        }),
-        Field::Port => HostEdit::parse_port(typed).map(|port| HostEdit {
-            port: Some(port),
             ..blank()
         }),
         Field::Mac => HostEdit::parse_macs(typed).map(|macs| HostEdit {
@@ -208,7 +201,11 @@ fn commit(
     let saved = edit.and_then(|edit| {
         let r = KnownHosts::update(|known| {
             let h = who.index(known).and_then(|i| known.hosts.get_mut(i))?;
-            h.apply_edit(&edit);
+            if matches!(field, Field::Add) {
+                h.give_addr(edit.addr.as_deref().unwrap_or_default(), edit.port);
+            } else {
+                h.apply_edit(&edit);
+            }
             Some(HostRef::of(h))
         });
         svc.bump_hosts.call(());
@@ -374,6 +371,7 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
         body.extend(presets_group(svc, k, &props.who, &presets));
         body.extend(screen_groups(svc, k, &target, &presets, online));
     }
+    body.extend(addresses_group(page, props, k, &msgs));
     body.extend(connection_group(page, props, k, &target, &msgs));
     body.extend(pairing_group(svc, k, &settings, &target, &msgs));
     body.extend(power_group(svc, k, &target, online, &msgs));
@@ -611,8 +609,96 @@ fn screen_groups(
     out
 }
 
-/// How to reach the host, edited in place. This device's own host shares no clipboard and has
-/// no speed test: nothing streams it.
+/// The host's addresses: the one in use, the ones the player gave and the ones the host was
+/// found at, then the box that adds one and the Keep this address switch. A row not in use
+/// offers Use while that switch is on, since the app then never switches by itself, and one
+/// the player gave offers Remove.
+fn addresses_group(
+    page: &HostPage,
+    props: &HostPageProps,
+    k: &KnownHost,
+    msgs: &Callback<PageMsg>,
+) -> Vec<View> {
+    let (svc, pal) = (&props.svc, &props.svc.pal);
+    // A click's edit of this record. The page follows a record whose address moved.
+    let act = |r: &AddrRow, edit: fn(&mut KnownHost, &str, u16)| {
+        let (svc, who) = (svc.clone(), props.who.clone());
+        let (addr, port) = (r.addr.clone(), r.port);
+        move || {
+            let r = KnownHosts::update(|known| {
+                let h = who.index(known).and_then(|i| known.hosts.get_mut(i))?;
+                edit(h, &addr, port);
+                Some(HostRef::of(h))
+            });
+            svc.bump_hosts.call(());
+            if let Some(now) = saved(r, &svc.set_status, None).flatten() {
+                svc.set_host_page.call(Some(now));
+            }
+        }
+    };
+    let mut rows: Vec<View> = (k.addr_rows().iter())
+        .map(|r| {
+            let mut buttons: Vec<View> = Vec::new();
+            if k.keep_addr && !r.in_use {
+                let use_it = act(r, |h, addr, port| {
+                    h.move_to(addr, port);
+                });
+                buttons.push(button(client::hosts_address_use()).on_click(use_it).into());
+            }
+            if r.added && !r.in_use {
+                let remove = act(r, |h, addr, port| {
+                    h.remove_addr(addr, port);
+                });
+                buttons.push(
+                    mark_button("trash-2", client::hosts_address_remove())
+                        .style(ButtonStyle::Subtle)
+                        .on_click(remove)
+                        .tooltip(client::hosts_address_remove()),
+                );
+            }
+            row(
+                pal,
+                &r.text(),
+                Some(r.label()),
+                hstack(buttons).spacing(8.0),
+            )
+        })
+        .collect();
+    let keep = switch(pal, client::hosts_keep_address(), k.keep_addr, {
+        let (svc, who) = (svc.clone(), props.who.clone());
+        move |on: bool| {
+            let r = KnownHosts::update(|known| {
+                if let Some(h) = who.index(known).and_then(|i| known.hosts.get_mut(i)) {
+                    h.keep_addr = on;
+                }
+            });
+            saved(r, &svc.set_status, None);
+            svc.bump_hosts.call(());
+        }
+    });
+    rows.push(row(
+        pal,
+        Field::Add.label(),
+        None,
+        field_box(
+            props,
+            Field::Add,
+            &page.fields.add,
+            client::hosts_field_address_placeholder(),
+            msgs,
+        ),
+    ));
+    rows.push(row(
+        pal,
+        client::hosts_keep_address(),
+        Some(client::hosts_keep_address_hint()),
+        keep,
+    ));
+    group(pal, client::hosts_addresses_title(), rows, None)
+}
+
+/// The host's name, its Wake-on-LAN address and what the connection offers, edited in place.
+/// This device's own host shares no clipboard and has no speed test: nothing streams it.
 fn connection_group(
     page: &HostPage,
     props: &HostPageProps,
@@ -641,18 +727,6 @@ fn connection_group(
             svc.bump_hosts.call(());
         }
     });
-    let keep = switch(pal, client::hosts_keep_address(), k.keep_addr, {
-        let (svc, who) = (svc.clone(), props.who.clone());
-        move |on: bool| {
-            let r = KnownHosts::update(|known| {
-                if let Some(h) = who.index(known).and_then(|i| known.hosts.get_mut(i)) {
-                    h.keep_addr = on;
-                }
-            });
-            saved(r, &svc.set_status, None);
-            svc.bump_hosts.call(());
-        }
-    });
     let has_pin = !k.fp_hex.is_empty();
     let streams = !hosts::is_here(&target.host);
     let link = pf_client_core::deeplink::DeepLink::for_host(k, None, None).to_url();
@@ -662,28 +736,6 @@ fn connection_group(
             Field::Name.label(),
             None,
             field(Field::Name, &f.name, client::hosts_field_name_placeholder()),
-        ),
-        row(
-            pal,
-            Field::Addr.label(),
-            None,
-            field(
-                Field::Addr,
-                &f.addr,
-                client::hosts_field_address_placeholder(),
-            ),
-        ),
-        row(
-            pal,
-            Field::Port.label(),
-            None,
-            field(Field::Port, &f.port, ""),
-        ),
-        row(
-            pal,
-            client::hosts_keep_address(),
-            Some(client::hosts_keep_address_hint()),
-            keep,
         ),
         row(
             pal,

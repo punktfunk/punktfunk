@@ -134,6 +134,39 @@ impl Serialize for KnownHost {
     }
 }
 
+/// One line of a host's Addresses list ([`KnownHost::addr_rows`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddrRow {
+    pub addr: String,
+    pub port: u16,
+    /// The address the host is dialled at.
+    pub in_use: bool,
+    /// One the player gave. The others are where the host was found.
+    pub added: bool,
+}
+
+impl AddrRow {
+    /// The address as a person types it: the port only when it is not the default one, an
+    /// IPv6 address then in brackets.
+    pub fn text(&self) -> String {
+        match (self.port, self.addr.contains(':')) {
+            (crate::deeplink::DEFAULT_PORT, _) => self.addr.clone(),
+            (port, true) => format!("[{}]:{port}", self.addr),
+            (port, false) => format!("{}:{port}", self.addr),
+        }
+    }
+
+    /// What the list says under the address: who gave it, and whether it is the one in use.
+    pub fn label(&self) -> &'static str {
+        match (self.added, self.in_use) {
+            (true, true) => pf_l10n::client::hosts_address_added_in_use(),
+            (true, false) => pf_l10n::client::hosts_address_added(),
+            (false, true) => pf_l10n::client::hosts_address_in_use(),
+            (false, false) => pf_l10n::client::hosts_address_found(),
+        }
+    }
+}
+
 /// How many left-behind addresses a host keeps.
 pub const PREV_ADDRS_MAX: usize = 3;
 
@@ -222,6 +255,57 @@ impl KnownHost {
             port,
         });
         true
+    }
+
+    /// Take an address typed into the host's Addresses list; no `port` is the host's own. A
+    /// host with a pin keeps it beside the one in use, and the sweep moves there when the
+    /// host answers. A host with no pin is asked at one address only, so it moves there and
+    /// forgets the one it had: nothing ever answered there as this host.
+    pub fn give_addr(&mut self, addr: &str, port: Option<u16>) -> bool {
+        let port = port.unwrap_or(self.port);
+        if !self.fp_hex.is_empty() {
+            return self.add_addr(addr, port);
+        }
+        let old = self.addr.clone();
+        let changed = self.apply_edit(&HostEdit {
+            addr: Some(addr.to_string()),
+            port: Some(port),
+            ..Default::default()
+        });
+        self.prev_addrs.retain(|a| *a != old);
+        changed
+    }
+
+    /// Drop an address the player gave. The host stays where it is. `false` when not kept.
+    pub fn remove_addr(&mut self, addr: &str, port: u16) -> bool {
+        let before = self.added_addrs.len();
+        (self.added_addrs).retain(|a| !(a.addr == addr && a.port == port));
+        self.added_addrs.len() != before
+    }
+
+    /// The host's addresses as its page lists them: the one in use, then the ones the player
+    /// gave, then the ones the host left, which share its port.
+    pub fn addr_rows(&self) -> Vec<AddrRow> {
+        let row = |addr: &str, port: u16, in_use: bool| AddrRow {
+            addr: addr.to_string(),
+            port,
+            in_use,
+            added: self.is_added(addr, port),
+        };
+        let here = |addr: &str, port: u16| addr == self.addr && port == self.port;
+        let mut rows = vec![row(&self.addr, self.port, true)];
+        let added = self.added_addrs.iter();
+        rows.extend(
+            added
+                .filter(|a| !here(&a.addr, a.port))
+                .map(|a| row(&a.addr, a.port, false)),
+        );
+        let left = self.prev_addrs.iter();
+        rows.extend(
+            left.filter(|a| !here(a, self.port) && !self.is_added(a, self.port))
+                .map(|a| row(a, self.port, false)),
+        );
+        rows
     }
 
     /// Take over what the placeholder `old` held that this record lacks: a typed name over a
@@ -2582,6 +2666,36 @@ pub(crate) mod tests {
             h.apply_edit(&HostEdit::typed(String::new(), addr, port));
             assert_eq!(vector_card(&h, false), case["expect"], "{}", case["name"]);
         }
+        for case in address_vectors("list", 3) {
+            let rows: Vec<_> = (vector_host(&case["host"]).addr_rows().iter())
+                .map(|r| {
+                    serde_json::json!({
+                        "text": r.text(), "addr": r.addr, "port": r.port,
+                        "in_use": r.in_use, "added": r.added,
+                    })
+                })
+                .collect();
+            assert_eq!(
+                serde_json::Value::from(rows),
+                case["expect"],
+                "{}",
+                case["name"]
+            );
+        }
+        let mut h = vector_host(&address_vectors("list", 3)[0]["host"]);
+        assert!(h.remove_addr("100.64.0.7", 9777) && !h.remove_addr("10.0.0.9", 9777));
+        assert_eq!(
+            h.addr_rows().len(),
+            3,
+            "only an address the player gave is removed"
+        );
+        // A typed address: a paired host keeps it and stays, one with no pin moves there.
+        assert!(h.give_addr("100.64.0.9", None) && h.addr == "192.168.1.50");
+        assert!(h.is_added("100.64.0.9", 9777));
+        h.fp_hex.clear();
+        assert!(h.give_addr("192.168.1.60", Some(9778)));
+        assert_eq!((h.addr.as_str(), h.port), ("192.168.1.60", 9778));
+        assert!(!h.prev_addrs.contains(&"192.168.1.50".to_string()));
     }
 
     /// One sweep's answers: the paired host moves to where it answered, and the card typed at
