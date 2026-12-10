@@ -36,6 +36,7 @@ pub(crate) enum Call {
     SetQuitFlag,
     SetClientHdr(Option<pf_frame::HdrMeta>),
     SetDisplayMm(Option<(u16, u16)>),
+    SetMonitorMm(Option<(u16, u16)>),
     SetHdr(bool),
     SetHwCursor(bool),
     PlaceHeads(Vec<(String, i32, i32)>),
@@ -350,6 +351,10 @@ impl VirtualDisplay for FakeDisplay {
         self.log(Call::SetDisplayMm(mm));
     }
 
+    fn set_monitor_mm(&mut self, mm: Option<(u16, u16)>) {
+        self.log(Call::SetMonitorMm(mm));
+    }
+
     fn set_hdr(&mut self, on: bool) {
         self.log(Call::SetHdr(on));
     }
@@ -650,6 +655,7 @@ mod tests {
             screen_of: Some(([0xa8; 32], 3)),
             client_hdr: Some(pf_frame::HdrMeta::default()),
             display_mm: Some((598, 336)),
+            monitor_mm: Some((708, 398)),
             hdr: true,
             hw_cursor: true,
             join_live: true,
@@ -667,6 +673,7 @@ mod tests {
             Call::SetJoinLive(true),
             Call::SetClientHdr(Some(pf_frame::HdrMeta::default())),
             Call::SetDisplayMm(Some((598, 336))),
+            Call::SetMonitorMm(Some((708, 398))),
             Call::SetHdr(true),
             Call::SetHwCursor(true),
             Call::SetQuitFlag,

@@ -909,16 +909,16 @@ impl StreamState {
     /// The client's latest accepted mode and view: in place on Windows IDD-push, else a full
     /// rebuild; a new view alone reopens the encoder; the mode and view the session already runs
     /// rebuild nothing. A failed rebuild stays on what runs and tells the client so. PyroWave
-    /// re-resolves its pin for the new picture. The size the ask's picture has on the glass
-    /// goes to the display first, so the rebuild scales the desktop for it.
+    /// re-resolves its pin for the new picture. What the asks say of the glass goes to the
+    /// display first, so the rebuild scales the desktop for it.
     pub(super) fn on_mode_switch(&mut self) {
         let Some(asked) = self.ends.reconfig.try_iter().last() else {
             return;
         };
-        if let Some(mm) = self.ends.display_mm.try_iter().last() {
-            self.display.vd_params.display_mm = mm;
-            self.display.vd.set_display_mm(mm);
-        }
+        let params = &mut self.display.vd_params;
+        crate::native::wiring::SizesOnGlass::settle(self.ends.glass.try_iter(), params);
+        self.display.vd.set_display_mm(params.display_mm);
+        self.display.vd.set_monitor_mm(params.monitor_mm);
         let new_mode = asked.mode();
         if let Ok(Rebuilt::Kept(e)) | Err(e) = self.rebuild(RebuildAsk::Mode(asked)) {
             tracing::warn!(error = %format!("{e:#}"), ?new_mode,
@@ -2457,28 +2457,41 @@ pub(crate) mod tests {
     }
 
     /// A mode ask whose picture changed size on the glass makes that the display's size, the
-    /// newest one winning, and glass of no known size clears it. Any other ask leaves the size
-    /// the session holds.
+    /// newest one winning, and glass of no known size clears it. The monitor's size goes the
+    /// same way, by itself. Any other ask leaves the sizes the session holds.
     #[test]
     fn a_mode_switch_takes_the_size_its_picture_has_on_the_glass() {
+        use crate::native::wiring::SizesOnGlass;
         let mut f = super::super::swap::tests::fake();
         let held = f.st.display.vd_params.display_mm;
         let (tx, rx) = std::sync::mpsc::channel();
         let (mm_tx, mm_rx) = std::sync::mpsc::channel();
-        (f.st.ends.reconfig, f.st.ends.display_mm) = (rx, mm_rx);
-        tx.send(ask(wide(), None)).expect("the loop's end is open");
-        f.st.on_mode_switch();
-        assert_eq!(f.st.display.vd_params.display_mm, held);
-        for mm in [(286, 179), (143, 90)] {
-            mm_tx.send(Some(mm)).expect("the loop's end is open");
-        }
-        tx.send(ask(wide(), None)).expect("the loop's end is open");
-        f.st.on_mode_switch();
-        assert_eq!(f.st.display.vd_params.display_mm, Some((143, 90)));
-        mm_tx.send(None).expect("the loop's end is open");
-        tx.send(ask(wide(), None)).expect("the loop's end is open");
-        f.st.on_mode_switch();
-        assert_eq!(f.st.display.vd_params.display_mm, None);
+        (f.st.ends.reconfig, f.st.ends.glass) = (rx, mm_rx);
+        let mut switch = |sizes: &[SizesOnGlass]| {
+            for &s in sizes {
+                mm_tx.send(s).expect("the loop's end is open");
+            }
+            tx.send(ask(wide(), None)).expect("the loop's end is open");
+            f.st.on_mode_switch();
+            let p = &f.st.display.vd_params;
+            (p.display_mm, p.monitor_mm)
+        };
+        let picture = |mm| SizesOnGlass {
+            picture: Some(mm),
+            monitor: None,
+        };
+        let monitor = |mm| SizesOnGlass {
+            picture: None,
+            monitor: Some(mm),
+        };
+        assert_eq!(switch(&[]), (held, None));
+        let resized = [picture(Some((286, 179))), picture(Some((143, 90)))];
+        assert_eq!(switch(&resized), (Some((143, 90)), None));
+        // An ask that states one size keeps the other, also when both wait.
+        let moved = [monitor(Some((708, 398))), picture(Some((443, 249)))];
+        assert_eq!(switch(&moved), (Some((443, 249)), Some((708, 398))));
+        assert_eq!(switch(&[picture(None)]), (None, Some((708, 398))));
+        assert_eq!(switch(&[monitor(None)]), (None, None));
     }
 
     /// U12: a mode switch runs no format rule at the new size: the depth and chroma stay under

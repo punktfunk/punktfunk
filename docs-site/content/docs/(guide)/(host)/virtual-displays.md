@@ -212,7 +212,8 @@ that does not report its screen's size gets a screen sized at 96 DPI, which keep
 couch scale.
 
 With **Match window** on, the size is the window's, and each resize sends the new one. A Windows
-host keeps the scale the screen already has.
+host keeps the scale the screen already has. A macOS host draws a window as it draws the monitor
+the window is on, so a stream looks the same in a window as full screen.
 
 A Linux desktop takes a scale, not a size. A KDE Plasma, GNOME, niri, Hyprland or Sway host
 starts the streamed screen at the scale that fits your device's screen: 150% for a 27-inch 4K

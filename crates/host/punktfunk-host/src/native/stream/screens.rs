@@ -644,8 +644,9 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
     params.hw_cursor = false;
     params.launch = None;
     params.join_live = false;
-    // The hello's size is screen 0's; this screen's own rides beside its record.
-    params.display_mm = run.ask.panel_mm;
+    // The hello's sizes are screen 0's. This screen's own picture size rides beside its
+    // record, and its picture stands for its whole monitor.
+    (params.display_mm, params.monitor_mm) = (run.ask.panel_mm, None);
     let plan = crate::session_plan::SessionPlan {
         cursor_forward: false,
         cursor_blend: false,
@@ -1104,6 +1105,7 @@ mod tests {
                 screen_of: None,
                 client_hdr: None,
                 display_mm: None,
+                monitor_mm: None,
                 hdr: false,
                 hw_cursor: true,
                 join_live: false,

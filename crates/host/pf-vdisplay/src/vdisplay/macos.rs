@@ -21,6 +21,7 @@
 use crate::backend::{VirtualDisplay, VirtualOutput};
 use crate::macos_virtual::{Display, Spec};
 use crate::monitors::PhysicalMonitor;
+use crate::panel_scale::Glass;
 use crate::policy::Topology;
 use crate::{Compositor, Mode};
 use anyhow::{bail, Context, Result};
@@ -206,7 +207,7 @@ pub(crate) struct OwnScreen {
     slot: Option<u32>,
     join: bool,
     hdr: bool,
-    mm: Option<(u16, u16)>,
+    glass: Glass,
     live: Weak<Screen>,
 }
 
@@ -220,7 +221,11 @@ impl VirtualDisplay for OwnScreen {
     }
 
     fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.mm = mm;
+        self.glass.picture = mm;
+    }
+
+    fn set_monitor_mm(&mut self, mm: Option<(u16, u16)>) {
+        self.glass.monitor = mm;
     }
 
     fn hdr(&self) -> bool {
@@ -261,7 +266,7 @@ impl VirtualDisplay for OwnScreen {
                     return Ok(output(screen, l.id, mode.millihz()));
                 }
                 let start = Instant::now();
-                match screen.change(mode, self.mm) {
+                match screen.change(mode, self.glass) {
                     Ok(()) => {
                         tracing::info!(
                             display_id = l.id,
@@ -333,7 +338,7 @@ impl OwnScreen {
             product: PRODUCT,
             serial,
             hdr: self.hdr,
-            mm: self.mm,
+            glass: self.glass,
         })?;
         let id = display.id();
         settle(SETTLE, "come online", || {
@@ -537,13 +542,13 @@ impl Screen {
         screen
     }
 
-    /// Change the display to `mode` where it stands, for a picture `mm` large on the client,
+    /// Change the display to `mode` where it stands, for a picture on the client's `glass`,
     /// then mirror again each head the change let go.
-    fn change(&self, mode: Mode, mm: Option<(u16, u16)>) -> Result<()> {
+    fn change(&self, mode: Mode, glass: Glass) -> Result<()> {
         let display = self.display.lock().unwrap_or_else(|e| e.into_inner());
         let display = display.as_ref().context("the display is gone")?;
         let (id, width, height) = (display.id(), mode.width, mode.height);
-        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, mm)? {
+        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, glass)? {
             bail!("the display refused {width}x{height}");
         }
         settle(SETTLE, "take the mode", || {
@@ -1155,9 +1160,12 @@ mod tests {
         if !creates_displays() {
             return;
         }
-        let own = |mm| OwnScreen {
+        let own = |picture| OwnScreen {
             topology: Some(Topology::Extend),
-            mm,
+            glass: Glass {
+                picture,
+                monitor: None,
+            },
             ..OwnScreen::default()
         };
         // `screen`'s output at `width`x`height`, its pixels to a point and its points.
