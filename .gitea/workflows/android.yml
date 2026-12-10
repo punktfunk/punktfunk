@@ -487,3 +487,20 @@ jobs:
           # A canary waits out a pending review; restarting it on every push means none ever clears.
           case "$GITHUB_REF" in refs/heads/main) set -- "$@" --skip-if-in-review ;; esac
           python3 clients/android/ci/play-upload.py "$@"
+
+      # Amazon Appstore (Fire TV): a release tag replaces the APK and submits it for review. The
+      # API has no test track, so canaries skip it. Off while the repo variable AMAZON_APP_ID is
+      # unset; setup is in clients/android/store/amazon-listing.md.
+      - name: Upload to Amazon Appstore
+        if: >-
+          (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true'))
+          && startsWith(github.ref, 'refs/tags/v')
+        env:
+          AMAZON_APP_ID: ${{ vars.AMAZON_APP_ID }}
+          AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}
+          AMAZON_CLIENT_SECRET: ${{ secrets.AMAZON_CLIENT_SECRET }}
+        run: |
+          if [ -z "$AMAZON_APP_ID" ]; then echo "AMAZON_APP_ID unset: Amazon upload off"; exit 0; fi
+          python3 clients/android/ci/amazon-upload.py --app-id "$AMAZON_APP_ID" \
+            --apk clients/android/app/build/outputs/apk/release/app-release.apk \
+            --release-notes-file "$PLAY_NOTES"
