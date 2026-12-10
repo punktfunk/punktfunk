@@ -170,6 +170,17 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(!store.isApproving(Preview.wanDevice))
     }
 
+    /// The error line names a console that failed its check; a missing console only reads as down.
+    @Test @MainActor func theErrorLineNamesAnUnverifiedConsole() {
+        let store = Preview.store("idle")
+        store.consoleOpenEnded(0)
+        #expect(store.consoleUp && store.error == nil)
+        store.consoleOpenEnded(3)
+        #expect(!store.consoleUp && store.error == nil)
+        store.consoleOpenEnded(4)
+        #expect(!store.consoleUp && store.error == String(localized: L10n.trayConsoleUnverified))
+    }
+
     @Test @MainActor func reopenIsOfferedAfterAGrantWasAsked() {
         let model = Preview.onboarding("setup-permissions")
         #expect(!model.needsReopen)

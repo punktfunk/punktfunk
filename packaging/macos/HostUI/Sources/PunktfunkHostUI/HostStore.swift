@@ -204,28 +204,34 @@ public final class HostStore {
         }
     }
 
-    /// Signed in, through the host's `ctl console-url --open`. When ctl finds no console (exit 3)
-    /// or one that isn't this host's (exit 4), it opens nothing and the panel shows the console
-    /// as down until the next probe finds it.
+    /// Signed in, through the host's `ctl console-url --open`, which opens nothing when it finds
+    /// no console or one that isn't this host's.
     func openConsole() {
         guard let exe = context.hostExecutable else { return }
         let ctl = Process()
         ctl.executableURL = exe
         ctl.arguments = ["ctl", "console-url", "--open"]
         ctl.terminationHandler = { [weak self] done in
-            guard [3, 4].contains(done.terminationStatus) else { return }
-            Task { @MainActor in
-                guard let self else { return }
-                self.consoleMisses = 2
-                self.consoleUp = false
-                self.onChange?()
-            }
+            let status = done.terminationStatus
+            Task { @MainActor in self?.consoleOpenEnded(status) }
         }
         do {
             try ctl.run()
         } catch {
             self.error = L10n.trayMacConsoleFailed(why: error.localizedDescription)
         }
+    }
+
+    /// Applies the exit code of `ctl console-url --open`. On 3 (no console) and on 4 (a console
+    /// that isn't this host's) the panel shows the console as down until the next probe finds
+    /// it. On 4 the panel's error line also says the page was not confirmed: the probe can find
+    /// that console and clear the down row.
+    func consoleOpenEnded(_ status: Int32) {
+        guard [3, 4].contains(status) else { return }
+        if status == 4 { error = String(localized: L10n.trayConsoleUnverified) }
+        consoleMisses = 2
+        consoleUp = false
+        onChange?()
     }
 
     func openLogs() { NSWorkspace.shared.open(HostFiles(dir: context.configDir).logsDir) }
