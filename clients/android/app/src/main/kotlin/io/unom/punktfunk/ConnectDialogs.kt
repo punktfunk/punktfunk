@@ -196,10 +196,10 @@ internal fun PairPinDialog(
 }
 
 /**
- * Edit how a saved host is reached: name, address, port and the Wake-on-LAN MAC. The MAC is
- * learned from the host's advert while it is online; here it is entered or corrected for a host
- * only ever reached by address. [suggestedMacs] prefills it from the live advert when none is
- * learned yet. Opened from the host page, which holds the record's other settings.
+ * Edit a saved host's name and its Wake-on-LAN MAC. The MAC is learned from the host's advert
+ * while it is online; here it is entered or corrected for a host only ever reached by address.
+ * [suggestedMacs] prefills it from the live advert when none is learned yet. Opened from the
+ * host page, which holds the record's other settings and its addresses.
  */
 @Composable
 internal fun EditHostDialog(
@@ -209,8 +209,6 @@ internal fun EditHostDialog(
     onDismiss: () -> Unit,
 ) {
     var name by remember(target) { mutableStateOf(target.name) }
-    var address by remember(target) { mutableStateOf(target.address) }
-    var port by remember(target) { mutableStateOf(target.port.toString()) }
     var mac by remember(target) {
         mutableStateOf(target.mac.ifEmpty { suggestedMacs }.joinToString(", "))
     }
@@ -230,19 +228,6 @@ internal fun EditHostDialog(
                     singleLine = true,
                 )
                 OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text(stringResource(R.string.hosts_field_address)) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { v -> port = asciiDigits(v).take(5) },
-                    label = { Text(stringResource(R.string.hosts_field_port)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                OutlinedTextField(
                     value = mac,
                     onValueChange = { mac = it },
                     label = { Text(stringResource(R.string.hosts_field_mac)) },
@@ -253,14 +238,10 @@ internal fun EditHostDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = address.isNotBlank(),
                 onClick = {
-                    val (addr, at) = DeepLinks.typedHost(address, port.toIntOrNull() ?: target.port)
                     onSave(
                         target.copy(
                             name = name.trim().ifEmpty { target.address },
-                            address = addr,
-                            port = at,
                             mac = KnownHostStore.parseMacs(mac),
                         ),
                     )

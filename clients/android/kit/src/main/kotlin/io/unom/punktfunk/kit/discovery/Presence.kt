@@ -4,8 +4,11 @@ import io.unom.punktfunk.kit.security.KnownHost
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
-/** Where a saved host answered its last probe. */
+/** Where a host can be asked: an address and its port. */
 data class HostAddr(val address: String, val port: Int)
+
+/** What a swept host answered: where, and as which certificate. */
+data class Answer(val at: HostAddr, val fp: String)
 
 /**
  * The reachability sweep behind every "online" pip on Android — the touch home and the console
@@ -13,30 +16,34 @@ data class HostAddr(val address: String, val port: Int)
  * cache entry a suspending host sends no goodbye for.
  *
  * A host lives at more than one address — its LAN lease at home, a Tailscale address anywhere.
- * Each is asked at its saved address first; only when that is silent, at the live advert's and
- * the addresses it left ([KnownHost.prevAddresses]). The sweep reports WHICH answered, so the
- * caller re-points the record there: a Tailscale address survives coming home, the LAN one takes
- * over when the VPN is off, and Tailscale takes back over on mobile data. A record that keeps
- * its address ([KnownHost.keepAddress]) is asked there alone.
+ * [rounds] says where each is asked. The sweep reports WHICH answered, so the caller re-points
+ * the record there: the LAN wins at home even with the VPN on, and Tailscale takes over on
+ * mobile data. A record that keeps its address ([KnownHost.keepAddress]) is asked there alone.
  */
 object Presence {
     /** The probe's budget per address. A LAN host answers in milliseconds. */
     const val PROBE_MS = 3_000
+
+    /** How long a typed address is given to say who it is before it is saved as typed. */
+    const val ADD_PROBE_MS = 1_500
 
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "pf-presence").apply { isDaemon = true }
     }
 
     /**
-     * The addresses to ask, in order: the saved one, the live advert's, then the ones it left.
-     * A host saved by address alone is named by it, and one that keeps its address is pinned to
-     * it, so each is asked there only.
+     * Where a host is asked, in rounds. The first: the address it advertises on this network,
+     * then the saved one. The second, asked only when the first is silent: the addresses the
+     * player gave ([KnownHost.addedAddresses]), then the ones it left. In a round the earliest
+     * that answers is where the host is. A host saved by address alone is named by it, and one
+     * that keeps its address is pinned to it, so each is asked there only.
      */
-    fun candidates(saved: KnownHost, live: DiscoveredHost?): List<HostAddr> {
+    fun rounds(saved: KnownHost, live: DiscoveredHost?): List<List<HostAddr>> {
         val stored = HostAddr(saved.address, saved.port)
-        if (saved.fpHex.isEmpty() || saved.keepAddress) return listOf(stored)
-        val advertised = listOfNotNull(live?.let { HostAddr(it.host, it.port) })
-        return (listOf(stored) + advertised + saved.prevAddresses.map { HostAddr(it, saved.port) }).distinct()
+        if (saved.fpHex.isEmpty() || saved.keepAddress) return listOf(listOf(stored))
+        val first = (listOfNotNull(live?.let { HostAddr(it.host, it.port) }) + stored).distinct()
+        val left = saved.prevAddresses.map { HostAddr(it, saved.port) }
+        return listOf(first, (saved.addedAddresses + left).distinct() - first.toSet())
     }
 
     /**
@@ -66,25 +73,25 @@ object Presence {
     }
 
     /**
-     * Probe every host in [saved] and return the address each one answered AT AND AS ITSELF,
-     * keyed by record id. Hosts run in parallel, and a host's fallbacks are asked together once
-     * its saved address is silent, so a sweep costs at most two probe budgets, not one per
-     * address. Blocking — call off the main thread.
+     * Probe every host in [saved] and return where each one answered AS ITSELF, and as which
+     * certificate, keyed by record id. Hosts run in parallel, and a round of [rounds] is asked
+     * together, so a sweep costs at most two probe budgets, not one per address. Blocking — call
+     * off the main thread.
      */
     fun sweep(
         saved: List<KnownHost>,
         liveFor: (KnownHost) -> DiscoveredHost?,
         probe: (String, Int) -> String?,
-    ): Map<String, HostAddr> {
+    ): Map<String, Answer> {
         if (saved.isEmpty()) return emptyMap()
         val tasks = saved.map { kh ->
             Callable {
-                val all = candidates(kh, liveFor(kh))
-                val answers = { a: HostAddr -> isSelf(kh, probe(a.address, a.port)) }
-                val at = all.first().takeIf(answers)
-                    ?: pool.invokeAll(all.drop(1).map { a -> Callable { a.takeIf(answers) } })
-                        .firstNotNullOfOrNull { runCatching { it.get() }.getOrNull() }
-                at?.let { kh.id to it }
+                rounds(kh, liveFor(kh)).firstNotNullOfOrNull { round ->
+                    val asked = pool.invokeAll(round.map { a -> Callable { probe(a.address, a.port) } })
+                        .map { runCatching { it.get() }.getOrNull() }
+                    round.zip(asked).firstOrNull { (_, fp) -> isSelf(kh, fp) }
+                        ?.let { (at, fp) -> kh.id to Answer(at, fp.orEmpty()) }
+                }
             }
         }
         return pool.invokeAll(tasks).mapNotNull { runCatching { it.get() }.getOrNull() }.toMap()

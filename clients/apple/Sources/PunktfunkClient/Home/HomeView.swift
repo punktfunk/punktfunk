@@ -57,6 +57,8 @@ struct HomeView: View {
     @AppStorage(DefaultsKey.defaultHost) private var defaultHostID = ""
     /// The outcome of the last "Send Logs to Host" — drives its alert.
     @State private var sendLogsResult: (ok: Bool, message: String)?
+    /// The saved host a typed address turned out to belong to — drives its alert.
+    @State private var joinedHost: StoredHost?
     /// What each paired host says this device may do to it (`design/host-actions.md` §7).
     @StateObject private var hostPower = HostPowerStore.shared
     /// The screen each paired host streams this device, on the same beat.
@@ -184,7 +186,7 @@ struct HomeView: View {
             // Pushed routes — the Settings-app navigation feel (push animation, Menu
             // pops) instead of modal overlays.
             .navigationDestination(isPresented: $showAddHost) {
-                AddHostSheet { store.add($0) }
+                AddHostSheet { addTyped($0) }
             }
             .navigationDestination(item: $pairingTarget) { host in
                 PairSheet(host: host) { paired in onPaired(host, paired) }
@@ -241,6 +243,14 @@ struct HomeView: View {
         } message: {
             Text(sendLogsResult?.message ?? "")
         }
+        .alert(
+            joinedHost.map { L10n.hostsAddressJoined(host: $0.displayName) } ?? "",
+            isPresented: Binding(
+                get: { joinedHost != nil },
+                set: { if !$0 { joinedHost = nil } })
+        ) {
+            Button(L10n.commonOk, role: .cancel) {}
+        }
         // A destructive host action asks first: restart and shut down lose whatever is running
         // on that machine, and a mis-tap on a phone must not be able to do that. Sleep is
         // reversible from the same menu ("Wake Host"), so it never reaches here.
@@ -282,7 +292,7 @@ struct HomeView: View {
         .sheet(item: $profileSwitch.ask) { ProfilePickerView(ask: $0) }
         #if !os(tvOS)
         .sheet(isPresented: $showAddHost) {
-            AddHostSheet { store.add($0) }
+            AddHostSheet { addTyped($0) }
         }
         #if os(iOS) || os(visionOS)
         // The iPad's host page, laid out like the Mac's host window.
@@ -321,6 +331,12 @@ struct HomeView: View {
     /// One definition, used by the cards and by the Status grouping alike.
     private func isOnline(_ host: StoredHost) -> Bool {
         store.probedOnline.contains(host.id)
+    }
+
+    /// Save what the Add host form gave. When a saved host answers at that address, say that
+    /// the address went onto its card (`HostStore.addTyped`).
+    private func addTyped(_ host: StoredHost) {
+        Task { joinedHost = await store.addTyped(host) }
     }
 
     private func groupHeader(_ title: String, accent: String?) -> some View {

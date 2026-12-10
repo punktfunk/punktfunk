@@ -8,9 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The reachability sweep behind the online pips. A host is probed at its saved address, then the
- * live advert's and the addresses it left, so a host that moved from Wi-Fi to Ethernet still
- * reads as live.
+ * The reachability sweep behind the online pips. A host is probed at the live advert's address
+ * and its saved one, then the addresses the player gave and the ones it left, so a host that
+ * moved from Wi-Fi to Ethernet still reads as live.
  */
 class PresenceTest {
     private val fp = "ab".repeat(32)
@@ -19,35 +19,44 @@ class PresenceTest {
         DiscoveredHost(key = "id", name = "Desk", host = host, port = 9777, fingerprint = fp)
 
     @Test
-    fun the_saved_address_is_asked_first_and_the_live_one_still_asked() {
+    fun the_advertised_address_comes_first_and_the_saved_one_is_still_asked() {
+        val saved = HostAddr("192.168.1.9", 9777)
         assertEquals(
-            listOf(HostAddr("192.168.1.9", 9777), HostAddr("192.168.1.20", 9777)),
-            Presence.candidates(desk, advert("192.168.1.20")),
+            listOf(listOf(HostAddr("192.168.1.20", 9777), saved), emptyList()),
+            Presence.rounds(desk, advert("192.168.1.20")),
         )
-        assertEquals(listOf(HostAddr("192.168.1.9", 9777)), Presence.candidates(desk, advert("192.168.1.9")))
-        assertEquals(listOf(HostAddr("192.168.1.9", 9777)), Presence.candidates(desk, null))
+        assertEquals(listOf(listOf(saved), emptyList()), Presence.rounds(desk, advert("192.168.1.9")))
+        assertEquals(listOf(listOf(saved), emptyList()), Presence.rounds(desk, null))
     }
 
     /** A stale live address no longer routes; the saved one answers. The host is up, there. */
     @Test
     fun a_host_that_answers_at_its_saved_address_is_up_when_the_advert_is_stale() {
         val up = Presence.sweep(listOf(desk), liveFor = { advert("10.0.0.5") }) { addr, _ -> fp.takeIf { addr == "192.168.1.9" } }
-        assertEquals(HostAddr("192.168.1.9", 9777), up["desk"])
+        assertEquals(HostAddr("192.168.1.9", 9777), up["desk"]?.at)
     }
 
-    /** A Tailscale address answers from the LAN too, so the LAN advert must not replace it. */
+    /** At home with the VPN on, both answer: the address it advertises on this network wins. */
     @Test
-    fun a_saved_address_that_answers_beats_the_advert() {
+    fun an_advertised_address_that_answers_beats_the_saved_one() {
         val routed = desk.copy(address = "100.64.0.7")
         val up = Presence.sweep(listOf(routed), liveFor = { advert("192.168.1.9") }) { _, _ -> fp }
-        assertEquals(HostAddr("100.64.0.7", 9777), up["desk"])
+        assertEquals(HostAddr("192.168.1.9", 9777), up["desk"]?.at)
+    }
+
+    /** A card saved by address alone reports the certificate that answered, for the caller to fold. */
+    @Test
+    fun a_host_saved_by_address_reports_who_answered() {
+        val typed = KnownHost("100.64.0.7", 9777, "100.64.0.7", "", paired = false, id = "typed")
+        val up = Presence.sweep(listOf(typed), liveFor = { null }) { _, _ -> fp }
+        assertEquals(Answer(HostAddr("100.64.0.7", 9777), fp), up["typed"])
     }
 
     /** A cold boot on a new lease: the saved address is dead, the advert answers there. */
     @Test
     fun a_host_on_a_new_lease_is_reported_at_the_address_that_answered() {
         val up = Presence.sweep(listOf(desk), liveFor = { advert("192.168.1.20") }) { addr, _ -> fp.takeIf { addr == "192.168.1.20" } }
-        assertEquals(HostAddr("192.168.1.20", 9777), up["desk"])
+        assertEquals(HostAddr("192.168.1.20", 9777), up["desk"]?.at)
         assertNull(Presence.sweep(listOf(desk), liveFor = { null }) { _, _ -> null }["desk"])
     }
 
@@ -56,30 +65,33 @@ class PresenceTest {
     fun a_host_is_found_again_at_an_address_it_left() {
         val moved = desk.copy(prevAddresses = listOf("100.64.0.7"))
         assertEquals(
-            listOf(HostAddr("192.168.1.9", 9777), HostAddr("192.168.1.20", 9777), HostAddr("100.64.0.7", 9777)),
-            Presence.candidates(moved, advert("192.168.1.20")),
+            listOf(
+                listOf(HostAddr("192.168.1.20", 9777), HostAddr("192.168.1.9", 9777)),
+                listOf(HostAddr("100.64.0.7", 9777)),
+            ),
+            Presence.rounds(moved, advert("192.168.1.20")),
         )
         val up = Presence.sweep(listOf(moved), liveFor = { null }) { addr, _ -> fp.takeIf { addr == "100.64.0.7" } }
-        assertEquals(HostAddr("100.64.0.7", 9777), up["desk"])
+        assertEquals(HostAddr("100.64.0.7", 9777), up["desk"]?.at)
         // Both answer while the saved one is silent: the advert comes first.
         val home = Presence.sweep(listOf(moved), liveFor = { advert("192.168.1.20") }) { addr, _ ->
             fp.takeIf { addr != "192.168.1.9" }
         }
-        assertEquals(HostAddr("192.168.1.20", 9777), home["desk"])
+        assertEquals(HostAddr("192.168.1.20", 9777), home["desk"]?.at)
     }
 
     /** An unpinned record is named by its address; an answer anywhere else is a stranger's. */
     @Test
     fun a_host_saved_by_address_is_asked_only_there() {
         val typed = KnownHost("192.168.1.9", 9777, "Desk", "", paired = false, id = "typed", prevAddresses = listOf("10.0.0.5"))
-        assertEquals(listOf(HostAddr("192.168.1.9", 9777)), Presence.candidates(typed, advert("192.168.1.20")))
+        assertEquals(listOf(listOf(HostAddr("192.168.1.9", 9777))), Presence.rounds(typed, advert("192.168.1.20")))
     }
 
     /** A kept address is the only one asked: no advert, no address the host left. */
     @Test
     fun a_kept_address_is_asked_alone() {
         val kept = desk.copy(keepAddress = true, prevAddresses = listOf("100.64.0.7"))
-        assertEquals(listOf(HostAddr("192.168.1.9", 9777)), Presence.candidates(kept, advert("192.168.1.20")))
+        assertEquals(listOf(listOf(HostAddr("192.168.1.9", 9777))), Presence.rounds(kept, advert("192.168.1.20")))
         val asked = mutableListOf<String>()
         val up = Presence.sweep(listOf(kept), liveFor = { advert("192.168.1.20") }) { addr, _ ->
             asked += addr

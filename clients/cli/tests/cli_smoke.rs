@@ -176,7 +176,8 @@ fn hosts_added_by_eight_processes_at_once_all_land() {
         assert!(add.wait().expect("wait for punktfunk").success());
     }
     let saved = std::fs::read_to_string(store.join("client-known-hosts.json")).expect("the store");
-    assert_eq!(saved.matches("\"addr\"").count(), 8, "{saved}");
+    let file: serde_json::Value = serde_json::from_str(&saved).expect("the store parses");
+    assert_eq!(file["hosts"].as_array().map(Vec::len), Some(8), "{saved}");
 
     std::fs::remove_dir_all(&store).ok();
 }

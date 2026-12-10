@@ -1,6 +1,7 @@
 package io.unom.punktfunk
 
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -473,6 +474,10 @@ internal class ConnectController(
      * access or the PIN ceremony. [oneOffPreset] is a "Connect with ▸" pick: null follows the
      * host's binding, `""` forces the global defaults, and neither rebinds. [launch] is a
      * library id the host boots straight into.
+     *
+     * A typed address with no pin saved there is first asked who answers
+     * ([HostServices.joinTyped]): a saved host needs no pairing at another of its addresses.
+     * [typedAsked] marks the pass after that ask.
      */
     fun connect(
         targetHost: String,
@@ -482,6 +487,7 @@ internal class ConnectController(
         oneOffPreset: String? = null,
         launch: String? = null,
         saved: KnownHost? = null,
+        typedAsked: Boolean = false,
     ) {
         // Every dial/pair path funnels through here — with local network access denied the connect
         // can only EPERM its way to a timeout, so ask instead of pretending to try.
@@ -494,6 +500,20 @@ internal class ConnectController(
             knownHostStore.byId(saved.id)
         } else {
             knownHostStore.resolve(adv, targetHost, targetPort)
+        }
+        if (!typedAsked && saved == null && dh == null && known?.fpHex.isNullOrEmpty()) {
+            connecting = true
+            scope.launch {
+                val joined = withContext(Dispatchers.IO) { services.joinTyped(targetHost, targetPort) }
+                connecting = false
+                if (joined != null) {
+                    refreshHosts()
+                    val said = context.getString(R.string.hosts_address_joined, joined.name)
+                    Toast.makeText(context, said, Toast.LENGTH_LONG).show()
+                }
+                connect(targetHost, targetPort, null, manualName, oneOffPreset, launch, joined, typedAsked = true)
+            }
+            return
         }
         val typed = manualName?.trim()?.takeIf { it.isNotEmpty() }
         // Label precedence: a saved host keeps its (possibly user-renamed) name; else the discovered

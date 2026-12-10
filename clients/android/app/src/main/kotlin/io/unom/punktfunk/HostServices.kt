@@ -367,6 +367,15 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     fun sendWake(macs: List<String>, lastIp: String) = native.wakeOnLan(macs, lastIp)
 
     /**
+     * A person typed [address]:[port]: asks who answers there, for up to [Presence.ADD_PROBE_MS], and
+     * joins the address to the saved host that does ([KnownHostStore.join]). The handshake
+     * proves the answerer holds the certificate it shows, so that host needs no pairing there.
+     * `null` when nothing answers or no saved host holds the certificate. Blocking.
+     */
+    fun joinTyped(address: String, port: Int): KnownHost? =
+        native.probe(address, port, Presence.ADD_PROBE_MS)?.let { store.join(it, address, port) }
+
+    /**
      * Whether the host pinned to [pinHex] answers as itself: at [live]'s address when there is an
      * advert (a cold boot can move the lease), else at [address]:[port]. Blocking.
      */
@@ -414,11 +423,26 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     /**
      * Probes every host in [saved] ([Presence.sweep]) at its address and at [liveFor]'s advert,
      * follows a pinned host that answered somewhere else (unless it keeps its address), and folds
-     * the answers into [reachable]. Blocking.
+     * the answers into [reachable]. A card saved by address alone that a saved host's
+     * certificate answers is that host: it folds into the host's card
+     * ([KnownHostStore.foldAnswered]). Blocking.
      */
     fun sweep(saved: List<KnownHost>, liveFor: (KnownHost) -> DiscoveredHost?): Swept {
         val up = Presence.sweep(saved, liveFor) { addr, port -> native.probe(addr, port, Presence.PROBE_MS) }
-        val moved = saved.any { kh -> up[kh.id]?.let { store.learnAddress(kh.fpHex, it.address, it.port) } == true }
+            .toMutableMap()
+        var moved = false
+        for (kh in saved) {
+            val answer = up[kh.id] ?: continue
+            if (kh.fpHex.isNotEmpty()) {
+                moved = store.learnAddress(kh.fpHex, answer.at.address, answer.at.port) || moved
+                continue
+            }
+            val same = saved.firstOrNull { it.fpHex.isNotEmpty() && it.fpHex.equals(answer.fp, true) } ?: continue
+            store.foldAnswered(answer.fp, kh.address, kh.port, moveThere = same.id !in up)
+            up.remove(kh.id)
+            up.getOrPut(same.id) { answer }
+            moved = true
+        }
         synchronized(tracker) {
             val next = tracker.apply(saved.map { it.id }.toSet(), up.keys)
             val changed = next != reachable
