@@ -549,11 +549,16 @@ extension ConsoleModel {
     }
 
     /// The console's entry goes through the form's rules: the address is stored bare, and a
-    /// pasted port wins over the field.
+    /// pasted port wins over the field. A saved host that answers there takes the address
+    /// (`HostStore.addTyped`), said in a notice.
     private func saveHost(name: String, addr: String, port: UInt16) {
-        var host = StoredHost(name: name, address: addr)
+        var host = StoredHost(name: "", address: "")
         HostFormDraft(name: name, address: addr, port: String(port)).apply(to: &host)
-        store.add(host)
+        Task { [weak self] in
+            guard let self, let joined = await store.addTyped(host) else { return }
+            notice(L10n.hostsAddressJoined(host: joined.displayName))
+            pushHosts()
+        }
     }
 
     private func updateHost(key: String, name: String, addr: String, port: UInt16) {
@@ -669,8 +674,8 @@ extension ConsoleModel {
         let fp = paired.fingerprint.map { String(format: "%02x", $0) }.joined()
         let host = self.host(fp: fp, addr: addr, port: port)
             ?? saveAdvert(addr: addr, port: port, fp: fp)
-        store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
-        actions.paired(host, paired)
+        let kept = store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
+        actions.paired(kept ?? host, paired)
         bridge.push(.pair, ConsoleJSON.pairPaired(req, key: fp))
         pushHosts()
     }

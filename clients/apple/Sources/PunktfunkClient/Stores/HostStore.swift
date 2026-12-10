@@ -81,6 +81,13 @@ final class HostStore: ObservableObject {
         // Per-element (see `StoredHost.loadAll`): one unreadable record must not lose every
         // saved host, or the next persist would write the empty array over the real store.
         hosts = StoredHost.loadAll(from: defaults, recentFirst: false)
+        // One card per host: records that share a pin are one host saved twice.
+        var merged = hosts
+        let folded = merged.mergeSamePin()
+        guard !folded.isEmpty else { return }
+        hosts = merged
+        persist() // an assignment in `init` runs no `didSet`
+        for (gone, kept) in folded { retire(gone, into: kept) }
     }
 
     /// One-time move of the saved-host JSON from `UserDefaults.standard` (where every build before
@@ -108,6 +115,38 @@ final class HostStore: ObservableObject {
         // those were never added to anything.
         host.addedAt = host.addedAt ?? Date()
         hosts.append(host)
+    }
+
+    /// Save a host a person typed, after asking who answers at its address. A saved host that
+    /// answers there is the same host: the address joins its card, no card is added, nothing
+    /// pairs, and that host is returned. The handshake proves the answerer holds the
+    /// certificate it shows. Anything else, a host that is off too, is saved as its own card.
+    @discardableResult
+    func addTyped(_ host: StoredHost) async -> StoredHost? {
+        guard !DemoMode.isDemoAddress(host.address) else {
+            add(host)
+            return nil
+        }
+        let answered = await Self.identity(host.address, host.port)
+        var all = hosts
+        if let answered, let joined = all.join(pin: answered, address: host.address, port: host.port) {
+            hosts = all
+            return joined
+        }
+        add(host)
+        return nil
+    }
+
+    /// The record `gone` folded into `kept`: the start-screen pointer follows it, and what the
+    /// device kept under the folded id goes.
+    private func retire(_ gone: UUID, into kept: UUID) {
+        let stored = UserDefaults.standard.string(forKey: DefaultsKey.defaultHost) ?? ""
+        if stored.lowercased() == gone.uuidString.lowercased() {
+            UserDefaults.standard.set(kept.uuidString, forKey: DefaultsKey.defaultHost)
+        }
+        LibraryScrollMemory.forget(hostID: gone.uuidString)
+        LibraryFavorites.shared.forget(hostID: gone.uuidString)
+        Task { await LibraryCache.shared?.forget(hostID: gone.uuidString) }
     }
 
     /// Also drops what the device kept for it: the default-host pointer, the library position,
@@ -160,38 +199,48 @@ final class HostStore: ObservableObject {
     /// there, and the advert only says where else to look.
     ///
     /// A host lives at more than one address — its LAN lease at home, a Tailscale address
-    /// anywhere. The saved one is asked first and kept while it answers. Only when it is silent
-    /// are the live advert's and the addresses it left asked, together, and the first that
-    /// answers (in that order) becomes the saved address: the LAN takes over with the VPN off,
-    /// and Tailscale takes back over on mobile data. A host that keeps its address
+    /// anywhere. `StoredHost.probeOrder` says where it is asked: the address it advertises on
+    /// this network and its saved one first, then the ones the player gave and the ones it
+    /// left. Where it answers becomes the saved address: the LAN wins at home even with the VPN
+    /// on, and Tailscale takes over on mobile data. A host that keeps its address
     /// (`StoredHost.keepAddress`) is asked there only.
     ///
     /// The pin decides, not the answer alone: whoever inherits a sleeping host's lease completes
     /// a handshake at its address too. A host saved by address carries no pin to compare, so it
-    /// is asked there only, and any answer is the one it names.
+    /// is asked there only. When a saved host's certificate answers, the record is that host:
+    /// it folds into the host's card (`foldAnswered`) and reads as gone.
     func isReachable(_ host: StoredHost, discovery: HostDiscovery) async -> Bool {
         let target = hosts.first { $0.id == host.id } ?? host
-        let pin = target.pinnedSHA256
-        if await Self.answers(target.address, target.port, pin: pin) { return true }
-        guard pin != nil, target.keepAddress != true else { return false }
-        var others: [(address: String, port: UInt16)] = []
-        if let live = discovery.hosts.first(where: { host.matches($0) }) {
-            others.append((address: live.host, port: live.port))
+        guard let pin = target.pinnedSHA256 else {
+            guard let who = await Self.identity(target.address, target.port) else { return false }
+            guard let same = hosts.first(where: { $0.pinnedSHA256 == who }) else { return true }
+            var all = hosts
+            all.foldAnswered(
+                pin: who, address: target.address, port: target.port,
+                moveThere: !probedOnline.contains(same.id))
+            hosts = all
+            retire(target.id, into: same.id)
+            return false
         }
-        others += (target.previousAddresses ?? []).map { (address: $0, port: target.port) }
-        others.removeAll { $0.address == target.address && $0.port == target.port }
-        guard let at = await Self.firstAnswering(others, pin: pin) else { return false }
-        updateAddress(host.id, address: at.address, port: at.port)
-        return true
+        let live = discovery.hosts.first { target.matches($0) }
+        let order = target.probeOrder(
+            advert: live.map { HostEndpoint(address: $0.host, port: $0.port) })
+        for round in [order.first, order.rest] {
+            guard let at = await Self.firstAnswering(round, pin: pin) else { continue }
+            updateAddress(host.id, address: at.address, port: at.port)
+            return true
+        }
+        return false
     }
 
-    /// The first of `candidates`, in order, that the host answers at — all asked at once.
+    /// The first of `candidates`, in order, that the host pinned to `pin` answers at — all
+    /// asked at once.
     private static func firstAnswering(
-        _ candidates: [(address: String, port: UInt16)], pin: Data?
-    ) async -> (address: String, port: UInt16)? {
+        _ candidates: [HostEndpoint], pin: Data
+    ) async -> HostEndpoint? {
         let answered = await withTaskGroup(of: (Int, Bool).self) { group in
             for (i, c) in candidates.enumerated() {
-                group.addTask { (i, await Self.answers(c.address, c.port, pin: pin)) }
+                group.addTask { (i, await Self.identity(c.address, c.port) == pin) }
             }
             var hits = Set<Int>()
             for await (i, hit) in group where hit { hits.insert(i) }
@@ -200,14 +249,13 @@ final class HostStore: ObservableObject {
         return candidates.indices.first(where: answered.contains).map { candidates[$0] }
     }
 
-    /// Did the host pinned to `pin` (any host, when `nil`) answer a probe at this address?
-    /// The probe blocks for up to its timeout, so it runs on GCD: a sweep of silent hosts would
-    /// otherwise hold the cooperative pool, two threads on an Apple TV HD.
-    private static func answers(_ address: String, _ port: UInt16, pin: Data?) async -> Bool {
+    /// The certificate that answers a probe at this address, nil when nothing does. The probe
+    /// blocks for up to its timeout, so it runs on GCD: a sweep of silent hosts would otherwise
+    /// hold the cooperative pool, two threads on an Apple TV HD.
+    private static func identity(_ address: String, _ port: UInt16) async -> Data? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .utility).async {
-                let answered = PunktfunkConnection.probeIdentity(host: address, port: port)
-                done.resume(returning: answered.map { got in pin.map { $0 == got } ?? true } ?? false)
+                done.resume(returning: PunktfunkConnection.probeIdentity(host: address, port: port))
             }
         }
     }
@@ -303,11 +351,15 @@ final class HostStore: ObservableObject {
 
     /// Pair, or trust, this host's certificate, with the ML-DSA-87 pin the pairing gave. One that
     /// gave none starts the pin over, as the host does with this device's: the next connect
-    /// offers and learns it anew.
-    func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) {
-        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
-        hosts[i].pinnedSHA256 = fingerprint
-        hosts[i].pqPin = pqPin
+    /// offers and learns it anew. A record that already holds this certificate is the same
+    /// host, so the paired record folds into it. The record that now holds the pin.
+    @discardableResult
+    func pin(_ hostID: UUID, fingerprint: Data, pqPin: PQPin? = nil) -> StoredHost? {
+        var all = hosts
+        guard let kept = all.pin(hostID, fingerprint: fingerprint, pqPin: pqPin) else { return nil }
+        hosts = all
+        if kept != hostID { retire(hostID, into: kept) }
+        return hosts.first { $0.id == kept }
     }
 
     /// Learn/refresh this host's Wake-on-LAN MAC(s) from its live advert (called while the host is

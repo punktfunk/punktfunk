@@ -161,12 +161,20 @@ final class HostFormDraftTests: XCTestCase {
         XCTAssertEqual(host, Self.moved)
     }
 
-    /// Each field the player changed goes in; the rest keep what the record moved to.
+    /// Each field the player changed goes in; the rest keep what the record moved to. A typed
+    /// address or port is one the player gave, and the address it leaves stays one to ask.
     func testEachChangedFieldGoesInAlone() {
         let edits: [(WritableKeyPath<HostFormDraft, String>, String, (inout StoredHost) -> Void)] = [
             (\.name, "Den", { $0.name = "Den" }),
-            (\.address, "10.0.0.7", { $0.address = "10.0.0.7" }),
-            (\.port, "5000", { $0.port = 5000 }),
+            (\.address, "10.0.0.7", {
+                $0.address = "10.0.0.7"
+                $0.previousAddresses = ["10.0.0.9", "10.0.0.1"]
+                $0.addedAddresses = [HostEndpoint(address: "10.0.0.7", port: 9800)]
+            }),
+            (\.port, "5000", {
+                $0.port = 5000
+                $0.addedAddresses = [HostEndpoint(address: "10.0.0.9", port: 5000)]
+            }),
             (\.macs, "22-33-44-55-66-77", { $0.macAddresses = ["22:33:44:55:66:77"] }),
         ]
         for (field, typed, expect) in edits {

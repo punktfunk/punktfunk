@@ -85,6 +85,9 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// Reach this host at `address` only: presence asks no other address, and nothing re-points
     /// the record. nil = off, which keeps the key out of the JSON.
     public var keepAddress: Bool?
+    /// Addresses the player gave this host, oldest first, each with its own port. The sweep
+    /// asks them beside `previousAddresses`, and only the player removes one. nil when none.
+    public var addedAddresses: [HostEndpoint]?
 
     /// How many left-behind addresses a host keeps.
     public static let maxPreviousAddresses = 3
@@ -95,7 +98,8 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         macAddresses: [String]? = nil, clipboardSync: Bool? = nil,
         presetID: String? = nil, pinnedPresetIDs: [String]? = nil, addedAt: Date? = nil,
         osChain: String? = nil, previousAddresses: [String]? = nil,
-        gamePresets: [String: String]? = nil, keepAddress: Bool? = nil, pqPin: PQPin? = nil
+        gamePresets: [String: String]? = nil, keepAddress: Bool? = nil, pqPin: PQPin? = nil,
+        addedAddresses: [HostEndpoint]? = nil
     ) {
         self.id = id
         self.name = name
@@ -114,6 +118,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         self.gamePresets = gamePresets
         self.keepAddress = keepAddress
         self.pqPin = pqPin
+        self.addedAddresses = addedAddresses
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -124,6 +129,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case advertName
         case keepAddress
         case pqPin
+        case addedAddresses
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -152,6 +158,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         advertName = try c.decodeIfPresent(String.self, forKey: .advertName)
         keepAddress = try c.decodeIfPresent(Bool.self, forKey: .keepAddress)
         pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
+        addedAddresses = try c.decodeIfPresent([HostEndpoint].self, forKey: .addedAddresses)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -177,6 +184,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(advertName, forKey: .advertName)
         try c.encodeIfPresent(keepAddress, forKey: .keepAddress)
         try c.encodeIfPresent(pqPin, forKey: .pqPin)
+        try c.encodeIfPresent(addedAddresses, forKey: .addedAddresses)
     }
 
     public var displayName: String { name.isEmpty ? address : name }
@@ -194,11 +202,13 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         return true
     }
 
-    /// Re-point at `address`:`port`, remembering the address it leaves.
+    /// Re-point at `address`:`port`, remembering the address it leaves. One the player gave
+    /// stays in `addedAddresses` with its own port, so it is not kept a second time.
     public mutating func move(to address: String, port: UInt16) {
         let old = self.address
+        let leftAdded = isAdded(old, port: self.port)
         var previous = (previousAddresses ?? []).filter { $0 != address && $0 != old }
-        if old != address { previous.insert(old, at: 0) }
+        if old != address, !old.isEmpty, !leftAdded { previous.insert(old, at: 0) }
         previousAddresses = previous.isEmpty ? nil : Array(previous.prefix(Self.maxPreviousAddresses))
         self.address = address
         self.port = port

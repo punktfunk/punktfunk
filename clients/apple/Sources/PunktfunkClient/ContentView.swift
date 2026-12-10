@@ -1198,12 +1198,13 @@ struct ContentView: View {
     /// dismissal (PairSheet also self-discards those).
     private func handlePaired(_ host: StoredHost, _ paired: PairedHost) {
         guard pairingTarget?.id == host.id else { return }
-        store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
+        // The record that holds the pin now, which is another when this one folded.
+        let kept = store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
         guard let then = pairThen else { return }
         pairThen = nil
         var pinned = host
         (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
-        then(pinned)
+        then(kept ?? pinned)
     }
 
     // MARK: - First-run + dev hooks
