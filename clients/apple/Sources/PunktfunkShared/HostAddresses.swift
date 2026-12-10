@@ -16,7 +16,66 @@ public struct HostEndpoint: Codable, Hashable, Sendable {
     }
 }
 
+/// One line of a host's Addresses list (`StoredHost.addressRows`).
+public struct HostAddressRow: Hashable, Sendable, Identifiable {
+    public var address: String
+    public var port: UInt16
+    /// The address the host is dialled at.
+    public var inUse: Bool
+    /// One the player gave. The others are where the host was found.
+    public var added: Bool
+
+    public var id: HostEndpoint { HostEndpoint(address: address, port: port) }
+
+    /// The address as a person types it: the port only when it is not the default one, an IPv6
+    /// address then in brackets.
+    public var text: String {
+        if port == HostFormDraft.defaultPort { return address }
+        return address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)"
+    }
+
+    /// What the list says under the address: who gave it, and whether it is the one in use.
+    public var label: LocalizedStringResource {
+        switch (added, inUse) {
+        case (true, true): L10n.hostsAddressAddedInUse
+        case (true, false): L10n.hostsAddressAdded
+        case (false, true): L10n.hostsAddressInUse
+        case (false, false): L10n.hostsAddressFound
+        }
+    }
+}
+
 public extension StoredHost {
+    /// The host's addresses as its page lists them: the one in use, then the ones the player
+    /// gave, then the ones the host left, which share its port.
+    var addressRows: [HostAddressRow] {
+        func row(_ address: String, _ port: UInt16, inUse: Bool) -> HostAddressRow {
+            HostAddressRow(
+                address: address, port: port, inUse: inUse, added: isAdded(address, port: port))
+        }
+        let here = HostEndpoint(address: address, port: port)
+        let given = (addedAddresses ?? []).filter { $0 != here }
+        let left = (previousAddresses ?? []).filter { $0 != address && !isAdded($0, port: port) }
+        return [row(address, port, inUse: true)]
+            + given.map { row($0.address, $0.port, inUse: false) }
+            + left.map { row($0, port, inUse: false) }
+    }
+
+    /// Take an address typed into the host's Addresses list. A host with a pin keeps it beside
+    /// the one in use, and the sweep moves there when the host answers. A host with no pin is
+    /// asked at one address only, so it moves there and forgets the one it had: nothing ever
+    /// answered there as this host.
+    mutating func giveAddress(_ address: String, port: UInt16) {
+        guard pinnedSHA256 == nil else {
+            addAddress(address, port: port)
+            return
+        }
+        let old = self.address
+        retype(address: address, port: port)
+        let left = (previousAddresses ?? []).filter { $0 != old }
+        previousAddresses = left.isEmpty ? nil : left
+    }
+
     /// Whether the player gave this host `address`:`port`.
     func isAdded(_ address: String, port: UInt16) -> Bool {
         (addedAddresses ?? []).contains(HostEndpoint(address: address, port: port))

@@ -94,6 +94,29 @@ final class AddressVectorTests: XCTestCase {
         }
     }
 
+    func testEverySharedAddressListAgrees() throws {
+        for c in try cases("list", atLeast: 3) {
+            let rows: [[String: Any]] = try host(c["host"]).addressRows.map {
+                [
+                    "text": $0.text, "addr": $0.address, "port": Int($0.port),
+                    "in_use": $0.inUse, "added": $0.added,
+                ]
+            }
+            try assertSame(rows, c["expect"], c["name"])
+        }
+        // A typed address: a paired host keeps it and stays, one with no pin moves there.
+        var h = try host(try cases("list", atLeast: 3)[0]["host"])
+        h.giveAddress("100.64.0.9", port: 9777)
+        XCTAssertEqual(h.address, "192.168.1.50")
+        XCTAssertTrue(h.isAdded("100.64.0.9", port: 9777))
+        h.pinnedSHA256 = nil
+        h.giveAddress("192.168.1.60", port: 9778)
+        XCTAssertEqual(
+            HostEndpoint(address: h.address, port: h.port),
+            HostEndpoint(address: "192.168.1.60", port: 9778))
+        XCTAssertFalse((h.previousAddresses ?? []).contains("192.168.1.50"))
+    }
+
     private func store(_ raw: Any?) throws -> [StoredHost] {
         try XCTUnwrap(raw as? [Any]).map(host)
     }
