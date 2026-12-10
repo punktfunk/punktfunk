@@ -1240,15 +1240,16 @@ fn row_keys(rows: &[Row], games: &[GameEntry]) -> Vec<String> {
         .collect()
 }
 
-/// The shelf chips: one pill per shelf, the picked one in the accent.
+/// The shelf chips: one pill per shelf, the picked one in the accent. The padding is set on
+/// the button: its style reads `ButtonPadding` before a resource of the button's own exists.
 fn shelf_chips(all: &[Shelf], picked: &str, set_shelf: &AsyncSetState<String>) -> View {
-    let pill = corners(CHIP_RADIUS).set("ButtonPadding", edges(CHIP_PAD, 5.0, CHIP_PAD, 6.0));
     let chips: Vec<View> = all
         .iter()
         .map(|s| {
             let (set, key) = (set_shelf.clone(), s.key.clone());
             let chip = button(text(&s.label))
-                .resource_overrides(pill.clone())
+                .resource_overrides(corners(CHIP_RADIUS))
+                .padding(edges(CHIP_PAD, 5.0, CHIP_PAD, 6.0))
                 .on_click(move || set.call(key.clone()));
             restyled(chip, ButtonStyle::Accent, s.key == picked)
         })
