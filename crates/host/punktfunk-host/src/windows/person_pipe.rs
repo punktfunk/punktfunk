@@ -1,7 +1,9 @@
 //! A Windows seat's person pipe, `\\.\pipe\punktfunk-person-<session>`. The seat host is SYSTEM
 //! in the seat's session and keeps its person token in memory, so no file is the person's alone.
 //! Instead a caller writes [`REQUEST`] here, and one that [`crate::person_token::admits`] reads
-//! back a ticket for the seat's own profile, signed with that token. Anyone else is hung up on.
+//! back a ticket for the seat's own profile, signed with that token, then the SHA-256 of each
+//! certificate the box's console may present: the person's account can't read the box's files.
+//! Anyone else is hung up on.
 //!
 //! The DACL admits SYSTEM and the seat's account, and a medium label keeps a low-integrity
 //! process out. The pipe is owned by SYSTEM: a name a user took first is not, and the client
@@ -35,7 +37,8 @@ use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 const REQUEST: &[u8] = b"ticket\n";
 /// Callers answered at once. A process that connects and never writes holds one.
 const MAX_CALLERS: usize = 4;
-/// Room for [`REQUEST`] one way and a ticket the other.
+/// Room for [`REQUEST`] one way and the answer the other: a ticket of about 120 bytes and two
+/// 64-hex certificate lines.
 const BUFFER_BYTES: u32 = 512;
 const LOCAL_SYSTEM: &str = "S-1-5-18";
 
@@ -155,7 +158,8 @@ fn create(name: &str, descriptor: &str, first: bool) -> Result<OwnedHandle, Stri
     Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 }
 
-/// One caller: its request, who it is, and a ticket when the seat admits it.
+/// One caller: its request, who it is, and when the seat admits it a ticket and the console's
+/// certificates, read from the box's config folder this host trusts.
 fn answer(mut pipe: std::fs::File, token: &str, session: u32) {
     let mut request = [0u8; REQUEST.len()];
     if pipe.read_exact(&mut request).is_err() || request != REQUEST {
@@ -188,7 +192,13 @@ fn answer(mut pipe: std::fs::File, token: &str, session: u32) {
         &crate::mgmt_token::random_token()[..32],
         &profile,
     );
-    if pipe.write_all(format!("{ticket}\n").as_bytes()).is_ok() {
+    let mut reply = format!("{ticket}\n");
+    let console = pf_paths::seat::trust_dir().map(|dir| crate::ctl::client::host_pins(&dir));
+    for pin in console.unwrap_or_default() {
+        reply.push_str(&hex::encode(pin));
+        reply.push('\n');
+    }
+    if pipe.write_all(reply.as_bytes()).is_ok() {
         // SAFETY: the handle is live inside `pipe`; the flush returns once the caller has read.
         let _ = unsafe { FlushFileBuffers(HANDLE(pipe.as_raw_handle())) };
     }
@@ -270,8 +280,9 @@ fn dword(token: HANDLE, class: windows::Win32::Security::TOKEN_INFORMATION_CLASS
     Some(value)
 }
 
-/// A ticket from the seat host of this session, for `ctl console-url`.
-pub(crate) fn ticket() -> Result<String, String> {
+/// A ticket from the seat host of this session, for `ctl console-url`, and the certificates the
+/// console may present.
+pub(crate) fn ticket() -> Result<(String, Vec<[u8; 32]>), String> {
     let session = super::interactive::current_process_session_id()
         .map_err(|e| format!("read this desktop's session: {e:#}"))?;
     let mut pipe = open(&pipe_name(session))?;
@@ -284,11 +295,11 @@ pub(crate) fn ticket() -> Result<String, String> {
     pipe.take(u64::from(BUFFER_BYTES))
         .read_to_string(&mut answer)
         .map_err(|e| format!("read the seat host's answer: {e}"))?;
-    let ticket = answer.trim();
-    if crate::person_token::parse(ticket).is_none() {
-        return Err("the seat host gave no ticket to this account".into());
+    let parsed = crate::person_token::parse_answer(&answer);
+    match parsed.filter(|(ticket, _)| crate::person_token::parse(ticket).is_some()) {
+        Some((ticket, pins)) => Ok((ticket.to_string(), pins)),
+        None => Err("the seat host gave no ticket to this account".into()),
     }
-    Ok(ticket.to_string())
 }
 
 /// The client end of `name`. Identification only: whoever serves it can't act as this account.

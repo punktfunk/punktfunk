@@ -444,6 +444,7 @@
 	"tray_toast_client_connected": "Gerät verbunden",
 	"tray_toast_streaming_mode": "Streamt {width}×{height} mit {fps} fps",
 	"tray_toast_streaming": "Ein Gerät streamt von diesem Host",
+	"tray_console_unverified": "Punktfunk wurde nicht geöffnet – dieser Rechner konnte nicht bestätigen, dass die Seite wirklich seine eigene ist. Versuch es gleich noch einmal. Passiert das immer wieder, starte den Rechner neu.",
 	"tray_stop_host": "Host stoppen",
 	"tray_open_logs": "Log-Ordner öffnen",
 	"tray_stop_and_exit": "Host stoppen und Tray beenden",

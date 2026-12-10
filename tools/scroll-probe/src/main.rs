@@ -31,6 +31,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use anyhow::{bail, Context, Result};
+    use pf_inject::Queued;
     use punktfunk_core::input::scroll::{ScrollEvent, ScrollPhase, ScrollSource, SCROLL_SCALE};
     use punktfunk_core::input::{InputEvent, InputKind, SCROLL_FLAG_PRECISE};
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -318,14 +319,14 @@ mod linux {
             };
             // libei drops events until its devices resume.
             for _ in 0..12 {
-                let _ = tx.send(centre);
+                let _ = tx.send(Queued::without_session(centre));
                 std::thread::sleep(Duration::from_millis(100));
             }
             for step in script(&wanted) {
                 match step {
                     Step::Mark(name) => println!("── injecting {name}"),
                     Step::Send(e) => {
-                        let _ = tx.send(e);
+                        let _ = tx.send(Queued::without_session(e));
                     }
                     Step::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
                 }
@@ -391,7 +392,7 @@ mod linux {
                 };
                 let deadline = Instant::now() + Duration::from_secs(8);
                 while !entered.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    let _ = tx.send(centre);
+                    let _ = tx.send(Queued::without_session(centre));
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 std::thread::sleep(Duration::from_millis(300));
@@ -401,7 +402,7 @@ mod linux {
                             let _ = marks_tx.send((i, Instant::now()));
                         }
                         Step::Send(e) => {
-                            let _ = tx.send(e);
+                            let _ = tx.send(Queued::without_session(e));
                         }
                         Step::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
                     }

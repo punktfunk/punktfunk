@@ -58,6 +58,37 @@ pub(crate) fn final_path_of(f: &File) -> Option<PathBuf> {
     }
 }
 
+/// Windows path spelling without the extended prefix, folded for comparison.
+#[cfg(windows)]
+pub(crate) fn windows_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// Path comparisons are case-insensitive on Windows only; elsewhere bytes rule.
+#[cfg(windows)]
+pub(crate) fn path_eq(a: &Path, b: &Path) -> bool {
+    windows_path(a) == windows_path(b)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn path_eq(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// `path` spelled as it resolves when that is another spelling (a junction, a subst drive, an
+/// 8.3 name), else as given: a plain spelling keeps the key it was recorded under.
+#[cfg(any(windows, test))]
+pub(crate) fn real(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(canonical) if !path_eq(&canonical, path) => canonical,
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Bytes the calling account may still write on the volume that holds `path`, when the OS
 /// tells.
 #[cfg(unix)]
@@ -100,4 +131,22 @@ pub(crate) fn free_bytes(path: &Path) -> Option<u64> {
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn free_bytes(_path: &Path) -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    /// A spelling that is already real stays as given; one through a link takes the real path.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_spelling_stays_and_a_linked_one_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().canonicalize().unwrap().join("t");
+        std::fs::create_dir(&target).unwrap();
+        assert_eq!(super::real(&target), target);
+        let link = tmp.path().join("l");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(super::real(&link), target);
+        let gone = tmp.path().join("gone");
+        assert_eq!(super::real(&gone), gone);
+    }
 }

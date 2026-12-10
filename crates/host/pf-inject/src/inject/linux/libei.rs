@@ -19,7 +19,7 @@ use crate::gamescope_text::TextPipe;
 use crate::head_pick::{self, HeadFacts, StreamTarget};
 use crate::plan::{Abs, Op, Plan};
 use crate::scroll::{mutter_axis_calls, ScrollBackend, ScrollMapper, ScrollOp};
-use crate::AbsoluteAnchor;
+use crate::{AbsoluteAnchor, Queued};
 use anyhow::{anyhow, Result};
 use ashpd::desktop::{
     remote_desktop::{
@@ -52,8 +52,10 @@ pub enum EiSource {
     SocketPathFile(std::path::PathBuf),
 }
 
+/// Hands events to the EI worker thread. Each carries its session's end flag, which the worker
+/// tests again right before it injects, so a backlog never outlives its session.
 pub struct LibeiInjector {
-    tx: UnboundedSender<InputEvent>,
+    tx: UnboundedSender<Queued>,
 }
 
 impl LibeiInjector {
@@ -62,7 +64,7 @@ impl LibeiInjector {
     }
 
     pub fn open_with(source: EiSource) -> Result<Self> {
-        let (tx, rx) = unbounded_channel::<InputEvent>();
+        let (tx, rx) = unbounded_channel::<Queued>();
         std::thread::Builder::new()
             .name("punktfunk-libei".into())
             .spawn(move || worker(rx, source))
@@ -76,15 +78,20 @@ impl LibeiInjector {
 
 impl InputInjector for LibeiInjector {
     fn inject(&mut self, event: &InputEvent) -> Result<()> {
+        self.inject_queued(&Queued::without_session(*event))
+    }
+
+    fn inject_queued(&mut self, queued: &Queued) -> Result<()> {
         self.tx
-            .send(*event)
+            .send(queued.clone())
             .map_err(|_| anyhow!("libei worker thread has exited"))
     }
 }
 
 /// Runs the EI session on this thread, raised by the [`crate::set_thread_boost`] hook: every
-/// event the injector sends wakes it.
-fn worker(rx: UnboundedReceiver<InputEvent>, source: EiSource) {
+/// event the injector sends wakes it, and an event whose session has ended is dropped here
+/// unless [`Queued::admitted`] keeps it.
+fn worker(rx: UnboundedReceiver<Queued>, source: EiSource) {
     crate::boost_this_thread();
     // Shared, never dropped (`pf_portal`): the session's bus connection reads on it until
     // the session closes.
@@ -98,7 +105,7 @@ fn worker(rx: UnboundedReceiver<InputEvent>, source: EiSource) {
     rt.block_on(session_main(rx, source));
 }
 
-async fn session_main(mut rx: UnboundedReceiver<InputEvent>, source: EiSource) {
+async fn session_main(mut rx: UnboundedReceiver<Queued>, source: EiSource) {
     // Closing the portal session (end of fn) closes EIS. Bound setup so an unanswered
     // approval dialog cannot hang the worker.
     let gamescope = matches!(source, EiSource::SocketPathFile(_));
@@ -153,7 +160,8 @@ async fn session_main(mut rx: UnboundedReceiver<InputEvent>, source: EiSource) {
                 None => { tracing::info!("libei: EIS disconnected"); break; }
             },
             msg = rx.recv() => match msg {
-                Some(input) => state.inject(&input, &context),
+                Some(input) if input.admitted() => state.inject(&input.ev, &context),
+                Some(_) => {}
                 None => { tracing::info!("libei: injector closed — ending session"); break; }
             },
             // A held finger stop whose momentum never came goes out now.

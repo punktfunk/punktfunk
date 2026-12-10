@@ -34,6 +34,7 @@ use punktfunk_core::Session;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
+pub(crate) mod accept;
 // The session's control connection, whichever transport carries it (quinn or WebTransport).
 pub(crate) mod link;
 use crate::compositor_route::resolve_compositor;
@@ -127,7 +128,7 @@ pub struct Punktfunk1Options {
     pub max_sessions: u32,
     /// Simultaneous streams (NVENC/GPU bound). Shared-desktop backends share host-lifetime
     /// input/audio/mic; isolated gamescope spawns do not (`design/gamescope-multiuser.md`).
-    /// `0` = unlimited. Overflow waits in the accept queue.
+    /// `0` = unlimited. An admitted session past the limit waits for a slot while its client stays.
     pub max_concurrent: usize,
     /// Paired-fingerprint gate. Implies `allow_pairing` — a host that requires pairing
     /// must still accept ceremonies.
@@ -246,8 +247,8 @@ pub(crate) struct NativeServe {
     pub webtransport_bind: Option<std::net::SocketAddr>,
 }
 
-/// Default cap on concurrent streaming sessions, each with its own encoder. Overflow waits in the
-/// accept queue.
+/// Default cap on concurrent streaming sessions, each with its own encoder. An admitted session
+/// past it waits for a slot (`slot_while_connected`).
 pub(crate) const DEFAULT_MAX_CONCURRENT: usize = 4;
 
 pub(crate) fn native_serve_opts(cfg: &NativeServe) -> Punktfunk1Options {
@@ -406,8 +407,9 @@ pub(crate) async fn serve(
         spawn_box_watch(np.clone(), profiles.clone());
     }
 
-    // Permit taken before accept: overflow waits in QUIC's backlog. `0` = unlimited.
-    // Handshake + pipeline run in the spawned task so a slow client never blocks accept.
+    // A session takes its permit once admitted (`slot_while_connected`). `0` = unlimited. Each
+    // arrival runs in a task of its own: its accept in the plane's turns, then the handshake and
+    // the pipeline, so a slow client never holds up the loop.
     let permits = match opts.max_concurrent {
         0 => tokio::sync::Semaphore::MAX_PERMITS,
         n => n,
@@ -434,6 +436,7 @@ pub(crate) async fn serve(
         fingerprint,
         pairing_clocks: PairingClocks::default(),
         sem,
+        turns: accept::Turns::default(),
         accepted: std::sync::atomic::AtomicU32::new(0),
         done: tokio::sync::Notify::new(),
         max_sessions: opts.max_sessions,
@@ -443,6 +446,9 @@ pub(crate) async fn serve(
         "accepting sessions (concurrent)"
     );
     loop {
+        // Arrivals can be ready back to back. This lets the management API and GameStream
+        // beside this loop run between them.
+        tokio::task::consume_budget().await;
         // A finished task stays in the set until joined; a serving host never reaches the drain
         // below, and every client probe is a task.
         while sessions.try_join_next().is_some() {}
@@ -473,7 +479,8 @@ pub(crate) async fn serve(
             let _ = incoming.retry();
             continue;
         }
-        sessions.spawn(serve_connection(incoming, media, host(), at.clone()));
+        let accept = at.turns.off_workers(incoming);
+        sessions.spawn(serve_connection(accept, media, host(), at.clone()));
     }
     // Drain in-flight sessions (max_sessions reached or endpoint closed).
     while sessions.join_next().await.is_some() {}
@@ -543,6 +550,8 @@ struct Accepting {
     pairing_clocks: PairingClocks,
     /// The session slots, shared with the browser plane.
     sem: Arc<tokio::sync::Semaphore>,
+    /// The plane's accepts, IPv4 and IPv6 together.
+    turns: accept::Turns,
     /// Handshakes that completed. `--max-sessions` counts those, not attempts, so the task that
     /// finishes the N-th one wakes the accept loop through `done`.
     accepted: std::sync::atomic::AtomicU32,
@@ -550,20 +559,24 @@ struct Accepting {
     max_sessions: u32,
 }
 
-/// One connection, off the accept loop: a peer that stalls its handshake holds only its own task,
-/// up to the idle timeout. A pin mismatch ends here, before a session slot is taken; a `pkf1`
-/// client is answered on the pairing path; a session's error closes typed. `media` is the socket
-/// of the endpoint the connection arrived on.
+/// One connection, off the accept loop, from an accept that ran in the plane's turns: a peer that
+/// stalls its handshake holds only its own task, up to the idle timeout. A pin mismatch ends
+/// here, before a session slot is taken; a `pkf1` client is answered on the pairing path; a
+/// session's error closes typed. `media` is the socket of the endpoint the connection arrived on.
 async fn serve_connection(
-    incoming: quinn::Incoming,
+    accept: accept::QuicAccept<Result<quinn::Connection, quinn::ConnectionError>>,
     media: Arc<std::net::UdpSocket>,
     host: SessionHost,
     at: Arc<Accepting>,
 ) {
-    let conn = match incoming.await {
-        Ok(c) => c,
-        Err(e) => {
+    let conn = match accept.await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
             tracing::warn!(error = %e, "QUIC accept failed");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "QUIC accept did not run");
             return;
         }
     };
@@ -1068,7 +1081,7 @@ async fn serve_session(
     conn: link::SessionLink,
     opts: &Arc<Punktfunk1Options>,
     audio_cap: &AudioCapSlot,
-    inj_tx: std::sync::mpsc::Sender<InputEvent>,
+    inj_tx: crate::inject::InputSender,
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     &[host_fp, host_pq]: &[[u8; 32]; 2],
     np_arc: &Arc<NativePairing>,
@@ -1363,7 +1376,7 @@ async fn serve_pkf1(
 pub(crate) struct SessionHost {
     pub(crate) opts: Arc<Punktfunk1Options>,
     pub(crate) audio_cap: AudioCapSlot,
-    pub(crate) inj_tx: std::sync::mpsc::Sender<InputEvent>,
+    pub(crate) inj_tx: crate::inject::InputSender,
     pub(crate) mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     pub(crate) np: Arc<NativePairing>,
     /// Resolves each connect's profile before anything is built for it.

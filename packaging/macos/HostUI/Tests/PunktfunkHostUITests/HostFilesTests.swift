@@ -31,7 +31,7 @@ import Testing
         let files = HostFiles(dir: dir)
         #expect(files.port == HostFiles.defaultPort)
         #expect(files.trayToken == nil)
-        #expect(files.pin == nil)
+        #expect(files.pins.isEmpty)
         try "PUNKTFUNK_MGMT_URL=https://127.0.0.1:47991\n".write(to: dir.appendingPathComponent("mgmt-endpoint"), atomically: true, encoding: .utf8)
         try "PUNKTFUNK_TRAY_TOKEN=abc\n".write(to: dir.appendingPathComponent("tray-token"), atomically: true, encoding: .utf8)
         try "PUNKTFUNK_MGMT_TOKEN=def\n".write(to: dir.appendingPathComponent("mgmt-token"), atomically: true, encoding: .utf8)
@@ -40,23 +40,28 @@ import Testing
         #expect(files.mgmtToken == "def")
     }
 
-    /// The pin is the SHA-256 of the certificate's DER; native-cert.pem wins over cert.pem.
+    /// Each pin is the SHA-256 of a certificate's DER, native-cert.pem's first; either one is
+    /// trusted, and a leaf that is neither is not.
     @Test func pinning() throws {
-        let der = Data((0..<64).map { UInt8($0) })
-        let pem = "-----BEGIN CERTIFICATE-----\n\(der.base64EncodedString(options: .lineLength64Characters))\n-----END CERTIFICATE-----\n"
-        #expect(HostFiles.der(pem: pem) == der)
+        let pemOf = { (der: Data) in
+            "-----BEGIN CERTIFICATE-----\n\(der.base64EncodedString(options: .lineLength64Characters))\n-----END CERTIFICATE-----\n"
+        }
+        let native = Data((0..<64).map { UInt8($0) }), legacy = Data((64..<128).map { UInt8($0) })
+        #expect(HostFiles.der(pem: pemOf(native)) == native)
         #expect(HostFiles.der(pem: "no certificate") == nil)
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hostui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        try "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n".write(to: dir.appendingPathComponent("cert.pem"), atomically: true, encoding: .utf8)
-        try pem.write(to: dir.appendingPathComponent("native-cert.pem"), atomically: true, encoding: .utf8)
-        let pin = HostFiles(dir: dir).pin
-        #expect(pin == Data(SHA256.hash(data: der)))
+        try pemOf(legacy).write(to: dir.appendingPathComponent("cert.pem"), atomically: true, encoding: .utf8)
+        #expect(HostFiles(dir: dir).pins == [Data(SHA256.hash(data: legacy))])
+        try pemOf(native).write(to: dir.appendingPathComponent("native-cert.pem"), atomically: true, encoding: .utf8)
+        let pins = HostFiles(dir: dir).pins
+        #expect(pins == [Data(SHA256.hash(data: native)), Data(SHA256.hash(data: legacy))])
 
-        #expect(HostFiles.trusts(serverDER: der, pin: pin))
-        #expect(!HostFiles.trusts(serverDER: der + Data([0]), pin: pin))
-        #expect(!HostFiles.trusts(serverDER: der, pin: nil), "no pin accepts nothing")
+        #expect(HostFiles.trusts(serverDER: native, pins: pins))
+        #expect(HostFiles.trusts(serverDER: legacy, pins: pins), "the console may serve the legacy pair")
+        #expect(!HostFiles.trusts(serverDER: native + Data([0]), pins: pins))
+        #expect(!HostFiles.trusts(serverDER: native, pins: []), "no pin accepts nothing")
     }
 }

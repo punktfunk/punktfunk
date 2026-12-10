@@ -200,7 +200,7 @@
       "type": "library",
       "name": "mdns-sd",
       "version": "0.22.0",
-      "description": "mDNS service discovery, vendored with a patch at crates/core/vendor/mdns-sd via [patch.crates-io]; patch and source checksum in its README.punktfunk.md",
+      "description": "mDNS service discovery, vendored with patches at crates/core/vendor/mdns-sd via [patch.crates-io]; patches and source checksum in its README.punktfunk.md",
       "licenses": [
         {
           "expression": "Apache-2.0 OR MIT"

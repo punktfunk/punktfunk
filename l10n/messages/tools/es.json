@@ -402,6 +402,7 @@
 	"tray_toast_client_connected": "Dispositivo conectado",
 	"tray_toast_streaming_mode": "Transmitiendo {width}×{height} @ {fps} fps",
 	"tray_toast_streaming": "Un dispositivo está transmitiendo desde este host",
+	"tray_console_unverified": "Punktfunk no se ha abierto — este equipo no ha podido confirmar que la página fuera suya. Vuelve a intentarlo en un momento o reinicia el equipo si sigue pasando.",
 	"tray_stop_host": "Detener host",
 	"tray_open_logs": "Abrir carpeta de registros",
 	"tray_stop_and_exit": "Detener host y salir de la bandeja",

@@ -620,9 +620,9 @@ pub(super) struct SessionContext {
     #[cfg(target_os = "linux")]
     pub(super) input_route: super::input::InputRoute,
     #[cfg(target_os = "linux")]
-    pub(super) inj_shared_tx: std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>,
+    pub(super) inj_shared_tx: crate::inject::InputSender,
     #[cfg(target_os = "linux")]
-    pub(super) inj_session_tx: Option<std::sync::mpsc::Sender<punktfunk_core::input::InputEvent>>,
+    pub(super) inj_session_tx: Option<crate::inject::InputSender>,
     /// The seat's own session: it follows the seat's Game Mode switch (`seats/session_switch.rs`).
     #[cfg(target_os = "linux")]
     pub(super) follows_seat: bool,

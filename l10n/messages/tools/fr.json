@@ -402,6 +402,7 @@
 	"tray_toast_client_connected": "Appareil connecté",
 	"tray_toast_streaming_mode": "Streaming en {width}×{height} à {fps} fps",
 	"tray_toast_streaming": "Un appareil est en streaming depuis cet hôte",
+	"tray_console_unverified": "Punktfunk ne s’est pas ouvert — cet ordinateur n’a pas pu confirmer que la page était bien la sienne. Réessayez dans un instant, ou redémarrez l’ordinateur si le problème persiste.",
 	"tray_stop_host": "Arrêter l’hôte",
 	"tray_open_logs": "Ouvrir le dossier des journaux",
 	"tray_stop_and_exit": "Arrêter l’hôte et quitter l’icône",

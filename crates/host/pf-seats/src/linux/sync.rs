@@ -1,8 +1,9 @@
 //! The sync thread: what keeps the seats' copies level with the box while seats run.
 //!
 //! [`sync_loop`] wakes every [`TRUST_TICK`] and does its jobs one after another: the box
-//! library, the console's certificate in Firefox, each running seat's copies, a log of the
-//! libraries that a made seat's Steam couldn't open, and the ACL mask of the games folder.
+//! library, the console's certificate in Firefox and its pins for the seats, each running seat's
+//! copies, a log of the libraries that a made seat's Steam couldn't open, and the ACL mask of the
+//! games folder.
 //!
 //! A seat's copies are written under the copy lock ([`super::copy_lock`]), so a delete never sees
 //! its seat's files written back ([`sync_seat`]). A job that keeps failing is logged once per
@@ -15,11 +16,12 @@ use super::owner_host::{owner_at_desk, refresh_box_library, user_host};
 use super::presence::person_trust;
 use super::resources::UnitChange;
 use super::start::{rewrite_env, stop_unit};
-use super::{accounts, acl, firefox, library_copy, reach, session, trust_copy};
+use super::{accounts, acl, firefox, library_copy, reach, safe_open, session, trust_copy};
 use super::{Inner, SeatAccount, Tracked, ACL_EVERY, REACH_EVERY, TRUST_TICK};
 use crate::backend::BackendError;
 use crate::model::{Seat, SeatId};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
@@ -28,7 +30,7 @@ use std::time::{Duration, Instant};
 /// one job after another:
 ///
 /// 1. the box's library copy, under the copy lock
-/// 2. the console's certificate in Firefox
+/// 2. the console's certificate in Firefox, and its pins for the seats ([`console_pins`])
 /// 3. each running seat's copies, and the desk yield of a row on the owner's or a person's own
 ///    account
 /// 4. every [`REACH_EVERY`], the libraries that a made seat's Steam missed
@@ -44,6 +46,7 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
     let mut explained: HashMap<SeatId, String> = HashMap::new();
     let mut library_failing = false;
     let mut firefox_failing = false;
+    let mut pins_failing = false;
     loop {
         std::thread::sleep(TRUST_TICK);
         let Some(inner) = inner.upgrade() else { return };
@@ -55,6 +58,11 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
             firefox::sync(&inner.box_dir),
             &mut firefox_failing,
             "console certificate not installed for Firefox",
+        );
+        once_per_outage(
+            console_pins(&inner.box_dir),
+            &mut pins_failing,
+            "console certificates not published for the seats",
         );
         let seats: Vec<(SeatId, Tracked)> = inner
             .running
@@ -77,6 +85,38 @@ pub(super) fn sync_loop(inner: Weak<Inner>) {
         }
         repair_acl(&inner, &seats, &mut acl_at);
     }
+}
+
+/// Writes [`pf_paths::seat::CONSOLE_PINS`]: the SHA-256 of each certificate in `box_dir` the
+/// door's console may serve, so `ctl console-url` in a seat checks that console without reading
+/// the door's files. Refused unless `/run/punktfunk` is root's and nobody else writes it.
+fn console_pins(box_dir: &Path) -> std::io::Result<()> {
+    console_pins_at(box_dir, Path::new(pf_paths::seat::CONSOLE_PINS), 0)
+}
+
+/// [`console_pins`] into `file`, whose folder `owner` alone writes.
+fn console_pins_at(box_dir: &Path, file: &Path, owner: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = file.parent().unwrap_or(Path::new("/"));
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{} is not root's alone", dir.display()),
+        ));
+    }
+    let mut lines = String::new();
+    for name in ["native-cert.pem", "cert.pem"] {
+        let Some((pem, _)) = safe_open::read(&box_dir.join(name), 64 * 1024)? else {
+            continue;
+        };
+        let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&pem) else {
+            continue;
+        };
+        lines.push_str(&hex::encode(crate::pin::cert_fingerprint(&pem.contents)));
+        lines.push('\n');
+    }
+    session::write_if_changed(file, lines, 0o644).map(drop)
 }
 
 /// Logs `result`'s error as `what` once per outage: `failing` says whether the last one failed.
@@ -212,6 +252,46 @@ pub(super) mod tests {
 
     pub(in crate::linux) fn backend(box_dir: &Path, state: &Path) -> LinuxBackend {
         LinuxBackend::detached(box_dir, state)
+    }
+
+    /// The pins file names each certificate the door's console may serve, the native one first,
+    /// and is written only into a folder its owner alone writes.
+    #[test]
+    fn the_console_s_pins_name_the_door_s_certificates() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (box_dir, run) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let cert = |name: &str| {
+            let params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+            let cert = params
+                .self_signed(&rcgen::KeyPair::generate().unwrap())
+                .unwrap();
+            std::fs::write(box_dir.path().join(name), cert.pem()).unwrap();
+            hex::encode(crate::pin::cert_fingerprint(cert.der()))
+        };
+        let legacy = cert("cert.pem");
+        std::fs::set_permissions(run.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let me = std::fs::metadata(run.path()).unwrap().uid();
+        let file = run.path().join("console-pins");
+        console_pins_at(box_dir.path(), &file, me).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{legacy}\n")
+        );
+        let native = cert("native-cert.pem");
+        console_pins_at(box_dir.path(), &file, me).unwrap();
+        let both = format!("{native}\n{legacy}\n");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), both);
+        assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o644);
+        std::fs::set_permissions(run.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(
+            console_pins_at(box_dir.path(), &file, me).is_err(),
+            "a folder anyone writes"
+        );
+        std::fs::set_permissions(run.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            console_pins_at(box_dir.path(), &file, me + 1).is_err(),
+            "another owner's"
+        );
     }
 
     /// A seat deleted since the sync thread listed the running ones gets none of its copies

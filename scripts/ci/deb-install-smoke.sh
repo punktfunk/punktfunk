@@ -77,16 +77,24 @@ for row in "${MATRIX[@]}"; do
           # the apt Packages file after an upload, so a smoke job that starts immediately can see
           # the PREVIOUS build — install it, pass, and prove nothing about the new one. Bounded:
           # if it never appears, that is a real publishing failure and the job should say so.
+          # punktfunk-web too when it installs here: the host Breaks an older-release console.
+          WAIT_FOR=punktfunk-host
+          case " $PACKAGES " in *" punktfunk-web "*) WAIT_FOR="$WAIT_FOR punktfunk-web" ;; esac
+          carries() {
+            for pkg in $WAIT_FOR; do
+              apt-cache policy "$pkg" | grep -qF "$EXPECT" || return 1
+            done
+          }
           if [ -n "$EXPECT" ]; then
             for i in $(seq 1 10); do
-              apt-cache policy punktfunk-host | grep -qF "$EXPECT" && break
+              carries && break
               echo "index does not carry $EXPECT yet (attempt $i) — waiting"
               sleep 15
               apt-get update -qq
             done
-            apt-cache policy punktfunk-host | grep -qF "$EXPECT" || {
+            carries || {
               echo "the apt index never served $EXPECT — publish did not land"
-              apt-cache policy punktfunk-host
+              apt-cache policy $WAIT_FOR
               exit 1
             }
           fi

@@ -76,6 +76,13 @@ number is never reused.
     sampler.
   0017-vulkan-loader-from-system32.patch — init_loader loads vulkan-1.dll on
     Windows from System32 only, never through PATH.
+  0018-decoder-push-catches-exceptions.patch — both decoder push entries catch
+    C++ exceptions where the build has them, clear the decoder and return an
+    error, so none crosses into the C caller; push_packet_in_place drops its
+    in-place flag however the push leaves.
+  0019-decoder-copied-payload-cap.patch — push_packet refuses a copied block
+    that would take one sequence's payload past twice the client's ring slot
+    for the decoder's geometry plus 1 MiB (au_capacity in pf-client-video).
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

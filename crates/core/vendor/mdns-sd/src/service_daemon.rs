@@ -28,10 +28,11 @@
 // In mDNS and DNS, the basic data structure is "Resource Record" (RR), where
 // in Service Discovery, the basic data structure is "Service Info". One Service Info
 // corresponds to a set of DNS Resource Records.
+// punktfunk vendored patch (P2): `warn`.
 #[cfg(feature = "logging")]
-use crate::log::{debug, error, trace};
+use crate::log::{debug, error, trace, warn};
 use crate::{
-    dns_cache::{DnsCache, IpType},
+    dns_cache::{DnsCache, IpType, MAX_CACHE_ENTRIES},
     dns_parser::{
         ip_address_rr_type, max_pkt_absolute, DnsAddress, DnsEntryExt, DnsIncoming, DnsNSec,
         DnsOutgoing, DnsPointer, DnsQuestion, DnsRecordBox, DnsRecordExt, DnsSrv, DnsTxt,
@@ -45,6 +46,8 @@ use crate::{
     },
     Receiver, ResolvedService, TxtProperties,
 };
+// punktfunk vendored patch (P1): `split_sub_domain`.
+use crate::service_info::split_sub_domain;
 use flume::{bounded, Sender, TrySendError};
 use if_addrs::{IfAddr, Interface};
 use mio::{event::Source, net::UdpSocket as MioUdpSocket, Interest, Poll, Registry, Token, Waker};
@@ -87,6 +90,15 @@ const GROUP_ADDR_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 /// flume does not preallocate, so unused capacity has no cost. If a receiver falls too far
 /// behind and the channel fills, the subscription is closed (see those APIs).
 const EVENT_CHANNEL_CAPACITY: usize = 1000;
+
+// punktfunk vendored patch (P2): a browse's replay of one type's cache, a Found and a Resolved
+// per PTR plus SearchStarted, fits its channel.
+const _: () = assert!(2 * crate::dns_cache::MAX_RECORDS_PER_NAME + 1 < EVENT_CHANNEL_CAPACITY);
+
+/// punktfunk vendored patch (P3): the most wake times `add_timer` queues. A refused one only
+/// delays its work: the work stays queued, and the IP check's wake, never refused, runs all
+/// that is due at most `ip_check_interval` late. 65536 wake times are about 1 MiB.
+const MAX_TIMERS: usize = 65536;
 
 /// The first fast-path follow-up resolve query fires this soon after an
 /// instance is found via PTR. Subsequent tries back off exponentially
@@ -1356,6 +1368,9 @@ struct Zeroconf {
     /// Service instances that are already resolved.
     resolved: HashSet<String>,
 
+    /// punktfunk vendored patch (P2): the cache was full at the last response that counted.
+    cache_full: bool,
+
     multicast_loop_v4: bool,
 
     multicast_loop_v6: bool,
@@ -1651,6 +1666,7 @@ impl Zeroconf {
             join_failures,
             pending_resolves: HashSet::new(),
             resolved: HashSet::new(),
+            cache_full: false,
             multicast_loop_v4: true,
             multicast_loop_v6: true,
             accept_unsolicited: false,
@@ -1971,6 +1987,9 @@ impl Zeroconf {
                 self.resolve_updated_instances(&instance_set);
             }
 
+            // punktfunk vendored patch (P5).
+            self.evict_expired_rest(now);
+
             // Send out probing queries.
             self.probing_handler();
 
@@ -2122,18 +2141,34 @@ impl Zeroconf {
         }
     }
 
+    /// punktfunk vendored patch (P5): drops what the two evictions in `run` leave behind, with
+    /// their `now`. A resolved instance whose SRV is gone is no longer resolved, so `resolved`
+    /// stays within the cache.
+    fn evict_expired_rest(&mut self, now: Instant) {
+        self.cache.evict_expired_rest(now);
+        let cache = &self.cache;
+        self.resolved
+            .retain(|instance| cache.get_srv(instance).is_some());
+    }
+
     /// Schedules the next IP check one `ip_check_interval` after `now`, or
     /// disables it if the interval is 0.
+    ///
+    /// punktfunk vendored patch (P3): its wake time skips `MAX_TIMERS`, so the run loop
+    /// always wakes within one interval.
     fn schedule_ip_check(&mut self, now: Instant) {
         self.next_ip_check = (self.ip_check_interval > 0)
             .then(|| now + Duration::from_millis(self.ip_check_interval));
         if let Some(t) = self.next_ip_check {
-            self.add_timer(t);
+            self.timers.push(Reverse(t));
         }
     }
 
+    /// punktfunk vendored patch (P3): refused once `MAX_TIMERS` are queued.
     fn add_timer(&mut self, next_time: Instant) {
-        self.timers.push(Reverse(next_time));
+        if self.timers.len() < MAX_TIMERS {
+            self.timers.push(Reverse(next_time));
+        }
     }
 
     fn peek_earliest_timer(&self) -> Option<Instant> {
@@ -3445,6 +3480,65 @@ impl Zeroconf {
         }
     }
 
+    /// punktfunk vendored patch (P1): which records of `msg` this daemon reads, in the order
+    /// `all_records` yields them. A PTR must name a browsed type. An SRV or TXT must sit under
+    /// one. An A or AAAA must name a resolved hostname or an SRV target, from this response or
+    /// the cache. An NSEC passes either rule. A daemon that neither browses nor resolves reads
+    /// nothing, so a host's advertiser caches nothing. `accept_unsolicited` reads everything.
+    fn records_read(&self, msg: &DnsIncoming) -> Vec<bool> {
+        let records = || {
+            msg.answers()
+                .iter()
+                .chain(msg.authorities())
+                .chain(msg.additionals())
+        };
+        let count = records().count();
+        if self.accept_unsolicited {
+            return vec![true; count];
+        }
+        if self.service_queriers.is_empty() && self.hostname_resolvers.is_empty() {
+            return vec![false; count];
+        }
+
+        // A subtype browse reads the instances of its parent type.
+        let types: Vec<String> = self
+            .service_queriers
+            .keys()
+            .map(|ty| format!(".{}", split_sub_domain(ty).0.to_lowercase()))
+            .collect();
+        let under_type = |name: &str| {
+            let name = name.to_lowercase();
+            types.iter().any(|ty| name.ends_with(ty.as_str()))
+        };
+        let mut targets: HashSet<String> = records()
+            .filter(|r| r.get_type() == RRType::SRV && under_type(r.get_name()))
+            .filter_map(|r| r.any().downcast_ref::<DnsSrv>())
+            .map(|srv| srv.host().to_lowercase())
+            .collect();
+        let is_host = |name: &str, targets: &HashSet<String>| {
+            let name = name.to_lowercase();
+            self.hostname_resolvers.contains_key(&name) || targets.contains(&name)
+        };
+        let names_host = |r: &&DnsRecordBox| match r.get_type() {
+            RRType::A | RRType::AAAA => true,
+            RRType::NSEC => !under_type(r.get_name()),
+            _ => false,
+        };
+        if records().any(|r| names_host(&r) && !is_host(r.get_name(), &targets)) {
+            targets.extend(self.cache.srv_targets());
+        }
+
+        records()
+            .map(|r| match r.get_type() {
+                RRType::PTR => self.service_queriers.contains_key(r.get_name()),
+                RRType::SRV | RRType::TXT => under_type(r.get_name()),
+                RRType::A | RRType::AAAA => is_host(r.get_name(), &targets),
+                RRType::NSEC => under_type(r.get_name()) || is_host(r.get_name(), &targets),
+                _ => false,
+            })
+            .collect()
+    }
+
     /// Deal with incoming response packets.  All answers
     /// are held in the cache, and listeners are notified.
     fn handle_response(&mut self, mut msg: DnsIncoming, if_index: u32) {
@@ -3477,37 +3571,9 @@ impl Zeroconf {
         // check possible conflicts and handle them.
         self.conflict_handler(&msg, if_index);
 
-        // check if the message is for us.
-        // punktfunk vendored patch: a daemon that neither browses nor resolves caches nothing.
-        // Its cache has no reader, so unsolicited records would only grow it.
-        let mut is_for_us =
-            !self.service_queriers.is_empty() || !self.hostname_resolvers.is_empty();
-
-        // If there are any PTR records in the answers, there should be
-        // at least one PTR for us. Otherwise, the message is not for us.
-        // If there are no PTR records at all, assume this message is for us.
-        for answer in msg.answers() {
-            if answer.get_type() == RRType::PTR {
-                if self.service_queriers.contains_key(answer.get_name()) {
-                    is_for_us = true;
-                    break; // OK to break: at least one PTR for us.
-                } else {
-                    is_for_us = false;
-                }
-            } else if answer.get_type() == RRType::A || answer.get_type() == RRType::AAAA {
-                // If there is a hostname querier for this address, then it is for us.
-                let answer_lowercase = answer.get_name().to_lowercase();
-                if self.hostname_resolvers.contains_key(&answer_lowercase) {
-                    is_for_us = true;
-                    break; // OK to break: at least one hostname for us.
-                }
-            }
-        }
-
-        // if we explicitily want to accept unsolicited responses, we should consider all messages as for us.
-        if self.accept_unsolicited {
-            is_for_us = true;
-        }
+        // punktfunk vendored patch (P1): whether this daemon reads each record, in the order
+        // `all_records` yields them.
+        let reads = self.records_read(&msg);
 
         /// Represents a DNS record change that involves one service instance.
         struct InstanceChange {
@@ -3528,10 +3594,12 @@ impl Zeroconf {
         let Some(my_intf) = self.my_intfs.get(&if_index) else {
             return;
         };
-        for record in msg.all_records() {
+        // punktfunk vendored patch (P2): whether the cache is full, counted at most once.
+        let mut at_cap = None;
+        for (record, is_for_us) in msg.all_records().zip(reads) {
             match self
                 .cache
-                .add_or_update(my_intf, record, &mut timers, is_for_us)
+                .add_or_update(my_intf, record, &mut timers, is_for_us, &mut at_cap)
             {
                 Some((dns_record, true)) => {
                     timers.push(dns_record.record.get_record().get_expire_time());
@@ -3582,6 +3650,19 @@ impl Zeroconf {
         }
         for (ty_domain, event) in found {
             self.push_service(&ty_domain, event);
+        }
+
+        // punktfunk vendored patch (P2): one line when the cache fills, again once it has drained
+        // below three quarters.
+        match at_cap {
+            Some(true) if !self.cache_full => {
+                warn!("cache full: new records refused");
+                self.cache_full = true;
+            }
+            Some(false) if self.cache_full && self.cache.len() < MAX_CACHE_ENTRIES * 3 / 4 => {
+                self.cache_full = false
+            }
+            _ => {}
         }
 
         // Add timers for the new records.
@@ -5891,6 +5972,9 @@ mod tests {
         MIN_MAX_PACKET_SIZE, RESOLVE_MAX_TRY, SHARED_RESPONSE_DELAY_MAX_MILLIS,
         SHARED_RESPONSE_DELAY_MIN_MILLIS,
     };
+    // punktfunk vendored patch (P1, P2, P3): the patch tests' items.
+    use super::{prepare_announce, MAX_TIMERS};
+    use crate::dns_cache::MAX_CACHE_ENTRIES;
     use crate::{
         dns_parser::{
             DnsAddress, DnsEntryExt, DnsIncoming, DnsOutgoing, DnsPointer, DnsRecordBox,
@@ -9116,45 +9200,238 @@ mod tests {
         }
     }
 
-    // punktfunk vendored patch: with no querier and no resolver, unsolicited records leave the
-    // cache and the timers as they were; `accept_unsolicited` still caches them.
-    #[test]
-    fn test_unsolicited_records_need_a_reader() {
-        let mut zc = new_test_zeroconf();
+    /// punktfunk vendored patch (P1): a daemon fed responses as if on loopback, with that
+    /// interface's index and id.
+    fn loopback_zeroconf() -> (super::Zeroconf, u32, InterfaceId) {
+        let zc = new_test_zeroconf();
         let index = my_ip_interfaces(true)
             .into_iter()
             .find(|intf| intf.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST))
             .unwrap()
             .index
             .unwrap();
-        let interface_id = InterfaceId {
+        let id = InterfaceId {
             name: "test".to_string(),
             index,
         };
-        let mut out = DnsOutgoing::new(FLAGS_QR_RESPONSE | FLAGS_AA);
-        for i in 0..500u32 {
-            out.add_answer_record(DnsAddress::new(
-                &format!("flood{i}.local."),
-                RRType::A,
-                CLASS_IN,
-                120,
-                IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + i)),
-                interface_id.clone(),
-            ));
+        (zc, index, id)
+    }
+
+    /// punktfunk vendored patch (P1): hands every packet of `out` to `handle_response`.
+    fn feed(zc: &mut super::Zeroconf, index: u32, id: &InterfaceId, out: &DnsOutgoing) {
+        for packet in out.to_data_on_wire(MAX_PKT_DEFAULT, true) {
+            let msg = DnsIncoming::new(packet, id.clone()).unwrap();
+            zc.handle_response(msg, index);
         }
-        let feed = |zc: &mut super::Zeroconf| {
-            for packet in out.to_data_on_wire(MAX_PKT_DEFAULT, true) {
-                let msg = DnsIncoming::new(packet, interface_id.clone()).unwrap();
-                zc.handle_response(msg, index);
-            }
+    }
+
+    /// punktfunk vendored patch (P1): a response of `records`, in order.
+    fn response(records: Vec<DnsRecordBox>) -> DnsOutgoing {
+        let mut out = DnsOutgoing::new(FLAGS_QR_RESPONSE | FLAGS_AA);
+        for record in records {
+            out.add_answer_box(record);
+        }
+        out
+    }
+
+    /// punktfunk vendored patch (P1): a cache-flush A record from 10.1.`hi`.`lo`.
+    fn a_record(name: &str, hi: u8, lo: u8, id: &InterfaceId) -> DnsRecordBox {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 1, hi, lo));
+        let class = CLASS_IN | CLASS_CACHE_FLUSH;
+        DnsAddress::new(name, RRType::A, class, 120, ip, id.clone()).boxed()
+    }
+
+    /// punktfunk vendored patch (P1): 500 A records nobody asked for.
+    fn a_flood(id: &InterfaceId) -> DnsOutgoing {
+        let name = |i: u16| format!("flood{i}.local.");
+        response(
+            (0..500u16)
+                .map(|i| a_record(&name(i), (i >> 8) as u8, i as u8, id))
+                .collect(),
+        )
+    }
+
+    /// punktfunk vendored patch (P1): what a Punktfunk host announces: PTR, SRV, TXT and A.
+    fn host_announce() -> DnsOutgoing {
+        let intf = MyIntf {
+            name: "dummy0".to_string(),
+            index: 1,
+            addrs: HashSet::from([test_ifaddr_v4(Ipv4Addr::new(192, 168, 1, 10))]),
+            max_packet_size_v4: MAX_PKT_DEFAULT,
+            max_packet_size_v6: MAX_PKT_DEFAULT,
         };
+        let addrs = [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))];
+        let txt = [("proto", "1"), ("pair", "required")];
+        let ty = "_punktfunk._udp.local.";
+        let mut info =
+            ServiceInfo::new(ty, "desk", "desk.local.", &addrs[..], 9777, &txt[..]).unwrap();
+        info.set_requires_probe(false);
+        prepare_announce(&info, &intf, &mut DnsRegistry::new(), true).unwrap()
+    }
+
+    // punktfunk vendored patch (P1): with no querier and no resolver, no response record is
+    // cached and no timer is queued, a host's own announce included. `accept_unsolicited`
+    // still caches them.
+    #[test]
+    fn test_unsolicited_records_need_a_reader() {
+        let (mut zc, index, id) = loopback_zeroconf();
         let timers = zc.timers.len();
-        feed(&mut zc);
-        assert_eq!(zc.cache.addr_count(), 0);
+        feed(&mut zc, index, &id, &a_flood(&id));
+        feed(&mut zc, index, &id, &host_announce());
+        assert_eq!(zc.cache.len(), 0);
         assert_eq!(zc.timers.len(), timers);
         zc.accept_unsolicited = true;
-        feed(&mut zc);
+        feed(&mut zc, index, &id, &a_flood(&id));
         assert_eq!(zc.cache.addr_count(), 500);
+    }
+
+    // punktfunk vendored patch (P1): a browse caches the records under its type and the
+    // addresses of their SRV targets, in any order and case, and nothing else.
+    #[test]
+    fn test_a_browse_caches_what_it_reads() {
+        let (mut zc, index, id) = loopback_zeroconf();
+        let ty = "_punktfunk._udp.local.";
+        let (sender, _receiver) = flume::bounded(1000);
+        zc.service_queriers.insert(ty.to_string(), sender);
+        let flush = CLASS_IN | CLASS_CACHE_FLUSH;
+        let ptr = |name: &str| {
+            DnsPointer::new(ty, RRType::PTR, CLASS_IN, 4500, format!("{name}.{ty}")).boxed()
+        };
+        let srv = |name: &str, host: &str| {
+            let host = host.to_string();
+            DnsSrv::new(&format!("{name}.{ty}"), flush, 120, 0, 0, 9777, host).boxed()
+        };
+        let txt = |name: &str| DnsTxt::new(&format!("{name}.{ty}"), flush, 4500, vec![]).boxed();
+        let send = |zc: &mut super::Zeroconf, records| feed(zc, index, &id, &response(records));
+
+        feed(&mut zc, index, &id, &a_flood(&id));
+        assert_eq!(zc.cache.addr_count(), 0);
+
+        // An SRV, then an A for its target in another case.
+        send(&mut zc, vec![srv("one", "one.local.")]);
+        send(&mut zc, vec![a_record("ONE.local.", 9, 1, &id)]);
+        assert_eq!(zc.cache.addr_count(), 1);
+
+        // An A ahead of its SRV is dropped, and the instance then waits on a resolve.
+        send(&mut zc, vec![a_record("two.local.", 9, 2, &id)]);
+        assert_eq!(zc.cache.addr_count(), 1);
+        let two = vec![ptr("two"), srv("two", "two.local."), txt("two")];
+        send(&mut zc, two);
+        assert!(zc.pending_resolves.contains(&format!("two.{ty}")));
+
+        // The A ahead of PTR, SRV and TXT in one packet.
+        let three = vec![
+            a_record("three.local.", 9, 3, &id),
+            ptr("three"),
+            srv("three", "three.local."),
+            txt("three"),
+        ];
+        send(&mut zc, three);
+        assert!(zc.resolved.contains(&format!("three.{ty}")));
+
+        // A renamed SRV target with its A, and an AAAA for it.
+        let v6 = IpAddr::V6(Ipv6Addr::new(0xfd53, 0, 0, 0, 0, 0, 0, 4));
+        let aaaa = DnsAddress::new("four-2.local.", RRType::AAAA, flush, 120, v6, id.clone());
+        let four = vec![
+            srv("four", "four-2.local."),
+            a_record("four-2.local.", 9, 4, &id),
+            aaaa.boxed(),
+        ];
+        send(&mut zc, four);
+        assert_eq!(zc.cache.get_addr("four-2.local.").map(Vec::len), Some(2));
+
+        // Another type's records.
+        let airplay = "_airplay._tcp.local.";
+        let tv = format!("tv.{airplay}");
+        let other = vec![
+            DnsPointer::new(airplay, RRType::PTR, CLASS_IN, 4500, tv.clone()).boxed(),
+            DnsSrv::new(&tv, flush, 120, 0, 0, 7000, "tv.local.".to_string()).boxed(),
+            DnsTxt::new(&tv, flush, 4500, vec![]).boxed(),
+            a_record("tv.local.", 9, 5, &id),
+        ];
+        let before = zc.cache.len();
+        send(&mut zc, other);
+        assert_eq!(zc.cache.len(), before);
+
+        // A resolver's hostname.
+        let (hsender, _hreceiver) = flume::bounded(10);
+        let resolver = (hsender, None);
+        zc.hostname_resolvers
+            .insert("printer.local.".to_string(), resolver);
+        send(&mut zc, vec![a_record("Printer.local.", 9, 6, &id)]);
+        assert_eq!(zc.cache.get_addr("printer.local.").map(Vec::len), Some(1));
+    }
+
+    // punktfunk vendored patch (P1, P2): a browse caches a host's announce. Past the cap it
+    // takes no new name and no new rdata, overshooting by at most one packet's records.
+    #[test]
+    fn test_a_browse_stops_at_the_cap() {
+        let (mut zc, index, id) = loopback_zeroconf();
+        let ty = "_punktfunk._udp.local.";
+        let (sender, _receiver) = flume::bounded(1000);
+        zc.service_queriers.insert(ty.to_string(), sender);
+        feed(&mut zc, index, &id, &host_announce());
+        assert!(zc.resolved.contains(&format!("desk.{ty}")));
+        assert_eq!(zc.cache.len(), 8);
+
+        let txt = |i: usize, data: u8| {
+            DnsTxt::new(&format!("n{i}.{ty}"), CLASS_IN, 4500, vec![data]).boxed()
+        };
+        let send = |zc: &mut super::Zeroconf, records| feed(zc, index, &id, &response(records));
+        send(&mut zc, (0..5000).map(|i| txt(i, 0)).collect());
+        let len = zc.cache.len();
+        let bounded = (MAX_CACHE_ENTRIES..=MAX_CACHE_ENTRIES + 700).contains(&len);
+        assert!(bounded, "{}", len);
+        send(&mut zc, (0..100).map(|i| txt(i, 1)).collect());
+        assert_eq!(zc.cache.len(), len);
+    }
+
+    // punktfunk vendored patch (P5): a resolved instance is forgotten once its records expire,
+    // so instances that come and go do not grow `resolved`.
+    #[test]
+    fn test_resolved_stays_within_the_cache() {
+        let (mut zc, index, id) = loopback_zeroconf();
+        let ty = "_punktfunk._udp.local.";
+        let (sender, receiver) = flume::bounded(1000);
+        zc.service_queriers.insert(ty.to_string(), sender);
+        for round in 0..3u8 {
+            let mut records = Vec::new();
+            for i in 0..=255u8 {
+                let instance = format!("fake{round}-{i}.{ty}");
+                let host = format!("fake{round}-{i}.local.");
+                let ip = IpAddr::V4(Ipv4Addr::new(10, 2, round, i));
+                let ptr = DnsPointer::new(ty, RRType::PTR, CLASS_IN, 2, instance.clone());
+                let srv = DnsSrv::new(&instance, CLASS_IN, 2, 0, 0, 9777, host.clone());
+                let a = DnsAddress::new(&host, RRType::A, CLASS_IN, 2, ip, id.clone());
+                records.extend([ptr.boxed(), srv.boxed(), a.boxed()]);
+            }
+            feed(&mut zc, index, &id, &response(records));
+            assert_eq!(zc.resolved.len(), 256);
+            while receiver.try_recv().is_ok() {}
+
+            let later = Instant::now() + Duration::from_secs(3);
+            zc.cache.evict_expired_services(later);
+            zc.cache.evict_expired_addr(later);
+            zc.evict_expired_rest(later);
+            assert!(zc.resolved.is_empty());
+        }
+        assert_eq!(zc.cache.len(), 0);
+    }
+
+    // punktfunk vendored patch (P3): `add_timer` stops at `MAX_TIMERS` and the IP check does
+    // not, so the run loop still wakes within one interval.
+    #[test]
+    fn test_timer_cap_spares_the_ip_check() {
+        let mut zc = new_test_zeroconf();
+        let now = Instant::now();
+        zc.timers.clear();
+        for _ in 0..=MAX_TIMERS {
+            zc.add_timer(now + Duration::from_secs(3600));
+        }
+        assert_eq!(zc.timers.len(), MAX_TIMERS);
+        zc.schedule_ip_check(now);
+        assert_eq!(zc.timers.len(), MAX_TIMERS + 1);
+        assert!(zc.peek_earliest_timer().unwrap() <= now + Duration::from_secs(5));
     }
 
     #[test]

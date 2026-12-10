@@ -30,10 +30,11 @@ fn seat_target(rest: &str, query: Option<&str>) -> String {
 }
 
 /// `ANY /api/v1/profiles/{id}/proxy/{*rest}`: the console reaching a seat profile's own host for
-/// what is per seat (library, game sources, plugins). Admin lane only: neither the plugin nor
-/// the device allowlist names it. Undocumented in the spec, because it forwards any method. Each
-/// call waits for one of the operator's turns on that host; one that gets none is a seat that
-/// didn't answer.
+/// what is per seat (library, game sources, plugins, a person's sign-in). Admin lane only:
+/// neither the plugin nor the device allowlist names it. Undocumented in the spec, because it
+/// forwards any method. Each call waits for one of the operator's turns on that host, a sign-in
+/// for one of the profile's own check turns, so an operator's load never holds a person out.
+/// One that gets no turn is a seat that didn't answer.
 pub(crate) async fn proxy_profile_seat(
     State(st): State<Arc<MgmtState>>,
     Path((id, rest)): Path<(String, String)>,
@@ -90,7 +91,7 @@ pub(crate) async fn proxy_profile_seat(
     } else {
         super::owner::Target::Seat(seat)
     };
-    let Some(turn) = crate::seats::turn(host, crate::seats::Caller::Admin).await else {
+    let Some(turn) = crate::seats::turn(host, caller_of(&method, &rest, &id)).await else {
         return seat_no_answer();
     };
     let limit = crate::ctl::client::RAW_BODY_LIMIT;
@@ -119,6 +120,17 @@ pub(crate) async fn proxy_profile_seat(
             resp
         }
         other => other.into_response(),
+    }
+}
+
+/// Whose turns a proxied call to profile `id`'s host waits for: a sign-in takes the profile's
+/// own check turns, the box's checks of that person's session take, and every other call the
+/// operator's.
+fn caller_of(method: &Method, rest: &str, id: &str) -> crate::seats::Caller {
+    if *method == Method::POST && rest == "auth/person/session" {
+        crate::seats::Caller::SessionCheck(id.to_string())
+    } else {
+        crate::seats::Caller::Admin
     }
 }
 
@@ -177,10 +189,13 @@ mod tests {
             (Method::PUT, "plugins/rom-manager"),
             (Method::GET, "display/state"),
             (Method::PATCH, "host/settings"),
+            (Method::POST, "auth/person/session"),
         ] {
             assert!(!proxy_refuses(&method, passed), "{method} {passed}");
         }
         for (method, refused) in [
+            (Method::DELETE, "auth/person/session"),
+            (Method::POST, "auth/person/verify"),
             (Method::POST, "native/pair/arm"),
             (Method::GET, "profiles"),
             (Method::POST, "pair/pin"),
@@ -197,6 +212,26 @@ mod tests {
             (Method::POST, "library"),
         ] {
             assert!(proxy_refuses(&method, refused), "{method} {refused}");
+        }
+    }
+
+    /// A person's sign-in waits for their profile's own check turns; every other call, the
+    /// sign-in's other methods included, for the operator's.
+    #[test]
+    fn a_sign_in_takes_the_profile_s_check_turn() {
+        use crate::seats::Caller;
+        let caller = |m: Method, rest: &str| caller_of(&m, rest, "a1b2c3d4e5f6");
+        assert_eq!(
+            caller(Method::POST, "auth/person/session"),
+            Caller::SessionCheck("a1b2c3d4e5f6".into())
+        );
+        for (m, rest) in [
+            (Method::DELETE, "auth/person/session"),
+            (Method::GET, "auth/person/session"),
+            (Method::POST, "library"),
+            (Method::POST, "auth/person/session/x"),
+        ] {
+            assert_eq!(caller(m.clone(), rest), Caller::Admin, "{m} {rest}");
         }
     }
 
@@ -240,7 +275,6 @@ mod tests {
             ("GET", "/api/v1/webtransport"),
             ("POST", "/api/v1/auth/device/challenge"),
             ("POST", "/api/v1/auth/device/token"),
-            ("POST", "/api/v1/auth/person/session"),
             ("POST", "/api/v1/auth/person/verify"),
             ("POST", "/api/v1/client-logs"),
             ("POST", "/api/v1/display/presets"),

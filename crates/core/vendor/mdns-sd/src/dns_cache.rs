@@ -44,6 +44,12 @@ pub(crate) struct IntfRemovalResult {
     pub(crate) modified_instances: HashSet<String>,
 }
 
+// punktfunk vendored patch (P2): the cache's bounds. Keys and records count toward the
+// first, as `DnsCache::len` counts them. The second keeps one name's replay to a browser
+// within its event channel.
+pub(crate) const MAX_CACHE_ENTRIES: usize = 8192;
+pub(crate) const MAX_RECORDS_PER_NAME: usize = 256;
+
 /// Associate a DnsRecord with the interface it was received on.
 pub(crate) struct DnsRecordIntf {
     pub(crate) record: DnsRecordBox,
@@ -111,6 +117,34 @@ impl DnsCache {
 
     pub(crate) fn subtype_count(&self) -> usize {
         self.subtype.len()
+    }
+
+    /// punktfunk vendored patch (P2): every key and every record, the count
+    /// `MAX_CACHE_ENTRIES` bounds. An empty key counts too.
+    pub(crate) fn len(&self) -> usize {
+        let maps = [&self.ptr, &self.srv, &self.txt, &self.addr, &self.nsec];
+        let records: usize = maps
+            .iter()
+            .flat_map(|m| m.values())
+            .map(|v| v.len() + 1)
+            .sum();
+        records + self.subtype.len()
+    }
+
+    /// punktfunk vendored patch (P2): whether the cache is full, counted once per response
+    /// into `at_cap` and read from there after.
+    fn full(&self, at_cap: &mut Option<bool>) -> bool {
+        *at_cap.get_or_insert_with(|| self.len() >= MAX_CACHE_ENTRIES)
+    }
+
+    /// punktfunk vendored patch (P1): the target hostname of every cached SRV, lowercased.
+    pub(crate) fn srv_targets(&self) -> HashSet<String> {
+        self.srv
+            .values()
+            .flatten()
+            .filter_map(|r| r.record.any().downcast_ref::<DnsSrv>())
+            .map(|srv| srv.host().to_lowercase())
+            .collect()
     }
 
     pub(crate) fn get_ptr(&self, ty_domain: &str) -> Option<&Vec<DnsRecordIntf>> {
@@ -223,18 +257,25 @@ impl DnsCache {
     /// (a new record, true) or (existing record with TTL updated, false).
     ///
     /// If you need to add new timers for related records, push into `timers`.
+    ///
+    /// punktfunk vendored patch (P2): `at_cap` is one response's count of a full cache, `None`
+    /// until a record first needs it. A full cache takes no new name. A full cache, or a name
+    /// at `MAX_RECORDS_PER_NAME`, takes new rdata only in place of a record the same
+    /// cache-flush record just doomed, and never for a PTR.
     pub(crate) fn add_or_update(
         &mut self,
         intf: &MyIntf,
         incoming: DnsRecordBox,
         timers: &mut Vec<Instant>,
         is_for_us: bool,
+        at_cap: &mut Option<bool>,
     ) -> Option<(&DnsRecordIntf, bool)> {
         let entry_name = incoming.get_name().to_string();
 
         // If it is PTR with subtype, store a mapping from the instance fullname
         // to the subtype in this cache.
-        if incoming.get_type() == RRType::PTR && is_for_us {
+        // punktfunk vendored patch (P2): not into a full cache.
+        if incoming.get_type() == RRType::PTR && is_for_us && !self.full(at_cap) {
             let (_, subtype_opt) = split_sub_domain(&entry_name);
             if let Some(subtype) = subtype_opt {
                 if let Some(ptr) = incoming.any().downcast_ref::<DnsPointer>() {
@@ -271,6 +312,13 @@ impl DnsCache {
             return None;
         }
 
+        // punktfunk vendored patch (P2): a full cache takes no new name.
+        let full = self.full(at_cap);
+        if empty_records && full {
+            trace!("add_or_update: cache full: {}", incoming.get_name());
+            return None;
+        }
+
         // We want to process this `incoming`. For convenience, repeats the lookup
         // above but doing `entry().or_default()` to create an empty Vec as needed.
         let record_vec = match incoming.get_type() {
@@ -285,6 +333,8 @@ impl DnsCache {
         if incoming.get_cache_flush() {
             apply_cache_flush(&incoming, record_vec, timers);
         }
+        // punktfunk vendored patch (P2).
+        let capped = full || record_vec.len() >= MAX_RECORDS_PER_NAME;
 
         // update TTL for existing record or create a new record.
         let (idx, updated) = match record_vec
@@ -297,6 +347,26 @@ impl DnsCache {
                 // processing. That's okay. We can still reset here.
                 r.record.reset_ttl(incoming.as_ref());
                 (i, false)
+            }
+            // punktfunk vendored patch (P2): at either cap, new rdata takes the place of a
+            // record its cache flush just doomed, or is refused.
+            None if capped => {
+                let doomed_by = Instant::now() + Duration::from_millis(1000);
+                let ty = incoming.get_type();
+                let Some(i) = record_vec.iter().position(|r| {
+                    incoming.get_cache_flush()
+                        && ty != RRType::PTR
+                        && r.record.get_type() == ty
+                        && r.record.get_expire() <= doomed_by
+                }) else {
+                    trace!("add_or_update: at the cap: {}", incoming.get_name());
+                    return None;
+                };
+                record_vec[i] = DnsRecordIntf {
+                    record: incoming,
+                    src_intf: intf.into(),
+                };
+                (i, true)
             }
             None => {
                 let new_record = DnsRecordIntf {
@@ -439,6 +509,40 @@ impl DnsCache {
         }
 
         expired_instances
+    }
+
+    /// punktfunk vendored patch (P5): drops what the two evictions above leave behind. That is
+    /// expired SRV and TXT records with no PTR, expired NSEC records, every empty key, and each
+    /// subtype whose instance has no record. A listener was never told of these, or was told
+    /// already, so they go silently. Call it with the `now` of those evictions.
+    pub(crate) fn evict_expired_rest(&mut self, now: Instant) {
+        for map in [&mut self.srv, &mut self.txt, &mut self.nsec] {
+            for records in map.values_mut() {
+                records.retain(|r| !r.record.get_record().is_expired(now));
+            }
+        }
+        for map in [
+            &mut self.ptr,
+            &mut self.srv,
+            &mut self.txt,
+            &mut self.addr,
+            &mut self.nsec,
+        ] {
+            map.retain(|_, records| !records.is_empty());
+        }
+        let aliases: HashSet<&str> = self
+            .ptr
+            .values()
+            .flatten()
+            .filter_map(|r| r.record.any().downcast_ref::<DnsPointer>())
+            .map(|ptr| ptr.alias())
+            .collect();
+        let (srv, txt) = (&self.srv, &self.txt);
+        self.subtype.retain(|fullname, _| {
+            srv.contains_key(fullname)
+                || txt.contains_key(fullname)
+                || aliases.contains(fullname.as_str())
+        });
     }
 
     /// Removes all records of a service type: PTR, SRV, TXT records and any ADDR records
@@ -908,6 +1012,8 @@ mod tests {
     };
     use std::collections::HashSet;
     use std::net::IpAddr;
+    // punktfunk vendored patch (P2): `CLASS_CACHE_FLUSH`.
+    use crate::dns_parser::CLASS_CACHE_FLUSH;
 
     fn make_intf(name: &str, index: u32) -> MyIntf {
         MyIntf {
@@ -943,9 +1049,10 @@ mod tests {
         let mut cache = DnsCache::new();
         let mut timers = Vec::new();
 
+        // punktfunk vendored patch (P2): `&mut None` lets the cache count itself.
         macro_rules! add {
             ($intf:expr, $record:expr) => {
-                cache.add_or_update(&$intf, $record.boxed(), &mut timers, true)
+                cache.add_or_update(&$intf, $record.boxed(), &mut timers, true, &mut None)
             };
         }
 
@@ -1029,7 +1136,9 @@ mod tests {
         // pre-existing entries. Each must be dropped.
         macro_rules! add_not_for_us {
             ($record:expr) => {{
-                let result = cache.add_or_update(&intf, $record.boxed(), &mut timers, false);
+                // punktfunk vendored patch (P2): `&mut None` lets the cache count itself.
+                let result =
+                    cache.add_or_update(&intf, $record.boxed(), &mut timers, false, &mut None);
                 assert!(
                     result.is_none(),
                     "a not-for-us record should be dropped, got {:?}",
@@ -1099,17 +1208,20 @@ mod tests {
 
         let mut cache = DnsCache::new();
         let mut timers = Vec::new();
+        // punktfunk vendored patch (P2): `&mut None` lets the cache count itself.
         cache.add_or_update(
             &intf,
             DnsPointer::new(ty_domain, RRType::PTR, CLASS_IN, 4500, instance.to_string()).boxed(),
             &mut timers,
             true,
+            &mut None,
         );
         cache.add_or_update(
             &intf,
             DnsSrv::new(instance, CLASS_IN, 30, 0, 0, 80, host.to_string()).boxed(),
             &mut timers,
             true,
+            &mut None,
         );
         assert!(cache.evict_expired_services(Instant::now()).is_empty());
 
@@ -1129,5 +1241,105 @@ mod tests {
         let ptr = &cache.get_ptr(ty_domain).unwrap()[0].record;
         assert_eq!(ptr.get_expire(), ptr_expire - slept);
         assert_eq!(ptr.get_record().get_refresh_time(), ptr_refresh - slept);
+    }
+
+    // punktfunk vendored patch (P2): a full cache takes no new name and no new rdata. A re-sent
+    // record still refreshes, and a cache-flush record takes the place of the one it doomed,
+    // except a PTR.
+    #[test]
+    fn test_full_cache_refuses_new_records() {
+        let intf = make_intf("en0", 1);
+        let mut cache = DnsCache::new();
+        let mut timers = Vec::new();
+        let ty = "_http._tcp.local.";
+        let ptr = |alias: &str, class: u16| {
+            DnsPointer::new(ty, RRType::PTR, class, 4500, alias.to_string()).boxed()
+        };
+        let txt =
+            |name: &str, data: u8, class: u16| DnsTxt::new(name, class, 4500, vec![data]).boxed();
+        let mut add = |cache: &mut DnsCache, record: DnsRecordBox| {
+            cache
+                .add_or_update(&intf, record, &mut timers, true, &mut None)
+                .map(|(_, new)| new)
+        };
+
+        add(&mut cache, ptr("a._http._tcp.local.", CLASS_IN));
+        let mut i = 0;
+        while cache.len() < MAX_CACHE_ENTRIES {
+            add(&mut cache, txt(&format!("n{i}.local."), 0, CLASS_IN));
+            i += 1;
+        }
+        let len = cache.len();
+
+        assert_eq!(add(&mut cache, txt("new.local.", 0, CLASS_IN)), None);
+        assert_eq!(add(&mut cache, txt("n0.local.", 1, CLASS_IN)), None);
+        assert_eq!(add(&mut cache, txt("n0.local.", 0, CLASS_IN)), Some(false));
+        assert_eq!(cache.len(), len);
+
+        // A cache flush dooms only a record older than a second.
+        cache.age_records(Duration::from_secs(2));
+        let flush = CLASS_IN | CLASS_CACHE_FLUSH;
+        assert_eq!(add(&mut cache, txt("n0.local.", 2, flush)), Some(true));
+        assert_eq!(cache.get_txt("n0.local.").unwrap().len(), 1);
+        assert_eq!(add(&mut cache, ptr("b._http._tcp.local.", flush)), None);
+        assert_eq!(cache.len(), len);
+    }
+
+    // punktfunk vendored patch (P2): one name holds at most `MAX_RECORDS_PER_NAME` records.
+    #[test]
+    fn test_one_name_holds_at_most_256_records() {
+        let intf = make_intf("en0", 1);
+        let mut cache = DnsCache::new();
+        let mut timers = Vec::new();
+        let ty = "_http._tcp.local.";
+        for i in 0..=MAX_RECORDS_PER_NAME {
+            let ptr = DnsPointer::new(ty, RRType::PTR, CLASS_IN, 4500, format!("i{i}.{ty}"));
+            let added = cache.add_or_update(&intf, ptr.boxed(), &mut timers, true, &mut None);
+            assert_eq!(added.is_some(), i < MAX_RECORDS_PER_NAME, "record {i}");
+        }
+        assert_eq!(cache.ptr_count(), MAX_RECORDS_PER_NAME);
+    }
+
+    // punktfunk vendored patch (P5): an expired TXT with no PTR, a PTR key `remove` emptied and
+    // a subtype with no instance record go; a live instance stays.
+    #[test]
+    fn test_evict_expired_rest_drops_orphans() {
+        let intf = make_intf("en0", 1);
+        let mut cache = DnsCache::new();
+        let mut timers = Vec::new();
+        let ty = "_http._tcp.local.";
+        let sub = "_printer._sub._http._tcp.local.";
+        let gone = DnsPointer::new(ty, RRType::PTR, CLASS_IN, 4500, format!("gone.{ty}"));
+        let gone_sub = DnsPointer::new(sub, RRType::PTR, CLASS_IN, 4500, format!("sub.{ty}"));
+        let records = [
+            DnsTxt::new(&format!("orphan.{ty}"), CLASS_IN, 1, vec![]).boxed(),
+            gone.clone().boxed(),
+            gone_sub.clone().boxed(),
+            DnsPointer::new(ty, RRType::PTR, CLASS_IN, 4500, format!("live.{ty}")).boxed(),
+            DnsSrv::new(
+                &format!("live.{ty}"),
+                CLASS_IN,
+                4500,
+                0,
+                0,
+                80,
+                "h.local.".into(),
+            )
+            .boxed(),
+        ];
+        for record in records {
+            cache.add_or_update(&intf, record, &mut timers, true, &mut None);
+        }
+        assert!(cache.remove(&gone.boxed()));
+        assert!(cache.remove(&gone_sub.boxed()));
+
+        let now = Instant::now() + Duration::from_secs(2);
+        cache.evict_expired_services(now);
+        cache.evict_expired_addr(now);
+        cache.evict_expired_rest(now);
+        assert_eq!(cache.txt_count(), 0);
+        assert_eq!(cache.subtype_count(), 0);
+        assert_eq!(cache.ptr.keys().collect::<Vec<_>>(), [ty]);
+        assert_eq!(cache.len(), 4);
     }
 }

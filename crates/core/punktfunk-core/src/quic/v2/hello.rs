@@ -254,13 +254,12 @@ impl V2Message for ClientHello {
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
         let (mut platform, mut rollover) = (None, None);
         let (mut rollover_cert, mut rollover_sig) = (Vec::new(), Vec::new());
-        let mut seen = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
-            if seen.contains(&tag) {
+            if !seen.insert(tag) {
                 return Err(crate::error::PunktfunkError::InvalidArg("repeated field"));
             }
-            seen.push(tag);
             match tag {
                 1 => resume = Some(<[u8; 16]>::try_from(v).map_err(|_| bad())?),
                 2 => suites = v.iter().filter_map(|&id| suite_of(id)).collect(),
@@ -708,13 +707,12 @@ impl V2Message for ServerHello {
         let mut features = FeatureSet::default();
         let (mut profile, mut screen, mut picture, mut role) = (None, None, None, None);
         let (mut exact_mhz, mut rollover) = (0, None);
-        let mut seen = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
-            if seen.contains(&tag) {
+            if !seen.insert(tag) {
                 return Err(crate::error::PunktfunkError::InvalidArg("repeated field"));
             }
-            seen.push(tag);
             match tag {
                 1 => session_id = Some(<[u8; 16]>::try_from(v).map_err(|_| bad())?),
                 2 => clock_origin_ns = u64_of(v)?,
@@ -1320,6 +1318,25 @@ mod tests {
         assert_eq!(ClientHello::from_body(&ch).unwrap().hello.audio_channels, 6);
         let sh = Fields::new().bytes(1, &[0; 16]).bytes(31, &[9]).into_body();
         assert_eq!(ServerHello::from_body(&sh).unwrap().session_id, [0; 16]);
+    }
+
+    /// A tag sent twice fails either hello, whether this build knows the tag or not.
+    #[test]
+    fn a_repeated_tag_is_refused_by_both_hellos() {
+        use crate::error::PunktfunkError::InvalidArg;
+        for tag in [200, 6] {
+            let twice = Fields::new().u8(tag, 1).u8(tag, 1).into_body();
+            let client = ClientHello::from_body(&twice).map(|_| ());
+            assert!(
+                matches!(client, Err(InvalidArg("repeated field"))),
+                "client hello, tag {tag}: {client:?}"
+            );
+            let server = ServerHello::from_body(&twice).map(|_| ());
+            assert!(
+                matches!(server, Err(InvalidArg("repeated field"))),
+                "server hello, tag {tag}: {server:?}"
+            );
+        }
     }
 
     /// The unlock promise rides the feature bits; a hello without it reads `false`.

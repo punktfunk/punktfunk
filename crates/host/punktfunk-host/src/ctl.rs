@@ -8,8 +8,9 @@
 //! Token and pin come from the host config directory (see [`client`]). `approve`/`deny`
 //! take an id, never "the newest".
 //!
-//! Exit codes: 0 ok, 1 host refused, 2 usage, 3 no host, 4 pin mismatch. 4 is distinct
-//! so a "host down" retry does not walk into a squatter.
+//! Exit codes: 0 ok, 1 host refused, 2 usage, 3 no host, 4 pin mismatch (for `console-url`, a
+//! console that did not prove it is this host's). 4 is distinct so a "host down" retry does
+//! not walk into a squatter.
 
 pub mod client;
 mod watch;
@@ -140,7 +141,12 @@ fn run(args: &[&str], json: bool) -> Result<()> {
         // See `console_stub` — the point is that reading the 0600 token IS the proof.
         #[cfg(unix)]
         "console-url" => {
-            let url = console_stub()?;
+            let url = console_stub();
+            #[cfg(target_os = "linux")]
+            if url.as_ref().is_err_and(|f| f.code == client::EXIT_PIN) {
+                notify_unverified();
+            }
+            let url = url?;
             #[cfg(target_os = "macos")]
             if rest.contains(&"--open") {
                 match std::process::Command::new("/usr/bin/open")
@@ -155,11 +161,17 @@ fn run(args: &[&str], json: bool) -> Result<()> {
             out(json, &json!({ "url": url }), move |_| println!("{url}"));
             Ok(())
         }
+        // A console that did not prove itself (exit 4) gets nothing opened at its port; one that
+        // isn't there gets the refused page.
         #[cfg(windows)]
         "console-url" => {
             let url = person_console_url();
-            if rest.contains(&"--open") {
-                let page = url.as_deref().unwrap_or(PERSON_REFUSED);
+            let page = match &url {
+                Ok(url) => Some(url.as_str()),
+                Err(f) if f.code == client::EXIT_UNREACHABLE => Some(PERSON_REFUSED),
+                Err(_) => None,
+            };
+            if let Some(page) = page.filter(|_| rest.contains(&"--open")) {
                 if let Err(e) = crate::windows::person_pipe::open_in_browser(page) {
                     return Err(Failure::api(format!("open the browser: {e}")));
                 }
@@ -796,14 +808,14 @@ fn render_stats(v: &Value) {
 /// `<config_dir>/run`, and only its PATH reaches argv. No runtime dir means no private place to
 /// put it, so this fails.
 ///
+/// **Who gets it.** Only a console that presents this host's certificate and names the probe's
+/// own connection ([`client::console_presents`]). Anything else at the port is exit 4, and no
+/// ticket is signed.
+///
 /// TTL and single-use are the redeemer's to enforce: a stub left from an earlier launch is spent.
 #[cfg(unix)]
 fn console_stub() -> Result<String> {
     let dir = pf_paths::config_dir();
-    let ts = crate::clock::unix_secs_u64();
-    let mut raw = [0u8; 16];
-    rand::Rng::fill_bytes(&mut rand::rng(), &mut raw);
-    let nonce = hex::encode(raw);
     // macOS sets no XDG_RUNTIME_DIR; the config dir is the user's own private folder.
     #[cfg(target_os = "macos")]
     let runtime = dir.join("run");
@@ -817,15 +829,34 @@ fn console_stub() -> Result<String> {
                     .to_string(),
             )
         })?;
-    // The console's own port, not the mgmt one. It is not published anywhere the way
-    // `mgmt-endpoint` is, so the documented default stands until somebody moves it.
-    // `127.0.0.1`, not `localhost`: the console binds IPv4 only, and any local user can
-    // listen on `[::1]:47992`, which browsers try first, and take the ticket.
+    console_stub_in(&dir, &runtime, CONSOLE)
+}
+
+/// [`console_stub`] with the host's files in `dir`, the page in `runtime`, and the console at
+/// `console`. The console proves itself before a ticket is signed.
+#[cfg(unix)]
+fn console_stub_in(
+    dir: &std::path::Path,
+    runtime: &std::path::Path,
+    console: std::net::SocketAddr,
+) -> Result<String> {
+    #[allow(unused_mut)]
+    let mut pins = client::host_pins(dir);
+    #[cfg(target_os = "linux")]
+    pins.extend(door_pins(
+        std::path::Path::new(pf_paths::seat::CONSOLE_PINS),
+        0,
+    ));
+    client::console_presents(console, &pins)?;
+    let ts = crate::clock::unix_secs_u64();
+    let mut raw = [0u8; 16];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut raw);
+    let nonce = hex::encode(raw);
     let target = if crate::person_token::mints(pf_paths::seat::role()) {
-        let ticket = person_ticket(&dir, ts, &nonce)?;
-        format!("https://127.0.0.1:47992/_auth/person?ticket={ticket}")
+        let ticket = person_ticket(dir, ts, &nonce)?;
+        format!("https://{console}/_auth/person?ticket={ticket}")
     } else {
-        let token = crate::mgmt_token::read_persisted(&dir).ok_or_else(|| {
+        let token = crate::mgmt_token::read_persisted(dir).ok_or_else(|| {
             Failure::unreachable(format!(
                 "no management token in {} — the console shares this file, so without it there \
                  is nothing for a handoff to prove. Start the host once and retry.",
@@ -833,9 +864,81 @@ fn console_stub() -> Result<String> {
             ))
         })?;
         let ticket = handoff_ticket(&token, ts, &nonce)?;
-        format!("https://127.0.0.1:47992/_auth/handoff?t={ticket}")
+        format!("https://{console}/_auth/handoff?t={ticket}")
     };
-    write_stub(&runtime, &target)
+    write_stub(runtime, &target)
+}
+
+/// The console's own port, not the mgmt one. It is not published anywhere the way
+/// `mgmt-endpoint` is, so the documented default stands until somebody moves it.
+/// `127.0.0.1`, not `localhost`: the console binds IPv4 only, and any local user can
+/// listen on `[::1]:47992`, which browsers try first.
+const CONSOLE: std::net::SocketAddr = std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+    std::net::Ipv4Addr::LOCALHOST,
+    47992,
+));
+
+/// The certificates a door's console serves to the seats on its box, one hex SHA-256 per line
+/// of `path`, which root writes. Read only while `owner` owns the file and its folder and
+/// neither is group- or other-writable.
+#[cfg(target_os = "linux")]
+fn door_pins(path: &std::path::Path, owner: u32) -> Vec<[u8; 32]> {
+    use std::os::unix::fs::MetadataExt;
+    let held = |p: &std::path::Path, dir: bool| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| {
+            let kind = if dir { m.is_dir() } else { m.is_file() };
+            kind && m.uid() == owner && m.mode() & 0o022 == 0
+        })
+    };
+    if !(path.parent().is_some_and(|d| held(d, true)) && held(path, false)) {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| punktfunk_core::fp::parse_hex32(line.trim()))
+        .collect()
+}
+
+/// Tells the person at this desktop that the console button opened nothing: a desktop
+/// notification on the session bus, in their language. Every Linux wrapper of `console-url`
+/// opens nothing on exit 4, so this is the one place that says so.
+#[cfg(target_os = "linux")]
+fn notify_unverified() {
+    pf_l10n::set_languages(&pf_l10n::os_languages());
+    let body = pf_l10n::tools::tray_console_unverified();
+    let shown = pf_portal::portal_runtime().and_then(|rt| {
+        rt.block_on(async {
+            let call = async {
+                let bus = pf_portal::session_bus().await?;
+                let hints = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
+                bus.call_method(
+                    Some("org.freedesktop.Notifications"),
+                    "/org/freedesktop/Notifications",
+                    Some("org.freedesktop.Notifications"),
+                    "Notify",
+                    &(
+                        "Punktfunk",
+                        0u32,
+                        "punktfunk-tray",
+                        "Punktfunk",
+                        body,
+                        Vec::<&str>::new(),
+                        hints,
+                        -1i32,
+                    ),
+                )
+                .await
+                .map(drop)
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(2), call).await {
+                Ok(done) => done.map_err(|e| e.to_string()),
+                Err(_) => Err("no answer in 2 s".to_string()),
+            }
+        })
+    });
+    if let Err(e) = shown {
+        eprintln!("punktfunk-host ctl: desktop notification did not show: {e}");
+    }
 }
 
 /// Where the browser lands when no ticket came: the console's sentence for a refused one.
@@ -843,15 +946,21 @@ fn console_stub() -> Result<String> {
 const PERSON_REFUSED: &str = "https://127.0.0.1:47992/closed?why=refused";
 
 /// Inside a Windows seat: the person's own Punktfunk, with a ticket this session's seat host
-/// signed for this account (`windows::person_pipe`). The URL itself carries it: a Windows
-/// process's command line is its own account's, SYSTEM's and administrators' to read.
+/// signed for this account (`windows::person_pipe`), once the console proved itself with the
+/// certificates the seat host named. A seat host that names none is too old to check against:
+/// exit 3. The URL itself carries the ticket: a Windows process's command line is its own
+/// account's, SYSTEM's and administrators' to read.
 #[cfg(windows)]
 fn person_console_url() -> Result<String> {
-    let ticket = crate::windows::person_pipe::ticket()
+    let (ticket, pins) = crate::windows::person_pipe::ticket()
         .map_err(|why| Failure::unreachable(format!("no ticket from this seat's host: {why}")))?;
-    Ok(format!(
-        "https://127.0.0.1:47992/_auth/person?ticket={ticket}"
-    ))
+    if pins.is_empty() {
+        return Err(Failure::unreachable(
+            "this seat's host names no certificate for the console".to_string(),
+        ));
+    }
+    client::console_presents(CONSOLE, &pins)?;
+    Ok(format!("https://{CONSOLE}/_auth/person?ticket={ticket}"))
 }
 
 /// Inside a seat: a ticket for the seat's own profile, signed with the person token its host
@@ -1204,6 +1313,9 @@ CONSOLE
                                  Inside a seat it opens that person's own Punktfunk instead.
                                  Windows: inside a seat only; prints the URL.
                                  --open also opens it (Windows, macOS).
+                                 The console must first present this host's certificate and
+                                 name this connection; when it doesn't, nothing is written or
+                                 opened and the exit is 4 (Linux also shows a notification).
 
 DISPLAYS
     display                      the virtual-display policy, every preset, and the live displays.
@@ -1228,6 +1340,7 @@ OPTIONS
 
 EXIT CODES
     0 ok   1 the host refused   2 usage   3 no host reachable   4 certificate pin mismatch
+                                                                (console-url: unverified console)
 
 The token and the certificate pin are read from the host's config directory; neither is ever
 accepted on the command line or from the environment."#;
@@ -1278,6 +1391,59 @@ mod tests {
         write_stub(&dir, "https://localhost:47992/_auth/handoff?t=2.c.d").unwrap();
         let page = std::fs::read_to_string(&path).unwrap();
         assert!(!page.contains("t=1.a.b"), "the spent ticket is gone");
+    }
+
+    /// A console that presents another certificate gets exit 4 and no page is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_console_gets_no_stub() {
+        punktfunk_core::tls::install_default_provider();
+        let tmp = tempfile::tempdir().unwrap();
+        let ours = crate::identity::ephemeral().unwrap();
+        std::fs::write(tmp.path().join("native-cert.pem"), &ours.cert_pem).unwrap();
+        std::fs::write(tmp.path().join("mgmt-token"), "PUNKTFUNK_MGMT_TOKEN=t0k\n").unwrap();
+        let squatter = crate::identity::ephemeral().unwrap();
+        let server =
+            crate::https::server_config_optional_client(squatter.certs().unwrap()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut conn = rustls::ServerConnection::new(server).unwrap();
+            let _ = conn.complete_io(&mut sock);
+        });
+        let runtime = tmp.path().join("run");
+        let err = console_stub_in(tmp.path(), &runtime, at).unwrap_err();
+        assert_eq!(err.code, client::EXIT_PIN, "{}", err.message);
+        assert!(!runtime.join("console-open.html").exists());
+    }
+
+    /// The door's pins count only from a file its owner alone writes, in a folder likewise.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn door_pins_come_from_the_owner_s_file_alone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &std::path::Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(tmp.path(), 0o755);
+        let file = tmp.path().join("console-pins");
+        let (a, b) = ("ab".repeat(32), "CD".repeat(32));
+        std::fs::write(&file, format!("{a}\n{b}\nnot a pin\n")).unwrap();
+        mode(&file, 0o644);
+        let me = std::fs::metadata(tmp.path()).unwrap().uid();
+        assert_eq!(door_pins(&file, me), vec![[0xab; 32], [0xcd; 32]]);
+        assert!(
+            door_pins(&file, me.wrapping_add(1)).is_empty(),
+            "another owner's"
+        );
+        mode(&file, 0o664);
+        assert!(door_pins(&file, me).is_empty(), "a group-writable file");
+        mode(&file, 0o644);
+        mode(tmp.path(), 0o777);
+        assert!(door_pins(&file, me).is_empty(), "a folder anyone writes");
+        mode(tmp.path(), 0o755);
     }
 
     /// `stop-session` waits on this: a kept display is free to release, a streaming one isn't.

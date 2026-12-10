@@ -44,10 +44,9 @@ struct HostFiles: Sendable {
         return Data(base64Encoded: String(text[start.upperBound..<stop.lowerBound]), options: .ignoreUnknownCharacters)
     }
 
-    /// Accept the server only when its leaf is the host's own certificate.
-    static func trusts(serverDER: Data, pin: Data?) -> Bool {
-        guard let pin else { return false }
-        return Data(SHA256.hash(data: serverDER)) == pin
+    /// Accept the server only when its leaf is one of the host's own certificates.
+    static func trusts(serverDER: Data, pins: [Data]) -> Bool {
+        pins.contains(Data(SHA256.hash(data: serverDER)))
     }
 
     func read(_ name: String) -> String? {
@@ -61,10 +60,11 @@ struct HostFiles: Sendable {
     /// with it, and this reads nil from then on.
     var consolePassword: String? { read("web-password").flatMap { Self.value($0, key: "PUNKTFUNK_UI_PASSWORD") } }
 
-    /// SHA-256 of the identity certificate: `native-cert.pem`, else the GameStream `cert.pem`.
-    var pin: Data? {
-        guard let der = (read("native-cert.pem") ?? read("cert.pem")).flatMap(Self.der(pem:)) else { return nil }
-        return Data(SHA256.hash(data: der))
+    /// SHA-256 of each identity certificate the host and its console may serve: `native-cert.pem`,
+    /// then the GameStream `cert.pem`. Empty when neither reads.
+    var pins: [Data] {
+        ["native-cert.pem", "cert.pem"].compactMap { read($0).flatMap(Self.der(pem:)) }
+            .map { Data(SHA256.hash(data: $0)) }
     }
 
     var logsDir: URL { dir.appendingPathComponent("logs", isDirectory: true) }

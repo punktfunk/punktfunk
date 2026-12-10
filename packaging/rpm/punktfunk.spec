@@ -149,6 +149,9 @@ Recommends:     intel-media-driver
 # Weak-dep so `dnf install punktfunk` pulls it where it exists (the Gitea registry); harmless where
 # it doesn't (a COPR build without `--with web` simply has no punktfunk-web to satisfy).
 Recommends:     punktfunk-web
+# An installed console must come from this release line: `ctl console-url` opens nothing for a
+# console that can't answer its check. Version only, so a canary's run in `Release` never trips it.
+Conflicts:      punktfunk-web < %{version}
 # The plugin/script runner (host automation on bun). Same weak-dep story: pulled where it exists,
 # harmless where a `--with scripting`-less build didn't produce it. Its post-install scriptlet
 # enables the systemd --user unit for every user on a first install.

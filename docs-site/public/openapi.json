@@ -319,7 +319,7 @@
           "host"
         ],
         "summary": "Open a person session",
-        "description": "On a seat host, from loopback: trade the one-time ticket `ctl console-url` wrote into the\npage it opened for a session token. The ticket is signed with this host's person token, at\nmost 60 s old, used once, and for this host's own profile. Every other host refuses it. After\nten refused tickets in a minute a refused one answers 429; a good one still opens.",
+        "description": "On a seat host, from loopback, with its admin token: trade the one-time ticket\n`ctl console-url` wrote into the page it opened for a session token. The console sends it\nthrough the box's seat proxy. The ticket is signed with this host's person token, at most\n60 s old, used once, and for this host's own profile. Every other host refuses it. After ten\nrefused tickets in a minute a refused one answers 429; a good one still opens.",
         "operationId": "openPersonSession",
         "requestBody": {
           "content": {
@@ -343,7 +343,7 @@
             }
           },
           "401": {
-            "description": "Not a ticket this host takes, or not from loopback",
+            "description": "Not a ticket this host takes, no admin token, or not from loopback",
             "content": {
               "application/json": {
                 "schema": {
@@ -363,10 +363,7 @@
             }
           }
         },
-        "security": [
-          {}
-        ],
-        "x-scope": "box"
+        "x-scope": "host"
       },
       "delete": {
         "tags": [

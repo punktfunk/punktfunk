@@ -105,17 +105,22 @@ and take no ticket. A Windows seat keeps its token in memory ([below](#a-windows
 `punktfunk-host ctl console-url`, run as the person in the seat, signs
 `<unix s>.<32 hex nonce>.<profile id>.<HMAC-SHA256 hex>` over
 `pf-person-session:v1:<unix s>:<nonce>:<profile id>` with the token, and writes a page opening
-`https://127.0.0.1:47992/_auth/person?ticket=<ticket>`.
+`https://127.0.0.1:47992/_auth/person?ticket=<ticket>`. It signs only after the console proves
+itself: from a port it bound alone, it checks that the console's certificate is one of the box's
+(on Linux, the lines of `/run/punktfunk/console-pins`, which the supervisor writes) and that
+`GET /_auth/peer` names that same address and port. Anything else exits 4, opens nothing and,
+on Linux, shows a desktop notification.
 
 ### The session
 
-`POST /api/v1/auth/person/session` with `{"ticket"}`, from loopback, answers
-`{token, expires_at, profile}`. The host takes a ticket at most 60 s from its stamp, once, for
-its own profile; otherwise 401 `person_ticket_refused`, and 429 `person_ticket_wait` for a
-refused one after ten refusals in a minute. A good ticket opens whatever was refused before
-it. A session lasts 12 hours, 16 at most, and ends with the host or on
-`DELETE` with its token as the bearer. A call with an expired one answers 401
-`person_session_ended`.
+`POST /api/v1/auth/person/session` with `{"ticket"}`, from loopback with the seat host's admin
+bearer, answers `{token, expires_at, profile}`. The console sends it through the box's seat proxy,
+`/api/v1/profiles/<id>/proxy/auth/person/session`, which holds that bearer, and falls back to the
+seat host itself when an older box answers 403 `seat_part_is_box`. The host takes a ticket at most
+60 s from its stamp, once, for its own profile; otherwise 401 `person_ticket_refused`, and 429
+`person_ticket_wait` for a refused one after ten refusals in a minute. A good ticket opens whatever
+was refused before it. A session lasts 12 hours, 16 at most, and ends with the host or on `DELETE`
+with its token as the bearer. A call with an expired one answers 401 `person_session_ended`.
 
 ### On the seat host
 
@@ -185,14 +190,17 @@ and to the account signed in to the seat's session, labelled medium integrity wi
 write up, refusing remote clients. A caller writes
 `ticket\n`. The host reads the caller's token and answers one ticket line only when its user is
 that account, its session the seat's, its integrity medium or higher and it runs in no
-AppContainer; anyone else is hung up on.
+AppContainer, then one line of 64 hex per certificate the box's console may show; anyone else is
+hung up on.
 
 ### The way in
 
 `punktfunk-host ctl console-url` in the seat asks there, refuses a pipe SYSTEM
-doesn't own, and prints `https://127.0.0.1:47992/_auth/person?ticket=<ticket>`; `--open` opens
-it, or `/closed?why=refused` when no ticket came. The status tray's Open console runs that in
-a session whose person pipe exists.
+doesn't own, checks the console against the certificates the pipe named, and prints
+`https://127.0.0.1:47992/_auth/person?ticket=<ticket>`; `--open` opens it, or
+`/closed?why=refused` when no ticket came or the seat host names no certificate (exit 3). A
+console that doesn't prove itself opens nothing (exit 4), and the status tray shows a
+notification. The status tray's Open console runs that in a session whose person pipe exists.
 
 ### What it reaches there
 

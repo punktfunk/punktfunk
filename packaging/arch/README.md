@@ -18,7 +18,8 @@ from the AUR if it isn't in your repos). bun is also the **runtime** — the con
 (HTTP/1.1 over TLS) via `Bun.serve`. Either `PF_WITH_WEB=1` or `PF_WITH_SCRIPTING=1` also builds
 **`punktfunk-bun`**: the one vendored bun both packages run on, at `/usr/lib/punktfunk-bun/bun`,
 never on PATH (no `nodejs` dependency). A default `makepkg` builds only host+client with no JS
-tooling — mirroring the RPM spec's `%bcond_with web`.
+tooling — mirroring the RPM spec's `%bcond_with web`. An installed `punktfunk-web` must come from
+the host's release line, so build it again with each host you install.
 
 > **Host encode: NVENC on NVIDIA, VAAPI on AMD/Intel** (`PUNKTFUNK_ENCODER=auto` picks one). The host
 > now has a VAAPI encoder + zero-copy dmabuf path alongside NVENC/CUDA, so `punktfunk-host` works on

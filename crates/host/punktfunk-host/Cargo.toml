@@ -241,6 +241,8 @@ ashpd = { version = "0.13", features = ["screencast", "remote_desktop", "inhibit
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # `session_bus`: every session-bus connection goes to the address the host detected.
 pf-portal = { path = "../pf-portal" }
+# `ctl console-url`'s desktop notification, in the person's language.
+pf-l10n = { path = "../../../l10n", features = ["tools", "os"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

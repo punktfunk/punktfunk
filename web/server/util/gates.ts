@@ -110,7 +110,7 @@ const LISTED =
 const ADMITS_NONE =
 	"makes a seat but admits no device; removing one is gated. A Windows password it carries is one the caller already holds";
 const PERSON_TICKET =
-	"open on a seat host too: a ticket only the person's own account signs";
+	"redeems a ticket only the person's own account signs; a seat host takes it with the box's admin token alone";
 const ASKS = "asks a seat host whose a session is: grants nothing";
 const OWN_LANE =
 	"the person's own seat host takes it on their session, and runs it as their account";

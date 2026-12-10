@@ -14,19 +14,20 @@ use super::*;
 /// Pointer/keyboard injector target, re-pointable without restarting [`input_thread`].
 /// Isolated gamescope sessions pin their own [`crate::inject::InjectorService`]; everyone
 /// else shares the host-lifetime one (`design/gamescope-multiuser.md`). A `Mutex` per event,
-/// not a second channel: input is a few kHz and the clone is cheap.
+/// not a second channel: input is a few kHz and the clone is cheap. Each event carries its
+/// session's end flag ([`crate::inject::Queued`]).
 #[derive(Clone)]
 pub(crate) struct InputRoute(std::sync::Arc<std::sync::Mutex<RouteTargets>>);
 
 /// The injector input goes to, and the one a switch moved it off until the input thread has
 /// let go of what was pressed there.
 struct RouteTargets {
-    live: std::sync::mpsc::Sender<InputEvent>,
-    retired: Option<std::sync::mpsc::Sender<InputEvent>>,
+    live: crate::inject::InputSender,
+    retired: Option<crate::inject::InputSender>,
 }
 
 impl InputRoute {
-    pub(crate) fn new(tx: std::sync::mpsc::Sender<InputEvent>) -> InputRoute {
+    pub(crate) fn new(tx: crate::inject::InputSender) -> InputRoute {
         InputRoute(std::sync::Arc::new(std::sync::Mutex::new(RouteTargets {
             live: tx,
             retired: None,
@@ -36,26 +37,26 @@ impl InputRoute {
     /// Send error means the injector is gone. Input is lossy — drop it.
     pub(crate) fn send(
         &self,
-        ev: InputEvent,
-    ) -> Result<(), std::sync::mpsc::SendError<InputEvent>> {
+        queued: crate::inject::Queued,
+    ) -> Result<(), std::sync::mpsc::SendError<crate::inject::Queued>> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .live
-            .send(ev)
+            .send(queued)
     }
 
     /// Mid-stream compositor switch. Does not restart [`input_thread`]; the old target is kept
     /// for [`Self::take_retired`], so what is held there is released there.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn set(&self, tx: std::sync::mpsc::Sender<InputEvent>) {
+    pub(crate) fn set(&self, tx: crate::inject::InputSender) {
         let mut t = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::mem::replace(&mut t.live, tx);
         t.retired = Some(old);
     }
 
     /// The target a switch moved input off, once.
-    fn take_retired(&self) -> Option<std::sync::mpsc::Sender<InputEvent>> {
+    fn take_retired(&self) -> Option<crate::inject::InputSender> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -64,20 +65,32 @@ impl InputRoute {
     }
 }
 
-/// What this session holds down on the injector, and the route its ups go out on. Dropping it
-/// sends them, so a thread that unwinds leaves no key or button down on the host.
+/// What this session holds down on the injector, the route its ups go out on, and the session's
+/// end flag every event it sends carries. Dropping it sends the ups, so a thread that unwinds
+/// leaves no key or button down on the host.
 struct Held {
     held: crate::inject::held::HeldInput,
     route: InputRoute,
+    /// The session's `stop` (`Lifecycle::stop_flag`). Once it is set, the injector drops what
+    /// this session queued and has not injected yet, all but its releases.
+    ended: Arc<AtomicBool>,
 }
 
 impl Held {
+    /// `ev` on the live route under this session's end flag. A send error means the injector
+    /// is gone, and input is lossy.
+    fn send(&self, ev: InputEvent) {
+        let _ = self
+            .route
+            .send(crate::inject::Queued::of_session(ev, &self.ended));
+    }
+
     /// A compositor switch moved the route: let go, on the old target, of what was pressed
     /// there. Its matching ups would otherwise reach the new one and leave the old one latched.
     fn follow_route(&mut self) {
         if let Some(old) = self.route.take_retired() {
             for ev in self.held.release() {
-                let _ = old.send(ev);
+                let _ = old.send(crate::inject::Queued::of_session(ev, &self.ended));
             }
         }
     }
@@ -86,7 +99,7 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         for ev in self.held.release() {
-            let _ = self.route.send(ev);
+            self.send(ev);
         }
     }
 }
@@ -1636,7 +1649,7 @@ impl InputLoop {
                 .held
                 .release_classes(lost & GRANT_KEYBOARD != 0, lost & GRANT_POINTER != 0);
             for ev in ups {
-                let _ = self.held.route.send(ev);
+                self.held.send(ev);
             }
             if lost & GRANT_GAMEPAD != 0 {
                 self.rest_pads();
@@ -1829,9 +1842,9 @@ impl InputLoop {
         self.pad_streams.stop(idx);
     }
 
-    /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone.
-    /// The framing is the first screen's encoder's; the others are not cropped. A send error
-    /// means the injector is gone, and input is lossy.
+    /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone,
+    /// and sent under the session's end flag ([`Held::send`]). The framing is the first
+    /// screen's encoder's; the others are not cropped.
     fn inject(&mut self, mut ev: InputEvent) {
         self.held.held.note(&ev);
         if ev.screen() == 0 {
@@ -1840,7 +1853,7 @@ impl InputLoop {
                 &self.frame_map.lock().unwrap_or_else(|e| e.into_inner()),
             );
         }
-        let _ = self.held.route.send(ev);
+        self.held.send(ev);
     }
 
     /// Every wake, after its input: the pen's and touchpad's timeouts and the lead side of
@@ -1949,7 +1962,7 @@ impl InputLoop {
             );
         }
         for ev in ups {
-            let _ = held.route.send(ev);
+            held.send(ev);
         }
         drop(pads);
         pad_streams.stop_all();
@@ -1969,7 +1982,7 @@ impl InputLoop {
 /// arrival; rumble and HID-output pump once per poll interval and whenever a pad wakes the
 /// thread ([`PadWakeup`]), or after every item where pads cannot wake it. The heartbeat runs on
 /// every pass. Gamepads die with the session; the pointer/keyboard injector (and its portal
-/// grant) outlives it.
+/// grant) outlives it, and drops what this session queued once `stop` is set ([`Held`]).
 ///
 /// Ends on `stop` ([`InputLoop::finish`]), or when `rx` disconnects, which a [`queue`] does not
 /// while the pads' waker holds its sender. `pad_id` names the device its pads belong to and the
@@ -2020,6 +2033,7 @@ pub(super) fn input_thread(
         held: Held {
             held: crate::inject::held::HeldInput::default(),
             route: inj_tx,
+            ended: stop.clone(),
         },
         pen: PenSession::new(pen_on),
         touchpad: crate::touchpad_sink::TouchpadSink::new(touchpad_on),
@@ -2100,6 +2114,7 @@ fn shared_frame(
 mod tests {
     use super::*;
     use crate::inject::pad_pool::PadIdentity;
+    use crate::inject::Queued;
     use punktfunk_core::input::{InputEvent, InputKind};
 
     #[test]
@@ -2196,46 +2211,104 @@ mod tests {
             y: 0,
             flags: 0,
         };
-        let (old_tx, old_rx) = std::sync::mpsc::channel::<InputEvent>();
-        let (new_tx, new_rx) = std::sync::mpsc::channel::<InputEvent>();
+        let (old_tx, old_rx) = std::sync::mpsc::channel::<Queued>();
+        let (new_tx, new_rx) = std::sync::mpsc::channel::<Queued>();
         let route = InputRoute::new(old_tx);
         let mut held = Held {
             held: crate::inject::held::HeldInput::default(),
             route: route.clone(),
+            ended: Arc::new(AtomicBool::new(false)),
         };
         held.held.note(&key(InputKind::KeyDown));
         route.set(new_tx);
         held.follow_route();
-        assert_eq!(old_rx.try_recv().map(|e| e.kind), Ok(InputKind::KeyUp));
+        assert_eq!(old_rx.try_recv().map(|q| q.ev.kind), Ok(InputKind::KeyUp));
         held.held.note(&key(InputKind::KeyDown));
         drop(held);
         assert_eq!(
-            new_rx.try_recv().map(|e| e.kind),
+            new_rx.try_recv().map(|q| q.ev.kind),
             Ok(InputKind::KeyUp),
             "released on drop"
         );
     }
 
+    /// A client that closes its connection ends its session: a press it queued and the injector
+    /// has not reached yet stays untyped, and the release the input thread sends still lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_close_drops_what_its_session_queued() {
+        use punktfunk_core::quic::endpoint;
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = endpoint::client_insecure().unwrap();
+        let (host_conn, client_conn) = tokio::join!(
+            async { server.accept().await.expect("incoming").await },
+            async { client.connect(addr, "punktfunk").unwrap().await },
+        );
+        let (host_conn, client_conn) = (host_conn.unwrap(), client_conn.unwrap());
+        let link = super::super::link::SessionLink::QuicV2(
+            host_conn.clone(),
+            Arc::new(super::super::link::V2Link::new(
+                host_conn,
+                Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
+            )),
+        );
+        let life = crate::lifecycle::Lifecycle::new();
+        let scope = super::super::SessionScope::new(life.clone(), link);
+        super::super::spawn_end_watch(&scope);
+
+        let key = |kind| InputEvent {
+            kind,
+            _pad: [0; 3],
+            code: 30,
+            x: 0,
+            y: 0,
+            flags: 0,
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<Queued>();
+        let mut held = Held {
+            held: crate::inject::held::HeldInput::default(),
+            route: InputRoute::new(tx),
+            ended: life.stop_flag().clone(),
+        };
+        held.held.note(&key(InputKind::KeyDown));
+        held.send(key(InputKind::KeyDown));
+        let press = rx.try_recv().expect("the press is queued");
+        assert!(press.admitted(), "a live session's press injects");
+
+        client_conn.close(0u32.into(), b"bye");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !life.stopping() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(life.stopping(), "the client's close ends the session");
+        assert!(!press.admitted(), "its queued press no longer injects");
+        drop(held);
+        let release = rx.try_recv().expect("the release is queued");
+        assert_eq!(release.ev.kind, InputKind::KeyUp);
+        assert!(release.admitted(), "its release still lands");
+        drop(scope);
+    }
+
     /// Mid-stream compositor switch: later events land on the new target.
     #[test]
     fn input_route_swaps_targets_mid_flight() {
-        let ev = InputEvent {
+        let ev = Queued::without_session(InputEvent {
             kind: InputKind::MouseMove,
             _pad: [0; 3],
             code: 0,
             x: 1,
             y: 2,
             flags: 0,
-        };
-        let (shared_tx, shared_rx) = std::sync::mpsc::channel::<InputEvent>();
-        let (pinned_tx, pinned_rx) = std::sync::mpsc::channel::<InputEvent>();
+        });
+        let (shared_tx, shared_rx) = std::sync::mpsc::channel::<Queued>();
+        let (pinned_tx, pinned_rx) = std::sync::mpsc::channel::<Queued>();
         let route = InputRoute::new(shared_tx);
-        route.send(ev).unwrap();
-        assert_eq!(shared_rx.try_recv().unwrap().x, 1);
+        route.send(ev.clone()).unwrap();
+        assert_eq!(shared_rx.try_recv().unwrap().ev.x, 1);
         route.set(pinned_tx);
         route.send(ev).unwrap();
         assert!(shared_rx.try_recv().is_err(), "old target no longer fed");
-        assert_eq!(pinned_rx.try_recv().unwrap().y, 2);
+        assert_eq!(pinned_rx.try_recv().unwrap().ev.y, 2);
     }
 
     /// Two pads whose OS slots were claimed out of wire order — the pad that moves
@@ -2437,7 +2510,7 @@ mod tests {
 
         // Held open for the whole test: `Disconnected` must not be what ends the thread.
         let (input_tx, input_rx) = std::sync::mpsc::sync_channel::<ClientInput>(8);
-        let (inj_tx, _inj_rx) = std::sync::mpsc::channel::<InputEvent>();
+        let (inj_tx, _inj_rx) = std::sync::mpsc::channel::<Queued>();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let stop = stop.clone();

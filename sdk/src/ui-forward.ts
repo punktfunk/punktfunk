@@ -41,7 +41,10 @@ export const forwardUi = (socket: string): UiForward => {
 };
 
 /** Linux's `O_PATH`, which `fs.constants` leaves out: a handle on the entry itself. */
-const O_PATH = 0o10000000;
+export const O_PATH = 0o10000000;
+
+/** Linux's `O_CLOEXEC`, also left out: no child inherits the handle unless it is handed over. */
+export const O_CLOEXEC = 0o2000000;
 
 /**
  * A connection to the socket the plugin bound at `socket`, never to what a link there names: the

@@ -5,11 +5,52 @@
 //! decoded input here instead of injecting inline.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// One event on its way to the injector, with the end flag of the session that sent it. Once
+/// that session has ended, only its releases (key, button and touch ups) and scroll stops still
+/// inject, so nothing it pressed stays down and nothing it queued types on after it.
+#[derive(Clone)]
+pub struct Queued {
+    pub ev: InputEvent,
+    ended: Option<Arc<AtomicBool>>,
+}
+
+impl Queued {
+    /// An event of the session whose end sets `ended`.
+    pub fn of_session(ev: InputEvent, ended: &Arc<AtomicBool>) -> Queued {
+        Queued {
+            ev,
+            ended: Some(ended.clone()),
+        }
+    }
+
+    /// An event no session sent (a tool, a test): it always injects.
+    pub fn without_session(ev: InputEvent) -> Queued {
+        Queued { ev, ended: None }
+    }
+
+    /// Whether this event still injects: a release or a scroll stop always does, anything else
+    /// only while its session has not ended.
+    pub fn admitted(&self) -> bool {
+        let release = matches!(
+            self.ev.kind,
+            InputKind::KeyUp | InputKind::MouseButtonUp | InputKind::TouchUp
+        ) || punktfunk_core::input::scroll::ScrollEvent::from_event(&self.ev)
+            .is_some_and(|s| s.is_stop());
+        let live = (self.ended.as_ref()).is_none_or(|e| !e.load(Ordering::SeqCst));
+        release || live
+    }
+}
+
+/// The sending end of an [`InjectorService`].
+pub type InputSender = std::sync::mpsc::Sender<Queued>;
 
 /// Host-lifetime injector on its own thread. A slow inject (portal stall, desktop switch) must
 /// not head-block the network thread's keepalive/retransmit. Backend is non-`Send`.
 pub struct InjectorService {
-    tx: std::sync::mpsc::Sender<InputEvent>,
+    tx: InputSender,
 }
 
 impl InjectorService {
@@ -31,7 +72,7 @@ impl InjectorService {
     }
 
     fn start_inner(pin: Option<std::path::PathBuf>) -> InjectorService {
-        let (tx, rx) = std::sync::mpsc::channel::<InputEvent>();
+        let (tx, rx) = std::sync::mpsc::channel::<Queued>();
         if let Err(e) = std::thread::Builder::new()
             .name("punktfunk-injector".into())
             .spawn(move || injector_service_thread(rx, pin))
@@ -42,7 +83,7 @@ impl InjectorService {
     }
 
     /// Cloned per caller. Dropping a clone does not stop the service; it runs while any sender lives.
-    pub fn sender(&self) -> std::sync::mpsc::Sender<InputEvent> {
+    pub fn sender(&self) -> InputSender {
         self.tx.clone()
     }
 }
@@ -63,11 +104,12 @@ struct InjectorSlot {
 impl InjectorSlot {
     /// Block for the next event, running the injector's `on_deadline` whenever its deadline
     /// passes first, then drain the backlog behind it into `batch`, which keeps its capacity
-    /// from wake to wake. `false` once every sender has dropped.
+    /// from wake to wake. Events [`Queued::admitted`] refuses leave the batch here, before
+    /// [`coalesce`] and the warp see them. `false` once every sender has dropped.
     fn next_batch(
         &mut self,
-        rx: &std::sync::mpsc::Receiver<InputEvent>,
-        batch: &mut Vec<InputEvent>,
+        rx: &std::sync::mpsc::Receiver<Queued>,
+        batch: &mut Vec<Queued>,
     ) -> bool {
         use std::sync::mpsc::RecvTimeoutError;
         let first = loop {
@@ -90,6 +132,7 @@ impl InjectorSlot {
         batch.clear();
         batch.push(first);
         batch.extend(rx.try_iter());
+        batch.retain(Queued::admitted);
         true
     }
 
@@ -141,14 +184,15 @@ impl InjectorSlot {
         }
     }
 
-    /// Inject in order. A failure drops the injector and the rest of the batch, which is stale
-    /// by the time a later event reopens it.
-    fn inject_batch(&mut self, batch: &[InputEvent]) {
+    /// Inject in order, each event tested again right before it goes, so a session that ends
+    /// mid-batch stops typing there. A failure drops the injector and the rest of the batch,
+    /// which is stale by the time a later event reopens it.
+    fn inject_batch(&mut self, batch: &[Queued]) {
         let Some(inj) = self.injector.as_mut() else {
             return;
         };
-        for ev in batch {
-            if let Err(e) = inj.inject(ev) {
+        for q in batch.iter().filter(|q| q.admitted()) {
+            if let Err(e) = inj.inject_queued(q) {
                 self.fail(&e);
                 return;
             }
@@ -159,13 +203,11 @@ impl InjectorSlot {
 /// Lazy-open worker over an [`InjectorSlot`], raised by the [`crate::set_thread_boost`] hook.
 /// Exits when every sender drops (host shutdown, or session end for a pin). `pin` is the
 /// gamescope relay ([`InjectorService::start_at`]); `None` follows [`default_backend`]. Each
-/// wake drains the backlog through [`coalesce`], so a slow backend cannot queue stale
-/// relative-mouse/scroll; buttons, keys, and absolute moves stay ordered. A wake allocates
-/// nothing: both batch buffers live as long as the thread.
-fn injector_service_thread(
-    rx: std::sync::mpsc::Receiver<InputEvent>,
-    pin: Option<std::path::PathBuf>,
-) {
+/// wake drops what ended sessions queued ([`Queued::admitted`]), then drains the backlog
+/// through [`coalesce`], so a slow backend cannot queue stale relative-mouse/scroll; buttons,
+/// keys, and absolute moves stay ordered. A wake allocates nothing: both batch buffers live as
+/// long as the thread.
+fn injector_service_thread(rx: std::sync::mpsc::Receiver<Queued>, pin: Option<std::path::PathBuf>) {
     crate::boost_this_thread();
     let mut slot = InjectorSlot::default();
     let mut warped_gen = crate::aim_head().0;
@@ -225,9 +267,9 @@ fn head_centre(extent: Option<(u16, u16)>) -> InputEvent {
 /// has no way to cross onto the streamed one. Absolute motion already lands there and only
 /// clears the debt. One warp per capture bring-up ([`crate::AimState::generation`]), and only
 /// once the client actually moves, so an idle session never takes the operator's pointer. The
-/// warp goes into `events` in place.
+/// warp goes into `events` in place, under the end flag of the move it precedes.
 fn warp_onto_stream_head(
-    events: &mut Vec<InputEvent>,
+    events: &mut Vec<Queued>,
     aim: u64,
     warped_gen: &mut u64,
     extent: Option<(u16, u16)>,
@@ -237,13 +279,17 @@ fn warp_onto_stream_head(
     }
     let Some(at) = events
         .iter()
-        .position(|e| matches!(e.kind, InputKind::MouseMove | InputKind::MouseMoveAbs))
+        .position(|q| matches!(q.ev.kind, InputKind::MouseMove | InputKind::MouseMoveAbs))
     else {
         return;
     };
     *warped_gen = aim;
-    if events[at].kind != InputKind::MouseMoveAbs {
-        events.insert(at, head_centre(extent));
+    if events[at].ev.kind != InputKind::MouseMoveAbs {
+        let warp = Queued {
+            ev: head_centre(extent),
+            ..events[at].clone()
+        };
+        events.insert(at, warp);
     }
 }
 
@@ -253,19 +299,21 @@ fn warp_onto_stream_head(
 /// its last move with the travel of all: it keeps that move's capture time, so the speed over
 /// the run reads true. A mouse's own counts never sum with finished distances. Buttons, keys,
 /// moves, and type changes pass through in order: a key between two moves flushes the motion
-/// before it first. The result replaces what `out` held.
-fn coalesce(events: &[InputEvent], motion_reports: usize, out: &mut Vec<InputEvent>) {
-    let alike = |a: &InputEvent, b: &InputEvent| {
-        a.kind == InputKind::MouseMove
-            && b.kind == InputKind::MouseMove
-            && a.mouse_counts_time().is_some() == b.mouse_counts_time().is_some()
+/// before it first. A sum carries its last part's end flag. The result replaces what `out` held.
+fn coalesce(events: &[Queued], motion_reports: usize, out: &mut Vec<Queued>) {
+    let alike = |a: &Queued, b: &Queued| {
+        a.ev.kind == InputKind::MouseMove
+            && b.ev.kind == InputKind::MouseMove
+            && a.ev.mouse_counts_time().is_some() == b.ev.mouse_counts_time().is_some()
     };
     let moves = events
         .iter()
-        .filter(|e| e.kind == InputKind::MouseMove)
+        .filter(|q| q.ev.kind == InputKind::MouseMove)
         .count();
     let runs = (events.iter().enumerate())
-        .filter(|&(i, e)| e.kind == InputKind::MouseMove && (i == 0 || !alike(&events[i - 1], e)))
+        .filter(|&(i, q)| {
+            q.ev.kind == InputKind::MouseMove && (i == 0 || !alike(&events[i - 1], q))
+        })
         .count();
     let budget = motion_reports.saturating_sub(events.len() - moves);
     let share = if budget > runs {
@@ -275,15 +323,16 @@ fn coalesce(events: &[InputEvent], motion_reports: usize, out: &mut Vec<InputEve
     };
     out.clear();
     let mut rest = events;
-    while let Some(&ev) = rest.first() {
+    while let Some(q) = rest.first() {
+        let ev = q.ev;
         if ev.kind == InputKind::MouseMove {
-            let run = rest.iter().take_while(|e| alike(&ev, e)).count();
+            let run = rest.iter().take_while(|e| alike(q, e)).count();
             for group in rest[..run].chunks(share.max(1)) {
                 let (last, before) = group.split_last().expect("chunks are never empty");
-                let mut sum = *last;
+                let mut sum = last.clone();
                 for e in before {
-                    sum.x = sum.x.saturating_add(e.x);
-                    sum.y = sum.y.saturating_add(e.y);
+                    sum.ev.x = sum.ev.x.saturating_add(e.ev.x);
+                    sum.ev.y = sum.ev.y.saturating_add(e.ev.y);
                 }
                 out.push(sum);
             }
@@ -292,14 +341,15 @@ fn coalesce(events: &[InputEvent], motion_reports: usize, out: &mut Vec<InputEve
         }
         match out.last_mut() {
             Some(last)
-                if last.kind == InputKind::MouseScroll
+                if last.ev.kind == InputKind::MouseScroll
                     && ev.kind == InputKind::MouseScroll
-                    && last.code == ev.code
-                    && last.flags == ev.flags =>
+                    && last.ev.code == ev.code
+                    && last.ev.flags == ev.flags =>
             {
-                last.x = last.x.saturating_add(ev.x);
+                last.ev.x = last.ev.x.saturating_add(ev.x);
+                last.ended = q.ended.clone();
             }
-            _ => out.push(ev),
+            _ => out.push(q.clone()),
         }
         rest = &rest[1..];
     }
@@ -313,9 +363,10 @@ mod tests {
     use std::rc::Rc;
 
     fn coalesced(events: Vec<InputEvent>, motion_reports: usize) -> Vec<InputEvent> {
+        let events: Vec<_> = events.into_iter().map(Queued::without_session).collect();
         let mut out = Vec::new();
         coalesce(&events, motion_reports, &mut out);
-        out
+        out.into_iter().map(|q| q.ev).collect()
     }
 
     fn mk(kind: InputKind, code: u32, x: i32, y: i32) -> InputEvent {
@@ -418,9 +469,10 @@ mod tests {
         assert_eq!(coalesced(tight, 32).len(), 80); // one report per run, never fewer
     }
 
-    fn warp(mut events: Vec<InputEvent>, aim: u64, warped: &mut u64) -> Vec<InputEvent> {
+    fn warp(events: Vec<InputEvent>, aim: u64, warped: &mut u64) -> Vec<InputEvent> {
+        let mut events: Vec<_> = events.into_iter().map(Queued::without_session).collect();
         warp_onto_stream_head(&mut events, aim, warped, Some((3840, 2160)));
-        events
+        events.into_iter().map(|q| q.ev).collect()
     }
 
     /// The operator's pointer is on another monitor and a delta cannot cross to the stream, so
@@ -448,9 +500,10 @@ mod tests {
     #[test]
     fn an_unknown_mode_warps_at_the_neutral_extent() {
         let mut warped = 0;
-        let mut out = vec![mk(InputKind::MouseMove, 0, 5, 5)];
+        let mut out = vec![Queued::without_session(mk(InputKind::MouseMove, 0, 5, 5))];
         warp_onto_stream_head(&mut out, 1, &mut warped, None);
-        assert_eq!((out[0].x, out[0].y, out[0].flags), (1, 1, (2 << 16) | 2));
+        let at = out[0].ev;
+        assert_eq!((at.x, at.y, at.flags), (1, 1, (2 << 16) | 2));
     }
 
     /// An absolute sample (TV remote, touch, pen) already lands on the streamed head. Warping
@@ -474,15 +527,20 @@ mod tests {
         assert_eq!(out.len(), 2);
     }
 
-    /// Records the codes it injected and fails on `fail_on`.
+    /// Records the codes it injected, fails on `fail_on`, and ends the session of `ends` on its
+    /// first inject.
     struct Fake {
         log: Rc<RefCell<Vec<u32>>>,
         fail_on: Option<u32>,
+        ends: Option<Arc<AtomicBool>>,
     }
 
     impl InputInjector for Fake {
         fn inject(&mut self, ev: &InputEvent) -> Result<()> {
             self.log.borrow_mut().push(ev.code);
+            if let Some(ended) = &self.ends {
+                ended.store(true, Ordering::SeqCst);
+            }
             if self.fail_on == Some(ev.code) {
                 anyhow::bail!("worker died");
             }
@@ -494,14 +552,118 @@ mod tests {
         Ok(Box::new(Fake {
             log: log.clone(),
             fail_on,
+            ends: None,
         }))
     }
 
-    fn keys(codes: &[u32]) -> Vec<InputEvent> {
+    fn keys(codes: &[u32]) -> Vec<Queued> {
         codes
             .iter()
-            .map(|&c| mk(InputKind::KeyDown, c, 0, 0))
+            .map(|&c| Queued::without_session(mk(InputKind::KeyDown, c, 0, 0)))
             .collect()
+    }
+
+    /// Once its session has ended, an event injects only if it lets go of something.
+    #[test]
+    fn an_ended_session_keeps_only_its_releases() {
+        use punktfunk_core::input::scroll::{ScrollEvent, ScrollPhase, ScrollSource};
+        let scroll = |phase, delta| {
+            ScrollEvent {
+                source: ScrollSource::Finger,
+                phase,
+                axis: 0,
+                delta,
+                axis_units: false,
+            }
+            .to_event()
+        };
+        let presses = [
+            mk(InputKind::KeyDown, 30, 0, 0),
+            mk(InputKind::TextInput, u32::from('a'), 0, 0),
+            mk(InputKind::MouseButtonDown, 1, 0, 0),
+            mk(InputKind::MouseMove, 0, 4, 4),
+            scroll(ScrollPhase::Update, 256),
+        ];
+        let releases = [
+            mk(InputKind::KeyUp, 30, 0, 0),
+            mk(InputKind::MouseButtonUp, 1, 0, 0),
+            mk(InputKind::TouchUp, 2, 0, 0),
+            scroll(ScrollPhase::End, 0),
+        ];
+        let ended = Arc::new(AtomicBool::new(false));
+        for ev in presses.iter().chain(&releases) {
+            assert!(Queued::of_session(*ev, &ended).admitted(), "{ev:?}");
+        }
+        ended.store(true, Ordering::SeqCst);
+        for ev in presses {
+            assert!(!Queued::of_session(ev, &ended).admitted(), "{ev:?}");
+            assert!(Queued::without_session(ev).admitted(), "{ev:?}");
+        }
+        for ev in releases {
+            assert!(Queued::of_session(ev, &ended).admitted(), "{ev:?}");
+        }
+    }
+
+    /// A session that ends mid-batch stops typing at that point, and its release still lands.
+    #[test]
+    fn a_session_that_ends_mid_batch_stops_typing() {
+        let log = Rc::default();
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut slot = InjectorSlot::default();
+        let ends = Some(ended.clone());
+        slot.ensure_open(None, || {
+            Ok(Box::new(Fake {
+                log: Rc::clone(&log),
+                fail_on: None,
+                ends,
+            }))
+        });
+        let batch = [
+            mk(InputKind::KeyDown, 1, 0, 0),
+            mk(InputKind::KeyDown, 2, 0, 0),
+            mk(InputKind::KeyUp, 3, 0, 0),
+        ]
+        .map(|ev| Queued::of_session(ev, &ended));
+        slot.inject_batch(&batch);
+        assert_eq!(*log.borrow(), [1, 3]);
+    }
+
+    /// What an ended session queued leaves the batch before coalescing and the warp, all but
+    /// its releases; a live session's events stay.
+    #[test]
+    fn a_wake_drops_what_an_ended_session_queued() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let gone = Arc::new(AtomicBool::new(true));
+        let live = Arc::new(AtomicBool::new(false));
+        for (ev, flag) in [
+            (mk(InputKind::MouseMove, 0, 9, 9), &gone),
+            (mk(InputKind::KeyUp, 30, 0, 0), &gone),
+            (mk(InputKind::MouseMove, 0, 1, 1), &live),
+        ] {
+            tx.send(Queued::of_session(ev, flag)).unwrap();
+        }
+        let mut slot = InjectorSlot::default();
+        let mut batch = Vec::new();
+        assert!(slot.next_batch(&rx, &mut batch));
+        let got: Vec<_> = batch.iter().map(|q| (q.ev.kind, q.ev.x)).collect();
+        assert_eq!(got, [(InputKind::KeyUp, 0), (InputKind::MouseMove, 1)]);
+    }
+
+    /// Moves of one session sum as unstamped ones do, and the sum still ends with it.
+    #[test]
+    fn a_summed_move_keeps_its_session() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let events = [
+            mk(InputKind::MouseMove, 0, 1, 2),
+            mk(InputKind::MouseMove, 0, 3, -1),
+        ]
+        .map(|ev| Queued::of_session(ev, &ended));
+        let mut out = Vec::new();
+        coalesce(&events, 1, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].ev.x, out[0].ev.y), (4, 1));
+        ended.store(true, Ordering::SeqCst);
+        assert!(!out[0].admitted());
     }
 
     /// A dead portal is retried once per backoff, not once per event.

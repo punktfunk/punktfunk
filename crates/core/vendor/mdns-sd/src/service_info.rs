@@ -22,9 +22,11 @@ use std::{
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+// punktfunk vendored patch (P4): `DNS_OTHER_TTL` is crate-visible, the longest TTL a cached
+// record keeps.
 /// Default TTL values in seconds
 const DNS_HOST_TTL: u32 = 120; // 2 minutes for host records (A, SRV etc) per RFC6762
-const DNS_OTHER_TTL: u32 = 4500; // 75 minutes for non-host records (PTR, TXT etc) per RFC6762
+pub(crate) const DNS_OTHER_TTL: u32 = 4500; // 75 minutes for non-host records (PTR, TXT etc) per RFC6762
 
 /// Represents a network interface.
 #[derive(Debug)]

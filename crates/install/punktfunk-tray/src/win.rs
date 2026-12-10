@@ -33,7 +33,7 @@ use windows::Win32::UI::Shell::{
     SetCurrentProcessExplicitAppUserModelID, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO,
     NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_RESPECT_QUIET_TIME, NIIF_USER,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION_4,
+    NOTIFYICON_VERSION_4, NOTIFY_ICON_INFOTIP_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -57,6 +57,10 @@ const WMAPP_STATUS: u32 = WM_APP + 2;
 const WMAPP_NOTIFYCALLBACK: u32 = WM_APP + 1;
 /// A second `--start-host` launch hands its request to the session's running tray.
 const WMAPP_START_HOST: u32 = WM_APP + 3;
+/// `ctl console-url` opened nothing: the console didn't prove it is this host's.
+const WMAPP_CONSOLE_REFUSED: u32 = WM_APP + 4;
+/// `ctl`'s exit code for a console that didn't prove itself (`EXIT_PIN`).
+const CTL_EXIT_PIN: i32 = 4;
 
 // WM_COMMAND LOWORD(wParam).
 const IDM_HEADER: usize = 0x0100; // disabled status line
@@ -361,8 +365,8 @@ fn update_icon(hwnd: HWND, add: bool) -> bool {
     }
 }
 
-/// Toast on the idle → streaming edge. Windows 11 shows `NIF_INFO` as a banner notification;
-/// a plain exe needs no WinRT. UI thread, on `WMAPP_STATUS`.
+/// Toast on the idle → streaming edge, unless the person asked for quiet time. UI thread, on
+/// `WMAPP_STATUS`.
 fn notify_on_connect(hwnd: HWND) {
     let status = app().status().clone();
     let now: u8 = if status.is_streaming() { 2 } else { 1 };
@@ -384,18 +388,29 @@ fn notify_on_connect(hwnd: HWND) {
         ),
         _ => return, // is_streaming() implies Running
     };
+    toast(
+        hwnd,
+        &title,
+        &body,
+        NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME,
+    );
+}
+
+/// A toast from the tray icon with the brand logo. Windows 11 shows `NIF_INFO` as a banner
+/// notification; a plain exe needs no WinRT. UI thread.
+fn toast(hwnd: HWND, title: &str, body: &str, flags: NOTIFY_ICON_INFOTIP_FLAGS) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_INFO, // NIM_MODIFY with NIF_INFO leaves icon/tip alone
-        dwInfoFlags: NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME,
+        dwInfoFlags: flags,
         ..Default::default()
     };
-    let title = to_wide(&title);
+    let title = to_wide(title);
     let n = title.len().min(nid.szInfoTitle.len() - 1);
     nid.szInfoTitle[..n].copy_from_slice(&title[..n]);
-    let body = to_wide(&body);
+    let body = to_wide(body);
     let n = body.len().min(nid.szInfo.len() - 1);
     nid.szInfo[..n].copy_from_slice(&body[..n]);
     // SAFETY: plain metric query; 0 (failure) falls back to the classic 32 px.
@@ -609,7 +624,8 @@ fn on_seat() -> bool {
     why != ERROR_FILE_NOT_FOUND
 }
 
-/// The console; on a seat the person's own Punktfunk, which `ctl console-url --open` opens.
+/// The console; on a seat the person's own Punktfunk, which `ctl console-url --open` opens. When
+/// that console didn't prove it is this host's, `ctl` opens nothing and the tray says so.
 fn open_console(hwnd: HWND) {
     if let Some(exe) = app().host_exe.as_ref().filter(|_| on_seat()) {
         use std::os::windows::process::CommandExt;
@@ -618,7 +634,21 @@ fn open_console(hwnd: HWND) {
             .creation_flags(CREATE_NO_WINDOW.0)
             .spawn();
         match spawned {
-            Ok(_) => return,
+            Ok(mut ctl) => {
+                std::thread::spawn(move || {
+                    if ctl.wait().ok().and_then(|s| s.code()) != Some(CTL_EXIT_PIN) {
+                        return;
+                    }
+                    let hwnd = HWND(app().hwnd.load(Ordering::SeqCst) as *mut _);
+                    // SAFETY: PostMessageW is documented thread-safe; a stale/destroyed hwnd
+                    // fails harmlessly with an error we ignore.
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(hwnd), WMAPP_CONSOLE_REFUSED, WPARAM(0), LPARAM(0));
+                    }
+                });
+                return;
+            }
             Err(e) => log(&format!("person console did not start: {e}")),
         }
     }
@@ -662,6 +692,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WMAPP_START_HOST => {
             start_host_if_down(hwnd);
+            LRESULT(0)
+        }
+        // It answers the person's own click, so it shows in quiet time too.
+        WMAPP_CONSOLE_REFUSED => {
+            let body = tools::tray_console_unverified();
+            toast(hwnd, "Punktfunk", body, NIIF_USER | NIIF_LARGE_ICON);
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {

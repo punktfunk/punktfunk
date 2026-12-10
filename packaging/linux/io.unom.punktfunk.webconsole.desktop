@@ -4,8 +4,9 @@ Name=Punktfunk Settings
 GenericName=Game streaming settings
 Comment=Your games and streaming settings on this computer
 # `ctl console-url` opens a person's own Punktfunk inside their seat and the signed-in console on
-# the owner's desktop. When it fails, the page says so: neither one may land on a password prompt.
-Exec=sh -c "{ /usr/bin/punktfunk-host ctl console-url || echo https://127.0.0.1:47992/closed?why=refused; } | xargs xdg-open"
+# the owner's desktop. With no host, the page says so: neither one may land on a password prompt.
+# Exit 4, a console that didn't prove it is this host's, opens nothing; ctl shows a notification.
+Exec=sh -c "{ /usr/bin/punktfunk-host ctl console-url || { test \\$? -ne 4 && echo https://127.0.0.1:47992/closed?why=refused; }; } | xargs -r xdg-open"
 Icon=punktfunk-tray
 Terminal=false
 StartupNotify=false

@@ -198,8 +198,9 @@ fn set_aside_tree(dir: &Path, files: bool, keep: Option<&Path>) -> Result<()> {
 /// Refuse a staging directory anyone but SYSTEM/Administrators/TrustedInstaller can write.
 ///
 /// Both: the owner is in that set (an owner always retains `WRITE_DAC` and can restore their
-/// own ACE), and no allow ACE grants a write-shaped right to anyone else. `CREATOR OWNER` is
-/// outside — a non-admin who created the dir under `%ProgramData%` keeps control through it.
+/// own ACE), and no allow ACE grants a write-shaped right to anyone else, nor a conditional or
+/// object allow ACE to anyone. `CREATOR OWNER` is outside — a non-admin who created the dir
+/// under `%ProgramData%` keeps control through it.
 ///
 /// Reads the security descriptor; `icacls` output uses localized account names.
 pub fn ensure_admin_only_source(dir: &Path) -> Result<()> {
@@ -215,7 +216,7 @@ pub fn ensure_admin_only_source(dir: &Path) -> Result<()> {
                 .into(),
         ));
     }
-    match info.foreign_writer(&privileged, false)? {
+    match info.foreign_writer(&privileged, false, Reach::Contents)? {
         Some(why) => Err(other(why)),
         None => Ok(()),
     }
@@ -228,7 +229,9 @@ pub fn ensure_admin_only_source(dir: &Path) -> Result<()> {
 pub fn inherits_open_acl(dir: &Path) -> bool {
     let read = || -> Result<bool> {
         let info = SecurityInfo::read(dir, true)?;
-        Ok(info.foreign_writer(&privileged_sids()?, true)?.is_some())
+        Ok(info
+            .foreign_writer(&privileged_sids()?, true, Reach::Contents)?
+            .is_some())
     };
     read().unwrap_or(true)
 }
@@ -239,9 +242,27 @@ pub fn inherits_open_acl(dir: &Path) -> bool {
 pub fn admin_only_acl(path: &Path) -> bool {
     let read = || -> Result<bool> {
         let info = SecurityInfo::read(path, true)?;
-        Ok(info.foreign_writer(&privileged_sids()?, false)?.is_none())
+        Ok(info
+            .foreign_writer(&privileged_sids()?, false, Reach::Contents)?
+            .is_none())
     };
     read().unwrap_or(false)
+}
+
+/// What Windows says of the object `file` is open on: its attributes, and how many names it has
+/// (`nNumberOfLinks`), so a hard link is told apart from a file with one name. The handle needs
+/// `FILE_READ_ATTRIBUTES`.
+pub fn file_info(
+    file: &std::fs::File,
+) -> Result<windows::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::GetFileInformationByHandle;
+    let mut info = Default::default();
+    // SAFETY: `file` keeps the handle open for the call; `info` is a live out-param.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(win32_io)?;
+    Ok(info)
 }
 
 /// Lets `sid` read the file at `path`, when it is `inside`'s own: a file, not a link, with one
@@ -265,10 +286,10 @@ pub fn grant_read_inside(path: &Path, inside: &Path, sid: &str) -> Result<()> {
         ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
     };
     use windows::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_READ, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+        GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_NAME_NORMALIZED,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+        WRITE_DAC,
     };
 
     let file = std::fs::OpenOptions::new()
@@ -277,9 +298,7 @@ pub fn grant_read_inside(path: &Path, inside: &Path, sid: &str) -> Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let handle = HANDLE(file.as_raw_handle());
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `handle` is `file`'s, open for this whole frame; `info` is a live out-param.
-    unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(win32_io)?;
+    let info = file_info(&file)?;
     let not_a_file = (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT).0;
     if info.dwFileAttributes & not_a_file != 0 || info.nNumberOfLinks != 1 {
         return Err(other(format!(
@@ -440,6 +459,41 @@ fn win32_io(e: windows::core::Error) -> std::io::Error {
     }
 }
 
+/// Which rights of an allow ACE let another account change what a path reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// What the folder holds: write, add, delete, re-ACL or re-own anything in it. An
+    /// inherit-only ACE counts, since it reaches what is made in the folder.
+    Contents,
+    /// The folder's own name: delete or rename it or a child, set its attributes (case
+    /// sensitivity), re-ACL or re-own it. Adding a child doesn't count: NTFS refuses a junction
+    /// on a folder that isn't empty, and the next folder down holds its name already.
+    Entry,
+    /// A volume root's: `Entry` without delete, attributes and generic write, which a volume
+    /// root can't use. A drive Windows formatted grants Authenticated Users Modify on its root.
+    Root,
+}
+
+impl Reach {
+    /// The rights that reach this far. GENERIC_ALL and GENERIC_WRITE are checked unmapped, in
+    /// case an ACE stores them so.
+    fn mask(self) -> u32 {
+        const DELETE: u32 = 0x0001_0000;
+        const WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        // FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL.
+        const ROOT: u32 = 0x0000_0040 | 0x0004_0000 | 0x0008_0000 | 0x1000_0000;
+        const ENTRY: u32 = ROOT | DELETE | WRITE_ATTRIBUTES | GENERIC_WRITE;
+        // FILE_WRITE_DATA (add a file), FILE_APPEND_DATA (add a folder), FILE_WRITE_EA.
+        const CONTENTS: u32 = ENTRY | 0x0000_0002 | 0x0000_0004 | 0x0000_0010;
+        match self {
+            Reach::Contents => CONTENTS,
+            Reach::Entry => ENTRY,
+            Reach::Root => ROOT,
+        }
+    }
+}
+
 /// A path's or kernel object's security descriptor. `owner` and `dacl` point into `sd`, the one
 /// block GetNamedSecurityInfoW or GetSecurityInfo allocates, which Drop frees.
 struct SecurityInfo {
@@ -493,32 +547,41 @@ impl SecurityInfo {
         Ok(info)
     }
 
-    /// The owner of the kernel object behind `handle`, which needs `READ_CONTROL`.
-    fn of_object(handle: windows::Win32::Foundation::HANDLE) -> Result<Self> {
-        use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
-        use windows::Win32::Security::OWNER_SECURITY_INFORMATION;
+    /// The owner, and with `with_dacl` the DACL, of the object of type `kind` behind `handle`,
+    /// which needs `READ_CONTROL`.
+    fn of_object(
+        handle: windows::Win32::Foundation::HANDLE,
+        kind: windows::Win32::Security::Authorization::SE_OBJECT_TYPE,
+        with_dacl: bool,
+    ) -> Result<Self> {
+        use windows::Win32::Security::Authorization::GetSecurityInfo;
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
 
+        let what = match with_dacl {
+            true => OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            false => OWNER_SECURITY_INFORMATION,
+        };
         let mut info = SecurityInfo {
             sd: Default::default(),
             owner: Default::default(),
             dacl: std::ptr::null_mut(),
         };
         // SAFETY: the caller's handle is live for the call; the out-params are fields of `info`,
-        // whose Drop frees the returned descriptor that `owner` points into.
+        // whose Drop frees the returned descriptor that `owner` and `dacl` point into.
         unsafe {
             GetSecurityInfo(
                 handle,
-                SE_KERNEL_OBJECT,
-                OWNER_SECURITY_INFORMATION,
+                kind,
+                what,
                 Some(&raw mut info.owner),
                 None,
-                None,
+                with_dacl.then_some(&raw mut info.dacl),
                 None,
                 Some(&raw mut info.sd),
             )
         }
         .ok()
-        .map_err(|e| other(format!("GetSecurityInfo(owner): {e}")))?;
+        .map_err(|e| other(format!("GetSecurityInfo: {e}")))?;
         Ok(info)
     }
 
@@ -528,31 +591,24 @@ impl SecurityInfo {
         unsafe { sid_in(self.owner, sids) }
     }
 
-    /// Why someone outside `privileged` may write here: the first allow ACE with a write-shaped
-    /// right for another trustee, or a NULL DACL. `None` when nobody else can. `inherited_only`
-    /// looks only at ACEs that came from the parent. Read with the DACL.
+    /// Why an account outside `trusted` may change this object at `reach`: a NULL DACL, an
+    /// allow ACE whose rights hit `reach` for another trustee, or a conditional, object or
+    /// compound allow ACE whose rights hit it, whoever it names. `None` when nobody else can.
+    /// `inherited_only` looks only at ACEs that came from the parent. Outside `Contents` an
+    /// inherit-only ACE grants the object itself nothing and is skipped. Read with the DACL.
     fn foreign_writer(
         &self,
-        privileged: &[Vec<u8>],
+        trusted: &[Vec<u8>],
         inherited_only: bool,
+        reach: Reach,
     ) -> Result<Option<String>> {
         use windows::Win32::Security::{
-            GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, INHERITED_ACE, PSID,
+            GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, INHERITED_ACE, INHERIT_ONLY_ACE, PSID,
         };
 
-        const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
-        /// Rights that replace what we are about to trust and execute. GENERIC_ALL/WRITE are
-        /// checked unmapped in case an ACE stores them without mapping.
-        const WRITE_MASK: u32 = 0x0000_0002 // FILE_WRITE_DATA / FILE_ADD_FILE
-            | 0x0000_0004 // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
-            | 0x0000_0010 // FILE_WRITE_EA
-            | 0x0000_0100 // FILE_WRITE_ATTRIBUTES
-            | 0x0000_0040 // FILE_DELETE_CHILD
-            | 0x0001_0000 // DELETE
-            | 0x0004_0000 // WRITE_DAC
-            | 0x0008_0000 // WRITE_OWNER
-            | 0x1000_0000 // GENERIC_ALL
-            | 0x4000_0000; // GENERIC_WRITE
+        const PLAIN_ALLOW: u8 = 0;
+        /// The compound, object, callback and callback-object allow types.
+        const OTHER_ALLOWS: [u8; 4] = [4, 5, 9, 11];
 
         let dacl = self.dacl;
         // A NULL DACL grants everyone everything; an absent one is not "no access".
@@ -569,24 +625,34 @@ impl SecurityInfo {
             unsafe { GetAce(dacl, i, &mut ace) }.map_err(|e| other(format!("GetAce: {e}")))?;
             // SAFETY: every ACE starts with an ACE_HEADER.
             let header = unsafe { *(ace as *const ACE_HEADER) };
-            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+            let plain = header.AceType == PLAIN_ALLOW;
+            if !plain && !OTHER_ALLOWS.contains(&header.AceType) {
                 continue; // deny ACEs only ever subtract; audit ACEs grant nothing
             }
-            if inherited_only && u32::from(header.AceFlags) & INHERITED_ACE.0 == 0 {
+            let flags = u32::from(header.AceFlags);
+            if inherited_only && flags & INHERITED_ACE.0 == 0 {
                 continue;
             }
-            // SAFETY: an allow ACE is an ACCESS_ALLOWED_ACE, whose SidStart begins the trustee SID.
+            if reach != Reach::Contents && flags & INHERIT_ONLY_ACE.0 != 0 {
+                continue;
+            }
+            // SAFETY: every allow type is at least as long as an ACCESS_ALLOWED_ACE and keeps its
+            // mask at the same offset. Only a plain allow ACE's SidStart begins its trustee SID.
             let allowed = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
-            if allowed.Mask & WRITE_MASK == 0 {
-                continue; // no write-shaped right
+            let mask = allowed.Mask;
+            if mask & reach.mask() == 0 {
+                continue;
+            }
+            if !plain {
+                return Ok(Some(format!(
+                    "a conditional or object ACE may change this (ACE {i}, mask {mask:#010x})"
+                )));
             }
             let sid = PSID(std::ptr::addr_of!(allowed.SidStart) as *mut core::ffi::c_void);
             // SAFETY: `sid` is the trustee inside this ACE, inside `self`'s live descriptor.
-            if unsafe { sid_in(sid, privileged) } != Some(true) {
+            if unsafe { sid_in(sid, trusted) } != Some(true) {
                 return Ok(Some(format!(
-                    "a non-administrative trustee has write access (ACE {i}, mask {:#010x}) — \
-                     anything staged here can be replaced before it is trusted or executed",
-                    allowed.Mask
+                    "another account may change this (ACE {i}, mask {mask:#010x})"
                 )));
             }
         }
@@ -622,32 +688,39 @@ unsafe fn sid_in(sid: windows::Win32::Security::PSID, sids: &[Vec<u8>]) -> Optio
 }
 
 /// SYSTEM, `BUILTIN\Administrators`, and TrustedInstaller (owns `%ProgramFiles%`).
+const PRIVILEGED: [&str; 3] = [
+    "S-1-5-18",
+    "S-1-5-32-544",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+];
+
+/// [`PRIVILEGED`] as SID bytes.
 fn privileged_sids() -> Result<Vec<Vec<u8>>> {
+    sids(&PRIVILEGED)
+}
+
+/// Each SID of `list`, spelled `S-1-…`, as plain bytes the caller owns.
+fn sids(list: &[&str]) -> Result<Vec<Vec<u8>>> {
     use windows::core::{Owned, PCWSTR};
     use windows::Win32::Foundation::HLOCAL;
     use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows::Win32::Security::{GetLengthSid, PSID};
 
-    [
-        "S-1-5-18",
-        "S-1-5-32-544",
-        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-    ]
-    .iter()
-    .map(|s| {
-        let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut psid = PSID::default();
-        // SAFETY: `wide` is NUL-terminated and outlives the call; psid is a live out-param.
-        unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &mut psid) }
-            .map_err(|e| other(format!("ConvertStringSidToSidW({s}): {e}")))?;
-        // SAFETY: ConvertStringSidToSidW allocates with LocalAlloc; `Owned` frees it once.
-        let _psid = unsafe { Owned::new(HLOCAL(psid.0)) };
-        // SAFETY: psid is a valid SID; copy it out so the caller owns plain bytes.
-        let len = unsafe { GetLengthSid(psid) } as usize;
-        // SAFETY: GetLengthSid just measured exactly `len` readable bytes at `psid`.
-        Ok(unsafe { std::slice::from_raw_parts(psid.0 as *const u8, len) }.to_vec())
-    })
-    .collect()
+    list.iter()
+        .map(|s| {
+            let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut psid = PSID::default();
+            // SAFETY: `wide` is NUL-terminated and outlives the call; psid is a live out-param.
+            unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &mut psid) }
+                .map_err(|e| other(format!("ConvertStringSidToSidW({s}): {e}")))?;
+            // SAFETY: ConvertStringSidToSidW allocates with LocalAlloc; `Owned` frees it once.
+            let _psid = unsafe { Owned::new(HLOCAL(psid.0)) };
+            // SAFETY: psid is a valid SID; copy it out so the caller owns plain bytes.
+            let len = unsafe { GetLengthSid(psid) } as usize;
+            // SAFETY: GetLengthSid just measured exactly `len` readable bytes at `psid`.
+            Ok(unsafe { std::slice::from_raw_parts(psid.0 as *const u8, len) }.to_vec())
+        })
+        .collect()
 }
 
 /// `Some(true)` SYSTEM/Administrators/TrustedInstaller, `Some(false)` any other owner, `None`
@@ -661,7 +734,8 @@ pub fn is_admin_owned(path: &Path) -> Option<bool> {
 /// Whether SYSTEM, Administrators or TrustedInstaller own the kernel object behind `handle`.
 /// An owner that can't be read counts as not. The handle needs `READ_CONTROL`.
 pub fn object_is_admin_owned(handle: windows::Win32::Foundation::HANDLE) -> bool {
-    let Ok(info) = SecurityInfo::of_object(handle) else {
+    use windows::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+    let Ok(info) = SecurityInfo::of_object(handle, SE_KERNEL_OBJECT, false) else {
         return false;
     };
     privileged_sids().is_ok_and(|sids| info.owner_in(&sids) == Some(true))
@@ -1101,6 +1175,32 @@ mod open_acl_tests {
         assert!(made);
 
         assert!(super::grant_read_inside(&own.join("secret"), &own, "S-1-5-32-545").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod conditional_ace_tests {
+    /// A conditional allow ACE that grants a write right opens a folder, whoever it names. One
+    /// that grants read alone does not.
+    #[test]
+    fn a_conditional_write_grant_is_not_admin_only() {
+        let base = std::env::temp_dir().join(format!("pf-conditional-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let made = |name: &str, extra: &str| {
+            let dir = base.join(name);
+            let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){extra}");
+            super::create_dir_with(&dir, &sddl).unwrap();
+            dir
+        };
+        let plain = made("plain", "");
+        let reads = made("reads", "(XA;;FR;;;AU;(Exists WIN://SYSAPPID))");
+        let writes = made("writes", "(XA;;FA;;;AU;(Exists WIN://SYSAPPID))");
+        assert!(super::admin_only_acl(&plain));
+        assert!(super::admin_only_acl(&reads));
+        assert!(!super::admin_only_acl(&writes));
+        assert!(super::ensure_admin_only_source(&writes).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

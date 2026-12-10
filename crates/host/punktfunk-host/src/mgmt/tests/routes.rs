@@ -24,9 +24,9 @@ fn every_route_is_classified_for_the_plugin_and_cert_lanes() {
         // `mgmt::device_auth`.
         ("POST", "/api/v1/auth/device/challenge", false, false),
         ("POST", "/api/v1/auth/device/token", false, false),
-        // A person's session on their own seat host: `require_auth` exempts the session path,
-        // whose ticket or token is the proof, the person lane reads its own profile, and
-        // verifying one is the admin lane's.
+        // A person's session on their own seat host: opening one and verifying one are the
+        // admin lane's, `require_auth` exempts ending one, whose token is the proof, and the
+        // person lane reads its own profile.
         ("POST", "/api/v1/auth/person/session", false, false),
         ("DELETE", "/api/v1/auth/person/session", false, false),
         ("GET", "/api/v1/auth/person/profile", false, false),

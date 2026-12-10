@@ -212,7 +212,8 @@ struct HostAPI: Sendable {
     }
 }
 
-/// Accepts the host's own certificate, compared by the SHA-256 of its DER, and nothing else.
+/// Accepts one of the host's own certificates, compared by the SHA-256 of its DER, and nothing
+/// else.
 private final class PinnedTrust: NSObject, URLSessionDelegate, Sendable {
     let files: HostFiles
     init(files: HostFiles) { self.files = files }
@@ -227,37 +228,28 @@ private final class PinnedTrust: NSObject, URLSessionDelegate, Sendable {
         }
         guard let trust = challenge.protectionSpace.serverTrust,
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              HostFiles.trusts(serverDER: SecCertificateCopyData(leaf) as Data, pin: files.pin)
+              HostFiles.trusts(serverDER: SecCertificateCopyData(leaf) as Data, pins: files.pins)
         else { return (.cancelAuthenticationChallenge, nil) }
         return (.useCredential, URLCredential(trust: trust))
     }
 }
 
-/// Whether the web console answers on loopback. Any HTTP answer counts; it sends nothing secret,
-/// so the console's certificate is not checked.
+/// Whether this host's web console answers on loopback: any HTTP answer over one of the host's
+/// own certificates. Another listener on the port reads as a console that is down.
 struct ConsoleProbe: Sendable {
     static let port = 47992
     private let session: URLSession
 
-    init() {
+    init(files: HostFiles) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2
         config.connectionProxyDictionary = [:]
-        session = URLSession(configuration: config, delegate: AnyTrust(), delegateQueue: nil)
+        session = URLSession(configuration: config, delegate: PinnedTrust(files: files), delegateQueue: nil)
     }
 
     func responds() async -> Bool {
         var req = URLRequest(url: URL(string: "https://127.0.0.1:\(Self.port)/login")!)
         req.httpMethod = "HEAD"
         return (try? await session.data(for: req)) != nil
-    }
-}
-
-private final class AnyTrust: NSObject, URLSessionDelegate, Sendable {
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge) async
-        -> (URLSession.AuthChallengeDisposition, URLCredential?)
-    {
-        guard let trust = challenge.protectionSpace.serverTrust else { return (.performDefaultHandling, nil) }
-        return (.useCredential, URLCredential(trust: trust))
     }
 }

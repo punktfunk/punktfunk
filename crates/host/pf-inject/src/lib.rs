@@ -50,6 +50,13 @@ mod plan;
 pub trait InputInjector {
     fn inject(&mut self, event: &InputEvent) -> Result<()>;
 
+    /// [`Self::inject`] for an event that carries its session's end flag. A backend that
+    /// queues events tests [`Queued::admitted`] again where it injects them; a wrapper
+    /// forwards this call to the injector it wraps.
+    fn inject_queued(&mut self, queued: &Queued) -> Result<()> {
+        self.inject(&queued.ev)
+    }
+
     /// When the injector next needs [`InputInjector::on_deadline`] with no event arriving
     /// (a held scroll stop).
     fn deadline(&self) -> Option<std::time::Instant> {
@@ -916,7 +923,7 @@ pub(crate) fn boost_this_thread() {
 
 #[path = "inject/service.rs"]
 mod service;
-pub use service::InjectorService;
+pub use service::{InjectorService, InputSender, Queued};
 
 /// The compositor a libei connection goes to, as far as its EIS route goes.
 #[cfg(target_os = "linux")]

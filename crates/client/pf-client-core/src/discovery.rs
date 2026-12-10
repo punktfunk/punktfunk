@@ -1,6 +1,8 @@
 //! mDNS browse of `_punktfunk._udp` (TXT `fp`/`pair`/`id`; host crate
 //! `discovery.rs`). A worker streams [`DiscoveryEvent`]; it exits when the
-//! receiver is dropped, which wakes it, so an empty LAN still stops.
+//! receiver is dropped, which wakes it, so an empty LAN still stops. The queue keeps the newest
+//! [`QUEUE`] events. When events are lost, the worker starts the browse over behind a
+//! [`DiscoveryEvent::Reset`].
 //!
 //! The fold those events feed and the saved-host match are [`crate::host_list`], portable
 //! and re-exported here.
@@ -14,6 +16,15 @@ use std::time::{Duration, Instant};
 
 /// DNS-SD type hosts advertise. See host crate `punktfunk_host::hostsys::discovery`.
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
+
+/// Events the consumer's queue holds. A full queue drops its oldest, since the newest is the
+/// current state. A restart's replay reaches the consumer as at most 257 events (a reset and one
+/// advert per cached PTR), so a replay alone is never a loss.
+const QUEUE: usize = 1024;
+
+/// Least time between two starts of a browse that lost events. Each start puts a PTR query on
+/// the wire and replays the cache to the consumer.
+const RESTART_GAP: Duration = Duration::from_secs(1);
 
 pub use crate::host_list::{fold, same_host, Adverts, DiscoveryEvent};
 pub use punktfunk_core::discovery::DiscoveredHost;
@@ -92,6 +103,76 @@ fn block_on<T>(fut: impl Future<Output = T>) -> T {
     }
 }
 
+/// The worker's end of the consumer's queue.
+struct Feed {
+    tx: async_channel::Sender<DiscoveryEvent>,
+    /// Events sent since the last [`DiscoveryEvent::Reset`], that one included.
+    since_reset: usize,
+}
+
+/// What became of an event sent to the consumer.
+#[derive(Debug, PartialEq)]
+enum Forward {
+    Sent,
+    /// The queue dropped an event the consumer still needed: its view is wrong until the next
+    /// [`DiscoveryEvent::Reset`].
+    Lost,
+    /// The consumer is gone.
+    Closed,
+}
+
+impl Feed {
+    fn new(tx: async_channel::Sender<DiscoveryEvent>) -> Feed {
+        Feed { tx, since_reset: 0 }
+    }
+
+    /// Queue `event`, dropping the oldest when full. The queue holds the newest `capacity`
+    /// events, so the one dropped comes at or after the last `Reset` only when more than
+    /// `capacity` went out since. An older one is void anyway.
+    fn forward(&mut self, event: DiscoveryEvent) -> Forward {
+        if matches!(event, DiscoveryEvent::Reset) {
+            self.since_reset = 0;
+        }
+        self.since_reset += 1;
+        let capacity = self.tx.capacity().unwrap_or(usize::MAX);
+        match self.tx.force_send(event) {
+            Ok(Some(_)) if self.since_reset > capacity => Forward::Lost,
+            Ok(_) => Forward::Sent,
+            Err(_) => Forward::Closed,
+        }
+    }
+}
+
+/// What a start of the browse came to.
+#[derive(Debug, PartialEq)]
+enum Restart {
+    /// A new browse runs, and the consumer was told to drop every advert first.
+    Done,
+    /// The daemon's command queue was full. Try again after [`RESTART_GAP`].
+    Retry,
+    /// The daemon or the consumer is gone.
+    Stop,
+}
+
+/// Start the browse over: `browse` replaces `rx`, and [`DiscoveryEvent::Reset`] goes out ahead
+/// of the new browse's replay of the cache.
+fn restart<R>(browse: impl FnOnce() -> mdns_sd::Result<R>, rx: &mut R, feed: &mut Feed) -> Restart {
+    if feed.tx.is_closed() {
+        return Restart::Stop;
+    }
+    match browse() {
+        Ok(new) => {
+            *rx = new;
+            match feed.forward(DiscoveryEvent::Reset) {
+                Forward::Closed => Restart::Stop,
+                Forward::Sent | Forward::Lost => Restart::Done,
+            }
+        }
+        Err(mdns_sd::Error::DaemonShutdown) => Restart::Stop,
+        Err(_) => Restart::Retry,
+    }
+}
+
 /// A browse watched for one host while it wakes. It owns the one advert match rule the
 /// wake-and-wait loops share, and their rescan cadence.
 pub struct AdvertWatch {
@@ -157,6 +238,10 @@ pub fn try_browse() -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)>
 /// [`try_browse`], calling `wake` after each event it sends. The worker sleeps until an
 /// advert, a [`Rescan`] or the receiver's drop wakes it, so an empty LAN still stops. It exits
 /// when the receiver is dropped or the daemon dies, and shuts the daemon down on its way out.
+///
+/// The consumer's queue drops its oldest event when full, and mdns-sd ends a subscription
+/// whose own queue fills. Either loss starts the browse over behind a
+/// [`DiscoveryEvent::Reset`], at most once per [`RESTART_GAP`].
 fn try_browse_with(
     wake: impl Fn() + Send + 'static,
 ) -> Option<(async_channel::Receiver<DiscoveryEvent>, Rescan)> {
@@ -171,7 +256,7 @@ fn try_browse_with(
             return None;
         }
     };
-    let (tx, rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::bounded(QUEUE);
     let (rescan, asked) = Rescan::pair();
     let worker = daemon.clone();
     let spawned = std::thread::Builder::new()
@@ -181,11 +266,31 @@ fn try_browse_with(
             // whether the browse has any interface at all.
             let mut announced = String::new();
             let mut asking = true;
+            let mut feed = Feed::new(tx);
+            let mut stale = false;
+            let mut last_start: Option<Instant> = None;
             // The consumer's drop wakes the wait: no adverts is the empty-LAN case,
             // and a wait for an advert alone would leak this thread, the daemon,
             // and :5353 on every `discover_for` call.
             loop {
-                let event = match next(receiver.recv_async(), &asked, &mut asking, &tx) {
+                if stale {
+                    // A closed subscription would wake the wait at once: the gap keeps this
+                    // loop from spinning.
+                    if let Some(at) = last_start {
+                        std::thread::sleep(RESTART_GAP.saturating_sub(at.elapsed()));
+                    }
+                    last_start = Some(Instant::now());
+                    match restart(|| worker.browse(SERVICE_TYPE), &mut receiver, &mut feed) {
+                        Restart::Done => {
+                            stale = false;
+                            tracing::info!("mDNS browse restarted");
+                            wake();
+                        }
+                        Restart::Retry => continue,
+                        Restart::Stop => break,
+                    }
+                }
+                let event = match next(receiver.recv_async(), &asked, &mut asking, &feed.tx) {
                     Woke::Gone => break,
                     Woke::Rescan => {
                         // Re-browse REPLACES the listener: replays the cache, puts a
@@ -197,7 +302,11 @@ fn try_browse_with(
                         continue;
                     }
                     Woke::Event(Ok(event)) => event,
-                    Woke::Event(Err(_)) => break,
+                    // mdns-sd ended the subscription: its queue filled, or the daemon is gone.
+                    Woke::Event(Err(_)) => {
+                        stale = true;
+                        continue;
+                    }
                 };
                 let update = match event {
                     ServiceEvent::SearchStarted(what) => {
@@ -226,8 +335,10 @@ fn try_browse_with(
                     }
                     _ => continue,
                 };
-                if tx.send_blocking(update).is_err() {
-                    break;
+                match feed.forward(update) {
+                    Forward::Sent => {}
+                    Forward::Lost => stale = true,
+                    Forward::Closed => break,
                 }
                 wake();
             }
@@ -360,5 +471,121 @@ mod tests {
         let out = sorted(adverts);
         let addrs: Vec<&str> = out.iter().map(|h| h.addr.as_str()).collect();
         assert_eq!(addrs, ["192.168.1.9", "192.168.1.20", "192.168.1.100"]);
+    }
+
+    fn removed(n: u8) -> DiscoveryEvent {
+        DiscoveryEvent::Removed {
+            fullname: n.to_string(),
+        }
+    }
+
+    /// A full queue drops its oldest event and keeps the newest.
+    #[test]
+    fn a_full_queue_keeps_the_newest() {
+        let (tx, rx) = async_channel::bounded(2);
+        let mut feed = Feed::new(tx);
+        assert_eq!(feed.forward(removed(1)), Forward::Sent);
+        assert_eq!(feed.forward(removed(2)), Forward::Sent);
+        assert_eq!(feed.forward(removed(3)), Forward::Lost);
+        let left: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|e| match e {
+                DiscoveryEvent::Removed { fullname } => Some(fullname),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, ["2", "3"]);
+        drop(rx);
+        assert_eq!(feed.forward(removed(4)), Forward::Closed);
+    }
+
+    /// A replay queued behind an undrained one drops only events its reset voids, so it is no
+    /// loss. More events than the queue holds after one reset are.
+    #[test]
+    fn a_replay_behind_a_replay_loses_nothing() {
+        let (tx, _rx) = async_channel::bounded(4);
+        let mut feed = Feed::new(tx);
+        for _ in 0..2 {
+            assert_eq!(feed.forward(DiscoveryEvent::Reset), Forward::Sent);
+            for n in 0..3 {
+                assert_eq!(feed.forward(removed(n)), Forward::Sent);
+            }
+        }
+        assert_eq!(feed.forward(removed(3)), Forward::Lost);
+    }
+
+    /// A restart sends a reset ahead of the new browse, retries a full daemon queue, and stops
+    /// for a dead daemon or a gone consumer.
+    #[test]
+    fn a_restart_voids_the_adverts() {
+        let (tx, rx) = async_channel::bounded(QUEUE);
+        let mut feed = Feed::new(tx);
+        let mut browse = 0;
+        assert_eq!(restart(|| Ok(1), &mut browse, &mut feed), Restart::Done);
+        assert_eq!(browse, 1);
+        assert!(matches!(rx.try_recv(), Ok(DiscoveryEvent::Reset)));
+        let again = restart(|| Err(mdns_sd::Error::Again), &mut browse, &mut feed);
+        assert_eq!(again, Restart::Retry);
+        let shutdown = || Err(mdns_sd::Error::DaemonShutdown);
+        assert_eq!(restart(shutdown, &mut browse, &mut feed), Restart::Stop);
+        assert_eq!(browse, 1);
+        drop(rx);
+        assert_eq!(restart(|| Ok(2), &mut browse, &mut feed), Restart::Stop);
+    }
+
+    /// The flood proof, run by hand next to a flooder (`--ignored --nocapture`). Prints a
+    /// line at the start, then one per poll for 300 s: seconds, rows, events by kind, VmRSS and
+    /// the first names. Polls every 5 s, as a slow front end does, so a flood overfills the
+    /// queue. Ends on `late` alone, at its second address, after `check4` and `check6` were
+    /// seen, with VmRSS under 256 MiB throughout.
+    #[test]
+    #[ignore = "needs a flooder on the same network"]
+    fn browse_outlives_a_flood() {
+        fn rss_kb() -> u64 {
+            #[cfg(target_os = "linux")]
+            if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+                let line = status.lines().find(|l| l.starts_with("VmRSS:"));
+                let kb = line.unwrap_or_default().split_whitespace().nth(1);
+                return kb.and_then(|kb| kb.parse().ok()).unwrap_or_default();
+            }
+            0
+        }
+        let (rx, _rescan) = browse();
+        let start = Instant::now();
+        let mut adverts = Adverts::default();
+        let mut seen = std::collections::BTreeSet::new();
+        // Resolved, removed, anything else (a reset).
+        let mut kinds = [0u64; 3];
+        let mut peak = 0;
+        println!("browse started");
+        while start.elapsed() < Duration::from_secs(300) {
+            while let Ok(event) = rx.try_recv() {
+                match &event {
+                    DiscoveryEvent::Resolved(h) => {
+                        kinds[0] += 1;
+                        if h.name.starts_with("check") {
+                            seen.insert(h.name.clone());
+                        }
+                    }
+                    DiscoveryEvent::Removed { .. } => kinds[1] += 1,
+                    #[allow(unreachable_patterns)]
+                    _ => kinds[2] += 1,
+                }
+                fold(&mut adverts, event);
+            }
+            let names: Vec<&str> = adverts.values().take(3).map(|h| h.name.as_str()).collect();
+            let (t, rows) = (start.elapsed().as_secs(), adverts.values().count());
+            let rss = rss_kb();
+            peak = peak.max(rss);
+            println!("{t} rows={rows} events={kinds:?} rss_kb={rss} {names:?}");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        assert!(peak < 256 * 1024, "peak VmRSS {peak} kB");
+        let rows: Vec<(String, String)> = adverts
+            .values()
+            .map(|h| (h.name.clone(), h.addr.clone()))
+            .collect();
+        assert_eq!(rows, [("late".to_string(), "10.99.0.2".to_string())]);
+        let checked = seen.contains("check4") && seen.contains("check6");
+        assert!(checked, "{seen:?}");
     }
 }

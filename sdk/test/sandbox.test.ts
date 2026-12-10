@@ -5,9 +5,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+	belowAsWalked,
 	bwrapArgv,
 	DNS_FORWARD,
 	expandHome,
+	followTrusted,
 	grantedPorts,
 	grantedRoots,
 	homeLink,
@@ -402,6 +404,67 @@ describe("refusedRoot", () => {
 		}
 	});
 
+	test("refuses a folder a link took the place of during the walk, below a written folder", () => {
+		const root = fs.mkdtempSync(path.join(import.meta.dir, "..", ".links-fixtures-"));
+		try {
+			fs.mkdirSync(`${root}/w/a`, { recursive: true });
+			fs.mkdirSync(`${root}/t/f`, { recursive: true });
+			const w = fs.statSync(`${root}/w`, { bigint: true });
+			const written = new Set([`${w.dev}:${w.ino}`]);
+			const real = fs.realpathSync(root);
+			expect(followTrusted(`${root}/w/a/f`, written)).toEqual({
+				real: `${real}/w/a/f`,
+				base: `${real}/w`,
+			});
+			fs.mkdirSync(`${root}/w/a/f`);
+			// The plugin writing `w` swaps `a` for a link right after the walk passed it.
+			const swap = (p: string) => {
+				const s = fs.lstatSync(p, { bigint: true });
+				if (p === `${root}/w/a`) {
+					fs.renameSync(p, `${root}/w/a.old`);
+					fs.symlinkSync(`${root}/t`, p);
+				}
+				return s;
+			};
+			expect(followTrusted(`${root}/w/a/f`, written, swap)).toBeUndefined();
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("follows a link to `..` at the end of a path", () => {
+		const root = fs.mkdtempSync(path.join(import.meta.dir, "..", ".links-fixtures-"));
+		try {
+			fs.mkdirSync(`${root}/d`);
+			fs.symlinkSync("..", `${root}/d/up`);
+			expect(followTrusted(`${root}/d/up`, new Set())).toEqual({ real: fs.realpathSync(root) });
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("compares the written folder byte for byte and the names below it in its volume's case", () => {
+		expect(belowAsWalked("/x/ROMs/Snes", "/x/ROMs", ["snes"], true)).toBe(true);
+		expect(belowAsWalked("/x/ROMs/Snes", "/x/ROMs", ["snes"], false)).toBe(false);
+		expect(belowAsWalked("/x/roms/a", "/x/ROMs", ["a"], true)).toBe(false);
+		expect(belowAsWalked("/x/ROMs", "/x/ROMs", [], false)).toBe(true);
+		const root = fs.mkdtempSync(path.join(import.meta.dir, "..", ".links-fixtures-"));
+		try {
+			fs.mkdirSync(`${root}/ROMs/Snes`, { recursive: true });
+			const w = fs.statSync(`${root}/ROMs`, { bigint: true });
+			const real = fs.realpathSync(root);
+			// On a volume that folds case, as macOS's default, `snes` is the folder `Snes`.
+			const found = followTrusted(`${root}/ROMs/snes`, new Set([`${w.dev}:${w.ino}`]));
+			if (fs.existsSync(`${root}/roms`)) {
+				expect(found).toEqual({ real: `${real}/ROMs/Snes`, base: `${real}/ROMs` });
+			} else {
+				expect(found).toEqual({ real: `${real}/ROMs/snes`, base: `${real}/ROMs` });
+			}
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("a start-up location is bound read-only and never read-write", () => {
 		const argv = bwrapArgv(
 			manifest({
@@ -543,6 +606,43 @@ describe("bwrapArgv", () => {
 		const at = argv.findIndex((a, i) => a === "--ro-bind" && argv[i + 1] === resolvConf);
 		expect(argv[at + 2]).toBe("/etc/resolv.conf");
 		expect(at).toBeGreaterThan(argv.indexOf("/etc/resolv.conf"));
+	});
+
+	test("binds a folder below a written folder from its slot, or not at all", () => {
+		const root = fs.mkdtempSync("/tmp/pf-slots-");
+		try {
+			fs.mkdirSync(`${root}/d`);
+			const m = manifest({ reads: [`${root}/d`, `${root}/gone`, "/mnt/legacy"] });
+			const byName = bwrapArgv(m, paths, [{ path: `${root}/d`, write: true }]);
+			expect(binds(byName, "--bind-try")).toContainEqual([`${root}/d`, `${root}/d`]);
+			const slots = new Map([[`${root}/d`, { slot: 6, write: true }]]);
+			const argv = bwrapArgv(m, paths, [{ path: `${root}/d`, write: true }], slots);
+			expect(binds(argv, "--bind-fd")).toEqual([["6", `${root}/d`]]);
+			expect(argv.join(" ")).not.toContain(`${root}/d `);
+			expect(argv.join(" ")).not.toContain(`${root}/gone`);
+			expect(binds(argv, "--ro-bind-try")).toContainEqual(["/mnt/legacy", "/mnt/legacy"]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("binds a handle where its path's last bind stands, so a later parent bind covers it", () => {
+		const root = fs.mkdtempSync(path.join(import.meta.dir, "..", ".links-fixtures-"));
+		try {
+			fs.mkdirSync(`${root}/w/sub`, { recursive: true });
+			const grants = [
+				{ path: `${root}/w/sub`, write: false },
+				{ path: `${root}/w`, write: true },
+			];
+			const slots = new Map([[`${root}/w/sub`, { slot: 6, write: false }]]);
+			const argv = bwrapArgv(manifest(), paths, grants, slots);
+			const handle = argv.indexOf("--ro-bind-fd");
+			const parent = argv.findIndex((a, i) => a === "--bind-try" && argv[i + 1] === `${root}/w`);
+			expect(handle).toBeGreaterThan(-1);
+			expect(handle).toBeLessThan(parent);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test("grants bind read-only by default and writable only when they say so", () => {

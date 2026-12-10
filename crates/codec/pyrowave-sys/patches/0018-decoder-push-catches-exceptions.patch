@@ -1,0 +1,103 @@
+Catch C++ exceptions at the decoder's two push entries — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. pyrowave_decoder_push_packet and pyrowave_decoder_push_packet_in_place called
+into C++ that allocates (the copied payload grows with each new block), and a std::bad_alloc
+crossed the extern "C" boundary into Rust, which is undefined behaviour. A throw inside
+Decoder::push_packet_in_place also left pushing_in_place set, so a later copying push was
+addressed as in place.
+
+WHAT IT DOES. Both entries go through guarded_push. Where the build has exceptions
+(__cpp_exceptions or _CPPUNWIND), it catches std::bad_alloc as OUT_OF_HOST_MEMORY and anything
+else as INVALID_ARGUMENT, and clears the decoder either way, so no half-pushed sequence stays
+queued. A build without exceptions calls the push as before. Decoder::push_packet_in_place
+resets pushing_in_place in a scope guard, however the push leaves.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -12,6 +12,8 @@
+ #include "slangmosh_scaler.hpp"
+ #include "scaler.hpp"
+ #include "thread_id.hpp"
++// PUNKTFUNK (patch 0018): std::bad_alloc for guarded_push.
++#include <new>
+ 
+ using namespace Granite;
+ using namespace Vulkan;
+@@ -1861,6 +1863,32 @@
+ {
+ 	Util::set_thread_logging_interface(&null_logger);
+ 	decoder->decoder.clear();
++}
++
++// PUNKTFUNK (patch 0018): no C++ exception crosses the C boundary. A throw mid-push clears the
++// decoder, so no half-pushed sequence stays queued: a failed allocation is OUT_OF_HOST_MEMORY,
++// anything else INVALID_ARGUMENT. A build without exceptions has nothing to catch.
++static pyrowave_result guarded_push(pyrowave_decoder decoder, bool (Decoder::*push)(const void *, size_t),
++                                    const void *data, size_t size)
++{
++#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
++	try
++	{
++		return (decoder->decoder.*push)(data, size) ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
++	}
++	catch (const std::bad_alloc &)
++	{
++		decoder->decoder.clear();
++		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
++	}
++	catch (...)
++	{
++		decoder->decoder.clear();
++		return PYROWAVE_ERROR_INVALID_ARGUMENT;
++	}
++#else
++	return (decoder->decoder.*push)(data, size) ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
++#endif
+ }
+ 
+ // A frame is potentially split into multiple packets.
+@@ -1868,8 +1896,8 @@
+ pyrowave_decoder_push_packet(pyrowave_decoder decoder, const void *data, size_t size)
+ {
+ 	Util::set_thread_logging_interface(&null_logger);
+-	bool ret = decoder->decoder.push_packet(data, size);
+-	return ret ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
++	// PUNKTFUNK (patch 0018): see guarded_push.
++	return guarded_push(decoder, &Decoder::push_packet, data, size);
+ }
+ 
+ pyrowave_result
+@@ -1894,8 +1922,8 @@
+ pyrowave_decoder_push_packet_in_place(pyrowave_decoder decoder, const void *data, size_t size)
+ {
+ 	Util::set_thread_logging_interface(&null_logger);
+-	bool ret = decoder->decoder.push_packet_in_place(data, size);
+-	return ret ? PYROWAVE_SUCCESS : PYROWAVE_ERROR_INVALID_ARGUMENT;
++	// PUNKTFUNK (patch 0018): see guarded_push.
++	return guarded_push(decoder, &Decoder::push_packet_in_place, data, size);
+ }
+ 
+ // For error correction purposes, it may be okay to decode a frame which dropped some packets.
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_decoder.cpp
+@@ -1269,10 +1269,15 @@
+ 		LOGE("In-place packet lies outside the payload memory.\n");
+ 		return false;
+ 	}
++	// PUNKTFUNK (patch 0018): the flag drops however the push leaves, a throw included, so a
++	// later copying push is never addressed as in place.
++	struct InPlace
++	{
++		bool &flag;
++		~InPlace() { flag = false; }
++	} in_place{ impl->pushing_in_place };
+ 	impl->pushing_in_place = true;
+-	bool ret = impl->push_packet(data, size);
+-	impl->pushing_in_place = false;
+-	return ret;
++	return impl->push_packet(data, size);
+ }
+ 
+ bool Decoder::decode(Vulkan::CommandBuffer &cmd, const ViewBuffers &views)

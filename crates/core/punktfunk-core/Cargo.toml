@@ -34,7 +34,7 @@ ureq-tls = ["tls", "dep:ureq"]
 serde = ["dep:serde"]
 # The words a client shows from this crate: the stats overlay (`hud::format`, its labels)
 # and the mute notices (`audio::audio_mute_label`). Clients turn it on; the host never
-# shows them and stays without pf-l10n.
+# shows them.
 l10n = ["dep:pf-l10n"]
 # Optional native backend for armv7 SIMD; preserves the RFC 8439 wire format.
 chacha-aws-lc-rs = ["dep:aws-lc-rs"]

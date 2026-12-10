@@ -308,7 +308,12 @@ async fn the_person_s_own_lane_writes_and_runs_only_what_it_wrote() {
         "/api/v1/auth/person/session",
         json!({ "ticket": ticket }),
     );
-    let resp = app.clone().oneshot(open).await.unwrap();
+    // The box's seat proxy redeems with this host's admin token.
+    let resp = app
+        .clone()
+        .oneshot(with_bearer(open, "test-secret"))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let grant: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();

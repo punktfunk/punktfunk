@@ -17,6 +17,9 @@
 use super::manifest::PluginManifest;
 use super::netpath::{self, Class, DeskNet, Drive, NetRefusal};
 use super::walks::{self, AccessFailure, AccessWalk};
+use crate::hostsys::files::path_eq;
+#[cfg(windows)]
+use crate::hostsys::files::windows_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -280,6 +283,10 @@ pub struct RunnerRoot {
     /// nothing it points at. Windows only; bwrap follows a link.
     #[cfg_attr(not(windows), allow(dead_code, reason = "bwrap follows a link"))]
     pub link: bool,
+    /// Reached through a link another account owns while nobody is signed in to say whether that
+    /// account is the operator. The converge keeps what it recorded here and places nothing new.
+    #[cfg(windows)]
+    pub undecided: bool,
 }
 
 /// `changed` is what the caller emits `plugins.changed` on; `value` is the payload.
@@ -347,7 +354,22 @@ struct PathPolicy {
     /// without a grant. The rules compare canonical paths. A test's own files sit under `/tmp` on
     /// Linux, so a test moves it.
     tmp: PathBuf,
+    /// Folders any account may write ([`SHARED`]): a link in one leads wherever its maker chose
+    /// ([`AccessStore::trusted_real`]). A test moves them, as it moves `tmp`.
+    shared: Vec<PathBuf>,
 }
+
+/// `/tmp`, `/var/tmp` and macOS's `/Users/Shared`. The SDK's `SHARED` is the same list. Windows
+/// has none.
+#[cfg(unix)]
+const SHARED: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    #[cfg(target_os = "macos")]
+    "/Users/Shared",
+];
+#[cfg(not(unix))]
+const SHARED: &[&str] = &[];
 
 impl PathPolicy {
     /// The rules compare canonical paths, so the roots they protect are canonical too: on Fedora
@@ -363,6 +385,7 @@ impl PathPolicy {
             config_dir: real(config_dir),
             runtime_dir: runtime_dir.map(real),
             tmp: real(PathBuf::from("/tmp")),
+            shared: SHARED.iter().map(PathBuf::from).collect(),
         }
     }
 }
@@ -409,27 +432,6 @@ fn seat_refusal(path: &Path) -> Option<io::Error> {
             format!("'{}' can't be granted (not_readable)", base.display()),
         )
     })
-}
-
-/// Windows path spelling without the extended prefix, folded for comparison.
-#[cfg(windows)]
-fn windows_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    text.strip_prefix(r"\\?\")
-        .unwrap_or(&text)
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
-
-/// Path comparisons are case-insensitive on Windows only; elsewhere bytes rule.
-#[cfg(windows)]
-fn path_eq(a: &Path, b: &Path) -> bool {
-    windows_path(a) == windows_path(b)
-}
-
-#[cfg(not(windows))]
-fn path_eq(a: &Path, b: &Path) -> bool {
-    a == b
 }
 
 fn same_path(a: &str, b: &str) -> bool {
@@ -559,16 +561,21 @@ fn pattern_of(p: &Path) -> Option<Pattern> {
     })
 }
 
+/// One folder a pattern names: as listed, where it resolves, and whether it may be followed
+/// there for sure. `false` when nobody can tell yet ([`follows`]).
+type Named = (PathBuf, PathBuf, bool);
+
 impl Pattern {
-    /// The folders the pattern names today, sorted, listed as the seat's account on a seat host
-    /// ([`super::as_seat_account`]): a link the seat made names nothing that account can't see.
-    /// A missing base names none.
-    fn expand(&self) -> Vec<PathBuf> {
+    /// The folders the pattern names today, sorted, listed and resolved as the seat's account on
+    /// a seat host ([`super::as_seat_account`]): a link the seat made names nothing that account
+    /// can't see. A missing base names none. A folder that resolves outside `base`, the base's
+    /// real path, stays only where [`follows`] lets it.
+    fn expand(&self, base: &Path) -> Vec<Named> {
         let listed = || {
             let Ok(listed) = std::fs::read_dir(&self.base) else {
                 return Vec::new();
             };
-            let mut out: Vec<PathBuf> = listed
+            let mut out: Vec<(PathBuf, PathBuf)> = listed
                 .flatten()
                 .map(|entry| {
                     let dir = entry.path();
@@ -579,11 +586,34 @@ impl Pattern {
                     }
                 })
                 .filter(|p| p.is_dir())
+                .map(|p| {
+                    let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+                    (p, real)
+                })
                 .collect();
             out.sort();
             out
         };
-        super::as_seat_account(listed).unwrap_or_default()
+        let listed = super::as_seat_account(listed).unwrap_or_default();
+        (listed.into_iter())
+            .filter_map(|(spelled, real)| {
+                #[cfg(windows)]
+                let trusted = || links_trusted(&spelled, &self.base);
+                #[cfg(not(windows))]
+                let trusted = || Some(true);
+                match follows(&real, base, trusted) {
+                    Some(false) => {
+                        tracing::debug!(
+                            path = %spelled.display(),
+                            leads = %real.display(),
+                            "pattern folder behind another account's link is not followed"
+                        );
+                        None
+                    }
+                    sure => Some((spelled, real, sure.is_some())),
+                }
+            })
+            .collect()
     }
 
     /// Is `canonical` one of the folders this pattern names: the canonical base, or one
@@ -606,14 +636,79 @@ impl Pattern {
     }
 }
 
-/// `act` on `dir`, or on each folder its pattern names today, the base first.
+/// Whether a folder a pattern names may be followed to `real`: inside the pattern's `base`, or
+/// through links `trusted` vouches for. `None` when nobody can tell yet.
+fn follows(real: &Path, base: &Path, trusted: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    match within(real, base) {
+        true => Some(true),
+        false => trusted(),
+    }
+}
+
+/// Whether every link between `base` and `spelled` is owned by SYSTEM, Administrators,
+/// TrustedInstaller or the operator ([`crate::windows::folder_ace::operator_sid`]). `None` when
+/// one has another owner and nobody is signed in to say whether that is the operator.
+#[cfg(windows)]
+fn links_trusted(spelled: &Path, base: &Path) -> Option<bool> {
+    use crate::windows::folder_ace;
+    let operator = folder_ace::operator_sid();
+    let mut verdict = Some(true);
+    for link in link_components(spelled) {
+        if !within(&link, base) || path_eq(&link, base) {
+            continue;
+        }
+        match folder_ace::link_owned(&link, operator.as_deref()) {
+            Some(false) => return Some(false),
+            None => verdict = None,
+            Some(true) => {}
+        }
+    }
+    verdict
+}
+
+/// Where a stored grant path resolves now, or its spelling when it doesn't. A grant is stored by
+/// the real path judged when it was given, so on Windows one that resolves elsewhere now names a
+/// folder put in place of that one: `Err` with where it leads, warned once per run. Linux and
+/// macOS follow it, and bind what they judge there.
+fn stored_real(stored: &Path) -> Result<PathBuf, PathBuf> {
+    let real = stored
+        .canonicalize()
+        .unwrap_or_else(|_| stored.to_path_buf());
+    if cfg!(windows) && !path_eq(&real, stored) {
+        static WARNED: Mutex<std::collections::BTreeSet<PathBuf>> =
+            Mutex::new(std::collections::BTreeSet::new());
+        let mut warned = WARNED.lock().unwrap_or_else(|poison| poison.into_inner());
+        if warned.insert(stored.to_path_buf()) {
+            tracing::warn!(
+                path = %stored.display(),
+                leads = %real.display(),
+                "granted folder resolves elsewhere now and gets nothing"
+            );
+        }
+        return Err(real);
+    }
+    Ok(real)
+}
+
+/// `act` on stored `dir`, or on its pattern's base and each folder the pattern names today, each
+/// by its real path. A stored path that resolves elsewhere now ([`stored_real`]) is an error, and
+/// a named folder nobody can vouch for yet ([`Pattern::expand`]) is left as it is.
 fn each_named(dir: &Path, act: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    let judged = |stored: &Path| {
+        stored_real(stored).map_err(|_| {
+            let why = format!("'{}' names another folder now", stored.display());
+            io::Error::new(io::ErrorKind::InvalidInput, why)
+        })
+    };
     match pattern_of(dir) {
         Some(pattern) => {
-            act(&pattern.base)?;
-            pattern.expand().iter().try_for_each(|d| act(d))
+            let base = judged(&pattern.base)?;
+            act(&base)?;
+            (pattern.expand(&base).into_iter())
+                .filter(|(_, _, sure)| *sure)
+                .try_for_each(|(_, real, _)| act(&real))
         }
-        None => act(dir),
+        None => act(&judged(dir)?),
     }
 }
 
@@ -2024,9 +2119,9 @@ impl AccessStore {
 
     /// The operator's answer. `allow` needs a matching pending row and applies the platform
     /// ACL before anything is stored, so a failed grant never lands in the file. A row answers
-    /// to `path` as sent or as it resolves now: an emulator's row is stored before its install
-    /// makes the folder, and a home behind a link (`/home` → `/var/home`) then resolves anew.
-    /// A network folder is matched by its spelling and never resolved.
+    /// to `path` as sent or as [`Self::stored_key`] names it: an entry stored under `path`
+    /// itself, else `path` resolved now, as a home behind a link (`/home` → `/var/home`). A
+    /// network folder is matched by its spelling and never resolved.
     pub fn decide(
         &self,
         id: &str,
@@ -2036,7 +2131,7 @@ impl AccessStore {
     ) -> io::Result<Mutation<PluginAccessSnapshot>> {
         let stored_path = match self.net_key(id, path) {
             Some(key) => key,
-            None => resolve_stored(path).ok_or_else(|| {
+            None => self.stored_key(id, path).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the path must be absolute with no '..' component",
@@ -2055,6 +2150,10 @@ impl AccessStore {
         }
     }
 
+    /// The yes on the row `asked` finds. A folder's grant lands on the path the row holds, the
+    /// one the operator saw. An install's row was asked before its folder existed, so it
+    /// resolves now. A path through a link a plugin or another account can change grants
+    /// nothing ([`Self::grant_path`]), and its row stays.
     fn allow(
         &self,
         id: &str,
@@ -2073,8 +2172,14 @@ impl AccessStore {
                 .get(id)
                 .and_then(|rows| rows.iter().find(|p| asked(p)).cloned());
             let mut row = row.ok_or_else(no_row)?;
-            // The grant takes the spelling the sandbox checks against.
-            row.path = stored_path.to_string();
+            if row.network {
+                row.path = stored_path.to_string();
+            } else {
+                let placed = self.grant_path(Path::new(&row.path))?;
+                if row.emulator.is_some() || row.core.is_some() || row.saves {
+                    row.path = placed.to_string_lossy().into_owned();
+                }
+            }
             let grants = access.get(id).map_or(&[][..], |e| &e.grants);
             if !grants.iter().any(|g| same_path(&g.path, &row.path)) && grants.len() >= MAX_GRANTS {
                 return Err(io::Error::new(
@@ -2296,7 +2401,8 @@ impl AccessStore {
     }
 
     /// The links on the way to `spelled` when it resolves elsewhere, each a root of its own,
-    /// judged as a folder would be.
+    /// judged as a folder would be. Each is spelled by its parent's real path, which is what a
+    /// handle on the link reports: a link under a linked parent lies there.
     #[cfg(windows)]
     fn link_roots(&self, spelled: &Path, real: &Path, operator: bool) -> Vec<RunnerRoot> {
         if path_eq(real, spelled) {
@@ -2304,18 +2410,24 @@ impl AccessStore {
         }
         link_components(spelled)
             .into_iter()
+            .map(|link| match (link.parent(), link.file_name()) {
+                (Some(parent), Some(name)) => crate::hostsys::files::real(parent).join(name),
+                _ => link,
+            })
             .filter(|link| self.may_bind(link, link, false, operator))
             .map(|path| RunnerRoot {
                 path,
                 write: false,
                 files: false,
                 link: true,
+                undecided: false,
             })
             .collect()
     }
 
-    /// One spelled root into `roots`: its real path, the links on the way to it on Windows, and
-    /// on Linux the real directory holding a link, which bwrap follows in the runner.
+    /// One spelled root into `roots` where it resolves ([`Self::bind_at`]), which it returns. An
+    /// operator's grant is stored by its real path: one that resolves elsewhere now binds
+    /// nothing and returns `None` ([`stored_real`]).
     fn bind(
         &self,
         roots: &mut Vec<RunnerRoot>,
@@ -2323,8 +2435,27 @@ impl AccessStore {
         write: bool,
         files: bool,
         operator: bool,
+    ) -> Option<PathBuf> {
+        let real = match operator {
+            true => stored_real(&spelled).ok()?,
+            false => spelled.canonicalize().unwrap_or_else(|_| spelled.clone()),
+        };
+        self.bind_at(roots, spelled, real.clone(), write, files, operator);
+        Some(real)
+    }
+
+    /// `spelled` into `roots` at `real`, where it resolves: its real path, the links on the way to
+    /// it on Windows, and on Linux the real directory holding a link, which bwrap follows in the
+    /// runner.
+    fn bind_at(
+        &self,
+        roots: &mut Vec<RunnerRoot>,
+        spelled: PathBuf,
+        real: PathBuf,
+        write: bool,
+        files: bool,
+        operator: bool,
     ) {
-        let real = spelled.canonicalize().unwrap_or_else(|_| spelled.clone());
         if !self.may_bind(&spelled, &real, write, operator) {
             return;
         }
@@ -2341,6 +2472,8 @@ impl AccessStore {
                     write: false,
                     files: false,
                     link: false,
+                    #[cfg(windows)]
+                    undecided: false,
                 });
             }
         }
@@ -2349,6 +2482,8 @@ impl AccessStore {
             write,
             files,
             link: false,
+            #[cfg(windows)]
+            undecided: false,
         });
     }
 
@@ -2367,15 +2502,25 @@ impl AccessStore {
                 continue;
             }
             // A pattern binds its base and each folder it names today, all by their own files;
-            // the next converge sees new ones.
+            // the next converge sees new ones. A base that resolves elsewhere now names none.
             match pattern_of(&spelled).filter(|_| !write) {
                 Some(pattern) => {
-                    self.bind(&mut roots, pattern.base.clone(), false, true, operator);
-                    for dir in pattern.expand() {
-                        self.bind(&mut roots, dir, false, true, operator);
+                    let base = pattern.base.clone();
+                    let Some(base) = self.bind(&mut roots, base, false, true, operator) else {
+                        continue;
+                    };
+                    for (dir, real, sure) in pattern.expand(&base) {
+                        let from = roots.len();
+                        self.bind_at(&mut roots, dir, real, false, true, operator);
+                        #[cfg(windows)]
+                        roots[from..].iter_mut().for_each(|r| r.undecided = !sure);
+                        #[cfg(not(windows))]
+                        let _ = (from, sure);
                     }
                 }
-                None => self.bind(&mut roots, spelled, write, files, operator),
+                None => {
+                    self.bind(&mut roots, spelled, write, files, operator);
+                }
             }
         }
         #[cfg(windows)]
@@ -2394,7 +2539,15 @@ impl AccessStore {
             (false, false, false) => 2,
         };
         roots.sort_by(|a, b| a.path.cmp(&b.path).then(strength(b).cmp(&strength(a))));
-        roots.dedup_by(|later, kept| later.path == kept.path);
+        roots.dedup_by(|later, kept| {
+            let same = later.path == kept.path;
+            // Kept for sure when any entry for the path is.
+            #[cfg(windows)]
+            if same {
+                kept.undecided &= later.undecided;
+            }
+            same
+        });
         let writable: Vec<PathBuf> = roots
             .iter()
             .filter(|r| r.write)
@@ -2480,6 +2633,8 @@ impl AccessStore {
 
     /// A network folder goes to [`Self::store_net`] before anything here stats it. A form's
     /// folder is judged as named: where a pending row says it leads is no yes for that place.
+    /// The grant lands where [`Self::trusted_real`] resolves `dir`; a path through a link a
+    /// plugin or another account can change grants nothing (`untrusted_link`).
     fn record(
         &self,
         id: &str,
@@ -2513,7 +2668,14 @@ impl AccessStore {
                 format!("'{}' is not a directory", dir.display()),
             ));
         }
-        let canonical = dir.canonicalize()?;
+        let canonical = match self.trusted_real(dir) {
+            Trusted::Real(real) => real,
+            Trusted::Missing => {
+                let why = format!("resolve {}", dir.display());
+                return Err(io::Error::new(io::ErrorKind::NotFound, why));
+            }
+            Trusted::Crossed(_) => return Err(untrusted_link(dir)),
+        };
         let facts = path_facts(&canonical);
         if let Some(rule) = refusal_rule(&canonical, &canonical, write, true, &self.policy, facts) {
             return Err(io::Error::new(
@@ -2715,14 +2877,14 @@ impl AccessStore {
         Ok(access)
     }
 
-    /// Remove a grant by its stored absolute spelling — no canonicalize, so an unplugged
-    /// drive's grant still comes off. A no-op revoke writes nothing. A network grant has no ACE
-    /// to settle.
+    /// Remove a grant by the path [`Self::stored_key`] names, so the grant of an unplugged
+    /// drive, or of a folder swapped for a link, still comes off, and never the grant the link
+    /// leads to. A no-op revoke writes nothing. A network grant has no ACE to settle.
     pub fn revoke(&self, id: &str, path: &Path) -> io::Result<Vec<Grant>> {
         let raw = path.to_string_lossy();
         let net = self.net_key(id, &raw);
         let guard = self.exclusive()?;
-        let stored = net.or_else(|| resolve_stored(&raw)).ok_or_else(|| {
+        let stored = net.or_else(|| self.stored_key(id, &raw)).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the path must be absolute with no '..' component",
@@ -2773,15 +2935,292 @@ fn prepare_runner_dir(dir: &Path) -> io::Result<()> {
     crate::plugins::converge_runner_data_dir(dir).map_err(to_io)
 }
 
-/// `path` as the files record it: canonical when it resolves, else the literal absolute
-/// spelling so a decision can still name an unplugged drive.
-fn resolve_stored(path: &str) -> Option<String> {
-    let p = Path::new(path);
-    if let Ok(c) = p.canonicalize() {
-        return Some(c.to_string_lossy().into_owned());
+/// Where a path leads for a grant ([`AccessStore::trusted_real`]).
+enum Trusted {
+    /// Every link on the way was followed: the canonical path.
+    Real(PathBuf),
+    /// Some part of it does not exist.
+    Missing,
+    /// A link on the way is, or sits in, a folder a plugin or another account writes. Holds the
+    /// path resolved up to that folder or link, and as spelled from there on.
+    Crossed(PathBuf),
+}
+
+/// One entry on a walk, never what a link there leads to: who it is, whether it is a link, and
+/// on Windows its long name.
+struct Entry {
+    id: EntryId,
+    link: bool,
+    name: Option<std::ffi::OsString>,
+}
+
+/// Unix knows an entry by device and inode.
+#[cfg(unix)]
+type EntryId = (u64, u64);
+
+/// Windows knows an entry by its own final path, folded ([`windows_path`]): an 8.3 name and
+/// every case of a name lead to one.
+#[cfg(windows)]
+type EntryId = String;
+
+/// The entry at `p`, or with `follow` the one a link there leads to.
+#[cfg(unix)]
+fn entry_at(p: &Path, follow: bool) -> io::Result<Entry> {
+    use std::os::unix::fs::MetadataExt;
+    let m = match follow {
+        true => std::fs::metadata(p)?,
+        false => std::fs::symlink_metadata(p)?,
+    };
+    Ok(Entry {
+        id: (m.dev(), m.ino()),
+        link: m.file_type().is_symlink(),
+        name: None,
+    })
+}
+
+#[cfg(windows)]
+fn entry_at(p: &Path, follow: bool) -> io::Result<Entry> {
+    use ::windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    use std::os::windows::fs::OpenOptionsExt;
+    let flags = match follow {
+        true => FILE_FLAG_BACKUP_SEMANTICS,
+        false => FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    // No data access: the open meets no sharing violation.
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(flags.0)
+        .open(p)?;
+    let link = f.metadata()?.file_type().is_symlink();
+    let real = crate::hostsys::files::final_path_of(&f).unwrap_or_else(|| p.to_path_buf());
+    Ok(Entry {
+        id: windows_path(&real),
+        link,
+        name: real.file_name().map(Into::into),
+    })
+}
+
+/// `p`'s root (a drive and its root on Windows) and its names, `..` kept. Empty for a relative
+/// path.
+fn split_root(p: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
+    let (mut root, mut names) = (PathBuf::new(), Vec::new());
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => root.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Normal(_) => names.push(c.as_os_str().into()),
+        }
     }
-    (p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir)))
-        .then(|| path.to_string())
+    (root, names)
+}
+
+/// Each name a walk passed below a written folder: as given, and as found there.
+type Below = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// A [`Trusted::Crossed`] for `p`: the real path of the written folder the walk stood in (or of
+/// `at`, the folder holding the link), then the names below it and `rest` as given.
+fn crossed(
+    p: &Path,
+    at: &Path,
+    inside: Option<&(PathBuf, Below)>,
+    rest: &std::collections::VecDeque<std::ffi::OsString>,
+) -> Trusted {
+    let (from, below) = match inside {
+        Some((walked, below)) => (walked.as_path(), below.as_slice()),
+        None => (at, &[][..]),
+    };
+    let given = below.iter().map(|(given, _)| given).chain(rest);
+    let key = from
+        .canonicalize()
+        .map(|real| given.fold(real, |k, n| k.join(n)));
+    Trusted::Crossed(key.unwrap_or_else(|_| p.to_path_buf()))
+}
+
+/// Whether `real` is `root` with the names `below` found: `root`'s bytes alike, and the names
+/// in any case where `root`'s volume folds case ([`folds_case`]). Windows compares as
+/// [`path_eq`] does.
+fn below_as_walked(real: &Path, root: &Path, below: &Below) -> bool {
+    let expected = (below.iter()).fold(root.to_path_buf(), |p, (_, found)| p.join(found));
+    #[cfg(target_os = "macos")]
+    if let (Ok(have), Ok(want)) = (real.strip_prefix(root), expected.strip_prefix(root)) {
+        if folds_case(root) {
+            let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+            return fold(have) == fold(want);
+        }
+    }
+    path_eq(real, &expected)
+}
+
+/// Whether `dir` spelled with its ASCII case swapped is the same entry: macOS's default APFS.
+#[cfg(target_os = "macos")]
+fn folds_case(dir: &Path) -> bool {
+    let text = dir.to_string_lossy();
+    let swapped: String = (text.chars())
+        .map(|c| match c.is_ascii_lowercase() {
+            true => c.to_ascii_uppercase(),
+            false => c.to_ascii_lowercase(),
+        })
+        .collect();
+    swapped != text
+        && matches!(
+            (entry_at(dir, false), entry_at(Path::new(&swapped), false)),
+            (Ok(a), Ok(b)) if a.id == b.id
+        )
+}
+
+/// The refusal of a grant through a link a plugin or another account can change, shaped as
+/// [`refusal_rule`]'s are.
+fn untrusted_link(p: &Path) -> io::Error {
+    let why = format!("'{}' can't be granted (untrusted_link)", p.display());
+    io::Error::new(io::ErrorKind::InvalidInput, why)
+}
+
+impl AccessStore {
+    /// Folders a plugin or another account may have put a link in: [`PathPolicy::shared`] and
+    /// every plugin's write grant. A grant counts by its own entry, so one swapped for a link
+    /// names that link.
+    fn written(&self) -> Vec<EntryId> {
+        let grants = self.granted().into_values().flat_map(|a| a.grants);
+        let own = (grants.filter(|g| g.write && !g.network))
+            .filter_map(|g| entry_at(&home_path(&g.path, &self.policy), false).ok());
+        let shared = (self.policy.shared.iter()).filter_map(|p| entry_at(p, true).ok());
+        own.chain(shared).map(|e| e.id).collect()
+    }
+
+    /// Where `p` leads, judged as the plugin runner judges a bind (`followTrusted` in
+    /// sdk/src/sandbox.ts): through no link that is, or sits in, a folder [`Self::written`]
+    /// names, since whoever writes there chose its target. A link's `..` steps back from the
+    /// folder the link sits in, as the kernel's does; a `..` below a written folder crosses.
+    /// More than 40 links is a loop. Below a written folder the end must be that folder's real
+    /// path plus the names found on the way ([`below_as_walked`]), else a link came in meanwhile.
+    fn trusted_real(&self, p: &Path) -> Trusted {
+        let written = self.written();
+        let (mut at, names) = split_root(p);
+        if !p.has_root() {
+            return Trusted::Missing;
+        }
+        let mut rest: std::collections::VecDeque<_> = names.into();
+        let mut inside: Option<(PathBuf, Below)> = None;
+        let mut last: Option<EntryId> = None;
+        let mut links = 0;
+        while let Some(name) = rest.front().cloned() {
+            if name == ".." {
+                if inside.is_some() {
+                    return crossed(p, &at, inside.as_ref(), &rest);
+                }
+                at.pop();
+                last = None;
+                rest.pop_front();
+                continue;
+            }
+            let next = at.join(&name);
+            let Ok(entry) = entry_at(&next, false) else {
+                break;
+            };
+            if entry.link {
+                if inside.is_some() || written.contains(&entry.id) {
+                    return crossed(p, &at, inside.as_ref(), &rest);
+                }
+                links += 1;
+                let Some(to) = (links <= 40)
+                    .then(|| std::fs::read_link(&next).ok())
+                    .flatten()
+                else {
+                    return Trusted::Missing;
+                };
+                let (root, names) = split_root(&to);
+                if !root.as_os_str().is_empty() {
+                    (at, last) = (root, None);
+                }
+                rest.pop_front();
+                names.into_iter().rev().for_each(|n| rest.push_front(n));
+                continue;
+            }
+            match &mut inside {
+                Some((_, below)) => below.push((name.clone(), entry.name.unwrap_or(name))),
+                None if written.contains(&entry.id) => inside = Some((next.clone(), Vec::new())),
+                None => {}
+            }
+            last = Some(entry.id);
+            at = next;
+            rest.pop_front();
+        }
+        if rest.iter().any(|n| n == "..") {
+            return Trusted::Missing;
+        }
+        let Ok(real) = at.canonicalize() else {
+            return Trusted::Missing;
+        };
+        // The entry the walk ended on, still where the walk found it.
+        let moved =
+            last.is_some_and(|last| entry_at(&real, false).ok().map(|e| e.id) != Some(last));
+        let swapped = (inside.as_ref()).is_some_and(|(walked, below)| {
+            !(walked.canonicalize()).is_ok_and(|root| below_as_walked(&real, &root, below))
+        });
+        if moved || swapped {
+            return crossed(p, &at, inside.as_ref(), &rest);
+        }
+        match rest.is_empty() {
+            true => Trusted::Real(real),
+            false => Trusted::Missing,
+        }
+    }
+
+    /// `path` as the files record it: [`Self::trusted_real`]'s canonical path, or as spelled
+    /// when part of it doesn't exist, so a decision can still name an unplugged drive. A path
+    /// through a link a plugin or another account can change is named as spelled below the
+    /// folder that link sits in, or as `path` when that spelling has a `..`. `None` for a
+    /// relative path, or one with a `..` that names no real folder.
+    fn resolve_stored(&self, path: &str) -> Option<String> {
+        let p = Path::new(path);
+        let dotted = |p: &Path| p.components().any(|c| matches!(c, Component::ParentDir));
+        let key = match self.trusted_real(p) {
+            Trusted::Real(real) => real,
+            Trusted::Crossed(key) if !dotted(&key) => key,
+            Trusted::Crossed(_) | Trusted::Missing if p.is_absolute() && !dotted(p) => {
+                p.to_path_buf()
+            }
+            Trusted::Crossed(_) | Trusted::Missing => return None,
+        };
+        Some(key.to_string_lossy().into_owned())
+    }
+
+    /// The key a decision or a revoke on `path` names: the grant, denial or pending row of `id`
+    /// stored under `path` itself, else [`Self::resolve_stored`]. A stored folder swapped for a
+    /// link to another grant names its own entry, never the other grant. A port row's
+    /// `host:port` is no absolute path, so it never answers here.
+    fn stored_key(&self, id: &str, path: &str) -> Option<String> {
+        let p = Path::new(path);
+        if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return self.resolve_stored(path);
+        }
+        let access = self.load_access().unwrap_or_default();
+        let pending = self.load_pending();
+        let entry = access.get(id);
+        let grants = entry
+            .into_iter()
+            .flat_map(|e| e.grants.iter().map(|g| &g.path));
+        let denied = entry.into_iter().flat_map(|e| &e.denied);
+        let rows = pending.get(id).into_iter().flatten().map(|r| &r.path);
+        let held = grants
+            .chain(denied)
+            .chain(rows)
+            .find(|p| same_path(p, path));
+        held.cloned().or_else(|| self.resolve_stored(path))
+    }
+
+    /// Where a new grant on `p` lands: [`Self::trusted_real`]'s canonical path, or `p` as spelled
+    /// when part of it doesn't exist. A path through a link a plugin or another account can
+    /// change is refused ([`untrusted_link`]).
+    fn grant_path(&self, p: &Path) -> io::Result<PathBuf> {
+        match self.trusted_real(p) {
+            Trusted::Real(real) => Ok(real),
+            Trusted::Missing => Ok(p.to_path_buf()),
+            Trusted::Crossed(_) => Err(untrusted_link(p)),
+        }
+    }
 }
 
 /// The grants a handed path may stand on: its own, and its folder's for a file. A path that no
@@ -2860,11 +3299,132 @@ mod tests {
         }
         let pattern = pattern_of(&base.path().join("*").join("covers")).expect("a pattern");
         let before = crate::plugins::SEAT_HAND.with(std::cell::Cell::get);
-        assert_eq!(pattern.expand(), [base.path().join("a").join("covers")]);
+        let covers = base.path().join("a").join("covers");
+        let real = covers.canonicalize().unwrap();
+        let base_real = base.path().canonicalize().unwrap();
+        assert_eq!(pattern.expand(&base_real), [(covers, real, true)]);
         assert_eq!(
             crate::plugins::SEAT_HAND.with(std::cell::Cell::get),
             before + 1
         );
+    }
+
+    /// A named folder inside its pattern's base is followed without asking who owns the way
+    /// there; one outside asks, and nobody knowing yet is no answer.
+    #[test]
+    fn a_named_folder_outside_its_base_asks_who_owns_the_links() {
+        let base = Path::new("/games");
+        let ask = |answer: Option<bool>| move || answer;
+        assert_eq!(
+            follows(Path::new("/games/a"), base, || unreachable!()),
+            Some(true)
+        );
+        let out = Path::new("/elsewhere/a");
+        assert_eq!(follows(out, base, ask(Some(true))), Some(true));
+        assert_eq!(follows(out, base, ask(Some(false))), Some(false));
+        assert_eq!(follows(out, base, ask(None)), None);
+    }
+
+    /// A folder a pattern names through a link is acted on by its real path, after the base.
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_folder_through_a_link_is_acted_on_by_its_real_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (base, elsewhere) = (root.join("base"), root.join("elsewhere"));
+        std::fs::create_dir_all(base.join("plain")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, base.join("linked")).unwrap();
+        let mut seen = Vec::new();
+        each_named(&base.join("*"), &mut |d| {
+            seen.push(d.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, [base.clone(), elsewhere, base.join("plain")]);
+    }
+
+    /// A granted folder renamed away and replaced by a junction binds nothing, and an allow or
+    /// a revoke on it fails: the grant names the folder judged when it was given.
+    #[cfg(windows)]
+    #[test]
+    fn a_granted_folder_swapped_for_a_junction_binds_nothing() {
+        let f = fixture();
+        let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
+        let games = f.dir("data/games");
+        let other = f.dir("data/other");
+        f.store().grant("demo", &games, false, "cli").unwrap();
+        std::fs::rename(&games, f.dir("data").join("games.old")).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(plain(&games))
+            .arg(plain(&other))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let roots = f.store().runner_roots(&BTreeMap::new());
+        let named = |p: &Path| roots.iter().any(|r| path_eq(&r.path, p));
+        assert!(!named(&games) && !named(&other), "{roots:?}");
+        assert!(each_named(&games, &mut |_| Ok(())).is_err());
+    }
+
+    /// A pattern follows a link that stays in its base, or one an administrator owns, but not
+    /// one that leads out and that another account owns. Makes junctions and sets an owner, so
+    /// an elevated `--ignored` run.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "sets an owner; run elevated on a Windows box"]
+    fn a_pattern_follows_only_links_it_can_vouch_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
+        let (base, out) = (plain(&root.join("base")), plain(&root.join("out")));
+        std::fs::create_dir_all(base.join("x")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let cmd = |program: &str, args: &[&std::ffi::OsStr]| {
+            let ran = std::process::Command::new(program)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+        };
+        let junction = |name: &str, target: &Path| {
+            let link = base.join(name);
+            cmd(
+                "cmd",
+                &[
+                    "/C".as_ref(),
+                    "mklink".as_ref(),
+                    "/J".as_ref(),
+                    link.as_ref(),
+                    target.as_ref(),
+                ],
+            );
+        };
+        junction("in", &base.join("x"));
+        junction("out_admin", &out);
+        junction("out_users", &out);
+        let users = base.join("out_users");
+        cmd(
+            "icacls",
+            &[
+                users.as_ref(),
+                "/setowner".as_ref(),
+                "*S-1-5-32-545".as_ref(),
+                "/L".as_ref(),
+            ],
+        );
+        let pattern = pattern_of(&base.join("*")).expect("a pattern");
+        let named: Vec<(String, bool)> = (pattern.expand(&root.join("base")).into_iter())
+            .map(|(spelled, _, sure)| {
+                (
+                    spelled.file_name().unwrap().to_string_lossy().into_owned(),
+                    sure,
+                )
+            })
+            .collect();
+        let want = [("in", true), ("out_admin", true), ("x", true)];
+        assert_eq!(named, want.map(|(n, sure)| (n.to_string(), sure)));
     }
 
     /// A sandboxed view of the host: temp home/config/runtime so the real ones never match.
@@ -2889,6 +3449,7 @@ mod tests {
                 config_dir: root.join("config"),
                 runtime_dir: Some(root.join("runtime")),
                 tmp: root.join("tmp"),
+                shared: vec![root.join("tmp")],
             },
             _tmp: tmp,
         }
@@ -3265,6 +3826,7 @@ mod tests {
                 config_dir: (*config_dir).into(),
                 runtime_dir: Some("/run/user/1000".into()),
                 tmp: "/tmp".into(),
+                shared: Vec::new(),
             };
             let sockets = || {
                 TMP_SOCKETS
@@ -3652,6 +4214,135 @@ mod tests {
         let err = f.store().grant("demo", &ssh, false, "cli").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(f.store().grants_for("demo").is_empty());
+    }
+
+    /// A link in a folder a plugin writes, or in a shared temp folder, leads where its maker
+    /// chose: a grant through one lands nowhere, a real folder beside it is granted, and a row
+    /// whose folder became one waits for a no.
+    #[cfg(unix)]
+    #[test]
+    fn a_grant_through_a_link_in_a_written_folder_is_refused() {
+        let f = fixture();
+        let s = f.store();
+        let w = f.dir("home/ROMs");
+        s.grant("rw", &w, true, "cli").unwrap();
+        let elsewhere = f.dir("data/elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, w.join("x")).unwrap();
+        let untrusted = |e: io::Error| e.to_string().contains("(untrusted_link)");
+        assert!(untrusted(
+            s.grant("demo", &w.join("x"), false, "cli").unwrap_err()
+        ));
+        assert!(untrusted(
+            s.hand("demo", &w.join("x"), true, "config").unwrap_err()
+        ));
+        assert!(s.grants_for("demo").is_empty());
+        let z = f.dir("home/ROMs/z");
+        let granted = s.grant("demo", &z, false, "cli").unwrap();
+        assert_eq!(granted[0].path, z.to_string_lossy());
+
+        let y = f.dir("home/ROMs/y");
+        let raw = y.to_string_lossy().into_owned();
+        assert_eq!(f.request(&raw), "pending");
+        std::fs::remove_dir(&y).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &y).unwrap();
+        let allow = s.decide("demo", &raw, Decision::Allow, "console");
+        assert!(untrusted(allow.unwrap_err()));
+        assert_eq!(s.snapshot_for("demo").unwrap().pending[0].path, raw);
+        s.decide("demo", &raw, Decision::Deny, "console").unwrap();
+        assert_eq!(s.load_access().unwrap()["demo"].denied, [raw]);
+
+        let tmp = f.dir("tmp");
+        std::os::unix::fs::symlink(&elsewhere, tmp.join("l")).unwrap();
+        assert!(untrusted(
+            s.grant("demo", &tmp.join("l"), false, "cli").unwrap_err()
+        ));
+        assert_eq!(s.grants_for("demo").len(), 1);
+    }
+
+    /// A link to `..` at the end of a path leads to the folder above it. A path that steps out
+    /// of a written folder through a `..` is keyed as spelled, never by a key holding the `..`.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_dotdot_resolves_and_no_key_keeps_a_dotdot() {
+        let f = fixture();
+        let s = f.store();
+        let d = f.dir("data/p/d");
+        std::os::unix::fs::symlink("..", d.join("up")).unwrap();
+        let above = f.dir("data/p").canonicalize().unwrap();
+        assert!(matches!(s.trusted_real(&d.join("up")), Trusted::Real(r) if r == above));
+        let w = f.dir("home/ROMs");
+        s.grant("rw", &w, true, "cli").unwrap();
+        f.dir("home/ROMs/a");
+        let l = f.dir("data").join("l");
+        std::os::unix::fs::symlink(w.join("a/../b"), &l).unwrap();
+        let spelled = l.to_string_lossy().into_owned();
+        assert_eq!(s.resolve_stored(&spelled), Some(spelled.clone()));
+    }
+
+    /// On a volume that folds case, a folder below a written one, spelled in another case, is
+    /// that folder, and its grant lands on the name on disk. The written folder's own path
+    /// never folds.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_spelled_in_another_case_below_a_written_one_is_granted() {
+        let below = vec![("a".into(), "a".into())];
+        assert!(!below_as_walked(
+            Path::new("/x/roms/a"),
+            Path::new("/x/ROMs"),
+            &below
+        ));
+        let f = fixture();
+        let s = f.store();
+        let w = f.dir("home/ROMs");
+        if !folds_case(&w) {
+            return;
+        }
+        s.grant("rw", &w, true, "cli").unwrap();
+        let snes = f.dir("home/ROMs/Snes");
+        let granted = s.hand("demo", &w.join("snes"), false, "config").unwrap();
+        assert_eq!(granted[0].path, snes.to_string_lossy());
+    }
+
+    /// The Unix refusal through a junction, with the written folder spelled by its long name and
+    /// by its 8.3 name where the volume makes them. `mklink /J` needs no privilege.
+    #[cfg(windows)]
+    #[test]
+    fn a_grant_through_a_junction_in_a_written_folder_is_refused() {
+        use std::os::windows::process::CommandExt;
+        let f = fixture();
+        let s = f.store();
+        let plain = |p: &Path| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"));
+        let w = plain(&f.dir("home/ROMs Library"));
+        s.grant("rw", &w, true, "cli").unwrap();
+        let elsewhere = plain(&f.dir("data/elsewhere"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(w.join("x"))
+            .arg(&elsewhere)
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        let untrusted = |e: io::Error| e.to_string().contains("(untrusted_link)");
+        assert!(untrusted(
+            s.hand("demo", &w.join("x"), true, "config").unwrap_err()
+        ));
+        let short = std::process::Command::new("cmd")
+            .raw_arg("/C for %I in (.) do @echo %~sI")
+            .current_dir(&w)
+            .output()
+            .unwrap();
+        let short = PathBuf::from(String::from_utf8_lossy(&short.stdout).trim());
+        if short.file_name() != w.file_name() {
+            assert!(untrusted(
+                s.hand("demo", &short.join("x"), true, "config")
+                    .unwrap_err()
+            ));
+        }
+        assert!(s.grants_for("demo").is_empty());
     }
 
     #[test]
@@ -4409,6 +5100,39 @@ mod tests {
         assert_eq!(out.value[0].outcome, "refused:protected_path");
     }
 
+    /// Revoking or forgetting a granted folder that now links to another grant takes its own
+    /// grant and leaves the other. A Windows junction needs no privilege.
+    #[test]
+    fn removing_a_grant_swapped_for_a_link_to_another_leaves_the_other() {
+        let f = fixture();
+        let s = f.store();
+        let dirs = [f.dir("data/a"), f.dir("data/b"), f.dir("data/c")];
+        for d in &dirs {
+            s.grant("demo", d, false, "cli").unwrap();
+        }
+        let stored: Vec<String> = s.grants_for("demo").into_iter().map(|g| g.path).collect();
+        for at in [&dirs[0], &dirs[2]] {
+            std::fs::remove_dir(at).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&dirs[1], at).unwrap();
+            #[cfg(windows)]
+            {
+                let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+                let made = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .args([plain(at), plain(&dirs[1])])
+                    .output()
+                    .unwrap();
+                assert!(made.status.success(), "{made:?}");
+            }
+        }
+        s.revoke("demo", Path::new(&stored[0])).unwrap();
+        s.decide("demo", &stored[2], Decision::Forget, "console")
+            .unwrap();
+        let left: Vec<String> = s.grants_for("demo").into_iter().map(|g| g.path).collect();
+        assert_eq!(left, [stored[1].clone()]);
+    }
+
     #[test]
     fn revoke_validates_and_a_no_op_writes_nothing() {
         let f = fixture();
@@ -4491,6 +5215,7 @@ mod tests {
             config_dir: r"C:\ProgramData\punktfunk".into(),
             runtime_dir: None,
             tmp: r"C:\Windows\Temp".into(),
+            shared: Vec::new(),
         };
         let facts = PathFacts {
             is_dir: true,

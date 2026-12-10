@@ -9,6 +9,8 @@ use crate::log::{debug, trace};
 
 use crate::error::{e_fmt, Error, Result};
 use crate::service_info::{decode_txt, is_unicast_link_local, DnsRegistry, MyIntf, ServiceInfo};
+// punktfunk vendored patch (P4): `DNS_OTHER_TTL`.
+use crate::service_info::DNS_OTHER_TTL;
 
 use if_addrs::Interface;
 
@@ -2471,6 +2473,11 @@ impl DnsIncoming {
 
                 ttl = 1;
             }
+            // punktfunk vendored patch (P4): a response keeps a record at most 75 minutes, so
+            // every cached record expires. Known answers in a query keep their TTL.
+            if self.is_response() {
+                ttl = ttl.min(DNS_OTHER_TTL);
+            }
             let rdata_len = u16_from_be_slice(&slice[8..10]) as usize;
             self.offset += RR_HEADER_REMAIN;
             let next_offset = self.offset + rdata_len;
@@ -3966,5 +3973,27 @@ mod tests {
         assert!(is_answered_with_known_ttl(2250));
         assert!(!is_answered_with_known_ttl(2251));
         assert!(!is_answered_with_known_ttl(4500));
+    }
+
+    // punktfunk vendored patch (P4): a response's TTL parses as at most 4500 s; a query's
+    // known answer keeps its own.
+    #[test]
+    fn test_response_ttl_is_clamped() {
+        let ttl_of = |flags: u16| {
+            let mut out = DnsOutgoing::new(flags);
+            out.add_answer_record(DnsPointer::new(
+                "_svc._tcp.local.",
+                RRType::PTR,
+                CLASS_IN,
+                u32::MAX,
+                "inst._svc._tcp.local.".to_string(),
+            ));
+            let packets = out.to_packets(MAX_PKT_DEFAULT, IPV6);
+            let incoming =
+                DnsIncoming::new(packets[0].as_bytes().to_vec(), test_interface_id()).unwrap();
+            incoming.answers()[0].get_record().get_ttl()
+        };
+        assert_eq!(ttl_of(FLAGS_QR_RESPONSE), 4500);
+        assert_eq!(ttl_of(FLAGS_QR_QUERY), u32::MAX);
     }
 }

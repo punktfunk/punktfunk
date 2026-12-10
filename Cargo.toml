@@ -104,8 +104,8 @@ ndk = { path = "clients/android/native/vendor/ndk" }
 # rusty_enet 0.4.1, patched: the waiting-data cap counts all a queued command holds, and an
 # unreliable fragment can't claim more fragments than bytes. Its PROVENANCE.md lists the patch.
 rusty_enet = { path = "crates/host/vendor/rusty_enet" }
-# mdns-sd 0.22.0, patched: a daemon that neither browses nor resolves caches no unsolicited
-# record, so an advertising host's cache can't grow. Its README.punktfunk.md lists the patch.
+# mdns-sd 0.22.0, patched: a daemon caches only the records it reads, its cache and timers are
+# capped, and every cached record expires. Its README.punktfunk.md lists the patches.
 mdns-sd = { path = "crates/core/vendor/mdns-sd" }
 
 [workspace.package]

@@ -101,7 +101,7 @@ punktfunk-host ctl approve 3
 | `stats` | Mode, codec and bitrate of the live stream; frame timings and drops while a capture records. |
 | `stats record start\|stop` | Arm or stop the performance capture. `stop` writes it to disk. The console shares the one slot. |
 | `watch` | Host events as line-JSON. `--kinds pairing.pending,stream.*` filters; `--since <seq>` resumes. |
-| `console-url` | Print a `file://` link that opens the console already logged in, on Linux and macOS. Inside a Windows seat it prints the person's own link. `--open` also opens it, on macOS and Windows. |
+| `console-url` | Print a `file://` link that opens the console already logged in, on Linux and macOS. Inside a Windows seat it prints the person's own link. `--open` also opens it, on macOS and Windows. The console must first show this host's certificate; when it doesn't, nothing opens and Linux shows a notification. |
 
 In `stats`, **Target** is the encoder's bitrate; **Sent** is what left the box and exists only while
 a capture records. A still screen sends little, so read **new** fps beside **repeated** fps.
@@ -115,7 +115,7 @@ on failure, both on stdout. That envelope is stable; the human tables are not.
 | `1` | The host refused the request; the message says why. |
 | `2` | Usage error. |
 | `3` | No host reachable, or it never ran on this machine. |
-| `4` | Certificate pin mismatch — something else answers on the management port. Don't retry. |
+| `4` | Certificate pin mismatch — something else answers on the management port. Don't retry. For `console-url`: the console didn't prove it is this host's. Right after a seat starts, a retry clears it. |
 
 `watch` reconnects by itself and starts at the live tail (`--since 0` replays the host's ring). It
 adds two lines of its own: `{"kind":"ctl.resync"}` means it fell behind, so re-read `ctl status`

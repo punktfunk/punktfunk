@@ -1,7 +1,8 @@
 //! A person on their own seat host, proven by being the account it runs as. `ctl console-url`
 //! inside the seat signs a ticket with the person token only that account reads
-//! (`crate::person_token`). This host redeems it once for a session token it keeps in memory,
-//! and a call bearing that token from loopback is on the person lane ([`may_reach`]).
+//! (`crate::person_token`). The console hands it to this host through the box's seat proxy,
+//! with this host's admin token, and this host redeems it once for a session token it keeps in
+//! memory. A call bearing that token from loopback is on the person lane ([`may_reach`]).
 //!
 //! The box takes a person session's word for a profile only after that profile's seat host says
 //! the token is live and its own ([`vouched_by_seat`]). Then the session reaches `PERSON` and
@@ -328,20 +329,20 @@ fn parsed<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
 
 /// Open a person session
 ///
-/// On a seat host, from loopback: trade the one-time ticket `ctl console-url` wrote into the
-/// page it opened for a session token. The ticket is signed with this host's person token, at
-/// most 60 s old, used once, and for this host's own profile. Every other host refuses it. After
-/// ten refused tickets in a minute a refused one answers 429; a good one still opens.
+/// On a seat host, from loopback, with its admin token: trade the one-time ticket
+/// `ctl console-url` wrote into the page it opened for a session token. The console sends it
+/// through the box's seat proxy. The ticket is signed with this host's person token, at most
+/// 60 s old, used once, and for this host's own profile. Every other host refuses it. After ten
+/// refused tickets in a minute a refused one answers 429; a good one still opens.
 #[utoipa::path(
     post,
     path = "/auth/person/session",
     tag = "host",
     operation_id = "openPersonSession",
-    security(()),
     request_body = PersonTicket,
     responses(
         (status = OK, description = "A session for the person lane of this seat host", body = PersonGrant),
-        (status = UNAUTHORIZED, description = "Not a ticket this host takes, or not from loopback", body = ApiError),
+        (status = UNAUTHORIZED, description = "Not a ticket this host takes, no admin token, or not from loopback", body = ApiError),
         (status = TOO_MANY_REQUESTS, description = "Too many refused tickets in the last minute", body = ApiError),
     )
 )]

@@ -118,6 +118,19 @@ export const seatSays: { redeem: number | "grant"; token: string } = {
 	redeem: "grant",
 	token: "5".repeat(64),
 };
+
+/** The seat host's answer to a redemption, as `seatSays` sets it. */
+const redeem = () =>
+	seatSays.redeem === "grant"
+		? Response.json({
+				token: seatSays.token,
+				expires_at: Math.floor(Date.now() / 1000) + 3600,
+				profile: PROFILE,
+			})
+		: Response.json(
+				{ code: "person_ticket_refused", error: "refused" },
+				{ status: seatSays.redeem },
+			);
 /** A plugin the seat host runs, and the secret its UI server takes. */
 export const SEAT_PLUGIN = "quest";
 export const PLUGIN_SECRET = "p".repeat(32);
@@ -147,18 +160,8 @@ export const seat = Bun.serve({
 	tls: { cert, key },
 	fetch: async (req) => {
 		const call = await record(req, seatCalls);
-		if (call.path === "/api/v1/auth/person/session" && req.method === "POST") {
-			if (seatSays.redeem !== "grant")
-				return Response.json(
-					{ code: "person_ticket_refused", error: "refused" },
-					{ status: seatSays.redeem },
-				);
-			return Response.json({
-				token: seatSays.token,
-				expires_at: Math.floor(Date.now() / 1000) + 3600,
-				profile: PROFILE,
-			});
-		}
+		if (call.path === "/api/v1/auth/person/session" && req.method === "POST")
+			return redeem();
 		if (call.authorization !== `Bearer ${seatSays.token}`)
 			return Response.json(
 				{
@@ -201,14 +204,31 @@ export const seat = Bun.serve({
 });
 
 /** The profile list the box answers in place of a door's, when a test sets one. */
-export const boxSays: { profiles: unknown[] | null } = { profiles: null };
+/** `oldBox`: the box's seat proxy refuses a redemption, as a box from before it carried one. */
+export const boxSays: { profiles: unknown[] | null; oldBox: boolean } = {
+	profiles: null,
+	oldBox: false,
+};
 
-/** The box: its profile list names the seat above; every other call answers with its path. */
+/** Where the console redeems `PROFILE`'s ticket: the box's seat proxy. */
+export const REDEEM = `/api/v1/profiles/${PROFILE}/proxy/auth/person/session`;
+
+/**
+ * The box: its profile list names the seat above, its seat proxy redeems a ticket as the seat
+ * host would, and every other call answers with its path.
+ */
 export const box = Bun.serve({
 	port: 0,
 	hostname: "127.0.0.1",
 	fetch: async (req) => {
 		const call = await record(req, boxCalls);
+		if (call.path === REDEEM && req.method === "POST")
+			return boxSays.oldBox
+				? Response.json(
+						{ code: "seat_part_is_box", error: "That belongs to the host." },
+						{ status: 403 },
+					)
+				: redeem();
 		if (call.path === "/api/v1/profiles" && boxSays.profiles)
 			return Response.json(boxSays.profiles);
 		if (call.path === "/api/v1/profiles")

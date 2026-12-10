@@ -25,12 +25,14 @@ import {
 	optionalBinds,
 	type PluginManifest,
 	pastaArgv,
+	probeArgv,
 	refusedRoot,
 	resolverFile,
 	sandboxCommand,
 	sandboxEnv,
+	trueBin,
 } from "./sandbox.js";
-import { forwardUi, type UiForward } from "./ui-forward.js";
+import { forwardUi, O_CLOEXEC, O_PATH, type UiForward } from "./ui-forward.js";
 
 /**
  * Move `<state>/<id>/` up into `<state>/`: 0.39 bound the state dir one level too high, so a
@@ -152,10 +154,211 @@ export const proxyToHost = (socket: string, options: RunnerOptions): HostProxy =
 };
 
 /**
+ * A handle on the folder `real` names below `base`, the real path of a folder a plugin or
+ * another account writes. It is opened from `base`'s handle one name at a time, following no
+ * link, so a rename during the walk redirects nothing. A middle name must be a folder; the last
+ * may be a file or a FIFO, and opening it as a folder first mounts an idle automount, as bwrap's
+ * own check needs. `undefined` when a name is missing, as `-try` skips it; a link or another
+ * fault throws.
+ */
+export const openNested = ({ base, real }: { base: string; real: string }): number | undefined => {
+	const { O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+	const names = real.slice(base.length + 1).split("/");
+	let fd = fs.openSync(base, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	try {
+		for (const [i, name] of names.entries()) {
+			const at = `/proc/self/fd/${fd}/${name}`;
+			const flags = O_PATH | O_NOFOLLOW | O_CLOEXEC;
+			let next: number;
+			try {
+				next = fs.openSync(at, flags | O_DIRECTORY);
+			} catch (e) {
+				if (i < names.length - 1 || (e as NodeJS.ErrnoException).code !== "ENOTDIR") throw e;
+				next = fs.openSync(at, flags);
+			}
+			fs.closeSync(fd);
+			fd = next;
+		}
+		if (fs.fstatSync(fd).isSymbolicLink()) throw new Error(`a link took the place of ${real}`);
+		return fd;
+	} catch (e) {
+		fs.closeSync(fd);
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw e;
+	}
+};
+
+/**
+ * Placeholders on `/dev/null` until the next free descriptor is `floor` or above, so what opens
+ * next lands there. The caller closes them.
+ */
+export const holdBelow = (floor: number): number[] => {
+	const held: number[] = [];
+	try {
+		for (;;) {
+			const fd = fs.openSync("/dev/null", fs.constants.O_RDONLY | O_CLOEXEC);
+			if (fd >= floor) {
+				fs.closeSync(fd);
+				return held;
+			}
+			held.push(fd);
+		}
+	} catch (e) {
+		for (const fd of held) fs.closeSync(fd);
+		throw e;
+	}
+};
+
+/**
+ * A sandbox's stdio: stdin is the stop channel (`stopUnitChild`), fd 3 the `--add-seccomp-fd 3`
+ * pipe, a network plugin's 4 and 5 its `--info-fd` and `--block-fd`, and each handle of `fds`
+ * from 6 on, in the order `--bind-fd` names them.
+ */
+export const sandboxStdio = (
+	net: boolean,
+	fds: readonly number[] = [],
+): ("pipe" | "inherit" | "ignore" | number)[] => [
+	"pipe",
+	"inherit",
+	"pipe",
+	"pipe",
+	...(net ? (["pipe", "pipe"] as const) : fds.length > 0 ? (["ignore", "ignore"] as const) : []),
+	...fds,
+];
+
+/**
+ * Handles on the binds below a folder a plugin or another account writes ({@link openNested}),
+ * one per path, read-write if any bind of it writes: `slots` names each one's descriptor inside,
+ * `fds` the runner's in that order. Every descriptor below `6 + n` stays held until `close`, so
+ * neither a handle nor a pipe of the spawn lands on a slot. A bind that doesn't open is left
+ * out, never bound by name; a fault is logged.
+ */
+export const openNestedBinds = (
+	binds: readonly { path: string; real: string; write: boolean; base?: string }[],
+	id: string,
+	log: LogSink,
+): { slots: Map<string, { slot: number; write: boolean }>; fds: number[]; close: () => void } => {
+	const nested = new Map<string, { real: string; base: string; write: boolean }>();
+	for (const { path: p, real, base, write } of binds) {
+		if (base) nested.set(p, { real, base, write: write || (nested.get(p)?.write ?? false) });
+	}
+	const slots = new Map<string, { slot: number; write: boolean }>();
+	const fds: number[] = [];
+	const floor = 6 + nested.size;
+	const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+	let held: number[];
+	try {
+		held = nested.size > 0 ? holdBelow(floor) : [];
+	} catch (e) {
+		log(`[runner] ${id}: not sharing the folders below a written folder — ${why(e)}`, "warn");
+		return { slots, fds, close: () => {} };
+	}
+	for (const [p, bind] of nested) {
+		try {
+			const fd = openNested(bind);
+			if (fd === undefined) continue;
+			if (fd < floor) {
+				fs.closeSync(fd);
+				throw new Error(`its handle landed on descriptor ${fd}, below ${floor}`);
+			}
+			slots.set(p, { slot: 6 + fds.length, write: bind.write });
+			fds.push(fd);
+		} catch (e) {
+			log(`[runner] ${id}: not sharing ${p} — ${why(e)}`, "warn");
+		}
+	}
+	return { slots, fds, close: () => [...held, ...fds].forEach((fd) => fs.closeSync(fd)) };
+};
+
+/** Which sandboxes bind a folder inside a plugin's write grant or `/tmp` by handle. */
+export interface BindByFd {
+	plain: boolean;
+	network: boolean;
+}
+
+/**
+ * One trial of the handle route, as a plugin's sandbox would take it: bwrap binds the home from
+ * a handle at fd 6, through `spawn`, {@link sandboxStdio} and {@link sandboxEnv}, and through
+ * `unshare` for a network plugin. Resolves once `true` ran inside; rejects with why not.
+ */
+export const bindFdTrial = (
+	network: boolean,
+	signal: AbortSignal,
+	find: (cmd: string) => string | undefined = onPath,
+): Promise<void> =>
+	new Promise((done, fail) => {
+		const unshare = network ? find("unshare") : undefined;
+		if (network && !unshare) throw new Error("unshare from util-linux is not on PATH");
+		const bin = trueBin();
+		const argv = [...probeArgv(bin), "--ro-bind-fd", "6", "/run/fd-trial"];
+		const [cmd, args] = sandboxCommand({ network }, argv, unshare);
+		const held = holdBelow(7);
+		let fd: number | undefined;
+		let child: ChildProcess;
+		try {
+			fd = fs.openSync(os.homedir(), O_PATH | fs.constants.O_DIRECTORY | O_CLOEXEC);
+			if (fd < 7) throw new Error(`the home's handle landed on descriptor ${fd}`);
+			child = spawn(cmd, [...args, bin], {
+				env: sandboxEnv(os.homedir()),
+				stdio: sandboxStdio(network, [fd]),
+				signal,
+			});
+		} finally {
+			for (const h of fd === undefined ? held : [...held, fd]) fs.closeSync(h);
+		}
+		const lastLines = tailStderr(child);
+		(child.stdio[3] as Writable | null)?.on("error", () => {}).end();
+		child.on("error", fail);
+		child.on("exit", (code, sig) => {
+			const last = lastLines();
+			if (code === 0) done();
+			else fail(new Error(`bwrap exited ${sig ? `on ${sig}` : `with ${code}`}${last ? `: ${last}` : ""}`));
+		});
+	});
+
+/**
+ * Which routes bind a folder inside a plugin's write grant or `/tmp` by handle on this box: one
+ * {@link bindFdTrial} per route, both at once, at runner start. bwrap before 0.10 has no
+ * `--ro-bind-fd`. A trial that fails, throws or has no answer in `ms` keeps its route on names.
+ * Each route's answer is one journal line: a warning only when a bwrap that has the option
+ * still fails. Never rejects.
+ */
+export const probeBindFd = async (
+	log: LogSink,
+	trial: (network: boolean, signal: AbortSignal) => Promise<void> = bindFdTrial,
+	ms = 10_000,
+): Promise<BindByFd> => {
+	const one = async (network: boolean): Promise<boolean> => {
+		const who = network ? "a network plugin" : "a plugin";
+		const stop = new AbortController();
+		const timer = setTimeout(() => stop.abort(), ms);
+		const late = new Promise<never>((_, fail) =>
+			stop.signal.addEventListener("abort", () => fail(new Error(`no answer in ${ms} ms`))),
+		);
+		try {
+			await Promise.race([trial(network, stop.signal), late]);
+			log(`[runner] ${who} gets a folder inside a write grant or /tmp by handle`);
+			return true;
+		} catch (e) {
+			const why = e instanceof Error ? e.message : String(e);
+			// bwrap before 0.10 refuses the option itself: names are this box's normal.
+			const old = why.includes("Unknown option --ro-bind-fd");
+			log(`[runner] ${who} gets a folder inside a write grant or /tmp by name — ${why}`, old ? "info" : "warn");
+			return false;
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+	const [plain, network] = await Promise.all([one(false), one(true)]);
+	return { plain, network };
+};
+
+/**
  * Run one plugin in its own sandbox: a child process under `bwrap`, re-executing this runner in
  * `--run-unit` mode so the plugin's code never shares an address space — or a token — with
  * another's. A network plugin also needs `unshare` and pasta, which `find` looks up; without
- * either it does not start.
+ * either it does not start. Where `options.bindByFd` says so for its route, a folder inside a
+ * write grant or `/tmp` binds by handle ({@link openNestedBinds}).
  *
  * Resolves when the child exits; a non-zero exit fails the effect, which is what makes the
  * supervisor restart it with the same backoff an in-process failure gets.
@@ -245,33 +448,42 @@ export const runSandboxed = (
 				return;
 			}
 		}
-		const [cmd, args] = sandboxCommand(
-			manifest,
-			bwrapArgv(
+		// Where the trial at runner start took this route, a folder inside a write grant or /tmp
+		// binds by handle, held open until the spawn has its copies.
+		const byFd = options.bindByFd?.[manifest.network ? "network" : "plain"]
+			? openNestedBinds(optionalBinds(manifest, { home, configDir: config }, grants), id, log)
+			: undefined;
+		let child: ChildProcess;
+		try {
+			const [cmd, args] = sandboxCommand(
 				manifest,
-				{
-					stateDir,
-					tokenFile,
-					socket,
-					pluginsDir: options.pluginsDir ?? path.join(config, "plugins"),
-					bun: process.execPath,
-					runner: runnerEntry(),
-					home,
-					configDir: config,
-					homeLink: homeLink(),
-					...(ui ? { ui } : {}),
-					...(net ? { resolvConf: path.join(net, "resolv.conf") } : {}),
-				},
-				grants,
-			),
-			tools?.unshare,
-		);
-		const child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit), "--stop-on-eof"], {
-			env: sandboxEnv(os.homedir()),
-			// stdin is the stop channel (`stopUnitChild`). fd 3 is `--add-seccomp-fd 3`; a network
-			// plugin's 4 and 5 are `--info-fd` and `--block-fd`.
-			stdio: ["pipe", "inherit", "pipe", "pipe", ...(net ? (["pipe", "pipe"] as const) : [])],
-		});
+				bwrapArgv(
+					manifest,
+					{
+						stateDir,
+						tokenFile,
+						socket,
+						pluginsDir: options.pluginsDir ?? path.join(config, "plugins"),
+						bun: process.execPath,
+						runner: runnerEntry(),
+						home,
+						configDir: config,
+						homeLink: homeLink(),
+						...(ui ? { ui } : {}),
+						...(net ? { resolvConf: path.join(net, "resolv.conf") } : {}),
+					},
+					grants,
+					byFd?.slots,
+				),
+				tools?.unshare,
+			);
+			child = spawn(cmd, [...args, process.execPath, ...unitArgv(unit), "--stop-on-eof"], {
+				env: sandboxEnv(os.homedir()),
+				stdio: sandboxStdio(net !== undefined, byFd?.fds),
+			});
+		} finally {
+			byFd?.close();
+		}
 		// stderr still reaches the journal; its tail also names why the sandbox exited, since
 		// bwrap's own errors come before the plugin can ship a log line.
 		const lastLines = tailStderr(child);
