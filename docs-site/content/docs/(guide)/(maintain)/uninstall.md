@@ -24,8 +24,9 @@ The [guided installer](/docs/install#guided-install-preview) does steps 1 and 2 
 pacman and the Bazzite sysext: `sh install.sh --uninstall` (fetch it with
 `curl -fsSLO https://punktfunk.unom.io/install.sh`). It asks whether to delete Punktfunk's data
 too; `--delete-data` answers yes in a script. That removes the seat profiles with the accounts
-made for them, and the folders and files of step 3. The groups, lingering and the firewall ports
-stay.
+made for them, Punktfunk's folders in your home (config, data, state and cache) and under
+`/var/lib`, the unit drop-ins and the tray's autostart entry. A folder with a drive mounted
+inside it stays. The groups, lingering and the firewall ports stay too.
 
 With [Reachable without logging in](/docs/profiles#on-linux) or seat profiles set up, open
 **Profiles** in the console before step 1: turn **Reachable without logging in** off and remove the
