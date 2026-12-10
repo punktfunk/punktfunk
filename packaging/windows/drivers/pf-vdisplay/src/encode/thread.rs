@@ -4,8 +4,7 @@
 //! joined without a bound.
 //!
 //! PyroWave's private Vulkan instance goes through the box's implicit layers unless
-//! [`disable_implicit_vulkan_layers`] ran first: overlays hang in session 0, where there is no
-//! desktop to hook.
+//! [`disable_implicit_vulkan_layers`] ran first, in `driver_entry`.
 
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,9 +238,8 @@ fn run(stop: HANDLE, ctx: ThreadCtx, live: Arc<AtomicBool>) {
     }
 }
 
-/// Implicit Vulkan layers (overlays, our pf-vkhdr-layer) hang in session 0, and the encoder's
-/// private instance wants none of them. The loader-wide knob needs a 1.3.234+ loader; each
-/// manifest's own `disable_environment` works on any.
+/// Puts [`wire::VULKAN_LAYER_SWITCHES`] in this process's environment, keeping implicit Vulkan
+/// layers out of PyroWave's private instance.
 ///
 /// Call from `driver_entry`, before the first encoder opens: the loader reads these when it
 /// creates an instance. WUDFHost is our own process (`ProcessSharingDisabled`), so the variables
@@ -253,15 +251,7 @@ pub fn disable_implicit_vulkan_layers() {
         // sits behind the OS's own lock, so the framework threads WUDFHost already runs cannot
         // race the write.
         unsafe {
-            for (k, v) in [
-                ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
-                ("DISABLE_RTSS_LAYER", "1"),
-                ("DISABLE_PF_VKHDR", "1"),
-                ("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1"),
-                ("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1"),
-                ("EOS_OVERLAY_DISABLE_VULKAN_WIN64", "1"),
-                ("DISABLE_GALAXY_OVERLAY", "1"),
-            ] {
+            for (k, v) in wire::VULKAN_LAYER_SWITCHES {
                 std::env::set_var(k, v);
             }
         }

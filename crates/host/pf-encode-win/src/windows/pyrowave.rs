@@ -683,6 +683,7 @@ mod tests {
         DXGI_FORMAT, DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R8G8_UNORM,
         DXGI_FORMAT_R8_UNORM, DXGI_SAMPLE_DESC,
     };
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
     /// Shareable plane texture (`bpp` bytes/texel) filled with `bytes` via staging.
     /// Same SHARED|SHARED_NTHANDLE + RENDER_TARGET flags as the capturer out-ring.
@@ -744,6 +745,7 @@ mod tests {
 
     /// Zero-copy smoke: solid Y≠Cb≠Cr in separate shareable planes → encode →
     /// decode. Distinct fills so a plane swap cannot hide. Returns plane means.
+    /// PyroWave opens on the D3D11 device's GPU by its PCI ids, as the host does.
     ///
     /// # Safety
     /// Real D3D11 + Vulkan 1.3 GPU; all COM/FFI handles are locally owned.
@@ -764,6 +766,17 @@ mod tests {
         .expect("D3D11CreateDevice");
         let device = device.unwrap();
         let context = context.unwrap();
+        let adapter = device
+            .cast::<IDXGIDevice>()
+            .expect("IDXGIDevice")
+            .GetAdapter()
+            .expect("GetAdapter")
+            .GetDesc()
+            .expect("adapter GetDesc");
+        eprintln!(
+            "{w}x{h} on GPU {:04x}:{:04x}",
+            adapter.VendorId, adapter.DeviceId
+        );
 
         // 16-bit fills are v8 * 257 (0xVV,0xVV LE); UNORM equals v8/255 exactly,
         // so 8-bit decode means stay 100/180/60 in every mode.
@@ -829,8 +842,8 @@ mod tests {
             },
             if hdr { 10 } else { 8 },
             hdr,
-            0,
-            0,
+            adapter.VendorId,
+            adapter.DeviceId,
         )
         .expect("PyroWaveEncoder::open");
         let frame = CapturedFrame {

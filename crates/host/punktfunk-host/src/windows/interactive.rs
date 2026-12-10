@@ -550,7 +550,9 @@ fn launch(
 /// the target session's `user_block` (`CreateEnvironmentBlock`) with this
 /// process's `PUNKTFUNK_*` and `RUST_LOG` overlaid, so the child inherits
 /// host settings rather than the target shell's, then `extra` (a hook's
-/// `PF_*` event). Shared with [`crate::service`]. `strip_secrets` drops
+/// `PF_*` event, the capture worker's Vulkan layer switches). An `extra` entry
+/// replaces a user variable of the same name, compared without case as Windows
+/// does. Shared with [`crate::service`]. `strip_secrets` drops
 /// `*TOKEN*`/`*PASSWORD*` keys: a session-user child (game, hook, tray) must
 /// not receive the admin token an operator set through host.env.
 ///
@@ -595,6 +597,11 @@ pub(crate) unsafe fn merged_env_block(
         }
         entries.push(format!("{k}={v}"));
     }
+    // Windows reads the first entry of a name, so a same-named user entry would win over `extra`.
+    entries.retain(|e| {
+        let k = e.split('=').next().unwrap_or("");
+        !extra.iter().any(|(x, _)| x.eq_ignore_ascii_case(k))
+    });
     entries.extend(extra.iter().map(|(k, v)| format!("{k}={v}")));
     let mut block: Vec<u16> = Vec::new();
     for e in entries {
@@ -628,6 +635,29 @@ mod tests {
             entries.last().map(String::as_str),
             Some("PF_EVENT_KIND=stream.started")
         );
+    }
+
+    /// A same-named user variable, in any case, gives way to `extra`; the rest of the user's
+    /// block stays.
+    #[test]
+    fn an_extra_entry_replaces_the_user_s_variable_of_that_name() {
+        let user: Vec<u16> = "disable_rtss_layer=0\0Path=C:\\Windows\0\0"
+            .encode_utf16()
+            .collect();
+        let extra = [("DISABLE_RTSS_LAYER".to_string(), "1".to_string())];
+        // SAFETY: `user` is a double-NUL-terminated UTF-16 block alive for the call.
+        let block = unsafe { merged_env_block(user.as_ptr(), true, &extra) };
+        let entries: Vec<String> = block
+            .split(|&u| u == 0)
+            .filter(|e| !e.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        let rtss: Vec<&String> = entries
+            .iter()
+            .filter(|e| e.to_ascii_uppercase().starts_with("DISABLE_RTSS_LAYER="))
+            .collect();
+        assert_eq!(rtss, ["DISABLE_RTSS_LAYER=1"]);
+        assert!(entries.iter().any(|e| e == "Path=C:\\Windows"));
     }
 
     #[test]

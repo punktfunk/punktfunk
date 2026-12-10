@@ -67,11 +67,16 @@ fn keep(end: &OwnedHandle) -> Result<()> {
 }
 
 /// Start a capture worker as the signed-in user of this process's session. Fails when nobody
-/// is signed in: there is then no desktop a worker could capture.
+/// is signed in: there is then no desktop a worker could capture. The worker's environment
+/// carries [`pf_driver_proto::encode::VULKAN_LAYER_SWITCHES`], for its PyroWave encoder.
 pub(crate) fn spawn() -> Result<pf_capture::WorkerProcess> {
     let exe = worker_exe()?;
     let primary = super::interactive::session_user_token()?;
-    let env = super::interactive::user_env_block(&primary, &[]);
+    let layers: Vec<(String, String)> = pf_driver_proto::encode::VULKAN_LAYER_SWITCHES
+        .iter()
+        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let env = super::interactive::user_env_block(&primary, &layers);
 
     // (child reads, host writes), (host reads, child writes), (host reads, child's stderr).
     let (requests_child, requests) = pipe()?;
