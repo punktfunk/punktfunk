@@ -460,9 +460,9 @@ struct Slot {
     route: PadRoute,
     /// Host-believed contacts `(surface, finger)`; lifted on close. 0 = legacy pad, 1/2 = Steam.
     held_touches: std::collections::HashSet<(u8, u8)>,
-    /// Per Steam surface (0 = left, 1 = right): last wire coords + finger-down. Clicks have no
-    /// position, so the click forward reuses the live contact.
-    surface_last: [(i16, i16, bool); 2],
+    /// Per Steam surface (0 = left, 1 = right): last wire coords, finger-down and pressure.
+    /// Clicks carry no position or pressure, so the click forward reuses the live contact.
+    surface_last: [(i16, i16, bool, u16); 2],
     /// Held Steam-pad clicks: motion frames would otherwise clear the bit host-side.
     held_clicks: [bool; 2],
     last_accel: [i16; 3],
@@ -513,7 +513,7 @@ impl Slot {
             last_axis: [i32::MIN; 6],
             route,
             held_touches: std::collections::HashSet::new(),
-            surface_last: [(0, 0, false); 2],
+            surface_last: [(0, 0, false, 0); 2],
             held_clicks: [false; 2],
             last_accel: [0; 3],
             sent_motion: false,
@@ -1096,7 +1096,7 @@ impl Worker {
         }
         for i in 0..2usize {
             if std::mem::take(&mut slot.held_clicks[i]) {
-                let (x, y, _) = slot.surface_last[i];
+                let (x, y, ..) = slot.surface_last[i];
                 let _ = c.send_rich_input(RichInput::TouchpadEx {
                     pad,
                     surface: (i as u8) + 1,
@@ -1109,7 +1109,7 @@ impl Worker {
                 });
             }
         }
-        slot.surface_last = [(0, 0, false); 2];
+        slot.surface_last = [(0, 0, false, 0); 2];
         for (surface, finger) in slot.held_touches.drain() {
             let rich = if surface == 0 {
                 RichInput::Touchpad {
@@ -1219,6 +1219,9 @@ impl Worker {
     }
 
     /// Steam pads: `TouchpadEx` (SDL 0 = left → surface 1, signed). DualSense: legacy unsigned.
+    /// SDL divides a Steam pad's raw force by 32768; the wire carries the raw value, from which
+    /// the host's Steam makes the pad click.
+    #[allow(clippy::too_many_arguments)]
     fn forward_touch(
         c: &NativeClient,
         slot: &mut Slot,
@@ -1226,6 +1229,7 @@ impl Worker {
         finger: u8,
         x: f32,
         y: f32,
+        pressure: f32,
         active: bool,
     ) {
         let pad = slot.index;
@@ -1238,7 +1242,8 @@ impl Worker {
                 (cy * 65535.0 - 32768.0) as i16,
             );
             let i = (surface - 1).min(1) as usize;
-            slot.surface_last[i] = (wx, wy, active);
+            let wp = (pressure.clamp(0.0, 1.0) * 32768.0) as u16;
+            slot.surface_last[i] = (wx, wy, active, wp);
             RichInput::TouchpadEx {
                 pad,
                 surface,
@@ -1248,7 +1253,7 @@ impl Worker {
                 click: slot.held_clicks[i],
                 x: wx,
                 y: wy,
-                pressure: 0,
+                pressure: wp,
             }
         } else {
             RichInput::Touchpad {
@@ -1282,12 +1287,12 @@ impl Worker {
         }
     }
 
-    /// Clicks carry no position — reuse the live contact. `touch` stays asserted while
-    /// down even if the touch event has not arrived yet.
+    /// Clicks carry no position or pressure — reuse the live contact. `touch` stays asserted
+    /// while down even if the touch event has not arrived yet.
     fn forward_click(c: &NativeClient, slot: &mut Slot, surface: u8, down: bool) {
         let i = (surface - 1).min(1) as usize;
         slot.held_clicks[i] = down;
-        let (x, y, touching) = slot.surface_last[i];
+        let (x, y, touching, pressure) = slot.surface_last[i];
         let _ = c.send_rich_input(RichInput::TouchpadEx {
             pad: slot.index,
             surface,
@@ -1296,7 +1301,7 @@ impl Worker {
             click: down,
             x,
             y,
-            pressure: 0,
+            pressure,
         });
     }
 
@@ -1672,6 +1677,7 @@ impl Worker {
                 finger,
                 x,
                 y,
+                pressure,
                 ..
             }
             | Event::GamepadTouchpadMotion {
@@ -1679,15 +1685,20 @@ impl Worker {
                 finger,
                 x,
                 y,
+                pressure,
                 ..
-            } => Self::forward_touch(c, slot, touchpad as u32, finger as u8, x, y, true),
-            Event::GamepadTouchpadUp {
+            }
+            | Event::GamepadTouchpadUp {
                 touchpad,
                 finger,
                 x,
                 y,
+                pressure,
                 ..
-            } => Self::forward_touch(c, slot, touchpad as u32, finger as u8, x, y, false),
+            } => {
+                let down = !matches!(event, Event::GamepadTouchpadUp { .. });
+                Self::forward_touch(c, slot, touchpad as u32, finger as u8, x, y, pressure, down)
+            }
             Event::GamepadSensorUpdated { sensor, data, .. } => {
                 Self::forward_motion(c, slot, sensor, data)
             }

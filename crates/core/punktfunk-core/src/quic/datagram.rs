@@ -364,7 +364,8 @@ pub enum RichInput {
     /// `surface`: 0 DualSense/single, 1 Steam left, 2 Steam right.
     /// `x`/`y` are signed (centred at 0), SCREEN (+x right, +y down). Device-raw
     /// quirks (Deck +y up) are the host applier's job — the wire is screen-y.
-    /// `pressure` is 0 if the surface has no force sensor.
+    /// `pressure` is the pad's raw force reading in its own report units, 0 if the surface has
+    /// no force sensor.
     TouchpadEx {
         pad: u8,
         surface: u8,
