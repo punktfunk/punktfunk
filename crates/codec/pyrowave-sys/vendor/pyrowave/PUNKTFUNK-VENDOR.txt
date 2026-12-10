@@ -83,6 +83,10 @@ number is never reused.
   0019-decoder-copied-payload-cap.patch — push_packet refuses a copied block
     that would take one sequence's payload past twice the client's ring slot
     for the decoder's geometry plus 1 MiB (au_capacity in pf-client-video).
+  0020-log-to-caller.patch — pyrowave_set_log_callback hands every line
+    PyroWave and Granite log to the caller. create_device_by_compat logs the
+    step behind each NO_VULKAN, and Granite the VkResult of a failed instance
+    or device creation.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel

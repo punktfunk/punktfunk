@@ -32,7 +32,7 @@ use super::vk_util::{
 };
 use crate::cpu_ingest::{CpuIngest, Target};
 use crate::env_knobs::Knobs;
-use crate::pyrowave_ffi::{packetize_to, pw_check, Packets};
+use crate::pyrowave_ffi::{forward_log, packetize_to, pw_check, Packets};
 use crate::pyrowave_open::{
     plan_open, DeviceFacts, DeviceStep, Features, OpenStep, Plane, PlaneFormat, Priority, Shader,
     EXT_FOREIGN, PROBED, SLOTS,
@@ -889,6 +889,7 @@ impl PyroWaveEncoder {
                 if chroma444 { "4:4:4" } else { "4:2:0" }
             );
         }
+        forward_log();
         // SAFETY: `open_inner` only issues Vulkan/pyrowave calls whose preconditions it
         // establishes (valid instance/device, create-infos `DeviceHold` keeps alive);
         // all handles are freshly created and owned by the result.

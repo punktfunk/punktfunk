@@ -827,8 +827,16 @@ bool Context::create_instance(const char * const *instance_ext, uint32_t instanc
 			if (instance == VK_NULL_HANDLE)
 				return false;
 		}
-		else if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS)
-			return false;
+		else
+		{
+			// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch): the result is logged.
+			VkResult created = vkCreateInstance(&info, nullptr, &instance);
+			if (created != VK_SUCCESS)
+			{
+				LOGE("vkCreateInstance returned %d.\n", int(created));
+				return false;
+			}
+		}
 
 		// If we have a pre-existing instance, we can only assume Vulkan 1.1 in legacy interface.
 		ext.instance_api_core_version = app_info.apiVersion;
@@ -2475,6 +2483,8 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 
 			if (vr != VK_SUCCESS)
 			{
+				// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch): the result is logged.
+				LOGE("vkCreateDevice returned %d.\n", int(vr));
 				device = VK_NULL_HANDLE;
 				return false;
 			}

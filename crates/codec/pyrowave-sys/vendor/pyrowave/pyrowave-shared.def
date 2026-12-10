@@ -2,6 +2,7 @@ LIBRARY libpyrowave-shared-1.dll
 
 EXPORTS
 	pyrowave_get_api_version
+	pyrowave_set_log_callback
 	pyrowave_create_default_device
 	pyrowave_device_get_global_priority
 	pyrowave_create_device_by_compat
