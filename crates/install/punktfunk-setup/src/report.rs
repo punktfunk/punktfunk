@@ -109,13 +109,16 @@ fn bind_label(choices: &Choices) -> String {
     }
 }
 
-/// What `--uninstall` deliberately left behind, so a reinstall picks it up.
-pub fn uninstall_outro(ui: &dyn Reporter) {
+/// What `--uninstall` left behind: everything a reinstall picks up, or with `deleted` only
+/// what the system holds.
+pub fn uninstall_outro(ui: &dyn Reporter, deleted: bool) {
     ui.blank();
-    for line in columns::wrap(
-        t::setup_uninstall_outro(),
-        OUTRO_COLUMNS - measure_text_width(INDENT),
-    ) {
+    let outro = if deleted {
+        t::setup_uninstall_outro_all()
+    } else {
+        t::setup_uninstall_outro()
+    };
+    for line in columns::wrap(outro, OUTRO_COLUMNS - measure_text_width(INDENT)) {
         ui.line(&format!("{INDENT}{line}"));
     }
     ui.line(&format!(

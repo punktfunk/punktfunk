@@ -11,12 +11,15 @@ Uninstall **Punktfunk Host** from **Settings → Apps → Installed apps**, or r
 `winget uninstall unom.PunktfunkHost`. Both remove the service, the drivers, the scheduled tasks and
 the firewall rules ([full list](/docs/windows-host#uninstalling)). Left behind on purpose:
 
-- **`%ProgramData%\punktfunk`**, your config and pairings:
+- **`%ProgramData%\punktfunk`**, your config and pairings. Tick **Delete all data** in the
+  uninstaller to remove it too, or run afterwards:
   `Remove-Item -Recurse -Force "$env:ProgramData\punktfunk"`.
 - **The winget source**, if you added it: `winget source remove -n punktfunk` (admin PowerShell).
-- **Seat accounts**, `pf_seat1` to `pf_seat4`, if you used [seats](/docs/windows-seats). Remove
-  their profiles under **Profiles** before you uninstall, or delete the accounts in **Computer
-  Management** → **Local Users and Groups** afterwards.
+- **Seat accounts**, `pf_seat1` to `pf_seat4`, if you used [seats](/docs/windows-seats).
+  **Delete all data** deletes them too, with the games and saves in them. Otherwise remove their
+  profiles under **Profiles** before you uninstall, or delete the accounts in **Computer
+  Management** → **Local Users and Groups** afterwards. A Windows account of your own that a
+  profile used always stays.
 - **VB-CABLE**, if an older Punktfunk installed it. Other apps may use it; remove it with its own
   uninstaller (**VB-Audio Virtual Cable** in Installed apps).
 - **The old unom certificate**, if you imported it by hand for release 0.28.1 or earlier. Current

@@ -52,6 +52,6 @@ mod wts;
 pub use accounts::{seats_group_sid, SEATS_GROUP};
 #[cfg(windows)]
 pub use backend::{
-    account_profile, account_sid_profile, seats_enabled, server_edition, session_wrapper, turn_off,
-    WindowsBackend,
+    account_profile, account_sid_profile, delete_made_accounts, seats_enabled, server_edition,
+    session_wrapper, turn_off, WindowsBackend,
 };

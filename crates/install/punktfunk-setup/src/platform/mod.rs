@@ -704,9 +704,110 @@ impl PkgBackend for Flatpak {
 const UNIT_TEARDOWN: &str =
     "systemctl --user disable --now punktfunk-host punktfunk-web punktfunk-scripting 2>/dev/null || true";
 
+/// Deletes every seat but the owner's through the seat supervisor, before the packages take
+/// the supervisor away. Its `delete` removes an account it made and only lets go of a person's.
+/// A seat's line of `list` carries ` native=`; a controller's line does not.
+pub const SEATS_TEARDOWN: &str = "if command -v punktfunk-seats >/dev/null 2>&1; then \
+    sudo punktfunk-seats list | awk '/ native=/ && / owner=false /{print $1}' | \
+    while read -r id; do sudo punktfunk-seats delete \"$id\" </dev/null || true; done; fi";
+
+/// Deletes what a reinstall would pick up: the folders of the host and the client, the unit
+/// drop-ins, the tray's autostart entry and a flatpak client's data. Each path is the default
+/// one. `PUNKTFUNK_CONFIG_DIR` is not read: a folder someone pointed it at is theirs.
+pub const DATA_TEARDOWN: &str = "c=\"${XDG_CONFIG_HOME:-$HOME/.config}\"; rm -rf \
+    \"$c/punktfunk\" \"$c\"/systemd/user/punktfunk-*.service.d \
+    \"$c/autostart/io.unom.punktfunk.tray.desktop\" \
+    \"${XDG_DATA_HOME:-$HOME/.local/share}/punktfunk\" \
+    \"${XDG_STATE_HOME:-$HOME/.local/state}/punktfunk\" \
+    \"${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk\" \
+    \"$HOME/.var/app/io.unom.punktfunk\" \"$HOME/.var/app/io.unom.Punktfunk\"";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `script` under `sh` with `bin` first on the path, `home` as its home and no other
+    /// variable, so no path of the box running the test is named.
+    #[cfg(unix)]
+    #[allow(clippy::disallowed_methods)]
+    fn sh(script: &str, home: &std::path::Path, bin: &std::path::Path) {
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let status = std::process::Command::new("sh")
+            .args(["-c", script])
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    fn stub(bin: &std::path::Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The owner's seat and a controller's line are not seats to delete.
+    #[cfg(unix)]
+    #[test]
+    fn the_seat_teardown_deletes_every_seat_but_the_owners() {
+        let tmp = tempfile::tempdir().unwrap();
+        stub(tmp.path(), "sudo", "exec \"$@\"");
+        stub(
+            tmp.path(),
+            "punktfunk-seats",
+            r#"case "$1" in
+list)
+  echo 'kid Stopped pf-seat-1 native=9779 mgmt=9783 owner=false "Kid" '
+  echo 'me Running enrico native=9780 mgmt=9784 owner=true "Me" '
+  echo 'guest Failed anna native=9781 mgmt=9785 owner=false "Guest" no session'
+  echo 'usb-1-2 owner=false Controller' ;;
+delete) echo "$2" >> "$HOME/deleted" ;;
+esac"#,
+        );
+        sh(SEATS_TEARDOWN, tmp.path(), tmp.path());
+        let deleted = std::fs::read_to_string(tmp.path().join("deleted")).unwrap();
+        assert_eq!(deleted, "kid\nguest\n");
+    }
+
+    /// Only folders named for Punktfunk go, under the default paths and no others.
+    #[cfg(unix)]
+    #[test]
+    fn the_data_teardown_deletes_only_punktfunk_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let gone = [
+            ".config/punktfunk/identity",
+            ".config/systemd/user/punktfunk-host.service.d/override.conf",
+            ".config/autostart/io.unom.punktfunk.tray.desktop",
+            ".local/share/punktfunk/steam",
+            ".local/state/punktfunk/audio",
+            ".cache/punktfunk/library",
+            &format!(".var/app/{FLATPAK_APP}/config"),
+            &format!(".var/app/{LEGACY_FLATPAK_APP}/config"),
+        ];
+        let kept = [
+            ".config/other/file",
+            ".config/systemd/user/other.service.d/override.conf",
+            ".config/autostart/other.desktop",
+            ".local/share/other/file",
+        ];
+        for file in gone.iter().chain(&kept) {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        sh(DATA_TEARDOWN, home, home);
+        for file in gone {
+            assert!(!home.join(file).exists(), "{file} stayed");
+        }
+        for file in kept {
+            assert!(home.join(file).exists(), "{file} went");
+        }
+    }
 
     // Fail the build here, not at install time on a box.
     #[test]

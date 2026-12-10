@@ -124,6 +124,8 @@ pub enum Msg {
     Continue(WizStep),
     Back(WizStep),
     Uninstall,
+    /// Welcome's "Delete all data" box, read by the uninstall alone.
+    DeleteData(bool),
     Reconfigure,
     Toggle(Field, bool),
     TriState(Field, Option<usize>),
@@ -267,6 +269,7 @@ impl Component for Wizard {
                 self.uninstall = true;
                 self.advance(WizStep::Welcome, cx);
             }
+            Msg::DeleteData(on) => self.screen.set_delete_data(on),
             Msg::Reconfigure => {
                 self.custom = true;
                 self.advance(WizStep::Welcome, cx);

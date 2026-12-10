@@ -13,15 +13,19 @@ Remove Punktfunk the way you installed it, then clear what stays behind if you w
 - Plugins, on any host: [Plugins and the script runner](#plugins-and-the-script-runner), before
   you remove the host.
 
-Removal never deletes the config directory: `~/.config/punktfunk` on Linux, `%ProgramData%\punktfunk`
-for the Windows host. It holds the host's identity, paired devices, console password, `host.env`,
-library, logs and [plugins](/docs/plugins), so a reinstall picks up where you left off.
+Removal keeps the config directory unless you ask it to delete the data: `~/.config/punktfunk` on
+Linux, `%ProgramData%\punktfunk` for the Windows host. It holds the host's identity, paired
+devices, console password, `host.env`, library, logs and [plugins](/docs/plugins), so a reinstall
+picks up where you left off.
 
 ## Linux hosts
 
 The [guided installer](/docs/install#guided-install-preview) does steps 1 and 2 for apt, dnf,
 pacman and the Bazzite sysext: `sh install.sh --uninstall` (fetch it with
-`curl -fsSLO https://punktfunk.unom.io/install.sh`).
+`curl -fsSLO https://punktfunk.unom.io/install.sh`). It asks whether to delete Punktfunk's data
+too; `--delete-data` answers yes in a script. That removes the seat profiles with the accounts
+made for them, and the folders and files of step 3. The groups, lingering and the firewall ports
+stay.
 
 With [Reachable without logging in](/docs/profiles#on-linux) or seat profiles set up, open
 **Profiles** in the console before step 1: turn **Reachable without logging in** off and remove the

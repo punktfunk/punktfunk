@@ -57,6 +57,8 @@ usage: punktfunk-setup [options]
   --no-start            install and configure, but don't enable the services
   -v, --verbose         echo every command instead of collapsing to a progress line
   --uninstall           stop the services and remove the packages + repo (config stays)
+  --delete-data         with --uninstall: also delete the config and data folders, and the
+                        accounts made for seat profiles
   --dry-run             print every command it would run, change nothing
   --facts FILE          load a box description instead of probing this one
   --demo PRESET         walk the whole flow against a canned box, changing nothing
@@ -182,6 +184,7 @@ fn parse(args: Vec<String>, env: &Env) -> Result<Cli, (u8, String)> {
             }
             "--no-start" => cli.pins.no_start = true,
             "--uninstall" => cli.pins.action = Action::Uninstall,
+            "--delete-data" => cli.pins.delete_data = true,
             "--dry-run" => cli.dry = true,
             "-v" | "--verbose" => cli.verbose = true,
             "--facts" => cli.facts_file = value().map(PathBuf::from),
@@ -331,7 +334,7 @@ fn run() -> Result<(), ExitCode> {
     }
 
     if choices.action == Action::Uninstall {
-        report::uninstall_outro(ui);
+        report::uninstall_outro(ui, choices.delete_data);
         return Ok(());
     }
     // A hand-off ends the plan early and its own summary went into the progress view's capture
@@ -416,6 +419,10 @@ fn interactive_choices(
     // Edits live on the screen, not in the pins.
     choices = screen.choices;
     choices.action = action;
+    // Asked at every uninstall that `--delete-data` did not answer: deleting is never remembered.
+    if action == Action::Uninstall && !pins.delete_data {
+        choices.delete_data = tui.delete_data();
+    }
     let host_install = action == Action::Install && choices.components.host;
     let (ip, host) = (facts.ip.as_deref(), facts.console_host());
     // After the settings screen, not a row on it: the console password is the one thing

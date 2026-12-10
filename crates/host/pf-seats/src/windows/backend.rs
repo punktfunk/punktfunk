@@ -95,6 +95,14 @@ pub fn turn_off() -> Result<(), BackendError> {
     enable::turn_off()
 }
 
+/// Delete the accounts among `names` that seats were made on, each with its profile, for an
+/// uninstall that deletes all data. Answers the names that went. A person's account stays.
+pub fn delete_made_accounts(
+    names: impl IntoIterator<Item = String>,
+) -> Result<Vec<String>, BackendError> {
+    accounts::delete_made(names)
+}
+
 /// Whether this is a Windows Server edition (`ProductType` other than `WinNT`), which
 /// allows concurrent RDP sessions without a session provider. `None` when unreadable.
 pub fn server_edition() -> Option<bool> {

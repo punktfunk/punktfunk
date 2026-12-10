@@ -132,7 +132,7 @@ fn render(facts: &Facts, choices: &Choices) -> String {
         .execute(&plan, facts, choices)
         .expect("a dry run cannot fail");
     if choices.action == Action::Uninstall {
-        report::uninstall_outro(&ui);
+        report::uninstall_outro(&ui, choices.delete_data);
     } else {
         report::verify(&ui, &run, facts, choices, &outcome, opts);
     }
@@ -353,6 +353,16 @@ fn uninstalls() {
         "steamos-uninstall",
         &installed("steamos", Family::Steamos, Channel::Stable),
         &un,
+    );
+    // The seats go before the packages, the data after them.
+    let all = Pins {
+        delete_data: true,
+        ..un
+    };
+    check(
+        "debian-uninstall-delete-data",
+        &installed("debian", Family::Apt, Channel::Stable),
+        &all,
     );
 }
 

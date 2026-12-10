@@ -78,11 +78,25 @@ fn extract_and_run(exe: &Path, data: &[u8], payload: &[u8]) -> Result<ExitCode, 
     // %ProgramData% (the /LOG file lives elsewhere). Best effort — a locked file is not a
     // failed install.
     let _ = std::fs::remove_dir_all(&root);
+    drop_emptied(&root);
     // A crash status (NTSTATUS) is negative as an i32; clamped, it would read as success.
     Ok(match status.code().map(u8::try_from) {
         Some(Ok(code)) => ExitCode::from(code),
         _ => ExitCode::FAILURE,
     })
+}
+
+/// An uninstall that deleted the data too leaves the data dir holding nothing but the extract
+/// root's parent: remove both. A data dir with anything else in it keeps both.
+fn drop_emptied(root: &Path) {
+    let (Some(setup), Some(data)) = (root.parent(), root.parent().and_then(Path::parent)) else {
+        return;
+    };
+    let alone = std::fs::read_dir(data)
+        .is_ok_and(|mut dir| dir.all(|entry| entry.is_ok_and(|e| e.path() == setup)));
+    if alone && std::fs::remove_dir(setup).is_ok() {
+        let _ = std::fs::remove_dir(data);
+    }
 }
 
 /// Elevated: `%ProgramData%\punktfunk\setup\<pid>-<hex>`, protected before anything lands in
@@ -228,6 +242,25 @@ pub(crate) fn lock_dir(dir: &Path, sddl: &str, grants: &[&str]) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
+    /// The data dir goes with the extract only when the extract's parent was all it held.
+    #[test]
+    fn only_an_emptied_data_dir_goes_with_the_extract() {
+        let base = std::env::temp_dir().join(format!("pf-setup-emptied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (name, kept) in [("deleted", false), ("kept", true)] {
+            let data = base.join(name);
+            let root = data.join("setup").join("1-ab");
+            std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+            if kept {
+                std::fs::write(data.join("host.env"), "x").unwrap();
+            }
+            super::drop_emptied(&root);
+            assert_eq!(data.join("setup").exists(), kept);
+            assert_eq!(data.exists(), kept);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Elevated: an open folder is locked and emptied of files; one a process holds without
     /// share-delete is refused and stays locked with its marker, and the next run clears it; a
     /// healthy re-run walks nothing. Not elevated, the folder this test owns is refused untouched.
