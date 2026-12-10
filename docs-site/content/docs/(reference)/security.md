@@ -30,10 +30,11 @@ and no DDoS protection. To stream from outside, use a VPN (WireGuard, Tailscale,
 router's VPN) that puts the client on the host's network — the tunnel then handles internet-facing
 authentication. To let a friend in, see [Friends over the internet](/docs/friends-over-the-internet).
 
-A host doesn't announce itself across a VPN: on the device, add the host by its VPN address and
-[pair with a PIN](/docs/pairing#pair-with-a-pin). The app asks for the PIN there even when the device
-is paired at home, and the host still lists the device once. Pairing is with the host, not its
-address: at home the device connects to the host it finds on your network without a PIN.
+A host doesn't announce itself across a VPN: on the device, add the host by its VPN address.
+Pairing is with the host, not its address. The app on Linux, Windows, Android and Apple devices
+checks who answers there: a host the device is already paired with gets the address on its card,
+with no PIN. That app then uses the host's address on your network at home, and the VPN one away.
+A device new to the host [pairs with a PIN](/docs/pairing#pair-with-a-pin).
 
 The [browser client](/docs/browser-client)'s page is the one piece built to face the internet,
 over Tailscale or at a domain with a real certificate. It holds no key of its own: each host still
