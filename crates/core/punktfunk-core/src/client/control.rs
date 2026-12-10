@@ -7,8 +7,13 @@ use crate::quic::{ClipControl, ClipOffer, ProbeRequest, Welcome};
 /// borrows across branches do not compile.
 pub(crate) enum CtrlRequest {
     /// A mode, the view the picture is shown at (`None` for the mode itself), and what became
-    /// of the picture's size on the glass.
-    Mode(Mode, Option<(u32, u32)>, crate::quic::DisplaySize),
+    /// of the picture's size on the glass and of its monitor's.
+    Mode(
+        Mode,
+        Option<(u32, u32)>,
+        crate::quic::DisplaySize,
+        crate::quic::DisplaySize,
+    ),
     /// A codec ask: these `CODEC_*` bits can't be decoded here.
     Codec(u8),
     Probe(ProbeRequest),

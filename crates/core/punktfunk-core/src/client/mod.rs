@@ -602,6 +602,10 @@ pub struct ConnectParams {
     /// ([`ClientHello::display_mm`](crate::quic::v2::hello::ClientHello::display_mm)). `None`
     /// is unknown: the host keeps its own panel size.
     pub display_mm: Option<(u16, u16)>,
+    /// The size of the whole monitor the picture is on, in millimetres, width then height
+    /// ([`ClientHello::monitor_mm`](crate::quic::v2::hello::ClientHello::monitor_mm)). `None`
+    /// is unknown: the host takes the picture for the whole monitor.
+    pub monitor_mm: Option<(u16, u16)>,
     pub compositor: CompositorPref,
     pub gamepad: GamepadPref,
     /// Encoder rate in kbps; `0` = host default, and the only value that arms ABR.
@@ -745,6 +749,7 @@ impl ConnectParams {
             mode,
             view: None,
             display_mm: None,
+            monitor_mm: None,
             compositor: CompositorPref::Auto,
             gamepad: GamepadPref::Auto,
             bitrate_kbps: 0,
@@ -1047,6 +1052,7 @@ impl NativeClient {
                 mode,
                 None,
                 crate::quic::DisplaySize::Kept,
+                crate::quic::DisplaySize::Kept,
             ))
             .map_err(|_| PunktfunkError::Closed)
     }
@@ -1060,15 +1066,17 @@ impl NativeClient {
                 mode,
                 Some(view),
                 crate::quic::DisplaySize::Kept,
+                crate::quic::DisplaySize::Kept,
             ))
             .map_err(|_| PunktfunkError::Closed)
     }
 
-    /// A mode switch for a picture that changed size on the glass, as a resized window or one
-    /// moved to another screen does. `display_mm` is the size it has at `mode`, measured as
-    /// [`ConnectParams::display_mm`] is, and the host scales its desktop for it. `view` is
-    /// [`Reconfigure::view`]: `None` keeps the host's view while the size stays, a view the
-    /// size of `mode` clears it. Another mode on the same glass is [`Self::request_mode`].
+    /// A mode switch for a picture that changed size on the glass, as a resized window does.
+    /// `display_mm` is the size it has at `mode`, measured as [`ConnectParams::display_mm`]
+    /// is, and the host scales its desktop for it. `view` is [`Reconfigure::view`]: `None`
+    /// keeps the host's view while the size stays, a view the size of `mode` clears it.
+    /// Another mode on the same glass is [`Self::request_mode`]. The host keeps the monitor
+    /// size it holds: [`Self::request_mode_on_monitor`] states one.
     ///
     /// [`Reconfigure::view`]: crate::quic::Reconfigure::view
     pub fn request_mode_sized(
@@ -1077,8 +1085,21 @@ impl NativeClient {
         view: Option<(u32, u32)>,
         display_mm: crate::quic::DisplaySize,
     ) -> Result<()> {
+        self.request_mode_on_monitor(mode, view, display_mm, crate::quic::DisplaySize::Kept)
+    }
+
+    /// [`Self::request_mode_sized`] for a picture that may be on another monitor now, as a
+    /// window moved there is. `monitor_mm` is that whole monitor's size, measured as
+    /// [`ConnectParams::monitor_mm`] is: the host scales a window as it scales its monitor.
+    pub fn request_mode_on_monitor(
+        &self,
+        mode: Mode,
+        view: Option<(u32, u32)>,
+        display_mm: crate::quic::DisplaySize,
+        monitor_mm: crate::quic::DisplaySize,
+    ) -> Result<()> {
         self.ctrl_tx
-            .try_send(CtrlRequest::Mode(mode, view, display_mm))
+            .try_send(CtrlRequest::Mode(mode, view, display_mm, monitor_mm))
             .map_err(|_| PunktfunkError::Closed)
     }
 

@@ -32,6 +32,9 @@ pub struct SessionParams {
     /// The size the picture has on the glass, in millimetres ([`ConnectParams::display_mm`]).
     /// `None` is unknown. [`Self::from_plan`] leaves it so; the presenter fills it from the window.
     pub display_mm: Option<(u16, u16)>,
+    /// The size of the whole monitor the picture is on ([`ConnectParams::monitor_mm`]), filled
+    /// as `display_mm` is.
+    pub monitor_mm: Option<(u16, u16)>,
     pub compositor: CompositorPref,
     pub gamepad: GamepadPref,
     pub bitrate_kbps: u32,
@@ -257,6 +260,7 @@ impl SessionParams {
             mode,
             view,
             display_mm: None,
+            monitor_mm: None,
             compositor: CompositorPref::from_name(&settings.compositor)
                 .unwrap_or(CompositorPref::Auto),
             gamepad: probes.gamepad,
@@ -763,6 +767,7 @@ fn dial(
             }),
             view: params.view,
             display_mm: params.display_mm,
+            monitor_mm: params.monitor_mm,
             ..ConnectParams::new(
                 &params.host,
                 params.port,

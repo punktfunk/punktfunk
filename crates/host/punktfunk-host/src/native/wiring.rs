@@ -145,13 +145,34 @@ pub(crate) type ResendFn = Box<dyn Fn(u32, Vec<u16>) -> bool + Send>;
 /// [`SessionShared::arrival_poke`]: the running capturer's poke, `None` without one.
 pub(crate) type ArrivalPoke = Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
+/// What a mode ask says of the size its picture has on the client's glass and of the whole
+/// monitor it is on, each in millimetres. `None` keeps the size the session holds;
+/// `Some(None)` is glass of no known size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SizesOnGlass {
+    pub(crate) picture: Option<Option<(u16, u16)>>,
+    pub(crate) monitor: Option<Option<(u16, u16)>>,
+}
+
+impl SizesOnGlass {
+    /// The sizes `params` holds once every `ask`, oldest first, is taken into them.
+    pub(crate) fn settle(
+        asks: impl Iterator<Item = SizesOnGlass>,
+        params: &mut crate::vdisplay::SessionParams,
+    ) {
+        for ask in asks {
+            params.display_mm = ask.picture.unwrap_or(params.display_mm);
+            params.monitor_mm = ask.monitor.unwrap_or(params.monitor_mm);
+        }
+    }
+}
+
 /// The control task's halves.
 pub(crate) struct ControlEnds {
     pub(crate) reconfig_tx: std::sync::mpsc::Sender<Intent>,
-    /// The size an accepted mode ask's picture has on the client's glass, in millimetres,
-    /// `None` for glass of no known size. Sent before the ask on `reconfig_tx`, and only for
-    /// an ask whose picture changed size.
-    pub(crate) display_mm_tx: std::sync::mpsc::Sender<Option<(u16, u16)>>,
+    /// What an accepted mode ask says of the glass its picture is on. Sent before the ask on
+    /// `reconfig_tx`, and only for an ask that states a size.
+    pub(crate) glass_tx: std::sync::mpsc::Sender<SizesOnGlass>,
     /// A codec ask the control task vetted; [`FormatOutcome`] comes back on `format_result_rx`.
     pub(crate) format_tx: std::sync::mpsc::Sender<crate::encode::Codec>,
     pub(crate) format_result_rx: tokio::sync::mpsc::UnboundedReceiver<FormatOutcome>,
@@ -179,8 +200,8 @@ pub(crate) struct ControlEnds {
 /// The stream thread's halves.
 pub(crate) struct StreamEnds {
     pub(crate) reconfig: std::sync::mpsc::Receiver<Intent>,
-    /// [`ControlEnds::display_mm_tx`]: the newest is the size of the newest ask on `reconfig`.
-    pub(crate) display_mm: std::sync::mpsc::Receiver<Option<(u16, u16)>>,
+    /// [`ControlEnds::glass_tx`]: what the asks on `reconfig` said, oldest first.
+    pub(crate) glass: std::sync::mpsc::Receiver<SizesOnGlass>,
     pub(crate) format_rx: std::sync::mpsc::Receiver<crate::encode::Codec>,
     pub(crate) format_result_tx: tokio::sync::mpsc::UnboundedSender<FormatOutcome>,
     pub(crate) keyframe: std::sync::mpsc::Receiver<Option<u32>>,
@@ -233,7 +254,7 @@ impl SessionWiring {
         ports: crate::send_pacing::Ports,
     ) -> SessionWiring {
         let (reconfig_tx, reconfig) = std::sync::mpsc::channel();
-        let (display_mm_tx, display_mm) = std::sync::mpsc::channel();
+        let (glass_tx, glass) = std::sync::mpsc::channel();
         let (format_tx, format_rx) = std::sync::mpsc::channel();
         let (format_result_tx, format_result_rx) = tokio::sync::mpsc::unbounded_channel();
         let (keyframe_tx, keyframe) = std::sync::mpsc::channel();
@@ -258,7 +279,7 @@ impl SessionWiring {
         SessionWiring {
             control: ControlEnds {
                 reconfig_tx,
-                display_mm_tx,
+                glass_tx,
                 format_tx,
                 format_result_rx,
                 keyframe_tx,
@@ -277,7 +298,7 @@ impl SessionWiring {
             },
             stream: StreamEnds {
                 reconfig,
-                display_mm,
+                glass,
                 format_rx,
                 format_result_tx,
                 keyframe,

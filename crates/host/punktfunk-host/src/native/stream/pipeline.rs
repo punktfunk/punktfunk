@@ -163,6 +163,7 @@ pub(in crate::native) fn prepare_display(
         screen_of: None,
         client_hdr: terms.client_hdr(),
         display_mm: terms.display_mm,
+        monitor_mm: terms.monitor_mm,
         hdr: terms.verdict.hdr,
         hw_cursor: terms.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),

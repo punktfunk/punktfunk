@@ -540,6 +540,12 @@ struct ConnectRequest {
     display_width_mm: u16,
     #[serde(default)]
     display_height_mm: u16,
+    /// The size of the whole monitor the picture is on, in millimetres
+    /// ([`ConnectParams::monitor_mm`]); `0` on either side is unknown.
+    #[serde(default)]
+    monitor_width_mm: u16,
+    #[serde(default)]
+    monitor_height_mm: u16,
 }
 
 /// A `w`×`h` view, or `None` when either side is not positive.
@@ -759,6 +765,8 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         host_screen,
         display_width_mm,
         display_height_mm,
+        monitor_width_mm,
+        monitor_height_mm,
     } = req;
     // Which shell asked, for the host's `handshake complete` line. Set before the dial: core reads
     // it once the host says it parses the block.
@@ -871,6 +879,8 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         screen_wish: ScreenWish::parse(&host_screen),
         display_mm: (display_width_mm > 0 && display_height_mm > 0)
             .then_some((display_width_mm, display_height_mm)),
+        monitor_mm: (monitor_width_mm > 0 && monitor_height_mm > 0)
+            .then_some((monitor_width_mm, monitor_height_mm)),
         // Handshake budget from Kotlin: `CONNECT_TIMEOUT_MS`, or `REQUEST_ACCESS_TIMEOUT_MS` for
         // "request access" (the host parks the connection until the operator approves the device).
         // No `cancel`: Kotlin drops the result (`HostServices.Ticket`) rather than abort the dial;

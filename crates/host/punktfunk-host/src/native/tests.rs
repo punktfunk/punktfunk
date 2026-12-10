@@ -2021,6 +2021,7 @@ fn plain_hello(
         view: None,
         screen_wish: None,
         display_mm: None,
+        monitor_mm: None,
         platform: None,
     }
 }

@@ -182,14 +182,14 @@ extension NSScreen {
             topInsetPoints: top, scale: panelScale)
     }
 
-    /// `NSScreen.pictureSizeMM` for a stream of `mode` on this screen. In `fullscreen` the
-    /// picture covers the area `FullscreenController` takes: the whole panel when it shows
-    /// bigger there, else the part below the housing. Otherwise it covers `window`'s content;
-    /// none is unknown.
+    /// `NSScreen.pictureSizeMM` for a stream of `mode` on this screen, with this screen as
+    /// its monitor. In `fullscreen` the picture covers the area `FullscreenController` takes:
+    /// the whole panel when it shows bigger there, else the part below the housing. Otherwise
+    /// it covers `window`'s content; none is unknown.
     public func pictureSizeMM(
         mode: (width: UInt32, height: UInt32), fit: VideoFit, fullscreen: Bool, window: NSWindow?
-    ) -> (width: UInt16, height: UInt16) {
-        guard let id = displayID else { return (0, 0) }
+    ) -> PictureMM {
+        guard let id = displayID else { return PictureMM() }
         let (panel, safe) = (panelPixelSize, notchSafePixelSize)
         let covered: (width: Int, height: Int)
         if fullscreen {
@@ -198,29 +198,49 @@ extension NSScreen {
         } else if let size = window?.contentView?.bounds.size {
             covered = (Int(size.width * panelScale), Int(size.height * panelScale))
         } else {
-            return (0, 0)
+            return PictureMM()
         }
-        return Self.pictureSizeMM(
-            mode: mode, covered: covered, fit: fit, panel: panel,
-            mm: CGDisplayScreenSize(id), points: CGDisplayBounds(id).size)
+        let (mm, points) = (CGDisplayScreenSize(id), CGDisplayBounds(id).size)
+        return PictureMM(
+            Self.pictureSizeMM(
+                mode: mode, covered: covered, fit: fit, panel: panel, mm: mm, points: points),
+            monitor: Self.monitorSizeMM(panel: panel, mm: mm, points: points))
     }
 
-    /// The size `mode` has on the glass in millimetres once `fit` shows it over `covered`
-    /// pixels of a panel `panel` pixels and `mm` across. `(0, 0)` is unknown: a display with
-    /// no real size (0 mm, the 72-DPI guess macOS makes from `points` for a display without
-    /// EDID, or exactly 160×90 mm, the aspect ratio many TVs write as their size), or a panel
-    /// outside 40…1000 PPI.
-    static func pictureSizeMM(
-        mode: (width: UInt32, height: UInt32), covered: (width: Int, height: Int), fit: VideoFit,
-        panel: (width: Int, height: Int), mm: CGSize, points: CGSize
-    ) -> (width: UInt16, height: UInt16) {
+    /// Whether `mm` is the real size of a display with `panel` pixels and `points`. A size is
+    /// not real at 0 mm, as the 72-DPI guess macOS makes from `points` for a display without
+    /// EDID, at exactly 160×90 mm (the aspect ratio many TVs write as their size), or with
+    /// the panel outside 40…1000 PPI.
+    static func isRealSize(
+        _ mm: CGSize, panel: (width: Int, height: Int), points: CGSize
+    ) -> Bool {
         let guessed = abs(mm.width - points.width * 25.4 / 72) < 0.5
             && abs(mm.height - points.height * 25.4 / 72) < 0.5
         let sides = (min(mm.width, mm.height), max(mm.width, mm.height))
         let aspectOnly = abs(sides.0 - 90) < 0.5 && abs(sides.1 - 160) < 0.5
         let ppi = (Double(panel.width) * 25.4 / mm.width, Double(panel.height) * 25.4 / mm.height)
-        guard !guessed, !aspectOnly, (40...1000).contains(ppi.0), (40...1000).contains(ppi.1)
-        else { return (0, 0) }
+        return !guessed && !aspectOnly
+            && (40...1000).contains(ppi.0) && (40...1000).contains(ppi.1)
+    }
+
+    /// A whole display's size in millimetres: `mm`, rounded. `(0, 0)` is unknown: a display
+    /// with no real size (`isRealSize`).
+    static func monitorSizeMM(
+        panel: (width: Int, height: Int), mm: CGSize, points: CGSize
+    ) -> (width: UInt16, height: UInt16) {
+        guard isRealSize(mm, panel: panel, points: points) else { return (0, 0) }
+        let side = { (mm: Double) in UInt16(clamping: Int(mm.rounded())) }
+        return (side(mm.width), side(mm.height))
+    }
+
+    /// The size `mode` has on the glass in millimetres once `fit` shows it over `covered`
+    /// pixels of a panel `panel` pixels and `mm` across. `(0, 0)` is unknown: a display with
+    /// no real size (`isRealSize`).
+    static func pictureSizeMM(
+        mode: (width: UInt32, height: UInt32), covered: (width: Int, height: Int), fit: VideoFit,
+        panel: (width: Int, height: Int), mm: CGSize, points: CGSize
+    ) -> (width: UInt16, height: UInt16) {
+        guard isRealSize(mm, panel: panel, points: points) else { return (0, 0) }
         let side = { (mm: Double) in UInt16(clamping: Int(mm.rounded())) }
         let shown = fit.place(view: covered, frame: (Int(mode.width), Int(mode.height)))
         guard !shown.isEmpty else { return (0, 0) }

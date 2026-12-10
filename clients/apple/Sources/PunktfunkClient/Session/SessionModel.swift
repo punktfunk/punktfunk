@@ -486,22 +486,24 @@ final class SessionModel: ObservableObject {
         let showsScreens = effective.screens == "all"
         let scale = (effective.renderScale, RenderScale.maxDimension(codec: effective.codec))
         let screenAsk = showsScreens ? ScreenAsk.ofThisMac(mode: mode, scale: scale) : .none
-        // The picture's size on this display, over the session's fullscreen or this window.
+        // The picture's size on this display, over the session's fullscreen or this window,
+        // and the display's own.
         let displayMM = NSScreen.main.map {
             $0.pictureSizeMM(
                 mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
                 fullscreen: effective.fullscreenWhileStreaming, window: NSApp.keyWindow)
-        } ?? (0, 0)
+        } ?? PictureMM()
         #else
         let showsScreens = false
         let screenAsk = ScreenAsk.none
         #if os(iOS)
-        // The picture's size on this device's own screen. A monitor's is unknown.
+        // The picture's size on this device's own screen, and that screen's. A monitor's is
+        // unknown.
         let displayMM = DevicePanel.pictureSizeMM(
             mode: (mode.width, mode.height), fit: VideoFit(name: effective.videoFit),
             onExternal: ExternalDisplay.nativeMode != nil)
         #else
-        let displayMM: (width: UInt16, height: UInt16) = (0, 0)
+        let displayMM = PictureMM()
         #endif
         #endif
         // Main actor: a screen read. HDR is advertised only to a display that presents it.
@@ -526,7 +528,9 @@ final class SessionModel: ObservableObject {
             let connectLine = "connect \(host.displayName) \(host.address):\(host.port) "
                 + "mode=\(offer.width)x\(offer.height)@\(offer.hz) "
                 + "view=\(view.map { "\($0.width)x\($0.height)" } ?? "-") "
-                + "mm=\(displayMM.width)x\(displayMM.height) codec=\(effective.codec) "
+                + "mm=\(displayMM.width)x\(displayMM.height) "
+                + "monitor=\(displayMM.monitor.width)x\(displayMM.monitor.height) "
+                + "codec=\(effective.codec) "
                 + "bitrate=\(offer.bitrateKbps)kbps "
                 + "hdr=\(offer.hdr) 10bit=\(offer.tenBit) 444=\(offer.want444) "
                 + "audio=\(offer.audioChannels)ch/\(offer.audioRateHz)Hz/\(offer.audioBits)bit "
@@ -538,7 +542,8 @@ final class SessionModel: ObservableObject {
             let result = Result { try PunktfunkConnection(
                 host: host.address, port: host.port,
                 width: offer.width, height: offer.height, refreshHz: offer.hz,
-                refreshMilliHz: refreshMilliHz, view: view, displayMM: displayMM,
+                refreshMilliHz: refreshMilliHz, view: view,
+                displayMM: (displayMM.width, displayMM.height), monitorMM: displayMM.monitor,
                 pinSHA256: pin, identity: identity, pq: pq, compositor: offer.compositor,
                 gamepad: gamepad, bitrateKbps: offer.bitrateKbps, videoCaps: offer.videoCaps,
                 audioChannels: offer.audioChannels,

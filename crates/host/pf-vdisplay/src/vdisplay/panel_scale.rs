@@ -1,10 +1,11 @@
 //! The desktop scale that fits the client's glass. A Linux compositor's virtual output takes a
 //! scale and no physical size, so the host works the scale out here. Windows is handed the
 //! size instead and picks its own. macOS is handed the size and picks nothing from it: its
-//! display mode carries the pixels to a point, [`backing_for_panel`].
+//! display mode carries the pixels to a point, [`backing_for_panel`], which answers as macOS
+//! does for a monitor.
 //!
-//! The rule is the one Mutter and niri apply to a real monitor: the picture's density over
-//! the density that reads as 100 %, to the nearest quarter. A 27-inch 4K panel gets 1.5.
+//! The Linux rule is the one Mutter and niri apply to a real monitor: the picture's density
+//! over the density that reads as 100 %, to the nearest quarter. A 27-inch 4K panel gets 1.5.
 
 /// A screen with a shorter diagonal is held close: a phone, a tablet, a laptop.
 const DESK_FROM_INCHES: f64 = 20.0;
@@ -34,15 +35,108 @@ pub(crate) fn for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
         .filter(|scale| *scale > 1.0)
 }
 
-/// Pixels to a point for a macOS display of `px` on a `mm` panel: 1 or 2, the two macOS draws
-/// at. 2 from a fitted scale of 1.5 up, as macOS sets a 27-inch 4K monitor, while both sides
-/// halve to whole points and the desktop keeps [`MIN_LOGICAL_AREA`].
+/// Points per inch macOS aims a monitor's desktop at.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn backing_for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> u32 {
-    let dense = for_panel(px, mm).is_some_and(|scale| scale >= 1.5);
+const MAC_POINTS_PER_INCH: f64 = 110.0;
+/// macOS reads a panel no longer than this as one with no size: a phone, a handheld.
+#[cfg(any(target_os = "macos", test))]
+const MAC_SIZED_ABOVE_INCHES: f64 = 6.5;
+/// A monitor worked out from whole millimetres is this far off at most.
+#[cfg(any(target_os = "macos", test))]
+const MM_SLACK: f64 = 0.02;
+
+/// What a client says of the glass a picture is on, in millimetres, width then height.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Glass {
+    /// The size the picture has on the glass. `None` is unknown.
+    pub(crate) picture: Option<(u16, u16)>,
+    /// The size of the whole monitor the picture is on. `None` takes the picture for it.
+    pub(crate) monitor: Option<(u16, u16)>,
+}
+
+/// The monitor a picture is part of, as macOS would meet it: the pixels it holds at the
+/// picture's density, long side first, and that side's inches. A picture with no size is a
+/// monitor with none.
+#[cfg(any(target_os = "macos", test))]
+struct Monitor {
+    long: f64,
+    short: f64,
+    long_inches: Option<f64>,
+    /// The pixels are the picture's own, not worked out from millimetres.
+    exact: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Monitor {
+    fn around(px: (u32, u32), glass: Glass) -> Monitor {
+        let (w, h) = (f64::from(px.0), f64::from(px.1));
+        let sized = |mm: Option<(u16, u16)>| {
+            let (w, h) = mm.filter(|&(w, h)| w > 0 && h > 0)?;
+            Some((f64::from(w), f64::from(h)))
+        };
+        let Some(picture) = sized(glass.picture) else {
+            return Monitor {
+                long: w.max(h),
+                short: w.min(h),
+                long_inches: None,
+                exact: true,
+            };
+        };
+        // A monitor is never smaller than the picture on it.
+        let monitor =
+            sized(glass.monitor).map_or(picture, |m| (m.0.max(picture.0), m.1.max(picture.1)));
+        let (w, h) = (w * monitor.0 / picture.0, h * monitor.1 / picture.1);
+        Monitor {
+            long: w.max(h),
+            short: w.min(h),
+            long_inches: Some(monitor.0.max(monitor.1) / 25.4),
+            exact: monitor == picture,
+        }
+    }
+
+    /// At least `long`x`short` pixels, less [`MM_SLACK`] where they are worked out.
+    fn holds(&self, long: f64, short: f64) -> bool {
+        let slack = if self.exact { 1.0 } else { 1.0 - MM_SLACK };
+        self.long >= long * slack && self.short >= short * slack
+    }
+
+    fn is_full_hd(&self) -> bool {
+        let slack = if self.exact { 0.0 } else { MM_SLACK };
+        (self.long / 1920.0 - 1.0).abs() <= slack && (self.short / 1080.0 - 1.0).abs() <= slack
+    }
+}
+
+/// Pixels to a point for a macOS display of `px` on `glass`: 1 or 2, the default macOS gives
+/// the monitor the picture is part of (WindowServer's mode list, macOS 27.2). A window takes
+/// what its monitor takes, a picture with no monitor size is the whole monitor.
+///
+/// - A monitor of 3840x2160 or more: 2, at any size and with none.
+/// - Fewer pixels: 2 where half the density is nearer [`MAC_POINTS_PER_INCH`] than all of
+///   it, which is from 147 pixels per inch up. Never for 1920x1080.
+/// - Fewer pixels and no size: 1, since macOS takes 72 pixels per inch.
+///
+/// A monitor up to [`MAC_SIZED_ABOVE_INCHES`] long has no size to macOS, so its picture
+/// takes 2 from a fitted scale of 1.5 up ([`for_panel`]) instead.
+///
+/// 2 needs both sides of the picture to halve to whole points and 800x450 points of
+/// desktop, the least macOS makes a default.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
     let halves = px.0 % 2 == 0 && px.1 % 2 == 0;
-    let roomy = f64::from(px.0) * f64::from(px.1) / 4.0 >= MIN_LOGICAL_AREA;
-    if dense && halves && roomy {
+    let roomy = px.0.max(px.1) / 2 >= 800 && px.0.min(px.1) / 2 >= 450;
+    let monitor = Monitor::around(px, glass);
+    let dense = match monitor.long_inches {
+        Some(inches) if inches > MAC_SIZED_ABOVE_INCHES => {
+            let ppi = monitor.long / inches;
+            let halved_is_nearer =
+                (ppi / 2.0 - MAC_POINTS_PER_INCH).abs() <= (ppi - MAC_POINTS_PER_INCH).abs();
+            halved_is_nearer && !monitor.is_full_hd()
+        }
+        Some(_) => for_panel(px, glass.picture).is_some_and(|scale| scale >= 1.5),
+        None => false,
+    };
+    if (monitor.holds(3840.0, 2160.0) || dense) && halves && roomy {
         2
     } else {
         1
@@ -86,21 +180,106 @@ mod tests {
         assert_eq!(for_panel((1920, 1080), panel), None);
     }
 
+    /// A picture that fills glass of `mm`, with no monitor stated.
+    fn picture(mm: (u16, u16)) -> Glass {
+        Glass {
+            picture: Some(mm),
+            monitor: None,
+        }
+    }
+
+    /// The default macOS gives each as a monitor.
     #[test]
-    fn macos_draws_two_pixels_to_a_point_on_dense_glass() {
+    fn macos_draws_a_monitor_as_macos_does() {
         let cases = [
-            ((262, 197), (2732, 2048), 2), // 12.9-inch iPad Pro
-            ((598, 336), (3840, 2160), 2), // 27-inch 4K, fitted 1.5
-            ((286, 179), (2560, 1600), 2), // 13-inch MacBook
-            ((708, 398), (3840, 2160), 1), // 32-inch 4K, fitted 1.25
-            ((598, 336), (1920, 1080), 1), // 27-inch 1080p
-            ((65, 129), (720, 1440), 1),   // Librem 5: 360x720 points is too little desktop
-            ((262, 197), (2731, 2048), 1), // an odd side has no whole half
+            ((598, 336), (3840, 2160), 2),  // 27-inch 4K
+            ((708, 398), (3840, 2160), 2),  // 32-inch 4K: 4K is 2 at any size
+            ((1210, 680), (3840, 2160), 2), // 55-inch TV
+            ((929, 392), (5120, 2160), 2),  // 40-inch 5K2K
+            ((597, 336), (5120, 2880), 2),  // 27-inch 5K
+            ((262, 197), (2732, 2048), 2),  // 12.9-inch iPad Pro
+            ((197, 262), (2048, 2732), 2),  // the same, upright
+            ((286, 179), (2560, 1600), 2),  // 13-inch MacBook
+            ((344, 215), (2560, 1600), 2),  // 16-inch portable, 189 pixels per inch
+            ((465, 523), (2560, 2880), 1),  // 28-inch 16:18, 140 pixels per inch
+            ((598, 336), (2560, 1440), 1),  // 27-inch 1440p
+            ((880, 367), (3840, 1600), 1),  // 38-inch ultrawide: too short for 4K
+            ((1193, 336), (5120, 1440), 1), // 49-inch ultrawide
+            ((598, 336), (1920, 1080), 1),  // 27-inch 1080p
+            ((294, 165), (1920, 1080), 1),  // 13-inch 1080p: dense, but 1080p stays whole
+            ((262, 197), (2731, 2048), 1),  // an odd side has no whole half
         ];
         for (mm, px, want) in cases {
-            assert_eq!(backing_for_panel(px, Some(mm)), want, "{px:?} on {mm:?}");
+            assert_eq!(backing_for_panel(px, picture(mm)), want, "{px:?} on {mm:?}");
         }
-        assert_eq!(backing_for_panel((3840, 2160), None), 1);
+    }
+
+    /// A window is drawn as the monitor it is on, which holds more pixels than the window.
+    #[test]
+    fn macos_draws_a_window_as_its_monitor() {
+        // (the window's pixels and millimetres, the monitor's millimetres, pixels to a point)
+        let cases = [
+            ((2400, 1350), (443, 249), (708, 398), 2), // on a 32-inch 4K
+            ((2560, 1440), (465, 261), (929, 392), 2), // on a 40-inch 5K2K
+            ((2400, 1350), (589, 331), (941, 529), 2), // on a 43-inch 4K, 104 pixels per inch
+            ((1366, 2048), (131, 197), (262, 197), 2), // half an iPad Pro, upright
+            ((1600, 900), (287, 162), (344, 194), 1),  // on a 15.6-inch 1080p laptop
+            ((1600, 900), (245, 138), (294, 165), 1),  // on a 13-inch 1080p: 1080p stays whole
+            ((1920, 1080), (395, 222), (527, 296), 1), // on a 24-inch 1440p
+            ((2560, 1440), (596, 335), (597, 336), 1), // a 27-inch 1440p, a millimetre short
+            ((2560, 1440), (708, 398), (708, 398), 1), // 1440p filling a 32-inch 4K
+            ((2560, 1440), (708, 398), (354, 199), 1), // a monitor smaller than its picture
+        ];
+        for (px, mm, monitor, want) in cases {
+            let glass = Glass {
+                picture: Some(mm),
+                monitor: Some(monitor),
+            };
+            assert_eq!(
+                backing_for_panel(px, glass),
+                want,
+                "{px:?} {mm:?} on {monitor:?}"
+            );
+        }
+    }
+
+    /// 110 points per inch sits between 146 and 147 pixels per inch, halved or whole.
+    #[test]
+    fn macos_halves_a_monitor_from_147_pixels_per_inch() {
+        let twenty_inches = picture((508, 286));
+        assert_eq!(backing_for_panel((2920, 1642), twenty_inches), 1);
+        assert_eq!(backing_for_panel((2940, 1654), twenty_inches), 2);
+    }
+
+    #[test]
+    fn macos_draws_a_picture_with_no_size_as_a_monitor_with_none() {
+        let none = Glass::default();
+        assert_eq!(backing_for_panel((3840, 2160), none), 2);
+        assert_eq!(backing_for_panel((3840, 2160), picture((0, 336))), 2);
+        assert_eq!(backing_for_panel((2560, 1440), none), 1);
+        assert_eq!(backing_for_panel((2732, 2048), none), 1);
+        // A monitor's size says nothing without the picture's.
+        let monitor_alone = Glass {
+            picture: None,
+            monitor: Some((262, 197)),
+        };
+        assert_eq!(backing_for_panel((2732, 2048), monitor_alone), 1);
+    }
+
+    /// Glass too small for macOS to read a size from keeps the fitted scale.
+    #[test]
+    fn macos_draws_glass_held_close_by_the_fitted_scale() {
+        let cases = [
+            ((161, 74), (2868, 1320), 2),  // 6.9-inch phone
+            ((64, 142), (1080, 2400), 2),  // Pixel 6a
+            ((142, 64), (1920, 1080), 2),  // a 1080p picture on that phone
+            ((153, 115), (1600, 1200), 2), // a window on a tablet
+            ((65, 129), (720, 1440), 1),   // Librem 5: 360x720 points is too little desktop
+            ((150, 94), (1280, 800), 1),   // 7-inch handheld: 640x400 points is too
+        ];
+        for (mm, px, want) in cases {
+            assert_eq!(backing_for_panel(px, picture(mm)), want, "{px:?} on {mm:?}");
+        }
     }
 
     #[test]

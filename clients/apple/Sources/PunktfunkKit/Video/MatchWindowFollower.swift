@@ -98,10 +98,10 @@ public final class MatchWindowFollower {
     /// can run at different rates, and a session streaming the native rate follows the screen.
     public var refreshHz: (() -> UInt32?)?
 
-    /// The size the picture has on the glass once it shows a mode, in millimetres, zero for
-    /// glass of no known size. A resized window is another size, and the host scales its
-    /// desktop for it. Unset, a request names no size.
-    public var sizeMM: ((_ width: UInt32, _ height: UInt32) -> (width: UInt16, height: UInt16))?
+    /// The size the picture has on the glass once it shows a mode, with the monitor it is on,
+    /// zero for glass of no known size. A resized window is another size, and the host scales
+    /// its desktop for it. Unset, a request names no size.
+    public var sizeMM: ((_ width: UInt32, _ height: UInt32) -> PictureMM)?
 
     public init(
         connection: PunktfunkConnection,

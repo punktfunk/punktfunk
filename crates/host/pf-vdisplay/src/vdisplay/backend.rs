@@ -248,6 +248,8 @@ pub struct SessionParams {
     pub client_hdr: Option<pf_frame::HdrMeta>,
     /// [`VirtualDisplay::set_display_mm`].
     pub display_mm: Option<(u16, u16)>,
+    /// [`VirtualDisplay::set_monitor_mm`].
+    pub monitor_mm: Option<(u16, u16)>,
     /// [`VirtualDisplay::set_hdr`]: the session's HDR verdict, not its depth.
     pub hdr: bool,
     /// [`VirtualDisplay::set_hw_cursor`].
@@ -276,6 +278,7 @@ impl SessionParams {
         vd.set_join_live(self.join_live);
         vd.set_client_hdr(self.client_hdr);
         vd.set_display_mm(self.display_mm);
+        vd.set_monitor_mm(self.monitor_mm);
         vd.set_hdr(self.hdr);
         vd.set_hw_cursor(self.hw_cursor);
         vd.set_quit_flag(self.quit.clone());
@@ -380,6 +383,11 @@ pub trait VirtualDisplay: Send {
     /// reports the size, and Steam scales its own interface. `None` keeps the backend's own
     /// size and scale. Default no-op: mango and Umbriel.
     fn set_display_mm(&mut self, _mm: Option<(u16, u16)>) {}
+    /// The size of the whole monitor the picture is on, in millimetres: larger than
+    /// [`set_display_mm`](Self::set_display_mm)'s for a window. macOS scales a window as it
+    /// scales that monitor. `None` takes the picture for the whole monitor. Default no-op:
+    /// every other backend scales from the picture's size alone.
+    fn set_monitor_mm(&mut self, _mm: Option<(u16, u16)>) {}
     /// Stream negotiated HDR (10-bit BT.2020/PQ, `bit_depth >= 10` in Welcome). Distinct from
     /// [`set_client_hdr`](Self::set_client_hdr) (panel volume for EDID). Default no-op; gamescope
     /// adds `--hdr-enabled --hdr-debug-force-support` so nested WSI surfaces are HDR and capture

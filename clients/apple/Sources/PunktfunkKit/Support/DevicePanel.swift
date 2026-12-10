@@ -47,6 +47,18 @@ public enum DevicePanel {
         let side = { (pixels: Double) in UInt16(clamping: Int((pixels * 25.4 / ppi).rounded())) }
         return (side(Double(mode.width) * shown.scaleX), side(Double(mode.height) * shown.scaleY))
     }
+
+    /// The size of a whole panel of `panel` pixels at `ppi` pixels per inch, in millimetres.
+    /// `(0, 0)` is unknown.
+    static func panelSizeMM(
+        _ panel: (width: Int, height: Int), ppi: Double
+    ) -> (width: UInt16, height: UInt16) {
+        guard panel.width > 0, panel.height > 0, ppi > 0 else { return (0, 0) }
+        let side = { (pixels: Int) in
+            UInt16(clamping: Int((Double(pixels) * 25.4 / ppi).rounded()))
+        }
+        return (side(panel.width), side(panel.height))
+    }
 }
 
 #if os(iOS)
@@ -61,21 +73,22 @@ extension DevicePanel {
     }
 
     /// The size a stream of `mode` has on this device's own screen, shown at `fit` over
-    /// `covered` points of it; nil is the app's whole window. `(0, 0)` is unknown: the picture
-    /// is on a monitor (`onExternal`), or the app runs on a Mac or a headset, whose screen is
-    /// no iPhone's or iPad's.
+    /// `covered` points of it, and the size of that whole screen, turned as the picture is.
+    /// nil is the app's whole window. Both are unknown when the picture is on a monitor
+    /// (`onExternal`), or the app runs on a Mac or a headset, whose screen is no iPhone's or
+    /// iPad's.
     @MainActor
     public static func pictureSizeMM(
         mode: (width: UInt32, height: UInt32), fit: VideoFit, onExternal: Bool,
         covered: CGSize? = nil
-    ) -> (width: UInt16, height: UInt16) {
+    ) -> PictureMM {
         let kind: Kind
         switch UIDevice.current.userInterfaceIdiom {
         case .phone: kind = .phone
         case .pad: kind = .pad
-        default: return (0, 0)
+        default: return PictureMM()
         }
-        guard !onExternal, !ProcessInfo.processInfo.isiOSAppOnMac else { return (0, 0) }
+        guard !onExternal, !ProcessInfo.processInfo.isiOSAppOnMac else { return PictureMM() }
         let screen = NativeDisplay.screen
         let panel = (width: Int(screen.nativeBounds.width), height: Int(screen.nativeBounds.height))
         let ppi = pixelsPerInch(
@@ -91,8 +104,15 @@ extension DevicePanel {
         // Within two pixels of the panel either way up: the picture has the whole screen.
         let whole = abs(max(pixels.width, pixels.height) - max(panel.width, panel.height)) <= 2
             && abs(min(pixels.width, pixels.height) - min(panel.width, panel.height)) <= 2
-        return pictureSizeMM(
-            mode: mode, covered: turned(pixels, for: mode, wholeScreen: whole), fit: fit, ppi: ppi)
+        // The panel the way the device is held, as `pixels` are.
+        let upright = screen.bounds.width < screen.bounds.height
+        let held: (width: Int, height: Int) =
+            upright == (panel.width < panel.height) ? panel : (panel.height, panel.width)
+        return PictureMM(
+            pictureSizeMM(
+                mode: mode, covered: turned(pixels, for: mode, wholeScreen: whole), fit: fit,
+                ppi: ppi),
+            monitor: panelSizeMM(turned(held, for: mode, wholeScreen: whole), ppi: ppi))
     }
 }
 #endif

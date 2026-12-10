@@ -54,6 +54,7 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, screen_areas) != (sizeof(void *) == 8 ? 224u : 160u)
         || offsetof(PunktfunkConnectOpts, pq_cert_pem) != (sizeof(void *) == 8 ? 232u : 164u)
         || offsetof(PunktfunkConnectOpts, pq_pin_confirmed) != (sizeof(void *) == 8 ? 256u : 176u)
+        || offsetof(PunktfunkConnectOpts, monitor_width_mm) != (sizeof(void *) == 8 ? 258u : 178u)
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u
         || sizeof(PunktfunkScreenArea) != 20u) {
@@ -101,6 +102,13 @@ int main(void) {
     if (punktfunk_connection_request_mode_sized(NULL, 2048, 1152, 59940, true, 0, 0, 286, 179)
         != PUNKTFUNK_STATUS_NULL_POINTER) {
         fprintf(stderr, "FAIL: punktfunk_connection_request_mode_sized on a null connection\n");
+        return 1;
+    }
+    /* And for the ask that names the picture's monitor as well. */
+    if (punktfunk_connection_request_mode_on_monitor(NULL, 2048, 1152, 59940, true, 0, 0, 286,
+                                                      179, 929, 392)
+        != PUNKTFUNK_STATUS_NULL_POINTER) {
+        fprintf(stderr, "FAIL: punktfunk_connection_request_mode_on_monitor on a null connection\n");
         return 1;
     }
     if (punktfunk_connection_request_screens_view(NULL, NULL, NULL, 0)

@@ -61,6 +61,8 @@ class ConnectRequestVectorTest {
         hostScreen = getString("hostScreen"),
         displayWidthMm = getInt("displayWidthMm"),
         displayHeightMm = getInt("displayHeightMm"),
+        monitorWidthMm = getInt("monitorWidthMm"),
+        monitorHeightMm = getInt("monitorHeightMm"),
         pqCertPem = getString("pqCertPem"),
         pqKeyPem = getString("pqKeyPem"),
         pqPinHex = getString("pqPinHex"),

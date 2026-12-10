@@ -525,6 +525,7 @@ async fn dial(
             view: p.view,
             screen_wish: p.screen_wish.clone(),
             display_mm: p.display_mm,
+            monitor_mm: p.monitor_mm,
         }
         .within_cap();
         v2io::send(&mut send, &hello).await?;
@@ -1161,7 +1162,7 @@ mod tests {
         assert!(from.unwrap().unwrap().is_ipv6());
     }
 
-    /// The dial's picture size reaches the host's `ClientHello`.
+    /// The dial's picture size and its monitor's reach the host's `ClientHello`.
     #[test]
     fn a_dial_carries_its_display_size() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1171,16 +1172,17 @@ mod tests {
         let door_side = rt.spawn(async move {
             let (conn, _tx, _r, h) = hello(&door).await;
             conn.close(0u32.into(), b"");
-            h.display_mm
+            (h.display_mm, h.monitor_mm)
         });
         let params = ConnectParams {
             pin: Some(pin),
             display_mm: Some((600, 340)),
+            monitor_mm: Some((929, 392)),
             ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
         };
         let _ = crate::client::NativeClient::connect(params);
         let got = rt.block_on(tokio::time::timeout(Duration::from_secs(5), door_side));
-        assert_eq!(got.unwrap().unwrap(), Some((600, 340)));
+        assert_eq!(got.unwrap().unwrap(), (Some((600, 340)), Some((929, 392))));
     }
 
     /// Studio range is asked for only on the embedder's report, SDR and HDR each on its own.

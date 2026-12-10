@@ -27,6 +27,10 @@ pub struct Reconfigure {
     pub view: Option<(u32, u32)>,
     /// What became of the size the picture has on the client's glass.
     pub display_mm: DisplaySize,
+    /// What became of the size of the whole monitor the picture is on
+    /// ([`ClientHello::monitor_mm`](super::v2::hello::ClientHello::monitor_mm)). A window that
+    /// moved to another monitor states the new one.
+    pub monitor_mm: DisplaySize,
 }
 
 /// What a mode request says of the size its picture has on the client's glass. The host

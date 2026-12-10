@@ -87,11 +87,12 @@ impl ControlTask {
                 req = ctrl_rx.recv() => {
                     let Some(req) = req else { break }; // client dropped
                     let frame = match req {
-                        CtrlRequest::Mode(mode, view, display_mm) => Reconfigure {
+                        CtrlRequest::Mode(mode, view, display_mm, monitor_mm) => Reconfigure {
                             mode,
                             exclude_codecs: 0,
                             view,
                             display_mm,
+                            monitor_mm,
                         }
                         .encode_v2(),
                         CtrlRequest::Codec(exclude) => Reconfigure {
@@ -99,6 +100,7 @@ impl ControlTask {
                             exclude_codecs: exclude,
                             view: None,
                             display_mm: crate::quic::DisplaySize::Kept,
+                            monitor_mm: crate::quic::DisplaySize::Kept,
                         }
                         .encode_v2(),
                         CtrlRequest::Probe(p) => crate::quic::ProbeShaped::from(p).encode_v2(),

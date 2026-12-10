@@ -1,6 +1,7 @@
-//! The `display_mm` a connect sends: the size the picture has on the glass, in millimetres.
-//! The panel's size comes from its EDID: the registry's copy on Windows, the DRM connector's
-//! on Linux, which every compositor, gamescope and X11 share.
+//! The `display_mm` and `monitor_mm` a connect sends: the size the picture has on the glass
+//! and the size of the whole panel, in millimetres. The panel's size comes from its EDID: the
+//! registry's copy on Windows, the DRM connector's on Linux, which every compositor,
+//! gamescope and X11 share.
 
 /// The panel's size in millimetres from an EDID's basic block. `None` when a side is zero, as
 /// projectors and size-less TVs leave it, or exactly 16×9 cm, the aspect ratio many TVs and AV
@@ -90,17 +91,10 @@ pub(crate) fn shown_px(
     }
 }
 
-/// The size `mode` has on the glass in millimetres, width then height, as `fit` places it
-/// over `shown` pixels of a `desktop`-pixel display whose panel measures `panel`. `None` for
-/// a panel outside 40–1000 pixels per inch, which only a wrong size gives.
-pub(crate) fn picture_mm(
-    mode: (u32, u32),
-    shown: (u32, u32),
-    desktop: (u32, u32),
-    panel: (u32, u32),
-    fit: punktfunk_core::video_fit::VideoFit,
-) -> Option<(u16, u16)> {
-    // A rotated desktop turns the panel with it.
+/// `panel`'s millimetres, width then height as the `desktop`-pixel display on it lies: a
+/// rotated desktop turns the panel with it. `None` for a panel outside 40–1000 pixels per
+/// inch, which only a wrong size gives.
+fn turned_panel(desktop: (u32, u32), panel: (u32, u32)) -> Option<(u32, u32)> {
     let (pw, ph) = if (desktop.0 >= desktop.1) == (panel.0 >= panel.1) {
         panel
     } else {
@@ -109,9 +103,54 @@ pub(crate) fn picture_mm(
     let dense = |px: u32, mm: u32| {
         mm > 0 && (40.0..=1000.0).contains(&(f64::from(px) * 25.4 / f64::from(mm)))
     };
-    if !(dense(desktop.0, pw) && dense(desktop.1, ph)) {
-        return None;
+    (dense(desktop.0, pw) && dense(desktop.1, ph)).then_some((pw, ph))
+}
+
+/// The size of the whole monitor a picture is on, in millimetres, width then height as
+/// [`picture_mm`] gives the picture's. `None` for a panel [`picture_mm`] refuses.
+pub(crate) fn monitor_mm(desktop: (u32, u32), panel: (u32, u32)) -> Option<(u16, u16)> {
+    let (w, h) = turned_panel(desktop, panel)?;
+    Some((u16::try_from(w).ok()?, u16::try_from(h).ok()?))
+}
+
+/// The sizes a connect or a mode request states: the picture's on the glass and the whole
+/// monitor's, each in millimetres, width then height. `None` is unknown, and a picture of no
+/// known size states no monitor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OnGlass {
+    pub(crate) picture: Option<(u16, u16)>,
+    pub(crate) monitor: Option<(u16, u16)>,
+}
+
+impl OnGlass {
+    /// `mode` as `fit` places it over `shown` pixels of a `desktop`-pixel display whose panel
+    /// measures `panel`, if it states a size.
+    pub(crate) fn of(
+        mode: (u32, u32),
+        shown: (u32, u32),
+        desktop: (u32, u32),
+        panel: Option<(u32, u32)>,
+        fit: punktfunk_core::video_fit::VideoFit,
+    ) -> OnGlass {
+        let picture = panel.and_then(|panel| picture_mm(mode, shown, desktop, panel, fit));
+        let monitor = picture
+            .and(panel)
+            .and_then(|panel| monitor_mm(desktop, panel));
+        OnGlass { picture, monitor }
     }
+}
+
+/// The size `mode` has on the glass in millimetres, width then height, as `fit` places it
+/// over `shown` pixels of a `desktop`-pixel display whose panel measures `panel`. `None` for
+/// a panel [`turned_panel`] refuses.
+pub(crate) fn picture_mm(
+    mode: (u32, u32),
+    shown: (u32, u32),
+    desktop: (u32, u32),
+    panel: (u32, u32),
+    fit: punktfunk_core::video_fit::VideoFit,
+) -> Option<(u16, u16)> {
+    let (pw, ph) = turned_panel(desktop, panel)?;
     let p = punktfunk_core::video_fit::place(fit, shown, mode);
     if p.is_empty() {
         return None;
@@ -198,6 +237,27 @@ mod tests {
         let deck = (1280, 800);
         let mm = picture_mm(deck, deck, deck, (90, 150), VideoFit::Fit);
         assert_eq!(mm, Some((150, 90)));
+        assert_eq!(monitor_mm(deck, (90, 150)), Some((150, 90)));
+    }
+
+    /// The monitor is the whole panel whatever the picture covers, and none where the
+    /// picture has no size.
+    #[test]
+    fn the_monitor_is_the_whole_panel() {
+        let hd = (1920, 1080);
+        let window = OnGlass::of(hd, hd, K4, Some(PANEL), VideoFit::Fit);
+        assert_eq!(window.picture, Some((300, 170)));
+        assert_eq!(window.monitor, Some((600, 340)));
+        let no_size = [None, Some((10, 10)), Some((5000, 3000)), Some((0, 340))];
+        for panel in no_size {
+            assert_eq!(
+                OnGlass::of(hd, hd, K4, panel, VideoFit::Fit),
+                OnGlass::default()
+            );
+        }
+        // No picture, no monitor: a window with no pixels yet.
+        let empty = OnGlass::of(hd, (0, 0), K4, Some(PANEL), VideoFit::Fit);
+        assert_eq!(empty, OnGlass::default());
     }
 
     #[test]

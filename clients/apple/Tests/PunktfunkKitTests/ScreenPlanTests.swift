@@ -103,6 +103,29 @@ final class ScreenPlanTests: XCTestCase {
             size((1920, 1080), over: (1920, 1080), mm: CGSize(width: 160, height: 90)), [0, 0])
     }
 
+    /// A monitor's size is the whole display's, whatever the picture covers of it. A display
+    /// with no real size reads unknown, and so does the monitor of a picture of unknown size.
+    func testTheMonitorSizeIsTheWholeDisplay() {
+        func size(_ mm: CGSize, points: CGSize = CGSize(width: 2560, height: 1440)) -> [UInt16] {
+            let s = NSScreen.monitorSizeMM(panel: (3840, 2160), mm: mm, points: points)
+            return [s.width, s.height]
+        }
+        XCTAssertEqual(size(CGSize(width: 596.7, height: 335.6)), [597, 336])
+        XCTAssertEqual(size(.zero), [0, 0])
+        XCTAssertEqual(
+            size(CGSize(width: 60, height: 34)), [0, 0],
+            "centimetres read as millimetres: over 1000 PPI")
+        // macOS's guess for a display without EDID: 72 DPI of its points.
+        let guess = CGSize(width: 1920 * 25.4 / 72, height: 1080 * 25.4 / 72)
+        XCTAssertEqual(size(guess, points: CGSize(width: 1920, height: 1080)), [0, 0])
+        XCTAssertEqual(size(CGSize(width: 160, height: 90)), [0, 0], "a TV's aspect ratio")
+        let window = PictureMM((299, 168), monitor: (597, 336))
+        XCTAssertEqual([window.width, window.height], [299, 168])
+        XCTAssertEqual([window.monitor.width, window.monitor.height], [597, 336])
+        let unknown = PictureMM((0, 168), monitor: (597, 336))
+        XCTAssertEqual([unknown.monitor.width, unknown.monitor.height], [0, 0])
+    }
+
     /// A plan made again from unchanged displays equals the last, so its windows stay. A display
     /// that moved or changed its frame makes a new plan.
     func testAnUnchangedPlanEqualsTheLast() {

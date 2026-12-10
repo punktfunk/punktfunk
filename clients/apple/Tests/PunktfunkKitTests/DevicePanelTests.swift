@@ -39,4 +39,28 @@ final class DevicePanelTests: XCTestCase {
         XCTAssertEqual(size((2732, 2048), over: (0, 0), ppi: 264), [0, 0])
         XCTAssertEqual(size((2732, 2048), over: (2732, 2048), ppi: 0), [0, 0])
     }
+
+    /// The whole panel is turned as the picture is: with a picture that has the whole screen,
+    /// and as the device is held under a window. A picture on a monitor, whose size is
+    /// unknown, states no panel.
+    func testTheWholePanelIsTurnedAsThePicture() {
+        func size(
+            _ held: (width: Int, height: Int), for mode: (width: UInt32, height: UInt32),
+            ppi: Double, wholeScreen: Bool = true
+        ) -> [UInt16] {
+            let s = DevicePanel.panelSizeMM(
+                DevicePanel.turned(held, for: mode, wholeScreen: wholeScreen), ppi: ppi)
+            return [s.width, s.height]
+        }
+        XCTAssertEqual(size((2732, 2048), for: (2732, 2048), ppi: 264), [263, 197])
+        XCTAssertEqual(size((2048, 2732), for: (2732, 2048), ppi: 264), [263, 197], "held upright")
+        XCTAssertEqual(
+            size((2732, 2048), for: (1366, 2048), ppi: 264, wholeScreen: false), [263, 197],
+            "a window half the screen leaves the panel as it is held")
+        XCTAssertEqual(size((1179, 2556), for: (2556, 1178), ppi: 460), [141, 65], "iPhone, upright")
+        XCTAssertEqual(size((2732, 2048), for: (2732, 2048), ppi: 0), [0, 0])
+        XCTAssertEqual(size((0, 0), for: (2732, 2048), ppi: 264), [0, 0])
+        let onMonitor = PictureMM((0, 0), monitor: (263, 197))
+        XCTAssertEqual([onMonitor.monitor.width, onMonitor.monitor.height], [0, 0])
+    }
 }

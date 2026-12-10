@@ -702,11 +702,24 @@ fun displayHdr(context: Context): DisplayHdr {
 private val STAND_IN_DPI = setOf(160f, 213f, 320f)
 
 /**
+ * A [xdpi]×[ydpi] panel's pixels per inch. Null on a TV or headset, whose DPI is not where the
+ * picture is seen, and where the DPI is not the panel's own: outside 40–1000, a stand-in or
+ * [densityDpi] on both axes, or axes more than 10 % apart. Phone and tablet pixels are square, so
+ * the axes' mean stands for both and the panel's rotation drops out.
+ */
+private fun panelPpi(xdpi: Float, ydpi: Float, densityDpi: Int, tvOrHeadset: Boolean): Double? {
+    if (tvOrHeadset || xdpi !in 40f..1000f || ydpi !in 40f..1000f) return null
+    if (xdpi == ydpi && (xdpi == densityDpi.toFloat() || xdpi in STAND_IN_DPI)) return null
+    if (maxOf(xdpi, ydpi) > 1.1f * minOf(xdpi, ydpi)) return null
+    return (xdpi + ydpi) / 2.0
+}
+
+/** [px] pixels at [ppi] in millimetres, clamped to the u16 the hello carries each side as. */
+private fun mmAt(px: Double, ppi: Double): Int = (px * 25.4 / ppi).roundToInt().coerceIn(1, 65_535)
+
+/**
  * The size a [mode] has on the glass in millimetres, width then height, as [fit] places it in a
- * [view] on a [xdpi]×[ydpi] panel. Null on a TV or headset, whose DPI is not where the picture is
- * seen, and where the DPI is not the panel's own: outside 40–1000, a stand-in or [densityDpi] on
- * both axes, or axes more than 10 % apart. Phone and tablet pixels are square, so the axes' mean
- * stands for both and the panel's rotation drops out.
+ * [view] on a [xdpi]×[ydpi] panel. Null where [panelPpi] is, and for an empty view or mode.
  */
 internal fun pictureSizeMm(
     xdpi: Float,
@@ -717,33 +730,51 @@ internal fun pictureSizeMm(
     fit: VideoFit,
     tvOrHeadset: Boolean,
 ): Pair<Int, Int>? {
-    if (tvOrHeadset || xdpi !in 40f..1000f || ydpi !in 40f..1000f) return null
-    if (xdpi == ydpi && (xdpi == densityDpi.toFloat() || xdpi in STAND_IN_DPI)) return null
-    if (maxOf(xdpi, ydpi) > 1.1f * minOf(xdpi, ydpi)) return null
+    val ppi = panelPpi(xdpi, ydpi, densityDpi, tvOrHeadset) ?: return null
     val place = VideoFit.place(fit, view.first, view.second, mode.first, mode.second)
     if (place.isEmpty) return null
-    val ppi = (xdpi + ydpi) / 2.0
-    // The hello carries each side as a u16.
-    fun side(px: Int, scale: Double) = (px * scale * 25.4 / ppi).roundToInt().coerceIn(1, 65_535)
-    return side(mode.first, place.scaleX) to side(mode.second, place.scaleY)
+    return mmAt(mode.first * place.scaleX, ppi) to mmAt(mode.second * place.scaleY, ppi)
 }
 
 /**
- * [pictureSizeMm] for the session about to dial: the picture's display, and the window it shows in.
- * That is the activity's window while it shares the screen, else the whole display, held
- * landscape on a phone. Null for a picture spanning two panels, or a shared window below API 30.
+ * The size of a whole [panel] in millimetres, width then height: the monitor a picture is on.
+ * Null where [panelPpi] is, and for an empty panel.
  */
-fun pictureSizeMm(context: Context, mode: Pair<Int, Int>, fit: String, secondScreen: Boolean): Pair<Int, Int>? {
+internal fun monitorSizeMm(
+    xdpi: Float,
+    ydpi: Float,
+    densityDpi: Int,
+    panel: Pair<Int, Int>,
+    tvOrHeadset: Boolean,
+): Pair<Int, Int>? {
+    val ppi = panelPpi(xdpi, ydpi, densityDpi, tvOrHeadset) ?: return null
+    if (panel.first <= 0 || panel.second <= 0) return null
+    return mmAt(panel.first.toDouble(), ppi) to mmAt(panel.second.toDouble(), ppi)
+}
+
+/**
+ * A picture's [size] on the glass and the size of the whole [monitor] it is on, each in
+ * millimetres, width then height. A null [monitor] is unknown.
+ */
+data class PictureMm(val size: Pair<Int, Int>, val monitor: Pair<Int, Int>?)
+
+/**
+ * [pictureSizeMm] for the session about to dial, with [monitorSizeMm] of the picture's display.
+ * The picture shows in the activity's window while it shares the screen, else on the whole
+ * display, held landscape on a phone. A window's monitor is the display in its current rotation.
+ * Null for a picture spanning two panels, or a shared window below API 30.
+ */
+fun pictureSizeMm(context: Context, mode: Pair<Int, Int>, fit: String, secondScreen: Boolean): PictureMm? {
     if (secondScreen && pictureSpanned(context)) return null
     val display = probeDisplay(context, secondScreen) ?: return null
     val m = DisplayMetrics().also { @Suppress("DEPRECATION") display.getRealMetrics(it) }
     val own = display.displayId == ContextCompat.getDisplayOrDefault(context).displayId
     val window = (context as? Activity)?.takeIf { own && it.isInMultiWindowMode }
     val (w, h) = m.widthPixels to m.heightPixels
+    val phone = own && context.resources.configuration.smallestScreenWidthDp < PHONE_SW_DP
+    val panel = if (window == null && phone) maxOf(w, h) to minOf(w, h) else w to h
     val view = when {
-        window == null && own && context.resources.configuration.smallestScreenWidthDp < PHONE_SW_DP ->
-            maxOf(w, h) to minOf(w, h)
-        window == null -> w to h
+        window == null -> panel
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
             window.windowManager.currentWindowMetrics.bounds.let { it.width() to it.height() }
         else -> return null
@@ -751,12 +782,13 @@ fun pictureSizeMm(context: Context, mode: Pair<Int, Int>, fit: String, secondScr
     val pm = context.packageManager
     val tvOrHeadset = isTvDevice(context) || pm.hasSystemFeature(PackageManager.FEATURE_VR_HEADTRACKING) ||
         pm.hasSystemFeature("android.software.xr.api.spatial")
-    val mm = pictureSizeMm(m.xdpi, m.ydpi, m.densityDpi, view, mode, VideoFit.fromName(fit), tvOrHeadset)
-    val line = "picture mm xdpi=${m.xdpi} ydpi=${m.ydpi} density=${m.densityDpi} view=$view mode=$mode " +
-        "tvOrHeadset=$tvOrHeadset → ${mm ?: "none"}"
+    val size = pictureSizeMm(m.xdpi, m.ydpi, m.densityDpi, view, mode, VideoFit.fromName(fit), tvOrHeadset)
+    val monitor = size?.let { monitorSizeMm(m.xdpi, m.ydpi, m.densityDpi, panel, tvOrHeadset) }
+    val line = "picture mm xdpi=${m.xdpi} ydpi=${m.ydpi} density=${m.densityDpi} view=$view panel=$panel " +
+        "mode=$mode tvOrHeadset=$tvOrHeadset → ${size ?: "none"} monitor=${monitor ?: "none"}"
     Log.i("punktfunk", line)
     runCatching { NativeBridge.nativeLogDisplay(line) }
-    return mm
+    return size?.let { PictureMm(it, monitor) }
 }
 
 /**

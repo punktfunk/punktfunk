@@ -588,11 +588,10 @@ impl StreamState {
         let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor);
         let (streamed_wire, slice_wire) = wire_request(&ctx);
         let (intent, bitrate_kbps, adopted) = settle_mode(&ctx, &plan, prepared.is_some());
-        // A mode queued meanwhile brings the size its picture has on the glass.
-        if prepared.is_none()
-            && let Some(mm) = ctx.common.ends.display_mm.try_iter().last()
-        {
-            vd_params.display_mm = mm;
+        // A mode queued meanwhile brings what it says of the glass its picture is on.
+        if prepared.is_none() {
+            let asks = ctx.common.ends.glass.try_iter();
+            crate::native::wiring::SizesOnGlass::settle(asks, &mut vd_params);
         }
         let mut facts = session_facts(&ctx, streamed_wire);
         let (shared, fec) = shared_handles(&ctx);
@@ -689,7 +688,7 @@ impl StreamState {
                 #[cfg(target_os = "linux")]
                 inj_session_tx: ctx.inj_session_tx,
                 reconfig: c.ends.reconfig,
-                display_mm: c.ends.display_mm,
+                glass: c.ends.glass,
                 keyframe: c.ends.keyframe,
                 rfi: c.ends.rfi,
                 bitrate_rx: c.ends.bitrate_rx,
@@ -966,6 +965,7 @@ fn display_request(
         screen_of: None,
         client_hdr: terms.client_hdr(),
         display_mm: terms.display_mm,
+        monitor_mm: terms.monitor_mm,
         hdr: terms.verdict.display_hdr,
         hw_cursor: terms.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
@@ -1865,7 +1865,7 @@ mod tests {
             counters: Default::default(),
             ends: crate::native::wiring::StreamEnds {
                 reconfig,
-                display_mm: channel().1,
+                glass: channel().1,
                 format_rx: channel().1,
                 format_result_tx: unbounded_channel().0,
                 keyframe: channel().1,
