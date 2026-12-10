@@ -7,9 +7,9 @@
       "auto_wake": true,
       "here": null,
       "saved": [
-        {"id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp": "", "paired": false, "mac": ["aa:bb:cc:dd:ee:01"], "os": "windows", "mgmt_port": null, "last_used": 1700000100, "added": null, "pins": ["couch", "gone", "couch"], "clipboard": true, "keep_addr": false, "preset": "gone", "game_presets": {}, "profile": null},
-        {"id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp": "ab12", "paired": true, "mac": ["aa:bb:cc:dd:ee:02"], "os": "linux", "mgmt_port": 48000, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null},
-        {"id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp": "cd34", "paired": true, "mac": [], "os": "linux/arch", "mgmt_port": 48000, "last_used": 1600000000, "added": 1700000050, "pins": ["travel"], "clipboard": false, "keep_addr": true, "preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}}
+        {"id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp": "", "paired": false, "mac": ["aa:bb:cc:dd:ee:01"], "os": "windows", "mgmt_port": null, "last_used": 1700000100, "added": null, "pins": ["couch", "gone", "couch"], "clipboard": true, "keep_addr": false, "added_addrs": [], "preset": "gone", "game_presets": {}, "profile": null},
+        {"id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp": "ab12", "paired": true, "mac": ["aa:bb:cc:dd:ee:02"], "os": "linux", "mgmt_port": 48000, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "added_addrs": [], "preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null},
+        {"id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp": "cd34", "paired": true, "mac": [], "os": "linux/arch", "mgmt_port": 48000, "last_used": 1600000000, "added": 1700000050, "pins": ["travel"], "clipboard": false, "keep_addr": true, "added_addrs": [{"addr": "100.64.0.5", "port": 9778}], "preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}}
       ],
       "discovered": [
         {"name": "bravo windows", "addr": "10.0.0.3", "port": 9777, "fp": "ef56", "os": "windows", "mgmt_port": 47000},
@@ -19,13 +19,13 @@
       ],
       "online": ["alpha"],
       "rows": [
-        {"key": "10.0.0.9:9777", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "last_used": 1700000100, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
-        {"key": "10.0.0.9:9777\u0000couch", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "last_used": 1700000100, "os": "windows", "pin": "couch", "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
-        {"key": "ab12", "id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": true, "mgmt_port": 48100, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux/fedora", "pin": null, "bound_preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null, "local": false},
-        {"key": "cd34", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "last_used": 1600000000, "os": "linux/arch", "pin": null, "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
-        {"key": "cd34\u0000travel", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "last_used": 1600000000, "os": "linux/arch", "pin": "travel", "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
-        {"key": "10.0.0.7:9777", "id": null, "name": "attic", "addr": "10.0.0.7", "port": 9777, "fp_hex": "", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
-        {"key": "ef56", "id": null, "name": "bravo windows", "addr": "10.0.0.3", "port": 9777, "fp_hex": "ef56", "paired": false, "saved": false, "online": true, "mgmt_port": 47000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
+        {"key": "10.0.0.9:9777", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "addrs": [{"addr": "10.0.0.9", "port": 9777, "in_use": true, "added": false}], "last_used": 1700000100, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "10.0.0.9:9777\u0000couch", "id": "zed", "name": "Zed", "addr": "10.0.0.9", "port": 9777, "fp_hex": "", "paired": false, "saved": true, "online": false, "mgmt_port": 48200, "can_wake": true, "auto_wake_off": false, "clipboard_sync": true, "keep_addr": false, "addrs": [{"addr": "10.0.0.9", "port": 9777, "in_use": true, "added": false}], "last_used": 1700000100, "os": "windows", "pin": "couch", "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "ab12", "id": "alpha", "name": "alpha", "addr": "10.0.0.2", "port": 9777, "fp_hex": "ab12", "paired": true, "saved": true, "online": true, "mgmt_port": 48100, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "addrs": [{"addr": "10.0.0.2", "port": 9777, "in_use": true, "added": false}], "last_used": null, "os": "linux/fedora", "pin": null, "bound_preset": "couch", "game_presets": {"steam:570": "couch"}, "profile": null, "local": false},
+        {"key": "cd34", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "addrs": [{"addr": "10.0.0.3", "port": 9777, "in_use": true, "added": false}, {"addr": "100.64.0.5", "port": 9778, "in_use": false, "added": true}], "last_used": 1600000000, "os": "linux/arch", "pin": null, "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
+        {"key": "cd34\u0000travel", "id": "bravo", "name": "Bravo", "addr": "10.0.0.3", "port": 9777, "fp_hex": "cd34", "paired": true, "saved": true, "online": false, "mgmt_port": 48000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": true, "addrs": [{"addr": "10.0.0.3", "port": 9777, "in_use": true, "added": false}, {"addr": "100.64.0.5", "port": 9778, "in_use": false, "added": true}], "last_used": 1600000000, "os": "linux/arch", "pin": "travel", "bound_preset": null, "game_presets": {}, "profile": {"id": "p1", "display_name": "Ada", "remember": true}, "local": false},
+        {"key": "10.0.0.7:9777", "id": null, "name": "attic", "addr": "10.0.0.7", "port": 9777, "fp_hex": "", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "addrs": [], "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "ef56", "id": null, "name": "bravo windows", "addr": "10.0.0.3", "port": 9777, "fp_hex": "ef56", "paired": false, "saved": false, "online": true, "mgmt_port": 47000, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "addrs": [], "last_used": null, "os": "windows", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
       ]
     },
     {
@@ -34,15 +34,15 @@
       "auto_wake": false,
       "here": null,
       "saved": [
-        {"id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp": "ef01", "paired": true, "mac": ["aa:bb:cc:dd:ee:04"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": null, "game_presets": {}, "profile": null}
+        {"id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp": "ef01", "paired": true, "mac": ["aa:bb:cc:dd:ee:04"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "added_addrs": [], "preset": null, "game_presets": {}, "profile": null}
       ],
       "discovered": [
         {"name": "Loft", "addr": "10.0.0.8", "port": 9777, "fp": "aa77", "os": "", "mgmt_port": null}
       ],
       "online": [],
       "rows": [
-        {"key": "ef01", "id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp_hex": "ef01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": true, "auto_wake_off": true, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
-        {"key": "aa77", "id": null, "name": "Loft", "addr": "10.0.0.8", "port": 9777, "fp_hex": "aa77", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
+        {"key": "ef01", "id": "den", "name": "Den", "addr": "10.0.0.4", "port": 9777, "fp_hex": "ef01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": true, "auto_wake_off": true, "clipboard_sync": false, "keep_addr": false, "addrs": [{"addr": "10.0.0.4", "port": 9777, "in_use": true, "added": false}], "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false},
+        {"key": "aa77", "id": null, "name": "Loft", "addr": "10.0.0.8", "port": 9777, "fp_hex": "aa77", "paired": false, "saved": false, "online": true, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "addrs": [], "last_used": null, "os": "", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": false}
       ]
     },
     {
@@ -51,12 +51,12 @@
       "auto_wake": true,
       "here": "bb01",
       "saved": [
-        {"id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp": "bb01", "paired": true, "mac": ["aa:bb:cc:dd:ee:05"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "preset": null, "game_presets": {}, "profile": null}
+        {"id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp": "bb01", "paired": true, "mac": ["aa:bb:cc:dd:ee:05"], "os": "linux", "mgmt_port": null, "last_used": null, "added": 1700000000, "pins": [], "clipboard": false, "keep_addr": false, "added_addrs": [], "preset": null, "game_presets": {}, "profile": null}
       ],
       "discovered": [],
       "online": [],
       "rows": [
-        {"key": "bb01", "id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp_hex": "bb01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": true}
+        {"key": "bb01", "id": "box", "name": "Box", "addr": "10.0.0.5", "port": 9777, "fp_hex": "bb01", "paired": true, "saved": true, "online": false, "mgmt_port": 47990, "can_wake": false, "auto_wake_off": false, "clipboard_sync": false, "keep_addr": false, "addrs": [{"addr": "10.0.0.5", "port": 9777, "in_use": true, "added": false}], "last_used": null, "os": "linux", "pin": null, "bound_preset": null, "game_presets": {}, "profile": null, "local": true}
       ]
     },
     {

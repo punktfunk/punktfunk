@@ -406,6 +406,7 @@ fn seed_row(k: Option<&trust::KnownHost>, addr: &str, port: u16) -> HostRow {
             .unwrap_or(library::DEFAULT_MGMT_PORT),
         clipboard_sync: k.is_some_and(|h| h.clipboard_sync),
         keep_addr: k.is_some_and(|h| h.keep_addr),
+        addrs: k.map(|h| h.addr_rows()).unwrap_or_default(),
         last_used: k.and_then(|h| h.last_used),
         os: k.map(|h| h.os.clone()).unwrap_or_default(),
         profile: k.and_then(|h| h.profile.clone()),
@@ -848,6 +849,15 @@ impl ServiceState {
                 addr,
                 port,
             } => self.update_host(CardKey::parse(&key), name, addr, port),
+            ConsoleCmd::AddHostAddress { key, addr, port } => {
+                self.edit_addresses(&key, |h| h.give_addr(&addr, port))
+            }
+            ConsoleCmd::RemoveHostAddress { key, addr, port } => {
+                self.edit_addresses(&key, |h| h.remove_addr(&addr, port))
+            }
+            ConsoleCmd::UseHostAddress { key, addr, port } => {
+                self.edit_addresses(&key, |h| h.move_to(&addr, port))
+            }
             ConsoleCmd::ForgetHost { key } => self.forget_host(CardKey::parse(&key)),
             ConsoleCmd::UnpairHost { key } => self.unpair_host(CardKey::parse(&key)),
             ConsoleCmd::Wake {
@@ -1474,6 +1484,19 @@ impl ServiceState {
         }
     }
 
+    /// One edit of a saved host's Addresses list, by `f`, which says whether it changed the
+    /// record. A change probes the hosts again: the host may answer at another address now.
+    fn edit_addresses(&mut self, key: &str, f: impl FnOnce(&mut trust::KnownHost) -> bool) {
+        let mut changed = false;
+        self.edit_host(&CardKey::parse(key), "address edit", |h| {
+            changed = f(h);
+            changed
+        });
+        if changed {
+            self.last_probe = None;
+        }
+    }
+
     fn forget_host(&mut self, key: CardKey) {
         match orchestrate::forget_host(|known| known.index_of_key(&key)) {
             Ok(Some(gone)) => {
@@ -1734,6 +1757,7 @@ fn build_rows(
                 auto_wake_off: !auto_wake,
                 clipboard_sync: h.clipboard_sync,
                 keep_addr: h.keep_addr,
+                addrs: h.addr_rows(),
                 last_used: h.last_used,
                 // Whatever this host last told us it lets this device do to it. Empty
                 // until the first refresh answers, and empty forever for a host that has

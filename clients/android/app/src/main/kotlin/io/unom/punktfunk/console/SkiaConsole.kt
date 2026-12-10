@@ -1048,6 +1048,9 @@ object SkiaConsole {
         "FetchHidden" to this::fetchHidden,
         "SaveHost" to ::saveHost,
         "UpdateHost" to ::updateHost,
+        "AddHostAddress" to { c -> editAddresses(c) { given(c.optString("addr"), portOf(c, port)) } },
+        "RemoveHostAddress" to { c -> editAddresses(c) { withoutAddress(c.optString("addr"), c.optInt("port")) } },
+        "UseHostAddress" to { c -> editAddresses(c) { movedTo(c.optString("addr"), c.optInt("port")) } },
         "ForgetHost" to ::forgetHost,
         "UnpairHost" to ::unpairHost,
         "SavePreset" to ::savePreset,
@@ -1124,6 +1127,16 @@ object SkiaConsole {
         services.store.save(kh.retyped(addr, port).copy(name = name.ifEmpty { addr }))
         pushHosts(); pushKnownHosts()
     }
+
+    /** One edit of the Addresses list of the saved host [c] names by `key`, by a [KnownHost] rule. */
+    private fun editAddresses(c: JSONObject, rule: KnownHost.() -> KnownHost) {
+        val kh = hostForKey(c.optString("key")) ?: return
+        services.store.save(kh.rule())
+        pushHosts(); pushKnownHosts()
+    }
+
+    /** The command's `port`, or [own] when the console sent none: the host's own port. */
+    private fun portOf(c: JSONObject, own: Int): Int = if (c.isNull("port")) own else c.optInt("port")
 
     /**
      * `ConsoleCmd::ForgetHost` — [HostRecords.forget]. A cleared default host is saved the way

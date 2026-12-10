@@ -62,6 +62,9 @@ extension ConsoleModel {
             updateHost(
                 key: a["key"] as? String ?? "", name: a["name"] as? String ?? "",
                 addr: a["addr"] as? String ?? "", port: port(a["port"]))
+        case .addHostAddress, .removeHostAddress, .useHostAddress:
+            editAddresses(command, key: a["key"] as? String ?? "", addr: a["addr"] as? String ?? "",
+                port: (a["port"] as? Int).map { UInt16($0) })
         case .forgetHost:
             if let host = host(key: a["key"] as? String ?? "") { store.remove(host) }
         case .savePreset:
@@ -564,6 +567,21 @@ extension ConsoleModel {
     private func updateHost(key: String, name: String, addr: String, port: UInt16) {
         guard var host = host(key: key) else { return }
         HostFormDraft(name: name, address: addr, port: String(port)).apply(to: &host)
+        store.update(host)
+    }
+
+    /// One edit of a saved host's Addresses list, by the rule the host's own page uses. No
+    /// `port` is the host's own, which only an added address may leave out.
+    private func editAddresses(
+        _ command: ConsoleBridge.Command, key: String, addr: String, port: UInt16?
+    ) {
+        guard var host = host(key: key) else { return }
+        let port = port ?? host.port
+        switch command {
+        case .addHostAddress: host.giveAddress(addr, port: port)
+        case .removeHostAddress: host.removeAddress(addr, port: port)
+        default: host.move(to: addr, port: port)
+        }
         store.update(host)
     }
 

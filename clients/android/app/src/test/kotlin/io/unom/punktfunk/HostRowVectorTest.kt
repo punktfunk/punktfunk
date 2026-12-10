@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
+import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.nameOrder
 import io.unom.punktfunk.kit.security.KnownHost
 import java.io.File
@@ -32,7 +33,7 @@ class HostRowVectorTest {
     private val defaults = mapOf<String, Any>(
         "id" to JSONObject.NULL, "clipboard_sync" to false, "keep_addr" to false,
         "auto_wake_off" to false, "game_presets" to JSONObject(), "profile" to JSONObject.NULL,
-        "local" to false,
+        "local" to false, "addrs" to JSONArray(),
     )
 
     /** [k] of a written row as the vector spells it: a preset chip by its id. */
@@ -45,6 +46,8 @@ class HostRowVectorTest {
     private fun same(a: Any?, b: Any?): Boolean = when {
         a is JSONObject && b is JSONObject -> a.length() == b.length() &&
             a.keys().asSequence().all { b.has(it) && same(a.get(it), b.get(it)) }
+        a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+            (0 until a.length()).all { same(a.get(it), b.get(it)) }
         a is Number && b is Number -> a.toDouble() == b.toDouble()
         else -> a == b
     }
@@ -83,6 +86,10 @@ class HostRowVectorTest {
                             ProfilePick(p.getString("id"), p.optString("display_name"), p.optBoolean("remember"))
                         },
                         keepAddress = it.getBoolean("keep_addr"),
+                        addedAddresses = it.getJSONArray("added_addrs").let { given ->
+                            List(given.length()) { i -> given.getJSONObject(i) }
+                                .map { a -> HostAddr(a.getString("addr"), a.getInt("port")) }
+                        },
                     )
                 }
             }

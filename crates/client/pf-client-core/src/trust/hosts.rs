@@ -135,7 +135,7 @@ impl Serialize for KnownHost {
 }
 
 /// One line of a host's Addresses list ([`KnownHost::addr_rows`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddrRow {
     pub addr: String,
     pub port: u16,

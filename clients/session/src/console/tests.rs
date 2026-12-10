@@ -399,6 +399,7 @@ fn the_shared_host_row_vectors_agree() {
                 pinned_presets: texts(&h["pins"]),
                 clipboard_sync: h["clipboard"].as_bool().unwrap(),
                 keep_addr: h["keep_addr"].as_bool().unwrap(),
+                added_addrs: serde_json::from_value(h["added_addrs"].clone()).unwrap(),
                 preset_id: h["preset"].as_str().map(String::from),
                 game_presets: serde_json::from_value(h["game_presets"].clone()).unwrap(),
                 profile: serde_json::from_value(h["profile"].clone()).unwrap(),

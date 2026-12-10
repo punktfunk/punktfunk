@@ -194,6 +194,13 @@ public enum ConsoleJSON {
             "can_wake": !online && WakePolicy.canWake(host.wakeMacs),
             "clipboard_sync": host.clipboardSync ?? false,
             "keep_addr": host.keepAddress ?? false,
+            // `HostRow::addrs`: the edit form's Addresses list.
+            "addrs": host.addressRows.map {
+                [
+                    "addr": $0.address, "port": Int($0.port), "in_use": $0.inUse,
+                    "added": $0.added,
+                ] as [String: Any]
+            },
             "last_used": host.lastConnected.map { Int($0.timeIntervalSince1970) } ?? NSNull(),
             "os": advert.map { $0.osChain.isEmpty ? (host.osChain ?? "") : $0.osChain }
                 ?? (host.osChain ?? ""),

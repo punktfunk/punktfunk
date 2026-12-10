@@ -87,6 +87,11 @@ pub struct HostRow {
     /// Dial and probe the saved address alone (`KnownHost::keep_addr`).
     #[serde(default)]
     pub keep_addr: bool,
+    /// Every address of a saved host (`KnownHost::addr_rows`), the one in use first. The edit
+    /// form lists them. For a host whose producer omits the field, the form keeps its Address
+    /// and Port fields.
+    #[serde(default)]
+    pub addrs: Vec<pf_client_core::trust::AddrRow>,
     /// Last successful connect, UNIX seconds.
     pub last_used: Option<u64>,
     /// OS-identity chain: live advert preferred, else stored. Empty = unknown.
@@ -749,6 +754,26 @@ pub enum ConsoleCmd {
     UpdateHost {
         key: String,
         name: String,
+        addr: String,
+        port: u16,
+    },
+    /// Give a saved host one more address (`KnownHost::give_addr`); no `port` is the host's
+    /// own. A host with no pin moves there instead. The console sends this command and the
+    /// next two only for a host whose row carries [`HostRow::addrs`].
+    AddHostAddress {
+        key: String,
+        addr: String,
+        port: Option<u16>,
+    },
+    /// Drop an address the player gave a saved host (`KnownHost::remove_addr`).
+    RemoveHostAddress {
+        key: String,
+        addr: String,
+        port: u16,
+    },
+    /// Dial a saved host at this one of its addresses from now on (`KnownHost::move_to`).
+    UseHostAddress {
+        key: String,
         addr: String,
         port: u16,
     },

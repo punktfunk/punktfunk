@@ -77,6 +77,7 @@ final class ConsoleJSONTests: XCTestCase {
         let defaults: [String: Any] = [
             "id": NSNull(), "clipboard_sync": false, "keep_addr": false, "auto_wake_off": false,
             "game_presets": [String: String](), "profile": NSNull(), "local": false,
+            "addrs": [Any](),
         ]
         for c in try XCTUnwrap(doc["cases"] as? [[String: Any]]) where c["here"] is NSNull {
             let name = c["name"] as? String ?? "?"
@@ -99,6 +100,11 @@ final class ConsoleJSONTests: XCTestCase {
                     addedAt: (h["added"] as? Int).map { Date(timeIntervalSince1970: TimeInterval($0)) },
                     osChain: h["os"] as? String, gamePresets: h["game_presets"] as? [String: String],
                     keepAddress: h["keep_addr"] as? Bool)
+                let given = (h["added_addrs"] as? [[String: Any]] ?? []).map {
+                    HostEndpoint(
+                        address: $0["addr"] as? String ?? "", port: UInt16($0["port"] as? Int ?? 0))
+                }
+                host.addedAddresses = given.isEmpty ? nil : given
                 host.pickedProfile = (h["profile"] as? [String: Any]).map {
                     ProfilePick(
                         id: $0["id"] as? String ?? "", displayName: $0["display_name"] as? String ?? "",

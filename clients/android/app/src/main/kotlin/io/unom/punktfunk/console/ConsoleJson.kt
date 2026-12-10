@@ -132,6 +132,7 @@ internal object ConsoleJson {
                 .put("auto_wake_off", !autoWake)
                 .put("clipboard_sync", h.clipboardSync)
                 .put("keep_addr", h.keepAddress)
+                .put("addrs", addressRows(h))
                 .put("last_used", h.lastUsed ?: JSONObject.NULL)
                 .put("os", advert?.os?.takeIf { it.isNotEmpty() } ?: h.os)
                 .put("actions", actionRows(hostActions[h.fpHex], res))
@@ -187,6 +188,14 @@ internal object ConsoleJson {
         }
         return out.toString()
     }
+
+    /** A saved host's Addresses list as `HostRow::addrs` reads it ([KnownHost.addressRows]). */
+    private fun addressRows(h: KnownHost) = JSONArray(
+        h.addressRows().map {
+            JSONObject().put("addr", it.address).put("port", it.port)
+                .put("in_use", it.inUse).put("added", it.added)
+        },
+    )
 
     /** One `HostRow` for a console entry (`{"library": <HostRow>}`) — the shelf to open. */
     fun hostRow(h: KnownHost, pin: StreamPreset?, presets: List<StreamPreset>): JSONObject {
