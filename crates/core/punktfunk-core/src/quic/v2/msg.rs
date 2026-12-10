@@ -294,7 +294,8 @@ v2_message!(Refused = reg::MSG_REFUSED,
     check |m| m.bounded());
 
 v2_message!(Reconfigure = reg::MSG_RECONFIGURE,
-    { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm }, exact 4 => mode);
+    { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm, 6 => monitor_mm },
+    exact 4 => mode);
 v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
     { 1 => accepted, 2 => mode, 3 => exclude_codecs }, exact 4 => mode,
     check |m| m.mode.in_reach());
@@ -1229,18 +1230,21 @@ mod tests {
             exclude_codecs: 0,
             view: None,
             display_mm: DisplaySize::Kept,
+            monitor_mm: DisplaySize::Kept,
         });
         round_trip(Reconfigure {
             mode,
             exclude_codecs: 0,
             view: Some((1920, 1080)),
             display_mm: DisplaySize::Mm(286, 179),
+            monitor_mm: DisplaySize::Mm(929, 392),
         });
         round_trip(Reconfigure {
             mode,
             exclude_codecs: CODEC_HEVC | CODEC_AV1,
             view: None,
             display_mm: DisplaySize::Unknown,
+            monitor_mm: DisplaySize::Unknown,
         });
         round_trip(Reconfigured {
             accepted: true,
@@ -1527,6 +1531,11 @@ mod tests {
         with_size[1] = 0x21;
         with_size.extend([0x05, 0x04, 0x1E, 0x01, 0xB3, 0x00]);
         assert_eq!(ask.encode_v2(), with_size);
+        ask.monitor_mm = DisplaySize::Mm(929, 392);
+        let mut with_monitor = with_size.clone();
+        with_monitor[1] = 0x27;
+        with_monitor.extend([0x06, 0x04, 0xA1, 0x03, 0x88, 0x01]);
+        assert_eq!(ask.encode_v2(), with_monitor);
     }
 
     /// A view of another length or with a zero axis reads as no view, never a failed message.
@@ -1541,6 +1550,7 @@ mod tests {
                 exclude_codecs: 0,
                 view: None,
                 display_mm: DisplaySize::Kept,
+                monitor_mm: DisplaySize::Kept,
             });
             round_trip(Reconfigured {
                 accepted: true,
@@ -1564,6 +1574,7 @@ mod tests {
                 exclude_codecs: 0,
                 view: None,
                 display_mm: DisplaySize::Kept,
+                monitor_mm: DisplaySize::Kept,
             }
             .fields()
             .into_body()
@@ -1652,6 +1663,20 @@ mod tests {
             unknown.fields().into_body(),
             Reconfigure::default().fields().into_body()
         );
+    }
+
+    /// The monitor's size rides tag 6 as the picture's rides tag 5, each read alone.
+    #[test]
+    fn a_monitor_size_reads_beside_the_pictures() {
+        let read = |tag, v: &[u8]| {
+            Reconfigure::from_body(&Fields::new().bytes(tag, v).into_body()).unwrap()
+        };
+        let moved = read(6, &[0xA1, 3, 0x88, 1]);
+        assert_eq!(moved.monitor_mm, DisplaySize::Mm(929, 392));
+        assert_eq!(moved.display_mm, DisplaySize::Kept);
+        assert_eq!(read(6, &[0; 4]).monitor_mm, DisplaySize::Unknown);
+        assert_eq!(read(6, &[1, 0]).monitor_mm, DisplaySize::Kept);
+        assert_eq!(read(5, &[0x1E, 1, 0xB3, 0]).monitor_mm, DisplaySize::Kept);
     }
 
     /// A screen list past [`SCREENS_MAX`] or with a torn record does not decode.

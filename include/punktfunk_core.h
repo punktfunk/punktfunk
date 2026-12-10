@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 85
+#define PUNKTFUNK_ABI_VERSION 86
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -2005,7 +2005,16 @@ typedef struct {
     // `pin_sha256` once; a confirmed one does not.
     uint8_t pq_pin_confirmed;
     // Zero.
-    uint8_t reserved8[7];
+    uint8_t reserved8;
+    // The size of the whole monitor the picture is on, in millimetres. The host scales a
+    // window as it scales that monitor. `0` on either side, which callers that zeroed the
+    // seven bytes of `reserved8` send, is unknown: the host takes the picture for the
+    // whole monitor.
+    uint16_t monitor_width_mm;
+    // See `monitor_width_mm`.
+    uint16_t monitor_height_mm;
+    // Zero.
+    uint8_t reserved9[2];
 } PunktfunkConnectOpts;
 #endif
 
@@ -4317,6 +4326,8 @@ PunktfunkStatus punktfunk_connection_request_mode_exact(const PunktfunkConnectio
 // `PunktfunkConnectOpts.display_width_mm` is: the host scales its desktop for that size. `0`
 // on either is glass of no known size, and the host forgets the size it holds. Another mode
 // on the same glass keeps its size: [`punktfunk_connection_request_mode_exact`] asks for that.
+// The host keeps the monitor size it holds: a caller that states one asks through
+// [`punktfunk_connection_request_mode_on_monitor`].
 //
 // # Safety
 // `c` is a valid connection handle.
@@ -4329,6 +4340,27 @@ PunktfunkStatus punktfunk_connection_request_mode_sized(const PunktfunkConnectio
                                                         uint32_t view_height,
                                                         uint16_t width_mm,
                                                         uint16_t height_mm);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_request_mode_sized`] that also states the monitor the picture is
+// now on: `monitor_width_mm` and `monitor_height_mm` are that whole monitor's size, measured
+// as `PunktfunkConnectOpts.monitor_width_mm` is. `0` on either is a monitor of no known size,
+// and the host forgets the one it holds.
+//
+// # Safety
+// `c` is a valid connection handle.
+PunktfunkStatus punktfunk_connection_request_mode_on_monitor(const PunktfunkConnection *c,
+                                                             uint32_t width,
+                                                             uint32_t height,
+                                                             uint32_t refresh_mhz,
+                                                             bool keep_view,
+                                                             uint32_t view_width,
+                                                             uint32_t view_height,
+                                                             uint16_t width_mm,
+                                                             uint16_t height_mm,
+                                                             uint16_t monitor_width_mm,
+                                                             uint16_t monitor_height_mm);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

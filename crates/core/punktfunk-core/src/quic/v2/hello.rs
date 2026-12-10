@@ -81,6 +81,11 @@ pub struct ClientHello {
     /// panel when it fills the screen, less in a window. The host declares a display that size,
     /// at every mode. `None` is unknown and rides as no tag; a zero side reads as `None`.
     pub display_mm: Option<(u16, u16)>,
+    /// The size of the whole monitor the picture is on, in millimetres, width then height. The
+    /// host reads the density from the picture and the pixel count from the monitor, so a
+    /// window scales as its monitor does. `None` rides as no tag: the host then takes the
+    /// picture for the whole monitor.
+    pub monitor_mm: Option<(u16, u16)>,
     /// The OS the client runs on, as [`platform_id`] reads it ([`PLATFORM`] in core's own
     /// dials). Shown beside a paired device; never a fact the host acts on.
     pub platform: Option<String>,
@@ -203,6 +208,7 @@ impl V2Message for ClientHello {
                 f.bytes(32, &wish.unwrap_or_default())
             });
         let mm = self.display_mm.filter(|&(w, h)| w > 0 && h > 0);
+        let monitor = self.monitor_mm.filter(|&(w, h)| w > 0 && h > 0);
         let platform = self.platform.as_deref().and_then(platform_id);
         super::msg::put_exact_rate(f, 33, &h.mode)
             .when(mm.is_some(), |f| {
@@ -220,6 +226,10 @@ impl V2Message for ClientHello {
                 f.bytes(37, &offer.pin)
                     .when(!offer.cert.is_empty(), |f| f.bytes(38, &offer.cert))
                     .when(!offer.sig.is_empty(), |f| f.bytes(39, &offer.sig))
+            })
+            .when(monitor.is_some(), |f| {
+                let (w, h) = monitor.unwrap_or_default();
+                f.bytes(40, &[w.to_le_bytes(), h.to_le_bytes()].concat())
             })
     }
 
@@ -252,7 +262,7 @@ impl V2Message for ClientHello {
         let (mut profile, mut access_only) = (None, false);
         let (mut screens, mut view, mut views, mut areas) = (Vec::new(), None, None, None);
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
-        let (mut platform, mut rollover) = (None, None);
+        let (mut platform, mut rollover, mut monitor_mm) = (None, None, None);
         let (mut rollover_cert, mut rollover_sig) = (Vec::new(), Vec::new());
         let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
@@ -321,6 +331,7 @@ impl V2Message for ClientHello {
                 37 => rollover = <[u8; 32]>::try_from(v).ok(),
                 38 => rollover_cert = v.to_vec(),
                 39 => rollover_sig = v.to_vec(),
+                40 => monitor_mm = mm_of(v),
                 _ => {}
             }
         }
@@ -358,14 +369,15 @@ impl V2Message for ClientHello {
             view,
             screen_wish,
             display_mm,
+            monitor_mm,
             platform,
             rollover,
         })
     }
 }
 
-/// Tag 34: `width u16 ‖ height u16`, millimetres. Another length or a zero side is no value,
-/// never an error.
+/// Tags 34 and 40: `width u16 ‖ height u16`, millimetres. Another length or a zero side is no
+/// value, never an error.
 fn mm_of(v: &[u8]) -> Option<(u16, u16)> {
     let b: [u8; 4] = v.try_into().ok()?;
     let mm = (
@@ -977,7 +989,7 @@ mod tests {
         /// changes nothing.
         #[test]
         fn hellos_settle_after_one_trip(h in hello_strategy(), w in welcome_strategy()) {
-            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, platform: None, rollover: None };
+            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, monitor_mm: None, platform: None, rollover: None };
             let once = ClientHello::from_body(&ch.fields().into_body()).unwrap();
             let twice = ClientHello::from_body(&once.fields().into_body()).unwrap();
             prop_assert_eq!(twice, once);
@@ -1056,6 +1068,25 @@ mod tests {
         assert_eq!(back.welcome.mode, exact);
         let old = whole.put(sid, 5).into_body();
         assert_eq!(ServerHello::from_body(&old).unwrap().welcome.mode, whole);
+    }
+
+    /// The monitor's size rides `ClientHello` tag 40 as the picture's rides tag 34, after it.
+    #[test]
+    fn a_monitor_size_rides_client_hello() {
+        let mut ch = ClientHello::from_body(&Fields::new().into_body()).unwrap();
+        assert_eq!(ch.monitor_mm, None);
+        ch.display_mm = Some((600, 340));
+        let windowed = ch.fields().into_body();
+        ch.monitor_mm = Some((929, 392));
+        let body = ch.fields().into_body();
+        assert_eq!(body[..windowed.len()], windowed[..]);
+        assert_eq!(body[windowed.len()..], [0x28, 0x04, 0xA1, 0x03, 0x88, 0x01]);
+        assert_eq!(ClientHello::from_body(&body).unwrap(), ch);
+
+        ch.monitor_mm = Some((0, 392));
+        assert_eq!(ch.fields().into_body(), windowed);
+        let torn = Fields::new().bytes(40, &[0xA1, 3, 0x88]).into_body();
+        assert_eq!(ClientHello::from_body(&torn).unwrap().monitor_mm, None);
     }
 
     /// The picture's size rides `ClientHello` tag 34 as `width u16 ‖ height u16`, after
@@ -1477,6 +1508,7 @@ mod tests {
             view: None,
             screen_wish: None,
             display_mm: None,
+            monitor_mm: None,
             platform: None,
         };
         // The bytes on the wire are pinned: a change here is a wire change.

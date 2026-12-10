@@ -184,6 +184,10 @@ struct Args {
     /// The host declares it as the virtual display's panel; without it the host sizes the
     /// panel at 96 DPI.
     display_mm: Option<(u16, u16)>,
+    /// `--monitor-mm WxH` — the size of the whole monitor that picture is on, in millimetres,
+    /// for a picture that is a window. A macOS host scales the window as it scales that
+    /// monitor.
+    monitor_mm: Option<(u16, u16)>,
     /// `--configs` — say this client takes a `StreamConfig` per epoch, as the shipped clients
     /// do. Without it the host answers as to an older client: one config at connect, then a
     /// second `Reconfigured` where it corrects a mode.
@@ -272,6 +276,19 @@ fn load_or_create_identity() -> Result<(String, String)> {
 
 fn parse_args() -> Args {
     parse_argv(std::env::args().collect())
+}
+
+/// `flag`'s `WxH` in millimetres, both above 0. Any other value ends the probe.
+fn mm_arg<'a>(get: &impl Fn(&str) -> Option<&'a str>, flag: &str) -> Option<(u16, u16)> {
+    get(flag).map(|v| {
+        v.split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .filter(|&(w, h): &(u16, u16)| w > 0 && h > 0)
+            .unwrap_or_else(|| {
+                eprintln!("{flag} takes WxH in millimetres, both above 0");
+                std::process::exit(2);
+            })
+    })
 }
 
 fn parse_argv(argv: Vec<String>) -> Args {
@@ -461,15 +478,8 @@ fn parse_argv(argv: Vec<String>) -> Args {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         }),
-        display_mm: get("--display-mm").map(|v| {
-            v.split_once('x')
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                .filter(|&(w, h): &(u16, u16)| w > 0 && h > 0)
-                .unwrap_or_else(|| {
-                    eprintln!("--display-mm takes WxH in millimetres, both above 0");
-                    std::process::exit(2);
-                })
-        }),
+        display_mm: mm_arg(&get, "--display-mm"),
+        monitor_mm: mm_arg(&get, "--monitor-mm"),
         configs: argv.iter().any(|a| a == "--configs"),
     }
 }
@@ -1040,6 +1050,7 @@ async fn handshake(
         view: args.view,
         screen_wish: None,
         display_mm: args.display_mm,
+        monitor_mm: args.monitor_mm,
         // A measurement tool keeps its pin; it offers no ML-DSA-87 one.
         rollover: None,
     };
@@ -2704,11 +2715,11 @@ mod tests {
 
     #[test]
     fn display_mm_is_width_then_height() {
-        assert_eq!(
-            args(&["--display-mm", "598x336"]).display_mm,
-            Some((598, 336))
-        );
-        assert_eq!(args(&[]).display_mm, None);
+        let sized = args(&["--display-mm", "443x249", "--monitor-mm", "708x398"]);
+        assert_eq!(sized.display_mm, Some((443, 249)));
+        assert_eq!(sized.monitor_mm, Some((708, 398)));
+        let none = args(&[]);
+        assert_eq!((none.display_mm, none.monitor_mm), (None, None));
     }
 
     #[test]

@@ -151,6 +151,8 @@ pub unsafe extern "C" fn punktfunk_connection_request_mode_exact(
 /// `PunktfunkConnectOpts.display_width_mm` is: the host scales its desktop for that size. `0`
 /// on either is glass of no known size, and the host forgets the size it holds. Another mode
 /// on the same glass keeps its size: [`punktfunk_connection_request_mode_exact`] asks for that.
+/// The host keeps the monitor size it holds: a caller that states one asks through
+/// [`punktfunk_connection_request_mode_on_monitor`].
 ///
 /// # Safety
 /// `c` is a valid connection handle.
@@ -173,6 +175,39 @@ pub unsafe extern "C" fn punktfunk_connection_request_mode_sized(
         let view = (!keep_view).then(|| shown.unwrap_or((width, height)));
         let size = punktfunk_core::quic::DisplaySize::changed(Some((width_mm, height_mm)));
         status_of(c.inner.request_mode_sized(mode, view, size))
+    })
+}
+
+/// [`punktfunk_connection_request_mode_sized`] that also states the monitor the picture is
+/// now on: `monitor_width_mm` and `monitor_height_mm` are that whole monitor's size, measured
+/// as `PunktfunkConnectOpts.monitor_width_mm` is. `0` on either is a monitor of no known size,
+/// and the host forgets the one it holds.
+///
+/// # Safety
+/// `c` is a valid connection handle.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_request_mode_on_monitor(
+    c: *const PunktfunkConnection,
+    width: u32,
+    height: u32,
+    refresh_mhz: u32,
+    keep_view: bool,
+    view_width: u32,
+    view_height: u32,
+    width_mm: u16,
+    height_mm: u16,
+    monitor_width_mm: u16,
+    monitor_height_mm: u16,
+) -> PunktfunkStatus {
+    use punktfunk_core::quic::DisplaySize;
+    with_conn!(c => {
+        let mode = punktfunk_core::config::Mode::exact(width, height, refresh_mhz);
+        let shown = (view_width > 0 && view_height > 0).then_some((view_width, view_height));
+        let view = (!keep_view).then(|| shown.unwrap_or((width, height)));
+        let size = DisplaySize::changed(Some((width_mm, height_mm)));
+        let monitor = DisplaySize::changed(Some((monitor_width_mm, monitor_height_mm)));
+        status_of(c.inner.request_mode_on_monitor(mode, view, size, monitor))
     })
 }
 

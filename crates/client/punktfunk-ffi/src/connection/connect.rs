@@ -863,7 +863,16 @@ pub struct PunktfunkConnectOpts {
     /// `pin_sha256` once; a confirmed one does not.
     pub pq_pin_confirmed: u8,
     /// Zero.
-    pub reserved8: [u8; 7],
+    pub reserved8: u8,
+    /// The size of the whole monitor the picture is on, in millimetres. The host scales a
+    /// window as it scales that monitor. `0` on either side, which callers that zeroed the
+    /// seven bytes of `reserved8` send, is unknown: the host takes the picture for the
+    /// whole monitor.
+    pub monitor_width_mm: u16,
+    /// See `monitor_width_mm`.
+    pub monitor_height_mm: u16,
+    /// Zero.
+    pub reserved9: [u8; 2],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1045,7 +1054,7 @@ pub const PUNKTFUNK_REFORMAT_AUDIO: u8 = 2;
 
 // No tail padding (append contract). On grow: freeze `CONNECT_OPTS_MIN_SIZE`, update these sizes.
 // `video_fit` sits in the byte v35–v40 callers zeroed as `reserved0`, `display_*_mm` in the
-// v73–v75 `reserved7`.
+// v73–v75 `reserved7`, `monitor_*_mm` in bytes of the v80–v85 `reserved8`.
 #[cfg(feature = "quic")]
 const _: () = {
     use core::mem::{offset_of, size_of};
@@ -1070,6 +1079,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, screen_areas) == 224
             && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 232
             && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 256
+            && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 258
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
@@ -1093,6 +1103,7 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, screen_areas) == 160
             && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 164
             && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 176
+            && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 178
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1157,7 +1168,10 @@ impl Default for PunktfunkConnectOpts {
             pq_key_pem: ptr::null(),
             pq_pin_sha256: ptr::null(),
             pq_pin_confirmed: 0,
-            reserved8: [0; 7],
+            reserved8: 0,
+            monitor_width_mm: 0,
+            monitor_height_mm: 0,
+            reserved9: [0; 2],
         }
     }
 }
@@ -1472,6 +1486,8 @@ unsafe fn connect_params(
         view: (o.view_width > 0 && o.view_height > 0).then_some((o.view_width, o.view_height)),
         display_mm: (o.display_width_mm > 0 && o.display_height_mm > 0)
             .then_some((o.display_width_mm, o.display_height_mm)),
+        monitor_mm: (o.monitor_width_mm > 0 && o.monitor_height_mm > 0)
+            .then_some((o.monitor_width_mm, o.monitor_height_mm)),
         prompts_unlock: o.prompts_unlock != 0,
         unlock,
         compositor,
@@ -2142,21 +2158,25 @@ mod tests {
         assert_eq!(unsafe { connect_params(&o) }.unwrap().view, None);
     }
 
-    /// The picture's size reaches the dial; a zero side is unknown.
+    /// The picture's size and its monitor's reach the dial; a zero side is unknown.
     #[test]
     fn connect_opts_carry_the_display_size() {
         let mut o = PunktfunkConnectOpts {
             host: c"127.0.0.1".as_ptr(),
             display_width_mm: 600,
             display_height_mm: 340,
+            monitor_width_mm: 929,
+            monitor_height_mm: 392,
             ..Default::default()
         };
         // SAFETY: every pointer field is null or a live C-string literal.
         let params = unsafe { connect_params(&o) }.unwrap();
         assert_eq!(params.display_mm, Some((600, 340)));
-        o.display_height_mm = 0;
+        assert_eq!(params.monitor_mm, Some((929, 392)));
+        (o.display_height_mm, o.monitor_width_mm) = (0, 0);
         // SAFETY: as above.
-        assert_eq!(unsafe { connect_params(&o) }.unwrap().display_mm, None);
+        let params = unsafe { connect_params(&o) }.unwrap();
+        assert_eq!((params.display_mm, params.monitor_mm), (None, None));
     }
 
     /// `host_screen` reaches the dial as a wish; null, empty or another spelling is none, and

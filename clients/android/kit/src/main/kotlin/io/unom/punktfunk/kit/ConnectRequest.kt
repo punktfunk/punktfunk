@@ -113,6 +113,10 @@ data class ConnectRequest(
      *  and writes neither key: the host keeps its own sizing. */
     val displayWidthMm: Int = 0,
     val displayHeightMm: Int = 0,
+    /** The size of the whole monitor the picture is on, in millimetres. `0` on either side is
+     *  unknown and writes neither key: the host takes the picture for the whole monitor. */
+    val monitorWidthMm: Int = 0,
+    val monitorHeightMm: Int = 0,
     /** This device's ML-DSA-87 identity, both halves or neither. A connect on [certPem] offers
      *  it, and a host that takes the offer moves this device's pin to it ([NativeBridge.nativePqPin]). */
     val pqCertPem: String = "",
@@ -169,6 +173,9 @@ data class ConnectRequest(
         .apply {
             if (displayWidthMm > 0 && displayHeightMm > 0) {
                 put("display_width_mm", displayWidthMm).put("display_height_mm", displayHeightMm)
+            }
+            if (monitorWidthMm > 0 && monitorHeightMm > 0) {
+                put("monitor_width_mm", monitorWidthMm).put("monitor_height_mm", monitorHeightMm)
             }
         }
         .toString()
