@@ -179,7 +179,7 @@ pub fn build(facts: &Facts, choices: &Choices) -> Plan {
         }
         // The data goes last: by then nothing of Punktfunk runs to write a file back.
         if choices.delete_data {
-            steps.push(Step::run(platform::DATA_TEARDOWN));
+            steps.push(Step::run(platform::data_teardown()));
         }
         plan.push(
             Phase::Uninstall,

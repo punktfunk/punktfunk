@@ -311,3 +311,19 @@ jobs:
           ! test -e /etc/apt/sources.list.d/punktfunk.list -o -e /etc/yum.repos.d/punktfunk.repo \
               -o -e /etc/zypp/repos.d/punktfunk.repo
           ! grep -q '^\[punktfunk\]' /etc/pacman.conf 2>/dev/null
+      # A plain uninstall keeps what a reinstall picks up. --delete-data deletes it, in the home
+      # and under /var/lib, and nothing beside it. `test !` and not a bare `!`: errexit skips
+      # a negated command.
+      - name: --delete-data takes Punktfunk's data, and only that
+        run: |
+          mkdir -p "$HOME/.config/punktfunk" "$HOME/.config/pf-smoke-other" /var/lib/punktfunk /var/lib/pf-smoke-other
+          touch "$HOME/.config/punktfunk/kept" "$HOME/.config/pf-smoke-other/kept" /var/lib/punktfunk/kept /var/lib/pf-smoke-other/kept
+          $PF --yes --uninstall
+          test -e "$HOME/.config/punktfunk/kept"
+          test -e /var/lib/punktfunk/kept
+          $PF --yes --uninstall --delete-data
+          test ! -e "$HOME/.config/punktfunk"
+          test ! -e /var/lib/punktfunk
+          test -e "$HOME/.config/pf-smoke-other/kept"
+          test -e /var/lib/pf-smoke-other/kept
+          rm -rf "$HOME/.config/pf-smoke-other" /var/lib/pf-smoke-other

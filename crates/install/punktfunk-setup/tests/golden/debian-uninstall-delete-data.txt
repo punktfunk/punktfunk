@@ -5,7 +5,7 @@
   + sudo apt purge -y punktfunk-host punktfunk-web punktfunk-scripting
   + sudo rm -f /etc/apt/sources.list.d/punktfunk.list /etc/apt/keyrings/punktfunk.asc
   + sudo apt update
-  + c="${XDG_CONFIG_HOME:-$HOME/.config}"; rm -rf "$c/punktfunk" "$c"/systemd/user/punktfunk-*.service.d "$c/autostart/io.unom.punktfunk.tray.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/punktfunk" "${XDG_STATE_HOME:-$HOME/.local/state}/punktfunk" "${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk" "$HOME/.var/app/io.unom.punktfunk" "$HOME/.var/app/io.unom.Punktfunk"
+  + c="${XDG_CONFIG_HOME:-$HOME/.config}"; v="/var/lib"; for p in "$c/punktfunk" "$c"/systemd/user/punktfunk-*.service.d "$c/autostart/io.unom.punktfunk.tray.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/punktfunk" "${XDG_STATE_HOME:-$HOME/.local/state}/punktfunk" "${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk" "$HOME/.var/app/io.unom.punktfunk" "$HOME/.var/app/io.unom.Punktfunk" "$v/punktfunk" "$v/punktfunk-seats" "$v/punktfunk-update"; do [ -e "$p" ] || continue; if grep -qsF -e " $p " -e " $p/" "/proc/self/mounts"; then echo "kept $p: a mount is inside it"; else case "$p" in "$v"/*) sudo rm -rf "$p";; *) rm -rf "$p";; esac; fi; done
 
   Punktfunk and its data were removed. Still there: the punktfunk, punktfunk-door and
   punktfunk-update groups, and your firewall rules.

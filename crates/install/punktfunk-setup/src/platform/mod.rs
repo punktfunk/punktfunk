@@ -711,16 +711,35 @@ pub const SEATS_TEARDOWN: &str = "if command -v punktfunk-seats >/dev/null 2>&1;
     sudo punktfunk-seats list | awk '/ native=/ && / owner=false /{print $1}' | \
     while read -r id; do sudo punktfunk-seats delete \"$id\" </dev/null || true; done; fi";
 
-/// Deletes what a reinstall would pick up: the folders of the host and the client, the unit
-/// drop-ins, the tray's autostart entry and a flatpak client's data. Each path is the default
-/// one. `PUNKTFUNK_CONFIG_DIR` is not read: a folder someone pointed it at is theirs.
-pub const DATA_TEARDOWN: &str = "c=\"${XDG_CONFIG_HOME:-$HOME/.config}\"; rm -rf \
-    \"$c/punktfunk\" \"$c\"/systemd/user/punktfunk-*.service.d \
-    \"$c/autostart/io.unom.punktfunk.tray.desktop\" \
-    \"${XDG_DATA_HOME:-$HOME/.local/share}/punktfunk\" \
-    \"${XDG_STATE_HOME:-$HOME/.local/state}/punktfunk\" \
-    \"${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk\" \
-    \"$HOME/.var/app/io.unom.punktfunk\" \"$HOME/.var/app/io.unom.Punktfunk\"";
+/// The shell that deletes what a reinstall would pick up. In the home: Punktfunk's config,
+/// data, state and cache folders, a flatpak client's data, the unit drop-ins and the tray's
+/// autostart entry. Under `/var/lib`, as root: the folders of the seat supervisor, of the door
+/// and of the updater, which package removal leaves.
+///
+/// Each path is the default one. `PUNKTFUNK_CONFIG_DIR` is not read: a folder someone pointed
+/// it at is theirs. A folder with a mount at or under it stays, because deleting through a
+/// mount empties the drive behind it.
+pub fn data_teardown() -> String {
+    teardown_script("/var/lib", "/proc/self/mounts")
+}
+
+/// [`data_teardown`] with the system folders under `var_lib` and the mount table at `mounts`.
+fn teardown_script(var_lib: &str, mounts: &str) -> String {
+    format!(
+        "c=\"${{XDG_CONFIG_HOME:-$HOME/.config}}\"; v=\"{var_lib}\"; for p in \
+         \"$c/punktfunk\" \"$c\"/systemd/user/punktfunk-*.service.d \
+         \"$c/autostart/io.unom.punktfunk.tray.desktop\" \
+         \"${{XDG_DATA_HOME:-$HOME/.local/share}}/punktfunk\" \
+         \"${{XDG_STATE_HOME:-$HOME/.local/state}}/punktfunk\" \
+         \"${{XDG_CACHE_HOME:-$HOME/.cache}}/punktfunk\" \
+         \"$HOME/.var/app/{FLATPAK_APP}\" \"$HOME/.var/app/{LEGACY_FLATPAK_APP}\" \
+         \"$v/punktfunk\" \"$v/punktfunk-seats\" \"$v/punktfunk-update\"; do \
+         [ -e \"$p\" ] || continue; \
+         if grep -qsF -e \" $p \" -e \" $p/\" \"{mounts}\"; then \
+         echo \"kept $p: a mount is inside it\"; \
+         else case \"$p\" in \"$v\"/*) sudo rm -rf \"$p\";; *) rm -rf \"$p\";; esac; fi; done"
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -773,7 +792,8 @@ esac"#,
         assert_eq!(deleted, "kid\nguest\n");
     }
 
-    /// Only folders named for Punktfunk go, under the default paths and no others.
+    /// Only folders named for Punktfunk go, root deletes only the system ones, and a folder
+    /// with a mount inside stays.
     #[cfg(unix)]
     #[test]
     fn the_data_teardown_deletes_only_punktfunk_folders() {
@@ -784,29 +804,52 @@ esac"#,
             ".config/systemd/user/punktfunk-host.service.d/override.conf",
             ".config/autostart/io.unom.punktfunk.tray.desktop",
             ".local/share/punktfunk/steam",
-            ".local/state/punktfunk/audio",
             ".cache/punktfunk/library",
             &format!(".var/app/{FLATPAK_APP}/config"),
             &format!(".var/app/{LEGACY_FLATPAK_APP}/config"),
+            "varlib/punktfunk/identity",
+            "varlib/punktfunk-seats/ledger",
+            "varlib/punktfunk-update/result.json",
         ];
         let kept = [
             ".config/other/file",
             ".config/systemd/user/other.service.d/override.conf",
             ".config/autostart/other.desktop",
             ".local/share/other/file",
+            ".local/state/punktfunk/drive/file",
+            "varlib/other/file",
         ];
         for file in gone.iter().chain(&kept) {
             let path = home.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        sh(DATA_TEARDOWN, home, home);
+        let mounts = home.join("mounts");
+        let drive = home.join(".local/state/punktfunk/drive");
+        std::fs::write(
+            &mounts,
+            format!("/dev/sdb1 {} ext4 rw 0 0\n", drive.display()),
+        )
+        .unwrap();
+        stub(
+            home,
+            "sudo",
+            "echo \"$*\" >> \"$HOME/sudo.log\"\nexec \"$@\"",
+        );
+        let var_lib = home.join("varlib");
+        let script = teardown_script(var_lib.to_str().unwrap(), mounts.to_str().unwrap());
+        sh(&script, home, home);
         for file in gone {
             assert!(!home.join(file).exists(), "{file} stayed");
         }
         for file in kept {
             assert!(home.join(file).exists(), "{file} went");
         }
+        let as_root = std::fs::read_to_string(home.join("sudo.log")).unwrap();
+        assert_eq!(as_root.lines().count(), 3);
+        assert!(as_root
+            .lines()
+            .all(|line| line.contains("varlib/punktfunk")));
     }
 
     // Fail the build here, not at install time on a box.
