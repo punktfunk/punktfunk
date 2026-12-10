@@ -24,6 +24,30 @@ pub mod slots;
 
 pub use slots::{offer_slot, republish_slot, BypassHold, OfferSlot};
 
+/// The environment of a process that opens a PyroWave encoder: the loader's filter that drops
+/// every implicit Vulkan layer, then the own `disable_environment` variable of each layer known
+/// to load on Windows hosts. Overlays, our pf-vkhdr-layer among them, hang in session 0. AMD's
+/// switchable-graphics and NVIDIA's Optimus layers can hide every GPU but the one Windows assigns
+/// the process, so on a box with two GPUs the render GPU can be missing and the PyroWave open
+/// fails.
+///
+/// Loaders up to 1.4.350 ignore `VK_LOADER_LAYERS_DISABLE` in an elevated process, and the
+/// display driver's WUDFHost runs at System integrity; the per-layer variables work in every
+/// loader. The driver sets these on itself in `driver_entry`, and the host puts them in the
+/// capture worker's environment when it starts the worker.
+pub const VULKAN_LAYER_SWITCHES: &[(&str, &str)] = &[
+    ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+    ("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "1"),
+    ("DISABLE_LAYER_NV_OPTIMUS_1", "1"),
+    ("DISABLE_LAYER_NV_PRESENT_1", "1"),
+    ("DISABLE_RTSS_LAYER", "1"),
+    ("DISABLE_PF_VKHDR", "1"),
+    ("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1"),
+    ("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1"),
+    ("EOS_OVERLAY_DISABLE_VULKAN_WIN64", "1"),
+    ("DISABLE_GALAXY_OVERLAY", "1"),
+];
+
 /// The publish cell of [`au::AuHeader::latest`]: `(generation << 40) | (seq << 8) | slot`,
 /// with `generation` 24-bit, `seq` 32-bit and `slot` 8-bit. `generation` is bumped on every
 /// [`IOCTL_SET_ENCODE`], so a publish an old encoder left behind is rejected, never consumed.

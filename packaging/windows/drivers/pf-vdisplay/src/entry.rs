@@ -23,8 +23,8 @@ pub unsafe extern "system" fn driver_entry(
         "[pf-vd] encode: {} linked",
         crate::encode::backends_linked().join(" ")
     );
-    // Before the first encoder opens: PyroWave's Vulkan instance hangs in session 0 without
-    // these.
+    // Before the first encoder opens: without the layer switches, PyroWave's Vulkan instance
+    // can hang in session 0 or miss the render GPU.
     crate::encode::thread::disable_implicit_vulkan_layers();
     crate::log::install_tracing_bridge();
     let mut config = WDF_DRIVER_CONFIG {

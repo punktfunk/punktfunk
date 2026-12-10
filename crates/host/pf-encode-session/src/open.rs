@@ -2,8 +2,9 @@
 //! [`OpenSpec::backend`], [`open_listed`] walks the request's preference list and answers with
 //! the wire reply. The thread that calls them, and where its frames come from, is each side's.
 //!
-//! PyroWave's private Vulkan instance goes through the box's implicit layers unless the caller
-//! disabled them first: overlays hang in session 0, where there is no desktop to hook.
+//! PyroWave's private Vulkan instance goes through the box's implicit layers unless the
+//! process's environment switches them off first
+//! ([`pf_driver_proto::encode::VULKAN_LAYER_SWITCHES`]).
 
 use pf_driver_proto::encode::{
     self as wire, EncoderCapsWire, SetEncodeReply, SetEncodeRequest, backend,
@@ -286,7 +287,7 @@ pub fn open_backend(
         }),
         #[cfg(feature = "pyrowave")]
         backend::PYROWAVE => {
-            // Implicit layers are the caller's to disable, before any thread could race it.
+            // The process environment carries `VULKAN_LAYER_SWITCHES` (module doc).
             pf_encode_win::pyrowave::PyroWaveEncoder::open(
                 w,
                 h,
