@@ -33,8 +33,8 @@ pub use hosts::save_paired;
 pub(crate) use hosts::StoreLock;
 pub use hosts::{
     learn_from_advert, learn_from_adverts, learn_mgmt_port_by_fp, persist_host, rekey_addr,
-    same_pin, touch_last_used, AddOutcome, AddedAddr, FieldError, FileStamp, HostEdit, HostField,
-    KnownHost, KnownHosts, Paired, TypedAdd, PREV_ADDRS_MAX,
+    same_pin, touch_last_used, AddOutcome, AddedAddr, Answered, FieldError, FileStamp, HostEdit,
+    HostField, KnownHost, KnownHosts, Paired, TypedAdd, PREV_ADDRS_MAX,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use identity::{
@@ -49,8 +49,8 @@ pub use messages::{
 pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]
 pub use probe::{
-    add_typed, probe_known, probe_one, probe_reachable_many, Presence, ADD_PROBE_TIMEOUT,
-    PROBE_INTERVAL, PROBE_TIMEOUT,
+    add_typed, ask_known, probe_known, probe_one, probe_reachable_many, Presence,
+    ADD_PROBE_TIMEOUT, PROBE_INTERVAL, PROBE_TIMEOUT,
 };
 pub use punktfunk_core::fp::{grouped, hex, parse_hex32};
 

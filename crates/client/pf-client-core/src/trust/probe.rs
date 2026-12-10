@@ -1,8 +1,7 @@
 //! Reachability probes: whether a saved host answers as itself, and where. [`sweep`] is the
 //! presence a front-end draws.
 
-use super::hosts::fold_answered;
-use super::{hex, rekey_addr, same_pin, AddOutcome, HostEdit, KnownHost, KnownHosts, TypedAdd};
+use super::{hex, same_pin, AddOutcome, Answered, HostEdit, KnownHost, KnownHosts, TypedAdd};
 use crate::connect::CardKey;
 use crate::host_list::{same_host, Adverts};
 use anyhow::Result;
@@ -177,74 +176,79 @@ pub fn add_typed(edit: &HostEdit) -> Result<TypedAdd> {
     added
 }
 
-/// Probe every saved host where it could be, in parallel, and write what the answers
-/// settle. A pinned host is asked by [`where_answers`], with the address `adverts` shows it
-/// at on this network, and moves to where it answers. A host saved by address alone is asked
-/// there only: one that answers as a saved host's certificate folds into that host
-/// ([`KnownHosts::fold_placeholders`]), which moves there when it answered nowhere else.
-/// Result index matches `hosts`: `true` = online. A folded record reads `false`.
+/// Probe every saved host where it could be ([`ask_known`], with the address `adverts`
+/// shows each at on this network) and write what the answers settle to the store
+/// ([`KnownHosts::settle`]). Result index matches `hosts`: `true` = online.
 pub fn probe_known(hosts: &[KnownHost], adverts: &Adverts, timeout: Duration) -> Vec<bool> {
-    let on_frame = punktfunk_core::discovery::hosts_frame_adapter();
-    // Per host: where it answers, and for a record with no pin, as which certificate.
-    type Found = (Option<(String, u16)>, Option<String>);
-    let found: Vec<Found> = std::thread::scope(|s| {
-        let handles: Vec<_> = (hosts.iter())
-            .map(|h| {
-                s.spawn(move || {
-                    if h.fp_hex.is_empty() {
-                        let who = NativeClient::probe_identity(&h.addr, h.port, timeout);
-                        let at = who.map(|_| (h.addr.clone(), h.port));
-                        return (at, who.map(|fp| hex(&fp)));
-                    }
-                    let asks = |addr: &str, port: u16| {
-                        let answer = NativeClient::probe_identity(addr, port, timeout);
-                        answered_as_self(&h.fp_hex, answer)
-                    };
-                    let advert = adverts.values().find(|a| same_host(h, a));
-                    let advert = advert.map(|a| (a.addr.as_str(), a.port));
-                    (where_answers(h, on_frame, advert, &asks), None)
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|j| j.join().unwrap_or((None, None)))
-            .collect()
+    let advert = |h: &KnownHost| {
+        let a = adverts.values().find(|a| same_host(h, a))?;
+        Some((a.addr.clone(), a.port))
+    };
+    let found = ask_known(hosts, &advert, timeout);
+    let mut up: Vec<bool> = found.iter().map(|f| f.at.is_some()).collect();
+    let _ = KnownHosts::update_if(|known| {
+        let changed;
+        (up, changed) = known.settle(hosts, &found);
+        changed.then_some(())
     });
-    let mut up: Vec<bool> = found.iter().map(|(at, _)| at.is_some()).collect();
-    for (i, (h, (at, who))) in hosts.iter().zip(&found).enumerate() {
-        match (at, who) {
-            (Some((a, port)), None) if *a != h.addr || *port != h.port => {
-                rekey_addr(&h.fp_hex, a, *port);
-            }
-            (Some(_), Some(who)) => {
-                let named = |k: &KnownHost| same_pin(&k.fp_hex, who) == Some(true);
-                if let Some(j) = hosts.iter().position(named) {
-                    let moved = fold_answered(who, &h.addr, h.port, !up[j]);
-                    up[i] = false;
-                    up[j] |= moved;
-                }
-            }
-            _ => {}
-        }
-    }
     up
 }
 
+/// Ask every host of `hosts` where it could be, in parallel, each for up to `timeout` a
+/// round. Writes nothing: [`KnownHosts::settle`] takes the answers. A pinned host is asked by
+/// [`where_answers`], with the address `advert_of` says it advertises on this network. A
+/// host saved by address alone is asked there only, and the answer names who replied.
+pub fn ask_known(
+    hosts: &[KnownHost],
+    advert_of: &(dyn Fn(&KnownHost) -> Option<(String, u16)> + Sync),
+    timeout: Duration,
+) -> Vec<Answered> {
+    let on_frame = punktfunk_core::discovery::hosts_frame_adapter();
+    let ask = |h: &KnownHost| {
+        if h.fp_hex.is_empty() {
+            let who = NativeClient::probe_identity(&h.addr, h.port, timeout);
+            let at = who.map(|_| (h.addr.clone(), h.port));
+            let who = who.map(|fp| hex(&fp));
+            return Answered { at, who };
+        }
+        let asks = |addr: &str, port: u16| {
+            answered_as_self(&h.fp_hex, NativeClient::probe_identity(addr, port, timeout))
+        };
+        let advert = advert_of(h);
+        let advert = advert.as_ref().map(|(a, port)| (a.as_str(), *port));
+        let at = where_answers(h, on_frame, advert, &asks);
+        Answered { at, who: None }
+    };
+    std::thread::scope(|s| {
+        let handles: Vec<_> = hosts.iter().map(|h| s.spawn(|| ask(h))).collect();
+        (handles.into_iter())
+            .map(|j| j.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 /// Where `h`, a pinned host, answers as itself when `asks` says whether it does at an
-/// address. Asked at once, and taken in this order: its adapter address on a Frame
-/// ([`frame_link_addr`]), `advert`, the address it advertises on this network, then its
-/// address. Only when all are silent, the addresses the player gave it and the ones it left,
-/// the first of those that answers. A host that keeps its address is asked there alone.
+/// address: the earliest answer of the first of [`rounds`], else of the second.
 fn where_answers(
     h: &KnownHost,
     on_frame: bool,
     advert: Option<(&str, u16)>,
     asks: &(dyn Fn(&str, u16) -> bool + Sync),
 ) -> Option<(String, u16)> {
+    let (first, rest) = rounds(h, on_frame, advert);
+    first_answering(&first, asks).or_else(|| first_answering(&rest, asks))
+}
+
+type Round = Vec<(String, u16)>;
+
+/// The two rounds `h` is asked in. First: its adapter address on a Frame
+/// ([`frame_link_addr`]), `advert`, then its address. Second: the addresses the player gave
+/// it, then the ones it left. A host with no pin is named by its address, and one that keeps
+/// its address is pinned to it, so each is asked there alone.
+fn rounds(h: &KnownHost, on_frame: bool, advert: Option<(&str, u16)>) -> (Round, Round) {
     let here = (h.addr.as_str(), h.port);
-    if h.keep_addr {
-        return first_answering(&[here], asks);
+    if h.keep_addr || h.fp_hex.is_empty() {
+        return (vec![(h.addr.clone(), h.port)], Vec::new());
     }
     let mut first: Vec<(&str, u16)> = Vec::new();
     let adapter = frame_link_addr(h, on_frame).map(|a| (a, h.port));
@@ -252,9 +256,6 @@ fn where_answers(
         if !first.contains(&c) {
             first.push(c);
         }
-    }
-    if let Some(at) = first_answering(&first, asks) {
-        return Some(at);
     }
     let given = h.added_addrs.iter().map(|a| (a.addr.as_str(), a.port));
     let left = h.prev_addrs.iter().map(|a| (a.as_str(), h.port));
@@ -264,28 +265,28 @@ fn where_answers(
             rest.push(c);
         }
     }
-    first_answering(&rest, asks)
+    let owned = |round: Vec<(&str, u16)>| -> Round {
+        round.into_iter().map(|(a, p)| (a.to_string(), p)).collect()
+    };
+    (owned(first), owned(rest))
 }
 
 /// The first of `candidates`, in order, that `asks` says answers. All are asked at once.
 fn first_answering(
-    candidates: &[(&str, u16)],
+    candidates: &[(String, u16)],
     asks: &(dyn Fn(&str, u16) -> bool + Sync),
 ) -> Option<(String, u16)> {
     let hits: Vec<bool> = std::thread::scope(|s| {
         let handles: Vec<_> = candidates
             .iter()
-            .map(|&(a, port)| s.spawn(move || asks(a, port)))
+            .map(|(a, port)| s.spawn(move || asks(a, *port)))
             .collect();
         handles
             .into_iter()
             .map(|j| j.join().unwrap_or(false))
             .collect()
     });
-    candidates
-        .iter()
-        .zip(hits)
-        .find_map(|(c, hit)| hit.then(|| (c.0.to_string(), c.1)))
+    (candidates.iter().zip(hits)).find_map(|(c, hit)| hit.then(|| c.clone()))
 }
 
 /// The address a pinned host has on this Frame's adapter network, kept from its adverts, while

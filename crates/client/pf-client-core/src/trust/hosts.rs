@@ -398,6 +398,14 @@ pub enum AddOutcome {
     Unchanged,
 }
 
+/// What asking one saved host found ([`super::ask_known`]): where it answers as itself and,
+/// for a record saved by address alone, the certificate that answered there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answered {
+    pub at: Option<(String, u16)>,
+    pub who: Option<String>,
+}
+
 /// What [`KnownHosts::add_answering`] did with a typed address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypedAdd {
@@ -1024,6 +1032,38 @@ impl KnownHosts {
         (folded || moved, moved)
     }
 
+    /// Write what a sweep found. `found[i]` is the answer of `asked[i]`, a copy of this
+    /// list's records from before the ask. A pinned host that answered elsewhere moves there
+    /// unless it keeps its address. A record saved by address alone that answered as a saved
+    /// host's certificate folds into that host ([`Self::fold_answered`]), which moves there
+    /// when it answered nowhere else. Who is online, by index of `asked`, and whether this
+    /// list changed. A folded record reads offline: its host carries the answer.
+    pub fn settle(&mut self, asked: &[KnownHost], found: &[Answered]) -> (Vec<bool>, bool) {
+        let mut up: Vec<bool> = found.iter().map(|f| f.at.is_some()).collect();
+        let mut changed = false;
+        for (i, (h, f)) in asked.iter().zip(found).enumerate() {
+            let Some((addr, port)) = &f.at else { continue };
+            match &f.who {
+                None => {
+                    let pinned = |k: &&mut KnownHost| same_pin(&k.fp_hex, &h.fp_hex) == Some(true);
+                    let host = self.hosts.iter_mut().find(pinned);
+                    changed |= host.is_some_and(|k| !k.keep_addr && k.move_to(addr, *port));
+                }
+                Some(who) => {
+                    let named = |k: &KnownHost| same_pin(&k.fp_hex, who) == Some(true);
+                    let Some(j) = asked.iter().position(named) else {
+                        continue;
+                    };
+                    let (wrote, moved) = self.fold_answered(who, &h.addr, h.port, !up[j]);
+                    changed |= wrote;
+                    up[i] = false;
+                    up[j] |= moved;
+                }
+            }
+        }
+        (up, changed)
+    }
+
     /// [`Self::add`] for an address a person typed, once a probe said who answers there.
     /// `answered` naming a saved host joins the address to it ([`Self::join`]): the same
     /// certificate is the same host, so no card is added and nothing pairs. Any other answer
@@ -1210,18 +1250,6 @@ pub fn learn_from_adverts(known: &KnownHosts, adverts: &Adverts) -> bool {
 /// address is not proof of who is there.
 pub fn rekey_addr(fp_hex: &str, addr: &str, port: u16) {
     KnownHosts::update_by_fp(fp_hex, |h| !h.keep_addr && h.move_to(addr, port));
-}
-
-/// [`KnownHosts::fold_answered`] under the store's lock, saved when it changed anything.
-/// `true` when the host moved there.
-pub(super) fn fold_answered(fp_hex: &str, addr: &str, port: u16, move_there: bool) -> bool {
-    let mut moved = false;
-    let _ = KnownHosts::update_if(|known| {
-        let changed;
-        (changed, moved) = known.fold_answered(fp_hex, addr, port, move_there);
-        changed.then_some(())
-    });
-    moved
 }
 
 /// Stamp now as this host's last successful connect. No-op if the fingerprint is not stored:
@@ -2554,6 +2582,46 @@ pub(crate) mod tests {
             h.apply_edit(&HostEdit::typed(String::new(), addr, port));
             assert_eq!(vector_card(&h, false), case["expect"], "{}", case["name"]);
         }
+    }
+
+    /// One sweep's answers: the paired host moves to where it answered, and the card typed at
+    /// its VPN address, which answered as its certificate, folds into it.
+    #[test]
+    fn a_sweep_settles_a_move_and_a_fold_in_one_pass() {
+        let fp = "ab".repeat(32);
+        let host = |addr: &str, fp_hex: &str| KnownHost {
+            addr: addr.into(),
+            port: 9777,
+            fp_hex: fp_hex.into(),
+            ..Default::default()
+        };
+        let asked = vec![host("192.168.1.9", &fp), host("100.64.0.7", "")];
+        let mut known = KnownHosts {
+            hosts: asked.clone(),
+        };
+        let at = |addr: &str| Some((addr.to_string(), 9777));
+        let found = [
+            Answered {
+                at: at("192.168.1.20"),
+                who: None,
+            },
+            Answered {
+                at: at("100.64.0.7"),
+                who: Some(fp.clone()),
+            },
+        ];
+        assert_eq!(known.settle(&asked, &found), (vec![true, false], true));
+        assert_eq!(known.hosts.len(), 1);
+        assert_eq!(known.hosts[0].addr, "192.168.1.20");
+        assert_eq!(known.hosts[0].prev_addrs, ["192.168.1.9"]);
+        assert!(known.hosts[0].is_added("100.64.0.7", 9777));
+        // The host is silent everywhere but the typed card's address: it moves there.
+        let mut known = KnownHosts {
+            hosts: asked.clone(),
+        };
+        let found = [Answered::default(), found[1].clone()];
+        assert_eq!(known.settle(&asked, &found), (vec![true, false], true));
+        assert_eq!(known.hosts[0].addr, "100.64.0.7");
     }
 
     /// A typed address, a card with no pin that answers and a pairing, from the shared vector
