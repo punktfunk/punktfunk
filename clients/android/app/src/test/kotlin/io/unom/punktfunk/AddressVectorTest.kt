@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.discovery.Presence
+import io.unom.punktfunk.kit.security.AddressRow
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import java.io.File
@@ -104,6 +105,27 @@ class AddressVectorTest {
                 assertEquals(c.getString("name"), card(c.getJSONObject("expect"), false), card(got, false))
             }
         }
+    }
+
+    /** The lines of a host's Addresses list, and what a typed address does to the host. */
+    @Test
+    fun everySharedAddressListAgrees() {
+        for (c in cases("list", 3)) {
+            val want = c.getJSONArray("expect").objects().map {
+                it.getString("text") to AddressRow(
+                    it.getString("addr"), it.getInt("port"), it.getBoolean("in_use"), it.getBoolean("added"),
+                )
+            }
+            val got = host(c.getJSONObject("host")).addressRows().map { it.text to it }
+            assertEquals(c.getString("name"), want, got)
+        }
+        // A typed address: a paired host keeps it and stays, one with no pin moves there.
+        val paired = host(cases("list", 3)[0].getJSONObject("host")).given("100.64.0.9", 9777)
+        assertEquals("192.168.1.50", paired.address)
+        assertEquals(true, paired.isAdded("100.64.0.9", 9777))
+        val moved = paired.copy(fpHex = "").given("192.168.1.60", 9778)
+        assertEquals(HostAddr("192.168.1.60", 9778), HostAddr(moved.address, moved.port))
+        assertEquals(false, "192.168.1.50" in moved.prevAddresses)
     }
 
     /** A typed address: a saved host's pin joins it to that host, anything else is a new card. */

@@ -102,7 +102,8 @@ internal fun HostPageScene() {
             busy = false,
             acts = HostPageActs(
                 back = {}, connect = {}, browse = {}, switchProfile = null, bind = {}, togglePin = {},
-                pickScreen = {}, edit = {}, setClipboard = {}, setKeepAddress = {}, speedTest = {},
+                pickScreen = {}, edit = {}, giveAddress = {}, useAddress = {}, removeAddress = {},
+                setClipboard = {}, setKeepAddress = {}, speedTest = {},
                 copyLink = {}, pair = {}, unpair = {}, setDefault = {}, wake = null, power = {},
                 sendLogs = {}, remove = {},
             ),

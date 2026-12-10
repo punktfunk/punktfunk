@@ -3,6 +3,7 @@ package io.unom.punktfunk.kit.security
 import android.content.Context
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.discovery.HostAddr
+import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.nameOrder
 import java.util.UUID
 import org.json.JSONArray
@@ -183,6 +184,30 @@ data class KnownHost(
         copy(addedAddresses = addedAddresses - HostAddr(address, port))
 
     /**
+     * This record after an address was typed into its Addresses list. A host with a pin keeps
+     * it beside the one in use, and the sweep moves there when the host answers. A host with no
+     * pin is asked at one address only, so it moves there and forgets the one it had: nothing
+     * ever answered there as this host.
+     */
+    fun given(address: String, port: Int): KnownHost =
+        if (fpHex.isNotEmpty()) {
+            withAddress(address, port)
+        } else {
+            retyped(address, port).let { it.copy(prevAddresses = it.prevAddresses - this.address) }
+        }
+
+    /**
+     * This host's addresses as its page lists them: the one in use, then the ones the player
+     * gave, then the ones the host left, which share its port.
+     */
+    fun addressRows(): List<AddressRow> {
+        fun row(a: String, p: Int, inUse: Boolean) = AddressRow(a, p, inUse, isAdded(a, p))
+        return listOf(row(address, port, true)) +
+            addedAddresses.filter { it != HostAddr(address, port) }.map { row(it.address, it.port, false) } +
+            prevAddresses.filter { it != address && !isAdded(it, port) }.map { row(it, port, false) }
+    }
+
+    /**
      * This record after a person's edit of its address or port: the new one is theirs, in place
      * of the one edited when that was theirs too, and the record moves there.
      */
@@ -242,6 +267,23 @@ data class KnownHost(
      */
     val effectiveMgmtPort: Int
         get() = mgmtPort ?: io.unom.punktfunk.kit.library.DEFAULT_MGMT_PORT
+}
+
+/**
+ * One line of a host's Addresses list ([KnownHost.addressRows]). [inUse]: the address the host
+ * is dialled at. [added]: one the player gave; the others are where the host was found.
+ */
+data class AddressRow(val address: String, val port: Int, val inUse: Boolean, val added: Boolean) {
+    /**
+     * The address as a person types it: the port only when it is not the default one, an IPv6
+     * address then in brackets.
+     */
+    val text: String
+        get() = when {
+            port == DeepLinks.DEFAULT_PORT -> address
+            ':' in address -> "[$address]:$port"
+            else -> "$address:$port"
+        }
 }
 
 /**
