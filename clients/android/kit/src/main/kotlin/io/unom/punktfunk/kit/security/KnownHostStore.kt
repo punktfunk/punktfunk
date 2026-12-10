@@ -2,6 +2,7 @@ package io.unom.punktfunk.kit.security
 
 import android.content.Context
 import io.unom.punktfunk.kit.ProfilePick
+import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.nameOrder
 import java.util.UUID
 import org.json.JSONArray
@@ -85,6 +86,12 @@ data class KnownHost(
      * Mirrors the Rust `KnownHost.prev_addrs` and the Apple client's `StoredHost.previousAddresses`.
      */
     val prevAddresses: List<String> = emptyList(),
+    /**
+     * Addresses the player gave this host, oldest first, each with its own port. The sweep asks
+     * them beside [prevAddresses], and only the player removes one.
+     * Mirrors the Rust `KnownHost.added_addrs` and the Apple client's `StoredHost.addedAddresses`.
+     */
+    val addedAddresses: List<HostAddr> = emptyList(),
     /** When this record was saved (Unix seconds); the console's "Date added" order. `null` on a
      *  record saved before the field existed, which sorts ahead of every dated one. */
     val addedAt: Long? = null,
@@ -122,15 +129,14 @@ data class KnownHost(
      * stays). Pairing again starts the host's ML-DSA-87 pin over, as the host starts over with
      * this device's, so [paired] clears [pqPin] and [pqConfirmed].
      */
-    internal fun trusted(address: String, port: Int, name: String, fpHex: String, paired: Boolean) = copy(
-        address = if (keepAddress) this.address else address,
-        port = if (keepAddress) this.port else port,
-        name = if (this.fpHex.isEmpty()) name else this.name,
-        fpHex = fpHex,
-        paired = paired,
-        pqPin = if (paired) "" else pqPin,
-        pqConfirmed = !paired && pqConfirmed,
-    )
+    internal fun trusted(address: String, port: Int, name: String, fpHex: String, paired: Boolean) =
+        (if (keepAddress) this else movedTo(address, port)).copy(
+            name = if (this.fpHex.isEmpty()) name else this.name,
+            fpHex = fpHex,
+            paired = paired,
+            pqPin = if (paired) "" else pqPin,
+            pqConfirmed = !paired && pqConfirmed,
+        )
 
     /** This record holding [learned] as the host's ML-DSA-87 pin. A record not paired stays as it is. */
     fun learning(learned: LearnedPin): KnownHost =
@@ -147,13 +153,70 @@ data class KnownHost(
         return if (byName == true || byPin == true) true else byName ?: byPin
     }
 
-    /** This record re-pointed at [to]:[toPort], remembering the address it leaves. */
+    /**
+     * This record re-pointed at [to]:[toPort], remembering the address it leaves. One the player
+     * gave stays in [addedAddresses] with its own port, so it is not kept a second time.
+     */
     fun movedTo(to: String, toPort: Int): KnownHost = copy(
         address = to,
         port = toPort,
-        prevAddresses = (listOf(address) + prevAddresses).filter { it != to }.distinct()
-            .take(PREV_ADDRESSES_MAX),
+        prevAddresses = ((if (isAdded(address, port)) emptyList() else listOf(address)) + prevAddresses)
+            .filter { it != to }.distinct().take(PREV_ADDRESSES_MAX),
     )
+
+    /** Whether the player gave this host [address]:[port]. */
+    fun isAdded(address: String, port: Int): Boolean = HostAddr(address, port) in addedAddresses
+
+    /**
+     * This record keeping [address]:[port] as one the player gave. The host stays where it
+     * answers: the sweep moves it.
+     */
+    fun withAddress(address: String, port: Int): KnownHost =
+        if (address.isEmpty() || isAdded(address, port)) {
+            this
+        } else {
+            copy(addedAddresses = addedAddresses + HostAddr(address, port), prevAddresses = prevAddresses - address)
+        }
+
+    /** This record without [address]:[port] among the ones the player gave. It stays where it is. */
+    fun withoutAddress(address: String, port: Int): KnownHost =
+        copy(addedAddresses = addedAddresses - HostAddr(address, port))
+
+    /**
+     * This record after a person's edit of its address or port: the new one is theirs, in place
+     * of the one edited when that was theirs too, and the record moves there.
+     */
+    fun retyped(to: String, toPort: Int): KnownHost =
+        if (to == address && toPort == port) {
+            this
+        } else {
+            withoutAddress(address, port).withAddress(to, toPort).movedTo(to, toPort)
+        }
+
+    /**
+     * This record holding what [old], a record with no pin that turned out to be this host, held
+     * and this one lacks, and its address as one the player gave, which the address of a record
+     * with no pin always is. Not carried: [clipboardSync], a decision about a certificate, and
+     * the id.
+     */
+    fun absorbing(old: KnownHost): KnownHost = copy(
+        name = if ((name.isEmpty() || name == address) && old.name.isNotEmpty() && old.name != old.address) {
+            old.name
+        } else {
+            name
+        },
+        mac = mac.ifEmpty { old.mac },
+        os = os.ifEmpty { old.os },
+        mgmtPort = mgmtPort ?: old.mgmtPort,
+        presetId = presetId ?: old.presetId,
+        pinnedPresetIds = pinnedPresetIds.ifEmpty { old.pinnedPresetIds },
+        gamePresets = gamePresets.ifEmpty { old.gamePresets },
+        asProfile = asProfile ?: old.asProfile,
+        lastUsed = lastUsed ?: old.lastUsed,
+        keepAddress = keepAddress || old.keepAddress,
+    ).let { kept ->
+        (old.addedAddresses + HostAddr(old.address, old.port)).fold(kept) { h, a -> h.withAddress(a.address, a.port) }
+    }
 
     /**
      * This record with [advertised] as the host's own name. [name] moves with it only while it
@@ -254,7 +317,10 @@ class KnownHostStore(context: Context) {
      * the pins and the learned MACs. Only the pin and paired flag are refreshed, plus [name] on a
      * placeholder taking its first pin: a pinned record keeps the name the user knows it by, even
      * when a dial meant for another card at this address landed on it. A record that keeps its
-     * address stays there. Returns the stored record.
+     * address stays there; one that moves keeps the address it leaves. Returns the stored record.
+     *
+     * One card per host: when the pin's record answers at an address a placeholder was saved
+     * at, the placeholder folds into it ([KnownHost.absorbing]) and is gone.
      *
      * The record is found by its PIN wherever it now answers, so re-pairing a host that moved
      * lease re-points the one record instead of forking a second with the same fingerprint;
@@ -268,11 +334,41 @@ class KnownHostStore(context: Context) {
      * offers this device's pin again.
      */
     fun trust(address: String, port: Int, name: String, fpHex: String, paired: Boolean): KnownHost {
-        val existing = getByFp(fpHex) ?: placeholderAt(address, port)
-        val host = existing?.trusted(address, port, name, fpHex, paired)
+        val pinned = getByFp(fpHex)
+        val placeholder = placeholderAt(address, port)
+        var host = (pinned ?: placeholder)?.trusted(address, port, name, fpHex, paired)
             ?: KnownHost(address, port, name, fpHex, paired, addedAt = nowSecs())
+        if (pinned != null && placeholder != null) {
+            host = host.absorbing(placeholder)
+            remove(placeholder)
+        }
         save(host)
         return host
+    }
+
+    /**
+     * The certificate [fpHex] answered at [address]:[port], an address a person typed. When a
+     * saved host holds that pin, the address joins its record as one the player gave, a
+     * placeholder saved there folds in, and the record is returned: no card is added and nothing
+     * pairs. `null` when no saved host holds the pin.
+     */
+    fun join(fpHex: String, address: String, port: Int): KnownHost? {
+        val pinned = getByFp(fpHex) ?: return null
+        val placeholder = placeholderAt(address, port)
+        val host = (placeholder?.let(pinned::absorbing) ?: pinned).withAddress(address, port)
+        placeholder?.let(::remove)
+        if (host != pinned) save(host)
+        return host
+    }
+
+    /**
+     * A placeholder at [address]:[port] answered a sweep as the certificate [fpHex]: it folds
+     * into the saved host of that pin ([join]). With [moveThere], for a host that answered
+     * nowhere else, the host also moves there unless it keeps its address.
+     */
+    fun foldAnswered(fpHex: String, address: String, port: Int, moveThere: Boolean) {
+        val host = join(fpHex, address, port) ?: return
+        if (moveThere && !host.keepAddress) save(host.movedTo(address, port))
     }
 
     /**
@@ -489,6 +585,10 @@ class KnownHostStore(context: Context) {
             .put("profile", host.presetId ?: "")
             .put("game_profiles", JSONObject(host.gamePresets))
             .put("prev_addrs", JSONArray(host.prevAddresses))
+            .put(
+                "added_addrs",
+                JSONArray(host.addedAddresses.map { JSONObject().put("addr", it.address).put("port", it.port) }),
+            )
             .put("added", host.addedAt ?: 0)
             .put("last_used", host.lastUsed ?: 0)
             // Not `profile`: that key is the old spelling of the settings preset.
@@ -525,6 +625,7 @@ class KnownHostStore(context: Context) {
                     j.optJSONObject(newOrOld(j, "game_presets", "game_profiles")),
                 ),
                 prevAddresses = stringList(j.optJSONArray("prev_addrs")),
+                addedAddresses = addrList(j.optJSONArray("added_addrs")),
                 // 0 (or absent) = never stamped, the same sentinel as `mgmt`.
                 addedAt = j.optLong("added", 0).takeIf { it > 0 },
                 lastUsed = j.optLong("last_used", 0).takeIf { it > 0 },
@@ -543,6 +644,13 @@ class KnownHostStore(context: Context) {
         private fun stringList(a: JSONArray?): List<String> {
             if (a == null) return emptyList()
             return (0 until a.length()).mapNotNull { a.optString(it, "").ifEmpty { null } }
+        }
+
+        private fun addrList(a: JSONArray?): List<HostAddr> {
+            if (a == null) return emptyList()
+            return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+                .filter { it.optString("addr").isNotEmpty() }
+                .map { HostAddr(it.getString("addr"), it.optInt("port")) }
         }
 
         private fun stringMap(o: JSONObject?): Map<String, String> {

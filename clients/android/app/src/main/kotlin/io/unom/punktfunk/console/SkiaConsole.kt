@@ -53,6 +53,7 @@ import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.VideoDecoders
 import io.unom.punktfunk.kit.deviceBodyVibrator
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
+import io.unom.punktfunk.kit.discovery.HostAddr
 import io.unom.punktfunk.kit.discovery.HostDiscovery
 import io.unom.punktfunk.kit.library.LibraryCache
 import io.unom.punktfunk.kit.link.DeepLinkResult
@@ -1088,32 +1089,39 @@ object SkiaConsole {
     }
 
     /**
-     * A manual entry has no pin yet: it renames the placeholder at its address or adds one. A
-     * record pinned there is another identity — the other OS of a dual-boot box — and keeps its name.
+     * A manual entry has no pin yet. A saved host that answers at its address takes the address
+     * onto its card ([HostServices.joinTyped]), said in a notice. Anything else renames the
+     * placeholder at the address or adds one, whose address is the player's. A record pinned
+     * there is another identity — the other OS of a dual-boot box — and keeps its name.
      */
     private fun saveHost(c: JSONObject) {
         val (addr, port) = DeepLinks.typedHost(c.optString("addr"), c.optInt("port"))
         val name = c.optString("name")
-        val existing = services.store.placeholderAt(addr, port)
-        if (existing != null) {
-            if (name.isNotEmpty()) services.store.save(existing.copy(name = name))
-        } else {
-            services.store.save(
-                KnownHost(
-                    address = addr, port = port, name = name.ifEmpty { addr }, fpHex = "", paired = false,
-                    addedAt = nowSecs(),
-                ),
-            )
+        val app = appContext ?: return
+        ioPool.execute {
+            val joined = services.joinTyped(addr, port)
+            val existing = services.store.placeholderAt(addr, port)
+            if (joined != null) {
+                notice(app.getString(R.string.hosts_address_joined, joined.name))
+            } else if (existing != null) {
+                if (name.isNotEmpty()) services.store.save(existing.copy(name = name))
+            } else {
+                services.store.save(
+                    KnownHost(
+                        address = addr, port = port, name = name.ifEmpty { addr }, fpHex = "", paired = false,
+                        addedAt = nowSecs(), addedAddresses = listOf(HostAddr(addr, port)),
+                    ),
+                )
+            }
+            pushHosts(); pushKnownHosts()
         }
-        pushHosts(); pushKnownHosts()
     }
 
     private fun updateHost(c: JSONObject) {
         val kh = hostForKey(c.optString("key")) ?: return
         val name = c.optString("name").trim()
         val (addr, port) = DeepLinks.typedHost(c.optString("addr"), c.optInt("port"))
-        if (addr != kh.address || port != kh.port) services.store.remove(kh)
-        services.store.save(kh.copy(name = name.ifEmpty { addr }, address = addr, port = port))
+        services.store.save(kh.retyped(addr, port).copy(name = name.ifEmpty { addr }))
         pushHosts(); pushKnownHosts()
     }
 
