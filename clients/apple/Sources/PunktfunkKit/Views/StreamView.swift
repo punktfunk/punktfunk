@@ -1238,7 +1238,7 @@ public final class StreamLayerView: NSView {
             renderScale: connection.settings.renderScale,
             maxDimension: RenderScale.maxDimension(codec: connection.settings.codec))
         follower.onResizeTarget = onResizeTarget // resize overlay START signal (instant, on the follower)
-        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? (0, 0) }
+        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? PictureMM() }
         matchFollower = follower
         followed = NSScreen.main.map { FollowedScreen($0) } // where the connect read Native
         layoutPresenter()
@@ -1333,12 +1333,10 @@ public final class StreamLayerView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(1, held), execute: work)
     }
 
-    /// The size a picture of `mode` has on this window's screen, over the window as it is now.
-    /// `(0, 0)` is unknown.
-    private func pictureSizeMM(
-        mode: (width: UInt32, height: UInt32)
-    ) -> (width: UInt16, height: UInt16) {
-        guard let window, let screen = window.screen, let connection else { return (0, 0) }
+    /// The size a picture of `mode` has on this window's screen, over the window as it is now,
+    /// with that screen as its monitor. `(0, 0)` is unknown.
+    private func pictureSizeMM(mode: (width: UInt32, height: UInt32)) -> PictureMM {
+        guard let window, let screen = window.screen, let connection else { return PictureMM() }
         return screen.pictureSizeMM(
             mode: mode, fit: VideoFit(name: connection.settings.videoFit),
             fullscreen: window.styleMask.contains(.fullScreen), window: window)

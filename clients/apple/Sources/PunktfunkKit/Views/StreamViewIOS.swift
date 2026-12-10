@@ -568,7 +568,7 @@ public final class StreamViewController: StreamViewControllerBase {
             guard let self, self.connection?.settings.refreshHz == 0 else { return nil }
             return UInt32(clamping: max(self.nativeMode.hz, 30))
         }
-        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? (0, 0) }
+        follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? PictureMM() }
         // What the connect asked for: a session that starts on a half-open fold differs at once.
         lastNativeMode = NativeDisplay.mode
         #endif
@@ -1310,11 +1310,9 @@ public final class StreamViewController: StreamViewControllerBase {
 
     #if os(iOS)
     /// The size a picture of `mode` has where it is shown now: over this view on the device's
-    /// own screen. `(0, 0)` is unknown, as on a monitor.
-    private func pictureSizeMM(
-        mode: (width: UInt32, height: UInt32)
-    ) -> (width: UInt16, height: UInt16) {
-        guard let connection else { return (0, 0) }
+    /// own screen, with that screen's size. `(0, 0)` is unknown, as on a monitor.
+    private func pictureSizeMM(mode: (width: UInt32, height: UInt32)) -> PictureMM {
+        guard let connection else { return PictureMM() }
         return DevicePanel.pictureSizeMM(
             mode: mode, fit: VideoFit(name: connection.settings.videoFit), onExternal: onExternal,
             covered: streamView.bounds.size)
@@ -1341,10 +1339,9 @@ public final class StreamViewController: StreamViewControllerBase {
             || MatchWindow.Ask((0, 0), view: view) != MatchWindow.Ask((0, 0), view: liveView)
         else { return }
         #if os(iOS)
-        let sizeMM: (width: UInt16, height: UInt16)? = pictureSizeMM(
-            mode: (target.width, target.height))
+        let sizeMM: PictureMM? = pictureSizeMM(mode: (target.width, target.height))
         #else
-        let sizeMM: (width: UInt16, height: UInt16)? = nil
+        let sizeMM: PictureMM? = nil
         #endif
         connection.requestMode(
             width: target.width, height: target.height, refreshHz: target.hz, view: view,

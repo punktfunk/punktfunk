@@ -41,6 +41,22 @@ public struct ScreenAsk: Sendable {
     public static let none = ScreenAsk(records: [], views: [], areas: [])
 }
 
+/// The size a picture has on the glass and the size of the whole monitor it is on, both in
+/// millimetres. Zero on a side is unknown, and a picture of unknown size states no monitor.
+public struct PictureMM: Sendable {
+    public let width: UInt16
+    public let height: UInt16
+    public let monitor: (width: UInt16, height: UInt16)
+
+    public init(
+        _ picture: (width: UInt16, height: UInt16) = (0, 0),
+        monitor: (width: UInt16, height: UInt16) = (0, 0)
+    ) {
+        (width, height) = picture
+        self.monitor = picture.width > 0 && picture.height > 0 ? monitor : (0, 0)
+    }
+}
+
 /// One reassembled, FEC-recovered, decrypted access unit in the session's codec
 /// (`PunktfunkConnection.videoCodec`).
 public struct AccessUnit: Sendable {
@@ -1275,14 +1291,15 @@ public final class PunktfunkConnection: @unchecked Sendable {
     ///
     /// `view` is the size the picture is shown at when smaller than the mode
     /// (`EffectiveSettings.streamView`): a host that reads it encodes that size instead.
-    /// `displayMM` is the picture's size on the glass in mm, `0` on a side unknown: the host
-    /// declares a display that size.
+    /// `displayMM` is the picture's size on the glass in mm and `monitorMM` its whole monitor's,
+    /// `0` on a side unknown: the host declares a display that size, scaled as that monitor.
     public init(
         host: String, port: UInt16 = 9777,
         width: UInt32, height: UInt32, refreshHz: UInt32,
         refreshMilliHz: UInt32 = 0,
         view: (width: UInt32, height: UInt32)? = nil,
         displayMM: (width: UInt16, height: UInt16) = (0, 0),
+        monitorMM: (width: UInt16, height: UInt16) = (0, 0),
         pinSHA256: Data? = nil,
         identity: ClientIdentity? = nil,
         pq: PQTrust? = nil,
@@ -1353,6 +1370,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
         opts.view_height = view?.height ?? 0
         opts.display_width_mm = displayMM.width
         opts.display_height_mm = displayMM.height
+        // A picture of unknown size states no monitor.
+        let monitor = PictureMM(displayMM, monitor: monitorMM).monitor
+        opts.monitor_width_mm = monitor.width
+        opts.monitor_height_mm = monitor.height
         opts.compositor = compositor.rawValue
         opts.gamepad = gamepad.rawValue
         opts.bitrate_kbps = bitrateKbps
@@ -1699,13 +1720,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// `requestMode` shown at `view`, the size the picture is shown at when smaller
     /// (`RenderScale.view`). nil asks for the mode itself and clears a view the host keeps.
     /// `exactMilliHz` is `refreshHz` to the millihertz, for a screen whose rate is a fraction.
-    /// `sizeMM` is the size the picture then has on the glass, for one that changed size or
-    /// moved to another screen: the host scales its desktop for it. Zero is glass of no known
-    /// size, and nil a picture as large as before.
+    /// `sizeMM` is the size the picture then has on the glass and the size of the monitor it
+    /// is then on, for one that changed size or moved to another screen: the host scales its
+    /// desktop for them. Zero is glass of no known size, and nil a picture as large as before
+    /// on the same monitor.
     public func requestMode(
         width: UInt32, height: UInt32, refreshHz: UInt32,
         view: (width: UInt32, height: UInt32)?, exactMilliHz: UInt32? = nil,
-        sizeMM: (width: UInt16, height: UInt16)? = nil
+        sizeMM: PictureMM? = nil
     ) {
         withLiveHandle(or: ()) { h in
             let mhz = exactMilliHz ?? exactRate(refreshHz, live: h)
@@ -1715,9 +1737,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
                     h, width, height, mhz, false, shown.width, shown.height)
                 return
             }
-            _ = punktfunk_connection_request_mode_sized(
+            _ = punktfunk_connection_request_mode_on_monitor(
                 h, width, height, mhz, false, shown.width, shown.height,
-                sizeMM.width, sizeMM.height)
+                sizeMM.width, sizeMM.height, sizeMM.monitor.width, sizeMM.monitor.height)
         }
     }
 
