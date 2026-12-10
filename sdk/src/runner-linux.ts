@@ -319,9 +319,9 @@ export const bindFdTrial = (
 /**
  * Which routes bind a folder inside a plugin's write grant or `/tmp` by handle on this box: one
  * {@link bindFdTrial} per route, both at once, at runner start. bwrap before 0.10 has no
- * `--ro-bind-fd`. A trial that fails, throws or has no answer in `ms` keeps its route on names,
- * as every bind was before. Each route's answer is one journal line: a warning only when a
- * bwrap that has the option still fails. Never rejects.
+ * `--ro-bind-fd`. A trial that fails, throws or has no answer in `ms` keeps its route on names.
+ * Each route's answer is one journal line: a warning only when a bwrap that has the option
+ * still fails. Never rejects.
  */
 export const probeBindFd = async (
 	log: LogSink,
