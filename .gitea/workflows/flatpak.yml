@@ -7,7 +7,8 @@
 # Gitea has NO flatpak/ostree registry, so the bundle lives in the generic registry:
 #   PUT  https://git.unom.io/api/packages/unom/generic/punktfunk-client-flatpak/<version>/<file>
 #   GET  https://git.unom.io/api/packages/unom/generic/punktfunk-client-flatpak/<version>/<file>
-# On tags the bundle is ALSO attached to the Gitea release (mirrors apple.yml's DMG).
+# On tags the bundle is ALSO attached to the Gitea release (mirrors apple.yml's DMG), with the
+# signed ref's /app tree as a tarball for remotes that ship it as extra-data (FlatPark).
 #
 # PRIVILEGED-BUILD CONSTRAINT: flatpak-builder runs bubblewrap, which needs user namespaces.
 # In a Gitea/act_runner Docker executor that means the job container must be --privileged
@@ -524,7 +525,7 @@ jobs:
           bash scripts/ci/retry.sh 5 $SSH "$DEST" "cd ~/$DEPLOY_DIR && docker compose -f compose.production.yml up -d"
           echo "deployed → $REPO_URL/${APP_ID}.flatpakref"
 
-      - name: Attach bundle to the Gitea release (stable tags only)
+      - name: Attach bundle and app tree to the Gitea release (stable tags only)
         if: startsWith(gitea.ref, 'refs/tags/v')
         env:
           GITEA_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
@@ -532,3 +533,9 @@ jobs:
           . scripts/ci/gitea-release.sh
           RID=$(ensure_release "$GITHUB_REF_NAME" "$GITHUB_REF_NAME" auto)
           upsert_asset "$RID" "$BUNDLE"
+          # A bundle installs only by import; FlatPark unpacks this tree into its own package.
+          TREE="punktfunk-client-${VERSION}-flatpak-tree-${{ matrix.arch }}.tar.xz"
+          ostree --repo="$PWD/repo" checkout --user-mode --subpath=/files \
+            "app/$APP_ID/${{ matrix.arch }}/$FLATPAK_BRANCH" tree
+          tar -C tree --owner=0 --group=0 --numeric-owner -cJf "$TREE" .
+          upsert_asset "$RID" "$TREE"
