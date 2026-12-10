@@ -529,3 +529,21 @@ jobs:
             --apk clients/android/app/build/quest/outputs/apk/release/app-release.apk \
             --channel "$CHANNEL" --age-group TEENS_AND_ADULTS --notes "$VERSION_NAME" \
             --disable-progress-bar
+
+      # Amazon Appstore (Fire TV): a release tag replaces the APK and submits it for review. The API
+      # has no test track, so canaries skip it. Last, so an Amazon refusal never holds Play or Meta.
+      # Off while the repo variable AMAZON_APP_ID is unset; setup is in
+      # clients/android/store/amazon-listing.md.
+      - name: Upload to Amazon Appstore
+        if: >-
+          (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true'))
+          && startsWith(github.ref, 'refs/tags/v')
+        env:
+          AMAZON_APP_ID: ${{ vars.AMAZON_APP_ID }}
+          AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}
+          AMAZON_CLIENT_SECRET: ${{ secrets.AMAZON_CLIENT_SECRET }}
+        run: |
+          if [ -z "$AMAZON_APP_ID" ]; then echo "AMAZON_APP_ID unset: Amazon upload off"; exit 0; fi
+          python3 clients/android/ci/amazon-upload.py --app-id "$AMAZON_APP_ID" \
+            --apk clients/android/app/build/outputs/apk/release/app-release.apk \
+            --release-notes-file "$PLAY_NOTES"
