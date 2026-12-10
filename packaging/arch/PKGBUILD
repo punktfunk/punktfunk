@@ -193,6 +193,9 @@ package_punktfunk-host() {
               'xdg-desktop-portal-wlr: screen capture portal for a Sway desktop'
               'punktfunk-web: browser management console (device pairing + status)'
               'punktfunk-scripting: plugin/script runner for host automation (bun)')
+  # An installed console must come from this release line: `ctl console-url` opens nothing for
+  # a console that can't answer its check. Version only, so a build's pkgrel never trips it.
+  conflicts=("punktfunk-web<${pkgver}")
   install=punktfunk-host.install
   # User-editable config: the headless game-mode drop-in (see below) — don't clobber local edits.
   backup=('etc/gamescope-session-plus/sessions.d/steam')
