@@ -88,8 +88,8 @@ pad's motors, and the microphone from the quick menu where it can encode Opus.
 
 ## From outside your network
 
-Tailscale is the simplest way. Put the page's machine and your hosts on a tailnet, and download
-two files from the [`deploy/` folder](https://github.com/punktfunk/client-web/tree/main/deploy):
+Tailscale is the simplest way for devices on your tailnet. Put the page's machine and your hosts on
+it, and download two files from the [`deploy/` folder](https://github.com/punktfunk/client-web/tree/main/deploy):
 
 ```sh
 curl -O https://raw.githubusercontent.com/punktfunk/client-web/main/deploy/compose.tailscale.yaml
@@ -107,8 +107,8 @@ TS_AUTHKEY=<your auth key> docker compose -f compose.tailscale.yaml up -d
 The page then opens at `https://punktfunk.<your tailnet>.ts.net` wherever your devices are on the
 tailnet.
 
-Without Tailscale, give the page a domain with a real certificate. `compose.public.yaml` puts Caddy
-in front of the page, which gets and renews the certificate:
+For a browser that isn't on your tailnet, such as a friend's, give the page a domain with a real
+certificate. `compose.public.yaml` puts Caddy in front of the page, which gets and renews it:
 
 ```sh
 curl -O https://raw.githubusercontent.com/punktfunk/client-web/main/deploy/compose.public.yaml

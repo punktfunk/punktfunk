@@ -6,16 +6,17 @@ description: Let a friend stream from your host without joining your home networ
 Let a friend outside your home stream from your host, and reach nothing else on your network.
 [Pairing](/docs/pairing) and [access levels](/docs/access-levels) already decide what their device
 may do; this page only gets them to the host. To share your screen with them once they're in, see
-[Play together](/docs/play-together).
+[Play together](/docs/play-together). Your own devices need none of it: put them and the host on
+[a VPN](/docs/security#keep-it-on-a-trusted-network).
 
 ## Pick a path
 
 | Your friend streams from | Use |
 |---|---|
 | A PC, Mac or Steam Deck with Steam | [Porthole](#porthole): nothing to set up on your router |
-| A phone, tablet, Apple TV, or no Steam | [Tailscale machine sharing](#tailscale) |
+| A phone, tablet or Apple TV, or a computer without Steam | [Tailscale machine sharing](#tailscale): they install Tailscale |
 | Anything, and you run your own router | [Port forwarding](#port-forwarding): not recommended, the only path that exposes the host to the internet |
-| A browser, with nothing to install | [The browser client from outside your network](/docs/browser-client#from-outside-your-network) |
+| A browser, with nothing to install | [The browser client](/docs/browser-client#from-outside-your-network) at a domain you own |
 
 The paths on this page open one port: UDP `9777` carries the stream, video and audio included. With
 [seats](/docs/profiles#what-a-seat-can-do) on, open UDP `9779`–`9782` too, and `9787`–`9790`
@@ -41,7 +42,8 @@ them reach every port on it, so step 2 matters.
 
 1. In the [admin console](https://login.tailscale.com/admin/machines), open the host's **⋯**
    menu → **Share** and send the invite. Any free Tailscale account can accept it. The friend
-   installs Tailscale on the device they stream from (every client platform except LG webOS).
+   installs Tailscale on the device they stream from (every client platform except LG and
+   Samsung TVs).
 2. In [access controls](https://login.tailscale.com/admin/acls), replace the default `"src": ["*"]`
    rule (it includes shared users) with one rule for members and one for shared users, using the
    host's Tailscale IP:
