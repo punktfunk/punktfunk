@@ -71,6 +71,21 @@ typedef struct pyrowave_image_opaque *pyrowave_image;
 // This entry point is stable.
 PYROWAVE_PUBLIC_API void pyrowave_get_api_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
 
+// PUNKTFUNK LOCAL EXTENSION (patches/0020-log-to-caller.patch), not upstream.
+typedef enum pyrowave_log_level
+{
+	PYROWAVE_LOG_ERROR = 0,
+	PYROWAVE_LOG_WARN = 1,
+	PYROWAVE_LOG_INFO = 2,
+	PYROWAVE_LOG_LEVEL_INT_MAX = 0x7fffffff
+} pyrowave_log_level;
+
+typedef void (*pyrowave_log_cb)(pyrowave_log_level level, const char *msg);
+
+// Hands every line PyroWave and Granite log inside an API call to cb, for the whole process.
+// NULL drops them again. cb runs on the thread that made the call.
+PYROWAVE_PUBLIC_API void pyrowave_set_log_callback(pyrowave_log_cb cb);
+
 // Device API.
 // For more advanced usage, see pyrowave_create_device_by_compat.
 PYROWAVE_PUBLIC_API pyrowave_result pyrowave_create_default_device(pyrowave_device *device);

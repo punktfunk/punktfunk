@@ -14,18 +14,38 @@
 #include "thread_id.hpp"
 // PUNKTFUNK (patch 0018): std::bad_alloc for guarded_push.
 #include <new>
+// PUNKTFUNK (patch 0020): the caller's log callback, and the GPU list a failed open logs.
+#include <atomic>
+#include <string>
 
 using namespace Granite;
 using namespace Vulkan;
 using namespace PyroWave;
 
+// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch), not upstream.
+static std::atomic<pyrowave_log_cb> log_callback{ nullptr };
+
+// Every API entry installs this logger on its thread. It hands each line to the caller's
+// callback, or drops it when there is none.
 struct NullLogger : Util::LoggingInterface
 {
-	bool log(const char *, const char *, va_list) override
+	bool log(const char *tag, const char *fmt, va_list va) override
 	{
 #ifdef VULKAN_DEBUG
 		return false;
 #else
+		pyrowave_log_cb cb = log_callback.load(std::memory_order_acquire);
+		if (cb)
+		{
+			char msg[1024];
+			vsnprintf(msg, sizeof(msg), fmt, va);
+			pyrowave_log_level level = PYROWAVE_LOG_INFO;
+			if (strcmp(tag, "[ERROR]: ") == 0)
+				level = PYROWAVE_LOG_ERROR;
+			else if (strcmp(tag, "[WARN]: ") == 0)
+				level = PYROWAVE_LOG_WARN;
+			cb(level, msg);
+		}
 		return true;
 #endif
 	}
@@ -39,6 +59,12 @@ void pyrowave_get_api_version(uint32_t *major, uint32_t *minor, uint32_t *patch)
 	*major = PYROWAVE_API_VERSION_MAJOR;
 	*minor = PYROWAVE_API_VERSION_MINOR;
 	*patch = PYROWAVE_API_VERSION_PATCH;
+}
+
+// PUNKTFUNK LOCAL EXTENSION (patches/0020-log-to-caller.patch), not upstream.
+void pyrowave_set_log_callback(pyrowave_log_cb cb)
+{
+	log_callback.store(cb, std::memory_order_release);
 }
 
 struct pyrowave_device_opaque
@@ -73,7 +99,11 @@ pyrowave_result pyrowave_create_device_by_compat(
 	Util::set_thread_logging_interface(&null_logger);
 
 	if (!Context::init_loader(nullptr))
+	{
+		// PUNKTFUNK (patch 0020): each NO_VULKAN return logs its step.
+		LOGE("PyroWave: the Vulkan loader did not load.\n");
 		return PYROWAVE_ERROR_NO_VULKAN;
+	}
 
 	auto *dev = new pyrowave_device_opaque();
 	dev->context.set_num_thread_indices(1);
@@ -93,26 +123,37 @@ pyrowave_result pyrowave_create_device_by_compat(
 	}
 
 	uint32_t count;
-	if (vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, nullptr) != VK_SUCCESS)
+	VkResult enumerated = vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, nullptr);
+	if (enumerated != VK_SUCCESS)
 	{
+		LOGE("PyroWave: vkEnumeratePhysicalDevices returned %d.\n", int(enumerated));
 		delete dev;
 		return PYROWAVE_ERROR_NO_VULKAN;
 	}
 
 	std::vector<VkPhysicalDevice> gpus(count);
 
-	if (vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, gpus.data()) < 0)
+	enumerated = vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, gpus.data());
+	if (enumerated < 0)
 	{
+		LOGE("PyroWave: vkEnumeratePhysicalDevices returned %d.\n", int(enumerated));
 		delete dev;
 		return PYROWAVE_ERROR_NO_VULKAN;
 	}
 
 	VkPhysicalDevice selected_gpu = VK_NULL_HANDLE;
+	// Every GPU the loader listed, for the line a failed selection logs.
+	std::string listed;
 
 	for (auto &gpu : gpus)
 	{
 		VkPhysicalDeviceProperties props = {};
 		vkGetPhysicalDeviceProperties(gpu, &props);
+		char entry[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 48];
+		snprintf(entry, sizeof(entry), "%s%04x:%04x %s (Vulkan %u.%u)", listed.empty() ? "" : ", ",
+		         props.vendorID, props.deviceID, props.deviceName,
+		         VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
+		listed += entry;
 		// Is this even possible these days?
 		if (props.apiVersion < VK_API_VERSION_1_1)
 			continue;
@@ -150,6 +191,8 @@ pyrowave_result pyrowave_create_device_by_compat(
 
 	if (!selected_gpu)
 	{
+		LOGE("PyroWave: no Vulkan GPU matching %04x:%04x opened. The loader lists: %s.\n", vid, pid,
+		     listed.empty() ? "none" : listed.c_str());
 		delete dev;
 		return PYROWAVE_ERROR_NO_VULKAN;
 	}

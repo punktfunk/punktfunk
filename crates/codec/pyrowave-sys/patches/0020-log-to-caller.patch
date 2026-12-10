@@ -1,0 +1,201 @@
+Hand PyroWave's and Granite's log lines to the caller — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. Every C API entry installs a logger on its thread that drops each line, and
+pyrowave_create_device_by_compat returns PYROWAVE_ERROR_NO_VULKAN from four steps, three of
+them silent. A host whose GPU open failed logged only "result -5", with nothing to say whether
+the loader, the instance, the GPU list or the device creation failed.
+
+WHAT IT DOES. Adds pyrowave_set_log_callback: once set, the entry logger hands each line to
+the callback with its level, on the calling thread. create_device_by_compat logs the step
+behind each NO_VULKAN return, and the GPUs the loader listed when none opened. Granite logs
+the VkResult of a failed vkCreateInstance and vkCreateDevice. With no callback set, lines are
+dropped as before; a VULKAN_DEBUG build still prints them to stderr.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+index cb411c21e3..e6667b3620 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+@@ -827,8 +827,16 @@ bool Context::create_instance(const char * const *instance_ext, uint32_t instanc
+ 			if (instance == VK_NULL_HANDLE)
+ 				return false;
+ 		}
+-		else if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS)
+-			return false;
++		else
++		{
++			// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch): the result is logged.
++			VkResult created = vkCreateInstance(&info, nullptr, &instance);
++			if (created != VK_SUCCESS)
++			{
++				LOGE("vkCreateInstance returned %d.\n", int(created));
++				return false;
++			}
++		}
+ 
+ 		// If we have a pre-existing instance, we can only assume Vulkan 1.1 in legacy interface.
+ 		ext.instance_api_core_version = app_info.apiVersion;
+@@ -2475,6 +2483,8 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
+ 
+ 			if (vr != VK_SUCCESS)
+ 			{
++				// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch): the result is logged.
++				LOGE("vkCreateDevice returned %d.\n", int(vr));
+ 				device = VK_NULL_HANDLE;
+ 				return false;
+ 			}
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+index 3e126e6040..8b1fe6895b 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave-shared.def
+@@ -2,6 +2,7 @@ LIBRARY libpyrowave-shared-1.dll
+ 
+ EXPORTS
+ 	pyrowave_get_api_version
++	pyrowave_set_log_callback
+ 	pyrowave_create_default_device
+ 	pyrowave_device_get_global_priority
+ 	pyrowave_create_device_by_compat
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+index da28dde931..9e4ced6bfb 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave.h
+@@ -71,6 +71,21 @@ typedef struct pyrowave_image_opaque *pyrowave_image;
+ // This entry point is stable.
+ PYROWAVE_PUBLIC_API void pyrowave_get_api_version(uint32_t *major, uint32_t *minor, uint32_t *patch);
+ 
++// PUNKTFUNK LOCAL EXTENSION (patches/0020-log-to-caller.patch), not upstream.
++typedef enum pyrowave_log_level
++{
++	PYROWAVE_LOG_ERROR = 0,
++	PYROWAVE_LOG_WARN = 1,
++	PYROWAVE_LOG_INFO = 2,
++	PYROWAVE_LOG_LEVEL_INT_MAX = 0x7fffffff
++} pyrowave_log_level;
++
++typedef void (*pyrowave_log_cb)(pyrowave_log_level level, const char *msg);
++
++// Hands every line PyroWave and Granite log inside an API call to cb, for the whole process.
++// NULL drops them again. cb runs on the thread that made the call.
++PYROWAVE_PUBLIC_API void pyrowave_set_log_callback(pyrowave_log_cb cb);
++
+ // Device API.
+ // For more advanced usage, see pyrowave_create_device_by_compat.
+ PYROWAVE_PUBLIC_API pyrowave_result pyrowave_create_default_device(pyrowave_device *device);
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+index 32313d8323..b761b65147 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/pyrowave_c.cpp
+@@ -14,18 +14,38 @@
+ #include "thread_id.hpp"
+ // PUNKTFUNK (patch 0018): std::bad_alloc for guarded_push.
+ #include <new>
++// PUNKTFUNK (patch 0020): the caller's log callback, and the GPU list a failed open logs.
++#include <atomic>
++#include <string>
+ 
+ using namespace Granite;
+ using namespace Vulkan;
+ using namespace PyroWave;
+ 
++// PUNKTFUNK LOCAL PATCH (patches/0020-log-to-caller.patch), not upstream.
++static std::atomic<pyrowave_log_cb> log_callback{ nullptr };
++
++// Every API entry installs this logger on its thread. It hands each line to the caller's
++// callback, or drops it when there is none.
+ struct NullLogger : Util::LoggingInterface
+ {
+-	bool log(const char *, const char *, va_list) override
++	bool log(const char *tag, const char *fmt, va_list va) override
+ 	{
+ #ifdef VULKAN_DEBUG
+ 		return false;
+ #else
++		pyrowave_log_cb cb = log_callback.load(std::memory_order_acquire);
++		if (cb)
++		{
++			char msg[1024];
++			vsnprintf(msg, sizeof(msg), fmt, va);
++			pyrowave_log_level level = PYROWAVE_LOG_INFO;
++			if (strcmp(tag, "[ERROR]: ") == 0)
++				level = PYROWAVE_LOG_ERROR;
++			else if (strcmp(tag, "[WARN]: ") == 0)
++				level = PYROWAVE_LOG_WARN;
++			cb(level, msg);
++		}
+ 		return true;
+ #endif
+ 	}
+@@ -41,6 +61,12 @@ void pyrowave_get_api_version(uint32_t *major, uint32_t *minor, uint32_t *patch)
+ 	*patch = PYROWAVE_API_VERSION_PATCH;
+ }
+ 
++// PUNKTFUNK LOCAL EXTENSION (patches/0020-log-to-caller.patch), not upstream.
++void pyrowave_set_log_callback(pyrowave_log_cb cb)
++{
++	log_callback.store(cb, std::memory_order_release);
++}
++
+ struct pyrowave_device_opaque
+ {
+ 	Context context;
+@@ -73,7 +99,11 @@ pyrowave_result pyrowave_create_device_by_compat(
+ 	Util::set_thread_logging_interface(&null_logger);
+ 
+ 	if (!Context::init_loader(nullptr))
++	{
++		// PUNKTFUNK (patch 0020): each NO_VULKAN return logs its step.
++		LOGE("PyroWave: the Vulkan loader did not load.\n");
+ 		return PYROWAVE_ERROR_NO_VULKAN;
++	}
+ 
+ 	auto *dev = new pyrowave_device_opaque();
+ 	dev->context.set_num_thread_indices(1);
+@@ -93,26 +123,37 @@ pyrowave_result pyrowave_create_device_by_compat(
+ 	}
+ 
+ 	uint32_t count;
+-	if (vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, nullptr) != VK_SUCCESS)
++	VkResult enumerated = vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, nullptr);
++	if (enumerated != VK_SUCCESS)
+ 	{
++		LOGE("PyroWave: vkEnumeratePhysicalDevices returned %d.\n", int(enumerated));
+ 		delete dev;
+ 		return PYROWAVE_ERROR_NO_VULKAN;
+ 	}
+ 
+ 	std::vector<VkPhysicalDevice> gpus(count);
+ 
+-	if (vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, gpus.data()) < 0)
++	enumerated = vkEnumeratePhysicalDevices(dev->context.get_instance(), &count, gpus.data());
++	if (enumerated < 0)
+ 	{
++		LOGE("PyroWave: vkEnumeratePhysicalDevices returned %d.\n", int(enumerated));
+ 		delete dev;
+ 		return PYROWAVE_ERROR_NO_VULKAN;
+ 	}
+ 
+ 	VkPhysicalDevice selected_gpu = VK_NULL_HANDLE;
++	// Every GPU the loader listed, for the line a failed selection logs.
++	std::string listed;
+ 
+ 	for (auto &gpu : gpus)
+ 	{
+ 		VkPhysicalDeviceProperties props = {};
+ 		vkGetPhysicalDeviceProperties(gpu, &props);
++		char entry[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 48];
++		snprintf(entry, sizeof(entry), "%s%04x:%04x %s (Vulkan %u.%u)", listed.empty() ? "" : ", ",
++		         props.vendorID, props.deviceID, props.deviceName,
++		         VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
++		listed += entry;
+ 		// Is this even possible these days?
+ 		if (props.apiVersion < VK_API_VERSION_1_1)
+ 			continue;
+@@ -150,6 +191,8 @@ pyrowave_result pyrowave_create_device_by_compat(
+ 
+ 	if (!selected_gpu)
+ 	{
++		LOGE("PyroWave: no Vulkan GPU matching %04x:%04x opened. The loader lists: %s.\n", vid, pid,
++		     listed.empty() ? "none" : listed.c_str());
+ 		delete dev;
+ 		return PYROWAVE_ERROR_NO_VULKAN;
+ 	}

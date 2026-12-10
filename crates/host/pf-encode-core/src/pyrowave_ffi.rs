@@ -1,8 +1,35 @@
-//! The pyrowave-sys calls both PyroWave encoders make the same way: the status check and the
-//! packetize step that turns an encoded frame into codec packets for [`crate::pyrowave_wire`].
+//! The pyrowave-sys calls both PyroWave encoders make the same way: the status check, the log
+//! forwarding, and the packetize step that turns an encoded frame into codec packets for
+//! [`crate::pyrowave_wire`].
 
 use anyhow::{bail, Result};
 use pyrowave_sys as pw;
+use std::ffi::{c_char, CStr};
+
+/// Send the lines PyroWave and Granite log into `tracing`, target `pyrowave`, for the rest of
+/// the process. Without it pyrowave drops them, and a failed open reports only its result code.
+/// Errors arrive as warnings and warnings as info: the open's own error is the failure.
+pub fn forward_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: `on_log` is a function for the life of the process and takes what pyrowave passes.
+    ONCE.call_once(|| unsafe { pw::pyrowave_set_log_callback(Some(on_log)) });
+}
+
+/// # Safety
+/// `msg` is null or a NUL-terminated string alive for the call.
+unsafe extern "C" fn on_log(level: pw::pyrowave_log_level, msg: *const c_char) {
+    if msg.is_null() {
+        return;
+    }
+    // SAFETY: the caller's contract.
+    let text = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+    let line = text.trim_end();
+    match level {
+        pw::pyrowave_log_level_PYROWAVE_LOG_ERROR => tracing::warn!(target: "pyrowave", "{line}"),
+        pw::pyrowave_log_level_PYROWAVE_LOG_WARN => tracing::info!(target: "pyrowave", "{line}"),
+        _ => tracing::debug!(target: "pyrowave", "{line}"),
+    }
+}
 
 pub fn pw_check(r: pw::pyrowave_result, what: &str) -> Result<()> {
     if r == pw::pyrowave_result_PYROWAVE_SUCCESS {
