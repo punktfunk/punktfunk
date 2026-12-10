@@ -43,6 +43,7 @@
 	"hosts_add_confirm": "Ajouter l’hôte",
 	"hosts_add_hint": "Les hôtes de ce réseau apparaissent automatiquement. Ajoutez les autres par leur adresse.",
 	"hosts_add_title": "Ajouter un hôte",
+	"hosts_address_joined": "Cette adresse appartient à {host} et lui a été ajoutée.",
 	"hosts_clipboard": "Partager le presse-papiers",
 	"hosts_clipboard_hint": "Le texte copié sur cet appareil se colle sur l’hôte, et inversement.",
 	"hosts_edit_title": "Modifier l’hôte",

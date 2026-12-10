@@ -1133,9 +1133,10 @@ fn sheet_field(label: &str, draft: &Draft<String>, hint: &str) -> TextBox {
 }
 
 /// "Add host": the name, the address beside its port, and the Wake-on-LAN MAC. Add, or Enter
-/// in a field, saves the host and dials nothing, so a host can be added while it is off; its
-/// card's first click runs the trust gate. What the fields refuse shows under them and the
-/// sheet stays up.
+/// in a field, closes the sheet and asks who answers at the address
+/// ([`pf_client_core::trust::add_typed`]): a saved host's address joins that host's card.
+/// Anything else, a host that is off too, is saved as a card whose first click runs the trust
+/// gate. What the fields refuse shows under them and the sheet stays up.
 fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>) -> View {
     if !props.show_add {
         return Border::new().into();
@@ -1158,16 +1159,25 @@ fn add_host_slot(page: &HostsPage, props: &HostsProps, refuse: Callback<String>)
                 },
                 Err(e) => return refuse.call(e.message),
             };
-            if let Err(e) = pf_client_core::trust::add_host(&edit) {
-                return refuse.call(desktop::desktop_hosts_save_failed(format!("{e:#}")));
-            }
             let shown = match edit.name.as_deref() {
                 Some(name) if !name.is_empty() => name.to_string(),
                 _ => edit.addr.clone().unwrap_or_default(),
             };
             sa.call(false);
-            svc.bump_hosts.call(());
-            svc.report(Ok(desktop::desktop_hosts_added_click(&shown)));
+            let svc = svc.clone();
+            let _ = std::thread::Builder::new()
+                .name("punktfunk-addhost".into())
+                .spawn(move || {
+                    use pf_client_core::trust::{add_typed, TypedAdd};
+                    svc.report(match add_typed(&edit) {
+                        Ok(TypedAdd::Joined { name, .. }) => {
+                            Ok(client::hosts_address_joined(&name))
+                        }
+                        Ok(TypedAdd::Saved(_)) => Ok(desktop::desktop_hosts_added_click(&shown)),
+                        Err(e) => Err(desktop::desktop_hosts_save_failed(format!("{e:#}"))),
+                    });
+                    svc.bump_hosts.call(());
+                });
         })
     };
     let address = Grid::new()

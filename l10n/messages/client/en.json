@@ -49,6 +49,7 @@
 	"hosts_add_confirm": "Add host",
 	"hosts_add_hint": "Hosts on this network appear automatically. Add any other host by its address.",
 	"hosts_add_title": "Add host",
+	"hosts_address_joined": "This address belongs to {host} and was added to it.",
 	"hosts_clipboard": "Share clipboard",
 	"hosts_clipboard_hint": "Text copied on this device pastes on the host, and the other way round.",
 	"hosts_edit_title": "Edit host",

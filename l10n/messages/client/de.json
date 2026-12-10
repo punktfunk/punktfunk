@@ -32,6 +32,7 @@
 	"hosts_add_confirm": "Host hinzufügen",
 	"hosts_add_hint": "Hosts in diesem Netzwerk erscheinen von selbst. Alle anderen fügst du über ihre Adresse hinzu.",
 	"hosts_add_title": "Host hinzufügen",
+	"hosts_address_joined": "Diese Adresse gehört zu {host} und wurde dort hinzugefügt.",
 	"hosts_clipboard": "Zwischenablage teilen",
 	"hosts_clipboard_hint": "Auf diesem Gerät kopierter Text lässt sich auf dem Host einfügen und umgekehrt.",
 	"hosts_edit_title": "Host bearbeiten",

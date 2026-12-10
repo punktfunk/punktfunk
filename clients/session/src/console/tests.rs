@@ -485,6 +485,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         swept: Arc::default(),
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
+        resweep: Arc::default(),
         wake_cancel: None,
         woken: WokenSlot::default(),
         pair_gen: Arc::default(),

@@ -1,0 +1,314 @@
+{
+  "$comment": "The addresses of one saved host, replayed by pf-client-core (trust::hosts, trust::probe), the Apple AddressVectorTests and the Android AddressVectorTest. A host is one card however many addresses it has: `addr`:`port` is where it answered last, `added` the addresses the player gave it, each with its own port, and `left` the addresses it left or was advertised at, newest first, three at most, asked at the host's port. `pick`: where a paired host is found, given which candidates answer as its pin. The address it advertises on this network wins, then the address it is at; only when both are silent, the first of `added` then `left` that answers. A host that keeps its address is asked there alone. `expect` null is offline. `move`: the host goes to an address that answered; the one it leaves joins `left` unless the player gave it, in which case it stays in `added`. `give`: the player gives the host an address; it leaves `left` and the host stays where it is. `edit`: the player changes a host's address or port; the new one is in `added`, in place of the one edited when that was in `added`. `typed`: the player adds a host by address and a probe says which pin answers there, or \"\" for none. A saved host's pin joins the address to that host and adds no card; anything else is a new card with no pin, whose address is in `added` from then on. A card with no pin already saved at that address folds into the host. `fold`: a card with no pin answers as a saved host's pin during a sweep; it folds into that host, which moves there only when `host_up` is false. `pair`: a pairing ends at an address with a pin; the card of that pin moves there and keeps the address it leaves, and a card with no pin at that address folds in, which makes the address one the player gave. Cards are listed in store order, a card with no pin as fp \"\".",
+  "version": 1,
+  "pick": [
+    {
+      "name": "at home on the LAN address",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": [] },
+      "advert": { "addr": "192.168.1.50", "port": 9777 },
+      "answers": [{ "addr": "192.168.1.50", "port": 9777 }],
+      "expect": { "addr": "192.168.1.50", "port": 9777 }
+    },
+    {
+      "name": "came home on the VPN address, the advertised one wins",
+      "host": { "addr": "100.64.0.7", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["192.168.1.50"] },
+      "advert": { "addr": "192.168.1.50", "port": 9777 },
+      "answers": [{ "addr": "192.168.1.50", "port": 9777 }, { "addr": "100.64.0.7", "port": 9777 }],
+      "expect": { "addr": "192.168.1.50", "port": 9777 }
+    },
+    {
+      "name": "an advert whose address is silent changes nothing",
+      "host": { "addr": "100.64.0.7", "port": 9777, "keep": false, "added": [], "left": ["192.168.1.50"] },
+      "advert": { "addr": "192.168.1.50", "port": 9777 },
+      "answers": [{ "addr": "100.64.0.7", "port": 9777 }],
+      "expect": { "addr": "100.64.0.7", "port": 9777 }
+    },
+    {
+      "name": "no advert, the address it is at stays while it answers",
+      "host": { "addr": "100.64.0.7", "port": 9777, "keep": false, "added": [], "left": ["192.168.1.50"] },
+      "advert": null,
+      "answers": [{ "addr": "192.168.1.50", "port": 9777 }, { "addr": "100.64.0.7", "port": 9777 }],
+      "expect": { "addr": "100.64.0.7", "port": 9777 }
+    },
+    {
+      "name": "away from home, an added address answers",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] },
+      "advert": null,
+      "answers": [{ "addr": "100.64.0.7", "port": 9777 }],
+      "expect": { "addr": "100.64.0.7", "port": 9777 }
+    },
+    {
+      "name": "an added address is asked at its own port",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "203.0.113.5", "port": 19777 }], "left": [] },
+      "advert": null,
+      "answers": [{ "addr": "203.0.113.5", "port": 19777 }],
+      "expect": { "addr": "203.0.113.5", "port": 19777 }
+    },
+    {
+      "name": "an added address at the wrong port is not it",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "203.0.113.5", "port": 19777 }], "left": [] },
+      "advert": null,
+      "answers": [{ "addr": "203.0.113.5", "port": 9777 }],
+      "expect": null
+    },
+    {
+      "name": "added before left",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["10.0.0.9"] },
+      "advert": null,
+      "answers": [{ "addr": "10.0.0.9", "port": 9777 }, { "addr": "100.64.0.7", "port": 9777 }],
+      "expect": { "addr": "100.64.0.7", "port": 9777 }
+    },
+    {
+      "name": "a left address answers at the host's port",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": ["10.0.0.8", "10.0.0.9"] },
+      "advert": null,
+      "answers": [{ "addr": "10.0.0.9", "port": 9777 }],
+      "expect": { "addr": "10.0.0.9", "port": 9777 }
+    },
+    {
+      "name": "a kept address is asked alone",
+      "host": { "addr": "10.0.0.2", "port": 9777, "keep": true, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["10.0.0.7"] },
+      "advert": { "addr": "10.0.0.7", "port": 9777 },
+      "answers": [{ "addr": "10.0.0.7", "port": 9777 }, { "addr": "100.64.0.7", "port": 9777 }],
+      "expect": null
+    },
+    {
+      "name": "nothing answers",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["10.0.0.9"] },
+      "advert": { "addr": "192.168.1.50", "port": 9777 },
+      "answers": [],
+      "expect": null
+    }
+  ],
+  "move": [
+    {
+      "name": "the address it leaves joins left",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": [] },
+      "to": { "addr": "192.168.1.51", "port": 9777 },
+      "expect": { "addr": "192.168.1.51", "port": 9777, "added": [], "left": ["192.168.1.50"] }
+    },
+    {
+      "name": "an added address it leaves stays in added only",
+      "host": { "addr": "100.64.0.7", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["192.168.1.50"] },
+      "to": { "addr": "192.168.1.50", "port": 9777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+    },
+    {
+      "name": "moving to an added address keeps it added",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "203.0.113.5", "port": 19777 }], "left": [] },
+      "to": { "addr": "203.0.113.5", "port": 19777 },
+      "expect": { "addr": "203.0.113.5", "port": 19777, "added": [{ "addr": "203.0.113.5", "port": 19777 }], "left": ["192.168.1.50"] }
+    },
+    {
+      "name": "left holds three, newest first",
+      "host": { "addr": "10.0.0.4", "port": 9777, "keep": false, "added": [], "left": ["10.0.0.3", "10.0.0.2", "10.0.0.1"] },
+      "to": { "addr": "10.0.0.5", "port": 9777 },
+      "expect": { "addr": "10.0.0.5", "port": 9777, "added": [], "left": ["10.0.0.4", "10.0.0.3", "10.0.0.2"] }
+    },
+    {
+      "name": "already there",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": ["10.0.0.1"] },
+      "to": { "addr": "192.168.1.50", "port": 9777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [], "left": ["10.0.0.1"] }
+    }
+  ],
+  "give": [
+    {
+      "name": "a new address is added, the host stays",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": [] },
+      "give": { "addr": "100.64.0.7", "port": 9777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+    },
+    {
+      "name": "a left address becomes an added one",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": ["100.64.0.7", "10.0.0.9"] },
+      "give": { "addr": "100.64.0.7", "port": 9777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["10.0.0.9"] }
+    },
+    {
+      "name": "given twice is kept once",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] },
+      "give": { "addr": "100.64.0.7", "port": 9777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+    },
+    {
+      "name": "the same address at another port is another one",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "203.0.113.5", "port": 9777 }], "left": [] },
+      "give": { "addr": "203.0.113.5", "port": 19777 },
+      "expect": { "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "203.0.113.5", "port": 9777 }, { "addr": "203.0.113.5", "port": 19777 }], "left": [] }
+    }
+  ],
+  "edit": [
+    {
+      "name": "an edited address is one the player gave",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [], "left": [] },
+      "to": { "addr": "100.64.0.7", "port": 9777 },
+      "expect": { "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["192.168.1.50"] }
+    },
+    {
+      "name": "editing a typed address replaces it",
+      "host": { "addr": "100.64.0.7", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] },
+      "to": { "addr": "100.64.0.8", "port": 9777 },
+      "expect": { "addr": "100.64.0.8", "port": 9777, "added": [{ "addr": "100.64.0.8", "port": 9777 }], "left": ["100.64.0.7"] }
+    },
+    {
+      "name": "a port edit alone replaces it too",
+      "host": { "addr": "203.0.113.5", "port": 9777, "keep": false, "added": [{ "addr": "203.0.113.5", "port": 9777 }], "left": [] },
+      "to": { "addr": "203.0.113.5", "port": 19777 },
+      "expect": { "addr": "203.0.113.5", "port": 19777, "added": [{ "addr": "203.0.113.5", "port": 19777 }], "left": [] }
+    },
+    {
+      "name": "the other added addresses stay",
+      "host": { "addr": "192.168.1.50", "port": 9777, "keep": false, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] },
+      "to": { "addr": "192.168.1.60", "port": 9777 },
+      "expect": { "addr": "192.168.1.60", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }, { "addr": "192.168.1.60", "port": 9777 }], "left": ["192.168.1.50"] }
+    }
+  ],
+  "typed": [
+    {
+      "name": "a saved host answers, the address joins its card",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "typed": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "ab12",
+      "joined": true,
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }]
+    },
+    {
+      "name": "pins differ in case only",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "typed": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "AB12",
+      "joined": true,
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }]
+    },
+    {
+      "name": "an unknown host answers, a new card with no pin",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "typed": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "cd34",
+      "joined": false,
+      "expect": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ]
+    },
+    {
+      "name": "nobody answers, a new card with no pin",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "typed": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "",
+      "joined": false,
+      "expect": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ]
+    },
+    {
+      "name": "the second of two saved hosts answers",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "cd34", "addr": "192.168.1.60", "port": 9777, "added": [], "left": [] }
+      ],
+      "typed": { "addr": "100.64.0.8", "port": 9777 },
+      "answered": "cd34",
+      "joined": true,
+      "expect": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "cd34", "addr": "192.168.1.60", "port": 9777, "added": [{ "addr": "100.64.0.8", "port": 9777 }], "left": [] }
+      ]
+    },
+    {
+      "name": "a card with no pin saved there folds into the host that answers",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ],
+      "typed": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "ab12",
+      "joined": true,
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }]
+    },
+    {
+      "name": "the address the host is already at becomes one the player gave",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "typed": { "addr": "192.168.1.50", "port": 9777 },
+      "answered": "ab12",
+      "joined": true,
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "192.168.1.50", "port": 9777 }], "left": [] }]
+    }
+  ],
+  "fold": [
+    {
+      "name": "the host answered elsewhere, it stays there",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ],
+      "at": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "ab12",
+      "host_up": true,
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }]
+    },
+    {
+      "name": "the host answered nowhere else, it moves there",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ],
+      "at": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "ab12",
+      "host_up": false,
+      "expect": [{ "fp": "ab12", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["192.168.1.50"] }]
+    },
+    {
+      "name": "an unknown pin answers, nothing folds",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ],
+      "at": { "addr": "100.64.0.7", "port": 9777 },
+      "answered": "cd34",
+      "host_up": false,
+      "expect": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ]
+    }
+  ],
+  "pair": [
+    {
+      "name": "a first pairing pins the card with no pin and stays one card",
+      "saved": [{ "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }],
+      "at": { "addr": "100.64.0.7", "port": 9777 },
+      "pin": "ab12",
+      "expect": [{ "fp": "ab12", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }]
+    },
+    {
+      "name": "a second pairing at a typed address folds into the paired card",
+      "saved": [
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": [] }
+      ],
+      "at": { "addr": "100.64.0.7", "port": 9777 },
+      "pin": "ab12",
+      "expect": [{ "fp": "ab12", "addr": "100.64.0.7", "port": 9777, "added": [{ "addr": "100.64.0.7", "port": 9777 }], "left": ["192.168.1.50"] }]
+    },
+    {
+      "name": "a pairing at a discovered address moves the card and keeps the old one",
+      "saved": [{ "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "at": { "addr": "192.168.1.51", "port": 9777 },
+      "pin": "ab12",
+      "expect": [{ "fp": "ab12", "addr": "192.168.1.51", "port": 9777, "added": [], "left": ["192.168.1.50"] }]
+    },
+    {
+      "name": "another host's card at that address is left alone",
+      "saved": [{ "fp": "cd34", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }],
+      "at": { "addr": "192.168.1.50", "port": 9777 },
+      "pin": "ab12",
+      "expect": [
+        { "fp": "cd34", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] },
+        { "fp": "ab12", "addr": "192.168.1.50", "port": 9777, "added": [], "left": [] }
+      ]
+    }
+  ]
+}

@@ -12,9 +12,9 @@ impl HostsPage {
         }
     }
 
-    /// "+": name (optional), address, port and Wake-on-LAN MACs. Add saves the host without
-    /// dialing it, so a sleeping machine can be added with the MAC that wakes it; the first
-    /// click on its card runs the trust gate.
+    /// "+": name (optional), address, port and Wake-on-LAN MACs. Add asks who answers at the
+    /// address ([`trust::add_typed`]): a saved host's address joins that host's card. Anything
+    /// else, a sleeping machine too, is saved as a card whose first click runs the trust gate.
     pub(super) fn add_host_dialog(&self, sender: &ComponentSender<Self>) {
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
@@ -47,20 +47,27 @@ impl HostsPage {
                     name: Some(name_row.text().to_string()),
                     ..edit
                 };
-                let msg = match trust::add_host(&edit) {
-                    Ok(_) => {
-                        let name = edit.name.as_deref().map(str::trim).unwrap_or_default();
-                        let shown = if name.is_empty() {
-                            edit.addr.as_deref().unwrap_or_default()
-                        } else {
-                            name
-                        };
-                        desktop::desktop_hosts_added_click(shown)
-                    }
-                    Err(e) => desktop::desktop_hosts_save_failed(format!("{e:#}")),
+                let name = edit.name.as_deref().map(str::trim).unwrap_or_default();
+                let shown = match name {
+                    "" => edit.addr.clone().unwrap_or_default(),
+                    name => name.to_string(),
                 };
-                let _ = sender.output(HostsOutput::Toast(msg));
-                store.reload(Changed::Hosts);
+                let (sender, store) = (sender.clone(), store.clone());
+                glib::spawn_future_local(async move {
+                    let added = gio::spawn_blocking(move || trust::add_typed(&edit)).await;
+                    let msg = match added {
+                        Ok(Ok(trust::TypedAdd::Joined { name, .. })) => {
+                            client::hosts_address_joined(name)
+                        }
+                        Ok(Ok(trust::TypedAdd::Saved(_))) => {
+                            desktop::desktop_hosts_added_click(shown)
+                        }
+                        Ok(Err(e)) => desktop::desktop_hosts_save_failed(format!("{e:#}")),
+                        Err(_) => return,
+                    };
+                    let _ = sender.output(HostsOutput::Toast(msg));
+                    store.reload(Changed::Hosts);
+                });
             });
         }
         dialog.present(Some(&self.widgets.stack));

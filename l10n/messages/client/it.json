@@ -43,6 +43,7 @@
 	"hosts_add_confirm": "Aggiungi host",
 	"hosts_add_hint": "Gli host di questa rete compaiono automaticamente. Aggiungi gli altri host tramite il loro indirizzo.",
 	"hosts_add_title": "Aggiungi host",
+	"hosts_address_joined": "Questo indirizzo appartiene a {host} ed è stato aggiunto a quell’host.",
 	"hosts_clipboard": "Condividi appunti",
 	"hosts_clipboard_hint": "Il testo copiato su questo dispositivo si incolla sull’host e viceversa.",
 	"hosts_edit_title": "Modifica host",
