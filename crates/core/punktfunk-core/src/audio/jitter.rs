@@ -194,6 +194,9 @@ pub struct JitterPolicy {
     /// A near-miss already grew the target this window. One step, so a run of near-misses
     /// while the ring refills does not sprint to the ceiling.
     near_miss_grown: bool,
+    /// Packets arrived since the last read for audio a drought had already concealed
+    /// ([`note_late_packets`](Self::note_late_packets)); the next read takes it as a near-miss.
+    late: bool,
     /// Depth average more than [`DEPRIME_DEBT_MS`] below the adaptive target (never the
     /// sync-inflated one), so an underrun should re-prime at once.
     hollow: bool,
@@ -243,6 +246,7 @@ impl JitterPolicy {
             sync_target: None,
             near_miss: false,
             near_miss_grown: false,
+            late: false,
             hollow: false,
             probe_run: 0,
             probe_prev_target: 0,
@@ -346,6 +350,8 @@ impl JitterPolicy {
     /// ring's current `depth` and the device's `want`, both in interleaved samples.
     pub fn step(&mut self, depth: usize, want: usize) -> JitterStep {
         self.last_want = want;
+        // A drought the ring primed through is not pressure on a playing ring.
+        self.late &= self.primed;
         let target = self.effective_target(want);
 
         // Weight by `want` so the time constant stays EWMA_TAU_MS whether the device pulls
@@ -442,6 +448,15 @@ impl JitterPolicy {
         out
     }
 
+    /// Packets arrived for audio a drought had already concealed
+    /// ([`DroughtConceal::arrived_late`]): the wire was late, not lossy, and a deeper ring would
+    /// have played them. The next read counts it as a near-miss, so the target grows and the
+    /// late packets stay in the ring. Unreported, a link that delivers in clumps conceals and
+    /// trims every clump: concealment keeps the ring above the near-miss it would learn from.
+    pub fn note_late_packets(&mut self) {
+        self.late = true;
+    }
+
     /// Outcome of the read `step` authorised. `ran_short` is a genuine underrun and drives
     /// de-prime hysteresis and the adaptive floor. Silence from `step` is not an underrun —
     /// the ring is re-priming — so un-primed calls are ignored.
@@ -450,7 +465,7 @@ impl JitterPolicy {
             return;
         }
         let want = self.last_want.max(1);
-        let near_miss = std::mem::take(&mut self.near_miss);
+        let near_miss = std::mem::take(&mut self.near_miss) | std::mem::take(&mut self.late);
         self.window_run += want;
         if self.window_run >= self.ms_samples(GROW_WINDOW_MS) {
             self.window_run = 0;
@@ -504,8 +519,9 @@ impl JitterPolicy {
                 self.target = grown.min(self.ms_samples(self.tuning.max_target_ms));
             }
         } else if near_miss {
-            // Within one frame of an underrun: same evidence, inaudible. Grow here, before
-            // the underrun. One step per window (a bunching episode is a run of near-misses).
+            // Within one frame of an underrun, or packets late for audio already concealed:
+            // the evidence of an underrun without the sound of one. Grow here, before the
+            // underrun. One step per window (a bunching episode is a run of near-misses).
             // A near-miss is pressure, not quiet.
             self.quiet_run = 0;
             self.empties = 0;
@@ -1421,7 +1437,8 @@ mod tests {
         assert_eq!(p.target_ms(), t.base_target_ms);
     }
 
-    /// A shrink answered by an underrun or near-miss inside its probe window is undone at once.
+    /// A shrink answered by an underrun, a near-miss or late packets inside its probe window is
+    /// undone at once.
     #[test]
     fn a_failed_shrink_probe_is_undone_at_once() {
         let t = JitterTuning::COREAUDIO;
@@ -1453,6 +1470,15 @@ mod tests {
             grown,
             "a failed probe must restore the target on the first near-miss"
         );
+        // The slow window shrinks it again, and late packets over a full ring answer the same.
+        while p.target_ms() == grown {
+            p.step(depth, want);
+            p.note_read(false);
+        }
+        p.note_late_packets();
+        p.step(depth, want);
+        p.note_read(false);
+        assert_eq!(p.target_ms(), grown, "late packets fail a probe too");
     }
 
     /// After a failed probe the sync loop may not drive another shrink at the accelerated
@@ -1692,6 +1718,155 @@ mod tests {
         assert!(s.audible_tail <= 4, "{s:?}");
         assert!(s.audible <= 12, "{s:?}");
         assert_eq!(s.inserts, 0, "an unsynced ring must never insert: {s:?}");
+    }
+
+    // ---- packets late for a concealed drought are pressure -------------------------------
+
+    /// Late packets buy what a near-miss buys: one step a window, on a playing ring.
+    #[test]
+    fn late_packets_grow_the_target_once_a_window() {
+        let t = JitterTuning::COREAUDIO;
+        let pm = per_ms(2);
+        let want = 5 * pm;
+        let mut p = JitterPolicy::new(t, 2);
+        let read = |p: &mut JitterPolicy, late: bool| {
+            if late {
+                p.note_late_packets();
+            }
+            // A whole target left after the read: never a near-miss of its own.
+            let depth = p.target_ms() as usize * pm + want;
+            p.step(depth, want);
+            p.note_read(false);
+            p.target_ms()
+        };
+        assert_eq!(
+            read(&mut p, true),
+            t.base_target_ms,
+            "a drought the ring primed through is not pressure"
+        );
+        assert!(p.is_primed());
+        assert_eq!(read(&mut p, true), t.base_target_ms + GROW_STEP_MS);
+        assert_eq!(
+            read(&mut p, true),
+            t.base_target_ms + GROW_STEP_MS,
+            "one step per window"
+        );
+        for _ in 0..(GROW_WINDOW_MS / 5) {
+            read(&mut p, false);
+        }
+        assert_eq!(read(&mut p, true), t.base_target_ms + 2 * GROW_STEP_MS);
+    }
+
+    /// What ten minutes of [`conceal_over_holes`] left: the second half's count of frames
+    /// concealed and frames dropped, and the target at the end.
+    #[derive(Debug)]
+    struct Holes {
+        concealed: u32,
+        dropped: u32,
+        target_ms: u32,
+    }
+
+    /// A ring whose wire goes quiet for `gap_ms` every `period_ms`, the decode side concealing
+    /// as [`DroughtConceal`] allows. The packets of a hole land together when it ends, or with
+    /// `lossy` never. `report` is the decode side telling the policy what it learned.
+    fn conceal_over_holes(
+        tuning: JitterTuning,
+        report: bool,
+        lossy: bool,
+        gap_ms: u32,
+        period_ms: u32,
+    ) -> Holes {
+        let frame = FRAME_MS as usize * per_ms(2);
+        let mut p = JitterPolicy::new(tuning, 2);
+        let mut drought = DroughtConceal::new(tuning.plc_max_ms());
+        let mut gaps = AudioGapTracker::new();
+        let (mut depth, mut held, mut quiet_ms) = (0usize, 0u32, 0u64);
+        let (mut concealed, mut dropped) = (0u32, 0u32);
+        let steps = 600_000 / FRAME_MS;
+        for seq in 0..steps {
+            let settled = u32::from(seq >= steps / 2);
+            let s = p.step(depth, frame);
+            depth -= s.drop_front;
+            dropped += settled * (s.drop_front / frame) as u32;
+            let take = if s.silence { 0 } else { frame.min(depth) };
+            depth -= take;
+            p.note_read(!s.silence && take < frame);
+            // The host sends a frame a step; the wire holds it or delivers.
+            held += 1;
+            if (seq * FRAME_MS) % period_ms < gap_ms {
+                quiet_ms += FRAME_MS as u64;
+                let quiet = std::time::Duration::from_millis(quiet_ms);
+                if drought.conceal(quiet, p.depth_ms(depth)) {
+                    depth += frame;
+                    concealed += settled;
+                }
+                continue;
+            }
+            let delivered = if lossy { 1 } else { std::mem::take(&mut held) };
+            let already = drought.packet();
+            let missing = gaps.missing_before(seq + 1 - delivered);
+            gaps.missing_before(seq);
+            if report && drought.arrived_late(already, missing) {
+                p.note_late_packets();
+            }
+            let owed = missing.saturating_sub(already);
+            concealed += settled * owed;
+            depth += (owed + delivered) as usize * frame;
+            (held, quiet_ms) = (0, 0);
+        }
+        Holes {
+            concealed,
+            dropped,
+            target_ms: p.target_ms(),
+        }
+    }
+
+    /// The tightest tuning a client runs: the base is the floor a 5 ms device gets anyway.
+    const AT_THE_FLOOR: JitterTuning = JitterTuning {
+        base_target_ms: 10,
+        headroom_ms: 15,
+        ..JitterTuning::WASAPI
+    };
+
+    /// Concealment keeps the ring off the near-miss band, so a policy that is not told sits at
+    /// its base while every clump is concealed and then dropped. Told, it grows until the ring
+    /// holds a clump, and the second half pays only for the shrink probes.
+    #[test]
+    fn a_clumping_link_stops_concealing_once_the_ring_holds_a_clump() {
+        // 25 ms holes every 2 s: 150 of them in the half that is counted.
+        let untold = conceal_over_holes(AT_THE_FLOOR, false, false, 25, 2_000);
+        assert!(
+            untold.concealed >= 300 && untold.dropped >= 300,
+            "a policy that is not told never learns: {untold:?}"
+        );
+        for (name, t) in [
+            ("AT_THE_FLOOR", AT_THE_FLOOR),
+            ("PIPEWIRE", JitterTuning::PIPEWIRE),
+            ("WASAPI", JitterTuning::WASAPI),
+            ("COREAUDIO", JitterTuning::COREAUDIO),
+            ("AAUDIO", JitterTuning::AAUDIO),
+        ] {
+            let told = conceal_over_holes(t, true, false, 25, 2_000);
+            assert!(
+                told.concealed <= 20 && told.dropped <= 20,
+                "{name}: {told:?}"
+            );
+        }
+    }
+
+    /// Depth cannot play a packet that never comes: a hole whose packets are lost is concealed
+    /// either way, and telling the policy must not deepen the ring for it.
+    #[test]
+    fn a_lossy_link_does_not_grow_the_target() {
+        let t = JitterTuning::WASAPI;
+        let told = conceal_over_holes(t, true, true, 30, 5_000);
+        let untold = conceal_over_holes(t, false, true, 30, 5_000);
+        assert_eq!(told.target_ms, t.base_target_ms, "{told:?}");
+        assert_eq!(
+            (told.concealed, told.dropped),
+            (untold.concealed, untold.dropped)
+        );
+        assert!(told.concealed > 0, "the holes are concealed: {told:?}");
     }
 
     // ---- sync-driven deepening: the insert, the mirror of the shed -----------------------

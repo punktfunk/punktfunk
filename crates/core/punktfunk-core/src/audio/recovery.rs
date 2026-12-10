@@ -166,6 +166,10 @@ impl AudioRedRecovery {
 /// is a whole target of silence. A drought that is draining the ring is concealed from the
 /// same decoder state, bounded in time (never frames or callbacks). Time is passed in so the
 /// policy stays syscall-free.
+///
+/// Concealment hides the underrun the ring's policy would have learned from.
+/// [`arrived_late`](Self::arrived_late) tells a late wire from a lossy one, for
+/// [`JitterPolicy::note_late_packets`].
 pub struct DroughtConceal {
     /// Frames concealed since the last real packet — what [`packet`](Self::packet) returns, and
     /// the unit that survives a non-5 ms frame. See [`new_at_frame_us`](Self::new_at_frame_us).
@@ -213,6 +217,14 @@ impl DroughtConceal {
     /// [`AudioGapTracker`]: loss inside a covered drought must not be covered twice.
     pub fn packet(&mut self) -> u32 {
         std::mem::take(&mut self.concealed)
+    }
+
+    /// Whether packets arrived for audio this drought had concealed: [`packet`](Self::packet)
+    /// returned `concealed`, and `missing` is [`AudioGapTracker::missing_before`] for the packet
+    /// that ended it. Fewer missing than concealed means the rest only came late. `missing` at
+    /// the tracker's cap is a gap of unknown length and answers `false`.
+    pub fn arrived_late(&self, concealed: u32, missing: u32) -> bool {
+        missing < max_conceal_packets(self.frame_us) && concealed > missing
     }
 
     /// Conceal one more frame? `depth_ms` is the playout ring as the callback last saw it.
@@ -483,6 +495,27 @@ mod tests {
         assert_eq!(already, 4);
         assert_eq!(gaps.missing_before(17).saturating_sub(already), 2);
         assert!(c.conceal(drought_after(), 0));
+    }
+
+    /// Concealed frames whose packets then arrive were late, and only those: a gap as long as
+    /// the concealment is loss, and a gap at the tracker's cap is of unknown length.
+    #[test]
+    fn a_late_wire_is_told_from_a_lossy_one() {
+        let c = DroughtConceal::new(JitterTuning::WASAPI.plc_max_ms());
+        let cap = max_conceal_packets(FRAME_MS * 1000);
+        assert!(c.arrived_late(3, 0), "every concealed packet arrived");
+        assert!(c.arrived_late(5, 2), "three of five arrived");
+        assert!(!c.arrived_late(5, 6), "all of them were lost");
+        assert!(!c.arrived_late(5, 5));
+        assert!(!c.arrived_late(0, 0), "nothing was concealed");
+        assert!(
+            !c.arrived_late(20, cap),
+            "a capped gap may be the whole drought"
+        );
+        // A 2 ms frame raises the cap with it.
+        let p = DroughtConceal::new_at_frame_us(100, 2_000);
+        assert!(p.arrived_late(20, cap));
+        assert!(!p.arrived_late(40, max_conceal_packets(2_000)));
     }
 
     /// The drought budget is wall-clock, spent one frame at a time, so the two have to agree
