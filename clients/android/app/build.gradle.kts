@@ -9,6 +9,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// `-Pquest` builds the Meta Quest APK: Meta's minSdk and ABI, plus src/quest/AndroidManifest.xml.
+// Its own build dir keeps the Play outputs of the same CI job intact.
+val quest = project.hasProperty("quest")
+if (quest) layout.buildDirectory.set(layout.projectDirectory.dir("build/quest"))
+
 android {
     namespace = "io.unom.punktfunk"
     // Android 17 QPR (37.1): the floor Compose 1.13 declares.
@@ -60,6 +65,11 @@ android {
         // 2025 "64-bit app compatibility for Google TV and Android TV" post) — the 64-bit lib is the
         // required half; the 32-bit lib is what actually reaches the boxes people report failing.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+    // Meta accepts minSdk 29–34 and checks for 64-bit; every Quest runs Android 14.
+    if (quest) defaultConfig {
+        minSdk = 32
+        ndk { abiFilters.clear(); abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -115,6 +125,7 @@ kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_21) } }
 // Debug APKs keep the .so symbol table, so a dev build's tombstone names its frames.
 androidComponents {
     onVariants(selector().withBuildType("debug")) { it.packaging.jniLibs.keepDebugSymbols.add("**/*.so") }
+    if (quest) onVariants { it.sources.manifests.addStaticManifestFile("src/quest/AndroidManifest.xml") }
 }
 
 dependencies {

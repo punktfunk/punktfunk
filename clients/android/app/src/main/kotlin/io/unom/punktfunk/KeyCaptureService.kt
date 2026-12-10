@@ -2,6 +2,7 @@ package io.unom.punktfunk
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
@@ -73,6 +74,13 @@ class KeyCaptureService : AccessibilityService() {
         private const val PREFS = "punktfunk_key_capture"
         private const val K_ANSWERED = "disclosure_answered"
         private const val K_ESC_ANSWERED = "esc_prompt_answered"
+
+        /** The manifest declares the service. The Meta Quest build leaves it out: Meta prohibits
+         *  BIND_ACCESSIBILITY_SERVICE. */
+        fun installed(context: Context): Boolean = runCatching {
+            @Suppress("DEPRECATION") // the flags-object overload is API 33+
+            context.packageManager.getServiceInfo(ComponentName(context, KeyCaptureService::class.java), 0)
+        }.isSuccess
 
         /** The plain launch prompt has been answered once. */
         fun disclosureAnswered(context: Context): Boolean =

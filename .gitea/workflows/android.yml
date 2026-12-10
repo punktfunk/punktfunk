@@ -487,3 +487,45 @@ jobs:
           # A canary waits out a pending review; restarting it on every push means none ever clears.
           case "$GITHUB_REF" in refs/heads/main) set -- "$@" --skip-if-in-review ;; esac
           python3 clients/android/ci/play-upload.py "$@"
+      # The Meta Quest APK (`-Pquest`, app/build.gradle.kts), after Play so a Meta outage never
+      # holds a Play release. Off until the repo variable META_APP_ID is set; setup is in
+      # clients/android/store/meta-listing.md. Same upload key as the sideload APK.
+      - name: Build Quest APK
+        if: >-
+          vars.META_APP_ID != ''
+          && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true'))
+          && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        working-directory: clients/android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          RELEASE_KEYSTORE_FILE: "../release.jks"
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease -Pquest --stacktrace
+          sh ../../scripts/ci/check-android-strip.sh app/build/quest/outputs/apk/release/app-release.apk stripped
+      # A canary lands on Meta's alpha channel, a tag on beta; neither is reviewed. Production stays
+      # a person's step: the Developer Dashboard, or ovr-platform-util set-release-channel-build.
+      - name: Upload to Meta Horizon Store
+        if: >-
+          vars.META_APP_ID != ''
+          && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == 'true'))
+          && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          META_APP_ID: ${{ vars.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          # Meta's Linux upload tool. The URL serves the newest build, so a digest mismatch means
+          # Meta shipped a new one: check it, then update the digest.
+          OVR_URL: "https://www.oculus.com/download_app/?id=5159709737372459&access_token=OC%7C5159709737372459%7C"
+          OVR_SHA256: 27459b5c54c3213466109c86301c6fe62d5644fb5442e17e97835eb69d65edbb
+        run: |
+          OVR="$RUNNER_TEMP/ovr-platform-util"
+          curl -fsSL -o "$OVR" "$OVR_URL"
+          echo "$OVR_SHA256  $OVR" | sha256sum -c -
+          chmod +x "$OVR"
+          case "$GITHUB_REF" in refs/tags/v*) CHANNEL=beta ;; *) CHANNEL=alpha ;; esac
+          "$OVR" upload-quest-build --app-id "$META_APP_ID" --app-secret "$META_APP_SECRET" \
+            --apk clients/android/app/build/quest/outputs/apk/release/app-release.apk \
+            --channel "$CHANNEL" --age-group TEENS_AND_ADULTS --notes "$VERSION_NAME" \
+            --disable-progress-bar

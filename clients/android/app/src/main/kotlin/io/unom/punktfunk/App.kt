@@ -162,17 +162,21 @@ fun App(forceGamepadUi: Boolean = false) {
     }
 
     // The key service's disclosure in normal use, never mid-stream: Play rejects one reachable
-    // only from Settings. When it shows is [keyCapturePrompt].
+    // only from Settings. When it shows is [keyCapturePrompt]; a build without the service, never.
     var keyPrompt by remember {
         mutableStateOf(
-            keyCapturePrompt(
-                tv = tv,
-                keyboard = hasPhysicalKeyboard(),
-                escAsBackKeyboard = hasEscAsBackKeyboard(),
-                sdk = Build.VERSION.SDK_INT,
-                answered = KeyCaptureService.disclosureAnswered(context),
-                escAnswered = KeyCaptureService.escPromptAnswered(context),
-            ),
+            if (!KeyCaptureService.installed(context)) {
+                KeyCapturePrompt.NONE
+            } else {
+                keyCapturePrompt(
+                    tv = tv,
+                    keyboard = hasPhysicalKeyboard(),
+                    escAsBackKeyboard = hasEscAsBackKeyboard(),
+                    sdk = Build.VERSION.SDK_INT,
+                    answered = KeyCaptureService.disclosureAnswered(context),
+                    escAnswered = KeyCaptureService.escPromptAnswered(context),
+                )
+            },
         )
     }
     if (keyPrompt != KeyCapturePrompt.NONE && session == null && !KeyCaptureService.running) {

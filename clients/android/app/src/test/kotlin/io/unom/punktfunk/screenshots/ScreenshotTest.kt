@@ -288,4 +288,16 @@ class ScreenshotTest {
     fun tablet10Stream() = shootRoot("stream", statusBar = false, device = "tablet10") {
         StreamScene(io.unom.punktfunk.StatsVerbosity.DETAILED)
     }
+
+    // A Meta Quest panel at the Quest build's default window: 1280×720 dp at xhdpi is Meta's
+    // 2560×1440 screenshot slot. A panel has no status bar. Meta allows no text over a screenshot.
+    @Test
+    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-xhdpi")
+    fun questStreamClean() = shootRoot("stream-clean", statusBar = false, device = "quest") {
+        StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w1280dp-h720dp-xhdpi")
+    fun questHosts() = shootRoot("hosts", statusBar = false, device = "quest") { HostsScene() }
 }
