@@ -206,9 +206,10 @@ Set scaling once while streaming and each device gets it back on the next connec
 
 Windows and macOS hosts give the streamed screen the physical size the picture has on your device,
 so Windows starts it at the scale it picks for a monitor that size. A macOS host draws the screen
-at two pixels to a point, like a Retina display, where the picture is dense enough for it: on an
-iPad, or filling a 27-inch 4K monitor. A device that does not report its screen's size gets a
-screen sized at 96 DPI, which keeps a TV at its couch scale.
+as macOS draws a monitor of that size: at two pixels to a point, like a Retina display, for a
+picture of 4K or more and for a smaller one that is dense enough, such as an iPad's. A device
+that does not report its screen's size gets a screen sized at 96 DPI, which keeps a TV at its
+couch scale.
 
 With **Match window** on, the size is the window's, and each resize sends the new one. A Windows
 host keeps the scale the screen already has.
