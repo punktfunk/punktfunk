@@ -171,9 +171,10 @@ website's Open Graph card.
 | Screenshots | 5 × 2560×1440, no text, badge or branded art over them |
 | Trailer (optional) | 30 s–2 min, 16:9, 1080p–2K, H.264/AAC MP4 |
 
-The screenshots are the app at the Quest build's 1280×720 dp window: the `quest` scenes of
-`ScreenshotTest` and the `quest` row of the console's `website_shots`, with the game and desktop
-frames the other store images use. Meta refuses a headline over a screenshot, so none is composed.
+The screenshots are the app at the Quest build's 1280×720 dp window, one set per listing language:
+the stream and the desktop with the quick-actions ring open (the `quest` scenes of
+`ScreenshotTest`), and the console's home, library and launch (`quest_shots` in pf-console-ui).
+Meta refuses a headline over a screenshot, so the app's own UI has to say what each one shows.
 
 ## Policy notes
 

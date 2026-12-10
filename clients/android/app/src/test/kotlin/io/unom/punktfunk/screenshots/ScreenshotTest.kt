@@ -1,6 +1,7 @@
 package io.unom.punktfunk.screenshots
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -293,11 +294,13 @@ class ScreenshotTest {
     // 2560×1440 screenshot slot. A panel has no status bar. Meta allows no text over a screenshot.
     @Test
     @Config(sdk = [36], qualifiers = "w1280dp-h720dp-xhdpi")
-    fun questStreamClean() = shootRoot("stream-clean", statusBar = false, device = "quest") {
-        StreamScene(io.unom.punktfunk.StatsVerbosity.OFF, loss = false)
-    }
+    fun questStreamRing() = shootRoot("stream-ring", statusBar = false, device = "quest") { StreamRingScene(highlight = 3) }
 
+    // The desktop a stream shows: `PUNKTFUNK_SHOT_DESKTOP` names the frame. The ring opens over
+    // the wallpaper, clear of the windows.
     @Test
     @Config(sdk = [36], qualifiers = "w1280dp-h720dp-xhdpi")
-    fun questHosts() = shootRoot("hosts", statusBar = false, device = "quest") { HostsScene() }
+    fun questDesktop() = shootRoot("desktop", statusBar = false, device = "quest") {
+        StreamRingScene(frame = System.getenv("PUNKTFUNK_SHOT_DESKTOP"), at = Offset(0.8f, 0.7f))
+    }
 }

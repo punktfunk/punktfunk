@@ -50,6 +50,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import io.unom.punktfunk.ConsoleHaptics
+import io.unom.punktfunk.OverlayConfig
+import io.unom.punktfunk.RingOverlay
+import io.unom.punktfunk.RingState
+import io.unom.punktfunk.fakeRingActions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -331,13 +342,17 @@ internal fun PairDialog() {
 }
 
 /**
- * The live stats HUD (the real StatsOverlay) at the given [verbosity] tier, over a real captured
- * frame when `PUNKTFUNK_SHOT_HERO` names a PNG, else a synthetic gradient. The mode line is this
+ * The live stats HUD (the real StatsOverlay) at the given [verbosity] tier, over the PNG [frame]
+ * names (`PUNKTFUNK_SHOT_HERO` by default), else a synthetic gradient. The mode line is this
  * canvas's own pixel size and refresh rate, as a stream sized to the display would report.
  * [loss] false zeroes the lost, skipped and FEC counters, so a store shot has no counter line.
  */
 @Composable
-internal fun StreamScene(verbosity: StatsVerbosity = StatsVerbosity.DETAILED, loss: Boolean = true) {
+internal fun StreamScene(
+    verbosity: StatsVerbosity = StatsVerbosity.DETAILED,
+    loss: Boolean = true,
+    frame: String? = System.getenv("PUNKTFUNK_SHOT_HERO"),
+) {
     val config = LocalConfiguration.current
     val density = LocalDensity.current.density
     val w = (config.screenWidthDp * density).roundToInt()
@@ -348,7 +363,7 @@ internal fun StreamScene(verbosity: StatsVerbosity = StatsVerbosity.DETAILED, lo
     val fps = hz * 238.0 / 240.0
     val (lost, skipped, fec) = if (loss) Triple(2.0, 1.0, 5.0) else Triple(0.0, 0.0, 0.0)
     val hero = remember {
-        System.getenv("PUNKTFUNK_SHOT_HERO")?.takeIf { it.isNotEmpty() }
+        frame?.takeIf { it.isNotEmpty() }
             ?.let {
                 BitmapFactory.decodeFile(
                     it,
@@ -803,5 +818,30 @@ private fun drawEmber(canvas: Canvas) {
         val y = rng.range(180f, 620f)
         val r = rng.range(2.5f, 6f)
         glowDot(canvas, x, y, r, shotAlpha(0xFFB067, rng.range(0.35f, 0.9f)))
+    }
+}
+
+/**
+ * The quick-actions ring (the real RingOverlay) open over the stream where a twist left it: [at],
+ * in fractions of the canvas. [highlight] is the slot whose name shows under the ring.
+ */
+@Composable
+internal fun StreamRingScene(
+    highlight: Int? = null,
+    frame: String? = System.getenv("PUNKTFUNK_SHOT_HERO"),
+    at: Offset = Offset(0.5f, 0.5f),
+) {
+    val ring = remember { RingState().also { it.highlight = highlight } }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    Box(
+        Modifier.fillMaxSize().onSizeChanged {
+            size = it
+            ring.openAt(Offset(it.width * at.x, it.height * at.y))
+        },
+    ) {
+        StreamScene(StatsVerbosity.OFF, loss = false, frame = frame)
+        if (size != IntSize.Zero) {
+            RingOverlay(ring, OverlayConfig.platformDefault(), fakeRingActions(), size, remember { ConsoleHaptics(null) })
+        }
     }
 }

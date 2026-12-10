@@ -1176,8 +1176,7 @@ fn ps5_shots() {
 /// panel takes the couch k = height / 800: 1.35 at 1080p, 2.7 at 4K. The Deck is twice its
 /// 1280×800 panel: k = 2 draws its 1× layout sharp enough for a close render. The phone and
 /// tablet rows pass none and take the couch k; the Android client passes its own scale
-/// there (`SkiaConsoleShell.kt`). A Meta Quest panel is 1280×720 dp at density 2, where that
-/// scale is the couch k too. No safe-area insets: the backdrop runs edge to edge.
+/// there (`SkiaConsoleShell.kt`). No safe-area insets: the backdrop runs edge to edge.
 #[test]
 #[ignore]
 fn website_shots() {
@@ -1198,7 +1197,6 @@ fn website_shots_in_language() {
         ("deck", 2560, 1600, None, Desktop),
         ("phone", 2400, 1080, None, Android),
         ("tablet", 2560, 1600, None, Android),
-        ("quest", 2560, 1440, None, Android),
     ] {
         if only.as_deref().is_some_and(|o| o != device) {
             continue;
@@ -1223,6 +1221,33 @@ fn website_shots_in_language() {
         let mut s = rig.shelf();
         rig.save(rig.frames(&mut s, 90), &format!("{device}-console-library"));
     }
+}
+
+/// Meta Quest store captures. The Quest build opens a 1280×720 dp panel at density 2, so the
+/// slot is 2560×1440 on the couch k, as on a TV.
+/// `PF_CONSOLE_STORE=<dir> cargo test -p pf-console-ui -- --ignored quest_shots`.
+#[test]
+#[ignore]
+fn quest_shots() {
+    in_shot_language(|| {
+        let rig = Rig::new(
+            crate::console::Viewport::plain(2560, 1440),
+            crate::platform::Platform::Android,
+        );
+        // The settled row fetches Battlestation's games, and nothing answers in a test.
+        let mut s = rig.home();
+        rig.frames(&mut s, 60);
+        rig.answer(&s.library);
+        rig.save(rig.frames(&mut s, 90), "quest-console-home");
+
+        let mut s = rig.shelf();
+        rig.save(rig.frames(&mut s, 90), "quest-console-library");
+
+        let mut s = rig.shelf();
+        rig.frames(&mut s, 90);
+        s.handle_menu(MenuEvent::Confirm);
+        rig.save(rig.frames(&mut s, 120), "quest-console-launch");
+    });
 }
 
 /// Battlestation sits third so the focused tile has neighbours on both sides.
