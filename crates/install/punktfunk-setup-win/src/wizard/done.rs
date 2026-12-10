@@ -82,13 +82,27 @@ pub(super) fn done_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
 }
 
 fn done_uninstalled(w: &Wizard) -> Vec<View> {
+    use punktfunk_setup::platform::windows::plan::{CLIENT_DATA_DIRS, HOST_DATA_DIR};
+    // The folder a reinstall reads: the host's, or the client's settings folder.
+    let kept_in = match w.preset.artifact {
+        Artifact::Host => HOST_DATA_DIR,
+        Artifact::Client => CLIENT_DATA_DIRS[0],
+    };
     vec![
         TextBlock::new()
             .text(tools::wizard_done_removed())
             .font_size(18.0)
             .font_weight(FontWeight::SEMI_BOLD)
             .into(),
-        note(w, tools::wizard_done_kept()).into(),
+        note(
+            w,
+            if w.screen.choices.delete_data {
+                tools::wizard_done_deleted().to_string()
+            } else {
+                tools::wizard_done_kept(kept_in)
+            },
+        )
+        .into(),
     ]
 }
 

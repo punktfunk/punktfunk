@@ -36,6 +36,10 @@ pub struct Subst {
     pub desktop: String,
     /// Every user's Start menu Programs folder, for the host's link.
     pub common_start_menu: String,
+    /// Roots a sweep may name beside `local_app_data`: the Windows folder and the roaming
+    /// profile.
+    pub system_root: String,
+    pub app_data: String,
 }
 
 /// `Ok` carries the files a running process kept mapped, queued to be replaced at the next
@@ -140,6 +144,28 @@ impl WinExecutor<'_> {
             .replace("%LocalAppData%", &self.subst.local_app_data)
     }
 
+    /// A sweep's folder, with its `%NAME%` root from the seams and never from the
+    /// environment: a demo names sandbox folders, so its sweep stays inside them. A root the
+    /// seams leave unnamed stays as written, which is no folder, and nothing is swept.
+    fn sweep_dir(&self, dir: &str) -> String {
+        let named = dir.strip_prefix('%').and_then(|rest| rest.split_once('%'));
+        let Some((name, rest)) = named else {
+            return dir.to_string();
+        };
+        let root = match name.to_ascii_lowercase().as_str() {
+            "programdata" => self.paths.config.display().to_string(),
+            "systemroot" => self.subst.system_root.clone(),
+            "appdata" => self.subst.app_data.clone(),
+            "localappdata" => self.subst.local_app_data.clone(),
+            _ => String::new(),
+        };
+        if root.is_empty() {
+            dir.to_string()
+        } else {
+            format!("{root}{rest}")
+        }
+    }
+
     /// `lenient`: non-zero exit and a missing binary both succeed. Absence is the goal — a
     /// tray already gone must not fail uninstall.
     fn spawn(&self, argv: &[String], lenient: bool) -> Result<(), Failed> {
@@ -221,7 +247,7 @@ impl WinExecutor<'_> {
                 Ok(())
             }
             WinAction::RemoveFiles { dir } => {
-                self.remove_tree(&expand_env(dir));
+                self.remove_tree(&self.sweep_dir(dir));
                 Ok(())
             }
             WinAction::PathAdd { machine, dir } => self.path_edit(*machine, dir, true),
@@ -311,7 +337,7 @@ impl WinExecutor<'_> {
     /// stays is queued for deletion at the next boot.
     fn remove_tree(&self, dir: &str) {
         let mut locked = Vec::new();
-        sweep(Path::new(dir), &mut locked);
+        sweep(Path::new(dir), own_dir().as_deref(), &mut locked);
         if locked.is_empty() {
             self.ui.ok(&format!("removed {dir}"));
             return;
@@ -787,22 +813,39 @@ fn scripting_task_xml(app_dir: &str) -> String {
     )
 }
 
+/// The folder this exe runs from. A packed wizard's is its extract, which sits under the
+/// host's data dir until the outer exe removes it.
+fn own_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(canonical)
+}
+
 /// Remove everything under `dir` that will go, then `dir` itself; what stays (locked, or a
-/// dir that still holds something locked) lands in `locked`.
-fn sweep(dir: &Path, locked: &mut Vec<PathBuf>) {
+/// dir that still holds something locked) lands in `locked`. A link goes as a link: what it
+/// points at is not touched. `keep`, a canonical path, stays with the folders above it and
+/// is not `locked`.
+fn sweep(dir: &Path, keep: Option<&Path>, locked: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            sweep(&path, locked);
-            let _ = std::fs::remove_dir(&path);
-        } else if std::fs::remove_file(&path).is_err() {
+        // `file_type` reads the entry itself: a junction or a symlink is not a dir here.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            if keep != Some(canonical(&path).as_path()) {
+                sweep(&path, keep, locked);
+                let _ = std::fs::remove_dir(&path);
+            }
+        } else if std::fs::remove_file(&path).is_err() && std::fs::remove_dir(&path).is_err() {
             locked.push(path);
         }
     }
     let _ = std::fs::remove_dir(dir);
+}
+
+/// `path` as the file system spells it, since one folder answers to a short name, either
+/// case and either separator. A path that does not resolve stays as written.
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn to_utf16le_bom(text: &str) -> Vec<u8> {
@@ -813,41 +856,8 @@ fn to_utf16le_bom(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// `%NAME%` from the environment, so a plan can name `%SystemRoot%` and stay the same text on
-/// every machine. An unset or empty name stays as written.
-fn expand_env(path: &str) -> String {
-    let mut out = String::new();
-    let mut rest = path;
-    while let Some(open) = rest.find('%') {
-        let Some(len) = rest[open + 1..].find('%') else {
-            break;
-        };
-        let name = &rest[open + 1..open + 1 + len];
-        out.push_str(&rest[..open]);
-        match std::env::var(name) {
-            Ok(value) if !name.is_empty() => out.push_str(&value),
-            _ => out.push_str(&rest[open..open + len + 2]),
-        }
-        rest = &rest[open + len + 2..];
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_plan_path_expands_its_environment_names() {
-        let path = std::env::var("PATH").unwrap_or_default();
-        assert_eq!(super::expand_env("%PATH%\\x"), format!("{path}\\x"));
-        assert_eq!(
-            super::expand_env(r"%PF_NO_SUCH_NAME%\x"),
-            r"%PF_NO_SUCH_NAME%\x"
-        );
-        assert_eq!(super::expand_env("50% off, %% kept"), "50% off, %% kept");
-        assert_eq!(super::expand_env("plain"), "plain");
-    }
-
     use super::super::choices::WinChoices;
     use super::super::plan::{self, Artifact};
     use super::super::{FakeNet, WinFacts, WinInstall};
@@ -880,8 +890,36 @@ mod tests {
                 start_menu: r"C:\Users\me\Start Menu\Programs".into(),
                 desktop: r"C:\Users\me\Desktop".into(),
                 common_start_menu: r"C:\ProgramData\Start Menu\Programs".into(),
+                ..Subst::default()
             },
         }
+    }
+
+    /// `PATH` is set on every box and the helper names no roaming profile: both stay as
+    /// written, so neither can aim a sweep at a real folder.
+    #[test]
+    fn a_sweep_takes_its_root_from_the_seams_and_never_the_environment() {
+        let (ui, _buf) = Plain::capture();
+        let run = FakeRunner::new();
+        let (net, payload) = (FakeNet::default(), FakePayload::default());
+        let paths = BasePaths::rooted(Path::new("/box"));
+        let exec = executor(&run, &net, &payload, &paths, &ui);
+        assert_eq!(
+            exec.sweep_dir(r"%ProgramData%\punktfunk"),
+            format!("{}\\punktfunk", paths.config.display())
+        );
+        assert_eq!(
+            exec.sweep_dir(r"%LOCALAPPDATA%\punktfunk\logs"),
+            r"C:\Users\me\AppData\Local\punktfunk\logs"
+        );
+        for unnamed in [
+            r"%PATH%\x",
+            r"%AppData%\punktfunk",
+            r"%SystemRoot%\System32",
+        ] {
+            assert_eq!(exec.sweep_dir(unnamed), unnamed);
+        }
+        assert_eq!(exec.sweep_dir(r"C:\Program Files\x"), r"C:\Program Files\x");
     }
 
     // The client plan names per-user roots symbolically (so its goldens render on every OS);
@@ -1124,9 +1162,59 @@ mod tests {
         std::fs::write(app.join("web/static/a.js"), b"1").unwrap();
         std::fs::write(app.join("host.exe"), b"2").unwrap();
         let mut locked = Vec::new();
-        sweep(&app, &mut locked);
+        sweep(&app, None, &mut locked);
         assert!(locked.is_empty());
         assert!(!app.exists());
+    }
+
+    /// Deleting the host's data runs from inside it: the wizard's own folder has to survive,
+    /// and a link in the data must not take the folder it points at with it.
+    #[test]
+    #[cfg_attr(windows, allow(clippy::disallowed_methods))]
+    fn the_sweep_steps_around_its_own_folder_and_never_follows_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let own = data.join("setup/1-ab/runtime");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(data.join("setup/0-old/runtime")).unwrap();
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        for file in [
+            "setup/1-ab/runtime/wizard.exe",
+            "setup/0-old/runtime/x",
+            "logs/host.log",
+            "key.pem",
+        ] {
+            std::fs::write(data.join(file), b"1").unwrap();
+        }
+        let saves = tmp.path().join("saves");
+        std::fs::create_dir(&saves).unwrap();
+        std::fs::write(saves.join("slot1"), b"1").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&saves, data.join("saves")).unwrap();
+        // A junction: the link a Windows account makes without a privilege.
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new(pf_paths::system32("cmd.exe"))
+                .args(["/C", "mklink", "/J"])
+                .args([data.join("saves"), saves.clone()])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+
+        let mut locked = Vec::new();
+        sweep(&data, Some(&canonical(&own)), &mut locked);
+
+        assert!(locked.is_empty());
+        assert!(own.join("wizard.exe").exists());
+        assert!(saves.join("slot1").exists());
+        let left: Vec<_> = std::fs::read_dir(&data)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["setup"]);
+        assert!(!data.join("setup/0-old").exists());
     }
 
     #[test]

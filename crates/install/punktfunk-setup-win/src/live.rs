@@ -51,6 +51,8 @@ impl DemoSeams {
                 version: concat!(env!("CARGO_PKG_VERSION"), "-demo").to_string(),
                 staging: format!("{tmp}\\staging"),
                 local_app_data: format!("{tmp}\\localappdata"),
+                system_root: format!("{tmp}\\systemroot"),
+                app_data: format!("{tmp}\\appdata"),
                 start_menu: format!("{tmp}\\startmenu"),
                 desktop: format!("{tmp}\\desktop"),
                 common_start_menu: format!("{tmp}\\commonstartmenu"),

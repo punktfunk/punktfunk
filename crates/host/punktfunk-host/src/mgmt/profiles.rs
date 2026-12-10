@@ -708,7 +708,7 @@ fn seats_off() -> Refusal {
 
 /// The account of seat `n`, never shown to a player: `pf_seat<n>` on Windows, a Linux user name
 /// `pf-seat-<n>` elsewhere.
-fn seat_account(n: usize) -> String {
+pub(crate) fn seat_account(n: usize) -> String {
     if cfg!(windows) {
         format!("pf_seat{n}")
     } else {

@@ -166,12 +166,20 @@ pub fn build(facts: &Facts, choices: &Choices) -> Plan {
     let backend = platform::backend(facts.family);
 
     if choices.action == Action::Uninstall {
-        let mut steps = backend.uninstall(facts);
+        let mut steps = Vec::new();
+        if choices.delete_data {
+            steps.push(Step::run(platform::SEATS_TEARDOWN));
+        }
+        steps.extend(backend.uninstall(facts));
         // The family sweep cannot see a flatpak client.
         if (facts.has_flatpak_client || facts.legacy_flatpak_client)
             && facts.family != Family::Flatpak
         {
             steps.extend(platform::backend(Family::Flatpak).uninstall(facts));
+        }
+        // The data goes last: by then nothing of Punktfunk runs to write a file back.
+        if choices.delete_data {
+            steps.push(Step::run(platform::DATA_TEARDOWN));
         }
         plan.push(
             Phase::Uninstall,

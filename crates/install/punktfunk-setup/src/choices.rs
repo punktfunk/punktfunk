@@ -71,6 +71,7 @@ pub struct Pins {
     pub mgmt_port: Option<u16>,
     pub web_bind: Option<String>,
     pub no_start: bool,
+    pub delete_data: bool,
 }
 
 /// The couch-box image a default names. `Other` is any Game Mode / HTPC box without a name of its
@@ -150,6 +151,10 @@ pub struct Choices {
     /// echoed: `exec` writes the file, the plan step carries no value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_password: Option<String>,
+    /// Uninstall only: also delete what a reinstall would pick up, and the accounts seats were
+    /// made on. `--delete-data` or the question after the settings screen; never a default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_data: bool,
     /// Why the box chose these — shown next to the row when it is on.
     pub group_why: Option<Why>,
     pub linger_why: Option<Why>,
@@ -227,6 +232,7 @@ impl Choices {
                 .unwrap_or_else(|| LAN_BIND.to_string()),
             // Asked after the settings screen, so nothing derives it here.
             web_password: None,
+            delete_data: pins.delete_data,
             group_why: punktfunk_group.then_some(group_why).flatten(),
             linger_why: linger.then_some(linger_why).flatten(),
         }

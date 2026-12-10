@@ -73,13 +73,27 @@ pub(crate) fn subcommand(cmd: &str, args: &[String]) -> Option<Result<()>> {
     })
 }
 
-/// `seats off`: what the uninstaller runs once the service is gone, and an operator can too.
+/// What the uninstaller runs once the service is gone, and an operator can too. `seats off`
+/// turns seats off. `seats delete-accounts` deletes the Windows accounts seats were made on,
+/// each with its profile, and prints each name that went: an uninstall that deletes all data
+/// runs it. Two verbs, so a host that only knows the first still turns seats off.
 fn seats_cli(args: &[String]) -> Result<()> {
-    if args.first().map(String::as_str) != Some("off") {
-        anyhow::bail!("usage: punktfunk-host seats off");
+    match args.first().map(String::as_str) {
+        Some("off") => {
+            pf_seats::windows::turn_off()
+                .map_err(|e| anyhow::anyhow!("turn seats off: {}", e.message))?;
+            println!("Seats are off.");
+        }
+        Some("delete-accounts") => {
+            let names = (1..=pf_seats::model::MAX_SEATS).map(crate::mgmt::seat_account);
+            let gone = pf_seats::windows::delete_made_accounts(names)
+                .map_err(|e| anyhow::anyhow!("delete seat accounts: {}", e.message))?;
+            for account in gone {
+                println!("{account}");
+            }
+        }
+        _ => anyhow::bail!("usage: punktfunk-host seats off|delete-accounts"),
     }
-    pf_seats::windows::turn_off().map_err(|e| anyhow::anyhow!("turn seats off: {}", e.message))?;
-    println!("Seats are off.");
     Ok(())
 }
 

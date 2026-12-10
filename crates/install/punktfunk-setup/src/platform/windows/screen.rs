@@ -309,6 +309,11 @@ impl WinScreen {
         self.choices.network = answer;
     }
 
+    /// The uninstall's "Delete all data" box.
+    pub fn set_delete_data(&mut self, on: bool) {
+        self.choices.delete_data = on;
+    }
+
     /// The choices the plan actually runs on. Answer (b) of the D12 step *is* the
     /// `allowpublicfw` task — derived at plan time rather than stored, so switching answers
     /// can never leave a stale firewall opt-in behind.

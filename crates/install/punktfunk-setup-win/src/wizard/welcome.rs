@@ -148,11 +148,24 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
         (None, Artifact::Client) => tools::wizard_installed_client().to_string(),
     });
     let fresh_install = !w.preset.uninstall && installed.is_none();
+    // The sentence names what an uninstall leaves, so it follows the box under it.
+    let delete_data = w.screen.choices.delete_data;
     let (sentence, buttons): (&str, Vec<View>) = if w.preset.uninstall {
-        (tools::wizard_welcome_uninstall(), vec![uninstall()])
+        (
+            if delete_data {
+                tools::wizard_welcome_uninstall_all()
+            } else {
+                tools::wizard_welcome_uninstall()
+            },
+            vec![uninstall()],
+        )
     } else if !fresh_install {
         (
-            tools::wizard_welcome_manage(),
+            if delete_data {
+                tools::wizard_welcome_manage_all()
+            } else {
+                tools::wizard_welcome_manage()
+            },
             vec![
                 uninstall(),
                 Button::new()
@@ -186,6 +199,12 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
                 .into(),
         );
     }
+    // A host's seat accounts go with its data, so the sentence says so before the click.
+    let sentence = if delete_data && w.preset.artifact == Artifact::Host {
+        format!("{sentence} {}", tools::setup_delete_data_accounts())
+    } else {
+        sentence.to_string()
+    };
     children.push(
         note(w, sentence)
             .font_size(15.0)
@@ -193,6 +212,19 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
             .max_width(520.0)
             .into(),
     );
+    if !fresh_install {
+        // Off at every start: deleting is this run's answer, never a remembered one.
+        children.push(
+            CheckBox::new()
+                .content(tools::wizard_delete_data())
+                .is_checked(delete_data)
+                .on_is_checked_changed(
+                    cx.callback(|on: Option<bool>| Msg::DeleteData(on == Some(true))),
+                )
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .into(),
+        );
+    }
     if fresh_install {
         let (recommended, custom) = match w.preset.artifact {
             Artifact::Host => (

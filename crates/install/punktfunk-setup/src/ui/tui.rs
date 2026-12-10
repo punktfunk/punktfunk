@@ -470,6 +470,19 @@ impl<'a> Tui<'a> {
         }
     }
 
+    /// Whether an uninstall also deletes the data. The cursor starts on keeping it, and Esc
+    /// keeps it too.
+    pub fn delete_data(&self) -> bool {
+        let prompt = format!(
+            "{}\n{} {}",
+            t::setup_delete_data_prompt(),
+            t::setup_delete_data_prompt_body(),
+            t::setup_delete_data_accounts()
+        );
+        let options = [t::setup_delete_data_keep(), t::wizard_delete_data()];
+        self.choose(&prompt, &options, 0) == Some(1)
+    }
+
     /// Inline text entry for the console password. `None` on Esc — the caller reads that as
     /// "generate one after all", so there is no way to leave here with nothing set.
     fn ask_secret(&self) -> Option<String> {

@@ -88,6 +88,9 @@ pub struct WinChoices {
     /// Upgrades pre-fill the ARP location and ignore `/DIR` (Inno `UsePreviousAppDir`).
     pub dir: Option<PathBuf>,
     pub network: NetworkAnswer,
+    /// Uninstall only: also delete what a reinstall would pick up. Wizard consent only; a
+    /// silent run never sets it.
+    pub delete_data: bool,
 }
 
 impl WinChoices {
@@ -124,6 +127,7 @@ impl WinChoices {
                 .and_then(|i| i.location.clone())
                 .map(PathBuf::from),
             network: NetworkAnswer::Skip,
+            delete_data: false,
         }
     }
 

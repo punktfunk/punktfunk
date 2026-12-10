@@ -14,7 +14,8 @@
 //! Membership in Administrators, or a denied remote-interactive logon, makes a seat unusable.
 //! Deleting needs the same exact identity and an explicit action by the caller. A made account
 //! is deleted with its profile, at the next service start if the profile can't be removed at
-//! once. An adopted account is never deleted.
+//! once. An adopted account is never deleted. An uninstall that deletes all data has no seat
+//! row to match: [`delete_made`] takes the marker without the ID, on the names seats are made on.
 
 use super::doctor::AccountInspection;
 use crate::backend::{Adopted, BackendError};
@@ -22,7 +23,8 @@ use crate::model::{Seat, SeatId};
 use crate::secret::Secret;
 use crate::windows::credentials::{Credential, CredentialStore};
 use crate::windows::util::{
-    backend_error, computer_name, io_error, require_local_system, status_error, wide, WinResult,
+    backend_error, computer_name, io_error, require_elevated_admin, require_local_system,
+    status_error, wide, WinResult,
 };
 use crate::windows::{steam, wts};
 use rand::Rng as _;
@@ -347,8 +349,34 @@ impl AccountManager {
     }
 }
 
+/// What the comment of every made account starts with. The seat's id follows.
+const MARKER: &str = "Punktfunk managed seat ";
+
 pub(super) fn marker(id: &SeatId) -> String {
-    format!("Punktfunk managed seat {id}")
+    format!("{MARKER}{id}")
+}
+
+/// Deletes each account of `names` that a seat was made on, with its profile, and answers the
+/// names that went. For the uninstaller once the service is gone, which logs its seats off as
+/// it stops. A name whose account does not carry the marker is a person's own and stays, so
+/// an adopted account never goes. A profile whose hive is still loaded is noted as
+/// [`delete_profile_later`] notes it.
+pub(super) fn delete_made(names: impl IntoIterator<Item = String>) -> WinResult<Vec<String>> {
+    require_elevated_admin()?;
+    let mut gone = Vec::new();
+    for account in names {
+        if !account_comment(&account)?.is_some_and(|comment| comment.starts_with(MARKER)) {
+            continue;
+        }
+        let _ = wts::logoff_account_if_present(&account);
+        let kept = sid_string(&account).filter(|sid| !delete_profile(sid));
+        delete_account(&account)?;
+        if let Some(sid) = kept {
+            delete_profile_later(&sid);
+        }
+        gone.push(account);
+    }
+    Ok(gone)
 }
 
 /// `account_not_owned` for `seat`. An adopted row's message is the console's sentence.

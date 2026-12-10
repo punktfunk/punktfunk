@@ -28,6 +28,18 @@ pub const DEFAULT_CLIENT_DIR: &str = r"%LocalAppData%\Programs\Punktfunk";
 /// Client ARP key: Inno's `<AppId>_is1`, the key an Inno-installed client already holds.
 pub const CLIENT_ARP_KEY: &str = r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{52464E61-68A1-4621-B6B3-5B8BBB823D1A}_is1";
 
+/// What a host reinstall picks up: identity, pairings, passwords, settings, plugins and logs.
+/// An elevated wizard's own extract sits in here too, and the executor's sweep steps around it.
+pub const HOST_DATA_DIR: &str = r"%ProgramData%\punktfunk";
+
+/// What a client reinstall picks up: identity, saved hosts and settings first, then logs and
+/// the library cache. Not all of `%LocalAppData%\punktfunk`: the host's tray logs there.
+pub const CLIENT_DATA_DIRS: [&str; 3] = [
+    r"%AppData%\punktfunk",
+    r"%LocalAppData%\punktfunk\logs",
+    r"%LocalAppData%\punktfunk\cache",
+];
+
 /// The host's OS floor. pf-vdisplay is built against IddCx 1.10, which first shipped in
 /// Windows 11 22H2: below this the driver package installs and the device never starts.
 /// The client has no floor — it runs on Windows 10.
@@ -582,6 +594,21 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
         .trim_end_matches('\\')
         .to_string();
     let host_exe = format!("{app}\\punktfunk-host.exe");
+    let app_files = WinAction::RemoveFiles { dir: app.clone() };
+    // The accounts seats were made on go while the host exe is there to name them. The data
+    // goes last: by then nothing of the host runs to hold a file in it.
+    let tail = if choices.delete_data {
+        vec![
+            run_lenient(&[&host_exe, "seats", "delete-accounts"]),
+            app_files,
+            WinAction::RemoveFiles {
+                dir: HOST_DATA_DIR.into(),
+            },
+            note(Level::Ok, t::setup_win_kept_after_data()),
+        ]
+    } else {
+        vec![app_files, note(Level::Ok, t::setup_win_kept_on_purpose())]
+    };
     let mut plan = WinPlan::default();
     plan.push(
         t::setup_phase_uninstall(format!("{DOCS}/uninstall")),
@@ -687,9 +714,10 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
             WinAction::DeleteFiles {
                 paths: vec![HOST_LINK.into()],
             },
-            WinAction::RemoveFiles { dir: app.clone() },
-            note(Level::Ok, t::setup_win_kept_on_purpose()),
-        ],
+        ]
+        .into_iter()
+        .chain(tail)
+        .collect(),
     );
     plan
 }
@@ -815,6 +843,12 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
 
 fn client_uninstall(choices: &WinChoices) -> WinPlan {
     let app = app_dir(choices, Artifact::Client);
+    let data = CLIENT_DATA_DIRS
+        .iter()
+        .filter(|_| choices.delete_data)
+        .map(|dir| WinAction::RemoveFiles {
+            dir: (*dir).to_string(),
+        });
     let mut plan = WinPlan::default();
     plan.push(
         t::setup_win_phase_uninstall_client(format!("{DOCS}/uninstall")),
@@ -837,6 +871,7 @@ fn client_uninstall(choices: &WinChoices) -> WinPlan {
                 },
                 WinAction::RemoveFiles { dir: app },
             ])
+            .chain(data)
             .collect(),
     );
     plan
@@ -860,6 +895,49 @@ mod tests {
         build(&f, &choices, Artifact::Client, false)
             .steps()
             .any(|s| matches!(s, WinAction::Shortcut { link, .. } if link == CLIENT_LINKS[1]))
+    }
+
+    fn removed(artifact: Artifact, delete_data: bool) -> Vec<String> {
+        let f = facts("x64");
+        let mut choices = WinChoices::derive(&f, artifact);
+        choices.delete_data = delete_data;
+        build(&f, &choices, artifact, true)
+            .steps()
+            .filter_map(|s| match s {
+                WinAction::RemoveFiles { dir } => Some(dir.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An uninstall deletes the data only on the wizard's word, and after the app folder.
+    #[test]
+    fn an_uninstall_keeps_the_data_unless_asked() {
+        assert!(!removed(Artifact::Host, false).contains(&HOST_DATA_DIR.to_string()));
+        assert_eq!(removed(Artifact::Host, true).last().unwrap(), HOST_DATA_DIR);
+        assert_eq!(removed(Artifact::Client, false), [DEFAULT_CLIENT_DIR]);
+        assert_eq!(removed(Artifact::Client, true)[1..], CLIENT_DATA_DIRS);
+    }
+
+    /// The seat accounts go only with the data, and while the host exe is still on disk.
+    #[test]
+    fn deleting_the_data_deletes_the_seat_accounts_before_the_app_folder() {
+        let steps = |delete_data| {
+            let f = facts("x64");
+            let mut choices = WinChoices::derive(&f, Artifact::Host);
+            choices.delete_data = delete_data;
+            let plan = build(&f, &choices, Artifact::Host, true);
+            let at = |want: &dyn Fn(&WinAction) -> bool| plan.steps().position(want);
+            (
+                at(
+                    &|s| matches!(s, WinAction::RunLenient(argv) if argv[1..] == ["seats", "delete-accounts"]),
+                ),
+                at(&|s| matches!(s, WinAction::RemoveFiles { dir } if dir == DEFAULT_HOST_DIR)),
+            )
+        };
+        assert_eq!(steps(false).0, None);
+        let (accounts, app) = steps(true);
+        assert!(accounts.is_some() && accounts < app);
     }
 
     /// The ARM64 session has no console, so its install offers no shortcut to one.

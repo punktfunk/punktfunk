@@ -1,0 +1,12 @@
+==> Detected debian → apt (guide: https://docs.punktfunk.unom.io/docs/debian)
+==> Uninstalling the host (https://docs.punktfunk.unom.io/docs/uninstall)
+  + if command -v punktfunk-seats >/dev/null 2>&1; then sudo punktfunk-seats list | awk '/ native=/ && / owner=false /{print $1}' | while read -r id; do sudo punktfunk-seats delete "$id" </dev/null || true; done; fi
+  + systemctl --user disable --now punktfunk-host punktfunk-web punktfunk-scripting 2>/dev/null || true
+  + sudo apt purge -y punktfunk-host punktfunk-web punktfunk-scripting
+  + sudo rm -f /etc/apt/sources.list.d/punktfunk.list /etc/apt/keyrings/punktfunk.asc
+  + sudo apt update
+  + c="${XDG_CONFIG_HOME:-$HOME/.config}"; rm -rf "$c/punktfunk" "$c"/systemd/user/punktfunk-*.service.d "$c/autostart/io.unom.punktfunk.tray.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/punktfunk" "${XDG_STATE_HOME:-$HOME/.local/state}/punktfunk" "${XDG_CACHE_HOME:-$HOME/.cache}/punktfunk" "$HOME/.var/app/io.unom.punktfunk" "$HOME/.var/app/io.unom.Punktfunk"
+
+  Punktfunk and its data were removed. Still there: the punktfunk, punktfunk-door and
+  punktfunk-update groups, and your firewall rules.
+  To remove those too, use the commands on https://docs.punktfunk.unom.io/docs/uninstall#linux-hosts

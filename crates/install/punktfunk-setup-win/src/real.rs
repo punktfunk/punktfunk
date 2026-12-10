@@ -76,6 +76,8 @@ pub fn subst(root: Option<&Path>, version: &str) -> Subst {
         staging: staging.display().to_string(),
         temp: temp.display().to_string(),
         local_app_data: var("LOCALAPPDATA"),
+        system_root: var("SystemRoot"),
+        app_data: var("APPDATA"),
         start_menu: programs.unwrap_or_else(|| {
             format!(
                 "{}\\Microsoft\\Windows\\Start Menu\\Programs",
