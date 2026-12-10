@@ -22,13 +22,14 @@ microphone and Wi-Fi optional, which is what Fire TV's device filter checks.
 
 1. Sign in at <https://developer.amazon.com> with an Amazon account that belongs to unom, not a
    personal shopping account. The account owner gets every store email. Developer name `unom`.
+   A paid app can't be submitted until **My Settings → Tax Identity** has a finished Royalty Tax
+   Interview and payment details are in.
 2. **Apps & Services → Add new app → Android**, title `Punktfunk`.
 3. **Upload** the APK attached to the latest Gitea release (`punktfunk-X.Y.Z.apk`).
-   - Device support: keep the Fire TV devices Amazon ticks. Fire tablets work with the touch
-     shell; untick them for a Fire TV-only listing.
+   - Device support: keep the Fire TV and Fire tablet devices Amazon ticks. Untick Automotive.
    - Apply Amazon DRM: **No**. Appstore SDK: none.
 4. Fill in the listing, details, content rating and images from the sections below. Submit.
-5. Once the first version is live: **My Settings → API Access → Create a new security profile**.
+5. **My Settings → API Access → Create a new security profile**.
    Copy the Client ID and Client Secret from its Web Settings, then attach the profile to the
    App Submission API on the API Access page.
 6. On git.unom.io, `unom/punktfunk` → Settings → Actions:
@@ -133,10 +134,10 @@ Ohne Konto, ohne Cloud, Open Source
 
 | Field | Value |
 |---|---|
-| Category | Entertainment (as on Meta) |
-| Price | Free, all countries |
+| Category | Games (Amazon has no Entertainment category) |
+| Price | Paid, all countries: "I will set my own list prices", each marketplace at the Play price |
 | Website | `https://punktfunk.unom.io` |
-| Support email | `enrico.buehler@unom.io` |
+| Support email | `support@unom.io` |
 | Privacy policy | `https://punktfunk.unom.io/legal/privacy` (same as Play) |
 | Controllers | Fire TV remote: supported. Game controller: supported, not required |
 | Languages in app | English, German, Spanish, French, Italian, Portuguese (Brazil) |
@@ -156,7 +157,8 @@ raw captures. No transparency on the Fire TV assets.
 |---|---|---|
 | Fire TV app icon | 1280×720 PNG, key art inside the centred 882×448 safe area | Meta landscape cover, scaled |
 | Fire TV background | 1920×1080 JPG or PNG, subject inside the centred 1214×830 safe area | Meta landscape cover, scaled |
-| Screenshots | 3–10 × 1920×1080 JPG or PNG, landscape | Play's TV set, as is |
+| Fire TV screenshots | 3–10 × 1920×1080 JPG or PNG, landscape | Play's TV set, as is |
+| Tablet screenshots | 3–10, 2560×1600 either way up among the sizes | Play's 10-inch tablet set, as is |
 | Small / large icon | 114×114 and 512×512 PNG, if the console asks for them | the app icon export |
 
 ## Review notes
