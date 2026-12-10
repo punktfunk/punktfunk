@@ -271,17 +271,20 @@ pub(super) fn hud_mode_tick(
     st.shown_mode = Some(m);
 }
 
-/// The size `mode` has on `window`'s panel as `fit` places it over the window. `None` when the
-/// panel states no size or the display's mode is unknown.
-fn resized_picture_mm(
+/// The size `mode` has on `window`'s panel as `fit` places it over the window, and the size
+/// of that whole panel. Neither when the panel states no size or the display's mode is
+/// unknown.
+fn resized_on_glass(
     window: &sdl3::video::Window,
     mode: (u32, u32),
     fit: punktfunk_core::video_fit::VideoFit,
-) -> Option<(u16, u16)> {
-    let panel = window_panel_mm(window)?;
-    let desktop = super::shell::native_mode_of(window)?;
+) -> crate::display_size::OnGlass {
+    let Some(desktop) = super::shell::native_mode_of(window) else {
+        return Default::default();
+    };
     let desktop = (desktop.width, desktop.height);
-    crate::display_size::picture_mm(mode, window.size_in_pixels(), desktop, panel, fit)
+    let panel = window_panel_mm(window);
+    crate::display_size::OnGlass::of(mode, window.size_in_pixels(), desktop, panel, fit)
 }
 
 /// Fire the debounced `Reconfigure` once [`resize_decision`] settles. Physical pixels × the
@@ -330,15 +333,17 @@ pub(super) fn resize_tick(
                 ..m
             };
             // The mode follows the window, so the picture covers it.
-            let mm = resized_picture_mm(window, (w, h), st.params.video_fit);
-            let size = punktfunk_core::quic::DisplaySize::changed(mm);
-            if c.request_mode_sized(mode, Some(view.unwrap_or((w, h))), size)
+            let on = resized_on_glass(window, (w, h), st.params.video_fit);
+            let size = punktfunk_core::quic::DisplaySize::changed(on.picture);
+            let monitor = punktfunk_core::quic::DisplaySize::changed(on.monitor);
+            if c.request_mode_on_monitor(mode, Some(view.unwrap_or((w, h))), size, monitor)
                 .is_err()
             {
                 tracing::warn!("mode-switch request dropped — control channel closed");
             }
-            // A redial asks for the connector's mode; the view and the size ride beside it.
-            (st.params.view, st.params.display_mm) = (view, mm);
+            // A redial asks for the connector's mode; the view and the sizes ride beside it.
+            (st.params.view, st.params.display_mm) = (view, on.picture);
+            st.params.monitor_mm = on.monitor;
             st.resize_requested = Some(((w, h), view));
             st.resize_sent_at = Some(Instant::now());
             // Scrim + spinner until a frame at this size lands: the live drag stays
@@ -836,7 +841,8 @@ impl Shell {
                 self.opts.render_scale_max_dim,
             );
         }
-        params.display_mm = self.display_mm(&params, asked);
+        let on = self.on_glass(&params, asked);
+        (params.display_mm, params.monitor_mm) = (on.picture, on.monitor);
         let mut screens = screens::ScreenWindows::default();
         params.screens = self.plan_screens(&mut screens, params.shows_screens, params.mode);
         let mut st = StreamState::new(
@@ -852,9 +858,14 @@ impl Shell {
     }
 
     /// The size `p.mode` has on the window's panel, as `p.video_fit` places it over the size
-    /// the client asked for ([`crate::display_size::shown_px`]). Under Match-window that is
-    /// the window's own size, and each resize sends the next ([`resize_tick`]).
-    fn display_mm(&self, p: &SessionParams, asked: Option<(u32, u32)>) -> Option<(u16, u16)> {
+    /// the client asked for ([`crate::display_size::shown_px`]), then the size of that whole
+    /// panel. Under Match-window the first is the window's own size, and each resize sends
+    /// the next ([`resize_tick`]).
+    fn on_glass(
+        &self,
+        p: &SessionParams,
+        asked: Option<(u32, u32)>,
+    ) -> crate::display_size::OnGlass {
         let panel = window_panel_mm(&self.window);
         let desktop = super::shell::native_mode_of(&self.window).unwrap_or(self.native);
         let desktop = (desktop.width, desktop.height);
@@ -864,17 +875,11 @@ impl Shell {
             asked,
             self.window.size_in_pixels(),
         );
-        let mm = panel.and_then(|panel| {
-            crate::display_size::picture_mm(
-                (p.mode.width, p.mode.height),
-                shown,
-                desktop,
-                panel,
-                p.video_fit,
-            )
-        });
-        tracing::info!(?panel, ?mm, "picture size for the host's display");
-        mm
+        let mode = (p.mode.width, p.mode.height);
+        let on = crate::display_size::OnGlass::of(mode, shown, desktop, panel, p.video_fit);
+        let (mm, monitor) = (on.picture, on.monitor);
+        tracing::info!(?panel, ?mm, ?monitor, "picture size for the host's display");
+        on
     }
 
     /// Take the settings this console launch resolved: the console outlives every stream, and
