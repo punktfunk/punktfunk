@@ -282,10 +282,11 @@ fn windows_launch_for(spec: &LaunchSpec) -> Option<WinRecipe> {
             }),
             other => store_client_exe(other).map(WinRecipe::handoff_exe),
         },
-        // Operator command. `cmd.exe /c` blocks until it returns, so the pid is that command's life.
+        // Operator command, in its program's folder. `cmd.exe /c` blocks until it returns, so the
+        // pid is that command's life.
         "command" => {
             let v = spec.value.trim();
-            (!v.is_empty()).then(|| WinRecipe::game(cmd_c(v), None))
+            (!v.is_empty()).then(|| WinRecipe::game(cmd_c(v), command_dir(v)))
         }
         _ => None,
     }
@@ -914,15 +915,34 @@ fn cmd_c(command: &str) -> String {
     }
 }
 
-/// Launches an operator `apps.json` command as the host's WTS session user.
+/// The folder of the program an operator command names, where Explorer starts it too: some
+/// games load their files relative to it. `None` when the command names no absolute path, and
+/// the spawn keeps its default.
+fn command_dir(command: &str) -> Option<PathBuf> {
+    // A command that opens with `""` carries the pair `/c` strips (see `cmd_c`).
+    let command = command
+        .strip_prefix('"')
+        .filter(|c| c.starts_with('"'))
+        .unwrap_or(command);
+    // cmd runs an unquoted path with spaces as one program when the whole command names a file.
+    let whole = Path::new(command);
+    if on_local_disk(whole) && whole.is_file() {
+        return crate::interactive::exe_dir(&format!("\"{command}\""));
+    }
+    crate::interactive::exe_dir(command)
+}
+
+/// Launches an operator `apps.json` command as the host's WTS session user, in its program's
+/// folder ([`command_dir`]).
 ///
 /// Capture is already live and the host remains SYSTEM. Linux instead uses
 /// compositor-aware [`launch_session_command`].
 pub fn launch_gamestream_command(cmd: &str) -> Result<WindowsLaunch> {
     let cmd = cmd.trim();
     anyhow::ensure!(!cmd.is_empty(), "empty command");
-    let pid = crate::interactive::spawn_as_current_session_user(&cmd_c(cmd), None)
-        .context("spawn gamestream command as the current WTS session user")?;
+    let pid =
+        crate::interactive::spawn_as_current_session_user(&cmd_c(cmd), command_dir(cmd).as_deref())
+            .context("spawn gamestream command as the current WTS session user")?;
     tracing::info!(command = %cmd, pid, "gamestream: launched app as the current WTS session user");
     // `cmd.exe /c` waits, so its PID tracks the command; forwarders remain the lease shim's concern.
     Ok(WindowsLaunch {
@@ -1229,6 +1249,10 @@ mod tests {
             cmd_r.owns_game,
             "`cmd /c` blocks on the operator's command, so its pid is that command's"
         );
+        assert!(
+            cmd_r.workdir.is_none(),
+            "a bare program name names no folder"
+        );
         let aumid = LaunchSpec {
             kind: "aumid".into(),
             value: "Microsoft.X_8wekyb3d8bbwe!Game".into(),
@@ -1303,6 +1327,42 @@ mod tests {
             args: None,
         })
         .is_none());
+    }
+
+    /// An operator command runs in its program's folder in each shape cmd reads a program from.
+    #[test]
+    fn an_operator_command_runs_in_its_program_s_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Baldurs Gate 3").join("bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("bg3.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let exe = exe.display();
+        for command in [
+            format!(r#""{exe}" --skip-launcher"#),
+            format!(r#"""{exe}" -f "x y"""#),
+            exe.to_string(),
+        ] {
+            assert_eq!(
+                command_dir(&command).as_deref(),
+                Some(dir.as_path()),
+                "{command}"
+            );
+            let recipe = windows_launch_for(&LaunchSpec {
+                kind: "command".into(),
+                value: command.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(recipe.workdir.as_deref(), Some(dir.as_path()), "{command}");
+        }
+        assert_eq!(command_dir("notepad.exe"), None);
+        let cd = format!(r#"cd /d "{}" && bg3.exe"#, dir.display());
+        assert_eq!(
+            command_dir(&cd),
+            None,
+            "a command that sets its own folder keeps it"
+        );
     }
 
     /// A Heroic title hands Heroic's link to Heroic.exe, else to the player's shell, as one quoted
