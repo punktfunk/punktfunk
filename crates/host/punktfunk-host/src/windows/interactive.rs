@@ -70,7 +70,7 @@ pub(super) fn current_process_session_id() -> Result<u32> {
 /// `cmd.exe /c …`) or a directory that is gone — both keep the inherited cwd
 /// rather than failing the spawn. A directory off the host's own disks, a share
 /// or a mapped drive, is looked for as the signed-in user, never as this host.
-fn exe_dir(cmdline: &str) -> Option<PathBuf> {
+pub(crate) fn exe_dir(cmdline: &str) -> Option<PathBuf> {
     let rest = cmdline.trim_start();
     let exe = Path::new(match rest.strip_prefix('"') {
         Some(quoted) => quoted.split('"').next()?,
