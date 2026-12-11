@@ -233,7 +233,7 @@ impl Screen {
             Field::Channel => t::setup_row_channel(),
             Field::Group => t::setup_row_group(),
             Field::Gamestream => t::setup_row_gamestream(),
-            Field::Clipboard => t::setup_row_clipboard(),
+            Field::Clipboard => pf_l10n::common::setting_clipboard(),
             Field::Linger => t::setup_row_linger(),
             Field::Start => t::setup_row_start(),
             Field::OmarchyToasts => t::setup_row_omarchy_toasts(),

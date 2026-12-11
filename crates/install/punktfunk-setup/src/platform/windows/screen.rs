@@ -207,7 +207,7 @@ impl WinScreen {
             Field::Gamestream => tools::wizard_row_gamestream(),
             Field::PublicFw => tools::wizard_row_public_fw(),
             Field::StartService => tools::wizard_row_start_service(),
-            Field::Tray => tools::wizard_row_tray(),
+            Field::Tray => pf_l10n::common::setting_tray_autostart(),
             Field::WebBind => tools::setup_row_web_bind(),
             Field::Password => tools::wizard_row_password(),
             Field::DesktopIcon => tools::wizard_row_desktop_icon(),

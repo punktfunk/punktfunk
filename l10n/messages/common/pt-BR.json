@@ -35,5 +35,16 @@
 	"common_dismiss": "Dispensar",
 	"common_next": "Avançar",
 	"common_retry": "Tentar novamente",
-	"common_undo": "Desfazer"
+	"common_undo": "Desfazer",
+	"pairing_native_bound_for": "PIN para {name}",
+	"pairing_pending_approve": "Aprovar",
+	"pairing_pending_deny": "Recusar",
+	"pairing_pending_from_internet": "Pela internet",
+	"pairing_pending_arm": "Parear com PIN",
+	"pairing_pending_through_web_client": "Pelo cliente web",
+	"pairing_pending_from_new_page": "De um site desconhecido",
+	"pairing_pending_code": "Código do dispositivo",
+	"pairing_pending_code_hint": "Compare com o código no dispositivo, se ele mostrar um.",
+	"setting_clipboard": "Área de transferência compartilhada",
+	"setting_tray_autostart": "Início automático da bandeja"
 }
