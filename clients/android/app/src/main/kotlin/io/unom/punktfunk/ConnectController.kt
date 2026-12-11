@@ -519,12 +519,12 @@ internal class ConnectController(
         // Label precedence: a saved host keeps its (possibly user-renamed) name; else the discovered
         // mDNS name; else the name typed in the Add-host sheet; else the bare address.
         val name = known?.name ?: dh?.name ?: typed ?: targetHost
-        when {
-            // A pinned record → silent pinned reconnect; `resolve` answers an advert only with the
-            // record carrying its pin. A typed address names no identity: if its saved pin is
-            // refused, another OS of the same machine may hold the lease, so pair that one by PIN.
-            known != null && known.fpHex.isNotEmpty() -> doConnect(
-                targetHost, targetPort, known.name, known.fpHex, oneOffPreset, launch,
+        val kind = trustKind(knownHostStore, known, adv, targetHost, targetPort, dh?.pairingRequired == false)
+        if (kind == null) {
+            // A typed address names no identity: if its saved pin is refused, another OS of the
+            // same machine may hold the lease, so pair that one by PIN.
+            doConnect(
+                targetHost, targetPort, known!!.name, known.fpHex, oneOffPreset, launch,
                 onMismatch = if (saved == null && dh == null) {
                     {
                         pendingTrust = PendingTrust(
@@ -536,18 +536,9 @@ internal class ConnectController(
                     null
                 },
             )
-            // Host explicitly advertised pair=optional → trust-on-first-use is permitted (offer it,
-            // clearly labeled, alongside PIN pairing). Smart-cast: this branch ⇒ dh != null.
-            dh?.pairingRequired == false -> pendingTrust = PendingTrust(
-                targetHost, targetPort, name, dh.fingerprint, PendingTrust.Kind.TRUST_NEW,
-                oneOffPreset, launch,
-            )
-            // pair=required, a manual/unknown-policy host, or a card saved without a pin → offer the
-            // two ways in: a no-PIN "request access" (approve in the console) or the PIN ceremony.
-            else -> pendingTrust = PendingTrust(
-                targetHost, targetPort, name, adv, PendingTrust.Kind.REQUEST_ACCESS,
-                oneOffPreset, launch,
-            )
+        } else {
+            val fp = if (kind == PendingTrust.Kind.TRUST_NEW) dh?.fingerprint else adv
+            pendingTrust = PendingTrust(targetHost, targetPort, name, fp, kind, oneOffPreset, launch)
         }
     }
 
@@ -685,4 +676,28 @@ internal class ConnectController(
             onOnline = {},
         )
     }
+}
+
+/**
+ * Where [ConnectController.connect] goes before it dials: null dials [known]'s pin silently, else
+ * the prompt. The rule is `pf_client_core::connect::trust_route` (`clients/shared/trust-route-vectors.json`).
+ * [known] is the record the connect resolved, which carries a pin only when it is the advert's or
+ * the typed address's. [adv] is the advert's pin, null for a typed address or a saved card;
+ * [pairOptional] is true only for an advert that did not say `pair=required`.
+ */
+internal fun trustKind(
+    store: KnownHostStore,
+    known: KnownHost?,
+    adv: String?,
+    host: String,
+    port: Int,
+    pairOptional: Boolean,
+): PendingTrust.Kind? = when {
+    known != null && known.fpHex.isNotEmpty() -> null
+    // Another pin at this address: the advert may be an impostor, so PIN only, even if optional.
+    adv != null && store.get(host, port)?.fpHex?.isNotEmpty() == true -> PendingTrust.Kind.FP_CHANGED
+    // Trust on first use, clearly labeled, beside PIN pairing.
+    pairOptional -> PendingTrust.Kind.TRUST_NEW
+    // pair=required, a typed address, or a card saved without a pin: request access, or the PIN.
+    else -> PendingTrust.Kind.REQUEST_ACCESS
 }
