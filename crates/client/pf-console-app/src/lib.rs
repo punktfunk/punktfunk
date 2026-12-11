@@ -12,3 +12,4 @@
 pub mod core;
 pub mod logger;
 pub mod services;
+pub mod session;
