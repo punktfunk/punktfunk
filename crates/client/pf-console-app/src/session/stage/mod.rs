@@ -59,6 +59,7 @@ struct FrameFlags {
 }
 
 /// Outcome of one [`VideoStage::submit`].
+#[derive(Debug, PartialEq, Eq)]
 pub enum SinkResult {
     /// Fed to the decoder. `decode_us` is the latency figure for the host's ABR
     /// controller, present only when the sink was built with `report_decode_latency`.
@@ -490,6 +491,10 @@ mod tests {
     use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
 
     use crate::core::media::{AudioFormat, AudioSink, MediaClock, NotReady, Samples};
+    use SinkResult::{Dead, Held, NeedKeyframe};
+
+    /// What a fed frame answers here: no sink reports its decode time to the host.
+    const PRESENTED: SinkResult = SinkResult::Presented { decode_us: None };
 
     /// Hand-driven clock for deterministic mapping. Without it, sink reports no clock.
     #[derive(Default)]
@@ -735,12 +740,9 @@ mod tests {
     fn a_resuming_au_is_fed_behind_its_bridge() {
         let mut h = harness();
         h.stage = h.stage.with_bridge(Box::new(OneBridge));
-        assert!(matches!(
-            h.stage.submit(&frame(112, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(h.stage.submit(&frame(112, None, false, true)), Held);
         let result = h.stage.submit(&frame(120, None, true, false));
-        assert!(matches!(result, SinkResult::Presented { .. }));
+        assert_eq!(result, PRESENTED);
         let fed = h.fed.lock().expect("fed");
         assert_eq!(fed.len(), 2, "one bridge, then the anchor");
         assert!(fed[0] < fed[1]);
@@ -752,15 +754,9 @@ mod tests {
     fn a_replaced_sink_takes_the_next_frame_on_its_own_clock() {
         let mut h = harness();
         h.clock.set(5_000_000_000);
-        assert!(matches!(
-            h.stage.submit(&frame(1, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(h.stage.submit(&frame(1, None, true, false)), PRESENTED);
         h.stage.close_sink();
-        assert!(matches!(
-            h.stage.submit(&frame(2, None, true, false)),
-            SinkResult::Dead
-        ));
+        assert_eq!(h.stage.submit(&frame(2, None, true, false)), Dead);
 
         let sink = FakeSink::default();
         sink.clock.set(1_000);
@@ -770,10 +766,7 @@ mod tests {
             inner: sink,
             recorder,
         }));
-        assert!(matches!(
-            h.stage.submit(&frame(3, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(h.stage.submit(&frame(3, None, true, false)), PRESENTED);
         assert_eq!(
             h.fed.lock().expect("fed").len(),
             1,
@@ -820,10 +813,7 @@ mod tests {
                 report_decode_latency: false,
             },
         );
-        assert!(matches!(
-            s.submit(&frame(1, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(1, None, true, false)), PRESENTED);
         assert_eq!(s.backlog_depth(), Some(1));
     }
 
@@ -836,10 +826,7 @@ mod tests {
         s.sample_backlog();
         assert_eq!(s.backlog_depth(), Some(64));
         assert!(!s.holding(), "a deep queue does not freeze the feed");
-        assert!(matches!(
-            s.submit(&frame(1, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(1, None, true, false)), PRESENTED);
 
         let mut none = stage(None);
         none.sample_backlog();
@@ -852,19 +839,14 @@ mod tests {
     fn a_loss_withholds_until_the_anchor() {
         let mut s = stage(None);
         for index in 1..40 {
-            assert!(
-                matches!(
-                    s.submit(&frame(index, None, false, index == 1)),
-                    SinkResult::Held
-                ),
+            assert_eq!(
+                s.submit(&frame(index, None, false, index == 1)),
+                Held,
                 "frame {index} reached the decoder or asked for a keyframe"
             );
         }
         assert!(s.holding());
-        assert!(matches!(
-            s.submit(&frame(40, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(40, None, true, false)), PRESENTED);
         assert!(!s.holding());
     }
 
@@ -872,24 +854,18 @@ mod tests {
     #[test]
     fn a_wave_is_withheld_and_asks_for_a_keyframe() {
         let mut s = stage(None);
-        assert!(matches!(
-            s.submit(&frame(1, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(s.submit(&frame(1, None, false, true)), Held);
         let start = WireFrame {
             flags: USER_FLAG_RECOVERY_POINT,
             ..frame(2, None, false, false)
         };
-        assert!(matches!(s.submit(&start), SinkResult::NeedKeyframe));
-        assert!(matches!(
-            s.submit(&frame(3, None, false, false)),
-            SinkResult::NeedKeyframe
-        ));
+        assert_eq!(s.submit(&start), NeedKeyframe);
+        assert_eq!(s.submit(&frame(3, None, false, false)), NeedKeyframe);
         let idr = WireFrame {
             flags: u32::from(FLAG_SOF),
             ..frame(4, None, false, false)
         };
-        assert!(matches!(s.submit(&idr), SinkResult::Presented { .. }));
+        assert_eq!(s.submit(&idr), PRESENTED);
         assert!(!s.holding());
     }
 
@@ -897,26 +873,20 @@ mod tests {
     #[test]
     fn the_resume_keyframe_keeps_its_au_open() {
         let mut s = stage(None);
-        assert!(matches!(
-            s.submit(&frame(1, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(s.submit(&frame(1, None, false, true)), Held);
         assert!(s.holding());
         let before = s.frames();
-        assert!(matches!(
+        assert_eq!(
             s.submit(&frame(2, Some((true, false, 0)), true, false)),
-            SinkResult::Presented { .. }
-        ));
+            PRESENTED
+        );
         assert!(!s.holding());
-        assert!(matches!(
+        assert_eq!(
             s.submit(&frame(2, Some((false, true, 4)), true, false)),
-            SinkResult::Presented { .. }
-        ));
+            PRESENTED
+        );
         assert_eq!(s.frames(), before + 1, "two pieces, one picture");
-        assert!(matches!(
-            s.submit(&frame(3, None, false, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(3, None, false, false)), PRESENTED);
         assert!(
             !s.holding(),
             "the next AU must not read the resumed one as lost"
@@ -932,28 +902,17 @@ mod tests {
             broken: Arc::clone(&broken),
             ..FakeSink::default()
         });
-        assert!(matches!(
-            s.submit(&frame(1, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(s.submit(&frame(1, None, false, true)), Held);
         broken.store(true, Ordering::Relaxed);
-        assert!(matches!(
-            s.submit(&frame(2, None, true, false)),
-            SinkResult::NeedKeyframe
-        ));
+        assert_eq!(s.submit(&frame(2, None, true, false)), NeedKeyframe);
         assert!(s.holding(), "a refused resume frame re-arms the hold");
         broken.store(false, Ordering::Relaxed);
-        assert!(
-            !matches!(
-                s.submit(&frame(3, None, false, false)),
-                SinkResult::Presented { .. }
-            ),
+        assert_ne!(
+            s.submit(&frame(3, None, false, false)),
+            PRESENTED,
             "a P-frame after the refused keyframe is skipped, not fed"
         );
-        assert!(matches!(
-            s.submit(&frame(4, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(4, None, true, false)), PRESENTED);
         assert!(!s.holding());
     }
 
@@ -961,18 +920,9 @@ mod tests {
     #[test]
     fn a_loss_after_the_lift_withholds_at_once() {
         let mut s = stage(None);
-        assert!(matches!(
-            s.submit(&frame(1, None, false, true)),
-            SinkResult::Held
-        ));
-        assert!(matches!(
-            s.submit(&frame(2, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
-        assert!(matches!(
-            s.submit(&frame(3, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(s.submit(&frame(1, None, false, true)), Held);
+        assert_eq!(s.submit(&frame(2, None, true, false)), PRESENTED);
+        assert_eq!(s.submit(&frame(3, None, false, true)), Held);
         assert!(s.holding());
     }
 
@@ -980,29 +930,17 @@ mod tests {
     #[test]
     fn only_a_fed_picture_counts() {
         let mut s = stage(None);
-        assert!(matches!(
-            s.submit(&frame(1, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(s.submit(&frame(1, None, false, true)), Held);
         assert_eq!(s.frames(), 0, "held on arrival");
-        assert!(matches!(
-            s.submit(&frame(2, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(s.submit(&frame(2, None, true, false)), PRESENTED);
         assert_eq!(s.frames(), 1);
 
         let mut r = stage_on(FakeSink {
             refuse: true,
             ..FakeSink::default()
         });
-        assert!(matches!(
-            r.submit(&frame(1, None, false, false)),
-            SinkResult::NeedKeyframe
-        ));
-        assert!(matches!(
-            r.submit(&frame(2, None, false, false)),
-            SinkResult::NeedKeyframe
-        ));
+        assert_eq!(r.submit(&frame(1, None, false, false)), NeedKeyframe);
+        assert_eq!(r.submit(&frame(2, None, false, false)), NeedKeyframe);
         assert_eq!(r.frames(), 0, "refused twice");
     }
 
@@ -1014,10 +952,10 @@ mod tests {
             h.clock.set(i as u64 * 16_666_667);
             for piece in 0..3u32 {
                 let part = Some((piece == 0, piece == 2, piece * 4));
-                assert!(matches!(
+                assert_eq!(
                     h.stage.submit(&frame(index, part, index == 1, false)),
-                    SinkResult::Presented { .. }
-                ));
+                    PRESENTED
+                );
             }
         }
         assert_eq!(h.stage.frames(), 4);
@@ -1034,31 +972,31 @@ mod tests {
     #[test]
     fn an_abandoned_au_maps_once_and_leaves_no_stamp_behind() {
         let h = &mut harness();
-        assert!(matches!(
+        assert_eq!(
             h.stage
                 .submit(&frame(1, Some((true, false, 0)), true, false)),
-            SinkResult::Presented { .. }
-        ));
+            PRESENTED
+        );
         // Wrong offset kills AU; successors are discarded.
-        assert!(matches!(
+        assert_eq!(
             h.stage
                 .submit(&frame(1, Some((false, false, 99)), false, false)),
-            SinkResult::Held
-        ));
-        assert!(matches!(
+            Held
+        );
+        assert_eq!(
             h.stage
                 .submit(&frame(1, Some((false, true, 8)), false, false)),
-            SinkResult::Held
-        ));
+            Held
+        );
         assert_eq!(h.clock.maps(), 1, "the abandoned remainder never re-maps");
 
         h.clock.set(16_666_667);
         // Next AU reports loss; needs reanchor to feed (decoder has truncated input).
-        assert!(matches!(
+        assert_eq!(
             h.stage
                 .submit(&frame(2, Some((true, true, 0)), true, false)),
-            SinkResult::Presented { .. }
-        ));
+            PRESENTED
+        );
         assert_eq!(h.clock.maps(), 2, "the new picture maps for itself");
         let stamps = h.distinct_stamps();
         assert_eq!(stamps.len(), 2);
@@ -1072,30 +1010,18 @@ mod tests {
     #[test]
     fn a_held_stretch_maps_nothing_and_the_reanchor_resets_the_timeline() {
         let h = &mut harness();
-        assert!(matches!(
-            h.stage.submit(&frame(1, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(h.stage.submit(&frame(1, None, true, false)), PRESENTED);
         assert_eq!(h.clock.maps(), 1);
-        assert!(matches!(
-            h.stage.submit(&frame(2, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(h.stage.submit(&frame(2, None, false, true)), Held);
         for index in 3..20 {
             h.clock.set(u64::from(index) * 16_666_667);
-            assert!(!matches!(
-                h.stage.submit(&frame(index, None, false, false)),
-                SinkResult::Presented { .. }
-            ));
+            assert_ne!(h.stage.submit(&frame(index, None, false, false)), PRESENTED);
         }
         assert_eq!(h.clock.maps(), 1, "nothing mapped while frozen");
 
         let before = h.stage.pacing_health().reanchors;
         h.clock.set(20 * 16_666_667);
-        assert!(matches!(
-            h.stage.submit(&frame(20, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(h.stage.submit(&frame(20, None, true, false)), PRESENTED);
         assert_eq!(h.clock.maps(), 2);
         assert!(
             h.stage.pacing_health().reanchors > before,
@@ -1111,10 +1037,7 @@ mod tests {
             h.clock.set(u64::from(index) * 16_666_667);
             let _ = h.stage.submit(&frame(index, None, index == 1, false));
         }
-        assert!(matches!(
-            h.stage.submit(&frame(6, None, false, true)),
-            SinkResult::Held
-        ));
+        assert_eq!(h.stage.submit(&frame(6, None, false, true)), Held);
         // The host's capture clock jumps backwards on the re-anchor; the player clock does not.
         h.clock.set(6 * 16_666_667);
         let _ = h.stage.submit(&WireFrame {
@@ -1209,14 +1132,8 @@ mod tests {
             intra_only: true,
             ..FakeSink::default()
         });
-        assert!(matches!(
-            h.stage.submit(&frame(1, None, true, false)),
-            SinkResult::Presented { .. }
-        ));
-        assert!(matches!(
-            h.stage.submit(&frame(2, None, false, true)),
-            SinkResult::Presented { .. }
-        ));
+        assert_eq!(h.stage.submit(&frame(1, None, true, false)), PRESENTED);
+        assert_eq!(h.stage.submit(&frame(2, None, false, true)), PRESENTED);
         assert!(!h.stage.holding());
     }
 }
