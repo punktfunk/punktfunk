@@ -19,6 +19,7 @@
 use super::{Mode, VirtualDisplay, VirtualOutput};
 use anyhow::{anyhow, bail, Context, Result};
 use ashpd::zbus;
+use futures_util::future::{AbortHandle, AbortRegistration, Abortable, Aborted};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,6 +139,33 @@ impl VirtualDisplay for MutterDisplay {
     /// the settled layout.
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         list_monitors()
+    }
+
+    /// A dead host's journaled monitors: Mutter re-enabled them when that host's session
+    /// closed. Ones it left asleep under its wake watch are powered on: that watch is gone.
+    fn undo(&mut self, undo: &crate::topology_journal::Undo) -> Result<()> {
+        match undo {
+            crate::topology_journal::Undo::EnableHeads { heads } => {
+                if heads.iter().any(|h| h.asleep) {
+                    set_power_save(POWER_SAVE_ON)?;
+                }
+                Ok(())
+            }
+            _ => bail!("no undo in mutter for {undo:?}"),
+        }
+    }
+
+    fn sleep_heads(&mut self, _names: &[String]) -> Result<()> {
+        set_power_save(POWER_SAVE_OFF)
+    }
+
+    fn wake_heads(&mut self, _names: &[String]) -> Result<()> {
+        set_power_save(POWER_SAVE_ON)
+    }
+
+    /// GNOME's power daemon wakes a monitor only after its own idle timeout.
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        Some(crate::backend::IdleWatch::Mutter)
     }
 
     fn placing(&self) -> crate::Placing {
@@ -444,6 +472,13 @@ fn session_thread(
             }
         };
 
+        // Read before the session exists: its input wakes the desk.
+        let dark = match &dc_pre {
+            Some((dc, _)) if want_config && exclusive => desk_asleep(dc).await,
+            _ => false,
+        };
+        let mut asleep: Option<(u64, Vec<String>)> = None;
+
         let session = match connect(mode, hw_cursor, remembered_scale).await {
             Ok(s) => s,
             Err(e) => {
@@ -487,6 +522,9 @@ fn session_thread(
             match wait_virtual_connector(&dc, &pre, mode).await {
                 Ok((vconn, state)) => {
                     if want_config {
+                        if dark {
+                            asleep = Some(journal_asleep(&pre));
+                        }
                         match make_virtual_primary(
                             &dc,
                             mode,
@@ -587,7 +625,139 @@ fn session_thread(
         drop(tracked);
         drop(session);
         settle_topology(None, vconn.as_deref()).await;
+        if let Some((seq, names)) = asleep {
+            // Off this thread: the sleep and its wake watch build runtimes of their own.
+            crate::topology_journal::sleep_later("mutter", names);
+            crate::topology_journal::done(seq);
+        }
     });
+}
+
+/// `PowerSaveMode` of `org.gnome.Mutter.DisplayConfig`: every monitor on, or powered off.
+const POWER_SAVE_ON: i32 = 0;
+const POWER_SAVE_OFF: i32 = 3;
+
+/// Is every monitor in a power save mode? A desk that does not say reads as lit.
+async fn desk_asleep(dc: &zbus::Proxy<'_>) -> bool {
+    matches!(dc.get_property::<i32>("PowerSaveMode").await, Ok(mode) if mode > POWER_SAVE_ON)
+}
+
+/// Journal the lit monitors of `pre` as asleep before the stream, and name them. Mutter
+/// re-enables them itself, so the entry only tells the host after a dead one to power the
+/// desk off again.
+fn journal_asleep(pre: &CurrentState) -> (u64, Vec<String>) {
+    use crate::topology_journal::{push, Head, Undo};
+    let lit = pre.2.iter().flat_map(|logical| logical.5.iter());
+    let names: Vec<String> = lit
+        .filter(|spec| !is_virtual_connector(&spec.0))
+        .map(|spec| spec.0.clone())
+        .collect();
+    let heads = names.iter().map(|name| Head {
+        name: name.clone(),
+        mode: None,
+        at: None,
+        asleep: true,
+    });
+    let heads = heads.collect();
+    (push("mutter", Undo::EnableHeads { heads }), names)
+}
+
+/// Write the desk's `PowerSaveMode`. It is one mode for every monitor.
+fn set_power_save(mode: i32) -> Result<()> {
+    on_own_runtime(async move {
+        let dc = display_config().await?;
+        dc.set_property("PowerSaveMode", mode)
+            .await
+            .context("set PowerSaveMode")
+    })
+}
+
+const BUS_IDLE: &str = "org.gnome.Mutter.IdleMonitor";
+
+/// A user-active watch on Mutter's idle monitor: `WatchFired` with its id at the next input,
+/// once. Mutter drops the watch with the connection, which lives on `rt`.
+pub(crate) struct UserActiveWatch {
+    rt: Option<tokio::runtime::Runtime>,
+    fired: Option<zbus::proxy::SignalStream<'static>>,
+    id: u32,
+    cancel: AbortHandle,
+    cancelled: Option<AbortRegistration>,
+}
+
+impl UserActiveWatch {
+    /// On a thread of its own: the caller may be inside the host's async runtime.
+    pub(crate) fn arm() -> Result<Self> {
+        let armed = std::thread::scope(|s| s.spawn(Self::arm_here).join());
+        armed.unwrap_or_else(|_| Err(anyhow!("IdleMonitor thread panicked")))
+    }
+
+    fn arm_here() -> Result<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build tokio runtime (IdleMonitor)")?;
+        let (fired, id) = rt.block_on(async {
+            let conn = pf_portal::session_bus()
+                .await
+                .context("connect session D-Bus (IdleMonitor)")?;
+            let path = "/org/gnome/Mutter/IdleMonitor/Core";
+            let monitor = zbus::Proxy::new(&conn, BUS_IDLE, path, BUS_IDLE).await?;
+            // Subscribed before the watch exists: its one signal is not missed.
+            let fired = monitor.receive_signal("WatchFired").await?;
+            let id: u32 = monitor
+                .call("AddUserActiveWatch", &())
+                .await
+                .context("AddUserActiveWatch")?;
+            anyhow::Ok((fired, id))
+        })?;
+        let (cancel, cancelled) = AbortHandle::new_pair();
+        Ok(UserActiveWatch {
+            rt: Some(rt),
+            fired: Some(fired),
+            id,
+            cancel,
+            cancelled: Some(cancelled),
+        })
+    }
+}
+
+impl crate::wake_watch::Armed for UserActiveWatch {
+    fn wait(mut self: Box<Self>) -> Result<()> {
+        let this = &mut *self;
+        let (rt, id) = (this.rt.as_ref().context("no runtime")?, this.id);
+        let cancelled = this.cancelled.take().context("waited twice")?;
+        let fired = this.fired.as_mut().context("no signal stream")?;
+        let input = async {
+            loop {
+                let signal = fired.next().await.context("the session bus closed")?;
+                if signal.body().deserialize::<u32>().ok() == Some(id) {
+                    return anyhow::Ok(());
+                }
+            }
+        };
+        match rt.block_on(Abortable::new(input, cancelled)) {
+            Ok(input) => input,
+            Err(Aborted) => Ok(()),
+        }
+    }
+
+    fn canceller(&self) -> Box<dyn FnOnce() + Send> {
+        let cancel = self.cancel.clone();
+        Box::new(move || cancel.abort())
+    }
+}
+
+impl Drop for UserActiveWatch {
+    /// zbus drops a signal stream by spawning onto the runtime it is in, so `fired` goes
+    /// inside `rt`. A runtime dropped inside another one panics; a background shutdown does not.
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            let inside = rt.enter();
+            self.fired = None;
+            drop(inside);
+            rt.shutdown_background();
+        }
+    }
 }
 
 /// Bounded wait for Mutter's topology to go quiet. Called at the end of

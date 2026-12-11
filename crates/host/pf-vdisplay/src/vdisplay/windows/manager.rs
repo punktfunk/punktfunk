@@ -447,6 +447,9 @@ struct GroupState {
     /// Topology the first member opened the group with: its device's pin over the
     /// host's. Later members and swaps follow it rather than deciding again.
     topology: crate::policy::Topology,
+    /// The console display was off when the first member of an `Exclusive` group woke it.
+    /// Last-member teardown turns it off again; the mark on disk covers a crash.
+    console_was_dark: bool,
 }
 
 /// The 3 s ceiling of a stage of [`VirtualDisplayManager::resolve_target_gdi`]'s ladder.
@@ -1501,9 +1504,10 @@ impl VirtualDisplayManager {
     }
 
     /// A fresh monitor on the slot. The first member decides the group's topology and reads
-    /// the standby baseline before anything moves; a dark console display is woken; the exact
-    /// connector is ADDed, and a driver's fallback connector is removed and refused, since it
-    /// could land in another process's reserved range.
+    /// the standby baseline before anything moves; a dark console display is woken, and an
+    /// `Exclusive` group remembers that it was dark; the exact connector is ADDed, and a
+    /// driver's fallback connector is removed and refused, since it could land in another
+    /// process's reserved range.
     fn add_fresh(
         &'static self,
         dev: &ControlDevice,
@@ -1515,7 +1519,11 @@ impl VirtualDisplayManager {
         if r.first {
             t.group.topology = topology_action(ask.topology, ask.client_fp);
         }
-        wake_console_display()?;
+        let was_dark = wake_console_display()?;
+        if r.first && was_dark && t.group.topology == crate::policy::Topology::Exclusive {
+            t.group.console_was_dark = true;
+            pf_win_display::console_display::mark_was_dark(true);
+        }
         let slot_plan = process_slot_plan().map_err(anyhow::Error::new)?;
         let render_pin = resolve_render_pin();
         // Gate on an opened device: the version is 0 until the handshake ran, and the capture
@@ -2394,7 +2402,8 @@ impl VirtualDisplayManager {
 
     /// Put the desktop back the way the group found it: signal the pinger, stop the exclusivity
     /// watchdog, re-enable the monitors we PnP-disabled, restore the saved topology, clear the
-    /// crash journal, wake the panels, release the EDID lock.
+    /// crash journal, wake the panels, release the EDID lock, and turn the console display off
+    /// again if the group woke it.
     ///
     /// Called for the last slot's teardown AND by a re-arrival that lost its monitor. That path
     /// empties the slot and returns, and without this the desktop stays isolated with the pinger
@@ -2448,6 +2457,10 @@ impl VirtualDisplayManager {
         if inner.group.edid_locked {
             pf_win_display::adl_emul::unlock_after_stream();
             inner.group.edid_locked = false;
+        }
+        // Last: the panels are back on their signal, and it goes with the console display.
+        if std::mem::take(&mut inner.group.console_was_dark) {
+            pf_win_display::console_display::sleep_again();
         }
     }
 
@@ -2918,20 +2931,24 @@ pub fn slot_id_for(client_fp: Option<[u8; 32]>, mode: (u32, u32)) -> Option<u32>
 
 /// Wake a dark console display: IddCx commits a new monitor's path inactive while it is off,
 /// and no swap-chain follows. A process outside the console session has nothing to wake.
-fn wake_console_display() -> Result<()> {
-    use pf_win_display::console_display::{ensure_on, Wake};
+/// `true` when the display was off: a dimmed one was still lit.
+fn wake_console_display() -> Result<bool> {
+    use pf_win_display::console_display::{ensure_on, DisplayPower, Wake};
     if pf_win_display::console_session_mismatch().is_some() {
-        return Ok(());
+        return Ok(false);
     }
     match ensure_on(Duration::from_secs(3)) {
-        Wake::Woken(t) => tracing::info!(
-            wake_ms = t.as_millis() as u64,
-            "console display woken for the virtual monitor"
-        ),
-        Wake::StillOff => return Err(crate::DisplayAsleep.into()),
-        Wake::AlreadyOn | Wake::Unknown => {}
+        Wake::Woken { was, took } => {
+            tracing::info!(
+                wake_ms = took.as_millis() as u64,
+                ?was,
+                "console display woken for the virtual monitor"
+            );
+            Ok(was == DisplayPower::Off)
+        }
+        Wake::StillOff => Err(crate::DisplayAsleep.into()),
+        Wake::AlreadyOn | Wake::Unknown => Ok(false),
     }
-    Ok(())
 }
 
 /// Render-GPU pin: IDD-push NVENC runs on the render adapter, so it must be

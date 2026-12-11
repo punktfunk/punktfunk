@@ -13,7 +13,8 @@
 //! no longer lists stays, and this host runs it again while it lives ([`apply`]): a head may
 //! come back still disabled. Past a few looks it stays for the next pass. A file this version
 //! cannot read is left alone. A config reload that lit a head again is answered by [`redo`],
-//! never for an entry whose undo has started.
+//! never for an entry whose undo has started. A head recorded asleep before the stream is put
+//! back to sleep once the group's outputs are gone ([`sleep_later`]).
 //! Pin the contract with the tests below.
 
 use serde::{Deserialize, Serialize};
@@ -62,12 +63,16 @@ pub struct Head {
     /// The position to put back where the compositor re-places a re-enabled head (mango).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
+    /// Powered off when the stream took it: put back to sleep after the re-enable. A journal
+    /// without the field reads as lit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::crash;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{apply, done, push, reclaim, redo};
+pub(crate) use linux::{apply, done, push, reclaim, redo, sleep_later};
 
 /// Journal re-enabling the heads `names` (the plan an `exclusive` create is about to darken)
 /// for `backend`. Names only: sway and Hyprland keep a disabled head's mode themselves.
@@ -79,6 +84,27 @@ pub(crate) fn push_heads(backend: &'static str, names: &[String]) -> u64 {
             name: name.clone(),
             mode: None,
             at: None,
+            asleep: false,
+        })
+        .collect();
+    push(backend, Undo::EnableHeads { heads })
+}
+
+/// [`push_heads`] with each head `dark` reads as powered off recorded as asleep: it goes back
+/// to sleep after the re-enable.
+#[cfg(target_os = "linux")]
+pub(crate) fn push_heads_asleep(
+    backend: &'static str,
+    names: &[String],
+    dark: impl Fn(&str) -> bool,
+) -> u64 {
+    let heads = names
+        .iter()
+        .map(|name| Head {
+            name: name.clone(),
+            mode: None,
+            at: None,
+            asleep: dark(name),
         })
         .collect();
     push(backend, Undo::EnableHeads { heads })
@@ -294,9 +320,12 @@ mod linux {
     /// runs, is nothing to do. A re-enable that errors or does not read back lit, and an entry
     /// naming a head that is not listed (unplugged, or a monitor switched off), stay owed:
     /// [`watch_owed`] runs them again, and the next host takes what it gives up on.
-    pub(crate) fn apply(seqs: &[u64], backend: &mut dyn VirtualDisplay) {
+    ///
+    /// Returns the heads of the settled entries that were asleep before the stream, for
+    /// [`sleep_later`] once the group's outputs are gone.
+    pub(crate) fn apply(seqs: &[u64], backend: &mut dyn VirtualDisplay) -> Vec<String> {
         if seqs.is_empty() {
-            return;
+            return Vec::new();
         }
         release(seqs);
         let name = backend.name();
@@ -305,6 +334,7 @@ mod linux {
             j.doc.entries.iter().filter(mine).cloned().collect()
         });
         let mut owed = Vec::new();
+        let mut asleep = Vec::new();
         let undone = run(&picked, |e| {
             if !with(|j| j.doc.entries.iter().any(|now| now.seq == e.seq)) {
                 return Ok(true);
@@ -327,12 +357,95 @@ mod linux {
                     "head left while the stream had it off — re-enabled when it is back"
                 );
                 owed.push(e.seq);
+            } else {
+                asleep.extend(asleep_of(&e.undo));
             }
             Ok(gone.is_empty())
         });
         with(|j| j.settle(&undone));
         if !owed.is_empty() {
             watch_owed(name, owed);
+        }
+        asleep
+    }
+
+    /// The heads an `EnableHeads` records as asleep before the stream.
+    fn asleep_of(undo: &Undo) -> Vec<String> {
+        let Undo::EnableHeads { heads } = undo else {
+            return Vec::new();
+        };
+        let asleep = heads.iter().filter(|h| h.asleep);
+        asleep.map(|h| h.name.clone()).collect()
+    }
+
+    /// Put `names` back to sleep once no managed output is listed
+    /// ([`crate::monitors::heads_to_sleep`]), looking for up to `budget`: the group's own output
+    /// goes on the compositor's time. One still listed after that is another stream's, and the
+    /// heads stay lit. A backend that names an idle watch sleeps them only until local input
+    /// ([`crate::wake_watch`]).
+    pub(super) fn sleep_again(
+        backend: &mut dyn VirtualDisplay,
+        names: &[String],
+        budget: Duration,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let name = backend.name();
+        let deadline = Instant::now() + budget;
+        loop {
+            let listed = match backend.heads() {
+                Ok(listed) => listed,
+                Err(e) => {
+                    tracing::warn!(backend = name, error = %format!("{e:#}"), "heads not read — monitors left lit");
+                    return;
+                }
+            };
+            match crate::monitors::heads_to_sleep(names, &listed) {
+                Some(heads) if heads.is_empty() => return,
+                Some(heads) => {
+                    if let Some(kind) = backend.idle_watch() {
+                        let arm = || crate::wake_watch::arm(kind);
+                        crate::wake_watch::sleep_until_input(backend, &heads, arm);
+                        return;
+                    }
+                    match backend.sleep_heads(&heads) {
+                        Ok(()) => {
+                            tracing::info!(
+                                backend = name,
+                                ?heads,
+                                "monitors asleep before the stream are asleep again"
+                            )
+                        }
+                        Err(e) => {
+                            tracing::warn!(backend = name, ?heads, error = %format!("{e:#}"), "monitors not put back to sleep")
+                        }
+                    }
+                    return;
+                }
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                None => {
+                    tracing::info!(backend = name, heads = ?names, "another stream has the desk — monitors left lit");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// [`sleep_again`] for `names` off this thread: it waits for the group's outputs to go, and
+    /// the teardown that drops them does not wait on the compositor.
+    pub(crate) fn sleep_later(backend: &'static str, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("topology-sleep".into())
+            .spawn(move || match crate::backend_by_id(backend) {
+                Some(mut b) => sleep_again(&mut *b, &names, crate::monitors::DISABLE_BUDGET),
+                None => tracing::warn!(backend, "no backend — monitors left lit"),
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "monitors left lit — the sleep thread did not start");
         }
     }
 
@@ -422,7 +535,9 @@ mod linux {
     /// Take back what dead hosts left: every file in the dir whose owner is gone, newest entry
     /// first, each through the backend `open` builds for its name. No backend (unknown name, or
     /// its compositor is not up), or a head it names that is not listed, keeps the entry, and a
-    /// file with nothing undone is not rewritten. Cheap with nothing there: one listing.
+    /// file with nothing undone is not rewritten. Heads asleep before the dead host's stream
+    /// are put back to sleep, unless the box rebooted since. Cheap with nothing there: one
+    /// listing.
     pub(crate) fn reclaim(open: &dyn Fn(&str) -> Option<Box<dyn VirtualDisplay>>) {
         reclaim_in(&dir(), open)
     }
@@ -451,12 +566,23 @@ mod linux {
                 path = %path.display(), pid = doc.owner.pid, entries = doc.entries.len(),
                 "a previous host died with desk changes pending — taking them back"
             );
+            let mut asleep: Vec<(String, Vec<String>)> = Vec::new();
             let undone = run(&doc.entries, |e| {
                 let mut backend = open(&e.backend)
                     .with_context(|| format!("no {} backend to run the undo", e.backend))?;
                 backend.undo(&e.undo)?;
-                Ok(settled(&*backend, &e.undo, crate::monitors::DISABLE_BUDGET)?.is_empty())
+                let back = settled(&*backend, &e.undo, crate::monitors::DISABLE_BUDGET)?.is_empty();
+                // A reboot since lit the desk afresh: only this boot's sleep is put back.
+                if back && doc.owner.boot_id == me.boot_id {
+                    asleep.push((e.backend.clone(), asleep_of(&e.undo)));
+                }
+                Ok(back)
             });
+            for (backend, names) in &asleep {
+                if let Some(mut b) = open(backend) {
+                    sleep_again(&mut *b, names, crate::monitors::DISABLE_BUDGET);
+                }
+            }
             if undone.is_empty() {
                 continue; // nothing to rewrite, and the fsync can stall behind a busy disk
             }
@@ -561,6 +687,7 @@ mod linux {
                         name: n.to_string(),
                         mode: None,
                         at: None,
+                        asleep: false,
                     })
                     .collect(),
             }
@@ -741,6 +868,86 @@ mod linux {
                 "nothing undone, nothing written"
             );
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        fn asleep(names: &[&str]) -> Undo {
+            let Undo::EnableHeads { mut heads } = heads(names) else {
+                unreachable!()
+            };
+            heads.iter_mut().for_each(|h| h.asleep = true);
+            Undo::EnableHeads { heads }
+        }
+
+        fn slept(names: &[&str]) -> Call {
+            Call::SleepHeads(names.iter().map(|n| n.to_string()).collect())
+        }
+
+        /// A dead host's head that was asleep before its stream is re-enabled, then put back
+        /// to sleep; one that was lit is only re-enabled. After a reboot nothing is slept.
+        #[test]
+        fn a_dead_hosts_sleeping_head_is_asleep_again() {
+            for rebooted in [false, true] {
+                let dir = scratch("asleep");
+                let mut j = Journal::open(&dir);
+                j.push("fake", heads(&["HDMI-A-1"]));
+                j.push("fake", asleep(&["DP-1"]));
+                if rebooted {
+                    died(&mut j);
+                } else {
+                    j.doc.owner.start = 0;
+                    j.persist();
+                }
+                let fake = lit_desk("fake");
+                reclaim_in(&dir, &|_| Some(fake.boxed()));
+                let mut calls = vec![
+                    Call::Undo(asleep(&["DP-1"])),
+                    Call::Undo(heads(&["HDMI-A-1"])),
+                ];
+                if !rebooted {
+                    calls.push(slept(&["DP-1"]));
+                }
+                assert_eq!(fake.take_calls(), calls, "rebooted: {rebooted}");
+                assert_eq!(files(&dir), 0);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+
+        /// The sleep waits for the group's own output to leave the listing, and a managed
+        /// output that stays is another stream's desk: nothing is slept.
+        #[test]
+        fn a_sleep_waits_for_the_desk_to_be_free() {
+            let fake = lit_desk("fake");
+            let names = ["DP-1".to_string()];
+            fake.script(|s| s.heads.push(head("PF-1", true)));
+            sleep_again(&mut *fake.boxed(), &names, Duration::ZERO);
+            assert!(fake.take_calls().is_empty(), "a stream still has the desk");
+
+            let leaving = fake.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                leaving.script(|s| s.heads.retain(|h| !h.managed));
+            });
+            sleep_again(&mut *fake.boxed(), &names, Duration::from_secs(5));
+            assert_eq!(fake.take_calls(), [slept(&["DP-1"])]);
+        }
+
+        /// [`apply`] names the asleep heads of the entries it settled, and none of an entry
+        /// still owed.
+        #[test]
+        fn apply_names_the_heads_to_put_back_to_sleep() {
+            in_child("apply_names_the_heads_to_put_back_to_sleep", || {
+                let lit = push("fake", heads(&["HDMI-A-1"]));
+                let dark = push("fake", asleep(&["DP-1"]));
+                let gone = push("fake", asleep(&["DP-9"]));
+                let fake = lit_desk("fake");
+                let names = apply(&[lit, dark, gone], &mut *fake.boxed());
+                assert_eq!(names, ["DP-1"]);
+                assert_eq!(
+                    seqs(),
+                    [gone],
+                    "an unlisted head stays owed, and is not slept"
+                );
+            });
         }
 
         /// [`crate::fake::in_child`] for this module: [`apply`] runs on the process's journal.
@@ -943,19 +1150,28 @@ mod shape_tests {
                     name: "DP-1".into(),
                     mode: None,
                     at: None,
+                    asleep: false,
                 },
                 Head {
                     name: "DP-2".into(),
                     mode: Some("2560x1440@144".into()),
                     at: None,
+                    asleep: true,
                 },
             ],
         };
         assert_eq!(
             serde_json::to_value(&heads).unwrap(),
             serde_json::json!({"kind": "enable_heads",
-                "heads": [{"name": "DP-1"}, {"name": "DP-2", "mode": "2560x1440@144"}]})
+                "heads": [{"name": "DP-1"},
+                    {"name": "DP-2", "mode": "2560x1440@144", "asleep": true}]})
         );
+        let old: Undo =
+            serde_json::from_str(r#"{"kind":"enable_heads","heads":[{"name":"DP-1"}]}"#).unwrap();
+        let Undo::EnableHeads { heads } = old else {
+            panic!("an enable_heads entry");
+        };
+        assert!(!heads[0].asleep, "a journal without the field reads as lit");
         let output = Undo::RemoveOutput {
             name: "HEADLESS-2".into(),
             instance: "sway-ipc.1000.42.sock".into(),

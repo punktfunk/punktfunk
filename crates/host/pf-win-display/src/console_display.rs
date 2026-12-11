@@ -7,19 +7,28 @@
 //! Measured on Windows 11 24H2: a one-shot `ES_DISPLAY_REQUIRED` from the console session turns
 //! the display on. The continuous form and `PowerRequestDisplayRequired` only keep a lit display
 //! on, and no call from session 0 wakes it.
+//!
+//! A display woken for a stream that takes the monitors away is turned off again after it
+//! ([`sleep_again`]): `SC_MONITORPOWER` through a window of our own, which no display power
+//! request blocks or undoes, so a seat's request does not protect its stream. Local input
+//! lights the display as usual. [`mark_was_dark`] keeps the fact for the next host.
 
 use std::ffi::c_void;
 use std::mem::offset_of;
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::core::GUID;
-use windows::Win32::Foundation::HANDLE;
+use windows::core::{w, GUID};
+use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
 use windows::Win32::System::Power::{
     PowerSettingRegisterNotification, SetThreadExecutionState, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
     ES_DISPLAY_REQUIRED, POWERBROADCAST_SETTING,
 };
-use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DEVICE_NOTIFY_CALLBACK, SC_MONITORPOWER,
+    WM_SYSCOMMAND,
+};
 
 const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe6_9556_704a_47a0_8f24_c28d_936f_da47);
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
@@ -49,8 +58,11 @@ pub enum Wake {
     /// No state: the registration failed or never reported. Nothing was attempted.
     Unknown,
     AlreadyOn,
-    /// Windows reported the display lit this long after the wake.
-    Woken(Duration),
+    /// The display was `was`, and Windows reported it lit `took` after the wake.
+    Woken {
+        was: DisplayPower,
+        took: Duration,
+    },
     /// Still off when the wait ran out.
     StillOff,
 }
@@ -135,11 +147,11 @@ pub fn ensure_on(timeout: Duration) -> Wake {
     let (guard, _) = CHANGED
         .wait_timeout_while(lock(), Duration::from_millis(500), |s| s.is_none())
         .unwrap_or_else(|p| p.into_inner());
-    match *guard {
+    let was = match *guard {
         None => return Wake::Unknown,
         Some(DisplayPower::On) => return Wake::AlreadyOn,
-        Some(DisplayPower::Off | DisplayPower::Dimmed) => {}
-    }
+        Some(was) => was,
+    };
     drop(guard);
     let started = Instant::now();
     // SAFETY: plain flag call. Without ES_CONTINUOUS it resets the display idle timer once.
@@ -150,13 +162,129 @@ pub fn ensure_on(timeout: Duration) -> Wake {
     if *guard == Some(DisplayPower::Off) {
         Wake::StillOff
     } else {
-        Wake::Woken(started.elapsed())
+        Wake::Woken {
+            was,
+            took: started.elapsed(),
+        }
     }
+}
+
+/// Turn the console display off and wait up to `timeout` for Windows to report it. `false`
+/// when it stayed lit. Call from the console session.
+fn sleep(timeout: Duration) -> bool {
+    if !registered() {
+        return false;
+    }
+    // SAFETY: a window of the predefined STATIC class, made, used and destroyed on this thread.
+    // `DefWindowProcW` handles the command itself, so the window needs no message loop.
+    unsafe {
+        let made = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            w!("punktfunk display sleep"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        );
+        let Ok(hwnd) = made else {
+            return false;
+        };
+        // lParam 2 is "off"; 1 is low power and -1 is on.
+        DefWindowProcW(
+            hwnd,
+            WM_SYSCOMMAND,
+            WPARAM(SC_MONITORPOWER as usize),
+            LPARAM(2),
+        );
+        let _ = DestroyWindow(hwnd);
+    }
+    let lock = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    let (guard, _) = CHANGED
+        .wait_timeout_while(lock, timeout, |s| *s != Some(DisplayPower::Off))
+        .unwrap_or_else(|p| p.into_inner());
+    *guard == Some(DisplayPower::Off)
+}
+
+/// Turn off a console display this host woke for a stream that is over, and drop the mark.
+/// It stays lit outside the console session, and while another session is active: a seat's
+/// stream needs the console display powered.
+pub fn sleep_again() {
+    mark_was_dark(false);
+    if crate::console_session_mismatch().is_some() {
+        return;
+    }
+    if crate::other_session_active() {
+        tracing::info!("console display left lit — another session is active on this box");
+        return;
+    }
+    if sleep(Duration::from_secs(1)) {
+        tracing::info!("console display asleep before the stream is asleep again");
+    } else {
+        tracing::warn!("console display did not turn off after the stream");
+    }
+}
+
+fn mark_path() -> std::path::PathBuf {
+    pf_paths::config_dir().join("console-was-dark")
+}
+
+/// Seconds since the epoch at which this boot started, to within clock steps.
+fn boot_secs() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    // SAFETY: takes no arguments and returns the uptime by value.
+    now.as_secs()
+        .saturating_sub(unsafe { GetTickCount64() } / 1000)
+}
+
+/// Record that the console display was dark before the live stream, or drop the record. The
+/// file holds this boot's start: a mark from an earlier boot says nothing about this desk.
+pub fn mark_was_dark(dark: bool) {
+    let path = mark_path();
+    if !dark {
+        let _ = std::fs::remove_file(path);
+    } else if let Err(e) = std::fs::write(&path, boot_secs().to_string()) {
+        tracing::warn!(error = %e, "console display mark not written — a crash leaves the desk lit");
+    }
+}
+
+/// A previous host died in a stream it woke the console display for: turn it off again.
+/// Call once at startup, after the monitors are back.
+pub fn startup_recover() {
+    let Ok(text) = std::fs::read_to_string(mark_path()) else {
+        return;
+    };
+    if same_boot(text.trim().parse().ok(), boot_secs()) {
+        sleep_again();
+    } else {
+        mark_was_dark(false);
+    }
+}
+
+/// Is a mark written at boot start `marked` from the boot that started at `now`? The two are
+/// computed from the wall clock, so a few seconds of drift still match.
+fn same_boot(marked: Option<u64>, now: u64) -> bool {
+    marked.is_some_and(|m| m.abs_diff(now) <= 10)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_mark_from_this_boot_counts() {
+        assert!(same_boot(Some(1_000), 1_004));
+        assert!(same_boot(Some(1_004), 1_000));
+        assert!(!same_boot(Some(1_000), 1_600), "an earlier boot");
+        assert!(!same_boot(None, 1_000), "an unreadable mark");
+    }
 
     #[test]
     fn decode_reads_only_the_console_display_setting() {

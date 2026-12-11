@@ -343,6 +343,19 @@ impl VirtualDisplay for MangoDisplay {
         list_monitors()
     }
 
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, false, desktop::set_dpms, desktop::head_powered)
+    }
+
+    fn wake_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, true, desktop::set_dpms, desktop::head_powered)
+    }
+
+    /// mango wakes no head on input.
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        Some(crate::backend::IdleWatch::Wayland)
+    }
+
     /// Direct capture paints mango's pointer into the frames and has no cursor metadata.
     fn last_portal_cursor_mode(&self) -> Option<crate::PortalCursorMode> {
         Some(crate::PortalCursorMode::Embedded)

@@ -1939,13 +1939,17 @@ mod linux {
 
     /// Run an emptied group's journaled undos through a fresh backend of its kind, before its
     /// output drops. No backend to open (the compositor is gone) leaves them in the journal
-    /// for a later reclaim.
+    /// for a later reclaim. Heads that were asleep before the stream go back to sleep once
+    /// that output is gone ([`crate::topology_journal::sleep_later`]).
     fn run_undo(backend: &'static str, seqs: &[u64]) {
         if seqs.is_empty() {
             return;
         }
         match crate::backend_by_id(backend) {
-            Some(mut b) => crate::topology_journal::apply(seqs, &mut *b),
+            Some(mut b) => {
+                let asleep = crate::topology_journal::apply(seqs, &mut *b);
+                crate::topology_journal::sleep_later(backend, asleep);
+            }
             None => tracing::warn!(
                 backend,
                 ?seqs,
@@ -2685,8 +2689,10 @@ mod linux {
     }
 
     /// Host stopping: every entry, active ones included. The process exits without running a
-    /// destructor, so a restore or output left here stays on the box.
+    /// destructor, so a restore or output left here stays on the box. Heads asleep under a
+    /// wake watch are woken first: no later sleep starts one, and no one would wake them.
     pub(super) fn teardown_all() -> usize {
+        crate::wake_watch::wake_all();
         let Some(r) = REG.get() else { return 0 };
         let drained = {
             let mut es = r.entries.lock().unwrap();
