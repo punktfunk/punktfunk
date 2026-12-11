@@ -62,17 +62,19 @@ fn config_path() -> Option<std::path::PathBuf> {
     Some(pf_paths::config_dir().join("apps.json"))
 }
 
+/// The backend an entry's `compositor` names, in every spelling a pin takes. `None` for a name
+/// that picks no backend, and the entry auto-detects.
 fn parse_compositor(s: &str) -> Option<crate::vdisplay::Compositor> {
     use crate::vdisplay::Compositor::*;
-    match s.to_ascii_lowercase().as_str() {
-        "kwin" | "kde" => Some(Kwin),
+    match s.trim().to_ascii_lowercase().as_str() {
+        "kwin" | "kde" | "plasma" => Some(Kwin),
         "mutter" | "gnome" => Some(Mutter),
         "gamescope" => Some(Gamescope),
-        "hyprland" => Some(Hyprland),
+        "hyprland" | "hypr" => Some(Hyprland),
         "niri" | "biri" => Some(Niri),
         "umbriel" => Some(Umbriel),
         "mango" | "mangowm" | "mangowc" => Some(Mango),
-        "wlroots" | "sway" | "river" => Some(Wlroots),
+        "wlroots" | "sway" | "river" | "wlr" => Some(Wlroots),
         _ => None,
     }
 }
@@ -295,26 +297,23 @@ fn which(bin: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Every spelling an `apps.json` entry's `compositor` answers for. The pin reader takes the
-    /// full alias set; a spelling this reader refuses and that one takes is marked.
+    /// Every spelling an `apps.json` entry's `compositor` answers for. It takes the spellings a
+    /// pin takes, and refuses the wire's `auto`, `detect`, `default` and `windows`.
     #[test]
     fn an_apps_json_entry_answers_every_spelling_as_it_does_today() {
         use crate::vdisplay::Compositor::*;
         let rows: &[(&str, Option<crate::vdisplay::Compositor>)] = &[
             ("kwin", Some(Kwin)),
             ("kde", Some(Kwin)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("plasma", None),
+            ("plasma", Some(Kwin)),
             ("mutter", Some(Mutter)),
             ("gnome", Some(Mutter)),
             ("wlroots", Some(Wlroots)),
             ("sway", Some(Wlroots)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("wlr", None),
+            ("wlr", Some(Wlroots)),
             ("river", Some(Wlroots)),
             ("hyprland", Some(Hyprland)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("hypr", None),
+            ("hypr", Some(Hyprland)),
             ("niri", Some(Niri)),
             ("biri", Some(Niri)),
             ("umbriel", Some(Umbriel)),
@@ -328,8 +327,7 @@ mod tests {
             ("default", None),
             ("windows", None),
             ("KWin", Some(Kwin)),
-            // accident: the pin readers trim a spelling and this one does not
-            (" kwin ", None),
+            (" kwin ", Some(Kwin)),
             ("nope", None),
         ];
         for (spelling, want) in rows {

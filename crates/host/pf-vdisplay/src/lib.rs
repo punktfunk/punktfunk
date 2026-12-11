@@ -424,14 +424,15 @@ pub fn in_use() -> Option<Compositor> {
     }
 }
 
-/// Error for a `PUNKTFUNK_COMPOSITOR` value that names no backend.
+/// Error for a `PUNKTFUNK_COMPOSITOR` value that names no backend. The list names each backend
+/// once, by its own name.
 ///
 /// `cinnamon`/`muffin` get their own answer: the bare list invites `mutter`
 /// (Muffin is a Mutter fork), which then fails inside `org.gnome.Mutter.ScreenCast`.
 /// There is no working desktop value; name the gamescope route instead.
 #[cfg(target_os = "linux")]
 fn unknown_pin_error(v: &str) -> anyhow::Error {
-    const ACCEPTED: &str = "kwin|wlroots|hyprland|mutter|gamescope|niri|umbriel|mango";
+    const ACCEPTED: &str = "kwin|gamescope|mutter|wlroots|hyprland|niri|umbriel|mango";
     if matches!(
         v.trim().to_ascii_lowercase().as_str(),
         "cinnamon" | "muffin"
@@ -1334,7 +1335,7 @@ mod tests {
         }
         let typo = unknown_pin_error("kwim").to_string();
         assert!(
-            typo.contains("kwin|wlroots|hyprland|mutter|gamescope|niri|umbriel|mango"),
+            typo.contains("kwin|gamescope|mutter|wlroots|hyprland|niri|umbriel|mango"),
             "{typo}"
         );
         assert!(!typo.contains("Muffin"), "{typo}");
@@ -2006,8 +2007,7 @@ mod tests {
         }
     }
 
-    /// Every spelling the pin reader answers for. It takes the full alias set; each other
-    /// reader refuses some of it and marks the spelling it refuses.
+    /// Every spelling a pin is read for. Every reader of a pin takes every one of them.
     #[test]
     fn a_pin_answers_every_spelling_as_it_does_today() {
         use Compositor::*;
@@ -2053,13 +2053,12 @@ mod tests {
             .rsplit_once('(')
             .and_then(|(_, rest)| rest.strip_suffix(')'))
             .expect("the message ends in a parenthesised list");
-        // accident: this order matches no other list's
         let want = [
             "kwin",
+            "gamescope",
+            "mutter",
             "wlroots",
             "hyprland",
-            "mutter",
-            "gamescope",
             "niri",
             "umbriel",
             "mango",

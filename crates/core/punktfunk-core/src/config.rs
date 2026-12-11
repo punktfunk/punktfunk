@@ -193,7 +193,8 @@ impl CompositorPref {
         }
     }
 
-    /// CLI/config name. `None` on unknown so callers can error instead of silently becoming `Auto`.
+    /// A compositor's name or alias, trimmed and in any case. `None` on an unknown name, so a
+    /// caller can refuse it instead of silently taking `Auto`.
     pub fn from_name(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "auto" | "detect" | "default" => CompositorPref::Auto,
@@ -201,11 +202,11 @@ impl CompositorPref {
             "wlroots" | "sway" | "river" | "wlr" => CompositorPref::Wlroots,
             "mutter" | "gnome" => CompositorPref::Mutter,
             "gamescope" => CompositorPref::Gamescope,
-            "hyprland" => CompositorPref::Hyprland,
+            "hyprland" | "hypr" => CompositorPref::Hyprland,
             "windows" => CompositorPref::Windows,
             "niri" | "biri" => CompositorPref::Niri,
             "umbriel" => CompositorPref::Umbriel,
-            "mango" => CompositorPref::Mango,
+            "mango" | "mangowm" | "mangowc" => CompositorPref::Mango,
             _ => return None,
         })
     }
@@ -401,7 +402,8 @@ impl GamepadPref {
         }
     }
 
-    /// CLI/config name. `None` on unknown so callers can error instead of silently becoming `Auto`.
+    /// A compositor's name or alias, trimmed and in any case. `None` on an unknown name, so a
+    /// caller can refuse it instead of silently taking `Auto`.
     pub fn from_name(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" => GamepadPref::Auto,
@@ -1043,8 +1045,7 @@ mod tests {
         assert_eq!(CompositorPref::from_u8(200), CompositorPref::Auto);
     }
 
-    /// Every spelling the wire-name reader answers for. The pin reader takes the full alias set;
-    /// a spelling this reader refuses and that one takes is marked as an accident.
+    /// Every spelling a compositor is named by. Every reader of a pin takes every one of them.
     #[test]
     fn from_name_answers_every_spelling_as_it_does_today() {
         use CompositorPref::*;
@@ -1059,15 +1060,13 @@ mod tests {
             ("river", Some(Wlroots)),
             ("wlr", Some(Wlroots)),
             ("hyprland", Some(Hyprland)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("hypr", None),
+            ("hypr", Some(Hyprland)),
             ("niri", Some(Niri)),
             ("biri", Some(Niri)),
             ("umbriel", Some(Umbriel)),
             ("mango", Some(Mango)),
-            // accident: one alias set is decided (the union), until then this reader refuses both
-            ("mangowm", None),
-            ("mangowc", None),
+            ("mangowm", Some(Mango)),
+            ("mangowc", Some(Mango)),
             ("gamescope", Some(Gamescope)),
             // wanted: the wire carries these four; a pin and an `apps.json` entry refuse them
             ("auto", Some(Auto)),

@@ -448,30 +448,25 @@ pub fn default_backend() -> Backend {
 fn backend_for_pin_or_desktop(pin: Option<&str>, desktop: impl FnOnce() -> String) -> Backend {
     // Explicit compositor pick (per connect / mid-stream) outranks the desktop sniff.
     if let Some(c) = pin {
-        let c = c.trim();
-        if c.eq_ignore_ascii_case("gamescope") {
+        let names = |spellings: &[&str]| spellings.iter().any(|s| c.trim().eq_ignore_ascii_case(s));
+        if names(&["gamescope"]) {
             return Backend::GamescopeEi;
         }
-        if c.eq_ignore_ascii_case("kwin") {
+        if names(&["kwin", "kde", "plasma"]) {
             return Backend::KwinFakeInput;
         }
-        if c.eq_ignore_ascii_case("wlroots")
-            || c.eq_ignore_ascii_case("sway")
-            // Hyprland, niri and mango serve the wlr virtual-input protocols; same backend as
-            // sway/river.
-            || c.eq_ignore_ascii_case("hyprland")
-            || c.eq_ignore_ascii_case("niri")
-            || c.eq_ignore_ascii_case("biri")
-            || ["mango", "mangowm", "mangowc"]
-                .iter()
-                .any(|m| c.eq_ignore_ascii_case(m))
-        {
+        // Hyprland, niri and mango serve the wlr virtual-input protocols, as sway and river do.
+        if names(&[
+            "wlroots", "sway", "river", "wlr", "hyprland", "hypr", "niri", "biri", "mango",
+            "mangowm", "mangowc",
+        ]) {
             return Backend::WlrVirtual;
         }
-        if c.eq_ignore_ascii_case("umbriel") {
+        if names(&["umbriel"]) {
             return Backend::WlrLayout;
         }
-        // mutter (GNOME) falls through to the desktop check below.
+        // mutter and gnome fall through to the desktop check below, as a pin that names no
+        // backend does.
     }
     let d = desktop();
     if d.contains("KDE") {
@@ -970,10 +965,12 @@ fn libei_ei_source() -> libei::EiSource {
 /// A pin or a desktop that names Mutter wins over one that names KWin.
 #[cfg(target_os = "linux")]
 fn eis_compositor_for(pin: Option<&str>, desktop: &str) -> EisCompositor {
-    let pinned = |name: &str| pin.is_some_and(|v| v.trim().eq_ignore_ascii_case(name));
-    if pinned("mutter") || desktop.contains("GNOME") {
+    let pinned = |names: &[&str]| {
+        pin.is_some_and(|v| names.iter().any(|n| v.trim().eq_ignore_ascii_case(n)))
+    };
+    if pinned(&["mutter", "gnome"]) || desktop.contains("GNOME") {
         EisCompositor::Mutter
-    } else if pinned("kwin") || desktop.contains("KDE") {
+    } else if pinned(&["kwin", "kde", "plasma"]) || desktop.contains("KDE") {
         EisCompositor::Kwin
     } else {
         EisCompositor::Other
@@ -1035,21 +1032,17 @@ mod pin_tests {
         use Backend::*;
         let rows: &[(&str, Option<Backend>)] = &[
             ("kwin", Some(KwinFakeInput)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("kde", None),
-            ("plasma", None),
-            // wanted: a mutter pin falls through, so the GNOME desktop picks libei
+            ("kde", Some(KwinFakeInput)),
+            ("plasma", Some(KwinFakeInput)),
+            // wanted: a mutter pin and its alias fall through, so the GNOME desktop picks libei
             ("mutter", None),
-            // accident: no arm for mutter's alias, which falls through as mutter does
             ("gnome", None),
             ("wlroots", Some(WlrVirtual)),
             ("sway", Some(WlrVirtual)),
-            // accident: one alias set is decided (the union), until then this reader refuses both
-            ("wlr", None),
-            ("river", None),
+            ("wlr", Some(WlrVirtual)),
+            ("river", Some(WlrVirtual)),
             ("hyprland", Some(WlrVirtual)),
-            // accident: one alias set is decided (the union), until then this reader refuses it
-            ("hypr", None),
+            ("hypr", Some(WlrVirtual)),
             ("niri", Some(WlrVirtual)),
             ("biri", Some(WlrVirtual)),
             ("umbriel", Some(WlrLayout)),
@@ -1135,12 +1128,10 @@ mod pin_tests {
         use EisCompositor::*;
         let rows: &[(&str, EisCompositor)] = &[
             ("kwin", Kwin),
-            // accident: one alias set is decided (the union), until then this reader takes no
-            // alias, so the rows below that another reader takes answer `Other`
-            ("kde", Other),
-            ("plasma", Other),
+            ("kde", Kwin),
+            ("plasma", Kwin),
             ("mutter", Mutter),
-            ("gnome", Other),
+            ("gnome", Mutter),
             ("wlroots", Other),
             ("sway", Other),
             ("wlr", Other),

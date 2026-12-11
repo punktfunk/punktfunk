@@ -38,9 +38,13 @@ fn has_desktop() -> bool {
     pin_names_desktop(pf_host_config::config().compositor.as_deref())
 }
 
-/// Whether the `PUNKTFUNK_COMPOSITOR` pin is exactly `kwin`.
+/// Whether the `PUNKTFUNK_COMPOSITOR` pin names KWin, in any spelling a pin takes.
 fn pin_names_desktop(pin: Option<&str>) -> bool {
-    pin == Some("kwin")
+    pin.is_some_and(|p| {
+        ["kwin", "kde", "plasma"]
+            .iter()
+            .any(|n| p.trim().eq_ignore_ascii_case(n))
+    })
 }
 
 /// A session's place among the followers. Dropping it, at the session's end, leaves.
@@ -232,17 +236,16 @@ mod tests {
     /// The mode and the followers are the process's: one test switches at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    /// A seat has a desktop only for the pin spelled exactly `kwin`.
+    /// A seat has a desktop only for a pin that names KWin, in any spelling a pin takes.
     #[test]
-    fn a_seat_has_a_desktop_only_for_the_exact_kwin_pin() {
+    fn a_seat_has_a_desktop_only_for_a_kwin_pin() {
         let rows: &[(Option<&str>, bool)] = &[
             (None, false),
             (Some("kwin"), true),
-            // accident: one alias set is decided (the union), until then this check refuses them
-            (Some("kde"), false),
-            (Some("plasma"), false),
-            (Some("KWin"), false),
-            (Some(" kwin "), false),
+            (Some("kde"), true),
+            (Some("plasma"), true),
+            (Some("KWin"), true),
+            (Some(" kwin "), true),
             // wanted: a seat runs KWin or gamescope, and nothing else
             (Some("mutter"), false),
             (Some("gnome"), false),
