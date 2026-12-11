@@ -181,7 +181,7 @@ fn await_files(
                 &[("title", title), ("reason", &why)],
             ),
             _ => refused(format!(
-                "Couldn't download {title} — the plugin that lists it didn't answer."
+                "Couldn't download {title} — the plugin that lists it didn't answer"
             ))
             .worded("launch_download_no_answer", &[("title", title)]),
         });

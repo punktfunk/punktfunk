@@ -126,7 +126,7 @@
 	"android_pad_puck_dongle": "Dongle Puck (USB)",
 	"android_pad_sc_captured": "Capturado. O host vê um {name} real, então o Steam no host pode usar seus trackpads, giroscópio e resposta tátil.",
 	"android_pad_rumble_sent": "Vibração enviada ao controle.",
-	"android_pad_rumble_unreachable": "Não foi possível alcançar o controle.",
+	"android_pad_rumble_unreachable": "Não foi possível alcançar o controle",
 	"android_pad_test_rumble": "Testar vibração",
 	"android_pad_needs_usb": "Precisa de acesso USB para ser capturado.",
 	"android_pad_grant_usb": "Conceder acesso USB",
@@ -168,7 +168,7 @@
 	"android_pad_grant_usb_first": "Conceda o acesso USB primeiro.",
 	"android_pad_detail_captured": "capturado",
 	"android_launcher_saved": "Arquivo de inicialização salvo.",
-	"android_launcher_save_failed": "Não foi possível salvar o arquivo de inicialização.",
+	"android_launcher_save_failed": "Não foi possível salvar o arquivo de inicialização",
 	"android_launcher_files_saved": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],
@@ -178,10 +178,10 @@
 			"n=other": "{count} arquivos de inicialização salvos."
 		}
 	}],
-	"android_launcher_files_failed": "Não foi possível salvar todos os arquivos de inicialização.",
+	"android_launcher_files_failed": "Não foi possível salvar todos os arquivos de inicialização",
 	"android_launcher_files_none": "Os jogos deste host ainda não foram carregados neste dispositivo. Abra os jogos dele e tente novamente.",
-	"android_save_dialog_failed": "Não foi possível abrir uma caixa de diálogo de salvamento neste dispositivo.",
-	"android_link_file_unreadable": "Não foi possível ler um link do Punktfunk nesse arquivo.",
+	"android_save_dialog_failed": "Não foi possível abrir uma caixa de diálogo de salvamento neste dispositivo",
+	"android_link_file_unreadable": "Não foi possível ler um link do Punktfunk nesse arquivo",
 	"android_link_pair_first": "Pareie com {host} primeiro. Um link não pode parear este dispositivo.",
 	"android_link_by_id_only": "Este link identifica {host} pelo nome ou endereço, que outro app poderia falsificar. Abra o host pela lista.",
 	"android_link_host_unpaired": "Esse link aponta para um host com o qual este dispositivo não está pareado.",

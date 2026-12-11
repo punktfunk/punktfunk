@@ -138,7 +138,7 @@ pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
     } else {
         (
             "launch_title_not_in_library",
-            "Couldn't start that title — this host doesn't have it in its library any more.",
+            "Couldn't start that title — this host doesn't have it in its library any more",
         )
     }
 }

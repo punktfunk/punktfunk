@@ -419,7 +419,8 @@ Good: `Select the card to pair it.`
 - Units: `Mbit/s`, `Gbit/s`, `ms`, `Hz`, `GB`. Bad: `Bitrate in Mbps`
   Good: `Bitrate in Mbit/s`
 - A hint or a body ends each sentence with a period; a label or an option does not. An error
-  message follows §4: no trailing period on a lone sentence.
+  message follows §4: no trailing period on a lone sentence. `pf-l10n check` fails on one that
+  starts `Couldn't`, `Can't`, `Wrong` or `Something went wrong`.
   Bad: `Add its MAC address under Connection to wake it`
   Good: `Add its MAC address under Connection to wake it.`
 - No `Please`, no `!`, no `failed to` / `could not` / `cannot` /

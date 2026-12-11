@@ -440,17 +440,17 @@ fn early_exit_message(
     let failed = |text: String| LaunchOutcome::new(LaunchOutcomeKind::Failed, &text);
     match code {
         Some(127) => failed(format!(
-            "Couldn't start {title} — the host can't find its launch command."
+            "Couldn't start {title} — the host can't find its launch command"
         ))
         .worded("launch_command_missing", &[("title", title)]),
         Some(126) => failed(format!(
-            "Couldn't start {title} — the host can't run its launch command."
+            "Couldn't start {title} — the host can't run its launch command"
         ))
         .worded("launch_command_not_runnable", &[("title", title)]),
         _ => {
             let seconds = format!("{secs:.1}");
             failed(format!(
-                "Couldn't start {title} — it closed again after {seconds} s."
+                "Couldn't start {title} — it closed again after {seconds} s"
             ))
             .worded(
                 "launch_closed_at_once",
@@ -2043,16 +2043,16 @@ mod tests {
     fn a_dead_launch_says_what_the_player_can_act_on() {
         assert_eq!(
             early_exit_message("Quail", Some(127), 0.2).message,
-            "Couldn't start Quail \u{2014} the host can't find its launch command."
+            "Couldn't start Quail \u{2014} the host can't find its launch command"
         );
         assert_eq!(
             early_exit_message("Quail", Some(126), 0.2).message,
-            "Couldn't start Quail \u{2014} the host can't run its launch command."
+            "Couldn't start Quail \u{2014} the host can't run its launch command"
         );
         let closed = early_exit_message("Quail", Some(1), 0.24);
         assert_eq!(
             closed.message,
-            "Couldn't start Quail \u{2014} it closed again after 0.2 s."
+            "Couldn't start Quail \u{2014} it closed again after 0.2 s"
         );
         assert_eq!(closed.message_id, "launch_closed_at_once");
         assert_eq!(closed.message_params[1], ("seconds".into(), "0.2".into()));

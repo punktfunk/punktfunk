@@ -1582,7 +1582,7 @@ fn launch_verdict(
         None => (
             Kind::Refused,
             "launch_nothing_to_run",
-            format!("Couldn't start {title} — this host had nothing to run for it."),
+            format!("Couldn't start {title} — this host had nothing to run for it"),
         ),
     };
     LaunchOutcome::new(kind, &text).worded(id, &[("title", title)])

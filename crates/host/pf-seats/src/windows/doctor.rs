@@ -222,7 +222,7 @@ fn build_row(build: &Result<u32, String>) -> Diagnostic {
         .param("build", build),
         Err(message) => Diagnostic::error(
             "windows_build",
-            format!("Couldn't read the Windows version — {message}."),
+            format!("Couldn't read the Windows version — {message}"),
         )
         .worded("seatcheck_windows_build_unknown")
         .param("error", message),
@@ -250,7 +250,7 @@ fn session_row(server: Option<bool>, wrapper: bool) -> Diagnostic {
         .worded("seatcheck_session_provider_desktop"),
         None => Diagnostic::error(
             "session_provider",
-            "Couldn't tell which edition of Windows this is.",
+            "Couldn't tell which edition of Windows this is",
         )
         .worded("seatcheck_edition_unknown"),
     }
@@ -781,7 +781,7 @@ mod tests {
             row(None, false),
             (
                 Error,
-                "Couldn't tell which edition of Windows this is.".into()
+                "Couldn't tell which edition of Windows this is".into()
             )
         );
     }

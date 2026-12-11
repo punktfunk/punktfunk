@@ -223,7 +223,7 @@ fn the_hosts_refusal_is_the_holds_sentence_at_once() {
     s.sync();
     assert!(s.connect.launching().is_some_and(|l| l.failed.is_none()));
     bus.drain();
-    let hidden = "Couldn't start that game \u{2014} it isn't in this host's library anymore.";
+    let hidden = "Couldn't start that game \u{2014} it isn't in this host's library anymore";
     s.console.set_launch_refused(hidden.into());
     at(&mut s, 100.0 + LAUNCH_POLL_STALL);
     s.sync();

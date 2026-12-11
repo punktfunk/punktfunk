@@ -132,7 +132,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
             checks.push(
                 Diagnostic::error(
                     "windows_server",
-                    "Couldn't tell which edition of Windows this is.",
+                    "Couldn't tell which edition of Windows this is",
                 )
                 .worded("seatcheck_edition_unknown"),
             );
@@ -143,7 +143,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
         checks.push(
             Diagnostic::error(
                 "probe",
-                "Couldn't read this machine's Remote Desktop and graphics settings.",
+                "Couldn't read this machine's Remote Desktop and graphics settings",
             )
             .worded("seatcheck_probe"),
         );
@@ -305,7 +305,7 @@ fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
     let limit = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't limit Remote Desktop to this machine.",
+            "Couldn't limit Remote Desktop to this machine",
             cause,
         )
         .said("rdp_firewall_limit")
@@ -339,7 +339,7 @@ fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
         Step::DenyListener => deny_listener(true).map_err(|cause| {
             refuse(
                 "rdp_listener",
-                "Couldn't turn Remote Desktop back off.",
+                "Couldn't turn Remote Desktop back off",
                 cause,
             )
             .said("rdp_listener_off")
@@ -795,7 +795,7 @@ fn record_scopes(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't read Remote Desktop's firewall rules.",
+            "Couldn't read Remote Desktop's firewall rules",
             cause,
         )
         .said("rdp_firewall_read")
@@ -822,7 +822,7 @@ fn restore_scopes(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't restore Remote Desktop's firewall rules.",
+            "Couldn't restore Remote Desktop's firewall rules",
             cause,
         )
         .said("rdp_firewall_restore")
@@ -869,7 +869,7 @@ fn open_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't allow Remote Desktop from the network.",
+            "Couldn't allow Remote Desktop from the network",
             cause,
         )
         .said("rdp_firewall_open")
@@ -916,7 +916,7 @@ fn close_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't block Remote Desktop from the network.",
+            "Couldn't block Remote Desktop from the network",
             cause,
         )
         .said("rdp_firewall_close")
