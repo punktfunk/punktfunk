@@ -3661,7 +3661,8 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         v2msg::ProfileUnlock::new(v2msg::UNLOCK_KEY_PROOF, secret, false, 0, Vec::new()).unwrap()
     };
     let needs = "This profile needs its account password.";
-    let silent = "This computer's seat service didn't answer. Try again in a moment.";
+    let silent =
+        "The host couldn't reach the service that opens this profile. Try again in a moment.";
     // (what, profile, features, sends, the supervisor's answer, its ms, what the client hears)
     let cases: Vec<(&str, &str, FeatureSet, Sends, Answer, u64, Heard)> = vec![
         (
