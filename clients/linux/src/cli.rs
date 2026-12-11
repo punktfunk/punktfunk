@@ -433,7 +433,7 @@ fn headless_check_update() -> glib::ExitCode {
             println!("update     no");
         }
         if let Some(hint) = &status.opt_in_hint {
-            println!("opt-in     {hint}");
+            println!("opt-in     {hint}   # one-tap updates after the next login");
         }
     }
     if status.error.is_some() {
