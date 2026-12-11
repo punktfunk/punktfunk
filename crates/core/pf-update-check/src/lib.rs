@@ -8,6 +8,7 @@
 //! * [`floor`] — the per-channel serial that refuses a replayed older manifest.
 //! * [`manifest`] — schema and fail-closed validation.
 //! * [`feed`] — fetch; verify the post-redirect bytes.
+//! * [`body`] — the size ceiling on every body read over ureq.
 //! * [`version`] — channel and "newer" across packaging formats.
 //! * [`detect`] — install-kind ladder, parameterised by [`detect::Product`].
 //!
@@ -41,6 +42,8 @@ pub fn pinned_keys() -> Vec<PublicKey> {
         .collect()
 }
 
+#[cfg(feature = "http")]
+pub mod body;
 pub mod detect;
 #[cfg(feature = "verify")]
 pub mod feed;

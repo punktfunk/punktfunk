@@ -1,5 +1,5 @@
 //! `orchestrate::unpair_host` against a scratch config dir (see `common`).
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(desktop)]
 
 mod common;
 

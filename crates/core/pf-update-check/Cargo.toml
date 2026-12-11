@@ -23,7 +23,9 @@ publish = false
 # install-kind ladder, the version compare and the serial floor, which the root helper reads
 # without an HTTP client or TLS in its tree.
 default = ["verify"]
-verify = ["dep:anyhow", "dep:aws-lc-rs", "dep:base64", "dep:slh-dsa", "dep:ureq"]
+verify = ["http", "dep:anyhow", "dep:aws-lc-rs", "dep:base64", "dep:slh-dsa"]
+# The capped body read alone (`body`), for a client that fetches over ureq and checks no manifest.
+http = ["dep:ureq"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }

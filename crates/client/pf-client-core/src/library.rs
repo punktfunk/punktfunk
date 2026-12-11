@@ -7,17 +7,19 @@
 //! checked against the pinned SHA-256 fingerprint (`KnownHost::fp_hex`), not a CA.
 //!
 //! Types (`GameEntry`, `Artwork`, `RunningGame`, `LibraryError`, `base_url`) are
-//! portable. The ureq/rustls fetch path is desktop-gated (`linux` / `windows`).
+//! portable. The ureq/rustls fetch path needs the `fetch` feature. What also reads or writes
+//! the disk caches (the shelf's open and watch, the poster pool) or launches on this device's
+//! own host needs `desktop`.
 
 pub use punktfunk_core::game_overrides::GameOverrides;
 use serde::{Deserialize, Serialize};
 #[cfg(desktop)]
 use std::collections::VecDeque;
-#[cfg(desktop)]
+#[cfg(fetch)]
 use std::sync::{Arc, Mutex};
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 use std::time::Duration;
-#[cfg(desktop)]
+#[cfg(fetch)]
 use std::time::Instant;
 
 /// Matches host `mgmt::DEFAULT_PORT`. Discovered hosts override via mDNS `mgmt`
@@ -306,7 +308,7 @@ pub fn base_url(addr: &str, mgmt_port: u16) -> String {
 /// whose ML-DSA-87 pin a connect confirmed is called on that pin with this client's ML-DSA-87
 /// identity ([`crate::trust::mgmt_certs`]). A host with no pin has no certificate to be checked
 /// against, so no call goes out to it: it fails as not paired.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn agent(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
@@ -383,7 +385,7 @@ pub fn walk_pages_with_seq<T: serde::de::DeserializeOwned, E>(
 }
 
 /// How long the stream port gets to answer a management connection before HTTPS is asked.
-#[cfg(desktop)]
+#[cfg(fetch)]
 const TUNNEL_WAIT: Duration = Duration::from_secs(3);
 
 /// A management answer: its status and body.
@@ -406,7 +408,7 @@ impl Reply {
 /// A paired host's management API as this device: over the stream port's tunnel when
 /// `stream_port` is known (non-zero), which needs no TCP connection to `mgmt_port`, else over
 /// HTTPS on `mgmt_port`.
-#[cfg(desktop)]
+#[cfg(fetch)]
 #[derive(Clone)]
 pub struct HostApi {
     pub addr: String,
@@ -416,7 +418,7 @@ pub struct HostApi {
     pub pin: Option<[u8; 32]>,
 }
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 impl HostApi {
     pub fn new(
         addr: &str,
@@ -523,7 +525,7 @@ impl HostApi {
             .build();
         let mut resp = https.run(req).map_err(classify)?;
         let status = resp.status().as_u16();
-        let body = pf_update_check::feed::read_capped(&mut resp, ART_MAX_BYTES)
+        let body = pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
             .map_err(|e| LibraryError::Unreachable(format!("read body: {e}")))?;
         Ok(Reply { status, body })
     }
@@ -606,7 +608,7 @@ pub fn fetch_catalog_with_seq(
 
 /// [`fetch_catalog`] over [`HostApi`]'s lanes. 401/403 → [`LibraryError::NotPaired`]; pin
 /// failure → [`LibraryError::PinMismatch`].
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_games<'p>(
     addr: &str,
     mgmt_port: u16,
@@ -620,7 +622,7 @@ pub fn fetch_games<'p>(
         .map(|(games, profile, _)| (games, profile))
 }
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 impl HostApi {
     /// [`fetch_games`] with where a library watch starts ([`fetch_catalog_with_seq`]).
     pub fn fetch_games_with_seq<'p>(
@@ -1055,7 +1057,7 @@ impl InstallOutcome {
 }
 
 /// Ask the host to start, resume, pause or remove a title's download. Blocking.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn change_install(
     addr: &str,
     mgmt_port: u16,
@@ -1168,7 +1170,7 @@ impl GameEnd {
 
 /// `POST /api/v1/game/end` for one title, live session included. The host ends
 /// it only if this device launched it. Blocking.
-#[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+#[cfg(fetch)]
 pub fn end_game(
     addr: &str,
     mgmt_port: u16,
@@ -1192,7 +1194,7 @@ pub fn end_game(
 
 /// `/status` slice the shelf needs. Other operator fields stay undecoded so a
 /// schema change there cannot break the library screen.
-#[cfg(desktop)]
+#[cfg(fetch)]
 #[derive(Deserialize, Default)]
 pub struct HostStatus {
     #[serde(default)]
@@ -1208,7 +1210,7 @@ pub struct HostStatus {
 
 /// `GET {path}` on the host's mgmt API, decoded. Any miss (unreachable, an older host
 /// without the route, an unknown shape) is `T::default()`, never an error.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub(crate) fn get_json<T: serde::de::DeserializeOwned + Default>(
     addr: &str,
     mgmt_port: u16,
@@ -1230,7 +1232,7 @@ pub(crate) fn get_json<T: serde::de::DeserializeOwned + Default>(
 /// `GET /api/v1/status` `games[]`. Best-effort: older host, unreachable, or
 /// unknown shape → empty list, never an error. A missing Resume badge is
 /// cheaper than failing the library screen.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_running(
     addr: &str,
     mgmt_port: u16,
@@ -1242,7 +1244,7 @@ pub fn fetch_running(
 }
 
 /// `GET /api/v1/status`. Best-effort, as [`fetch_running`].
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_status(
     addr: &str,
     mgmt_port: u16,
@@ -1474,21 +1476,21 @@ pub fn watch_shelf(
 /// A process-wide list per host fingerprint, so every tile, shelf and menu reading it
 /// agrees. [`FpCache::refresh`] fetches on a worker at most once a `ttl`, stamping the
 /// entry before the request so a hung host cannot spawn a worker per tick.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub(crate) struct FpCache<T> {
     map: std::sync::OnceLock<Mutex<FpEntries<T>>>,
     ttl: Duration,
     thread: &'static str,
 }
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 type FpEntries<T> = std::collections::HashMap<String, (Instant, Vec<T>)>;
 
 /// A best-effort mgmt GET: address, mgmt port, stream port, identity, pin.
-#[cfg(desktop)]
+#[cfg(fetch)]
 type FpFetch<T> = fn(&str, u16, u16, &(String, String), Option<[u8; 32]>) -> Vec<T>;
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 impl<T: Clone + Send + 'static> FpCache<T> {
     pub(crate) const fn new(ttl: Duration, thread: &'static str) -> Self {
         FpCache {
@@ -1568,10 +1570,10 @@ impl<T: Clone + Send + 'static> FpCache<T> {
 /// 20 s. What a host has up changes minute to minute, unlike the grants
 /// [`crate::host_actions::TTL`] governs — but a home carousel ticks far faster
 /// than that, so this is the rate limit, not the display cadence.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub const RUNNING_TTL: Duration = Duration::from_secs(20);
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 static RUNNING: FpCache<RunningGame> = FpCache::new(RUNNING_TTL, "punktfunk-nowplaying");
 
 /// The title to name on a host tile: what this host last said it has up.
@@ -1579,7 +1581,7 @@ static RUNNING: FpCache<RunningGame> = FpCache::new(RUNNING_TTL, "punktfunk-nowp
 /// Empty until [`refresh_running`] answers, for a host running nothing, and for
 /// one whose entry carries no title — a shell renders the empty string as "no
 /// line", which is also the right answer for a host too old to be asked.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn now_playing(fp_hex: &str) -> String {
     RUNNING
         .get(fp_hex)
@@ -1591,7 +1593,7 @@ pub fn now_playing(fp_hex: &str) -> String {
 
 /// Ask the host what it has up unless [`RUNNING_TTL`] says the last answer still
 /// stands. Idempotent; call it on whatever tick a shell already refreshes host rows on.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn refresh_running(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &str) {
     let ports = (mgmt_port, stream_port);
     RUNNING.refresh(addr, ports, fp_hex, fetch_running, RunningGame::is_up);
@@ -1600,7 +1602,7 @@ pub fn refresh_running(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &st
 /// Keep each paired host that `online` says answers warm: its own actions, its screens and
 /// what it has up, asked at the port `mgmt_port` names, so a menu, a page or a status is built
 /// from a settled answer. Every cache is TTL-gated and fetches on a worker.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn refresh_host_state(
     hosts: &[crate::trust::KnownHost],
     online: impl Fn(&crate::trust::KnownHost) -> bool,
@@ -1615,7 +1617,7 @@ pub fn refresh_host_state(
 }
 
 /// What this host last said it has up, from the [`refresh_running`] cache.
-#[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+#[cfg(fetch)]
 pub fn running(fp_hex: &str) -> Vec<RunningGame> {
     RUNNING.get(fp_hex)
 }
@@ -1623,7 +1625,7 @@ pub fn running(fp_hex: &str) -> Vec<RunningGame> {
 /// Drop what this host said — the caller just ended a session on it, so the
 /// answer is about to change and the next tick must ask rather than wait out
 /// [`RUNNING_TTL`].
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn invalidate_running(fp_hex: &str) {
     RUNNING.invalidate(fp_hex);
 }
@@ -1631,13 +1633,13 @@ pub fn invalidate_running(fp_hex: &str) {
 /// 16 MiB. Steam heroes are a few MB; larger is not an image for the decoder.
 /// [`crate::art_cache`] holds the same ceiling, so disk never serves what the
 /// network would have refused.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub(crate) const ART_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Host-origin URLs (under [`HostApi::base`]) go over `api` with the pinned mTLS agent; the art
 /// proxy requires the paired cert. Any other origin (custom-entry CDN) uses ureq's default
 /// agent: webpki trust, no client cert.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u8>, LibraryError> {
     let base = api.base();
     if let Some(path) = url.strip_prefix(&base).filter(|p| p.starts_with('/')) {
@@ -1653,7 +1655,7 @@ pub fn fetch_art(api: &HostApi, pinned: &ureq::Agent, url: &str) -> Result<Vec<u
         .call()
         .map_err(classify)?;
     // ureq 3 reads at most 10 MiB by default; `ART_MAX_BYTES` is this call's ceiling.
-    pf_update_check::feed::read_capped(&mut resp, ART_MAX_BYTES)
+    pf_update_check::body::read_capped(&mut resp, ART_MAX_BYTES)
         .map_err(|e| LibraryError::Unreachable(format!("read image: {e}")))
 }
 
@@ -1849,7 +1851,7 @@ impl<H> Drop for ArtPool<H> {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub(crate) fn classify(e: ureq::Error) -> LibraryError {
     // `PinVerify`'s fingerprint-mismatch error, and only that: a broader cert arm would also
     // catch unrelated TLS failures. The pinned connector hands it back inside an io error.
@@ -1914,7 +1916,7 @@ mod tests {
 
     /// A host with no pin has no certificate to be checked against: no call goes out, and the
     /// caller reads it as not paired, whatever the identity holds.
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     #[test]
     fn a_management_call_needs_the_hosts_pin() {
         let identity = (String::new(), String::new());
@@ -1926,7 +1928,7 @@ mod tests {
 
     /// A changed host certificate is a pin mismatch however ureq wraps it, never a host that
     /// could not be reached.
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     #[test]
     fn a_failed_pin_is_a_pin_mismatch() {
         let pin = || {
@@ -2244,7 +2246,7 @@ mod tests {
         assert_eq!(human_bytes(512_000), "512 kB");
     }
 
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     #[test]
     fn status_downloads_decode_beside_the_games_and_an_older_host_sends_none() {
         let json = r#"{"games":[{"app_id":"custom:a","state":"launching"}],
@@ -2553,7 +2555,7 @@ mod tests {
         );
     }
 
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     #[test]
     fn running_games_decode_and_untracked_counts_as_up() {
         // Host `/status` shape: extra operator fields present; typed command omits `app_id`.

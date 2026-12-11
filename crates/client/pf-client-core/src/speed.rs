@@ -21,7 +21,8 @@ pub use punktfunk_core::client::health::{
 };
 
 /// Connect to `addr`:`port`, measure, and return the report. Blocking — call it on a
-/// worker thread.
+/// worker thread. `video_codecs` is the `CODEC_*` set this device decodes; a desktop passes
+/// `video::decodable_codecs()`, the answer that needs no decode device, as nothing presents.
 ///
 /// The connect is deliberately minimal: 720p60, no launch, host-default bitrate. Nothing
 /// here presents a frame, and asking a host to spin up a 4K encode for a two-second
@@ -31,8 +32,9 @@ pub fn run_speed_probe(
     port: u16,
     fp_hex: Option<&str>,
     identity: (String, String),
+    video_codecs: u8,
 ) -> Result<SpeedReport, String> {
-    run_speed_probe_with(addr, port, fp_hex, identity, |_| {})
+    run_speed_probe_with(addr, port, fp_hex, identity, video_codecs, |_| {})
 }
 
 /// [`run_speed_probe`], reporting the round's live throughput (kbps) at every poll, for
@@ -42,33 +44,36 @@ pub fn run_speed_probe_with(
     port: u16,
     fp_hex: Option<&str>,
     identity: (String, String),
+    video_codecs: u8,
     progress: impl FnMut(u32),
 ) -> Result<SpeedReport, String> {
-    let c = connect_for_probe(addr, port, fp_hex, identity, false)?;
+    let c = connect_for_probe(addr, port, fp_hex, identity, video_codecs, false)?;
     health::speed_test(&c, progress).map_err(speed_error)
 }
 
 /// The whole network check ([`punktfunk_core::client::health::health_check`]) over a
-/// diagnostic session: probes only.
+/// diagnostic session: probes only. `video_codecs` as [`run_speed_probe`] takes it.
 pub fn run_network_check_with(
     addr: &str,
     port: u16,
     fp_hex: Option<&str>,
     identity: (String, String),
+    video_codecs: u8,
     progress: impl FnMut(u32),
 ) -> Result<health::HealthReport, String> {
-    let c = connect_for_probe(addr, port, fp_hex, identity, true)?;
+    let c = connect_for_probe(addr, port, fp_hex, identity, video_codecs, true)?;
     health::health_check(&c, progress).map_err(speed_error)
 }
 
 /// The decode-less connect both measurements share: 720p60, no launch, host-default
 /// bitrate — Automatic, which is what arms the bring-up ramp. Nothing presents, so every
-/// other Hello field stays default too.
+/// other Hello field but the caller's `video_codecs` stays default too.
 fn connect_for_probe(
     addr: &str,
     port: u16,
     fp_hex: Option<&str>,
     identity: (String, String),
+    video_codecs: u8,
     probe_only: bool,
 ) -> Result<NativeClient, String> {
     // Pin the saved/advertised fingerprint when we have one; a manual host measures over TOFU.
@@ -82,9 +87,7 @@ fn connect_for_probe(
     let pq = pin.map(|name| crate::trust::pq_trust(&name)).transpose();
     pq.and_then(|pq| {
         NativeClient::connect(ConnectParams {
-            // The DEVICE-FREE answer, not `decodable_codecs_for`: this connect creates no
-            // presenter and has no `VulkanDecodeDevice` to gate AV1 on, and it decodes nothing.
-            video_codecs: crate::video::decodable_codecs(),
+            video_codecs,
             // Same label a real session sends — a speed test against a host that doesn't know us
             // yet should knock under this device's name, not a fingerprint placeholder.
             name: Some(punktfunk_core::client::device_name()),

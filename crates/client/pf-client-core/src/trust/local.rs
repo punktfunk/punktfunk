@@ -8,7 +8,7 @@
 
 use punktfunk_core::client::NativeClient;
 use std::collections::BTreeMap;
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::net::UdpSocket;
@@ -98,13 +98,13 @@ fn nobody_listens(port: u16) -> bool {
 
 /// Forgets each miss no host in `listed` is pinned as, so misses never outnumber the hosts a
 /// front-end lists. A hit stays: only a host on this machine makes one.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub(super) fn forget_unlisted_misses<'a>(listed: impl IntoIterator<Item = &'a str>) {
     keep_listed_misses(&mut asked_map(), listed);
 }
 
 /// [`forget_unlisted_misses`] on `asked`.
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 fn keep_listed_misses<'a>(
     asked: &mut BTreeMap<String, bool>,
     listed: impl IntoIterator<Item = &'a str>,

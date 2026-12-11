@@ -185,7 +185,7 @@ impl HostTarget {
     }
 
     /// This host's management API as `identity`.
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     pub fn api(&self, identity: &(String, String)) -> crate::library::HostApi {
         crate::library::HostApi::new(
             &self.addr,

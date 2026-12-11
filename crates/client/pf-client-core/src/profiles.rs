@@ -416,7 +416,7 @@ pub fn wake_failed(display_name: &str, e: &crate::library::LibraryError) -> Stri
 }
 
 /// `GET /api/v1/profiles/enumerate`. `Ok(None)` when the box has no profiles (404).
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_enumerate(
     addr: &str,
     mgmt_port: u16,
@@ -451,7 +451,7 @@ pub fn fetch_avatar(api: &crate::library::HostApi, path: &str) -> Option<Vec<u8>
 
 /// `POST /api/v1/profiles/{id}/wake`: starts a stopped seat and answers with its row, which
 /// says `starting` until the seat is up. A refusal is `Http(403)` ([`wake_answer`]).
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn wake(
     addr: &str,
     mgmt_port: u16,
@@ -515,7 +515,7 @@ impl UnlockChallenge {
 
 /// `POST /api/v1/profiles/{id}/unlock-challenge` on the device lane: a challenge for this
 /// device's unlock key. `api` must carry the box's pin, since the proof names it.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn unlock_challenge(
     api: &crate::library::HostApi,
     id: &str,
@@ -534,7 +534,7 @@ pub fn unlock_challenge(
 
 /// [`Reply::ok`](crate::library::Reply::ok) for a wake. The cert lane answers an unpaired
 /// device 401, so a 403 is the host refusing this device the profile's seat, not "pair first".
-#[cfg(desktop)]
+#[cfg(fetch)]
 fn wake_answer(reply: crate::library::Reply) -> Result<Vec<u8>, crate::library::LibraryError> {
     match reply.status {
         403 => Err(crate::library::LibraryError::Http(403)),
@@ -544,7 +544,7 @@ fn wake_answer(reply: crate::library::Reply) -> Result<Vec<u8>, crate::library::
 
 /// [`fetch_enumerate`] cut off at `budget`; blocks the calling thread. `None`: the read failed
 /// or came late. A late read finishes on its own thread into nothing.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_within(
     addr: &str,
     mgmt_port: u16,
@@ -585,7 +585,7 @@ pub fn fetch_within(
 /// `each` returns `false`, when `stop` is set after a sleep, or after an `Err`: the line that
 /// ends the wait (the wake failed, or the host no longer lists the profile). A failed read
 /// waits for the next.
-#[cfg(desktop)]
+#[cfg(fetch)]
 #[allow(clippy::too_many_arguments)]
 pub fn watch_seat(
     addr: &str,
@@ -636,7 +636,7 @@ pub fn watch_seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     use std::sync::atomic::AtomicBool;
 
     #[test]
@@ -726,7 +726,7 @@ mod tests {
             wake_failed("Kid", &LibraryError::Http(500)),
             "Couldn't get Kid's desktop ready \u{2014} the host refused the request (500)"
         );
-        #[cfg(desktop)]
+        #[cfg(fetch)]
         {
             let answer = |status| {
                 wake_answer(crate::library::Reply {
@@ -870,7 +870,7 @@ mod tests {
         );
     }
 
-    #[cfg(desktop)]
+    #[cfg(fetch)]
     #[test]
     fn a_seat_watch_hands_on_the_first_row_or_the_wake_failure() {
         let row = |state: &str| -> ListedProfile {
@@ -1007,7 +1007,7 @@ mod tests {
                 "{case}: the saved pick stays"
             );
         }
-        #[cfg(desktop)]
+        #[cfg(fetch)]
         {
             let bad = (String::new(), String::new());
             let failed = fetch_within("127.0.0.1", 1, 0, &bad, None, ASK_BUDGET);

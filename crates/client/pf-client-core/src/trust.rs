@@ -18,7 +18,7 @@ mod hosts;
 // the QUIC layer in a browser, so quinn never builds for that target.
 #[cfg(not(target_family = "wasm"))]
 mod identity;
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub mod local;
 mod messages;
 #[cfg(not(target_family = "wasm"))]
@@ -45,7 +45,7 @@ pub use identity::{
 pub use messages::{
     access_error_message, connect_reject_message, pair_error_message, reject_message,
 };
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub use probe::sweep;
 #[cfg(not(target_family = "wasm"))]
 pub use probe::{

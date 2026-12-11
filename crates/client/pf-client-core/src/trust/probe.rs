@@ -6,7 +6,7 @@ use crate::connect::CardKey;
 use crate::host_list::{same_host, Adverts};
 use anyhow::Result;
 use punktfunk_core::client::NativeClient;
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 use punktfunk_core::discovery::DiscoveredHost;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,7 +23,7 @@ pub const ADD_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const PROBE_POOL: usize = 32;
 /// Most unsaved adverts one sweep asks, the first in key order, so they fit one round of the
 /// pool. A LAN holds a handful; a peer that announces hundreds gets this many asks, not one each.
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 const UNSAVED_ASKS: usize = PROBE_POOL;
 
 /// Who answered a sweep as themselves, by [`CardKey`]. A front-end draws [`sweep`]'s.
@@ -52,7 +52,7 @@ impl Presence {
 /// asked where they advertise, as the pin they advertise: an advert outlives a host that went to
 /// sleep, so it is never presence alone. The loopback misses of hosts no longer listed are
 /// forgotten, then [`sweep_asks`]'s loopback list is asked whether it is this device's own host.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
     let (saved, fresh, here) = sweep_asks(known, adverts);
     let timeout = PROBE_TIMEOUT;
@@ -80,7 +80,7 @@ pub fn sweep(known: &KnownHosts, adverts: &Adverts) -> Presence {
 /// matches, in key order, so the same ones are asked from sweep to sweep. At loopback, each
 /// `(port, fingerprint)` of those hosts and adverts, plus the one advert each saved host goes by,
 /// so copies of a saved host's advert add no looks.
-#[cfg(any(desktop, test))]
+#[cfg(any(fetch, test))]
 fn sweep_asks<'a>(
     known: &KnownHosts,
     adverts: &'a Adverts,
