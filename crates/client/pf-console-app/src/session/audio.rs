@@ -308,37 +308,43 @@ mod tests {
         }
     }
 
-    fn packet(encoder: &mut opus::Encoder) -> Vec<u8> {
-        let frame = vec![0.25f32; SAMPLES_PER_FRAME * 2];
-        let mut out = [0u8; 1500];
-        let n = encoder.encode_float(&frame, &mut out).unwrap();
-        out[..n].to_vec()
+    /// A stereo stage on a sink, and the encoder its packets come from.
+    struct Wire {
+        stage: AudioStage,
+        encoder: opus::Encoder,
+    }
+
+    impl Wire {
+        fn on(sink: Arc<dyn AudioSink>) -> Self {
+            let stage = AudioStage::new(sink, 2, AudioLayout::Standard.wire()).unwrap();
+            let (channels, application) = (opus::Channels::Stereo, opus::Application::LowDelay);
+            let encoder = opus::Encoder::new(SAMPLE_RATE, channels, application).unwrap();
+            Self { stage, encoder }
+        }
+
+        /// Plays packet `seq` of one frame of sound, stamped `pts_ns`, arriving at `now`.
+        fn play(&mut self, seq: u32, pts_ns: u64, now: Instant) {
+            let frame = vec![0.25f32; SAMPLES_PER_FRAME * 2];
+            let mut out = [0u8; 1500];
+            let n = self.encoder.encode_float(&frame, &mut out).unwrap();
+            self.stage.play(seq, pts_ns, &out[..n], now).unwrap();
+        }
     }
 
     /// A lost packet comes out as one concealed frame ahead of the next, stamped 5 ms earlier.
     #[test]
     fn a_gap_is_concealed_before_the_next_packet() {
         let sink = recorder(None);
-        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
-        let mut encoder = opus::Encoder::new(
-            SAMPLE_RATE,
-            opus::Channels::Stereo,
-            opus::Application::LowDelay,
-        )
-        .unwrap();
+        let mut wire = Wire::on(sink.clone());
         let now = Instant::now();
-        stage
-            .play(0, 100_000_000, &packet(&mut encoder), now)
-            .unwrap();
-        stage
-            .play(2, 110_000_000, &packet(&mut encoder), now)
-            .unwrap();
+        wire.play(0, 100_000_000, now);
+        wire.play(2, 110_000_000, now);
         let fed = sink.0.lock().unwrap().clone();
         assert_eq!(fed[0], (SAMPLES_PER_FRAME * 2, Some(100_000_000)));
         assert_eq!(fed[1], (SAMPLES_PER_FRAME * 2 * 2, Some(105_000_000)));
-        assert!(stage.take_level().peak_db > FLOOR_DB);
+        assert!(wire.stage.take_level().peak_db > FLOOR_DB);
         assert_eq!(
-            stage.take_level().peak_db,
+            wire.stage.take_level().peak_db,
             FLOOR_DB,
             "the window starts over"
         );
@@ -349,44 +355,32 @@ mod tests {
     #[test]
     fn a_quiet_wire_is_concealed_while_it_lasts_and_not_again_after() {
         let sink = recorder(Some(0));
-        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
-        let mut encoder = opus::Encoder::new(
-            SAMPLE_RATE,
-            opus::Channels::Stereo,
-            opus::Application::LowDelay,
-        )
-        .unwrap();
+        let mut wire = Wire::on(sink.clone());
         let t0 = Instant::now();
         let at = |ms| t0 + std::time::Duration::from_millis(ms);
         let frame = SAMPLES_PER_FRAME * 2;
-        stage.quiet(at(50)).unwrap();
+        wire.stage.quiet(at(50)).unwrap();
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "nothing to conceal from yet"
         );
-        stage
-            .play(0, 100_000_000, &packet(&mut encoder), t0)
-            .unwrap();
-        stage.quiet(at(5)).unwrap();
+        wire.play(0, 100_000_000, t0);
+        wire.stage.quiet(at(5)).unwrap();
         assert_eq!(
             sink.0.lock().unwrap().len(),
             1,
             "one frame of quiet is ordinary jitter"
         );
-        stage.quiet(at(10)).unwrap();
-        stage.quiet(at(15)).unwrap();
+        wire.stage.quiet(at(10)).unwrap();
+        wire.stage.quiet(at(15)).unwrap();
         assert_eq!(sink.0.lock().unwrap()[1..], [(frame, None), (frame, None)]);
         // Seq 1 to 3 were lost; two of them are already in the ring.
-        stage
-            .play(4, 120_000_000, &packet(&mut encoder), at(20))
-            .unwrap();
+        wire.play(4, 120_000_000, at(20));
         assert_eq!(sink.0.lock().unwrap()[3], (frame * 2, Some(115_000_000)));
         // A packet that ends the quiet with no gap conceals nothing more.
-        stage.quiet(at(30)).unwrap();
-        stage.quiet(at(35)).unwrap();
-        stage
-            .play(5, 125_000_000, &packet(&mut encoder), at(36))
-            .unwrap();
+        wire.stage.quiet(at(30)).unwrap();
+        wire.stage.quiet(at(35)).unwrap();
+        wire.play(5, 125_000_000, at(36));
         assert_eq!(sink.0.lock().unwrap()[6], (frame, Some(125_000_000)));
     }
 
@@ -395,36 +389,22 @@ mod tests {
     #[test]
     fn packets_for_concealed_frames_are_reported_late() {
         let sink = recorder(Some(0));
-        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
-        let mut encoder = opus::Encoder::new(
-            SAMPLE_RATE,
-            opus::Channels::Stereo,
-            opus::Application::LowDelay,
-        )
-        .unwrap();
+        let mut wire = Wire::on(sink.clone());
         let t0 = Instant::now();
         let at = |ms| t0 + std::time::Duration::from_millis(ms);
         let late = || sink.2.load(Ordering::Relaxed);
-        stage
-            .play(0, 100_000_000, &packet(&mut encoder), t0)
-            .unwrap();
-        stage.quiet(at(10)).unwrap();
-        stage.quiet(at(15)).unwrap();
+        wire.play(0, 100_000_000, t0);
+        wire.stage.quiet(at(10)).unwrap();
+        wire.stage.quiet(at(15)).unwrap();
         // Seq 1 and 2 never came: the two concealed frames stood in for them.
-        stage
-            .play(3, 115_000_000, &packet(&mut encoder), at(20))
-            .unwrap();
+        wire.play(3, 115_000_000, at(20));
         assert_eq!(late(), 0);
-        stage.quiet(at(30)).unwrap();
-        stage.quiet(at(35)).unwrap();
+        wire.stage.quiet(at(30)).unwrap();
+        wire.stage.quiet(at(35)).unwrap();
         // Seq 4 was only held back: both concealed frames were for audio that came.
-        stage
-            .play(4, 120_000_000, &packet(&mut encoder), at(36))
-            .unwrap();
+        wire.play(4, 120_000_000, at(36));
         assert_eq!(late(), 1);
-        stage
-            .play(5, 125_000_000, &packet(&mut encoder), at(36))
-            .unwrap();
+        wire.play(5, 125_000_000, at(36));
         assert_eq!(late(), 1, "the packets behind it are in time");
     }
 
@@ -432,19 +412,11 @@ mod tests {
     #[test]
     fn a_deep_ring_is_not_concealed_for() {
         let sink = recorder(Some(40));
-        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
-        let mut encoder = opus::Encoder::new(
-            SAMPLE_RATE,
-            opus::Channels::Stereo,
-            opus::Application::LowDelay,
-        )
-        .unwrap();
+        let mut wire = Wire::on(sink.clone());
         let t0 = Instant::now();
-        stage
-            .play(0, 100_000_000, &packet(&mut encoder), t0)
-            .unwrap();
+        wire.play(0, 100_000_000, t0);
         for ms in (10..200).step_by(5) {
-            stage
+            wire.stage
                 .quiet(t0 + std::time::Duration::from_millis(ms))
                 .unwrap();
         }
@@ -456,22 +428,12 @@ mod tests {
     #[test]
     fn a_muted_session_plays_silence() {
         let sink = Arc::new(Silence(Mutex::new(Vec::new())));
-        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
-        let mut encoder = opus::Encoder::new(
-            SAMPLE_RATE,
-            opus::Channels::Stereo,
-            opus::Application::LowDelay,
-        )
-        .unwrap();
+        let mut wire = Wire::on(sink.clone());
         let t0 = Instant::now();
-        AudioFeed::set_muted(&mut stage, true);
-        stage
-            .play(0, 100_000_000, &packet(&mut encoder), t0)
-            .unwrap();
-        stage
-            .play(2, 110_000_000, &packet(&mut encoder), t0)
-            .unwrap();
-        stage
+        AudioFeed::set_muted(&mut wire.stage, true);
+        wire.play(0, 100_000_000, t0);
+        wire.play(2, 110_000_000, t0);
+        wire.stage
             .quiet(t0 + std::time::Duration::from_millis(20))
             .unwrap();
         assert_eq!(
@@ -480,7 +442,7 @@ mod tests {
             "every buffer silent"
         );
         assert!(
-            stage.take_level().peak_db > FLOOR_DB,
+            wire.stage.take_level().peak_db > FLOOR_DB,
             "the host's level still reads"
         );
     }
