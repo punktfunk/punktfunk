@@ -272,10 +272,11 @@ pub(crate) fn heads_to_darken(
 }
 
 /// The heads of `asleep` to put back to sleep after a stream: the ones listed and enabled
-/// again. `None` while a managed output is listed: a stream still has the desk, and its
-/// screens stay as they are.
+/// again. `None` while a managed output is enabled: a stream still has the desk, and its
+/// screens stay as they are. A managed output that is turned off is a parked one, which mango
+/// keeps listed, and holds no desk.
 pub(crate) fn heads_to_sleep(asleep: &[String], listed: &[PhysicalMonitor]) -> Option<Vec<String>> {
-    if listed.iter().any(|m| m.managed) {
+    if listed.iter().any(|m| m.managed && m.enabled) {
         return None;
     }
     let back = |name: &&String| listed.iter().any(|m| m.connector == **name && m.enabled);
@@ -567,7 +568,7 @@ mod tests {
     }
 
     /// A head asleep before the stream is slept again once it is enabled, and never while a
-    /// managed output is listed.
+    /// managed output is enabled. A parked managed output does not hold the desk.
     #[test]
     fn only_a_head_that_is_back_on_a_free_desk_is_put_to_sleep() {
         let asleep = ["DP-1".to_string(), "DP-3".to_string(), "DP-9".to_string()];
@@ -577,7 +578,15 @@ mod tests {
         assert_eq!(heads_to_sleep(&asleep, &desk), Some(vec!["DP-1".into()]));
         let mut sibling = mon("PF-1-2");
         sibling.managed = true;
-        assert_eq!(heads_to_sleep(&asleep, &[mon("DP-1"), sibling]), None);
+        assert_eq!(
+            heads_to_sleep(&asleep, &[mon("DP-1"), sibling.clone()]),
+            None
+        );
+        sibling.enabled = false;
+        assert_eq!(
+            heads_to_sleep(&asleep, &[mon("DP-1"), sibling]),
+            Some(vec!["DP-1".into()])
+        );
         assert_eq!(heads_to_sleep(&[], &desk), Some(Vec::new()));
     }
 
