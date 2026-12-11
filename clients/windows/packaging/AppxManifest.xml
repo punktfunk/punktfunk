@@ -2,10 +2,11 @@
 <!--
   MSIX package manifest for the punktfunk Windows client (WinUI 3 via windows-reactor).
 
-  This is a TEMPLATE: packaging/pack-msix.ps1 substitutes {VERSION} (4-part numeric, e.g.
-  0.2.137.0) and {PUBLISHER} (must EXACTLY equal the signing cert's subject DN — the default is
-  the verified subject of the Azure `unom-io` certificate profile; the self-signed fallback mints
-  a throwaway cert with that same subject so canary and release share a package identity).
+  This is a TEMPLATE: packaging/pack-msix.ps1 substitutes {NAME}, {PUBLISHER},
+  {PUBLISHER_DISPLAY_NAME}, {VERSION} (4-part numeric, e.g. 0.2.137.0) and {ARCH}. The direct
+  download is io.unom.punktfunk / unom, and its {PUBLISHER} must EXACTLY equal the signing cert's
+  subject DN: the verified subject of the Azure `unom-io` certificate profile. The Microsoft Store
+  package takes all three identity values from Partner Center instead, and the Store signs it.
 
   Package identity is Name + Publisher, so changing {PUBLISHER} makes this a DIFFERENT package:
   installs of the older publisher cannot be upgraded in place and must be uninstalled first. That
@@ -29,14 +30,14 @@
   IgnorableNamespaces="uap uap5 rescap desktop2">
 
   <Identity
-    Name="io.unom.punktfunk"
+    Name="{NAME}"
     Publisher="{PUBLISHER}"
     Version="{VERSION}"
     ProcessorArchitecture="{ARCH}" />
 
   <Properties>
     <DisplayName>Punktfunk</DisplayName>
-    <PublisherDisplayName>unom</PublisherDisplayName>
+    <PublisherDisplayName>{PUBLISHER_DISPLAY_NAME}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

@@ -57,7 +57,12 @@ param(
     [string]$AzureProfile = $env:AZURE_CODESIGNING_PROFILE,             # certificate profile name
     [string]$AzureDlib = $env:AZURE_CODESIGNING_DLIB,                   # path to Azure.CodeSigning.Dlib.dll
     # 'auto' (default) = required iff this is a v* tag build; 'true'/'false' to force. See below.
-    [ValidateSet('auto', 'true', 'false')][string]$RequireSignedCert = 'auto'
+    [ValidateSet('auto', 'true', 'false')][string]$RequireSignedCert = 'auto',
+    # The Microsoft Store identity, as Partner Center's Product identity page lists it. All three set
+    # packs a second, unsigned package for upload; the Store signs it on publish.
+    [string]$StoreName = $env:MSSTORE_IDENTITY_NAME,
+    [string]$StorePublisher = $env:MSSTORE_PUBLISHER,
+    [string]$StorePublisherDisplayName = $env:MSSTORE_PUBLISHER_DISPLAY_NAME
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -67,6 +72,10 @@ trap { Remove-SigningPfx; break }
 
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Version must be 4-part numeric (Major.Minor.Build.Revision); got '$Version'."
+}
+$storeSet = @(@($StoreName, $StorePublisher, $StorePublisherDisplayName) | Where-Object { $_ })
+if ($storeSet.Count -notin 0, 3) {
+    throw 'the Store package needs all three of MSSTORE_IDENTITY_NAME, MSSTORE_PUBLISHER and MSSTORE_PUBLISHER_DISPLAY_NAME'
 }
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -162,32 +171,37 @@ Copy-Item (Join-Path $assets '*') (Join-Path $layout 'Assets') -Force
 $font = Join-Path $layout 'Assets\lucide.ttf'
 if (-not (Test-Path $font)) { throw "missing Assets\lucide.ttf in the layout — the shell's icon font (see clients/windows/src/app/lucide.rs)" }
 
-# manifest with version + publisher + architecture substituted
-$manifest = (Get-Content -Raw $manifestTemplate).Replace('{VERSION}', $Version).Replace('{PUBLISHER}', $Publisher).Replace('{ARCH}', $Arch)
-# The ARM64 session is built --no-default-features, which drops its Skia console: no tile for it.
-if ($Arch -eq 'arm64') {
-    $manifest = [regex]::Replace($manifest, '(?s)\s*<!-- console:begin -->.*?<!-- console:end -->', '')
-    if ($manifest -match 'PunktfunkConsole') { throw 'the console entry survived the arm64 strip' }
-}
-Set-Content -Path (Join-Path $layout 'AppxManifest.xml') -Value $manifest -Encoding UTF8
+# Writes the manifest and its resources.pri into $dir for one package identity. Each value is
+# XML-escaped: a Partner Center display name may hold an ampersand.
+function Write-PackageIdentity([string]$dir, [string]$name, [string]$publisher, [string]$displayName, [string]$version) {
+    $x = [System.Security.SecurityElement]
+    $manifest = (Get-Content -Raw $manifestTemplate).Replace('{NAME}', $x::Escape($name)).Replace('{PUBLISHER}', $x::Escape($publisher))
+    $manifest = $manifest.Replace('{PUBLISHER_DISPLAY_NAME}', $x::Escape($displayName)).Replace('{VERSION}', $version).Replace('{ARCH}', $Arch)
+    # The ARM64 session is built --no-default-features, which drops its Skia console: no tile for it.
+    if ($Arch -eq 'arm64') {
+        $manifest = [regex]::Replace($manifest, '(?s)\s*<!-- console:begin -->.*?<!-- console:end -->', '')
+        if ($manifest -match 'PunktfunkConsole') { throw 'the console entry survived the arm64 strip' }
+    }
+    Set-Content -Path (Join-Path $dir 'AppxManifest.xml') -Value $manifest -Encoding UTF8
 
-# --- resource index (resources.pri) ---
-# The shell resolves the manifest's logo assets through MRT, so the qualified variants
-# (Square44x44Logo.targetsize-*_altform-unplated.png — the alpha-transparent taskbar icons) only
-# take effect if a pri indexes them; without one the taskbar falls back to plating the base
-# 44x44 onto a solid square (the white-cornered icon). makepri's default config indexes the
-# layout's asset files into resources.pri. Output lands outside the layout first, then moves
-# in.
-$makepri = Find-SdkTool 'makepri.exe'
-$priconfig = Join-Path $OutDir 'priconfig.xml'
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-& $makepri createconfig /cf $priconfig /dq en-US /o
-if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed ($LASTEXITCODE)" }
-$priOut = Join-Path $OutDir 'resources.pri'
-if (Test-Path $priOut) { Remove-Item $priOut -Force }
-& $makepri new /pr $layout /cf $priconfig /mn (Join-Path $layout 'AppxManifest.xml') /of $priOut /o
-if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
-Move-Item $priOut (Join-Path $layout 'resources.pri') -Force
+    # The shell resolves the manifest's logos through MRT, so the qualified variants
+    # (Square44x44Logo.targetsize-*_altform-unplated.png, the alpha-transparent taskbar icons) only
+    # take effect if a pri indexes them; without one the taskbar plates the base 44x44 onto a solid
+    # square. The pri's resource map is named for the identity Name, so each identity needs its own.
+    # Output lands outside $dir first, then moves in.
+    $makepri = Find-SdkTool 'makepri.exe'
+    $priconfig = Join-Path $OutDir 'priconfig.xml'
+    New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+    & $makepri createconfig /cf $priconfig /dq en-US /o
+    if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed ($LASTEXITCODE)" }
+    $priOut = Join-Path $OutDir 'resources.pri'
+    if (Test-Path $priOut) { Remove-Item $priOut -Force }
+    Remove-Item (Join-Path $dir 'resources.pri') -Force -ErrorAction SilentlyContinue
+    & $makepri new /pr $dir /cf $priconfig /mn (Join-Path $dir 'AppxManifest.xml') /of $priOut /o
+    if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
+    Move-Item $priOut (Join-Path $dir 'resources.pri') -Force
+}
+Write-PackageIdentity $layout 'io.unom.punktfunk' $Publisher 'unom' $Version
 
 Write-Host "layout assembled at $layout :"
 Get-ChildItem $layout -Recurse -File | ForEach-Object { "  $($_.FullName.Substring($layout.Length + 1))" }
@@ -239,6 +253,23 @@ if (-not $signerSubject) {
     Write-Host "verified signer subject matches manifest Publisher: $signerSubject"
 }
 
+# The Store package: the same signed files under the Partner Center identity, and no container
+# signature. The Store rejects a version whose first part is 0, so its major is ours plus one:
+# 0.49.0 ships as 1.49.0.0, 1.0.0 as 2.0.0.0. The fourth part stays 0, which the Store requires.
+$storeMsix = $null
+if ($storeSet.Count -eq 3) {
+    $v = $Version.Split('.')
+    $storeVersion = "$([int]$v[0] + 1).$($v[1]).$($v[2]).0"
+    $storeLayout = Join-Path $OutDir 'layout-store'
+    if (Test-Path $storeLayout) { Remove-Item -Recurse -Force $storeLayout }
+    Copy-Item $layout $storeLayout -Recurse
+    Write-PackageIdentity $storeLayout $StoreName $StorePublisher $StorePublisherDisplayName $storeVersion
+    $storeMsix = Join-Path $OutDir "punktfunk-client-windows_${Version}_${Arch}_store.msix"
+    & $makeappx pack /o /d $storeLayout /p $storeMsix
+    if ($LASTEXITCODE -ne 0) { throw "makeappx pack (Store) failed ($LASTEXITCODE)" }
+    Write-Host "==> Store MSIX (unsigned, version $storeVersion): $storeMsix"
+}
+
 Write-Host ""
 Write-Host "==> MSIX: $msix"
 if ($signing.Mode -eq 'azure') {
@@ -251,4 +282,5 @@ if ($signing.Mode -eq 'azure') {
 if ($env:GITHUB_ENV) {
     "MSIX_PATH=$msix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
     if ($signing.Mode -ne 'azure') { "MSIX_CER_PATH=$cerPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+    if ($storeMsix) { "MSIX_STORE_PATH=$storeMsix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
 }
