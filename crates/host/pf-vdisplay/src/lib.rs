@@ -795,6 +795,11 @@ mod portal_cast;
 #[path = "vdisplay/linux/hyprland.rs"]
 mod hyprland;
 
+/// The `PF-` names of the heads the host names itself.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/output_name.rs"]
+mod output_name;
+
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/niri/mod.rs"]
 mod niri;

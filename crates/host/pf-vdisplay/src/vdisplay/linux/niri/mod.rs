@@ -16,7 +16,7 @@ mod events;
 pub(crate) mod ipc;
 
 use super::{Mode, SessionCast, VirtualDisplay, VirtualOutput};
-use crate::hyprland::{head_name, is_managed_output};
+use crate::output_name::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
 use serde_json::json;

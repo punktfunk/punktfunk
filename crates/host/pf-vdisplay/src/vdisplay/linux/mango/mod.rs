@@ -6,7 +6,7 @@
 //! mango destroys headless outputs only all at once (`destroy_all_virtual_output`), which would
 //! take a user's own with ours. Teardown disables ours, the next `create` re-enables a disabled
 //! `PF-*` output before it makes another, and the last teardown destroys them all when no other
-//! headless output exists. Names are Hyprland's ([`crate::hyprland::head_name`]).
+//! headless output exists. Names are the host's own ([`crate::output_name::head_name`]).
 //! mango places the outputs itself, in a row: it ignores a place that does not change, so the
 //! registry cannot hold one output still while it moves another.
 //! The desk around the output (tags, `exclusive`, the darken, windows) is [`desktop`].
@@ -14,8 +14,8 @@
 pub(crate) mod desktop;
 
 use super::{Mode, VirtualDisplay, VirtualOutput};
-use crate::hyprland::{is_managed_output, next_output_name};
 use crate::output_mgmt::{self, HeadState, Set};
+use crate::output_name::{is_managed_output, next_output_name};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;

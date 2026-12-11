@@ -345,7 +345,7 @@ pub fn launch_into_gamescope_session(cmd: &str, seat: Option<&str>) -> Result<st
 #[cfg(target_os = "linux")]
 pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
     match compositor {
-        Compositor::Hyprland if hyprland::is_managed_output(name) => {
+        Compositor::Hyprland if output_name::is_managed_output(name) => {
             hyprland::focus_output(name);
             true
         }
@@ -353,16 +353,16 @@ pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
             wlroots::focus_output(name);
             true
         }
-        // niri mints its outputs from Hyprland's counter.
-        Compositor::Niri if hyprland::is_managed_output(name) => {
+        // niri names its outputs as Hyprland does ([`output_name`]).
+        Compositor::Niri if output_name::is_managed_output(name) => {
             niri::focus_output(name);
             true
         }
-        Compositor::Umbriel if hyprland::is_managed_output(name) => {
+        Compositor::Umbriel if output_name::is_managed_output(name) => {
             umbriel::focus_output(name);
             true
         }
-        Compositor::Mango if hyprland::is_managed_output(name) => {
+        Compositor::Mango if output_name::is_managed_output(name) => {
             mango::focus_output(name);
             true
         }
@@ -559,20 +559,20 @@ pub fn claim_workspace(
     want: Option<i64>,
 ) -> Option<WorkspaceClaim> {
     let placed = match compositor {
-        Compositor::Hyprland if hyprland::is_managed_output(name) => {
+        Compositor::Hyprland if output_name::is_managed_output(name) => {
             hyprland::claim_workspace(name, want)
         }
         Compositor::Wlroots if wlroots::is_managed_output(name) => {
             wlroots::claim_workspace(name, want)
         }
-        Compositor::Niri if hyprland::is_managed_output(name) => {
+        Compositor::Niri if output_name::is_managed_output(name) => {
             niri::desktop::claim_workspace(name, want)
         }
-        Compositor::Umbriel if hyprland::is_managed_output(name) => {
+        Compositor::Umbriel if output_name::is_managed_output(name) => {
             umbriel::desktop::claim_workspace(name, want)
         }
         // mango's tags: a launch's own tag on the streamed output.
-        Compositor::Mango if hyprland::is_managed_output(name) => {
+        Compositor::Mango if output_name::is_managed_output(name) => {
             mango::desktop::claim_workspace(name, want)
         }
         // No `_` arm: a new backend must decide here. KWin is a later step: its desktops span

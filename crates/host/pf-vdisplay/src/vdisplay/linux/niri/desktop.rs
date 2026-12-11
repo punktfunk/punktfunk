@@ -522,7 +522,7 @@ mod tests {
             primary: false,
             enabled,
             extent: None,
-            managed: crate::hyprland::is_managed_output(connector),
+            managed: crate::output_name::is_managed_output(connector),
         }
     }
 

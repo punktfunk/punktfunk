@@ -55,19 +55,19 @@ impl WindowVerb {
 /// operator's, not this session's.
 pub fn list_toplevels(compositor: Compositor, output: &str) -> Vec<Toplevel> {
     match compositor {
-        Compositor::Hyprland if hyprland::is_managed_output(output) => {
+        Compositor::Hyprland if output_name::is_managed_output(output) => {
             hyprland::toplevels(Some(output))
         }
         Compositor::Wlroots if wlroots::is_managed_output(output) => {
             wlroots::toplevels(Some(output))
         }
-        Compositor::Niri if hyprland::is_managed_output(output) => {
+        Compositor::Niri if output_name::is_managed_output(output) => {
             niri::desktop::toplevels(Some(output))
         }
-        Compositor::Umbriel if hyprland::is_managed_output(output) => {
+        Compositor::Umbriel if output_name::is_managed_output(output) => {
             umbriel::desktop::toplevels(Some(output))
         }
-        Compositor::Mango if hyprland::is_managed_output(output) => {
+        Compositor::Mango if output_name::is_managed_output(output) => {
             mango::desktop::toplevels(Some(output))
         }
         // No `_` arm: a new backend must decide here. KWin and GNOME list
