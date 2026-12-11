@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use punktfunk_core::client::{AudioPacket, NativeClient};
+use punktfunk_core::config::Mode;
 use punktfunk_core::session::Frame;
 use punktfunk_core::PunktfunkError;
 
@@ -89,6 +90,8 @@ pub struct VideoPump {
     audio_rides_plane: bool,
     /// The AU core refused last: its later pieces are dropped with its head.
     refused: Option<u32>,
+    /// The mode core reported at the last delivery: what the open decoder runs at.
+    mode: Mode,
     heartbeat: Tick,
     video_log: Tick,
     /// Session totals as of the last heartbeat, so the line can report this window's change.
@@ -112,7 +115,6 @@ impl VideoPump {
         stats.pacing_min_slack_us.store(i32::MIN, Ordering::Relaxed);
         let hud = client.hud_shared();
         Self {
-            client,
             stage,
             reformat,
             stats,
@@ -120,6 +122,8 @@ impl VideoPump {
             is_hdr,
             audio_rides_plane,
             refused: None,
+            mode: client.mode(),
+            client,
             heartbeat: Tick::new(HEARTBEAT),
             video_log: Tick::new(VIDEO_LOG_INTERVAL),
             // Read at the start: the first window covers the pump's own run, not every drop the
@@ -159,10 +163,14 @@ impl VideoPump {
         self.client.recovery_reset();
     }
 
-    /// Feed `frame`, after a new decoder when it needs one. `false` ends the pump: the frame was
-    /// handed over.
+    /// Feed `frame`, after moving the decoder to the stream's mode. `false` ends the pump: the
+    /// frame was handed over for a new decoder.
     fn deliver(&mut self, frame: Frame, stop: &AtomicBool) -> bool {
-        let frame = if frame.new_format.is_some() {
+        // Core points `mode()` at a delivered switch before that switch's first frame arrives.
+        let live = self.client.mode();
+        let step = mode_step(self.mode, live, frame.new_format.is_some());
+        self.mode = live;
+        let frame = if step.reopen {
             match self.reformat(frame, stop) {
                 Some(frame) => frame,
                 None => return false,
@@ -170,6 +178,9 @@ impl VideoPump {
         } else {
             frame
         };
+        if let Some(hz) = step.repace {
+            self.stage.set_stream_hz(hz, self.audio_rides_plane);
+        }
         self.on_frame(&frame);
         true
     }
@@ -458,6 +469,23 @@ impl VideoPump {
     }
 }
 
+/// What a delivery asks of the decoder, from the mode it runs at and the mode core reports now.
+#[derive(Debug, PartialEq, Eq)]
+struct ModeStep {
+    /// A new decoder from this frame on.
+    reopen: bool,
+    /// The host now delivers this rate: the open decoder is re-paced, since a refresh keeps the
+    /// format.
+    repace: Option<u32>,
+}
+
+fn mode_step(open: Mode, live: Mode, new_format: bool) -> ModeStep {
+    ModeStep {
+        reopen: new_format,
+        repace: (live.refresh_hz != open.refresh_hz).then_some(live.refresh_hz),
+    }
+}
+
 /// One audio route's stage, as the audio pump drives it.
 pub trait AudioFeed {
     /// The sink's name, for log lines.
@@ -574,4 +602,40 @@ struct WindowFigures {
     held: Duration,
     min_slack_us: Option<i32>,
     cadence: CadenceTrace,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIXTY: Mode = Mode {
+        width: 1920,
+        height: 1080,
+        refresh_hz: 60,
+        refresh_mhz: 0,
+    };
+
+    /// A new refresh re-paces the open decoder and needs no new one.
+    #[test]
+    fn a_new_refresh_repaces_the_open_decoder() {
+        let thirty = Mode {
+            refresh_hz: 30,
+            ..SIXTY
+        };
+        let step = mode_step(SIXTY, thirty, false);
+        assert_eq!(
+            step,
+            ModeStep {
+                reopen: false,
+                repace: Some(30)
+            }
+        );
+        assert_eq!(
+            mode_step(SIXTY, SIXTY, false),
+            ModeStep {
+                reopen: false,
+                repace: None
+            }
+        );
+    }
 }
