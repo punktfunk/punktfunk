@@ -339,7 +339,7 @@ pub(crate) fn seat_rows(seat: &Seat, facts: &SeatFacts) -> Vec<Diagnostic> {
             DiagnosticLevel::Error,
             "account",
             format!(
-                "Couldn't read its Windows account {} — {}.",
+                "Couldn't read its Windows account {} — {}",
                 seat.account, message
             ),
             seat,
@@ -682,7 +682,7 @@ mod tests {
             row(Err("RtlGetVersion failed".into())),
             (
                 Error,
-                "Couldn't read the Windows version — RtlGetVersion failed.".into()
+                "Couldn't read the Windows version — RtlGetVersion failed".into()
             )
         );
     }
@@ -1368,7 +1368,7 @@ mod tests {
             seat_pick(&seat(12), &facts, "account"),
             Some((
                 Error,
-                "Couldn't read its Windows account pfs-one — access denied.".into()
+                "Couldn't read its Windows account pfs-one — access denied".into()
             ))
         );
     }

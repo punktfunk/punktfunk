@@ -300,7 +300,7 @@ fn perform_all(steps: &[Step], seats: RegKey, host_path: &Path) -> WinResult<()>
 /// One step of a switch, against the open Seats key. A refusal names what didn't happen.
 fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
     let key_on = |cause: std::io::Error| {
-        refuse("seats_key", "Couldn't turn seats on.", cause).said("seats_key_on")
+        refuse("seats_key", "Couldn't turn seats on", cause).said("seats_key_on")
     };
     let limit = |cause: String| {
         refuse(
@@ -349,7 +349,7 @@ fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
             Ok(())
         }
         Step::RestoreShortcuts => super::steam::unwrap_box_shortcuts().map_err(|cause| {
-            refuse("steam_shortcuts", "Couldn't turn seats off.", cause).said("seats_key_off")
+            refuse("steam_shortcuts", "Couldn't turn seats off", cause).said("seats_key_off")
         }),
         Step::RestoreRegistration => {
             super::steam::restore_registration();
@@ -363,7 +363,7 @@ fn delete_key() -> WinResult<()> {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .delete_subkey_with_flags(SEATS_KEY, KEY_WOW64_64KEY)
         .map_err(|cause| {
-            refuse("seats_key", "Couldn't turn seats off.", cause).said("seats_key_off")
+            refuse("seats_key", "Couldn't turn seats off", cause).said("seats_key_off")
         })
 }
 
@@ -595,7 +595,7 @@ fn apply(host_path: &Path, allow_rdp_from_network: bool) -> WinResult<()> {
     let (seats, disposition) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey_with_flags(SEATS_KEY, KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
         .map_err(|cause| {
-            refuse("seats_key", "Couldn't turn seats on.", cause).said("seats_key_on")
+            refuse("seats_key", "Couldn't turn seats on", cause).said("seats_key_on")
         })?;
     let recorded = (disposition != RegDisposition::REG_CREATED_NEW_KEY).then(|| recorded(&seats));
     perform_all(
@@ -738,7 +738,7 @@ fn install_driver(dir: &Path, install: bool) -> WinResult<()> {
 /// Turn the Remote Desktop listener on, noting under the Seats key that it was off.
 fn allow_listener(seats: &RegKey) -> WinResult<()> {
     let listener = |cause: std::io::Error| {
-        refuse("rdp_listener", "Couldn't turn on Remote Desktop.", cause).said("rdp_listener_on")
+        refuse("rdp_listener", "Couldn't turn on Remote Desktop", cause).said("rdp_listener_on")
     };
     let terminal_server = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
