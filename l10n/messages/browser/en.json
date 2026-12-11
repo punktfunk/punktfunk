@@ -10,7 +10,6 @@
 	"browser_device_key": "This browser couldn't open its device key. Allow this site to store data, then try again.",
 	"browser_dial_reaching": "Looking for the host",
 	"browser_dial_starting_stream": "Starting the stream",
-	"browser_error_title": "Something went wrong",
 	"browser_host_https": "A Punktfunk host only answers over https",
 	"browser_host_status": "The host answered with an error ({status})",
 	"browser_legacy_identity": "This host still uses an older identity, which a browser can't pair with. Switching it to the new one means unpairing its other devices, restarting the host and pairing them again.",

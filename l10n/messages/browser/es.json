@@ -10,7 +10,6 @@
 	"browser_device_key": "Este navegador no pudo abrir su clave de dispositivo. Permite que este sitio almacene datos y vuelve a intentarlo.",
 	"browser_dial_reaching": "Buscando el host",
 	"browser_dial_starting_stream": "Iniciando la transmisión",
-	"browser_error_title": "Algo ha salido mal",
 	"browser_host_https": "Un host de Punktfunk solo responde por https",
 	"browser_host_status": "El host respondió con un error ({status})",
 	"browser_legacy_identity": "Este host aún usa una identidad antigua, con la que un navegador no puede emparejarse. Cambiar a la nueva implica desemparejar sus otros dispositivos, reiniciar el host y volver a emparejarlos.",

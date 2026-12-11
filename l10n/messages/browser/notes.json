@@ -4,7 +4,6 @@
 	"browser_accept_title": "Title of the step that sends the player to the host's address to accept its self-signed certificate.",
 	"browser_dial_reaching": "Headline while the first answer from a host is awaited.",
 	"browser_dial_starting_stream": "Headline after the host accepted, before the first picture.",
-	"browser_error_title": "Title of a connect error with no better heading.",
 	"browser_host_status": "status: the HTTP status number the host answered with.",
 	"browser_no_answer_title": "Title when nothing answered at a typed address.",
 	"browser_pair_title_again": "Title when a host forgot this device and it must pair again.",
