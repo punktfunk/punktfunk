@@ -234,10 +234,10 @@ pub fn load_games_async(
 /// from the header before body downloads. `q=0.1` on wildcard keeps hosts that ignore headers working.
 const ART_ACCEPT: &str = "image/jpeg,image/png,image/*;q=0.1";
 
-/// Fetches one piece of cover art's raw bytes (JPEG/PNG, undecoded) from a
-/// host-relative `art_path` (one of `GameEntry::art`'s fields), reusing an
-/// already-built `agent` (see `fetch_games`) to avoid a fresh mTLS handshake per
-/// cover. Decoding happens in `art.rs`, off this module's REST concern.
+/// One cover's raw bytes (JPEG/PNG, undecoded) from `art_path`, one of `GameEntry::art`'s
+/// fields: a full `http(s)` URL goes out on public trust, a host-relative path on the pinned
+/// `agent`, and anything else is refused. The caller's agent saves an mTLS handshake per
+/// cover; `art.rs` decodes.
 pub fn fetch_art(
     agent: &ureq::Agent,
     addr: &str,
@@ -249,6 +249,13 @@ pub fn fetch_art(
     // and prefixing it with base_url would double up the authority).
     if art_path.starts_with("http://") || art_path.starts_with("https://") {
         return fetch_external_art(art_path);
+    }
+    // Appended to the base URL, so anything but a path would re-point it: `@other.host/…`
+    // turns the host's address into userinfo.
+    if !art_path.starts_with('/') {
+        return Err(LibraryError::BadReply(format!(
+            "art path {art_path:?} is not host-relative"
+        )));
     }
     let url = format!("{}{art_path}", base_url(addr, mgmt_port));
     match agent.get(url.as_str()).header("Accept", ART_ACCEPT).call() {
@@ -535,5 +542,22 @@ mod tests {
         let mut other = pin;
         other[0] ^= 0xff;
         assert!(matches!(get(other), Err(LibraryError::PinMismatch)));
+    }
+
+    /// A path is appended to the host's base URL, so anything but a path would point it at
+    /// another host: `@host.invalid/x.png` makes the host's address userinfo.
+    #[test]
+    fn a_cover_path_that_is_not_host_relative_is_refused() {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
+        for path in ["@host.invalid/x.png", "x.png", ".host.invalid/x.png"] {
+            let fetched = fetch_art(&agent, "10.0.0.2", DEFAULT_MGMT_PORT, path);
+            assert!(
+                matches!(fetched, Err(LibraryError::BadReply(_))),
+                "{path}: {fetched:?}"
+            );
+        }
     }
 }
