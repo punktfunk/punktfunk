@@ -561,7 +561,7 @@ object SkiaConsole {
                 val kh = resolved.host
                 when {
                     link.pinConflict(kh) -> no(R.string.link_pin_conflict, kh.name)
-                    kh.fpHex.isEmpty() || !kh.paired -> no(R.string.android_link_pair_first, kh.name)
+                    kh.fpHex.isEmpty() || !kh.paired -> no(R.string.link_unpaired_host, kh.name)
                     resolved is HostResolution.Confirm -> no(R.string.android_link_by_id_only, kh.name)
                     else -> LinkAsk.Dial(
                         JSONObject()

@@ -91,6 +91,7 @@
 	"link_route_unsupported": "Punktfunk ne sait pas encore ouvrir les liens « {route} ».",
 	"link_session_running": "Un streaming est déjà en cours. Terminez-le d’abord.",
 	"link_unknown_host": "Aucun hôte enregistré ne correspond à « {name} ».",
+	"link_unpaired_host": "L’hôte {host} n’est pas encore associé à cet appareil. Associez-le pour continuer.",
 	"link_unknown_preset": "Ce lien demande un préréglage nommé « {preset} », absent de cet appareil.",
 	"pair_action": "Associer",
 	"pair_device_code": "Code de l’appareil : {code}",

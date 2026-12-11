@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Waking the host…",
 	"desktop_hosts_added_click": "Added {host}. Click it to connect.",
 	"desktop_hosts_save_failed": "Couldn't save the host — {reason}",
-	"desktop_link_unpaired_host": "{host} isn't paired with this device yet. Pair it to continue.",
 	"desktop_pair_arm_title": "Get a PIN from the host",
 	"desktop_pair_no_advert": "This host didn't announce its identity, so you can't request access. Pair with a PIN instead.",
 	"desktop_pair_paired_connecting": "Paired — connecting…",

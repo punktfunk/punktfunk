@@ -97,6 +97,7 @@
 	"link_route_unsupported": "Punktfunk can't open “{route}” links yet.",
 	"link_session_running": "A stream is already running. End it first.",
 	"link_unknown_host": "No saved host matches “{name}”.",
+	"link_unpaired_host": "{host} isn't paired with this device yet. Pair it to continue.",
 	"link_unknown_preset": "That link asks for a preset called “{preset}”, which isn't on this device.",
 	"pair_action": "Pair",
 	"pair_device_code": "Device code: {code}",

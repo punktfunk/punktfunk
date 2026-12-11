@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Der Host wird geweckt…",
 	"desktop_hosts_added_click": "{host} hinzugefügt. Klicke darauf, um zu verbinden.",
 	"desktop_hosts_save_failed": "Der Host konnte nicht gespeichert werden – {reason}",
-	"desktop_link_unpaired_host": "{host} ist noch nicht mit diesem Gerät gekoppelt. Kopple ihn, um fortzufahren.",
 	"desktop_pair_arm_title": "PIN vom Host holen",
 	"desktop_pair_no_advert": "Dieser Host hat seine Identität nicht bekannt gegeben, daher kannst du keinen Zugriff anfordern. Kopple ihn stattdessen per PIN.",
 	"desktop_pair_paired_connecting": "Gekoppelt – Verbindung wird hergestellt…",

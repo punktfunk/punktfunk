@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Riattivazione dell’host in corso…",
 	"desktop_hosts_added_click": "Host {host} aggiunto. Fai clic per connetterti.",
 	"desktop_hosts_save_failed": "Impossibile salvare l’host — {reason}",
-	"desktop_link_unpaired_host": "L’host {host} non è ancora associato a questo dispositivo. Associalo per continuare.",
 	"desktop_pair_arm_title": "Ottieni un PIN dall’host",
 	"desktop_pair_no_advert": "Questo host non ha annunciato la propria identità, quindi non puoi richiedere l’accesso. Associalo invece con un PIN.",
 	"desktop_pair_paired_connecting": "Host associato — connessione in corso…",

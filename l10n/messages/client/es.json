@@ -91,6 +91,7 @@
 	"link_route_unsupported": "Punktfunk aún no puede abrir enlaces “{route}”.",
 	"link_session_running": "Ya hay una transmisión en curso. Finalízala primero.",
 	"link_unknown_host": "Ningún host guardado coincide con “{name}”.",
+	"link_unpaired_host": "{host} aún no está emparejado con este dispositivo. Emparéjalo para continuar.",
 	"link_unknown_preset": "Ese enlace pide un preajuste llamado “{preset}”, que no está en este dispositivo.",
 	"pair_action": "Emparejar",
 	"pair_device_code": "Código del dispositivo: {code}",

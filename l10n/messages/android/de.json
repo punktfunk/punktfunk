@@ -187,7 +187,6 @@
 	"android_launcher_files_none": "Die Spiele dieses Hosts sind auf diesem Gerät noch nicht geladen. Öffne seine Spiele und versuch es dann noch einmal.",
 	"android_save_dialog_failed": "Auf diesem Gerät ließ sich kein Speichern-Dialog öffnen",
 	"android_link_file_unreadable": "In dieser Datei ließ sich kein Punktfunk-Link lesen",
-	"android_link_pair_first": "Kopple dieses Gerät zuerst mit {host}. Über einen Link lässt es sich nicht koppeln.",
 	"android_link_by_id_only": "Dieser Link verweist über Namen oder Adresse auf {host}, was eine andere App fälschen könnte. Öffne den Host über die Liste.",
 	"android_link_host_unpaired": "Dieser Link führt zu einem Host, mit dem dieses Gerät nicht gekoppelt ist.",
 	"android_overlay_app_capped": "⚠ App vom System auf {rate} Hz begrenzt",

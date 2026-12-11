@@ -91,6 +91,7 @@
 	"link_route_unsupported": "Punktfunk non supporta ancora i link “{route}”.",
 	"link_session_running": "È già in corso uno streaming. Prima terminalo.",
 	"link_unknown_host": "Nessun host salvato corrisponde a “{name}”.",
+	"link_unpaired_host": "L’host {host} non è ancora associato a questo dispositivo. Associalo per continuare.",
 	"link_unknown_preset": "Il link richiede un preset chiamato “{preset}”, che non è presente su questo dispositivo.",
 	"pair_action": "Associa",
 	"pair_device_code": "Codice dispositivo: {code}",

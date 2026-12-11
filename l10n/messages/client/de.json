@@ -80,6 +80,7 @@
 	"link_route_unsupported": "Punktfunk kann „{route}“-Links noch nicht öffnen.",
 	"link_session_running": "Es läuft bereits ein Stream. Beende ihn zuerst.",
 	"link_unknown_host": "Kein gespeicherter Host passt zu „{name}“.",
+	"link_unpaired_host": "{host} ist noch nicht mit diesem Gerät gekoppelt. Kopple ihn, um fortzufahren.",
 	"link_unknown_preset": "Der Link verlangt eine Voreinstellung namens „{preset}“, die es auf diesem Gerät nicht gibt.",
 	"pair_action": "Koppeln",
 	"pair_device_code": "Gerätecode: {code}",

@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Ativando o host…",
 	"desktop_hosts_added_click": "Host {host} adicionado. Clique nele para conectar.",
 	"desktop_hosts_save_failed": "Não foi possível salvar o host — {reason}",
-	"desktop_link_unpaired_host": "O host {host} ainda não está pareado com este dispositivo. Pareie-o para continuar.",
 	"desktop_pair_arm_title": "Obtenha um PIN no host",
 	"desktop_pair_no_advert": "Este host não anunciou sua identidade, então você não pode solicitar acesso. Pareie com um PIN.",
 	"desktop_pair_paired_connecting": "Pareado — conectando…",

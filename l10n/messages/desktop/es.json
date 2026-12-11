@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Activando el host…",
 	"desktop_hosts_added_click": "Se ha añadido {host}. Haz clic en él para conectar.",
 	"desktop_hosts_save_failed": "No se pudo guardar el host — {reason}",
-	"desktop_link_unpaired_host": "{host} aún no está emparejado con este dispositivo. Emparéjalo para continuar.",
 	"desktop_pair_arm_title": "Obtén un PIN del host",
 	"desktop_pair_no_advert": "Este host no anunció su identidad, así que no puedes solicitar acceso. Emparéjalo con un PIN.",
 	"desktop_pair_paired_connecting": "Emparejamiento completado — conectando…",

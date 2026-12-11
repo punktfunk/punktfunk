@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Réveil de l’hôte…",
 	"desktop_hosts_added_click": "Hôte ajouté : {host}. Cliquez dessus pour vous connecter.",
 	"desktop_hosts_save_failed": "Impossible d’enregistrer l’hôte — {reason}",
-	"desktop_link_unpaired_host": "L’hôte {host} n’est pas encore associé à cet appareil. Associez-le pour continuer.",
 	"desktop_pair_arm_title": "Obtenir un PIN sur l’hôte",
 	"desktop_pair_no_advert": "Cet hôte n’a pas annoncé son identité, vous ne pouvez donc pas demander l’accès. Associez-le plutôt avec un PIN.",
 	"desktop_pair_paired_connecting": "Association terminée — connexion…",

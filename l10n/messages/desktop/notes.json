@@ -3,7 +3,6 @@
 	"desktop_dial_waking_unnamed": "Headline while a host with no known name wakes.",
 	"desktop_hosts_added_click": "Toast after adding a host on the desktop. host: its name or address.",
 	"desktop_hosts_save_failed": "reason: the file error, English.",
-	"desktop_link_unpaired_host": "A link named a host this device has not paired with. host: its name or address.",
 	"desktop_pair_arm_title": "Title of the box that says where the PIN comes from.",
 	"desktop_pair_paired_connecting": "Toast after pairing when a connect follows at once.",
 	"desktop_pair_waiting_for_host": "Headline while a request for access waits. host: the host's name.",
