@@ -6,8 +6,8 @@
 //! Buttons still down when it closes stay the dial's until they release, so the B that closed
 //! it never lands in the game.
 //!
-//! A, B and Y here are labels (`face`): the wire bits stay positional, the dial reads like the
-//! menus do.
+//! A, B, X and Y here are labels (`face`): the wire bits stay positional, the dial reads like
+//! the menus do. X is Backspace on the stream keyboard; `pf_console_ui::Ring::menu` ignores it.
 
 use std::time::{Duration, Instant};
 
@@ -154,10 +154,11 @@ impl PadDial {
     }
 
     fn menu_for(&self, bit: u32) -> Option<MenuEvent> {
-        let [a, b, _, y] = self.face;
+        let [a, b, x, y] = self.face;
         Some(match bit {
             _ if bit == a => MenuEvent::Confirm,
             _ if bit == b => MenuEvent::Back,
+            _ if bit == x => MenuEvent::Tertiary,
             _ if bit == y => MenuEvent::Secondary,
             BTN_DPAD_UP => MenuEvent::Move(MenuDir::Up),
             BTN_DPAD_DOWN => MenuEvent::Move(MenuDir::Down),
@@ -274,6 +275,15 @@ mod tests {
         );
         assert_eq!(d.left_stick(true, 0, true), None, "no change, no event");
         assert_eq!(d.left_stick(false, 0, true), Some(MenuEvent::Sector(None)));
+    }
+
+    #[test]
+    fn x_deletes_on_the_open_dial() {
+        let mut d = PadDial::default();
+        assert_eq!(
+            d.button(BTN_X, true, true),
+            PadRoute::Menu(MenuEvent::Tertiary)
+        );
     }
 
     #[test]
