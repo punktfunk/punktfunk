@@ -83,6 +83,7 @@ pub type FedLog = Arc<Mutex<Vec<(usize, u64)>>>;
 /// Decoders that accept everything and remember what they were fed.
 #[derive(Default)]
 pub struct FakeVideo {
+    /// What [`VideoDecoders::caps`] answers; unset, the widest a console decodes (a PS5's).
     pub caps: Option<VideoCaps>,
     pub opened: Mutex<Vec<StreamSpec>>,
     pub fed: FedLog,
@@ -90,7 +91,7 @@ pub struct FakeVideo {
 
 impl VideoDecoders for FakeVideo {
     fn caps(&self) -> VideoCaps {
-        self.caps.unwrap_or(VideoCaps::SWITCH)
+        self.caps.unwrap_or(VideoCaps::PS5)
     }
 
     fn open(&self, spec: &StreamSpec) -> Result<Box<dyn VideoSink>> {

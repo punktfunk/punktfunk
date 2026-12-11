@@ -27,8 +27,8 @@ pub struct Platform {
     pub pads: Box<dyn Pads>,
     pub storage: Arc<dyn Storage>,
     pub lifecycle: Box<dyn Lifecycle>,
-    /// A second log destination beside the file: nxlink's stdout on the console, stderr on a
-    /// dev box.
+    /// A second log destination beside the file: the console's own log (nxlink's stdout, klog),
+    /// stderr on a dev box.
     pub log: Option<Box<dyn Write + Send>>,
     pub device: DeviceInfo,
 }
@@ -36,21 +36,25 @@ pub struct Platform {
 /// What the logs and the About screen say about the machine.
 #[derive(Clone, Debug, Default)]
 pub struct DeviceInfo {
-    /// `switch`, `host` or `fake`.
+    /// `switch`, `ps5`, `host` or `fake`.
     pub platform: &'static str,
     pub model: String,
     pub firmware: String,
-    /// The graphics driver and its pin (`NVK <mesa pin>`).
+    /// The graphics driver and its pin (`NVK <mesa pin>`, `RADV <mesa> <patch set>`).
     pub gpu: String,
     /// How the UI layer draws: backend, size, and why it fell back to the CPU.
     pub ui: String,
-    /// Launched as an applet (from the album), with a fraction of the title's memory.
+    /// Launched as an applet (from the Switch's album), with a fraction of the title's memory.
     pub applet_mode: bool,
     /// The system's UI language as BCP-47 tags, most preferred first. Empty reads as English.
     pub languages: Vec<String>,
+    /// The system's font files for what Geist lacks (Han, kana, Hangul), most fitting first.
+    /// Empty where Skia has a font manager to ask, or where the faces come as bytes
+    /// ([`Lifecycle::fallback_fonts`]).
+    pub fonts: Vec<std::path::PathBuf>,
 }
 
-/// Refresh rate of the scan-out, in millihertz (60 000, 59 940).
+/// Refresh rate of the scan-out, in millihertz (60 000, 59 940, 119 880).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refresh(pub u32);
 
@@ -86,7 +90,8 @@ pub enum OperationMode {
 
 /// The one output and its frame loop. Lives on the main thread: Skia is not `Send`.
 pub trait Display {
-    /// The swapchain extent (1280×720 handheld, 1920×1080 docked on the console).
+    /// The swapchain extent (1280×720 handheld and 1920×1080 docked on the Switch, 3840×2160 on a
+    /// PS5).
     fn size(&self) -> (u32, u32);
 
     /// The UI canvas [`Self::frame`] hands out; may be smaller than the output and scaled up.
@@ -96,18 +101,25 @@ pub trait Display {
 
     fn refresh(&self) -> Refresh;
 
-    /// Handheld or docked. A dev box is docked.
+    /// Handheld or docked. A console that is never handheld, and a dev box, is docked.
     fn mode(&self) -> OperationMode {
         OperationMode::Docked
     }
 
     /// Draws one frame and presents it at the next vblank: the newest due stream picture
     /// (when [`Self::set_stream`] is on), then `ui` over it on a transparent layer while
-    /// [`Self::set_ui_layer`] has it on. Blocks until a swapchain image is free, so this paces
-    /// the main loop.
+    /// [`Self::set_ui_layer`] has it on. Blocks until the output takes a frame, so a loop that
+    /// calls this every turn runs at the refresh rate.
     fn frame(&mut self, ui: &mut dyn FnMut(&skia_safe::Canvas)) -> Result<FrameReport>;
 
-    /// Whether the stream layer shows. Off, the UI draws over black and the UI layer is on.
+    /// Whether a stream picture waits to be shown, after at most `timeout`. A display with no
+    /// picture queue answers at once, and its loop then presents every vblank.
+    fn wait_picture(&self, _timeout: std::time::Duration) -> bool {
+        true
+    }
+
+    /// Whether the stream layer shows. Off, the UI draws over black, the UI layer is on and a
+    /// waiting picture is dropped.
     fn set_stream(&mut self, on: bool, fit: Fit);
 
     /// Whether [`Self::frame`] draws and blends the UI layer. A stream turns it off while its
@@ -121,13 +133,15 @@ pub trait Display {
 /// What one presented frame cost.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameReport {
-    /// A vblank went by with nothing new presented.
+    /// A vblank went by with nothing new presented, or with a stream picture waiting that it
+    /// could have shown.
     pub missed: bool,
     /// The stream picture shown this frame was new.
     pub new_picture: bool,
     /// Decode-complete to present, for the picture shown, when it was new.
     pub decode_to_present_us: Option<u32>,
-    /// Decoded pictures dropped unseen since the last frame, passed over for a newer one.
+    /// Decoded pictures dropped unseen since the last frame, passed over for a newer one: a
+    /// display with one picture slot counts each one replaced there.
     pub replaced: u32,
     /// Decoded pictures dropped unseen since the last frame, pushed out of a full smoothing queue.
     pub overflow: u32,
@@ -212,6 +226,16 @@ impl VideoE2e {
 /// The console's audio output. Opening a port is cheap; a session holds one.
 pub trait AudioOut: Send + Sync {
     fn open(&self, channels: u8, rate: u32) -> Result<Box<dyn AudioPort>>;
+
+    /// Pads here have voice coils a port can play on, so a session asks the host for haptics.
+    fn haptics(&self) -> bool {
+        false
+    }
+
+    /// A 48 kHz stereo port on the coils of the pad in `slot`: left and right actuator.
+    fn open_haptics(&self, _slot: u8) -> Result<Box<dyn AudioPort>> {
+        anyhow::bail!("no pad here has voice coils")
+    }
 }
 
 /// One open output port. Interleaved f32 at the opened rate and width.
@@ -243,8 +267,32 @@ pub struct PadSample {
     pub ry: i16,
     pub lt: u8,
     pub rt: u8,
+    /// Fingers on the pad's touchpad, in the pad's own order.
+    pub touch: [Option<PadTouch>; 2],
+    /// Motion a pad reports with its sample. `None` from a pad with no sensors, while the shell
+    /// holds the pad, and where the platform reads motion apart ([`Pads::motion`]).
+    pub motion: Option<PadMotion>,
 }
 
+/// One finger on a pad's touchpad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadTouch {
+    /// The pad's own number for this contact: the same while the finger stays down.
+    pub id: u8,
+    /// `0..=65535` across the surface, origin top-left, +y down.
+    pub x: u16,
+    pub y: u16,
+}
+
+/// A pad's gyro (pitch, yaw, roll) and accelerometer in the wire's units:
+/// `gamepad::MOTION_GYRO_LSB_PER_DEG_S` and `MOTION_ACCEL_LSB_PER_G`, +y up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadMotion {
+    pub gyro: [i16; 3],
+    pub accel: [i16; 3],
+}
+
+/// What a pad is. A pad the platform does not name is `Other`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PadKind {
     #[default]
@@ -255,9 +303,12 @@ pub enum PadKind {
     JoyConLeft,
     JoyConRight,
     SwitchPro,
+    DualSense,
+    DualSenseEdge,
 }
 
-/// One motion sample in the wire's frame, SDL's: +x right, +y up, +z toward the player.
+/// One sample of a sensor the platform reads apart from the pad's sample ([`Pads::motion`]), in
+/// the wire's frame, SDL's: +x right, +y up, +z toward the player.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     /// Rotation about each axis, rad/s.
@@ -292,10 +343,25 @@ pub struct TouchPoint {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PadFeedback {
     /// Motor levels, 0..=65535.
-    Rumble { low: u16, high: u16 },
+    Rumble {
+        low: u16,
+        high: u16,
+    },
     /// A game's Switch rumble report, `[left, right]`: both bands of each side at the game's
     /// frequencies.
     Hd([pf_client_core::switch_rumble::Bands; 2]),
+    Light {
+        r: u8,
+        g: u8,
+        b: u8,
+    },
+    /// The `DualSense` trigger parameter block for L2 (`which` 0) or R2 (1). Empty turns it off.
+    Trigger {
+        which: u8,
+        effect: Vec<u8>,
+    },
+    /// Who drives the pad's coils: the haptics port, or the motors' rumble.
+    Haptics(bool),
 }
 
 /// Every pad the console reports. Polled by the input thread.
@@ -305,7 +371,7 @@ pub trait Pads: Send {
 
     fn feedback(&mut self, slot: u8, feedback: &PadFeedback);
 
-    /// Stops every pad's motors.
+    /// Puts every pad's lightbar, triggers and motors back as the system had them.
     fn release_all(&mut self);
 
     /// The latest motion sample of the pad in `slot`, after a [`Self::poll`]; `None` without
@@ -332,7 +398,7 @@ pub trait Storage: Send + Sync {
 /// What the system tells the title, polled once a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemEvent {
-    /// The HOME menu opened over the title: release held input.
+    /// The system's menu opened over the title: release held input.
     FocusLost,
     FocusGained,
     /// The console is going to sleep: end the session cleanly.
