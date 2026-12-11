@@ -481,4 +481,59 @@ mod tests {
             "a page that does not decode"
         );
     }
+
+    /// Answers `n` loopback connections under `host`'s certificate with `{}`, and returns the port.
+    fn serve(host: &(String, String), n: usize) -> u16 {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        use std::io::{Read as _, Write as _};
+        let cert =
+            CertificateDer::from_pem_slice(host.0.as_bytes()).expect("the host's certificate");
+        let key = PrivateKeyDer::from_pem_slice(host.1.as_bytes()).expect("the host's key");
+        let server = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .expect("a server config");
+        let server = Arc::new(server);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("its address").port();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                let (tcp, _) = listener.accept().expect("a connection");
+                let conn = rustls::ServerConnection::new(server.clone()).expect("a server session");
+                let mut tls = rustls::StreamOwned::new(conn, tcp);
+                // A client that refuses the certificate ends the handshake, and this read fails.
+                if tls.read(&mut [0u8; 1024]).is_ok() {
+                    let reply =
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                    let _ = tls.write_all(reply);
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        port
+    }
+
+    /// The pinned host answers through core's TLS agent, and a host under another certificate
+    /// reads as a changed pin, never as a host that is down.
+    #[test]
+    fn a_changed_host_certificate_reads_as_a_changed_pin() {
+        use punktfunk_core::quic::endpoint::{fingerprint_of_pem, generate_identity};
+        punktfunk_core::tls::install_default_provider();
+        let host = generate_identity().expect("a host identity");
+        let me = generate_identity().expect("this device's identity");
+        let port = serve(&host, 2);
+        let pin = fingerprint_of_pem(&host.0).expect("the host's pin");
+        let budget = crate::services::budget::REQUEST;
+        let get =
+            |pin| get_json::<serde_json::Value>("127.0.0.1", port, &me, Some(pin), "/", budget);
+        assert_eq!(
+            get(pin).expect("the pinned host answers"),
+            serde_json::json!({})
+        );
+        let mut other = pin;
+        other[0] ^= 0xff;
+        assert!(matches!(get(other), Err(LibraryError::PinMismatch)));
+    }
 }
