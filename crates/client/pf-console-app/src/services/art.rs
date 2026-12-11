@@ -1,7 +1,13 @@
-//! The per-host cover-art disk cache the console shell reads and fills. Covers are kept as
-//! small JPEGs, bounded per host, and dropped with the host.
+//! The per-host art disk cache the console shell reads and fills: covers as small JPEGs, profile
+//! pictures as they came. Both are bounded per host and dropped with the host.
+//!
+//! On disk, under the app folder: `art-cache/<address>_<port>/<game id>` for covers and
+//! `art-cache/pictures_<fingerprint>/<url>` for pictures, every character of a name but an ASCII
+//! letter or digit an underscore.
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::core::model::KnownHost;
 
 /// Per-host disk budget for covers. Well over a hundred stay resident; a miss costs one LAN
 /// fetch.
@@ -27,47 +33,87 @@ fn cache_dir(host: &str, port: u16) -> PathBuf {
     cache_root().join(host_key(host, port))
 }
 
-/// Drops every cache directory that isn't one of `known`'s (best-effort). A host's other
-/// addresses (`prev_addrs`) keep theirs: it moves between them with the network it is reached on.
+/// A host's picture directory name. By pin: an ask carries no stream port, and two systems booted
+/// behind one address each have their own pictures at the same URLs.
+fn picture_key(fp_hex: &str) -> String {
+    cache_name(&format!("pictures_{}", fp_hex.to_ascii_lowercase()))
+}
+
+pub fn picture_dir(fp_hex: &str) -> PathBuf {
+    cache_root().join(picture_key(fp_hex))
+}
+
+/// The bytes `dir` holds for the picture at `url`. Pictures stay verbatim: the host caps them at
+/// 1 MiB, and [`shrink_cover`]'s JPEG would lose their transparency.
+pub fn cached_picture(dir: &Path, url: &str) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(cache_name(url)))
+        .ok()
+        .filter(|b| !b.is_empty())
+}
+
+pub fn store_picture(dir: &Path, url: &str, bytes: &[u8]) {
+    let _ = std::fs::create_dir_all(dir);
+    write_cover(&dir.join(cache_name(url)), bytes);
+}
+
+/// Drops every cache directory no saved host owns ([`keep_set`]), and bounds the rest
+/// (best-effort).
 ///
 /// The one expression of "a host's art outlives the host exactly as long as the host does".
 /// Stated against the whole host list rather than against a single removal, so every way a host
 /// can leave is covered by construction — forgetting one, editing its address (a remove plus an
 /// upsert), a reset or torn `settings.json`, a migration — rather than each needing its own call
 /// at its own site. [`prune_cache`] bounds a host's directory; nothing else bounds their number.
+/// Pruning here is what bounds a directory no screen opens, a picture directory included: a
+/// replaced picture leaves its old URL's file.
 ///
 /// The filesystem work runs on its own thread: the caller is the menu's bring-up or a keypress
 /// (`console::model::Service`), and unlinking a stale host's quota is up to ~190 files.
-pub fn reconcile_host_caches(known: &[crate::core::model::KnownHost]) {
-    let keep: HashSet<String> = known
-        .iter()
-        .flat_map(|h| {
-            std::iter::once(&h.addr)
-                .chain(&h.prev_addrs)
-                .map(|a| host_key(a, h.port))
-        })
-        .collect();
+pub fn reconcile_host_caches(known: &[KnownHost]) {
+    let keep = keep_set(known);
     std::thread::Builder::new()
         .name("pf-art-gc".into())
-        .spawn(move || {
-            let Ok(entries) = std::fs::read_dir(cache_root()) else {
-                return;
-            };
-            for path in entries.flatten().map(|e| e.path()) {
-                if path
-                    .file_name()
-                    .is_some_and(|n| keep.contains(n.to_string_lossy().as_ref()))
-                {
-                    continue;
-                }
-                tracing::info!("art: dropping orphaned cache {}", path.display());
-                // A stray file rather than a directory is orphaned just the same.
-                if std::fs::remove_dir_all(&path).is_err() {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        })
+        .spawn(move || sweep(&cache_root(), &keep))
         .ok();
+}
+
+/// The directory names a saved host's art lives under: its covers at its address, at every
+/// address the player gave it and at every address it left (it moves between them with the
+/// network it is reached on), and its pictures by its fingerprint.
+fn keep_set(known: &[KnownHost]) -> HashSet<String> {
+    known
+        .iter()
+        .flat_map(|h| {
+            let given = h.added_addrs.iter().map(|a| host_key(&a.addr, a.port));
+            let left = h.prev_addrs.iter().map(|a| host_key(a, h.port));
+            let pictures = std::iter::once(picture_key(&h.fp_hex));
+            std::iter::once(host_key(&h.addr, h.port))
+                .chain(given)
+                .chain(left)
+                .chain(pictures)
+        })
+        .collect()
+}
+
+/// Under `root`, bounds each directory `keep` names and drops every other entry.
+fn sweep(root: &Path, keep: &HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path
+            .file_name()
+            .is_some_and(|n| keep.contains(n.to_string_lossy().as_ref()))
+        {
+            prune_cache(&path);
+            continue;
+        }
+        tracing::info!("art: dropping orphaned cache {}", path.display());
+        // A stray file rather than a directory is orphaned just the same.
+        if std::fs::remove_dir_all(&path).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// The size a cached cover is kept at. No client draws one larger than a library tile, which is
@@ -196,7 +242,7 @@ impl CoverCache {
     }
 
     /// Writes one entry and keeps `total` in step, pruning once it runs over budget.
-    fn put(&mut self, path: &std::path::Path, bytes: &[u8]) {
+    fn put(&mut self, path: &Path, bytes: &[u8]) {
         let old_len = path.metadata().map_or(0, |meta| meta.len());
         if write_cover(path, bytes) {
             self.total = self
@@ -211,14 +257,14 @@ impl CoverCache {
 }
 
 /// Atomic replacement prevents interrupted writes from poisoning the cache.
-fn write_cover(path: &std::path::Path, bytes: &[u8]) -> bool {
+fn write_cover(path: &Path, bytes: &[u8]) -> bool {
     crate::services::atomic::write_parts(path, &[bytes], "cover cache").is_ok()
 }
 
 /// Whether a cache entry is stale: a `.tmp` left by a kill mid-write, or the decoded `.raw` and
 /// `.hero` art older builds kept beside the covers. `cache_name` leaves only ASCII
 /// alphanumerics in an id, so a marker can never be part of one.
-fn is_stale(path: &std::path::Path) -> bool {
+fn is_stale(path: &Path) -> bool {
     path.file_name()
         .map(|n| n.to_string_lossy())
         .is_some_and(|n| n.ends_with(".tmp") || n.ends_with(".raw") || n.ends_with(".hero"))
@@ -230,7 +276,7 @@ fn is_stale(path: &std::path::Path) -> bool {
 /// The quota is per host directory, so a host with a huge library cannot evict another host's
 /// art — and forgetting a host ([`reconcile_host_caches`]) reclaims exactly its own share.
 /// Eviction is by write time, not use time.
-fn prune_cache(dir: &std::path::Path) -> u64 {
+fn prune_cache(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -304,5 +350,113 @@ mod tests {
     fn a_cover_over_96_mib_decoded_is_refused() {
         let deep = png(3600, 3600, image::ExtendedColorType::Rgba16);
         assert!(matches!(shrink_cover(&deep), Shrink::Undecodable));
+    }
+
+    /// An empty folder for one test's cache root.
+    fn scratch(test: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("pf-console-art-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        dir
+    }
+
+    fn host() -> KnownHost {
+        let shared = pf_client_core::trust::KnownHost {
+            addr: "192.168.1.20".into(),
+            port: 9777,
+            fp_hex: "AB".repeat(32),
+            ..Default::default()
+        };
+        KnownHost {
+            shared,
+            ..Default::default()
+        }
+    }
+
+    /// Which of `names`, each made a folder under a fresh root, a sweep for `known` leaves.
+    fn kept(test: &str, known: &[KnownHost], names: &[&str]) -> Vec<String> {
+        let root = scratch(test);
+        for name in names {
+            std::fs::create_dir_all(root.join(name)).expect("a cache folder");
+        }
+        sweep(&root, &keep_set(known));
+        let mut left: Vec<String> = (std::fs::read_dir(&root).expect("the root").flatten())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let _ = std::fs::remove_dir_all(&root);
+        left
+    }
+
+    #[test]
+    fn covers_at_a_hosts_address_are_kept() {
+        let left = kept(
+            "address",
+            &[host()],
+            &["192_168_1_20_9777", "10_0_0_9_9777"],
+        );
+        assert_eq!(
+            left,
+            ["192_168_1_20_9777"],
+            "a folder no saved host owns goes"
+        );
+    }
+
+    #[test]
+    fn covers_at_an_address_the_player_added_are_kept() {
+        let mut h = host();
+        h.added_addrs.push(pf_client_core::trust::AddedAddr {
+            addr: "100.64.0.7".into(),
+            port: 9800,
+        });
+        let left = kept("added", &[h], &["100_64_0_7_9800"]);
+        assert_eq!(left, ["100_64_0_7_9800"]);
+    }
+
+    #[test]
+    fn covers_at_an_address_the_host_left_are_kept() {
+        let mut h = host();
+        h.prev_addrs.push("192.168.1.31".into());
+        let left = kept("left", &[h], &["192_168_1_31_9777"]);
+        assert_eq!(left, ["192_168_1_31_9777"]);
+    }
+
+    /// A host's pictures sit in `pictures_<fingerprint>`, lowercase, whatever case the record
+    /// holds; another host's go with it.
+    #[test]
+    fn a_hosts_pictures_are_kept_by_its_fingerprint() {
+        let mine = format!("pictures_{}", "ab".repeat(32));
+        let theirs = format!("pictures_{}", "cd".repeat(32));
+        assert_eq!(picture_key(&host().fp_hex), mine);
+        assert_eq!(kept("pictures", &[host()], &[&mine, &theirs]), [mine]);
+        let dir = scratch("picture-bytes");
+        store_picture(&dir, "/api/v1/profiles/p1/picture", b"png");
+        assert_eq!(
+            cached_picture(&dir, "/api/v1/profiles/p1/picture").as_deref(),
+            Some(&b"png"[..])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A kept folder over [`CACHE_BUDGET`] loses its oldest files at the sweep, even when no
+    /// screen opens it.
+    #[test]
+    fn a_kept_cache_over_its_budget_is_pruned_oldest_first() {
+        let root = scratch("prune");
+        let dir = root.join(host_key("192.168.1.20", 9777));
+        std::fs::create_dir_all(&dir).expect("a cache folder");
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("old", 60), ("new", 0)] {
+            let file = std::fs::File::create(dir.join(name)).expect("a cover");
+            // Sparse: the length counts against the budget without the disk holding it.
+            file.set_len(CACHE_BUDGET / 2 + 1).expect("a length");
+            file.set_modified(now - std::time::Duration::from_secs(age))
+                .expect("a time");
+        }
+        sweep(&root, &keep_set(&[host()]));
+        let left = (dir.join("old").exists(), dir.join("new").exists());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(left, (false, true));
     }
 }
