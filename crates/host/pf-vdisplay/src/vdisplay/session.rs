@@ -295,6 +295,26 @@ fn default_bus(env: &EnvProbe, runtime: &str) -> String {
         .unwrap_or_else(|| format!("unix:path={runtime}/bus"))
 }
 
+/// The session kind a process named `comm` makes live, with its priority. A desktop (4)
+/// outranks a lingering gamescope (1). `None` for any other process.
+#[cfg(target_os = "linux")]
+pub(crate) fn kind_for_comm(comm: &str) -> Option<(ActiveKind, u8)> {
+    Some(match comm {
+        "gamescope" | "gamescope-wl" => (ActiveKind::Gaming, 1),
+        "kwin_wayland" => (ActiveKind::DesktopKde, 4),
+        "gnome-shell" => (ActiveKind::DesktopGnome, 4),
+        // Own backend (hyprctl + xdph), not the sway/river wlroots family.
+        "Hyprland" | "hyprland" => (ActiveKind::DesktopHyprland, 4),
+        // scroll is a sway fork: same IPC, `scrollmsg`, `scroll-ipc.*` socket.
+        "sway" | "river" | "scroll" => (ActiveKind::DesktopWlroots, 4),
+        // biri is the niri fork with virtual outputs; `biri-altinstall` keeps its own name.
+        "niri" | "biri" => (ActiveKind::DesktopNiri, 4),
+        "umbriel" => (ActiveKind::DesktopUmbriel, 4),
+        "mango" => (ActiveKind::DesktopMango, 4),
+        _ => return None,
+    })
+}
+
 /// Graphical session live for this uid. Authority is the running compositor; a desktop outranks a
 /// lingering gamescope. Cheap (`/proc` + socket scan).
 #[cfg(target_os = "linux")]
@@ -318,23 +338,12 @@ pub fn detect_active_session() -> ActiveSession {
         let Some(comm) = crate::proc::match_name(&pid_path) else {
             continue;
         };
-        let (k, prio) = match comm.as_str() {
-            "gamescope" | "gamescope-wl" => (ActiveKind::Gaming, 1),
-            "kwin_wayland" => (ActiveKind::DesktopKde, 4),
-            "gnome-shell" => (ActiveKind::DesktopGnome, 4),
-            // Own backend (hyprctl + xdph), not the sway/river wlroots family.
-            "Hyprland" | "hyprland" => (ActiveKind::DesktopHyprland, 4),
-            // scroll is a sway fork: same IPC, `scrollmsg`, `scroll-ipc.*` socket.
-            "sway" | "river" | "scroll" => (ActiveKind::DesktopWlroots, 4),
-            // biri is the niri fork with virtual outputs; `biri-altinstall` keeps its own name.
-            "niri" | "biri" => (ActiveKind::DesktopNiri, 4),
-            "umbriel" => {
-                umbriels.push(pid);
-                (ActiveKind::DesktopUmbriel, 4)
-            }
-            "mango" => (ActiveKind::DesktopMango, 4),
-            _ => continue,
+        let Some((k, prio)) = kind_for_comm(comm.as_str()) else {
+            continue;
         };
+        if k == ActiveKind::DesktopUmbriel {
+            umbriels.push(pid);
+        }
         // Lowest pid among same-priority hits, so `/proc` order cannot flap `winning_pid`
         // and look like a compositor restart.
         if prio > best || (prio == best && winning_pid.is_some_and(|w| pid < w)) {
@@ -891,9 +900,31 @@ pub fn try_recover_session() -> bool {
     false
 }
 
+/// The portal units a switch to `chosen` restarts so they re-read the session env, in restart
+/// order. Empty where the portal needs no restart: GNOME uses Mutter's direct EIS.
+#[cfg(target_os = "linux")]
+pub(crate) fn portal_units_to_restart(chosen: Compositor) -> &'static [&'static str] {
+    match chosen {
+        // libei input rides the xdg RemoteDesktop portal (fake_input does not), which keys its
+        // backend off its *startup* `XDG_CURRENT_DESKTOP`. Plasma 5.24 and later name the KDE
+        // backend's unit `plasma-xdg-desktop-portal-kde`.
+        Compositor::Kwin => &[
+            "plasma-xdg-desktop-portal-kde.service",
+            "xdg-desktop-portal-kde.service",
+            "xdg-desktop-portal.service",
+        ],
+        // xdph ScreenCast may still hold the old Wayland/instance env.
+        Compositor::Hyprland => &[
+            "xdg-desktop-portal-hyprland.service",
+            "xdg-desktop-portal.service",
+        ],
+        _ => &[],
+    }
+}
+
 /// Mid-stream switch to a desktop: push the live session env into systemd `--user` / D-Bus
-/// activation, and on KWin and Hyprland restart the portal so it re-reads it. Best-effort.
-/// GNOME uses Mutter's direct EIS (no xdg portal), so it only needs the env push.
+/// activation, and restart the portal where [`portal_units_to_restart`] names units, so it
+/// re-reads the env. Best-effort.
 #[cfg(target_os = "linux")]
 pub fn settle_desktop_portal(chosen: Compositor) {
     const VARS: &[&str] = &[
@@ -910,34 +941,15 @@ pub fn settle_desktop_portal(chosen: Compositor) {
     let mut activation = std::process::Command::new("dbus-update-activation-environment");
     activation.arg("--systemd").args(VARS);
     let _ = crate::proc::status_within(&mut activation, SYSTEMD_BUDGET);
-    // On KWin, libei input rides the xdg RemoteDesktop portal (fake_input does not), which keys
-    // the backend off its *startup* `XDG_CURRENT_DESKTOP`. Restart, then wait 600 ms for it to
-    // re-read before the injector reopens. Plasma 5.24 and later name the KDE backend's unit
-    // `plasma-xdg-desktop-portal-kde`.
-    if chosen == Compositor::Kwin {
+    let units = portal_units_to_restart(chosen);
+    if !units.is_empty() {
         let _ = crate::proc::status_within(
-            std::process::Command::new("systemctl").args([
-                "--user",
-                "try-restart",
-                "plasma-xdg-desktop-portal-kde.service",
-                "xdg-desktop-portal-kde.service",
-                "xdg-desktop-portal.service",
-            ]),
+            std::process::Command::new("systemctl")
+                .args(["--user", "try-restart"])
+                .args(units),
             SYSTEMD_BUDGET,
         );
-        std::thread::sleep(std::time::Duration::from_millis(600));
-    }
-    // xdph ScreenCast may still hold the old Wayland/instance env; restart it the same way.
-    if chosen == Compositor::Hyprland {
-        let _ = crate::proc::status_within(
-            std::process::Command::new("systemctl").args([
-                "--user",
-                "try-restart",
-                "xdg-desktop-portal-hyprland.service",
-                "xdg-desktop-portal.service",
-            ]),
-            SYSTEMD_BUDGET,
-        );
+        // The portal needs 600 ms to re-read before the injector reopens.
         std::thread::sleep(std::time::Duration::from_millis(600));
     }
     tracing::info!(

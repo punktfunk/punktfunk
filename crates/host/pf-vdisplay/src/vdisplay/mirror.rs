@@ -341,7 +341,7 @@ fn check_mirrorable(target: &monitors::PhysicalMonitor, compositor: Compositor) 
 ///
 /// Exhaustive: warn-and-proceed is the wrong default — on KWin/Hyprland it
 /// streams our own virtual display. A new `Compositor` must fail to compile here.
-fn names_ours_conclusively(compositor: Compositor) -> bool {
+pub(crate) fn names_ours_conclusively(compositor: Compositor) -> bool {
     match compositor {
         // `Virtual-punktfunk-<id>` and `PF-N` / `PF-<pid>-<n>` are minted only by us.
         Compositor::Kwin
