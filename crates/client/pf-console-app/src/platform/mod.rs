@@ -167,6 +167,18 @@ pub trait VideoDecoders: Send + Sync {
 
     /// The decoder [`Self::open`] picks for `codec`, as the stats overlay names it.
     fn lane_name(&self, codec: u8) -> &'static str;
+
+    /// Slices per H.264 or HEVC picture the decoder wants: it decodes them on several cores. The
+    /// host cuts a picture only when asked. `0`, the default, takes whole pictures.
+    fn slices(&self) -> u8 {
+        0
+    }
+
+    /// The most pixels a second the decoder keeps up with in `codec` (one `quic::CODEC_*` bit).
+    /// A session asks for 60 Hz past it. `None`, the default, is no ceiling.
+    fn max_pixel_rate(&self, _codec: u8) -> Option<u64> {
+        None
+    }
 }
 
 /// What the handshake settled on, as a decoder needs it.

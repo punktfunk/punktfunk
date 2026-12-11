@@ -119,9 +119,10 @@ struct Opener {
 }
 
 impl Opener {
-    /// A decoder for the stream's live format, whose wave healing core then tells the host. A
-    /// refused open asks the host to stream on without that codec and opens the one it moves to;
-    /// `Some` is then that codec's first frame.
+    /// A decoder for the stream's live format. A refused open asks the host to stream on without
+    /// that codec and opens the one it moves to; `Some` is then that codec's first frame. Each
+    /// open tells the host whether a wave heals the decoder, and asks for 60 Hz where the mode
+    /// outruns it.
     fn open(
         &mut self,
         client: &NativeClient,
@@ -143,6 +144,7 @@ impl Opener {
                         spec.color,
                     );
                     client.set_wave_heals(sink.caps().wave_heals);
+                    super::connect::fit_mode(client, self.decoders.as_ref(), spec.codec);
                     return Ok((sink, first));
                 }
                 Err(e) => e.context("open the video decoder"),

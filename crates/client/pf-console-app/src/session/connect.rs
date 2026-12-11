@@ -12,6 +12,7 @@ use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic;
 
 use crate::core::caps::video_caps;
+use crate::platform::VideoDecoders;
 use crate::services::join::{join_with_timeout, SHUTDOWN_JOIN_TIMEOUT};
 use crate::services::store::{CodecPref, GamepadType};
 use crate::session::pipeline::{Media, MediaPipeline};
@@ -152,14 +153,52 @@ struct Negotiated {
     video_codecs: u8,
     /// A single `quic::CODEC_*` bit, or 0 for auto.
     preferred_codec: u8,
+    /// Slices per picture to ask for; `0` asks for none.
+    slices: u8,
+    /// The capture mode to ask for: the player's, at a rate the chosen decoder keeps up with.
+    mode: Mode,
+}
+
+/// `mode` at 60 Hz where its pixel rate passes the decoder's `ceiling`. A mode at 60 Hz or
+/// below, or under no ceiling, is kept.
+fn decodable_mode(mode: Mode, ceiling: Option<u64>) -> Mode {
+    let rate = u64::from(mode.width) * u64::from(mode.height) * u64::from(mode.refresh_hz);
+    if ceiling.is_none_or(|max| rate <= max) || mode.refresh_hz <= 60 {
+        return mode;
+    }
+    tracing::info!(
+        "{}x{}@{} outruns this console's decoder — asking for {}x{}@60",
+        mode.width,
+        mode.height,
+        mode.refresh_hz,
+        mode.width,
+        mode.height,
+    );
+    Mode {
+        refresh_hz: 60,
+        ..mode
+    }
+}
+
+/// Asks for 60 Hz where the live mode outruns the decoder just opened for `codec`: a host may
+/// settle on a codec at the handshake or move to it later. Core logs a refusal.
+pub(super) fn fit_mode(client: &NativeClient, decoders: &dyn VideoDecoders, codec: u8) {
+    let mode = client.mode();
+    let fit = decodable_mode(mode, decoders.max_pixel_rate(codec));
+    if fit != mode {
+        if let Err(e) = client.request_mode(fit) {
+            tracing::warn!("request_mode: {e:#}");
+        }
+    }
 }
 
 impl Negotiated {
     /// **The authoritative capability gate.** Codec, colour path and channel count are settled by
     /// the handshake, BEFORE any decoder opens, so a document carried over from another client
     /// must be clamped here and not merely hidden in the UI: HEVC negotiated onto an H.264-only
-    /// decoder is a frozen black stream with no second chance once `Welcome` has resolved.
-    fn clamp(params: &ConnectParams) -> Self {
+    /// decoder is a frozen black stream with no second chance once `Welcome` has resolved. The
+    /// slices and the rate asked for are the decoder's own (`decoders`).
+    fn clamp(params: &ConnectParams, decoders: &dyn VideoDecoders) -> Self {
         let caps = video_caps();
         let audio_channels = params.audio_channels.min(caps.max_channels);
         if audio_channels < params.audio_channels {
@@ -178,14 +217,21 @@ impl Negotiated {
         let hdr = params.hdr_enabled && caps.hdr && caps.ten_bit && codec_pref != CodecPref::H264;
         let ten_bit = hdr
             || (params.ten_bit_sdr && caps.ten_bit && caps.hevc && codec_pref != CodecPref::H264);
+        let slices = decoders.slices();
         Self {
             audio_channels,
-            // One slice per picture, the host's default.
-            video_caps: if ten_bit { quic::VIDEO_CAP_10BIT } else { 0 }
+            // The host slices a picture only toward this bit; `slices` names the count.
+            video_caps: if slices > 0 {
+                quic::VIDEO_CAP_MULTI_SLICE
+            } else {
+                0
+            } | if ten_bit { quic::VIDEO_CAP_10BIT } else { 0 }
                 | if hdr { quic::VIDEO_CAP_HDR } else { 0 },
             // Folded from the one codec list so the host's ladder never picks an undecodable lane.
             video_codecs: codecs.iter().fold(0, |set, &pref| set | codec_bit(pref)),
             preferred_codec: codec_bit(codec_pref),
+            slices,
+            mode: decodable_mode(params.mode, decoders.max_pixel_rate(codec_bit(codec_pref))),
         }
     }
 }
@@ -207,6 +253,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         gamepad: params.gamepad_type.to_core(),
         bitrate_kbps: params.bitrate_kbps,
         pyrowave_bpp_x100: params.pyrowave_bpp_x100,
+        slices: negotiated.slices,
         video_caps: negotiated.video_caps,
         // Requested only: `AudioPlayer::new` is built from the RESOLVED `client.audio_channels`.
         audio_channels: negotiated.audio_channels,
@@ -238,7 +285,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         ..punktfunk_core::client::ConnectParams::new(
             &params.host,
             params.port,
-            params.mode,
+            negotiated.mode,
             params.timeout,
         )
     })
@@ -279,7 +326,7 @@ pub fn connect(
     media: &Media,
     attempt: &ConnectAttempt,
 ) -> Result<Connected> {
-    let negotiated = Negotiated::clamp(params);
+    let negotiated = Negotiated::clamp(params, media.video.as_ref());
     let client = Arc::new(dial(params, &negotiated)?);
     attempt.0.lock().expect("connect attempt poisoned").pq_pin = client.pq_pin;
     log_handshake(&client, &negotiated);
@@ -398,5 +445,135 @@ impl Connected {
 
     pub fn client(&self) -> &Arc<NativeClient> {
         &self.client
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::caps::VideoCaps;
+    use crate::core::media::VideoSink;
+    use crate::platform::fake::FakeVideo;
+    use crate::platform::StreamSpec;
+
+    const fn mode(width: u32, height: u32, refresh_hz: u32) -> Mode {
+        Mode {
+            width,
+            height,
+            refresh_hz,
+            refresh_mhz: 0,
+        }
+    }
+
+    /// 4K60: the ceiling the tests' slicing decoder names for H.264.
+    const UHD_60: u64 = 3840 * 2160 * 60;
+
+    /// A decoder that decodes a picture's slices on several cores and keeps up with H.264 only
+    /// to 4K60, as PS5's does.
+    struct Sliced;
+
+    impl VideoDecoders for Sliced {
+        fn caps(&self) -> VideoCaps {
+            VideoCaps::PS5
+        }
+
+        fn open(&self, _spec: &StreamSpec) -> Result<Box<dyn VideoSink>> {
+            anyhow::bail!("the test opens no decoder")
+        }
+
+        fn lane_name(&self, _codec: u8) -> &'static str {
+            "sliced"
+        }
+
+        fn slices(&self) -> u8 {
+            8
+        }
+
+        fn max_pixel_rate(&self, codec: u8) -> Option<u64> {
+            (codec == quic::CODEC_H264).then_some(UHD_60)
+        }
+    }
+
+    fn params(codec: CodecPref, mode: Mode) -> ConnectParams {
+        ConnectParams {
+            host: "192.0.2.1".into(),
+            port: 47_990,
+            mode,
+            bitrate_kbps: 0,
+            pyrowave_bpp_x100: 0,
+            hdr_enabled: false,
+            ten_bit_sdr: false,
+            audio_channels: 2,
+            identity: (String::new(), String::new()),
+            pin: None,
+            pq: None,
+            offer_pq: false,
+            launch: None,
+            timeout: Duration::from_secs(1),
+            codec,
+            compositor: CompositorPref::default(),
+            gamepad_type: GamepadType::default(),
+            cursor_capture: false,
+            pad_audio_caps: 0,
+            present_priority: pf_client_core::trust::PresentPriority::Latency,
+            profile: None,
+            screen_wish: None,
+        }
+    }
+
+    #[test]
+    fn a_mode_past_the_decoders_ceiling_asks_for_60_hz() {
+        assert_eq!(
+            decodable_mode(mode(3840, 2160, 120), Some(UHD_60)),
+            mode(3840, 2160, 60)
+        );
+    }
+
+    #[test]
+    fn a_mode_within_the_decoders_ceiling_is_kept() {
+        for m in [
+            mode(3840, 2160, 60),
+            mode(2560, 1440, 120),
+            mode(1920, 1080, 120),
+        ] {
+            assert_eq!(decodable_mode(m, Some(UHD_60)), m);
+        }
+    }
+
+    #[test]
+    fn a_decoder_with_no_ceiling_keeps_4k120() {
+        assert_eq!(
+            decodable_mode(mode(3840, 2160, 120), None),
+            mode(3840, 2160, 120)
+        );
+    }
+
+    #[test]
+    fn a_decoder_that_wants_slices_is_asked_for_them() {
+        let asked = Negotiated::clamp(&params(CodecPref::Hevc, mode(3840, 2160, 120)), &Sliced);
+        assert_ne!(asked.video_caps & quic::VIDEO_CAP_MULTI_SLICE, 0);
+        assert_eq!(asked.slices, 8);
+        assert_eq!(
+            asked.mode,
+            mode(3840, 2160, 120),
+            "HEVC has no ceiling here"
+        );
+    }
+
+    #[test]
+    fn a_decoder_of_whole_pictures_asks_for_no_slices() {
+        let asked = Negotiated::clamp(
+            &params(CodecPref::H264, mode(3840, 2160, 120)),
+            &FakeVideo::default(),
+        );
+        assert_eq!(asked.video_caps & quic::VIDEO_CAP_MULTI_SLICE, 0);
+        assert_eq!(asked.slices, 0);
+        assert_eq!(asked.mode, mode(3840, 2160, 120));
+    }
+
+    #[test]
+    fn h264_past_the_decoders_ceiling_is_asked_for_at_60_hz() {
+        let asked = Negotiated::clamp(&params(CodecPref::H264, mode(3840, 2160, 120)), &Sliced);
+        assert_eq!(asked.mode, mode(3840, 2160, 60));
     }
 }
