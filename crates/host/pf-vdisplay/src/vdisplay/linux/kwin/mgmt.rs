@@ -506,6 +506,10 @@ pub(crate) struct Session {
     queue: wayland_client::EventQueue<State>,
     state: State,
     next_sync: u32,
+    /// Each output's priority when this connection opened. A [`watch`] opens before our output
+    /// exists, so this is the player's order: once ours appears, KWin re-applies the setup it
+    /// stored for that set of outputs, with the order the host gave it on an earlier stream.
+    opened_priority: HashMap<ObjectId, u32>,
 }
 
 impl Session {
@@ -526,9 +530,9 @@ impl Session {
         opened
     }
 
-    /// Connect, bind management + every device, read each output, bounded by [`OP_BUDGET`].
-    /// KWin ≥ 6.7 advertises the device registry and no per-output `kde_output_device_v2`
-    /// globals; that is still KWin.
+    /// Connect, bind management + every device, read each output and note its priority,
+    /// bounded by [`OP_BUDGET`]. KWin ≥ 6.7 advertises the device registry and no per-output
+    /// `kde_output_device_v2` globals; that is still KWin.
     fn connect() -> Result<Session, Declined> {
         let conn =
             crate::session::wayland_connect().map_err(|e| Declined::NoWayland(e.to_string()))?;
@@ -540,6 +544,7 @@ impl Session {
             queue,
             state: State::default(),
             next_sync: 0,
+            opened_priority: HashMap::new(),
         };
         let deadline = Instant::now() + OP_BUDGET;
         if !s.sync_barrier(deadline) {
@@ -560,6 +565,10 @@ impl Session {
         if !announced {
             return Err(Declined::Barrier("output announcements"));
         }
+        let devices = s.state.devices.iter();
+        s.opened_priority = devices
+            .filter_map(|(id, d)| Some((id.clone(), d.priority?)))
+            .collect();
         Ok(s)
     }
 
@@ -665,17 +674,18 @@ impl Session {
         newest_named(at_size, our_name).cloned()
     }
 
-    /// Every addressable output as an [`outputs::Row`], beside the proxy that stages it.
+    /// Every addressable output as an [`outputs::Row`], beside the proxy that stages it. A
+    /// row's priority is the one the output had when this connection opened, if it was there.
     fn rows(&self, ours: &ObjectId) -> (Vec<outputs::Row>, Vec<OutputDevice>) {
         self.state
             .devices
-            .values()
-            .filter_map(|d| {
+            .iter()
+            .filter_map(|(id, d)| {
                 let proxy = d.proxy.clone()?;
                 let row = outputs::Row {
                     name: d.name.clone(),
                     enabled: d.enabled,
-                    priority: d.priority,
+                    priority: self.opened_priority.get(id).copied().or(d.priority),
                     rect: self.logical_rect(d),
                     mode: self.current_dims(d).map(mode_spec).unwrap_or_default(),
                     ours: &proxy.id() == ours,
@@ -1500,6 +1510,108 @@ mod tests {
         let ran = settle_rate(sess.as_mut(), &name, (w, h), want);
         println!("bound={bound:?} {name} {w}x{h} at={at} want={want} ran={ran:?}");
         assert_eq!(ran, Some(want));
+    }
+
+    /// Each head's name, KWin's raw priority and whether it is lit, lowest priority first.
+    fn live_priorities() -> Vec<(String, u32, bool)> {
+        let s = Session::connect().expect("KWin output management");
+        let mut heads: Vec<_> = (s.state.devices.values())
+            .filter_map(|d| Some((d.name.clone()?, d.priority?, d.enabled)))
+            .collect();
+        heads.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        heads
+    }
+
+    /// Make the head `primary` of a headless KWin's two the primary, as the display settings
+    /// do. Refuses a KWin with any other head: this runs on a test KWin only.
+    fn set_primary(primary: usize) -> String {
+        let mut s = Session::connect().expect("KWin output management");
+        let mut heads: Vec<(String, OutputDevice)> = (s.state.devices.values())
+            .filter_map(|d| Some((d.name.clone()?, d.proxy.clone()?)))
+            .collect();
+        heads.sort_by(|a, b| a.0.cmp(&b.0));
+        let headless = |n: &str| {
+            n.strip_prefix("Virtual-")
+                .is_some_and(|i| i.parse::<u32>().is_ok())
+        };
+        let names: Vec<&str> = heads.iter().map(|h| h.0.as_str()).collect();
+        assert!(
+            names.len() == 2 && names.iter().all(|n| headless(n)),
+            "{names:?}"
+        );
+        let config = s.new_config();
+        config.set_priority(&heads[primary].1, 1);
+        config.set_priority(&heads[1 - primary].1, 2);
+        assert!(s.apply(&config, Instant::now() + OP_BUDGET));
+        config.destroy();
+        heads.swap_remove(primary).0
+    }
+
+    /// An Exclusive stream as the host runs it: our output appears and takes the desktop, the
+    /// heads are re-enabled, our output goes. Between the two streams the player makes the
+    /// other head primary. While the heads are back and ours is still there, the player's
+    /// primary must lead them: Plasma keeps that order when ours goes. Needs
+    /// `kwin_wayland --virtual --output-count 2`.
+    #[test]
+    #[ignore = "needs a headless KWin with two heads; run with --ignored"]
+    fn live_kwin_exclusive_stream_gives_the_primary_back() {
+        use std::sync::atomic::AtomicBool;
+        let kwin = super::super::State::default;
+        for head in [1, 0] {
+            let primary = set_primary(head);
+            println!("{head} before: {:?}", live_priorities());
+            let pre_enabled = super::super::enabled_physicals();
+            let mut sess = watch();
+            let conn = crate::session::wayland_connect().expect("Wayland");
+            let mut queue = conn.new_event_queue();
+            let qh = queue.handle();
+            let _registry = conn.display().get_registry(&qh, ());
+            let mut state = kwin();
+            let stop = AtomicBool::new(false);
+            super::super::roundtrip_within(&conn, &mut queue, &mut state, &stop, 1, "registry")
+                .expect("registry");
+            let screencast = state.screencast.clone().expect("zkde_screencast");
+            let mode = super::super::POINTER_EMBEDDED;
+            let stream = screencast.stream_virtual_output(
+                "punktfunk-prio".into(),
+                1280,
+                720,
+                1.0,
+                mode,
+                &qh,
+                (),
+            );
+            super::super::roundtrip_within(&conn, &mut queue, &mut state, &stop, 2, "create")
+                .expect("create");
+            let mut restore = Vec::new();
+            let kind = TopologyKind::Exclusive;
+            let _ = outputs::topology(
+                sess.as_mut(),
+                "punktfunk-prio",
+                "Virtual-punktfunk-prio",
+                (1280, 720),
+                kind,
+                |p| restore = super::super::union_restore(p.to_vec(), &pre_enabled),
+            );
+            println!("{head} streaming: {:?}", live_priorities());
+            let _ = outputs::reenable(&restore);
+            let back = live_priorities();
+            println!("{head} restored: {back:?}");
+            stream.close();
+            let _ = conn.flush();
+            drop((queue, conn));
+            let heads: Vec<_> = back
+                .iter()
+                .filter(|h| !h.0.starts_with(MANAGED_PREFIX))
+                .collect();
+            assert_eq!(heads[0].0, primary, "while ours was up: {back:?}");
+            std::thread::sleep(Duration::from_secs(1));
+            let after = live_priorities();
+            println!("{head} after: {after:?}");
+            let lit: Vec<_> = after.iter().filter(|h| h.2).collect();
+            assert_eq!(lit.len(), 2, "{after:?}");
+            assert!(lit[0].0 == primary && lit[0].1 < lit[1].1, "{after:?}");
+        }
     }
 
     #[test]
