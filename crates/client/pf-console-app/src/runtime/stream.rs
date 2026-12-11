@@ -541,7 +541,7 @@ fn stream(
     settings: &crate::services::store::Settings,
     target: &crate::core::model::ConnectTarget,
 ) -> Next {
-    let Some(pads) = app.pads.take() else {
+    let Some(mut pads) = app.pads.take() else {
         tracing::error!("stream: the pads are still held by another loop");
         return Next::End(StreamOutcome::ReturnToMenu(None));
     };
@@ -567,6 +567,7 @@ fn stream(
         &OverlayConfig::parse(&settings.overlay_actions, RingPlatform::Desktop),
         app.title.face,
     );
+    pads.stream_starts(settings);
     let touch_screen = pads.touch_screen();
     let mut perf = StreamPerf::default();
     let input = InputThread::start(

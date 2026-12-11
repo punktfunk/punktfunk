@@ -434,6 +434,10 @@ pub trait Pads: Send {
     /// Which sensor [`Self::motion`] reads for pad 0 while handheld, from the next sample on.
     fn set_handheld_gyro(&mut self, _gyro: HandheldGyro) {}
 
+    /// A stream starts with `settings`, before its first poll. Pads with a setting of their own,
+    /// a handheld gyro say, read it here; the stream reads none of it.
+    fn stream_starts(&mut self, _settings: &crate::services::store::Settings) {}
+
     /// The fingers on the screen now, replacing `out`'s contents. Nothing without a touch
     /// screen, or while the screen is off in the dock.
     fn touches(&mut self, out: &mut Vec<TouchPoint>) {
