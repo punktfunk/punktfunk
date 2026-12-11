@@ -31,6 +31,37 @@ pub struct Platform {
     /// stderr on a dev box.
     pub log: Option<Box<dyn Write + Send>>,
     pub device: DeviceInfo,
+    pub title: Title,
+}
+
+/// What the client's binary knows of itself at build time: its names, version, shell and the
+/// labels on its pads. The run loop reads every difference between the consoles from here or
+/// from the traits, never from a console's name.
+pub struct Title {
+    /// The log files' name: `punktfunk-switch`, `punktfunk-ps5`.
+    pub app: &'static str,
+    /// The packaged version, as About shows it.
+    pub version: &'static str,
+    /// The version with the pins it was built from, for the first log line and a test run.
+    pub build: String,
+    /// The console shell this client draws.
+    pub shell: pf_console_ui::Platform,
+    /// The shortcut set this client's pads run.
+    pub shortcuts: pf_client_core::shortcuts::Client,
+    /// The console's name in About.
+    pub name: &'static str,
+    /// What the host's device list calls this console, before its firmware. Empty sends none.
+    pub label: &'static str,
+    /// The folder the title was installed to, searched before the data folder for `launch.json`
+    /// and the test-run files. `None` where the data folder is the only one.
+    pub install_dir: Option<std::path::PathBuf>,
+    /// The third-party notices the client ships, deflated, for the Licences screen.
+    pub notices: &'static [u8],
+    /// The wire bits under the labels A, B, X and Y. A confirms and B backs.
+    pub face: [u32; 4],
+    /// The kinds this console's own pads are, which the dial's Controller type steps through
+    /// after Automatic and before the shared order.
+    pub own_pads: &'static [crate::core::model::GamepadType],
 }
 
 /// What the logs and the About screen say about the machine.
@@ -403,6 +434,11 @@ pub trait Pads: Send {
     fn touches(&mut self, out: &mut Vec<TouchPoint>) {
         out.clear();
     }
+
+    /// Whether the console has a screen [`Self::touches`] reads.
+    fn touch_screen(&self) -> bool {
+        false
+    }
 }
 
 /// Where identity, settings, logs and bundles live.
@@ -458,6 +494,12 @@ pub trait Lifecycle {
     /// text they confirmed, or `None` when they cancelled or there is no such keyboard.
     fn keyboard(&mut self) -> Option<String> {
         None
+    }
+
+    /// Whether [`Self::keyboard`] has a system keyboard to show. Without one a stream types on
+    /// the shell's own keyboard.
+    fn has_keyboard(&self) -> bool {
+        false
     }
 
     /// The system's faces for the chars Geist lacks (Han, kana, Hangul), most preferred first,

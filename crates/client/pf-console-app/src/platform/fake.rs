@@ -288,3 +288,22 @@ impl Lifecycle for FakeLifecycle {
         panic!("title exited");
     }
 }
+
+/// A title for a headless run: a PS5's names and shell, its pads' labels where the wire puts
+/// them.
+pub fn title() -> super::Title {
+    use punktfunk_core::input::gamepad::{BTN_A, BTN_B, BTN_X, BTN_Y};
+    super::Title {
+        app: "punktfunk-fake",
+        version: env!("CARGO_PKG_VERSION"),
+        build: env!("CARGO_PKG_VERSION").into(),
+        shell: pf_console_ui::Platform::Ps5,
+        shortcuts: pf_client_core::shortcuts::Client::Ps5,
+        name: "Fake console",
+        label: "",
+        install_dir: None,
+        notices: &[],
+        face: [BTN_A, BTN_B, BTN_X, BTN_Y],
+        own_pads: &[],
+    }
+}

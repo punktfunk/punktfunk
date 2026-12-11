@@ -12,6 +12,14 @@
 pub mod core;
 pub mod logger;
 pub mod platform;
+pub mod runtime;
 pub mod service;
 pub mod services;
 pub mod session;
+
+pub use runtime::run;
+
+/// The process-default TLS provider ureq's agents resolve; `run` installs it, a probe calls this.
+pub fn install_tls_provider() {
+    punktfunk_core::tls::install_default_provider();
+}
