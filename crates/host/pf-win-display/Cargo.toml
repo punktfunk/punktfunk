@@ -43,6 +43,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     # console_display: GUID_CONSOLE_DISPLAY_STATE subscription + the ES_DISPLAY_REQUIRED wake.
     "Win32_System_Power",
+    # console_display: GetTickCount64, for the boot a "was dark" mark belongs to.
+    "Win32_System_SystemInformation",
 ] }
 
 [lints]
