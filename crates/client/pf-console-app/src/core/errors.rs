@@ -1,15 +1,16 @@
 //! User-facing sentences for `punktfunk-core`'s error and rejection types.
 //!
-//! A host's refusal is worded by `pf-client-core`; the rest are this client's own, from
-//! `pf-l10n`. Without this, failures render as Debug strings (e.g. "connect: Rejected(Busy)").
-use pf_client_core::trust::connect_reject_message;
+//! A host's refusal is worded by `pf_client_core::trust`; the rest come from `pf-l10n`. Without
+//! this, failures render as Debug strings (e.g. "connect: Rejected(Busy)").
+use pf_client_core::trust;
 use pf_l10n::{client, console};
 use punktfunk_core::PunktfunkError;
 
-/// Why connect/probe failed (distinguishes rejection from transport trouble).
+/// Why connect/probe failed (distinguishes rejection from transport trouble). A host's own
+/// sentence knows more than its reason code, so `trust` lets it win.
 fn connect_message(err: &PunktfunkError) -> String {
     match err {
-        PunktfunkError::Rejected(reason, _) => connect_reject_message(*reason),
+        PunktfunkError::Rejected(reason, said) => trust::reject_message(*reason, Some(said)),
         PunktfunkError::Timeout => client::error_host_timeout().into(),
         PunktfunkError::Io(e) => {
             tracing::warn!(error = %e, "host unreachable");
@@ -70,10 +71,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hosts_own_sentence_wins_over_the_reason_line() {
+        let said = PunktfunkError::Rejected(RejectReason::NoSeat, "Seat 2 is in use.".into());
+        assert_eq!(connect_message(&said), "Seat 2 is in use.");
+        let silent = PunktfunkError::Rejected(RejectReason::NoSeat, " ".into());
+        assert_eq!(connect_message(&silent), "All seats are taken.");
+    }
+
+    #[test]
     fn a_refusal_reads_the_cores_sentence() {
         for &r in RejectReason::ALL {
             let err = PunktfunkError::Rejected(r, String::new());
-            assert_eq!(connect_message(&err), connect_reject_message(r), "{r:?}");
+            assert_eq!(
+                connect_message(&err),
+                trust::connect_reject_message(r),
+                "{r:?}"
+            );
         }
     }
 
