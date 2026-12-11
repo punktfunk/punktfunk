@@ -107,6 +107,27 @@ impl Run {
     fn doc(&self) -> Persisted {
         self.service.store.snapshot()
     }
+
+    /// Serves the library the host at 192.0.2.7 named `pin` answered, to a shelf waiting on it.
+    fn load_library(&mut self, pin: [u8; 32], result: Result<Vec<GameEntry>, LibraryError>) {
+        let req = RequestKey {
+            host: hex(&pin),
+            epoch: 1,
+        };
+        self.handles.library.begin_for_test(&req);
+        let (tx, rx) = channel();
+        self.service.games = Some((req, rx));
+        let loaded = GamesLoaded {
+            host: "192.0.2.7".into(),
+            port: 9777,
+            mgmt_port: 47990,
+            identity: (String::new(), String::new()),
+            fingerprint: Some(pin),
+            result,
+        };
+        tx.send(loaded).unwrap();
+        self.serve();
+    }
 }
 
 fn paired(name: &str, addr: &str, pin: [u8; 32]) -> KnownHost {
@@ -263,30 +284,12 @@ fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
 #[test]
 fn a_loaded_library_reaches_the_shelf_with_the_hosts_overrides() {
     let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
-    let req = RequestKey {
-        host: hex(&PIN),
-        epoch: 7,
-    };
-    run.handles.library.begin_for_test(&req);
-    let (tx, rx) = channel();
-    run.service.games = Some((req, rx));
     let set = GameOverrides {
         lines: Some(720),
         ..Default::default()
     };
-    let loaded = GamesLoaded {
-        host: "192.0.2.7".into(),
-        port: 9777,
-        mgmt_port: 47990,
-        identity: (String::new(), String::new()),
-        fingerprint: Some(PIN),
-        result: Ok(vec![
-            game("steam:1", Some(set.clone())),
-            game("steam:2", None),
-        ]),
-    };
-    tx.send(loaded).unwrap();
-    run.serve();
+    let games = vec![game("steam:1", Some(set.clone())), game("steam:2", None)];
+    run.load_library(PIN, Ok(games));
     let (_, shelf) = run.handles.library.shelf_for_test();
     // The shelf leads with the shell's own Desktop tile, keyed behind a NUL.
     let titles: Vec<_> = shelf
@@ -312,23 +315,7 @@ fn a_failed_library_offers_a_retry_only_where_asking_again_can_help() {
     ];
     for (error, retry) in errors {
         let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
-        let req = RequestKey {
-            host: hex(&PIN),
-            epoch: 3,
-        };
-        run.handles.library.begin_for_test(&req);
-        let (tx, rx) = channel();
-        run.service.games = Some((req, rx));
-        let loaded = GamesLoaded {
-            host: "192.0.2.7".into(),
-            port: 9777,
-            mgmt_port: 47990,
-            identity: (String::new(), String::new()),
-            fingerprint: Some(PIN),
-            result: Err(error),
-        };
-        tx.send(loaded).unwrap();
-        run.serve();
+        run.load_library(PIN, Err(error));
         let (phase, _) = run.handles.library.shelf_for_test();
         assert!(matches!(phase, LibraryPhase::Error { can_retry, .. } if can_retry == retry));
     }
@@ -651,23 +638,7 @@ fn a_loaded_library_lights_the_system_that_answered() {
         paired("Windows", "192.0.2.7", PIN),
         paired("Linux", "192.0.2.7", OTHER),
     ]));
-    let req = RequestKey {
-        host: hex(&OTHER),
-        epoch: 9,
-    };
-    run.handles.library.begin_for_test(&req);
-    let (tx, rx) = channel();
-    run.service.games = Some((req, rx));
-    let loaded = GamesLoaded {
-        host: "192.0.2.7".into(),
-        port: 9777,
-        mgmt_port: 47990,
-        identity: (String::new(), String::new()),
-        fingerprint: Some(OTHER),
-        result: Ok(Vec::new()),
-    };
-    tx.send(loaded).unwrap();
-    run.serve();
+    run.load_library(OTHER, Ok(Vec::new()));
     let online: Vec<_> = run.service.rows().iter().map(|r| r.online).collect();
     assert_eq!(online, [false, true]);
 }
