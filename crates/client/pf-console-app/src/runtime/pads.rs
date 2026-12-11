@@ -878,25 +878,34 @@ mod tests {
         assert_eq!(wire, [bit_event(gamepad::BTN_A, false, 0), remove_event(0)]);
     }
 
+    /// Minus + A on a Switch, the touchpad + cross on a `DualSense`: the host gets the first
+    /// button and lets go of it, the confirm never reaches it, and the releases stay home.
     #[test]
-    fn minus_and_a_open_the_dial_without_reaching_the_host() {
-        let mut r = switch();
-        let t = Instant::now();
-        step(&mut r, &[pad(0)], t, false);
-        let (wire, _) = step(&mut r, &[pad(MINUS)], t, false);
-        assert_eq!(wire, [bit_event(MINUS, true, 0)]);
-        let (wire, routed) = step(&mut r, &[pad(MINUS | NX_FACE[0])], t, false);
-        assert_eq!(
-            wire,
-            [bit_event(MINUS, false, 0)],
-            "the host lets go of Minus"
-        );
-        assert_eq!(routed, [Routed::ToggleDial(0)]);
-        let (wire, routed) = step(&mut r, &[pad(0)], t, false);
-        assert!(
-            wire.is_empty() && routed.is_empty(),
-            "the chord's releases stay home"
-        );
+    fn the_dial_chord_opens_the_dial_and_its_confirm_never_reaches_the_host() {
+        let consoles = [
+            (
+                switch(),
+                pad as fn(u32) -> PadSample,
+                MINUS,
+                NX_FACE[0],
+                false,
+            ),
+            (ps5(), dualsense, TOUCHPAD, gamepad::BTN_A, true),
+        ];
+        for (mut r, sample, first, confirm, open) in consoles {
+            let t = Instant::now();
+            step(&mut r, &[sample(0)], t, false);
+            let (wire, _) = step(&mut r, &[sample(first)], t, false);
+            assert_eq!(wire, [bit_event(first, true, 0)]);
+            let (wire, routed) = step(&mut r, &[sample(first | confirm)], t, false);
+            assert_eq!(wire, [bit_event(first, false, 0)], "the host lets go");
+            assert_eq!(routed, [Routed::ToggleDial(0)]);
+            let (wire, routed) = step(&mut r, &[sample(0)], t, open);
+            assert!(
+                wire.is_empty() && routed.is_empty(),
+                "the releases stay home"
+            );
+        }
     }
 
     #[test]
@@ -919,24 +928,6 @@ mod tests {
             [bit_event(MINUS, false, 0)],
             "a fresh Minus lets go too"
         );
-    }
-
-    #[test]
-    fn touchpad_and_cross_open_the_dial_and_cross_never_reaches_the_host() {
-        let mut r = ps5();
-        let t = Instant::now();
-        step(&mut r, &[dualsense(0)], t, false);
-        let (wire, _) = step(&mut r, &[dualsense(TOUCHPAD)], t, false);
-        assert_eq!(wire, [bit_event(TOUCHPAD, true, 0)]);
-        let (wire, routed) = step(&mut r, &[dualsense(TOUCHPAD | gamepad::BTN_A)], t, false);
-        assert_eq!(
-            wire,
-            [bit_event(TOUCHPAD, false, 0)],
-            "the host lets go of the touchpad"
-        );
-        assert_eq!(routed, [Routed::ToggleDial(0)]);
-        let (wire, _) = step(&mut r, &[dualsense(0)], t, true);
-        assert!(wire.is_empty(), "the chord's releases stay local");
     }
 
     #[test]
