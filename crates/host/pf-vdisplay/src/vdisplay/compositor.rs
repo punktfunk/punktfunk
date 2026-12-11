@@ -3,6 +3,7 @@
 //! desktop name).
 
 use super::*;
+use punktfunk_core::CompositorPref;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compositor {
@@ -35,113 +36,240 @@ pub enum Compositor {
     MacOs,
 }
 
+/// What the host knows about one compositor before it talks to it. [`Compositor::facts`] writes
+/// one row per compositor, and a row that leaves out a field does not build.
+struct Facts {
+    /// The wire value. macOS has none.
+    pref: CompositorPref,
+    id: &'static str,
+    label: &'static str,
+    /// The host OS it runs on. [`Compositor::all`] lists the Linux rows.
+    os: Os,
+    session: Session,
+    keep_monitors: bool,
+    rates: Rates,
+    primary: bool,
+    launch_workspace: bool,
+    device_scale: bool,
+}
+
+enum Os {
+    Linux,
+    Windows,
+    #[cfg(target_os = "macos")]
+    Mac,
+}
+
+/// How a session on a compositor comes to be.
+enum Session {
+    /// A desktop someone logged into. The host attaches to it.
+    Desktop,
+    /// Started by the host.
+    Nested,
+    /// The host OS's own desktop: Windows, macOS.
+    System,
+}
+
+/// The refresh rates a compositor's virtual display runs.
+enum Rates {
+    /// The rate asked, fraction and all.
+    Exact,
+    /// Whole hertz only.
+    Whole,
+    /// What the installed build or driver answers.
+    Probed(fn() -> bool),
+}
+
 impl Compositor {
-    /// Wire / management id: the [`punktfunk_core::CompositorPref`] spelling. macOS has no
-    /// wire byte and is `macos`.
-    pub fn id(self) -> &'static str {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return "macos";
+    /// The only place a compositor's answers are written: one row each.
+    fn facts(self) -> &'static Facts {
+        match self {
+            Compositor::Kwin => &Facts {
+                pref: CompositorPref::Kwin,
+                id: "kwin",
+                label: "KWin / KDE Plasma",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: true,
+                launch_workspace: false,
+                device_scale: false,
+            },
+            Compositor::Gamescope => &Facts {
+                pref: CompositorPref::Gamescope,
+                id: "gamescope",
+                label: "gamescope",
+                os: Os::Linux,
+                session: Session::Nested,
+                // Its exclusive darken is a panel hold, not the list.
+                keep_monitors: false,
+                #[cfg(target_os = "linux")]
+                rates: Rates::Probed(gamescope::gamescope_runs_exact_rates),
+                #[cfg(not(target_os = "linux"))]
+                rates: Rates::Whole,
+                primary: false,
+                launch_workspace: false,
+                device_scale: false,
+            },
+            Compositor::Mutter => &Facts {
+                pref: CompositorPref::Mutter,
+                id: "mutter",
+                label: "Mutter / GNOME",
+                os: Os::Linux,
+                session: Session::Desktop,
+                // Mutter's sole-monitor config never reads the list.
+                keep_monitors: false,
+                rates: Rates::Exact,
+                primary: true,
+                launch_workspace: false,
+                device_scale: true,
+            },
+            Compositor::Wlroots => &Facts {
+                pref: CompositorPref::Wlroots,
+                id: "wlroots",
+                label: "wlroots (Sway / River)",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                device_scale: false,
+            },
+            Compositor::Hyprland => &Facts {
+                pref: CompositorPref::Hyprland,
+                id: "hyprland",
+                label: "Hyprland",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                device_scale: false,
+            },
+            Compositor::Niri => &Facts {
+                pref: CompositorPref::Niri,
+                id: "niri",
+                label: "niri",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                device_scale: true,
+            },
+            Compositor::Umbriel => &Facts {
+                pref: CompositorPref::Umbriel,
+                id: "umbriel",
+                label: "Umbriel",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                device_scale: false,
+            },
+            Compositor::Mango => &Facts {
+                pref: CompositorPref::Mango,
+                id: "mango",
+                label: "mango",
+                os: Os::Linux,
+                session: Session::Desktop,
+                keep_monitors: true,
+                rates: Rates::Exact,
+                primary: false,
+                launch_workspace: true,
+                device_scale: false,
+            },
+            Compositor::Windows => &Facts {
+                pref: CompositorPref::Windows,
+                id: "windows",
+                label: "Windows virtual display",
+                os: Os::Windows,
+                session: Session::System,
+                // The display driver never reads the list.
+                keep_monitors: false,
+                #[cfg(target_os = "windows")]
+                rates: Rates::Probed(manager::runs_exact_rates),
+                #[cfg(not(target_os = "windows"))]
+                rates: Rates::Whole,
+                primary: true,
+                launch_workspace: false,
+                device_scale: false,
+            },
+            #[cfg(target_os = "macos")]
+            Compositor::MacOs => &Facts {
+                // No wire byte names macOS: the Welcome echoes `Auto`.
+                pref: CompositorPref::Auto,
+                id: "macos",
+                label: "macOS display",
+                os: Os::Mac,
+                session: Session::System,
+                keep_monitors: true,
+                rates: Rates::Whole,
+                primary: true,
+                launch_workspace: false,
+                device_scale: false,
+            },
         }
-        self.as_pref().as_str()
     }
 
-    /// True unless this backend can stand a session up from nothing ([`Compositor::Gamescope`]).
-    /// Desktop backends attach over IPC; with no compositor running, `create` can only fail.
+    /// Wire and management id: the [`CompositorPref`] spelling, and `macos` on macOS, which has
+    /// no wire byte.
+    pub fn id(self) -> &'static str {
+        self.facts().id
+    }
+
+    /// True unless the host starts this compositor itself, as it does gamescope. A desktop
+    /// backend attaches over IPC; with no compositor running, `create` can only fail.
     pub fn needs_live_session(self) -> bool {
-        !matches!(self, Compositor::Gamescope)
+        !matches!(self.facts().session, Session::Nested)
     }
 
     /// Keeps a `keep_monitors` head lit under `exclusive`: its exclusive path filters through
-    /// `monitors::darkens`. Mutter's sole-monitor config and Windows never read the list.
+    /// `monitors::darkens`.
     pub fn honours_keep_monitors(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return true;
-        }
-        matches!(
-            self,
-            Compositor::Kwin
-                | Compositor::Hyprland
-                | Compositor::Wlroots
-                | Compositor::Niri
-                | Compositor::Umbriel
-                | Compositor::Mango
-        )
+        self.facts().keep_monitors
     }
 
-    /// Runs its virtual display at a rate that is not whole hertz ([`runs_fractional_rates`]).
+    /// Runs its virtual display at a rate that is not whole hertz, 59.94 Hz say. Any other is
+    /// asked for whole hertz and a session on it is told so, so its modes compare as whole ones.
     pub fn runs_fractional_rates(self) -> bool {
-        runs_fractional_rates(match self {
-            Compositor::Windows => "pf-vdisplay",
-            other => other.id(),
-        })
+        match self.facts().rates {
+            Rates::Exact => true,
+            Rates::Whole => false,
+            Rates::Probed(probe) => probe(),
+        }
     }
 
     /// Makes the streamed screen the desktop's main one under `primary`. The tiling backends
     /// only focus it, so there `primary` is `extend` (`exclusive_wanted`).
     pub fn has_primary(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return true;
-        }
-        matches!(
-            self,
-            Compositor::Kwin | Compositor::Mutter | Compositor::Windows
-        )
+        self.facts().primary
     }
 
     /// Puts a launch on a workspace of its own (`claim_workspace`).
     pub fn places_launch_workspace(self) -> bool {
-        matches!(
-            self,
-            Compositor::Hyprland
-                | Compositor::Wlroots
-                | Compositor::Niri
-                | Compositor::Umbriel
-                | Compositor::Mango
-        )
+        self.facts().launch_workspace
     }
 
-    /// Starts a device's screen at the scale the console set for it: Mutter and niri. A Windows
-    /// host only puts the screen back at the scale it was left at; KWin gives every virtual
-    /// output streamed alone one shared scale.
+    /// Starts a device's screen at the scale the console set for it. A Windows host only puts
+    /// the screen back at the scale it was left at; KWin gives every virtual output streamed
+    /// alone one shared scale.
     pub fn applies_device_scale(self) -> bool {
-        matches!(self, Compositor::Mutter | Compositor::Niri)
+        self.facts().device_scale
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Compositor::Kwin => "KWin / KDE Plasma",
-            Compositor::Wlroots => "wlroots (Sway / River)",
-            Compositor::Mutter => "Mutter / GNOME",
-            Compositor::Gamescope => "gamescope",
-            Compositor::Hyprland => "Hyprland",
-            Compositor::Niri => "niri",
-            Compositor::Umbriel => "Umbriel",
-            Compositor::Mango => "mango",
-            Compositor::Windows => "Windows virtual display",
-            #[cfg(target_os = "macos")]
-            Compositor::MacOs => "macOS display",
-        }
+        self.facts().label
     }
 
-    pub fn as_pref(self) -> punktfunk_core::CompositorPref {
-        use punktfunk_core::CompositorPref as P;
-        match self {
-            Compositor::Kwin => P::Kwin,
-            Compositor::Wlroots => P::Wlroots,
-            Compositor::Mutter => P::Mutter,
-            Compositor::Gamescope => P::Gamescope,
-            Compositor::Hyprland => P::Hyprland,
-            Compositor::Niri => P::Niri,
-            Compositor::Umbriel => P::Umbriel,
-            Compositor::Mango => P::Mango,
-            Compositor::Windows => P::Windows,
-            // No wire byte names macOS: the Welcome echoes `Auto`.
-            #[cfg(target_os = "macos")]
-            Compositor::MacOs => P::Auto,
-        }
+    pub fn as_pref(self) -> CompositorPref {
+        self.facts().pref
     }
 
     /// `Wlroots` names the exact backend here; `pick_compositor` (host `native`) widens it
@@ -162,18 +290,13 @@ impl Compositor {
         })
     }
 
-    /// Every Linux backend, in stable UI/enumeration order.
-    pub fn all() -> [Compositor; 8] {
-        [
-            Compositor::Kwin,
-            Compositor::Gamescope,
-            Compositor::Mutter,
-            Compositor::Wlroots,
-            Compositor::Hyprland,
-            Compositor::Niri,
-            Compositor::Umbriel,
-            Compositor::Mango,
-        ]
+    /// Every Linux compositor, in the order core declares their names: the `/compositors` order.
+    pub fn all() -> Vec<Compositor> {
+        CompositorPref::ALL
+            .iter()
+            .filter_map(|&p| Compositor::from_pref(p))
+            .filter(|c| matches!(c.facts().os, Os::Linux))
+            .collect()
     }
 }
 
