@@ -286,7 +286,8 @@ public enum InstallOutcome: Equatable, Sendable {
 
 public extension GameOverrides {
     /// What the host sets, for the "Host: …" line: the shared override's name, else its values
-    /// (`1080p60, DualSense, HDR off`). nil when it sets nothing worth a line.
+    /// (`1080p60, HDR off, DualSense`), in the order of `pf-client-core`'s `host_line`. nil when
+    /// it sets nothing worth a line.
     var summary: String? {
         guard !isEmpty else { return nil }
         if let name, !name.isEmpty { return name }
@@ -300,7 +301,7 @@ public extension GameOverrides {
         let hdr = hdr.map {
             String(localized: $0 ? L10n.libHostOverrideHdrOn : L10n.libHostOverrideHdrOff)
         }
-        let parts = [mode, pad, hdr].compactMap { $0 }
+        let parts = [mode, hdr, pad].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
