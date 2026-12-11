@@ -299,7 +299,7 @@ impl Targets {
         if self.locked {
             Some(pf_l10n::client::screen_locked_hint())
         } else if !self.may_choose {
-            Some(pf_l10n::client::screen_host_decides())
+            Some(pf_l10n::host::apierr_screen_choice_not_granted())
         } else {
             None
         }

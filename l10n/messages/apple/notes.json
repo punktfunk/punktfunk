@@ -55,7 +55,6 @@
 	"apple_ring_no_touch_tv": "Why touch actions are dimmed on Apple TV.",
 	"apple_ring_no_touch_mac": "Why touch actions are dimmed on a Mac.",
 	"apple_ring_keyboard_mac": "Why the on-screen keyboard action is dimmed on a Mac: its own keyboard already reaches the host.",
-	"apple_ring_stream_mute_unavailable": "Why Mute this stream is dimmed on Apple devices.",
 	"apple_ring_note_no_touch_mac": "Note under a touch action in the action picker on a Mac.",
 	"apple_ring_note_keyboard_mac": "Note under Keyboard in the action picker on a Mac.",
 	"apple_ring_note_no_touch_tv": "Note under a touch action in the action picker on Apple TV.",

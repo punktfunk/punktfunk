@@ -167,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "Le test haptique nécessite une manette DualSense.",
 	"android_pad_grant_usb_first": "Accordez d’abord l’accès USB.",
 	"android_pad_detail_captured": "capturée",
-	"android_already_streaming": "Un streaming est déjà en cours. Terminez-le d’abord.",
 	"android_launcher_saved": "Fichier de lancement enregistré.",
 	"android_launcher_save_failed": "Impossible d’enregistrer le fichier de lancement.",
 	"android_launcher_files_saved": [{

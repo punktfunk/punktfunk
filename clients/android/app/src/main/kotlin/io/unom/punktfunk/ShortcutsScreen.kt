@@ -325,7 +325,7 @@ private fun ShortcutSheet(
             Spacer(Modifier.weight(1f))
             if (old != null) {
                 TextButton(onClick = { onSave(others) }) {
-                    Text(stringResource(R.string.shortcuts_remove), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.common_remove), color = MaterialTheme.colorScheme.error)
                 }
             }
         }

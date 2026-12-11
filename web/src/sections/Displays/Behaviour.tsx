@@ -136,7 +136,7 @@ export const BehaviourPicker: FC<BehaviourPickerProps> = ({
 								disabled={busy}
 								actions={[
 									{
-										label: m.display_preset_edit(),
+										label: m.common_rename(),
 										icon: <Pencil />,
 										iconOnly: true,
 										onSelect: () => onRenamePreset(p),

@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "Impossible de réveiller {host} — son adresse MAC n’est pas encore connue",
-	"console_error_host_closed": "L’hôte a fermé la connexion.",
 	"console_exit_confirm": "Quitter",
 	"console_exit_message": "Quitter Punktfunk ?",
 	"console_exit_title": "Quitter",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "en déplacement",
 	"console_lib_sections_foot": "L’onglet Jeux les affiche dans cet ordre. Une section vide reste masquée.",
 	"console_lib_not_paired": "Cet appareil n’est pas associé à l’hôte. Commencez par l’associer.",
-	"console_lib_pin_changed": "L’identité de l’hôte a changé. Associez-vous de nouveau avec un PIN.",
 	"console_lib_http": "L’hôte a renvoyé une erreur (HTTP {code}).",
 	"console_lib_unreachable": "L’hôte ne répond pas.",
 	"console_lib_timeout": "L’hôte répond trop lentement.",

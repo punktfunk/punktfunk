@@ -195,7 +195,7 @@ private struct ShortcutSheet: View {
                 }
                 if let index {
                     Section {
-                        Button(L10n.shortcutsRemove, role: .destructive) {
+                        Button(L10n.commonRemove, role: .destructive) {
                             save(shortcuts.without(index))
                             dismiss()
                         }

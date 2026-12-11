@@ -580,7 +580,7 @@ impl ShortcutRowScreen {
                     RowSpec::choice(c::shortcuts_fires_on(), if *on { hold } else { press })
                 }
             },
-            Field::Remove => RowSpec::action(c::shortcuts_remove(), true),
+            Field::Remove => RowSpec::action(pf_l10n::common::common_remove(), true),
             Field::Replace => RowSpec::action(c::shortcuts_replace(), true),
             Field::Cancel => RowSpec::action(common::common_cancel(), true),
         }

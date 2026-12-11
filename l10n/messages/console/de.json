@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "{host} konnte nicht aufgeweckt werden – die MAC-Adresse ist noch unbekannt",
-	"console_error_host_closed": "Der Host hat die Verbindung getrennt.",
 	"console_exit_confirm": "Beenden",
 	"console_exit_message": "Punktfunk beenden?",
 	"console_exit_title": "Beenden",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "wird verschoben",
 	"console_lib_sections_foot": "Der Tab „Spiele“ zeigt sie in dieser Reihenfolge. Ein leerer Bereich bleibt ausgeblendet.",
 	"console_lib_not_paired": "Dieses Gerät ist nicht mit dem Host gekoppelt. Kopple es zuerst.",
-	"console_lib_pin_changed": "Die Identität des Hosts hat sich geändert. Kopple ihn erneut mit einer PIN.",
 	"console_lib_http": "Der Host hat einen Fehler gemeldet (HTTP {code}).",
 	"console_lib_unreachable": "Der Host antwortet nicht.",
 	"console_lib_timeout": "Der Host antwortet zu langsam.",

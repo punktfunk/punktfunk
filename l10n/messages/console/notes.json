@@ -86,7 +86,6 @@
 	"console_lib_section_moving_a11y": "Spoken after a held section's name in the section editor. Lowercase.",
 	"console_lib_sections_foot": "Footer of the section editor.",
 	"console_lib_not_paired": "TV and console clients: why the library didn't load.",
-	"console_lib_pin_changed": "TV and console clients: why the library didn't load.",
 	"console_lib_http": "TV and console clients: why the library didn't load. {code}: the HTTP status number.",
 	"console_lib_unreachable": "TV and console clients: why the library didn't load.",
 	"console_lib_timeout": "TV and console clients: why the library didn't load.",

@@ -116,7 +116,6 @@
   },
   "read_elsewhere": {
     "browser_": "client-web",
-    "hostcard_link_copy_failed": "client-web",
     "player_raw_mouse": "client-web",
     "player_raw_mouse_hint": "client-web",
     "console_calibration_": "client-webos",

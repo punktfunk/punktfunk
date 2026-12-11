@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "Impossibile riattivare {host} — il suo indirizzo MAC non è ancora noto",
-	"console_error_host_closed": "L’host ha chiuso la connessione.",
 	"console_exit_confirm": "Esci",
 	"console_exit_message": "Vuoi uscire da Punktfunk?",
 	"console_exit_title": "Esci",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "in spostamento",
 	"console_lib_sections_foot": "La scheda Giochi le mostra in quest’ordine. Una sezione vuota resta nascosta.",
 	"console_lib_not_paired": "Questo dispositivo non è associato all’host. Esegui prima l’associazione.",
-	"console_lib_pin_changed": "L’identità dell’host è cambiata. Associa di nuovo con un PIN.",
 	"console_lib_http": "L’host ha restituito un errore (HTTP {code}).",
 	"console_lib_unreachable": "L’host non risponde.",
 	"console_lib_timeout": "L’host risponde troppo lentamente.",

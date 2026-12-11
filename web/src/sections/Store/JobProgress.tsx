@@ -106,7 +106,7 @@ const JobLost: FC<{ onDismiss: () => void }> = ({ onDismiss }) => (
 		<Button
 			variant="ghost"
 			size="icon"
-			aria-label={m.store_job_dismiss()}
+			aria-label={m.common_dismiss()}
 			onClick={onDismiss}
 		>
 			<X className="size-4" />
@@ -188,7 +188,7 @@ const JobProgress: FC<{
 					<Button
 						variant="ghost"
 						size="icon"
-						aria-label={m.store_job_dismiss()}
+						aria-label={m.common_dismiss()}
 						onClick={onDismiss}
 					>
 						<X className="size-4" />

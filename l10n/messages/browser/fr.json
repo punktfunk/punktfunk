@@ -91,7 +91,6 @@
 	"browser_resolution_window": "Suivre la fenêtre",
 	"browser_custom_size_hint": "Largeur × hauteur en pixels. Une modification s’applique quand vous quittez le champ.",
 	"browser_resize_stream": "Suivre le redimensionnement de la fenêtre",
-	"browser_resize_stream_hint": "Le flux s’adapte à la taille de la fenêtre. Chaque redimensionnement interrompt brièvement l’image.",
 	"browser_video_backend": "Moteur de rendu vidéo",
 	"browser_video_backend_auto": "Automatique",
 	"browser_video_backend_hint": "Automatique utilise WebGPU si le navigateur le prend en charge. Après un streaming, rechargez la page pour appliquer un changement.",

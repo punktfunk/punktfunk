@@ -91,7 +91,6 @@
 	"browser_resolution_window": "Seguir la ventana",
 	"browser_custom_size_hint": "Ancho × alto en píxeles. Se aplica al salir del campo.",
 	"browser_resize_stream": "Seguir los cambios de tamaño de la ventana",
-	"browser_resize_stream_hint": "La transmisión cambia de tamaño con la ventana. Cada cambio interrumpe la imagen un momento.",
 	"browser_video_backend": "Renderizador de vídeo",
 	"browser_video_backend_auto": "Automático",
 	"browser_video_backend_hint": "Automático usa WebGPU si el navegador lo admite. Si ya se reprodujo una transmisión, recarga la página para aplicar el cambio.",

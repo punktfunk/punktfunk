@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "Não foi possível ativar {host} — o endereço MAC dele ainda é desconhecido",
-	"console_error_host_closed": "O host encerrou a conexão.",
 	"console_exit_confirm": "Sair",
 	"console_exit_message": "Sair do Punktfunk?",
 	"console_exit_title": "Sair",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "movendo",
 	"console_lib_sections_foot": "A aba Jogos mostra as seções nesta ordem. Uma seção vazia fica oculta.",
 	"console_lib_not_paired": "Este dispositivo não está pareado com o host. Pareie com ele primeiro.",
-	"console_lib_pin_changed": "A identidade do host mudou. Pareie novamente com um PIN.",
 	"console_lib_http": "O host retornou um erro (HTTP {code}).",
 	"console_lib_unreachable": "O host não está respondendo.",
 	"console_lib_timeout": "O host está respondendo devagar demais.",

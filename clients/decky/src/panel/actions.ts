@@ -170,7 +170,7 @@ export async function endStreamedGame(): Promise<void> {
   const title = last.title;
   switch (endGameSaid(r)) {
     case "ended":
-      toast(t("decky_game_ended", { title }));
+      toast(t("lib_end_game_done", { title }));
       break;
     case "not_running":
       toast(t("lib_end_game_not_running", { title }));

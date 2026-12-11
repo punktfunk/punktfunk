@@ -396,7 +396,7 @@ func spec(_ slot: SlotId, _ cfg: OverlayConfig, _ a: RingActions) -> SlotSpec {
     case .streamMute:
         return SlotSpec(id: "stream_mute", label: String(localized: L10n.ringStreamMute),
                         icon: "speaker.wave.2",
-                        enabled: false, reason: String(localized: L10n.appleRingStreamMuteUnavailable))
+                        enabled: false, reason: String(localized: L10n.shortcutsNotOnDevice))
     case .swapScreens:
         return SlotSpec(id: "swap_screens", label: String(localized: L10n.ringSwapScreens),
                         icon: "arrow.up.arrow.down",

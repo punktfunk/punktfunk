@@ -195,7 +195,7 @@ export const SectionDisplays: FC = () => {
 	const renamePreset = async (p: CustomPreset) => {
 		const name = (
 			await promptText({
-				title: m.display_preset_edit(),
+				title: m.common_rename(),
 				label: m.display_preset_name(),
 				defaultValue: p.name,
 			})

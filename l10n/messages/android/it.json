@@ -167,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "Il test del feedback aptico richiede un DualSense.",
 	"android_pad_grant_usb_first": "Concedi prima l’accesso USB.",
 	"android_pad_detail_captured": "acquisito",
-	"android_already_streaming": "C’è già uno streaming in corso. Terminalo prima.",
 	"android_launcher_saved": "File di avvio salvato.",
 	"android_launcher_save_failed": "Impossibile salvare il file di avvio.",
 	"android_launcher_files_saved": [{

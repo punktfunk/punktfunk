@@ -325,7 +325,6 @@
 	"wizard_coexist_title": "Läuft neben deinem anderen Streaming-Host",
 	"wizard_tristate_on": "An",
 	"wizard_tristate_off": "Aus",
-	"wizard_bind_keep": "Aktuelle Einstellung beibehalten",
 	"wizard_bind_loopback": "Nur dieser PC",
 	"wizard_bind_lan": "Dieses lokale Netzwerk",
 	"wizard_bind_address": "Eine bestimmte Adresse",

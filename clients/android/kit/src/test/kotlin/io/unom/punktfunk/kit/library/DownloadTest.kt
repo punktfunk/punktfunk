@@ -53,10 +53,10 @@ class DownloadTest {
         val failed = Download("a", "failed", error = "the server is down")
         assertFalse(failed.live)
         assertEquals(
-            say(R.string.lib_download_failed_why, "Quail", "the server is down"),
+            say(R.string.launch_download_failed_reason, "Quail", "the server is down"),
             failed.stopped("Quail"),
         )
-        assertEquals(say(R.string.lib_download_paused, "Quail"), Download("a", "paused").stopped("Quail"))
+        assertEquals(say(R.string.launch_download_paused, "Quail"), Download("a", "paused").stopped("Quail"))
         assertEquals(
             listOf(Say.Text("Verifying")),
             Download("a", "installing", phase = "Verifying").line(),

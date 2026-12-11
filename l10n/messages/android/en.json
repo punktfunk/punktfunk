@@ -173,7 +173,6 @@
 	"android_pad_ds4_no_haptics": "The haptics test needs a DualSense.",
 	"android_pad_grant_usb_first": "Grant USB access first.",
 	"android_pad_detail_captured": "captured",
-	"android_already_streaming": "A stream is already running. End it first.",
 	"android_launcher_saved": "Launcher file saved.",
 	"android_launcher_save_failed": "Couldn't save the launcher file.",
 	"android_launcher_files_saved": [

@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "No se pudo activar {host} — aún no se conoce su dirección MAC",
-	"console_error_host_closed": "El host cerró la conexión.",
 	"console_exit_confirm": "Salir",
 	"console_exit_message": "¿Salir de Punktfunk?",
 	"console_exit_title": "Salir",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "moviéndose",
 	"console_lib_sections_foot": "La pestaña Juegos las muestra en este orden. Una sección vacía permanece oculta.",
 	"console_lib_not_paired": "Este dispositivo no está emparejado con el host. Primero empareja con él.",
-	"console_lib_pin_changed": "La identidad del host ha cambiado. Vuelve a emparejar con un PIN.",
 	"console_lib_http": "El host devolvió un error (HTTP {code}).",
 	"console_lib_unreachable": "El host no responde.",
 	"console_lib_timeout": "El host tarda demasiado en responder.",

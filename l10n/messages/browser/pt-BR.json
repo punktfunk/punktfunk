@@ -91,7 +91,6 @@
 	"browser_resolution_window": "Acompanhar a janela",
 	"browser_custom_size_hint": "Largura × altura em pixels. A alteração vale quando você sai do campo.",
 	"browser_resize_stream": "Acompanhar o redimensionamento da janela",
-	"browser_resize_stream_hint": "A transmissão acompanha o tamanho da janela. Cada redimensionamento interrompe a imagem por um instante.",
 	"browser_video_backend": "Renderizador de vídeo",
 	"browser_video_backend_auto": "Automático",
 	"browser_video_backend_hint": "O modo Automático usa WebGPU se o navegador suportar. Se já houve uma transmissão, recarregue a página para aplicar a mudança.",

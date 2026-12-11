@@ -893,14 +893,14 @@ impl DownloadProgress {
 
     /// Why a launch that waited on it didn't start the title; `None` while it may still.
     pub fn stopped(&self, title: &str) -> Option<String> {
-        use pf_l10n::client as m;
+        use pf_l10n::host as m;
         Some(match self.state.as_str() {
             "failed" => match self.error.as_deref() {
-                Some(why) => m::lib_download_failed_why(title, why),
-                None => m::lib_download_failed(title),
+                Some(why) => m::launch_download_failed_reason(title, why),
+                None => m::launch_download_failed(title),
             },
-            "cancelled" => m::lib_download_cancelled(title),
-            "paused" => m::lib_download_paused(title),
+            "cancelled" => m::launch_download_cancelled(title),
+            "paused" => m::launch_download_paused(title),
             _ => return None,
         })
     }

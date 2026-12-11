@@ -295,7 +295,6 @@
 	"wizard_coexist_title": "Convive con il tuo altro host di streaming",
 	"wizard_tristate_on": "Attivo",
 	"wizard_tristate_off": "Disattivo",
-	"wizard_bind_keep": "Mantieni l’impostazione attuale",
 	"wizard_bind_loopback": "Solo questo PC",
 	"wizard_bind_lan": "Questa rete locale",
 	"wizard_bind_address": "Un indirizzo specifico",

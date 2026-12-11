@@ -1041,7 +1041,7 @@ mod tests {
         );
         t.may_choose = false;
         let said: Vec<String> = t.rows().iter().map(|r| under(r, t.note())).collect();
-        assert_eq!(said, [client::screen_host_decides()]);
+        assert_eq!(said, [pf_l10n::host::apierr_screen_choice_not_granted()]);
     }
 
     /// Under a binding that pins the screen, the section is the preset's row, checked and

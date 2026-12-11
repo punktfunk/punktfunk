@@ -97,7 +97,6 @@
 	"browser_resolution_window": "Follow the window",
 	"browser_custom_size_hint": "Width × height in pixels. A change applies when you leave the field.",
 	"browser_resize_stream": "Follow window resizes",
-	"browser_resize_stream_hint": "The stream resizes with the window. Each resize interrupts the picture for a moment.",
 	"browser_video_backend": "Video renderer",
 	"browser_video_backend_auto": "Automatic",
 	"browser_video_backend_hint": "Automatic uses WebGPU if the browser has it. After a stream has played, reload the page to apply a change.",

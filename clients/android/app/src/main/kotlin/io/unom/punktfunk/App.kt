@@ -230,7 +230,7 @@ fun App(forceGamepadUi: Boolean = false) {
         if (!sameHost) {
             Toast.makeText(
                 context,
-                context.getString(R.string.android_already_streaming),
+                context.getString(R.string.link_session_running),
                 Toast.LENGTH_LONG,
             ).show()
         }

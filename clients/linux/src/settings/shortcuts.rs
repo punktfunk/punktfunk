@@ -524,7 +524,7 @@ fn editor_page(shared: &Shared, editing: Option<usize>) -> adw::NavigationPage {
     actions.add(&save);
     let remove = original.is_some().then(|| {
         adw::ButtonRow::builder()
-            .title(client::shortcuts_remove())
+            .title(pf_l10n::common::common_remove())
             .css_classes(["destructive-action"])
             .build()
     });

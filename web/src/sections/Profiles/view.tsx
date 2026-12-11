@@ -457,7 +457,7 @@ const ProfileRow: FC<{
 				<RowMenu label={m.common_more_actions()} disabled={busy}>
 					<MenuItem onSelect={onRename}>
 						<Pencil />
-						{m.action_rename()}
+						{m.common_rename()}
 					</MenuItem>
 					<MenuItem onSelect={() => file.current?.click()}>
 						<ImagePlus />
@@ -486,7 +486,7 @@ const ProfileRow: FC<{
 							<MenuSeparator />
 							<MenuItem destructive onSelect={onRemove}>
 								<Trash2 />
-								{m.profiles_remove()}
+								{m.common_remove()}
 							</MenuItem>
 						</>
 					)}
@@ -846,7 +846,7 @@ export const RemoveProfileDialog: FC<{
 					{ownAccount && ` ${goes}`}
 				</>
 			}
-			submitLabel={m.profiles_remove()}
+			submitLabel={m.common_remove()}
 			failedText={m.profiles_remove_failed()}
 			destructive
 			onSubmit={(password) =>
@@ -997,7 +997,7 @@ export const EditProfileDialog: FC<{
 						{m.common_cancel()}
 					</Button>
 					<Button type="submit" form="profile-edit">
-						{exit ? m.common_save() : m.action_rename()}
+						{exit ? m.common_save() : m.common_rename()}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

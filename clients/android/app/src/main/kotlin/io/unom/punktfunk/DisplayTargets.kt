@@ -198,7 +198,7 @@ object DisplayTargets {
         /** Why nothing in [rows] can be picked: the settings file, else the missing grant. */
         fun note(res: Resources): String? = when {
             locked -> res.getString(R.string.screen_locked_hint)
-            !mayChoose -> res.getString(R.string.screen_host_decides)
+            !mayChoose -> res.getString(R.string.apierr_screen_choice_not_granted)
             else -> null
         }
 

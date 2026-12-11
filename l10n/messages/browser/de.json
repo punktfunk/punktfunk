@@ -97,7 +97,6 @@
 	"browser_resolution_window": "Wie das Fenster",
 	"browser_custom_size_hint": "Breite × Höhe in Pixeln. Eine Änderung gilt, sobald du das Feld verlässt.",
 	"browser_resize_stream": "Fenstergröße folgen",
-	"browser_resize_stream_hint": "Der Stream passt seine Größe an das Fenster an. Jede Größenänderung unterbricht das Bild kurz.",
 	"browser_video_backend": "Video-Renderer",
 	"browser_video_backend_auto": "Automatisch",
 	"browser_video_backend_hint": "Automatisch nutzt WebGPU, wenn der Browser es unterstützt. Lief schon ein Stream, lade die Seite neu, damit eine Änderung greift.",

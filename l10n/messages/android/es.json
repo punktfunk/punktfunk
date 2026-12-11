@@ -167,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "La prueba de háptica requiere un DualSense.",
 	"android_pad_grant_usb_first": "Concede primero el acceso USB.",
 	"android_pad_detail_captured": "capturado",
-	"android_already_streaming": "Ya hay una transmisión en curso. Finalízala primero.",
 	"android_launcher_saved": "Archivo de lanzador guardado.",
 	"android_launcher_save_failed": "No se pudo guardar el archivo de lanzador.",
 	"android_launcher_files_saved": [{

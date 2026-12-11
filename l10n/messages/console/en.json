@@ -1,6 +1,5 @@
 {
 	"console_dial_no_wake_address": "Couldn't wake {host} — its MAC address isn't known yet",
-	"console_error_host_closed": "The host closed the connection.",
 	"console_exit_confirm": "Exit",
 	"console_exit_message": "Exit Punktfunk?",
 	"console_exit_title": "Exit",
@@ -97,7 +96,6 @@
 	"console_lib_section_moving_a11y": "moving",
 	"console_lib_sections_foot": "The Games tab shows these in this order. An empty section stays hidden.",
 	"console_lib_not_paired": "This device isn't paired with the host. Pair with it first.",
-	"console_lib_pin_changed": "The host's identity changed. Pair again with a PIN.",
 	"console_lib_http": "The host returned an error (HTTP {code}).",
 	"console_lib_unreachable": "The host isn't answering.",
 	"console_lib_timeout": "The host is answering too slowly.",

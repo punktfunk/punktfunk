@@ -3,7 +3,7 @@
 //! A host's refusal is worded by `pf_client_core::trust`; the rest come from `pf-l10n`. Without
 //! this, failures render as Debug strings (e.g. "connect: Rejected(Busy)").
 use pf_client_core::trust;
-use pf_l10n::{client, console};
+use pf_l10n::client;
 use punktfunk_core::PunktfunkError;
 
 /// Why connect/probe failed (distinguishes rejection from transport trouble). A host's own
@@ -16,7 +16,7 @@ fn connect_message(err: &PunktfunkError) -> String {
             tracing::warn!(error = %e, "host unreachable");
             client::error_host_unreachable().into()
         }
-        PunktfunkError::Closed => console::console_error_host_closed().into(),
+        PunktfunkError::Closed => client::ended_closed().into(),
         other => client::dial_connect_failed(other),
     }
 }
@@ -110,7 +110,7 @@ mod tests {
         );
         assert_eq!(
             connect_message(&PunktfunkError::Closed),
-            console::console_error_host_closed()
+            client::ended_closed()
         );
         assert_eq!(
             pair_message(&PunktfunkError::Crypto),

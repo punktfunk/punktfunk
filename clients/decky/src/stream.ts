@@ -28,7 +28,7 @@ export async function startStream(
   } catch (e) {
     diag(`launch failed: ${e}`);
     const body = !failedAs
-      ? t("decky_launch_failed")
+      ? t("dial_stream_start_failed")
       : "preset" in failedAs
         ? t("decky_launch_failed_preset", { preset: failedAs.preset })
         : t("decky_launch_failed_named", { name: failedAs.profile });

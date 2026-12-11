@@ -91,7 +91,6 @@
 	"browser_resolution_window": "Segui la finestra",
 	"browser_custom_size_hint": "Larghezza × altezza in pixel. La modifica si applica quando esci dal campo.",
 	"browser_resize_stream": "Segui il ridimensionamento della finestra",
-	"browser_resize_stream_hint": "Lo streaming si adatta alle dimensioni della finestra. Ogni ridimensionamento interrompe l’immagine per un attimo.",
 	"browser_video_backend": "Rendering video",
 	"browser_video_backend_auto": "Automatico",
 	"browser_video_backend_hint": "Automatico usa WebGPU se il browser lo supporta. Dopo aver avviato uno streaming, ricarica la pagina per applicare le modifiche.",
