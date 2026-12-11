@@ -315,6 +315,39 @@ pub(crate) fn kind_for_comm(comm: &str) -> Option<(ActiveKind, u8)> {
     })
 }
 
+/// Which sockets and signatures [`detect_active_session`] looks for in a session of one kind.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Lookups {
+    pub(crate) wayland: bool,
+    pub(crate) hyprland_signature: bool,
+    pub(crate) sway_socket: bool,
+    pub(crate) niri_socket: bool,
+    /// Umbriel's socket is found per call, to name the compositor's pid; it is not stored.
+    pub(crate) umbriel_socket: bool,
+}
+
+/// The lookups a session of `kind` gets: its own socket, and the Wayland display of a desktop
+/// that serves one. GNOME and Game Mode get none.
+#[cfg(target_os = "linux")]
+pub(crate) fn lookups_for(kind: ActiveKind) -> Lookups {
+    Lookups {
+        wayland: matches!(
+            kind,
+            ActiveKind::DesktopKde
+                | ActiveKind::DesktopWlroots
+                | ActiveKind::DesktopHyprland
+                | ActiveKind::DesktopNiri
+                | ActiveKind::DesktopUmbriel
+                | ActiveKind::DesktopMango
+        ),
+        hyprland_signature: kind == ActiveKind::DesktopHyprland,
+        sway_socket: kind == ActiveKind::DesktopWlroots,
+        niri_socket: kind == ActiveKind::DesktopNiri,
+        umbriel_socket: kind == ActiveKind::DesktopUmbriel,
+    }
+}
+
 /// The `XDG_CURRENT_DESKTOP` a live session of `kind` stores. `scroll` is a sway fork that
 /// keeps its own name, which portal routing reads.
 #[cfg(target_os = "linux")]
@@ -373,27 +406,27 @@ pub fn detect_active_session() -> ActiveSession {
         }
     }
 
-    let wayland_display = match kind {
-        ActiveKind::DesktopKde
-        | ActiveKind::DesktopWlroots
-        | ActiveKind::DesktopHyprland
-        | ActiveKind::DesktopNiri
-        | ActiveKind::DesktopUmbriel
-        | ActiveKind::DesktopMango => find_wayland_socket(&env, &xdg_runtime_dir, uid),
-        _ => None,
+    let lookups = lookups_for(kind);
+    let wayland_display = if lookups.wayland {
+        find_wayland_socket(&env, &xdg_runtime_dir, uid)
+    } else {
+        None
     };
     let xdg_current_desktop = xdg_name_for(kind, winning_scroll).map(str::to_string);
-    let hyprland_signature = match kind {
-        ActiveKind::DesktopHyprland => find_hypr_signature(&env, &xdg_runtime_dir, uid),
-        _ => None,
+    let hyprland_signature = if lookups.hyprland_signature {
+        find_hypr_signature(&env, &xdg_runtime_dir, uid)
+    } else {
+        None
     };
-    let sway_socket = match kind {
-        ActiveKind::DesktopWlroots => find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid),
-        _ => None,
+    let sway_socket = if lookups.sway_socket {
+        find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid)
+    } else {
+        None
     };
-    let niri_socket = match kind {
-        ActiveKind::DesktopNiri => find_niri_socket(&env, &xdg_runtime_dir, uid, winning_pid),
-        _ => None,
+    let niri_socket = if lookups.niri_socket {
+        find_niri_socket(&env, &xdg_runtime_dir, uid, winning_pid)
+    } else {
+        None
     };
     // A `niri msg` child shares the compositor's name; the socket names the compositor itself,
     // and counts only while that compositor runs.
@@ -406,7 +439,7 @@ pub fn detect_active_session() -> ActiveSession {
     }
     // A `umbriel msg` child shares the compositor's name too; the socket's holder is the
     // compositor. Its socket is found per call ([`umbriel_socket`]), not stored.
-    if kind == ActiveKind::DesktopUmbriel {
+    if lookups.umbriel_socket {
         winning_pid = find_umbriel_socket(&env, &xdg_runtime_dir, uid, wayland_display.as_deref())
             .and_then(|s| listener_pid(&s, &umbriels))
             .or_else(|| {
