@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Download } from "lucide-react";
+import { ArrowUpRight, Download, MessageSquareWarning } from "lucide-react";
 import type { ClientLogMeta } from "@/api/gen/model/clientLogMeta";
 import type { LogEntry } from "@/api/gen/model/logEntry";
 import { Button } from "@/components/ui/button";
@@ -146,10 +146,19 @@ export const Following: Story = {
 		// The page-level export lives in the heading, deliberately away from the toolbar's own
 		// download ("what I am looking at"). Pinned in a story so the two cannot drift back together.
 		actions: (
-			<Button variant="outline">
-				<Download className="size-4" />
-				Export all
-			</Button>
+			<div className="flex flex-wrap gap-2">
+				<Button asChild variant="outline">
+					<a href="https://improve.unom.io/p/punktfunk/new?kind=bug">
+						<MessageSquareWarning className="size-4" />
+						Report a problem
+						<ArrowUpRight className="size-3 shrink-0" aria-hidden />
+					</a>
+				</Button>
+				<Button variant="outline">
+					<Download className="size-4" />
+					Export all
+				</Button>
+			</div>
 		),
 		viewer: (
 			<LogsCard

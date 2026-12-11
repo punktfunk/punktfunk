@@ -48,3 +48,29 @@ test("with no stream the report names the GPU picked for the next one", () => {
 test("before anything loads the report is the empty bug form", () => {
 	expect(reportUrl()).toBe("https://improve.unom.io/p/punktfunk/new?kind=bug");
 });
+
+test("an encoder with no name falls back to the picked GPU; no default compositor names none", () => {
+	expect(
+		host(
+			reportUrl(
+				{ version: "0.49.0", os_name: "Arch Linux" },
+				[{ label: "Hyprland", default: false }],
+				{
+					active: {
+						id: "",
+						name: "",
+						backend: "vaapi",
+						sessions: 1,
+						vendor: "other",
+					},
+					selected: {
+						id: "1",
+						name: "Radeon 780M",
+						source: "auto",
+						vendor: "amd",
+					},
+				},
+			),
+		),
+	).toBe("Punktfunk 0.49.0 · Arch Linux · Radeon 780M");
+});

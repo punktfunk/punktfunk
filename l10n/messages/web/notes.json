@@ -700,7 +700,7 @@
 	"logs_export_all": "Button in the Troubleshooting page heading. Downloads one file with all checks and logs, whatever the viewer is filtered to.",
 	"logs_export_all_working": "The 'Export all' button while the file is being put together; disabled.",
 	"logs_export_all_failed": "Toast when the 'Export all' file couldn't be created.",
-	"logs_report_problem": "Button in the Troubleshooting page heading, beside Export all. Opens the bug form on the improve unom board in a new tab, with this host's version, system and GPU filled in.",
+	"logs_report_problem": "Button in the Troubleshooting page heading, beside Export all. Opens the bug form on the improve unom board in a new tab, with this host's version, system, compositor and GPU filled in.",
 	"logs_empty_plugins": "Empty state when only the Plugins chip is selected; a 'Docs' link follows it.",
 	"logs_follow": "Log viewer toolbar button that turns on following: the list keeps scrolling to the newest line. Text hides on narrow screens; still the screen-reader label.",
 	"logs_pause": "The same toolbar button while following; stops the list from scrolling to new lines. Text hides on narrow screens; still the screen-reader label.",
