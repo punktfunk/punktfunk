@@ -98,7 +98,7 @@ data class ActiveSession(
      * Decides where the client goes when the session ENDS: a title launched out of a library
      * belongs back in that library when its game exits — one press from the next one — not on the
      * host-selection screen. Only meaningful together with a
-     * [io.unom.punktfunk.kit.SessionEndReason.GAME_EXITED] ending.
+     * [io.unom.punktfunk.kit.SessionEndClass.GAME_EXITED] ending.
      */
     val launchedFromLibrary: Boolean = false,
     /**
@@ -117,6 +117,8 @@ data class ActiveSession(
     val launchHold: LaunchHold? = null,
     /** The dial that started this session, for a redial after the connection is lost. */
     val redial: io.unom.punktfunk.DialSpec? = null,
+    /** A redial of a lost session opened this one: a loss here keeps the chain's redial budget. */
+    val redialed: Boolean = false,
 )
 
 /**

@@ -7,7 +7,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.models.ActiveSession
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -25,7 +25,7 @@ class StreamScreenTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val ended = mutableListOf<SessionEndReason>()
+    private val ended = mutableListOf<SessionEndClass>()
 
     private fun compose(settings: Settings = Settings()) {
         compose.setContent {
@@ -55,11 +55,11 @@ class StreamScreenTest {
         // A destructive slot arms on the first tap and fires on the second.
         compose.onNodeWithContentDescription("End stream").performClick()
         compose.waitForIdle()
-        assertEquals(emptyList<SessionEndReason>(), ended)
+        assertEquals(emptyList<SessionEndClass>(), ended)
         compose.onNodeWithText("End stream? Tap again").assertIsDisplayed()
         compose.onNodeWithContentDescription("End stream").performClick()
         compose.waitForIdle()
-        assertEquals(listOf(SessionEndReason.LOCAL), ended)
+        assertEquals(listOf(SessionEndClass.LOCAL), ended)
     }
 
     @Test
@@ -74,7 +74,7 @@ class StreamScreenTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithContentDescriptionExact("More").fetchSemanticsNodes().isEmpty()
         }
-        assertEquals(emptyList<SessionEndReason>(), ended)
+        assertEquals(emptyList<SessionEndClass>(), ended)
     }
 
     @Test

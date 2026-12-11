@@ -15,7 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.models.ActiveSession
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,7 +35,7 @@ class CompanionDisplayTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val ended = mutableListOf<SessionEndReason>()
+    private val ended = mutableListOf<SessionEndClass>()
 
     private fun shell(cmd: String) {
         val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
@@ -102,10 +102,10 @@ class CompanionDisplayTest {
         compose.onNodeWithText("Actions").performClick()
         compose.onNodeWithText("End stream").performClick()
         compose.waitForIdle()
-        assertEquals(emptyList<SessionEndReason>(), ended)
+        assertEquals(emptyList<SessionEndClass>(), ended)
         compose.onNodeWithText("End stream").performClick()
         compose.waitForIdle()
-        assertEquals(listOf(SessionEndReason.LOCAL), ended)
+        assertEquals(listOf(SessionEndClass.LOCAL), ended)
 
         streaming = false
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Actions").fetchSemanticsNodes().isEmpty() }
@@ -131,6 +131,6 @@ class CompanionDisplayTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Actions").fetchSemanticsNodes().isEmpty() }
         assertEquals(ScreenLayout.SPANNED, CompanionMemory.layout(compose.activity, second.name))
         assertEquals(true, pictureSpanned(compose.activity))
-        assertEquals(emptyList<SessionEndReason>(), ended)
+        assertEquals(emptyList<SessionEndClass>(), ended)
     }
 }

@@ -5,15 +5,15 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
-use punktfunk_core::client::{ConnectParams, NativeClient};
+use punktfunk_core::client::{ConnectParams, NativeClient, Redial};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
 use punktfunk_core::quic::v2::msg::{self, ProfileUnlock, Zeroizing};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::{hex, jni_guard, lock_recover, parse_hex32, SessionHandle, SESSIONS};
+use super::{hex, jni_guard, lock_recover, parse_hex32, HandleTable, SessionHandle, SESSIONS};
 
 /// Machine token of the most recent `nativeConnect`/`nativePair` failure, taken (and cleared)
 /// by `nativeTakeLastError` so Kotlin can render a cause-specific message. The app runs one
@@ -1099,12 +1099,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSessionEnde
     })
 }
 
-/// Return the session's `PunktfunkEndReason` byte for Kotlin's disconnect message.
-///
-/// `0` means no reason, including a missing or concurrently closed key. A retained lookup
-/// distinguishes deliberate host closure from network loss without exposing session memory.
+/// `NativeBridge.nativeEndClass(handle)` — the session's `PunktfunkEndClass` byte
+/// (`SessionEndClass.fromNative`): its end reason and typed close, read together by the core.
+/// `0` (unknown) before it ends, and for a missing or concurrently closed key.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndReason(
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndClass(
     _env: EnvUnowned,
     _this: JObject,
     handle: jlong,
@@ -1112,25 +1111,97 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndReason(
     jni_guard(0, || {
         SESSIONS
             .get(handle)
-            .map(|session| session.client.end_reason() as jint)
-            .unwrap_or(0)
+            .map_or(0, |session| session.client.end_class() as jint)
     })
 }
 
-/// `NativeBridge.nativeRedialDelayMs(endReason, attempt)` — milliseconds before redial `attempt`
-/// (0-based) of a session that ended with `endReason`, on the schedule every client shares; `-1`
-/// means stay ended. Only a lost connection redials.
+/// `NativeBridge.nativeEndReject(handle)` — the token of the session's typed close
+/// (`RejectReason::as_str`, matched by `ConnectErrors.kt`); `""` for none or a missing key.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRedialDelayMs(
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndReject<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    let token = jni_guard(None, || {
+        SESSIONS.get(handle).and_then(|s| s.client.end_reject())
+    })
+    .map_or("", |r| r.as_str());
+    env.with_env(|env| env.new_string(token))
+        .resolve::<LogErrorAndDefault>()
+}
+
+/// `NativeBridge.nativeEndRejectSaid(handle)` — what the host said with that close, already
+/// stripped and capped by the core; `""` when it said nothing. Render the token's own message then.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndRejectSaid<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    handle: jlong,
+) -> JString<'local> {
+    let said = jni_guard(String::new(), || {
+        SESSIONS
+            .get(handle)
+            .and_then(|s| s.client.end_reject_said().map(str::to_owned))
+            .unwrap_or_default()
+    });
+    env.with_env(|env| env.new_string(said))
+        .resolve::<LogErrorAndDefault>()
+}
+
+/// The redial budgets Kotlin holds (`RedialBudget`), one per chain of redials.
+static REDIALS: HandleTable<Mutex<Redial>> = HandleTable::new(0x5000_0000_0000_0001);
+
+/// `NativeBridge.nativeRedialNew()` — the key of a new redial budget. Free it with
+/// `nativeRedialFree`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRedialNew(
     _env: EnvUnowned,
     _this: JObject,
-    end_reason: jint,
-    attempt: jint,
+) -> jlong {
+    jni_guard(0, || REDIALS.insert(Mutex::new(Redial::default())))
+}
+
+/// `NativeBridge.nativeRedialFree(key)` — drop the budget. A stale key is a no-op.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRedialFree(
+    _env: EnvUnowned,
+    _this: JObject,
+    key: jlong,
+) {
+    jni_guard((), || {
+        REDIALS.remove(key);
+    })
+}
+
+/// `NativeBridge.nativeRedialNextMs(key)` — milliseconds before dialing again after a lost link
+/// or a redial that did not connect; `-1` once the budget is spent, and for a stale key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRedialNextMs(
+    _env: EnvUnowned,
+    _this: JObject,
+    key: jlong,
 ) -> jlong {
     jni_guard(-1, || {
-        punktfunk_core::client::PunktfunkEndReason::from_u8(end_reason as u8)
-            .redial_delay(attempt.max(0) as u32)
+        REDIALS
+            .get(key)
+            .and_then(|r| lock_recover(&r).next(Instant::now()))
             .map_or(-1, |d| d.as_millis() as jlong)
+    })
+}
+
+/// `NativeBridge.nativeRedialStreamed(key)` — a redial connected and its stream is up. A minute
+/// of streaming fills the budget again.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeRedialStreamed(
+    _env: EnvUnowned,
+    _this: JObject,
+    key: jlong,
+) {
+    jni_guard((), || {
+        if let Some(r) = REDIALS.get(key) {
+            lock_recover(&r).streamed(Instant::now());
+        }
     })
 }
 

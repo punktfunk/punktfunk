@@ -106,18 +106,28 @@ object NativeBridge {
     external fun nativeSessionEnded(handle: Long): Boolean
 
     /**
-     * WHY the session ended, as a [SessionEndReason] ordinal — decode with
-     * [SessionEndReason.fromNative]. `0` (NONE) before it ends, or on a `0` handle.
-     *
-     * The companion to [nativeSessionEnded], which only says THAT it ended. Both are needed: the
-     * flag to leave a dead stream, this to decide what to tell the user, since a player quitting
-     * their game and a host falling off the network both end the session. Cheap (one atomic
-     * load); UI-safe.
+     * What the session's end means, as a [SessionEndClass] ordinal — decode with
+     * [SessionEndClass.fromNative]. The core reads the end reason and the typed close together.
+     * `0` (UNKNOWN) before it ends, or on a `0` handle. Cheap; UI-safe.
      */
-    external fun nativeEndReason(handle: Long): Int
+    external fun nativeEndClass(handle: Long): Int
 
-    /** Milliseconds before redial [attempt] of a session that ended with [endReason]; -1 = stay ended. */
-    external fun nativeRedialDelayMs(endReason: Int, attempt: Int): Long
+    /** The token of the session's typed close, as `ConnectErrors` reads it; `""` for none. */
+    external fun nativeEndReject(handle: Long): String
+
+    /** What the host said with that close; `""` when it said nothing. */
+    external fun nativeEndRejectSaid(handle: Long): String
+
+    /** A new [RedialBudget]'s key. Free it with [nativeRedialFree]. */
+    external fun nativeRedialNew(): Long
+
+    external fun nativeRedialFree(key: Long)
+
+    /** Milliseconds before the next redial; -1 once the budget is spent, or for a stale key. */
+    external fun nativeRedialNextMs(key: Long): Long
+
+    /** A redial connected and its stream is up. */
+    external fun nativeRedialStreamed(key: Long)
 
     /**
      * Milliseconds before dialing again a host that refused a connect with [token]

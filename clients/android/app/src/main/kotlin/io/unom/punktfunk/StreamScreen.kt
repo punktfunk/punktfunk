@@ -84,7 +84,7 @@ import io.unom.punktfunk.kit.security.IdentityLoad
 import io.unom.punktfunk.kit.security.IdentityStore
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.kit.SessionAccess
-import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.VideoFit
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.kit.say
@@ -108,7 +108,7 @@ fun StreamScreen(
     hinge: IntRect?,
     /** The session ended as a woken host not yet ready: dial it again; true when that is on its way. */
     wakeRedial: () -> Boolean = { false },
-    onSessionEnded: (SessionEndReason) -> Unit,
+    onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
     val initialSettings = session.settings
@@ -416,7 +416,7 @@ fun StreamScreen(
     // back, leaving the host streaming to an empty room. Repeating is free: a stale handle makes
     // every native call here a no-op, and the disposal runs the same ones. `reason` decides where
     // the app lands: `GAME_EXITED` returns a library launch to its own shelf.
-    fun endAway(deliberate: Boolean, reason: SessionEndReason = SessionEndReason.LOCAL) {
+    fun endAway(deliberate: Boolean, reason: SessionEndClass = SessionEndClass.LOCAL) {
         if (deliberate) NativeBridge.nativeDisconnectQuit(handle) else NativeBridge.nativeClose(handle)
         StreamKeepAliveService.stop(context)
         onSessionEnded(reason)
@@ -513,8 +513,8 @@ fun StreamScreen(
     }
     // What the ring's slots and the companion's action tiles do this session.
     val ringActions = RingActions(
-        endStream = { NativeBridge.nativeDisconnectQuit(handle); onSessionEnded(SessionEndReason.LOCAL) },
-        disconnectLinger = { onSessionEnded(SessionEndReason.LOCAL) },
+        endStream = { NativeBridge.nativeDisconnectQuit(handle); onSessionEnded(SessionEndClass.LOCAL) },
+        disconnectLinger = { onSessionEnded(SessionEndClass.LOCAL) },
         touchMode = { touchMode },
         cycleTouchMode = {
             // Passthrough is skipped toward a host that drops contacts (§5.4).
@@ -573,7 +573,7 @@ fun StreamScreen(
                     // Gone either way: leave as End stream does. A refusal keeps the stream.
                     if (outcome.gameGone) {
                         NativeBridge.nativeDisconnectQuit(handle)
-                        onSessionEnded(SessionEndReason.LOCAL)
+                        onSessionEnded(SessionEndClass.LOCAL)
                     } else {
                         Toast.makeText(context, outcome.notice(game.title).words(context.resources), Toast.LENGTH_LONG).show()
                     }
@@ -997,7 +997,7 @@ fun StreamScreen(
                     handle,
                     // Retry is the shelf the launch came off: ending as `GAME_EXITED` puts a library
                     // launch back on it, one press from the same tile.
-                    onRetry = { endAway(true, SessionEndReason.GAME_EXITED) },
+                    onRetry = { endAway(true, SessionEndClass.GAME_EXITED) },
                     onShow = { launchHold = null },
                 )
             }
