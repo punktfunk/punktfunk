@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
+import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.SessionAccess
@@ -287,9 +288,9 @@ internal fun endedLine(context: Context, handle: Long, end: SessionEndClass): St
     SessionEndClass.GAME_EXITED, SessionEndClass.HOST_ENDED -> null
     SessionEndClass.HOST_ERROR -> context.getString(R.string.ended_host_error)
     SessionEndClass.LOST -> context.getString(R.string.ended_lost)
-    SessionEndClass.ACCESS_EXPIRED, SessionEndClass.REJECTED -> NativeBridge.nativeEndRejectSaid(handle).ifBlank {
-        context.getString(ConnectErrors.connectMessage(NativeBridge.nativeEndReject(handle), requestAccess = false))
-    }
+    SessionEndClass.ACCESS_EXPIRED, SessionEndClass.REJECTED ->
+        HostText.message(NativeBridge.nativeEndRejectMessage(handle))?.words(context.resources)
+            ?: context.getString(ConnectErrors.connectMessage(NativeBridge.nativeEndReject(handle), requestAccess = false))
 }
 
 /**

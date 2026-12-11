@@ -741,7 +741,7 @@ object SkiaConsole {
     private fun tellRefusal() {
         val res = appContext?.resources ?: return
         val session = state.now { pendingSession } ?: return
-        val said = HostText.launch(NativeBridge.nativeLaunchRefusal(session.handle)) ?: return
+        val said = HostText.message(NativeBridge.nativeLaunchRefusal(session.handle)) ?: return
         NativeBridge.nativeConsolePush(handle, ConsolePush.LAUNCH_REFUSED, JSONObject.quote(said.words(res)))
     }
 

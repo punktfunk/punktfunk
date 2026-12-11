@@ -64,10 +64,11 @@ object HostText {
     }
 
     /**
-     * The host's sentence for a launch it did not start, from [NativeBridge.nativeLaunchRefusal]'s
-     * `{"id", "message", "params"}`. Null for "" or a body that says nothing.
+     * A host message as `{"id", "message", "params"}`: a launch it did not start
+     * ([NativeBridge.nativeLaunchRefusal]) or a refusal ([NativeBridge.nativeTakeLastRefusal],
+     * [NativeBridge.nativeEndRejectMessage]). Null for "" or a body that says nothing.
      */
-    fun launch(json: String): Say? {
+    fun message(json: String): Say? {
         val j = runCatching { JSONObject(json) }.getOrNull() ?: return null
         val english = j.optString("message").takeIf { it.isNotBlank() } ?: return null
         return Say.Host(j.optString("id"), paramsOf(j.optJSONObject("params")), english)

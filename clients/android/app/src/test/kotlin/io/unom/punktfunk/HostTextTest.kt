@@ -119,7 +119,7 @@ class HostTextTest {
     @Test
     fun aLaunchRefusalIsWordedByItsId() {
         fun launch(id: String, params: String) =
-            HostText.launch("""{"id":"$id","message":"The host's English.","params":$params}""")!!.words(res)
+            HostText.message("""{"id":"$id","message":"The host's English.","params":$params}""")!!.words(res)
         assertEquals(
             "Couldn't start that game — it isn't in this host's library anymore",
             launch("launch_title_not_in_library", "{}"),
@@ -129,7 +129,19 @@ class HostTextTest {
             launch("launch_closed_at_once", """{"seconds":"4","title":"Quail"}"""),
         )
         assertEquals("The host's English.", launch("launch_from_a_newer_host", "{}"))
-        assertNull(HostText.launch(""))
+        assertNull(HostText.message(""))
+    }
+
+    /** A refusal, as `nativeTakeLastRefusal` hands it over, reads as its message, its count picking the plural. */
+    @Test
+    fun aRefusalIsWordedByItsId() {
+        fun refusal(id: String, params: String) =
+            HostText.message("""{"id":"$id","message":"The host's English.","params":$params}""")!!.words(res)
+        assertEquals(
+            "Too many wrong PINs. Try again in 2 minutes.",
+            refusal("close_lock_pin_wait_minutes", """{"count":"2"}"""),
+        )
+        assertEquals("The host's English.", refusal("", "{}"))
     }
 
     /** An action's reason is worded by its code; the system's own words arrive without one. */

@@ -3,6 +3,7 @@ package io.unom.punktfunk
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.discovery.Presence
@@ -112,7 +113,8 @@ interface HostNative {
 class JniHostNative(private val context: Context) : HostNative {
     override suspend fun connect(spec: DialSpec, unlock: Unlock?): Long = connectToHost(context, spec, unlock)
     override fun lastError(): String = NativeBridge.nativeTakeLastError()
-    override fun lastSaid(): String = NativeBridge.nativeTakeLastSaid()
+    override fun lastSaid(): String =
+        HostText.message(NativeBridge.nativeTakeLastRefusal())?.words(context.resources).orEmpty()
     override fun close(handle: Long) = NativeBridge.nativeClose(handle)
     override fun fingerprint(handle: Long): String = NativeBridge.nativeHostFingerprint(handle)
     override fun mgmtPort(handle: Long): Int = NativeBridge.nativeHostMgmtPort(handle)
