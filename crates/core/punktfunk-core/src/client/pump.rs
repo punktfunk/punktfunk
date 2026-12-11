@@ -387,6 +387,8 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         encode_lat,
         bitrate_kbps,
         resolved_bitrate_kbps,
+        abr_max_mbps: params.abr_max_mbps,
+        abr_probe_kbps: params.abr_probe_kbps,
         negotiated_codec,
         bit_depth,
         chroma_format,
