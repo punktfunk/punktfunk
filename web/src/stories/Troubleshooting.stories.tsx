@@ -68,7 +68,7 @@ const TAKEOVER_NA = check({
 	id: "takeover_privilege",
 	status: "inapplicable",
 	summary:
-		"No display manager drives this machine's logins, so a takeover has nothing to stop.",
+		"No display manager handles sign-in on this host, so there's nothing to stop.",
 });
 
 /** A host newer than this console: the id is unknown, so only the wire text can be shown. */

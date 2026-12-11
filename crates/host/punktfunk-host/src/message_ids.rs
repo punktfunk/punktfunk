@@ -449,22 +449,34 @@ fn no_english_beside_a_code() {
     );
 }
 
-/// A refusal's English beside its `close_` id is its message's English, so a client without
-/// the message shows what one with it shows.
+/// The English the host writes beside an id is its message's English, so a client without the
+/// message shows what one with it shows. A placeholder's name may differ: `{why}` fills `{reason}`.
 #[test]
-fn a_close_s_english_is_its_message() {
+fn an_id_s_english_is_its_message() {
+    fn shape(text: &str) -> String {
+        let mut out = String::new();
+        let mut inside = false;
+        for c in text.chars() {
+            match c {
+                '{' => inside = true,
+                '}' if inside => {
+                    inside = false;
+                    out.push_str("{}");
+                }
+                _ if !inside => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    }
     let en = messages();
     let sent = sent_by_sources();
-    let closes: Vec<_> = sent
+    let drifted: Vec<_> = sent
         .worded
-        .iter()
-        .filter(|(id, ..)| id.starts_with("close_"))
-        .collect();
-    let drifted: Vec<_> = closes
         .iter()
         .filter(|(id, english, _)| {
             let message = en.get(id).and_then(serde_json::Value::as_str);
-            message.is_some_and(|message| message != english)
+            message.is_some_and(|message| shape(message) != shape(english))
         })
         .map(|(id, english, file)| format!("{id} ({file}): {english:?}"))
         .collect();
@@ -472,11 +484,11 @@ fn a_close_s_english_is_its_message() {
         drifted.is_empty(),
         "English unlike its message: {drifted:#?}"
     );
-    assert!(
-        closes.len() > 20,
-        "the scan found the sites: {}",
-        closes.len()
-    );
+    let closes = sent
+        .worded
+        .iter()
+        .filter(|(id, ..)| id.starts_with("close_"));
+    assert!(closes.count() > 20, "the scan found the refusals");
 }
 
 /// An error with no code is developer text, a lowercase phrase naming what failed. A sentence

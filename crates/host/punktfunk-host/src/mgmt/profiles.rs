@@ -347,14 +347,14 @@ fn take_turns_seat(st: &MgmtState, display_name: &str, account: &str) -> SeatPub
             SeatState::Unavailable,
             Some((
                 "seatline_sign_in_once",
-                format!("Sign {display_name} in on the PC once."),
+                format!("Sign in to {display_name}'s Windows account on the host computer first."),
             )),
         ),
         TurnSeat::Occupied => (
             SeatState::Unavailable,
             Some((
                 "seatline_pc_occupied",
-                "Someone else is playing on this PC right now.".to_string(),
+                "Someone else is playing on this host right now.".to_string(),
             )),
         ),
         TurnSeat::Gone => (
@@ -460,7 +460,7 @@ fn seated(seats: &Snapshot, id: &str, operator: bool) -> SeatPublic {
         let why = if !seats.on && pf_paths::seat::role().is_door() {
             (
                 "seatline_seat_service_silent",
-                "The box's seat service isn't answering.",
+                "The host's seat service isn't answering.",
             )
         } else {
             (
