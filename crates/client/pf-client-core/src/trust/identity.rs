@@ -32,8 +32,8 @@ pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
 /// inherited ACEs and grants the owner, including when `PUNKTFUNK_CONFIG_DIR` points outside
 /// `%APPDATA%`.
 ///
-/// A missing pair, or one whose cert does not parse or whose key PEM has no END line (a
-/// write cut short by a crash or a full disk), is replaced: it could never have connected.
+/// A missing pair, or one no connect can present (a PEM cut short by a crash or a full disk,
+/// a key that does not belong to its certificate), is replaced: it could never have connected.
 /// A file that exists but can't be read is an error, and the pair stays. One process at a
 /// time reads or writes the pair, so none sees another's half-written key.
 pub fn load_or_create_identity_in(dir: &std::path::Path) -> Result<(String, String)> {
@@ -163,7 +163,9 @@ fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(St
     std::fs::create_dir_all(dir)?;
     let _lock = StoreLock::take(&kp);
     if let (Some(c), Some(k)) = (read_pem(&cp)?, read_pem(&kp)?) {
-        if endpoint::fingerprint_of_pem(&c).is_ok() && k.contains("-----END ") {
+        // The client config every connect builds: both PEMs parse, the key is its cert's.
+        let verify = punktfunk_core::tls::PinVerify::new(None);
+        if punktfunk_core::tls::client_auth_config(verify, (&c, &k)).is_ok() {
             // Older Unix builds left the key world-readable. Re-lock on load. Best-effort:
             // a read-only store still returns the key it already has. Windows keys only
             // ever lived in the per-user `%APPDATA%`, so nothing there needs a re-lock.
@@ -171,7 +173,7 @@ fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(St
             lock_identity_perms(dir, &kp);
             return Ok((c, k));
         }
-        tracing::warn!(cert = %cp.display(), "client identity is incomplete — generating a new one");
+        tracing::warn!(cert = %cp.display(), "client identity unusable — generating a new one");
     }
     let (c, k) = generate().map_err(|e| anyhow!("generate identity: {e}"))?;
     // Unix: the directory is 0700 before the key is written. Windows locks the key
@@ -536,6 +538,28 @@ mod tests {
             "and the new pair is whole"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key from another pair, or one whose PEM is cut short, is replaced by a whole new pair,
+    /// for either identity: no host could ever have admitted it.
+    #[test]
+    fn a_key_that_is_not_its_certificates_is_replaced() {
+        let dir = crate::presets::tests::scratch_dir("identity-mismatch");
+        let other = crate::presets::tests::scratch_dir("identity-mismatch-other");
+        for pair in [P256, MLDSA87] {
+            let first = identity_in(&dir, pair).unwrap();
+            std::fs::write(dir.join(pair.1), "-----BEGIN PRIVATE KEY-----\n").unwrap();
+            let second = identity_in(&dir, pair).unwrap();
+            assert_ne!(second, first, "{}", pair.0);
+            let (_, foreign_key) = identity_in(&other, pair).unwrap();
+            std::fs::write(dir.join(pair.1), &foreign_key).unwrap();
+            let third = identity_in(&dir, pair).unwrap();
+            assert_ne!(third.0, second.0, "{}", pair.0);
+            assert_ne!(third.1, foreign_key, "{}", pair.0);
+            assert_eq!(identity_in(&dir, pair).unwrap(), third, "{}", pair.0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     /// The ML-DSA-87 pair has files of its own beside the P-256 pair, and making one leaves the
