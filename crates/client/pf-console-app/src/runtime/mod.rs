@@ -230,6 +230,7 @@ pub fn run(platform: Platform) -> ! {
     // ureq's agents resolve their provider from the process default and panic without one.
     punktfunk_core::tls::install_default_provider();
     let test_run = testrun::take(title.install_dir.as_deref(), title.face);
+    adopt_last_host();
     let mut app = App {
         display,
         pads: Some(pads),
@@ -299,6 +300,23 @@ fn alternate(app: &mut App) -> Option<ExitPlan> {
                 }
             }
         }
+    }
+}
+
+/// Saves the start screen's one-time move to the shared rule
+/// ([`Persisted::adopt_last_host_as_default`](crate::core::model::Persisted)).
+fn adopt_last_host() {
+    let mut state = store::load();
+    if !state.adopt_last_host_as_default() {
+        return;
+    }
+    tracing::info!(
+        default = ?state.settings.default_host,
+        start_in = %state.settings.start_in,
+        "start: the last selected host is read once"
+    );
+    if let Err(e) = store::save(&state) {
+        tracing::warn!("start: the default host was not saved: {e:#}");
     }
 }
 

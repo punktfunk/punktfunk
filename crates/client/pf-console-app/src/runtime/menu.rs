@@ -117,12 +117,9 @@ pub(super) fn run(
         (None, Some(name)) => service.row_named(name).map_or(ConsoleEntry::Home, |row| {
             ConsoleEntry::Library(Box::new(row))
         }),
-        (None, None) => match service.selected_row() {
-            Some(row) => ConsoleEntry::Library(Box::new(row)),
-            // A test run opens where its scenario says, never on a stream Start in raises.
-            None if app.test_run.is_some() => ConsoleEntry::Home,
-            None => start_entry(&service, &store),
-        },
+        // A test run opens where its scenario says, never on a stream Start in raises.
+        (None, None) if app.test_run.is_some() => ConsoleEntry::Home,
+        (None, None) => start_entry(&service, &store),
     };
     let built = Instant::now();
     let read = super::system_faces(&app.device.fonts);

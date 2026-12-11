@@ -402,3 +402,31 @@ fn a_usable_identity_is_read_not_rewritten() {
     names.sort();
     assert_eq!(folder.names(), names, "no other file is made");
 }
+
+/// Where the shared start rule opens `state`.
+fn start_screen(state: &Persisted) -> pf_client_core::start::Start {
+    let known = pf_client_core::trust::KnownHosts {
+        hosts: (state.known_hosts.iter())
+            .map(pf_console_app::services::store::shared::to_shared_host)
+            .collect(),
+    };
+    pf_client_core::start::start_screen(&state.settings, &known)
+}
+
+/// The PS5 already opened by the shared start rule: a saved document opens on the default
+/// host's library as before, and nothing in it moves.
+#[test]
+fn a_ps5_opens_where_it_did_before_the_update() {
+    let folder = folder();
+    for fixture in [SETTINGS, WITH_ADDED_ADDRESSES] {
+        folder.put("settings.json", fixture);
+        let mut state = load();
+        let before = state.clone();
+        assert_eq!(
+            start_screen(&state),
+            pf_client_core::start::Start::Library(0)
+        );
+        assert!(!state.adopt_last_host_as_default());
+        assert_eq!(state, before);
+    }
+}

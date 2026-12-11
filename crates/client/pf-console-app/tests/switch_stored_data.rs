@@ -484,3 +484,34 @@ fn a_usable_identity_is_read_not_rewritten() {
         ]
     );
 }
+
+/// Where the shared start rule opens `state`.
+fn start_screen(state: &Persisted) -> pf_client_core::start::Start {
+    let known = trust::KnownHosts {
+        hosts: (state.known_hosts.iter())
+            .map(pf_console_app::services::store::shared::to_shared_host)
+            .collect(),
+    };
+    pf_client_core::start::start_screen(&state.settings, &known)
+}
+
+/// The Switch opened on the last selected host's library. Each saved document still opens
+/// there once the shared start rule reads it, the twin records' unset Start in too.
+#[test]
+fn a_switch_opens_where_it_did_before_the_update() {
+    let folder = AppFolder::empty();
+    for fixture in [SAVED, WITH_ADDED_ADDRESSES, TWIN_RECORDS] {
+        folder.put("settings.json", fixture);
+        let mut state = load();
+        let (addr, port) = state.selected_host.clone().expect("a selected host");
+        let before = (state.known_hosts.iter())
+            .position(|h| h.addr == addr && h.port == port && h.is_paired())
+            .expect("the selected host is paired");
+        assert!(state.adopt_last_host_as_default());
+        assert_eq!(
+            start_screen(&state),
+            pf_client_core::start::Start::Library(before)
+        );
+        assert_eq!(state.selected_host, None, "read once");
+    }
+}

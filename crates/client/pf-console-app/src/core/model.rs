@@ -489,6 +489,44 @@ impl Persisted {
         hosts.len() != before
     }
 
+    /// Moves a client that opened on the last selected host's library to the shared start rule,
+    /// once. The paired record `selected_host` or `last_host_key` names becomes the default host
+    /// with Start in on Library where there is no default host, and Start in goes to Library
+    /// where that record is the default host already and Start in was never set. A default host
+    /// the player picked stays. Both fields are cleared. Returns whether the document changed.
+    pub fn adopt_last_host_as_default(&mut self) -> bool {
+        let selected = self.selected_host.take();
+        let key = self.last_host_key.take();
+        if selected.is_none() && key.is_none() {
+            return false;
+        }
+        let at = |h: &&KnownHost| {
+            selected
+                .as_ref()
+                .is_some_and(|(a, p)| h.addr == *a && h.port == *p)
+        };
+        let keyed = |h: &&KnownHost| {
+            key.as_deref()
+                .is_some_and(|k| pf_client_core::trust::same_pin(&h.fp_hex, k) == Some(true))
+        };
+        let paired = || self.known_hosts.iter().filter(|h| h.is_paired());
+        let last = paired().find(at).or_else(|| paired().find(keyed));
+        let Some(id) = last.and_then(|h| h.id.clone()) else {
+            return true;
+        };
+        let library = pf_client_core::start::StartIn::Library.as_str();
+        let settings = &mut self.settings;
+        if settings.default_host.is_none() {
+            settings.default_host = Some(id);
+            settings.start_in = library.into();
+        } else if settings.default_host.as_deref() == Some(id.as_str())
+            && settings.start_in.is_empty()
+        {
+            settings.start_in = library.into();
+        }
+        true
+    }
+
     /// Holds `pin` as the ML-DSA-87 pin of the host named `name`, on every record that names it.
     /// Returns whether a record changed.
     pub fn keep_pq_pin(&mut self, name: &[u8; 32], pin: Option<PqPin>) -> bool {
@@ -716,6 +754,40 @@ mod tests {
         assert_eq!(hosts[0].addr, "10.0.0.2", "a kept address stays");
         upsert_paired(&mut hosts, paired_at("10.0.0.7", 1));
         assert_eq!((hosts.len(), hosts[0].addr.as_str()), (1, "10.0.0.2"));
+    }
+
+    /// The host a console last opened on becomes its default host with Start in on Library,
+    /// once; a default host the player picked stays.
+    #[test]
+    fn the_last_selected_host_becomes_the_default_once() {
+        let mut desk = paired_at("192.168.1.2", 0x5a);
+        desk.id = Some("desk".into());
+        let mut den = paired_at("192.168.1.3", 0x11);
+        den.id = Some("den".into());
+        let mut state = Persisted {
+            selected_host: Some(("192.168.1.3".into(), 47_989)),
+            known_hosts: vec![desk, den],
+            ..Persisted::default()
+        };
+        let mut picked = state.clone();
+        assert!(state.adopt_last_host_as_default());
+        assert_eq!(state.settings.default_host.as_deref(), Some("den"));
+        assert_eq!(state.settings.start_in, "library");
+        assert_eq!(state.selected_host, None);
+        assert!(!state.adopt_last_host_as_default(), "once");
+
+        picked.settings.default_host = Some("desk".into());
+        assert!(picked.adopt_last_host_as_default());
+        assert_eq!(picked.settings.default_host.as_deref(), Some("desk"));
+        assert_eq!(picked.settings.start_in, "", "the player's own pick stays");
+
+        let mut tv = Persisted {
+            last_host_key: Some(state.known_hosts[0].fp_hex.clone()),
+            known_hosts: state.known_hosts.clone(),
+            ..Persisted::default()
+        };
+        assert!(tv.adopt_last_host_as_default());
+        assert_eq!(tv.settings.default_host.as_deref(), Some("desk"));
     }
 
     /// The LAN and Tailscale records an older build saved fold into the first: one card, both
