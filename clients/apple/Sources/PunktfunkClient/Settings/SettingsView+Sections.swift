@@ -1516,7 +1516,7 @@ extension SettingsView {
             }
             #if DEBUG && !os(tvOS)
             if !inPresetScope {
-                Button("Test Controller…") { showControllerTest = true }
+                Button(L10n.applePadtestOpen) { showControllerTest = true }
                     .disabled(gamepads.active == nil)
                     .sheet(isPresented: $showControllerTest) { ControllerTestView() }
             }

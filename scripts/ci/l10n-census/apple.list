@@ -83,21 +83,6 @@ clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Studio PC
 clients/apple/Sources/PunktfunkClient/Screenshots/ShotGallery.swift	Studio PC
 clients/apple/Sources/PunktfunkClient/Session/DisplaySleepGuard.swift	Punktfunk streaming session
 clients/apple/Sources/PunktfunkClient/Session/DisplaySleepGuard.swift	Punktfunk streaming session
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Adaptive triggers
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Adaptive triggers need a DualSense.
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Apply to
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Connect a controller and pick it under
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Heavy motor (left)
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Light motor (right)
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Lightbar & player LED
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	No controller
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Not an extended gamepad
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Pick an effect, then pull L2/R2 to feel the resistance.
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Player LED
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Settings → Controllers → Use controller.
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Test Controller
-clients/apple/Sources/PunktfunkClient/Settings/ControllerTestView.swift	Toggle a motor to feel it. The host maps a game's low/high-frequency
-clients/apple/Sources/PunktfunkClient/Settings/SettingsView+Sections.swift	Test Controller…
 clients/apple/Sources/PunktfunkClient/Settings/SettingsView+Sections.swift	⌘Space, ⌘Tab, Mission Control, …
 clients/apple/Sources/PunktfunkKit/Connection/HostDiscovery.swift	Punktfunk host
 clients/apple/Sources/PunktfunkKit/Connection/ProfileUnlock.swift	Face ID
@@ -123,11 +108,6 @@ clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Steam Controller 2 Puck
 clients/apple/Sources/PunktfunkKit/Gamepad/PadType.swift	Xbox Elite Series 2
 clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	DualSense HID · {}
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	Lost the direct connection to this DualSense; using the system path.
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	The system haptics service is refusing connections — no app can rumble a
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	This controller exposes no rumble engine to apps on this OS.
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	This device has no haptic actuator.
-clients/apple/Sources/PunktfunkKit/Gamepad/RumbleRenderer.swift	controller right now. Rebooting the device usually clears it.
 clients/apple/Sources/PunktfunkKit/Gamepad/Sc2UsbLink.swift	— not permitted (Input Monitoring)
 clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	{}; {}) — client log bundle
 clients/apple/Sources/PunktfunkKit/Support/ClientLog.swift	… {} older lines evicted from the ring …

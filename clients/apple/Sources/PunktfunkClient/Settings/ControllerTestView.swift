@@ -1,4 +1,4 @@
-// DEBUG-only controller test panel, reached from Settings → Controllers → "Test Controller…".
+// DEBUG-only controller test panel, reached from Settings → Controllers → "Test controller…".
 // It shows the live input of the active controller and lets you fire the host→client feedback
 // channels — rumble, DualSense adaptive triggers, lightbar, player LEDs — straight at the
 // physical pad (no host needed), so the rendering paths a session uses can be confirmed
@@ -85,20 +85,31 @@ struct ControllerTestView: View {
     private enum TriggerTarget: String, CaseIterable, Identifiable {
         case left = "L2", right = "R2", both = "Both"
         var id: String { rawValue }
+        /// L2 and R2 are the pad's own button names; only "both" is a word.
+        var label: Text {
+            switch self {
+            case .left, .right: Text(verbatim: rawValue)
+            case .both: Text(L10n.applePadtestBoth)
+            }
+        }
     }
 
     private struct TriggerDemo: Identifiable {
-        let label: String
+        let id: String
+        let label: LocalizedStringResource
         let effect: DualSenseTriggerEffect
-        var id: String { label }
     }
 
     private static let triggerDemos: [TriggerDemo] = [
-        .init(label: "Off", effect: .off),
-        .init(label: "Resistance", effect: .feedback(start: 0.3, strength: 0.7)),
-        .init(label: "Weapon", effect: .weapon(start: 0.4, end: 0.7, strength: 0.9)),
-        .init(label: "Vibration", effect: .vibration(start: 0.1, amplitude: 0.8, frequency: 0.5)),
-        .init(label: "Bow", effect: .slope(start: 0.2, end: 0.9, startStrength: 0.2, endStrength: 0.9)),
+        .init(id: "off", label: L10n.commonOff, effect: .off),
+        .init(id: "resistance", label: L10n.applePadtestEffectResistance,
+              effect: .feedback(start: 0.3, strength: 0.7)),
+        .init(id: "weapon", label: L10n.applePadtestEffectWeapon,
+              effect: .weapon(start: 0.4, end: 0.7, strength: 0.9)),
+        .init(id: "vibration", label: L10n.applePadtestEffectVibration,
+              effect: .vibration(start: 0.1, amplitude: 0.8, frequency: 0.5)),
+        .init(id: "bow", label: L10n.applePadtestEffectBow,
+              effect: .slope(start: 0.2, end: 0.9, startStrength: 0.2, endStrength: 0.9)),
     ]
 
     // (display name, hardware colour, swatch colour)
@@ -112,9 +123,9 @@ struct ControllerTestView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Test Controller").font(.geist(17, .semibold, relativeTo: .headline))
+                Text(L10n.applePadtestTitle).font(.geist(17, .semibold, relativeTo: .headline))
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.commonDone) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding()
             Divider()
@@ -127,12 +138,12 @@ struct ControllerTestView: View {
                     } else if let active = gamepads.active {
                         livePanel(active)
                     } else {
-                        ContentUnavailableView(
-                            "No controller",
-                            systemImage: "gamecontroller",
-                            description: Text("Connect a controller and pick it under "
-                                + "Settings → Controllers → Use controller."))
-                            .frame(maxWidth: .infinity, minHeight: 220)
+                        ContentUnavailableView {
+                            Label(L10n.applePadtestNoneTitle, systemImage: "gamecontroller")
+                        } description: {
+                            Text(L10n.applePadtestNoneBody)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 220)
                     }
                 }
                 .padding()
@@ -173,7 +184,7 @@ struct ControllerTestView: View {
     private func shotPanel(_ pad: ShotPad) -> some View {
         header(pad)
         if let input = pad.input {
-            card("Input") { inputReadout(input) }
+            card(L10n.applePadtestInput) { inputReadout(input) }
         }
         if let backend = pad.rumbleBackend {
             rumbleCard(backend: backend, health: nil)
@@ -209,14 +220,14 @@ struct ControllerTestView: View {
     // MARK: Input
 
     private var liveInputCard: some View {
-        card("Input") {
+        card(L10n.applePadtestInput) {
             // Poll the live controller at 30 Hz — no handlers installed, so nothing else's
             // capture is disturbed.
             TimelineView(.periodic(from: .now, by: 1.0 / 30.0)) { _ in
                 if let gp = gamepads.active?.controller.extendedGamepad {
                     inputReadout(Self.snapshot(gp, controller: gamepads.active?.controller))
                 } else {
-                    Text("Not an extended gamepad").foregroundStyle(.secondary)
+                    Text(L10n.applePadtestNotExtended).foregroundStyle(.secondary)
                 }
             }
         }
@@ -335,7 +346,7 @@ struct ControllerTestView: View {
 
     private func touchpadView(_ tp: InputSnapshot.Touch) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Touchpad\(tp.clicked ? " — click" : "")")
+            Text(tp.clicked ? L10n.applePadtestTouchpadClick : L10n.applePadtestTouchpad)
                 .font(.geist(11, relativeTo: .caption2)).foregroundStyle(.secondary)
             ZStack {
                 RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3))
@@ -354,7 +365,7 @@ struct ControllerTestView: View {
 
     private func motionReadout(_ m: InputSnapshot.Motion) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Motion").font(.geist(11, relativeTo: .caption2)).foregroundStyle(.secondary)
+            Text(L10n.applePadtestMotion).font(.geist(11, relativeTo: .caption2)).foregroundStyle(.secondary)
             Text(String(format: "gyro  %+.2f %+.2f %+.2f", m.gyro.x, m.gyro.y, m.gyro.z))
                 .font(.caption2.monospaced())
             Text(String(format: "accel %+.2f %+.2f %+.2f", m.accel.x, m.accel.y, m.accel.z))
@@ -365,26 +376,24 @@ struct ControllerTestView: View {
     // MARK: Rumble
 
     private func rumbleCard(backend: String, health: String?) -> some View {
-        card("Rumble") {
+        card(L10n.applePadtestRumble) {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("Strength", selection: $intensity) {
+                Picker(L10n.applePadtestStrength, selection: $intensity) {
                     Text("25%").tag(0.25)
                     Text("50%").tag(0.5)
                     Text("75%").tag(0.75)
                     Text("100%").tag(1.0)
                 }
                 .pickerStyle(.segmented)
-                Toggle("Heavy motor (left)", isOn: $heavyOn)
-                Toggle("Light motor (right)", isOn: $lightOn)
-                Label("Backend: \(backend)", systemImage: "waveform")
+                Toggle(L10n.applePadtestMotorHeavy, isOn: $heavyOn)
+                Toggle(L10n.applePadtestMotorLight, isOn: $lightOn)
+                Label(L10n.applePadtestBackend(backend: backend), systemImage: "waveform")
                     .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
                 if let problem = health {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .font(.geist(12, relativeTo: .caption)).foregroundStyle(.orange)
                 }
-                Text("Toggle a motor to feel it. The host maps a game's low/high-frequency "
-                    + "rumble onto these two. A DualSense is driven over raw HID (CoreHaptics "
-                    + "can't reach its motors on macOS).")
+                Text(L10n.applePadtestRumbleBody)
                     .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
             }
             .onChange(of: heavyOn) { _, _ in applyRumble() }
@@ -400,11 +409,11 @@ struct ControllerTestView: View {
     // MARK: Adaptive triggers
 
     private func triggerCard(_ pad: ShotPad) -> some View {
-        card("Adaptive triggers") {
+        card(L10n.applePadtestTriggers) {
             if pad.hasAdaptiveTriggers {
                 VStack(alignment: .leading, spacing: 12) {
-                    Picker("Apply to", selection: $triggerTarget) {
-                        ForEach(TriggerTarget.allCases) { Text($0.rawValue).tag($0) }
+                    Picker(L10n.applePadtestApplyTo, selection: $triggerTarget) {
+                        ForEach(TriggerTarget.allCases) { $0.label.tag($0) }
                     }
                     .pickerStyle(.segmented)
                     LazyVGrid(
@@ -415,11 +424,11 @@ struct ControllerTestView: View {
                                 .buttonStyle(.bordered)
                         }
                     }
-                    Text("Pick an effect, then pull L2/R2 to feel the resistance.")
+                    Text(L10n.applePadtestEffectHint)
                         .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
                 }
             } else {
-                Text("Adaptive triggers need a DualSense.")
+                Text(L10n.applePadtestTriggersNeedDualsense)
                     .font(.geist(12, relativeTo: .caption)).foregroundStyle(.secondary)
             }
         }
@@ -440,7 +449,7 @@ struct ControllerTestView: View {
     @ViewBuilder
     private func extrasCard(_ pad: ShotPad) -> some View {
         if pad.hasLight {
-            card("Lightbar & player LED") {
+            card(L10n.applePadtestLight) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
                         ForEach(Self.lightSwatches.indices, id: \.self) { i in
@@ -451,10 +460,10 @@ struct ControllerTestView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        Button("Off") { tester.setLight(nil) }.buttonStyle(.bordered)
+                        Button(L10n.commonOff) { tester.setLight(nil) }.buttonStyle(.bordered)
                     }
-                    Picker("Player LED", selection: $playerLED) {
-                        Text("Off").tag(-1)
+                    Picker(L10n.applePadtestPlayerLed, selection: $playerLED) {
+                        Text(L10n.commonOff).tag(-1)
                         Text("1").tag(0)
                         Text("2").tag(1)
                         Text("3").tag(2)
@@ -472,7 +481,7 @@ struct ControllerTestView: View {
     // MARK: Helpers
 
     private func card<Content: View>(
-        _ title: String, @ViewBuilder _ content: () -> Content
+        _ title: LocalizedStringResource, @ViewBuilder _ content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.geist(15, .semibold, relativeTo: .subheadline))
