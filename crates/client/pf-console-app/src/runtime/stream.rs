@@ -20,7 +20,7 @@ use pf_console_ui::theme;
 use pf_console_ui::widgets::{KeyMsg, Keyboard};
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::hud::StatsVerbosity;
-use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
+use punktfunk_core::input::{InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 
 use super::connect::{self, ConnectOutcome};
@@ -502,14 +502,7 @@ impl Dial {
         let done_key = matches!(ev, MenuEvent::Confirm);
         let (msg, _) = self.keyboard.menu(ev);
         let keys = connected.input();
-        let event = |kind, code| InputEvent {
-            kind,
-            _pad: [0; 3],
-            code,
-            x: 0,
-            y: 0,
-            flags: 0,
-        };
+        let event = |kind, code| crate::core::input::event(kind, code, (0, 0), 0);
         let tap = |vk: u32| {
             keys.send(&event(InputKind::KeyDown, vk));
             keys.send(&event(InputKind::KeyUp, vk));
@@ -1065,14 +1058,8 @@ fn type_text(app: &mut App, client: &NativeClient, input: &InputThread) {
         return;
     };
     for c in text.chars() {
-        let _ = client.send_input(&InputEvent {
-            kind: InputKind::TextInput,
-            _pad: [0; 3],
-            code: u32::from(c),
-            x: 0,
-            y: 0,
-            flags: 0,
-        });
+        let typed = crate::core::input::event(InputKind::TextInput, u32::from(c), (0, 0), 0);
+        let _ = client.send_input(&typed);
     }
     tracing::info!(
         "keyboard: typed {} characters on the host",

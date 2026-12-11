@@ -1,5 +1,17 @@
 use punktfunk_core::input::{InputEvent, InputKind};
 
+/// One wire event: `code`, `(x, y)` and `flags` mean what `kind` says they do.
+pub(crate) fn event(kind: InputKind, code: u32, (x, y): (i32, i32), flags: u32) -> InputEvent {
+    InputEvent {
+        kind,
+        _pad: [0; 3],
+        code,
+        x,
+        y,
+        flags,
+    }
+}
+
 /// Dedupes key/button edges across input sources sharing the host's input devices.
 #[derive(Default)]
 pub struct HeldInputs {

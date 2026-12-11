@@ -4,6 +4,7 @@
 use punktfunk_core::input::{InputEvent, InputKind};
 use punktfunk_core::video_fit::{self, VideoFit};
 
+use crate::core::input::event;
 use crate::platform::TouchPoint;
 
 /// Where the picture sits: the output it is drawn in and the stream frame, both in pixels.
@@ -80,17 +81,6 @@ impl TouchRouter {
     /// Lifts every finger the host holds.
     pub fn release_all(&mut self, wire: &mut Vec<InputEvent>) {
         wire.extend(self.held.drain(..).map(|h| up(h.slot)));
-    }
-}
-
-fn event(kind: InputKind, slot: u32, (x, y): (i32, i32), flags: u32) -> InputEvent {
-    InputEvent {
-        kind,
-        _pad: [0; 3],
-        code: slot,
-        x,
-        y,
-        flags,
     }
 }
 

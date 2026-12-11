@@ -261,14 +261,7 @@ mod tests {
     use super::*;
 
     fn event(kind: InputKind, flags: u32) -> InputEvent {
-        InputEvent {
-            kind,
-            _pad: [0; 3],
-            code: 0,
-            x: 0,
-            y: 0,
-            flags,
-        }
+        crate::core::input::event(kind, 0, (0, 0), flags)
     }
 
     /// A pad's events in one tick are one datagram; touch and the rest count each.

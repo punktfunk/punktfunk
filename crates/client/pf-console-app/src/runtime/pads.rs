@@ -18,6 +18,7 @@ use pf_console_ui::PadTestState;
 use punktfunk_core::input::{gamepad, key_vk, InputEvent, InputKind};
 
 use crate::core::dial::{PadDial, PadRoute};
+use crate::core::input::event;
 use crate::core::model::GamepadType;
 use crate::platform::{PadKind, PadSample};
 
@@ -635,38 +636,18 @@ impl MenuPads {
 }
 
 pub fn bit_event(bit: u32, pressed: bool, pad: u8) -> InputEvent {
-    InputEvent {
-        kind: InputKind::GamepadButton,
-        _pad: [0; 3],
-        code: bit,
-        x: i32::from(pressed),
-        y: 0,
-        flags: u32::from(pad),
-    }
+    let at = (i32::from(pressed), 0);
+    event(InputKind::GamepadButton, bit, at, u32::from(pad))
 }
 
 /// Sticks in the wire's range and sign (+y up), triggers 0..=255.
 pub fn axis_event(axis: u32, value: i32, pad: u8) -> InputEvent {
-    InputEvent {
-        kind: InputKind::GamepadAxis,
-        _pad: [0; 3],
-        code: axis,
-        x: value,
-        y: 0,
-        flags: u32::from(pad),
-    }
+    event(InputKind::GamepadAxis, axis, (value, 0), u32::from(pad))
 }
 
 /// A keyboard key by VK, down or up as `kind` says.
 pub fn key_event(kind: InputKind, vk: u8) -> InputEvent {
-    InputEvent {
-        kind,
-        _pad: [0; 3],
-        code: u32::from(vk),
-        x: 0,
-        y: 0,
-        flags: 0,
-    }
+    event(kind, u32::from(vk), (0, 0), 0)
 }
 
 /// Declares pad `pad`'s kind to the host. `None` for `Auto`: the host's own choice is what it means.
@@ -675,26 +656,15 @@ pub fn arrival_event(kind: GamepadType, pad: u8) -> Option<InputEvent> {
     if pref == punktfunk_core::config::GamepadPref::Auto {
         return None;
     }
-    Some(InputEvent {
-        kind: InputKind::GamepadArrival,
-        _pad: [0; 3],
-        code: u32::from(pref.to_u8()),
-        x: 0,
-        y: 0,
-        flags: punktfunk_core::input::encode_gamepad_arrival(pad, 0),
-    })
+    let flags = punktfunk_core::input::encode_gamepad_arrival(pad, 0);
+    let code = u32::from(pref.to_u8());
+    Some(event(InputKind::GamepadArrival, code, (0, 0), flags))
 }
 
 /// Pad `pad` is gone: the host tears its virtual device down.
 pub fn remove_event(pad: u8) -> InputEvent {
-    InputEvent {
-        kind: InputKind::GamepadRemove,
-        _pad: [0; 3],
-        code: 0,
-        x: 0,
-        y: 0,
-        flags: punktfunk_core::input::encode_gamepad_remove(pad, 0),
-    }
+    let flags = punktfunk_core::input::encode_gamepad_remove(pad, 0);
+    event(InputKind::GamepadRemove, 0, (0, 0), flags)
 }
 
 #[cfg(test)]
