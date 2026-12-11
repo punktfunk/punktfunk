@@ -40,9 +40,9 @@ pub struct Platform {
 pub struct Title {
     /// The log files' name: `punktfunk-switch`, `punktfunk-ps5`.
     pub app: &'static str,
-    /// The packaged version, as About shows it.
+    /// The packaged version, for the data folder and the log files' names.
     pub version: &'static str,
-    /// The version with the pins it was built from, for the first log line and a test run.
+    /// The version with the pins it was built from: About, the first log line and a test run.
     pub build: String,
     /// The console shell this client draws.
     pub shell: pf_console_ui::Platform,

@@ -72,8 +72,8 @@ pub(super) fn run(
             platform: app.title.shell,
             name: app.title.name.into(),
             code: pf_client_core::trust::device_code(&app.identity),
-            // The player reads the version; the pins stay in the log and the bundle.
-            version: app.title.version.into(),
+            // A tester names the build by its pins, so About shows them.
+            version: app.title.build.clone(),
             system_keyboard: false,
             tv: true,
             spatial: false,
