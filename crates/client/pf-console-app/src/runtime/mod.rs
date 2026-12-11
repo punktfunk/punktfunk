@@ -224,6 +224,12 @@ pub fn run(platform: Platform) -> ! {
         device.languages
     );
     tracing::info!("video caps: {:?}", crate::core::caps::video_caps());
+    // `None` is core's own figure; a console's ceiling or a marker file sets it.
+    tracing::info!(
+        "automatic bitrate: ceiling {:?} Mbit/s, probe {:?} kbit/s",
+        title.abr_max_mbps,
+        title.abr_probe_kbps
+    );
     if let Some(label) = client_label(title.label, &device) {
         punktfunk_core::client::set_client_label(&label);
     }
