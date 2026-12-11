@@ -7,8 +7,8 @@
 //! to [`SinkResult::NeedKeyframe`] with `NativeClient::request_keyframe`.
 //!
 //! The pump hands each delivery over as a [`WireFrame`], with the gap core reported for it. Which
-//! AUs the decoder takes after a loss is [`recovery`]'s; slice-progressive reassembly sits in
-//! [`parts`] and the feed's cost in [`timing`], each on its own so it stays testable.
+//! AUs the decoder takes after a loss is `recovery`'s; slice-progressive reassembly sits in
+//! `parts` and the feed's cost in `timing`, each on its own so it stays testable.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,9 +20,9 @@ use crate::core::media::{AudioPlane, FeedFlags, VideoSink, VideoSinkCaps};
 use crate::session::timeline::{ms, CadenceTrace, Pacing, PacingHealth};
 use crate::session::StreamStats;
 
-pub mod parts;
-pub mod recovery;
-pub mod timing;
+mod parts;
+mod recovery;
+mod timing;
 
 use parts::{AuParts, PartStep};
 use recovery::{HoldGate, Recovery};
@@ -46,16 +46,16 @@ pub struct WireFrame<'a> {
 
 /// What the stage worked out about one delivery before feeding it.
 #[derive(Clone, Copy)]
-pub struct FrameFlags {
-    pub wire: u32,
+struct FrameFlags {
+    wire: u32,
     /// AUs lost ahead of this one: on the link, or to a decoder left on a truncated AU.
-    pub gap: u32,
+    gap: u32,
     /// Not a later piece of a sliced AU. The loss rule decides here; later pieces follow.
-    pub head: bool,
-    pub index: u32,
+    head: bool,
+    index: u32,
     /// One piece of a slice-progressive AU; decoder takes it but can't present. Reference points
     /// hang off the piece that completes the AU. `false` on whole-AU path.
-    pub partial: bool,
+    partial: bool,
 }
 
 /// Outcome of one [`VideoStage::submit`].
@@ -314,6 +314,12 @@ impl VideoStage {
     /// Holds begun and total time held this session, for the heartbeat to difference into a window.
     pub fn hold_totals(&self) -> (u64, Duration) {
         self.recovery.hold_totals()
+    }
+
+    /// What the pump hands core (`NativeClient::recovery_on_decoded`) once the decoder took a
+    /// whole AU with these wire flags.
+    pub fn decoded(&self, wire: u32) -> punktfunk_core::client::Decoded {
+        recovery::decoded(wire, self.caps)
     }
 
     /// Decoder backlog depth for heartbeat/overlay, `None` before first sample or if backend

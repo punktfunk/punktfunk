@@ -21,7 +21,7 @@ use crate::session::StreamStats;
 use super::{FrameFlags, SinkResult};
 
 /// What [`Recovery::gate`] decided about this frame.
-pub enum HoldGate {
+pub(super) enum HoldGate {
     /// Feed it.
     Feed,
     /// Feed it across a hole in the stream: a loss ends here. The timeline just jumped, so the
@@ -32,7 +32,7 @@ pub enum HoldGate {
 }
 
 /// Which access units the decoder takes after a loss, and how long the picture stood still for it.
-pub struct Recovery {
+pub(super) struct Recovery {
     stats: Arc<StreamStats>,
     /// Core's receiver rule. A console decoder shows every picture it decodes, so a withheld AU is
     /// the only freeze there is: the screen keeps the last picture fed.
@@ -51,7 +51,7 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    pub fn new(stats: Arc<StreamStats>) -> Self {
+    pub(super) fn new(stats: Arc<StreamStats>) -> Self {
         // The stats outlive a decoder reload; a hold the old stage never lifted is not this one's.
         stats.holding.store(false, Ordering::Relaxed);
         Self {
@@ -65,7 +65,7 @@ impl Recovery {
         }
     }
 
-    pub fn holding(&self) -> bool {
+    pub(super) fn holding(&self) -> bool {
         self.hold_started.is_some()
     }
 
@@ -77,7 +77,7 @@ impl Recovery {
         }
     }
 
-    pub fn hold_totals(&self) -> (u64, Duration) {
+    pub(super) fn hold_totals(&self) -> (u64, Duration) {
         // A hold still running counts its time so far, or a long one would read as zero until it
         // lifted.
         let running = self.hold_started.map_or(Duration::ZERO, |t| t.elapsed());
@@ -89,7 +89,7 @@ impl Recovery {
     /// a wave off and asks for a keyframe: it would show the sweep with the picture half damaged.
     /// An intra-only decoder restarts on every AU. No flush on the way in: the queue holds good
     /// frames, and a flush can cost a decoder's audio plane.
-    pub fn gate(&mut self, flags: &FrameFlags, caps: VideoSinkCaps) -> HoldGate {
+    pub(super) fn gate(&mut self, flags: &FrameFlags, caps: VideoSinkCaps) -> HoldGate {
         if !flags.head {
             return if self.skipping == Some(flags.index) {
                 HoldGate::Skip(SinkResult::Held)
@@ -144,7 +144,7 @@ impl Recovery {
     }
 
     /// The decoder refused `flags`' AU. The caller asks for a keyframe; core spaces the asks.
-    pub fn on_play_error(
+    pub(super) fn on_play_error(
         &mut self,
         e: &anyhow::Error,
         flags: &FrameFlags,
@@ -176,7 +176,7 @@ impl Recovery {
 /// AU with these wire flags. Core lifts its freeze on a restart and tells the host it landed. A
 /// console decoder keeps no reference ledger, recovery SEI or decode order of its own; an
 /// intra-only one decodes every picture as a keyframe.
-pub fn decoded(wire: u32, caps: VideoSinkCaps) -> Decoded {
+pub(super) fn decoded(wire: u32, caps: VideoSinkCaps) -> Decoded {
     Decoded {
         flags: wire,
         keyframe: caps.intra_only,

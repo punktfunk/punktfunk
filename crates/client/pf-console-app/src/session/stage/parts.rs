@@ -4,7 +4,7 @@
 use super::WireFrame;
 
 /// What [`AuParts`] decided about one delivery.
-pub enum PartStep {
+pub(super) enum PartStep {
     /// Hand the bytes to the sink. `partial` = this is not the AU's last piece; `lost_parts` = an
     /// earlier AU died mid-flight, so decoding cannot continue from where it stopped.
     Feed { partial: bool, lost_parts: bool },
@@ -27,7 +27,7 @@ pub enum PartStep {
 /// report loss, which puts the sink into freeze-until-reanchor and asks the host for a keyframe:
 /// the decoder is holding a truncated input, and nothing short of a fresh anchor clears it.
 #[derive(Default)]
-pub struct AuParts {
+pub(super) struct AuParts {
     /// `(frame_index, next expected byte offset)` of the AU currently being fed.
     open: Option<(u32, u32)>,
     /// An AU was abandoned and nothing has restarted decoding since — so whatever comes next is
@@ -36,7 +36,7 @@ pub struct AuParts {
 }
 
 impl AuParts {
-    pub fn step(&mut self, frame: &WireFrame<'_>, takes_parts: bool) -> PartStep {
+    pub(super) fn step(&mut self, frame: &WireFrame<'_>, takes_parts: bool) -> PartStep {
         let Some(part) = frame.part.filter(|_| takes_parts) else {
             // Whole-AU delivery: parts weren't negotiated, this backend doesn't take them, or
             // this is an aged-out chunk-aligned partial — core hands all three over as one buffer.
@@ -87,7 +87,7 @@ impl AuParts {
 
     /// Forget the AU in flight: its remaining parts are no longer feedable, and whatever restarts
     /// decoding has to be told the decoder holds a truncated input.
-    pub fn drop_open(&mut self) {
+    pub(super) fn drop_open(&mut self) {
         self.abandoned |= self.open.take().is_some();
     }
 }
