@@ -63,8 +63,8 @@ pub struct Head {
     /// The position to put back where the compositor re-places a re-enabled head (mango).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
-    /// Powered off when the stream took it: put back to sleep after the re-enable, on a desk
-    /// whose own input wakes it. A journal without the field reads as lit.
+    /// Powered off when the stream took it: put back to sleep after the re-enable. A journal
+    /// without the field reads as lit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
 }
@@ -85,6 +85,26 @@ pub(crate) fn push_heads(backend: &'static str, names: &[String]) -> u64 {
             mode: None,
             at: None,
             asleep: false,
+        })
+        .collect();
+    push(backend, Undo::EnableHeads { heads })
+}
+
+/// [`push_heads`] with each head `dark` reads as powered off recorded as asleep: it goes back
+/// to sleep after the re-enable.
+#[cfg(target_os = "linux")]
+pub(crate) fn push_heads_asleep(
+    backend: &'static str,
+    names: &[String],
+    dark: impl Fn(&str) -> bool,
+) -> u64 {
+    let heads = names
+        .iter()
+        .map(|name| Head {
+            name: name.clone(),
+            mode: None,
+            at: None,
+            asleep: dark(name),
         })
         .collect();
     push(backend, Undo::EnableHeads { heads })
@@ -361,7 +381,8 @@ mod linux {
     /// Put `names` back to sleep once no managed output is listed
     /// ([`crate::monitors::heads_to_sleep`]), looking for up to `budget`: the group's own output
     /// goes on the compositor's time. One still listed after that is another stream's, and the
-    /// heads stay lit.
+    /// heads stay lit. A backend that names an idle watch sleeps them only until local input
+    /// ([`crate::wake_watch`]).
     pub(super) fn sleep_again(
         backend: &mut dyn VirtualDisplay,
         names: &[String],
@@ -383,6 +404,11 @@ mod linux {
             match crate::monitors::heads_to_sleep(names, &listed) {
                 Some(heads) if heads.is_empty() => return,
                 Some(heads) => {
+                    if let Some(kind) = backend.idle_watch() {
+                        let arm = || crate::wake_watch::arm(kind);
+                        crate::wake_watch::sleep_until_input(backend, &heads, arm);
+                        return;
+                    }
                     match backend.sleep_heads(&heads) {
                         Ok(()) => {
                             tracing::info!(

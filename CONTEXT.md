@@ -115,3 +115,7 @@ and the typed close together. A client words its end message from it, and redial
 **Redial budget**: the waits before a client dials a lost session's host again: 0, 1, 2, 4 and
 8 s, then the connection is lost. A redial that connects carries it on, and a minute of streaming
 fills it again.
+
+**Wake watch**: the host's watch for local input on a desk whose monitors it put back to sleep
+after a stream. At the first key press or pointer move there, the host wakes them. Only a
+compositor that leaves a monitor dark after a client powered it off needs one.

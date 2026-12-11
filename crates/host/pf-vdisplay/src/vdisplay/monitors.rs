@@ -291,7 +291,8 @@ pub(crate) const DISABLE_BUDGET: std::time::Duration = std::time::Duration::from
 /// the session down. `tag` prefixes the log lines.
 ///
 /// `journal(plan)` runs before the first head goes dark, with every head about to: the
-/// write-ahead record of what to re-enable. `refocus(ours)` runs once anything went dark: the
+/// write-ahead record of what to re-enable. `tag` is the backend's name, whose wake watch
+/// ends here. `refocus(ours)` runs once anything went dark: the
 /// compositor re-homes workspaces and picks a new focus, and launches must still land on the
 /// stream.
 pub(crate) fn disable_for_exclusive(
@@ -323,6 +324,9 @@ pub(crate) fn disable_for_exclusive(
         return Vec::new();
     }
     journal(&targets);
+    // The plan above records a head asleep under a wake watch as asleep, so the watch can go.
+    #[cfg(target_os = "linux")]
+    crate::wake_watch::cancel(tag);
     let disabled: Vec<String> = targets
         .into_iter()
         .filter(|name| match disable(name) {
@@ -344,6 +348,37 @@ pub(crate) fn disable_for_exclusive(
         refocus(ours);
     }
     disabled
+}
+
+/// Power `names` on or off through `set` and read each back through `powered` within
+/// [`DISABLE_BUDGET`]: the heads a wake watch ([`crate::wake_watch`]) sleeps and wakes. Every
+/// head is tried; the error names the ones that did not take it.
+pub(crate) fn power_heads(
+    names: &[String],
+    on: bool,
+    set: impl Fn(&str, bool) -> Result<bool>,
+    powered: impl Fn(&str) -> Option<bool>,
+) -> Result<()> {
+    let mut wrong = Vec::new();
+    for name in names {
+        if let Err(e) = set(name, on) {
+            wrong.push(format!("{name} ({e:#})"));
+            continue;
+        }
+        let deadline = std::time::Instant::now() + DISABLE_BUDGET;
+        while powered(name) != Some(on) {
+            if std::time::Instant::now() >= deadline {
+                wrong.push(format!("{name} (reads {:?})", powered(name)));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let state = if on { "on" } else { "off" };
+    anyhow::bail!("not powered {state}: {}", wrong.join(", "))
 }
 
 /// Blank every head but a managed sibling's for a gamescope `exclusive` stream

@@ -260,7 +260,8 @@ pub(crate) fn focus_workspace(output: &str, index: i64) -> Result<()> {
 
 /// Turn off the heads an `exclusive` session darkens ([`crate::monitors::disable_for_exclusive`]),
 /// journaling each with its mode and position onto `pending` before the first goes dark: mango
-/// places a re-enabled head anew. `keep_monitors` stays lit and a managed sibling is never touched.
+/// places a re-enabled head anew. A head mango has asleep is journaled as asleep.
+/// `keep_monitors` stays lit and a managed sibling is never touched.
 pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
     let keep = crate::policy::prefs().get().keep_monitors;
     let listed = list_monitors();
@@ -284,7 +285,7 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                     name: name.clone(),
                     mode: s.map(|(_, m, _)| m.clone()),
                     at: s.map(|(.., at)| *at),
-                    asleep: false,
+                    asleep: head_powered(name) == Some(false),
                 }
             })
             .collect();

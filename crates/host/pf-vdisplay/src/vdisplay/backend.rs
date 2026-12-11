@@ -288,6 +288,18 @@ impl SessionParams {
     }
 }
 
+/// The interface a desk reports local input through, for [`VirtualDisplay::idle_watch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleWatch {
+    /// `ext-idle-notify-v1` on the compositor's Wayland socket.
+    Wayland,
+    /// `org.gnome.Mutter.IdleMonitor` on the session bus.
+    Mutter,
+    /// A test's own watch.
+    #[cfg(test)]
+    Test,
+}
+
 /// Per-compositor virtual-output backend. [`create`](Self::create) is RAII (drop the keepalive).
 /// Setters are instance-local, not process env, so concurrent sessions cannot stomp.
 pub trait VirtualDisplay: Send {
@@ -479,10 +491,20 @@ pub trait VirtualDisplay: Send {
         anyhow::bail!("no undo in {} for {undo:?}", self.name())
     }
     /// Power off the heads `names`, which were asleep before the stream and are enabled again.
-    /// Only a backend whose desk wakes on its own input records a head as asleep, so only that
-    /// one is asked. Default: nothing to do.
+    /// Only a backend that records a head as asleep is asked. Default: nothing to do.
     fn sleep_heads(&mut self, _names: &[String]) -> Result<()> {
         Ok(())
+    }
+    /// Power on the heads `names` that [`sleep_heads`](Self::sleep_heads) powered off. Asked
+    /// only of a backend that names an [`idle_watch`](Self::idle_watch).
+    fn wake_heads(&mut self, _names: &[String]) -> Result<()> {
+        Ok(())
+    }
+    /// How the host learns of local input on a desk whose compositor leaves a head dark that
+    /// a client powered off: the host then wakes the head itself. `None`: the compositor wakes
+    /// it. Read when the heads go back to sleep, so it follows the compositor's live options.
+    fn idle_watch(&self) -> Option<IdleWatch> {
+        None
     }
     /// Every head the compositor lists, disabled ones included: what the journal reads back
     /// after an undo. Default: this backend lists none.

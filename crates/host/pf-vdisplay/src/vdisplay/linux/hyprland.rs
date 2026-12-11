@@ -482,9 +482,17 @@ impl VirtualDisplay for HyprlandDisplay {
         disable_head(name)
     }
 
-    /// DPMS off for heads journaled as asleep: [`input_wakes_dpms`] held when they were.
     fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
         names.iter().try_for_each(|n| sleep_one(n))
+    }
+
+    fn wake_heads(&mut self, names: &[String]) -> Result<()> {
+        (names.iter()).try_for_each(|n| dpms_one(n, true).map(|_| ()))
+    }
+
+    /// Hyprland wakes a head on input only with both `misc` options on ([`input_wakes_dpms`]).
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        (!input_wakes_dpms()).then_some(crate::backend::IdleWatch::Wayland)
     }
 
     /// A reload put a head at scale 1 before its own watcher re-issued its rule: the rule takes
@@ -1324,9 +1332,9 @@ fn lua_workspace_focus_expr(ws: &str) -> String {
 
 /// Disable the heads an `exclusive` session darkens ([`crate::monitors::disable_for_exclusive`]),
 /// with the plan journaled onto `pending` before the first goes dark: a planned head that
-/// refused is lit, so its undo is a no-op. A head in DPMS off is journaled as asleep where
-/// input wakes it ([`input_wakes_dpms`]). `managed` is [`is_managed_output`], so a concurrent
-/// session is never blacked out; `keep_monitors` stays lit.
+/// refused is lit, so its undo is a no-op. A head in DPMS off is journaled as asleep.
+/// `managed` is [`is_managed_output`], so a concurrent session is never blacked out;
+/// `keep_monitors` stays lit.
 fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
     let keep = crate::policy::prefs().get().keep_monitors;
     crate::monitors::disable_for_exclusive(
@@ -1340,19 +1348,8 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         },
         focus_output,
         |plan| {
-            let dark: Vec<bool> = (plan.iter())
-                .map(|name| monitor_dpms(name) == Some(false))
-                .collect();
-            let wakes = dark.contains(&true) && input_wakes_dpms();
-            let heads = (plan.iter().zip(dark))
-                .map(|(name, dark)| Head {
-                    name: name.clone(),
-                    mode: None,
-                    at: None,
-                    asleep: dark && wakes,
-                })
-                .collect();
-            pending.push(journal::push("hyprland", Undo::EnableHeads { heads }))
+            let dark = |name: &str| monitor_dpms(name) == Some(false);
+            pending.push(journal::push_heads_asleep("hyprland", plan, dark))
         },
     );
 }
@@ -1456,8 +1453,9 @@ fn head_is_enabled(name: &str) -> Result<Option<bool>> {
 /// the heads back, and one the operator's own config disables stays dark there.
 ///
 /// Each head still listed with DPMS off goes through [`dpms_one`], since a gamescope stream
-/// blanked it and input may not wake it. A lit or unplugged head gets no dispatch, and neither
-/// does one journaled as asleep before the stream.
+/// blanked it and input may not wake it. A lit or unplugged head gets no dispatch. Neither does
+/// one journaled as asleep where input wakes it ([`input_wakes_dpms`]): it stays dark. Where
+/// input does not, it is lit here, and dark again only under a wake watch.
 fn restore_heads(heads: &[Head]) -> Result<()> {
     for Head { name, .. } in heads {
         if head_is_enabled(name)? == Some(false) {
@@ -1465,9 +1463,10 @@ fn restore_heads(heads: &[Head]) -> Result<()> {
             break;
         }
     }
+    let stays_dark = heads.iter().any(|h| h.asleep) && input_wakes_dpms();
     let mut dark = Vec::new();
     for Head { name, asleep, .. } in heads {
-        if !asleep && monitor_dpms(name) == Some(false) {
+        if !(*asleep && stays_dark) && monitor_dpms(name) == Some(false) {
             if let Err(e) = dpms_one(name, true) {
                 dark.push(format!("{name} ({e:#})"));
             }

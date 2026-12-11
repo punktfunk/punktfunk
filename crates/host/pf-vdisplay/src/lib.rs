@@ -46,7 +46,8 @@ pub(crate) mod backend;
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 pub use backend::{
-    DisplayOwnership, Placing, SessionIsolation, SessionParams, VirtualDisplay, VirtualOutput,
+    DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, VirtualDisplay,
+    VirtualOutput,
 };
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
@@ -1208,6 +1209,11 @@ mod gnome_windows;
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/panel_dpms.rs"]
 mod panel_dpms;
+
+// Wakes, at local input, the heads this host put back to sleep on a desk that would not.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/wake_watch.rs"]
+mod wake_watch;
 
 // Direct DRM CRTC-off when there is no desktop to ask (Game Mode). Reached
 // from `panel_dpms`'s non-KDE arm, which owns the refcount and the hold.
