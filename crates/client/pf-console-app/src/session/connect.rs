@@ -98,6 +98,11 @@ pub struct ConnectParams {
     /// Requested capture mode; the host clamps it and echoes the result in `client.mode()`.
     pub mode: Mode,
     pub bitrate_kbps: u32,
+    /// Automatic bitrate's ceiling in Mbit/s, for a console that can't take more; `None` is
+    /// core's own.
+    pub abr_max_mbps: Option<u32>,
+    /// Automatic bitrate's capacity probe target in kbit/s; `None` is core's own.
+    pub abr_probe_kbps: Option<u32>,
     /// The `PyroWave` quality row, in hundredths of a bit per pixel. The host pins `PyroWave`
     /// from this, never from `bitrate_kbps`.
     pub pyrowave_bpp_x100: u16,
@@ -246,12 +251,24 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
         .then(crate::services::store::pq_identity_or_log)
         .flatten();
     let pq = pf_client_core::trust::pq_trust_of(identity, params.pq).context("connect")?;
-    NativeClient::connect(punktfunk_core::client::ConnectParams {
+    NativeClient::connect(core_params(params, negotiated, pq)).context("connect")
+}
+
+/// What the handshake asks for: the console's request with its wire-facing half as `negotiated`
+/// clamped it, and `pq` for the ML-DSA-87 half of the trust.
+fn core_params(
+    params: &ConnectParams,
+    negotiated: &Negotiated,
+    pq: Option<punktfunk_core::client::PqTrust>,
+) -> punktfunk_core::client::ConnectParams {
+    punktfunk_core::client::ConnectParams {
         compositor: params.compositor,
         // Session-default pad kind; this client drives one pad (index 0), so it equals a
         // per-pad arrival and also reaches hosts without `HOST_CAP_GAMEPAD_STATE`.
         gamepad: params.gamepad_type.to_core(),
         bitrate_kbps: params.bitrate_kbps,
+        abr_max_mbps: params.abr_max_mbps,
+        abr_probe_kbps: params.abr_probe_kbps,
         pyrowave_bpp_x100: params.pyrowave_bpp_x100,
         slices: negotiated.slices,
         video_caps: negotiated.video_caps,
@@ -288,8 +305,7 @@ fn dial(params: &ConnectParams, negotiated: &Negotiated) -> Result<NativeClient>
             negotiated.mode,
             params.timeout,
         )
-    })
-    .context("connect")
+    }
 }
 
 /// The one line that says what the handshake actually settled on.
@@ -500,6 +516,8 @@ mod tests {
             port: 47_990,
             mode,
             bitrate_kbps: 0,
+            abr_max_mbps: None,
+            abr_probe_kbps: None,
             pyrowave_bpp_x100: 0,
             hdr_enabled: false,
             ten_bit_sdr: false,
@@ -519,6 +537,28 @@ mod tests {
             profile: None,
             screen_wish: None,
         }
+    }
+
+    /// The console's automatic-bitrate limits reach the handshake as parameters, never through
+    /// the environment.
+    #[test]
+    fn the_ceiling_and_the_probe_reach_the_handshake() {
+        let asked = ConnectParams {
+            abr_max_mbps: Some(650),
+            abr_probe_kbps: Some(320_000),
+            ..params(CodecPref::Hevc, mode(1920, 1080, 60))
+        };
+        let core = core_params(&asked, &Negotiated::clamp(&asked, &Sliced), None);
+        assert_eq!(
+            (core.abr_max_mbps, core.abr_probe_kbps),
+            (Some(650), Some(320_000))
+        );
+        let core = core_params(
+            &params(CodecPref::Hevc, mode(1920, 1080, 60)),
+            &Negotiated::clamp(&asked, &Sliced),
+            None,
+        );
+        assert_eq!((core.abr_max_mbps, core.abr_probe_kbps), (None, None));
     }
 
     #[test]

@@ -446,14 +446,7 @@ fn redial(
     settings: &crate::services::store::Settings,
 ) -> Option<Connected> {
     let native = super::menu::native_mode(app);
-    let pending = connect::spawn(
-        &app.media,
-        app.identity.clone(),
-        target.clone(),
-        settings.clone(),
-        native,
-    )
-    .ok()?;
+    let pending = connect::spawn(app, target.clone(), settings.clone(), native).ok()?;
     app.display.set_stream(false, Fit::Contain);
     while !pending.is_finished() {
         let _ = app.display.frame(&mut |_| {});

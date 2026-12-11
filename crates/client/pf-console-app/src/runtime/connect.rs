@@ -9,6 +9,7 @@ use punktfunk_core::client::PqPin;
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic::v2::hello::ScreenWish;
 
+use super::App;
 use crate::core::model::{ConnectTarget, Persisted};
 use crate::core::settings::ConsoleSettings;
 use crate::platform::PadKind;
@@ -16,8 +17,8 @@ use crate::service::Service;
 use crate::services::power::ExitPlan;
 use crate::services::store::console::ConsoleStore;
 use crate::services::store::{self, shared};
+use crate::session;
 use crate::session::timeline::queued_present_priority;
-use crate::session::{self, Media};
 
 /// A connect in flight. Dropping it cancels the attempt and winds a landed session down off the
 /// calling thread.
@@ -123,17 +124,18 @@ pub(super) fn launch_mode(
     punktfunk_core::game_overrides::fit(mode, native, overrides, wall)
 }
 
-/// Starts the connect on its own thread.
+/// Starts the connect on its own thread, with this console's automatic-bitrate limits.
 pub(super) fn spawn(
-    media: &Media,
-    identity: (String, String),
+    app: &App,
     target: ConnectTarget,
     settings: store::Settings,
     native: Mode,
 ) -> Result<PendingConnect> {
     let attempt = Arc::new(session::ConnectAttempt::default());
     let worker_attempt = attempt.clone();
-    let media = media.clone();
+    let media = app.media.clone();
+    let identity = app.identity.clone();
+    let (abr_max_mbps, abr_probe_kbps) = (app.title.abr_max_mbps, app.title.abr_probe_kbps);
     std::thread::Builder::new()
         .name("pf-connect".into())
         .spawn(move || {
@@ -150,6 +152,8 @@ pub(super) fn spawn(
                     port: target.port,
                     mode,
                     bitrate_kbps: settings.bitrate_kbps,
+                    abr_max_mbps,
+                    abr_probe_kbps,
                     pyrowave_bpp_x100: settings.pyrowave_bpp_x100(),
                     hdr_enabled: settings.hdr_enabled,
                     ten_bit_sdr: settings.ten_bit_sdr,
@@ -204,8 +208,7 @@ pub(super) type Started = (PendingConnect, ConnectTarget, store::Settings);
 /// hand, which "Automatic" names as the session's default kind.
 pub(super) fn start(
     store: &Arc<ConsoleStore>,
-    media: &Media,
-    identity: &(String, String),
+    app: &App,
     want: Launch,
     native: Mode,
     overlay: Option<&pf_client_core::presets::SettingsOverlay>,
@@ -242,13 +245,7 @@ pub(super) fn start(
         settings.set_gamepad_type(super::pads::resolve_kind(settings.gamepad_type(), pad));
     }
     let target = target(&state, want)?;
-    let handle = spawn(
-        media,
-        identity.clone(),
-        target.clone(),
-        settings.clone(),
-        native,
-    )?;
+    let handle = spawn(app, target.clone(), settings.clone(), native)?;
     Ok((handle, target, settings))
 }
 

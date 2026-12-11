@@ -62,6 +62,11 @@ pub struct Title {
     /// The kinds this console's own pads are, which the dial's Controller type steps through
     /// after Automatic and before the shared order.
     pub own_pads: &'static [crate::core::model::GamepadType],
+    /// Automatic bitrate's ceiling in Mbit/s: what this console's receive path takes. `None` is
+    /// core's own.
+    pub abr_max_mbps: Option<u32>,
+    /// The capacity probe's burst in kbit/s. `None` is core's own, twice the stream's cap.
+    pub abr_probe_kbps: Option<u32>,
 }
 
 /// What the logs and the About screen say about the machine.

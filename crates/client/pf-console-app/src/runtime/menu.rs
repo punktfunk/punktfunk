@@ -230,15 +230,7 @@ pub(super) fn run(
                     let pad = batch.first().map(|s| s.kind);
                     // Drops what an ended or cancelled session published after its stream left.
                     app.display.set_stream(false, crate::platform::Fit::Contain);
-                    match connect::start(
-                        &store,
-                        &app.media,
-                        &app.identity,
-                        want,
-                        native,
-                        overlay,
-                        pad,
-                    ) {
+                    match connect::start(&store, app, want, native, overlay, pad) {
                         Ok(started) => {
                             tracing::info!("console: launching {what}");
                             console.session_phase(SessionPhase::Connecting);

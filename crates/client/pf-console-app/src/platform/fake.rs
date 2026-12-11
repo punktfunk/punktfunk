@@ -305,5 +305,7 @@ pub fn title() -> super::Title {
         notices: &[],
         face: [BTN_A, BTN_B, BTN_X, BTN_Y],
         own_pads: &[],
+        abr_max_mbps: None,
+        abr_probe_kbps: None,
     }
 }
