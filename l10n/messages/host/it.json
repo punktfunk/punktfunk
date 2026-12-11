@@ -65,7 +65,7 @@
 	"apierr_devices_full": "Questo profilo ha troppi dispositivi con accesso effettuato. Fanne uscire uno dalla console web, poi riprova.",
 	"apierr_display_clients_with_policy": "Le impostazioni degli schermi di un dispositivo vengono salvate a parte, non insieme a quelle dell’host.",
 	"apierr_display_layout_not_saved": "Impossibile salvare la disposizione degli schermi",
-	"apierr_display_next_fixed_by_settings": "Il monitor da trasmettere è impostato nel file delle impostazioni dell’host.",
+	"apierr_display_next_fixed_by_settings": "Il file delle impostazioni dell’host stabilisce quale schermo viene trasmesso.",
 	"apierr_display_next_monitors_unread": "Impossibile leggere i monitor dell’host.",
 	"apierr_display_next_no_other_monitor": "L’host non ha altri monitor da trasmettere.",
 	"apierr_display_next_not_saved": "Impossibile salvare il monitor trasmesso",

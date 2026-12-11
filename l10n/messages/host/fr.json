@@ -65,7 +65,7 @@
 	"apierr_devices_full": "Ce profil a trop d’appareils connectés. Déconnectez-en un dans la console web, puis réessayez.",
 	"apierr_display_clients_with_policy": "Les paramètres d’affichage d’un appareil sont enregistrés à part, pas avec ceux de l’hôte.",
 	"apierr_display_layout_not_saved": "Impossible d’enregistrer la disposition des écrans",
-	"apierr_display_next_fixed_by_settings": "Le fichier de paramètres de l’hôte définit le moniteur diffusé.",
+	"apierr_display_next_fixed_by_settings": "Le fichier de paramètres de l’hôte fixe l’écran diffusé.",
 	"apierr_display_next_monitors_unread": "Impossible de lire les moniteurs de l’hôte.",
 	"apierr_display_next_no_other_monitor": "L’hôte n’a aucun autre moniteur à diffuser.",
 	"apierr_display_next_not_saved": "Impossible d’enregistrer le moniteur diffusé",

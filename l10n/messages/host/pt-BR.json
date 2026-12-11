@@ -65,7 +65,7 @@
 	"apierr_devices_full": "Este perfil tem dispositivos demais com login ativo. Encerre a sessão de um deles no console web e tente novamente.",
 	"apierr_display_clients_with_policy": "As configurações de tela de um dispositivo são salvas separadamente, não junto com as do host.",
 	"apierr_display_layout_not_saved": "Não foi possível salvar o layout de tela",
-	"apierr_display_next_fixed_by_settings": "O arquivo de configurações do host define qual monitor é transmitido.",
+	"apierr_display_next_fixed_by_settings": "O arquivo de configurações do host define qual tela é transmitida.",
 	"apierr_display_next_monitors_unread": "Não foi possível ler os monitores do host.",
 	"apierr_display_next_no_other_monitor": "O host não tem outro monitor para transmitir.",
 	"apierr_display_next_not_saved": "Não foi possível salvar o monitor transmitido",

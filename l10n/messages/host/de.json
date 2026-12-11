@@ -65,7 +65,7 @@
 	"apierr_devices_full": "Bei diesem Profil sind zu viele Geräte angemeldet. Melde eines in der Web-Konsole ab und versuch es dann erneut.",
 	"apierr_display_clients_with_policy": "Die Anzeigeeinstellungen eines Geräts werden für sich gespeichert, nicht mit denen des Hosts.",
 	"apierr_display_layout_not_saved": "Die Anordnung der Anzeigen konnte nicht gespeichert werden",
-	"apierr_display_next_fixed_by_settings": "Die Einstellungsdatei des Hosts legt fest, welcher Monitor gestreamt wird.",
+	"apierr_display_next_fixed_by_settings": "Die Einstellungsdatei des Hosts legt fest, welcher Bildschirm gestreamt wird.",
 	"apierr_display_next_monitors_unread": "Die Monitore des Hosts konnten nicht gelesen werden.",
 	"apierr_display_next_no_other_monitor": "Der Host hat keinen weiteren Monitor zum Streamen.",
 	"apierr_display_next_not_saved": "Der gestreamte Monitor konnte nicht gespeichert werden",

@@ -244,7 +244,6 @@
 	"screen_streams": "Streams {screen}",
 	"screen_in_use": "Streamed by {device}",
 	"screen_off": "Off",
-	"screen_locked_hint": "The host's settings file sets which screen is streamed.",
 	"screen_role_only": "Only screen",
 	"screen_role_main": "Main screen",
 	"screen_role_second": "Second screen",

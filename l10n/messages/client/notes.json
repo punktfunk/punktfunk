@@ -162,7 +162,6 @@
 	"screen_streams": "On the host card; screen is the monitor's label as the host sends it.",
 	"screen_in_use": "Under a greyed monitor row; device is the other device's pairing name.",
 	"screen_off": "Under a greyed monitor row the host reports disabled.",
-	"screen_locked_hint": "Shown in place of the Screen section when the host reports locked.",
 	"screen_role_only": "Row in the host card's Screen section: this device is the host's only screen, its monitors off.",
 	"screen_role_main": "Row in the host card's Screen section: this device is the host's main screen, its monitors on. Also the card's line for that pick.",
 	"screen_role_second": "Row in the host card's Screen section: this device is one more screen beside the host's monitors. Also the card's line for that pick, and the name of the starter preset that picks it.",

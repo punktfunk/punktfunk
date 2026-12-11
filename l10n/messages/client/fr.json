@@ -232,7 +232,6 @@
 	"screen_streams": "Diffuse {screen}",
 	"screen_in_use": "Diffusé par {device}",
 	"screen_off": "Désactivé",
-	"screen_locked_hint": "Le fichier de paramètres de l’hôte fixe l’écran diffusé.",
 	"screen_role_only": "Écran unique",
 	"screen_role_main": "Écran principal",
 	"screen_role_second": "Second écran",

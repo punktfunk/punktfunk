@@ -220,7 +220,6 @@
 	"screen_streams": "Streamt {screen}",
 	"screen_in_use": "Wird von {device} gestreamt",
 	"screen_off": "Aus",
-	"screen_locked_hint": "Die Einstellungsdatei des Hosts legt fest, welcher Bildschirm gestreamt wird.",
 	"screen_role_only": "Einziger Bildschirm",
 	"screen_role_main": "Hauptbildschirm",
 	"screen_role_second": "Zweiter Bildschirm",

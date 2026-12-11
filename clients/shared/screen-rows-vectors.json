@@ -67,7 +67,7 @@
       "rows": [
         {"kind": "monitor", "id": "HDMI-A-1", "label": "LG TV", "hint": null, "detail": "HDMI-A-1 · 3840x2160@60", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_locked_hint"},
+      "note": {"key": "apierr_display_next_fixed_by_settings"},
       "card": {"key": "screen_streams", "args": {"screen": "LG TV"}}
     },
     {
@@ -95,7 +95,7 @@
       "rows": [
         {"kind": "monitor", "id": "HDMI-A-1", "label": "LG TV", "hint": null, "detail": "HDMI-A-1 · 3840x2160@60", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_locked_hint"},
+      "note": {"key": "apierr_display_next_fixed_by_settings"},
       "card": {"key": "screen_streams", "args": {"screen": "LG TV"}}
     },
     {
