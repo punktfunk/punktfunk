@@ -10,29 +10,41 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin, PqTrust};
 use punktfunk_core::quic::endpoint;
 use punktfunk_core::PunktfunkError;
 
-/// Persistent mTLS identity, generated once and presented on every connect.
-///
-/// The private key is owner-only wherever the directory is. Unix uses mode 0600.
-/// Windows drops inherited ACEs and grants the owner, including when
-/// `PUNKTFUNK_CONFIG_DIR` points outside `%APPDATA%`.
-///
-/// A missing pair, or one whose cert does not parse or whose key PEM has no END line (a
-/// write cut short by a crash or a full disk), is replaced: it could never have connected.
-/// A file that exists but can't be read is an error, and the pair stays. One process at a
-/// time reads or writes the pair, so none sees another's half-written key.
+/// [`load_or_create_identity_in`] this client's config folder.
 pub fn load_or_create_identity() -> Result<(String, String)> {
-    identity_in(&config_dir()?, P256)
+    load_or_create_identity_in(&config_dir()?)
 }
 
-/// This client's ML-DSA-87 identity, made once beside [`load_or_create_identity`]'s and kept the
-/// same way. A host holds it as this client's pin once it answered the offer. Read once a process.
+/// [`load_or_create_pq_identity_in`] this client's config folder, read once a process.
 pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
     static PQ: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     if let Some(pq) = PQ.get() {
         return Ok(pq);
     }
-    let pq = identity_in(&config_dir()?, MLDSA87)?;
+    let pq = load_or_create_pq_identity_in(&config_dir()?)?;
     Ok(PQ.get_or_init(|| pq))
+}
+
+/// The persistent mTLS identity in `dir`, generated once and presented on every connect.
+///
+/// The private key is owner-only wherever the directory is. Unix uses mode 0600 and makes a
+/// new pair's folder 0700, unless its file system has no permission bits. Windows drops
+/// inherited ACEs and grants the owner, including when `PUNKTFUNK_CONFIG_DIR` points outside
+/// `%APPDATA%`.
+///
+/// A missing pair, or one whose cert does not parse or whose key PEM has no END line (a
+/// write cut short by a crash or a full disk), is replaced: it could never have connected.
+/// A file that exists but can't be read is an error, and the pair stays. One process at a
+/// time reads or writes the pair, so none sees another's half-written key.
+pub fn load_or_create_identity_in(dir: &std::path::Path) -> Result<(String, String)> {
+    identity_in(dir, P256)
+}
+
+/// This client's ML-DSA-87 identity in `dir`, made once beside the P-256 pair and kept the
+/// same way. A host holds it as this client's pin once it answered the offer. Reads the files
+/// on every call.
+pub fn load_or_create_pq_identity_in(dir: &std::path::Path) -> Result<(String, String)> {
+    identity_in(dir, MLDSA87)
 }
 
 /// An identity's certificate file, key file, and how a missing pair is made.
@@ -167,12 +179,24 @@ fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(St
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let owner_only = std::fs::Permissions::from_mode(0o700);
+        unless_no_permission_bits(std::fs::set_permissions(dir, owner_only))?;
     }
     std::fs::write(&cp, &c)?;
     write_private_key(&kp, k.as_bytes())?;
     tracing::info!(cert = %cp.display(), "generated client identity");
     Ok((c, k))
+}
+
+/// A permission change's result, with a file system that has no permission bits read as
+/// done: Horizon's answers `chmod` with ENOSYS, which std reads as `Unsupported`. Every
+/// other error stays.
+#[cfg(unix)]
+fn unless_no_permission_bits(set: std::io::Result<()>) -> std::io::Result<()> {
+    match set {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        set => set,
+    }
 }
 
 /// A PEM file's text, or `None` when it is missing or not text: a pair that can't connect.
@@ -519,13 +543,32 @@ mod tests {
     #[test]
     fn the_ml_dsa_pair_lives_beside_the_p256_pair() {
         let dir = crate::presets::tests::scratch_dir("identity-pq");
-        let p256 = identity_in(&dir, P256).unwrap();
-        let pq = identity_in(&dir, MLDSA87).unwrap();
+        let p256 = load_or_create_identity_in(&dir).unwrap();
+        let pq = load_or_create_pq_identity_in(&dir).unwrap();
         assert_ne!(pq, p256);
-        assert_eq!(identity_in(&dir, P256).unwrap(), p256);
-        assert_eq!(identity_in(&dir, MLDSA87).unwrap(), pq);
-        assert!(dir.join("client-mldsa87-key.pem").exists());
+        assert_eq!(load_or_create_identity_in(&dir).unwrap(), p256);
+        assert_eq!(load_or_create_pq_identity_in(&dir).unwrap(), pq);
+        for file in [
+            "client-cert.pem",
+            "client-key.pem",
+            "client-mldsa87-cert.pem",
+            "client-mldsa87-key.pem",
+        ] {
+            assert!(dir.join(file).exists(), "{file}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder whose file system has no permission bits still gets a key; any other failure
+    /// to make it owner-only stops the key from being written.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_system_without_permission_bits_still_gets_a_key() {
+        use std::io::{Error, ErrorKind};
+        assert!(unless_no_permission_bits(Ok(())).is_ok());
+        assert!(unless_no_permission_bits(Err(Error::from(ErrorKind::Unsupported))).is_ok());
+        let denied = unless_no_permission_bits(Err(Error::from(ErrorKind::PermissionDenied)));
+        assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
     }
 
     /// A key that exists but can't be read is an error, and the cert beside it stays: a new
