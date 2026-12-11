@@ -35,7 +35,12 @@ pub(crate) fn in_game_mode() -> bool {
 
 /// Whether the seat has a desktop to switch to: its runner pins KWin, else gamescope only.
 fn has_desktop() -> bool {
-    pf_host_config::config().compositor.as_deref() == Some("kwin")
+    pin_names_desktop(pf_host_config::config().compositor.as_deref())
+}
+
+/// Whether the `PUNKTFUNK_COMPOSITOR` pin is exactly `kwin`.
+fn pin_names_desktop(pin: Option<&str>) -> bool {
+    pin == Some("kwin")
 }
 
 /// A session's place among the followers. Dropping it, at the session's end, leaves.
