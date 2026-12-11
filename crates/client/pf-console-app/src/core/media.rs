@@ -41,6 +41,11 @@ pub struct VideoSinkCaps {
     pub intra_only: bool,
     /// Decoder holds each frame until its stamp; others present on arrival whatever the stamp.
     pub holds_pts: bool,
+    /// The decoder paces its pictures against its own audio plane ([`VideoSink::audio_plane`]).
+    /// Smoothness then needs the plane, and the stage lines pictures up on a slot grid for it
+    /// (`session::timeline`). Otherwise Smoothness is a count of frames the sink's own present
+    /// queue holds.
+    pub plane_paced: bool,
     /// How the decoder treats an AU that names a picture it does not hold. After a loss the
     /// stage admits AUs by it (`reanchor::AuAdmission`).
     pub decoder_class: DecoderClass,
@@ -58,6 +63,7 @@ impl VideoSinkCaps {
         flush: false,
         intra_only: false,
         holds_pts: false,
+        plane_paced: false,
         decoder_class: DecoderClass::Strict,
         wave_heals: false,
     };

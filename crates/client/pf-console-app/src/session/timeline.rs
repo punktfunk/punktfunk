@@ -2,16 +2,21 @@
 
 use pf_client_core::trust::PresentPriority;
 
+use crate::core::media::VideoSinkCaps;
+
 /// Correct clock offset and drift without replacing source cadence with arrival cadence.
-/// Smoothness adds its periods on top of core's adaptive cushion and snaps pictures to a
-/// [`SlotGrid`]; the latency intent keeps source cadence. Neither queues compressed input in Rust.
+/// Smoothness adds its periods on top of core's adaptive cushion; on a decoder that paces on its
+/// audio plane it also snaps pictures to a [`SlotGrid`]. The latency intent keeps source cadence.
+/// Neither queues compressed input in Rust.
 pub struct Pacing {
     clock: punktfunk_core::phase::CadenceClock,
     /// Source period, and the ceiling core clamps its own adaptive cushion to.
     source_interval_ns: i64,
+    /// Whole stream periods Smoothness adds over the adaptive cushion.
+    smooth_frames: i64,
     /// Extra lead Smoothness adds over the adaptive cushion; `0` under the latency intent.
     smooth_cushion_ns: i64,
-    /// Smoothness only.
+    /// Smoothness on a decoder that paces on its audio plane only.
     grid: Option<SlotGrid>,
     /// Latency intent on a decoder that holds each picture to its stamp: stamp on arrival.
     arrival: bool,
@@ -35,13 +40,14 @@ pub struct Pacing {
 
 impl Pacing {
     /// Use source period, not panel period. Priority includes Automatic from settings. A count
-    /// of N adds N whole periods over the adaptive cushion.
-    pub fn new(source_interval_ns: u64, priority: PresentPriority, holds_pts: bool) -> Self {
+    /// of N adds N whole periods over the adaptive cushion. The sink's caps pick the strategy:
+    /// a slot grid where the decoder paces on its audio plane, arrival stamps under the latency
+    /// intent where it holds each picture to its stamp.
+    pub fn new(source_interval_ns: u64, priority: PresentPriority, caps: VideoSinkCaps) -> Self {
         let interval = i64::try_from(source_interval_ns).unwrap_or(i64::MAX).max(1);
         // `fifo_capacity` is core's own reading of the enum: 0 means the latency intent, and
         // `PresentPriority::resolve` has already clamped the buffer to 1–3.
-        let frames = priority.fifo_capacity();
-        let smooth_cushion_ns = interval.saturating_mul(i64::from(frames));
+        let frames = i64::from(priority.fifo_capacity());
         Self {
             // Default tuning assumes about half a refresh of latch slack; the first pacing record
             // on a console says whether that holds.
@@ -49,9 +55,10 @@ impl Pacing {
                 punktfunk_core::phase::CadenceTuning::snapping(),
             ),
             source_interval_ns: interval,
-            smooth_cushion_ns,
-            grid: (frames > 0).then(|| SlotGrid::new(interval, i64::from(frames))),
-            arrival: frames == 0 && holds_pts,
+            smooth_frames: frames,
+            smooth_cushion_ns: interval.saturating_mul(frames),
+            grid: (caps.plane_paced && frames > 0).then(|| SlotGrid::new(interval, frames)),
+            arrival: priority == PresentPriority::Latency && caps.holds_pts,
             last_base_ns: 0,
             last_host_pts_ns: None,
             late_stamps: 0,
@@ -185,11 +192,10 @@ impl Pacing {
     /// re-anchors on the next frame, as after a loss.
     pub fn set_source_interval(&mut self, source_interval_ns: u64) {
         let interval = i64::try_from(source_interval_ns).unwrap_or(i64::MAX).max(1);
-        let frames = self.grid.as_ref().map_or(0, |g| g.max_ahead);
         self.source_interval_ns = interval;
-        self.smooth_cushion_ns = interval.saturating_mul(frames);
+        self.smooth_cushion_ns = interval.saturating_mul(self.smooth_frames);
         if let Some(grid) = &mut self.grid {
-            *grid = SlotGrid::new(interval, frames);
+            *grid = SlotGrid::new(interval, self.smooth_frames);
         }
         self.reset();
     }
@@ -430,12 +436,20 @@ pub(super) fn ms(ns: u64) -> f64 {
 mod tests {
     use super::*;
 
+    /// A sink whose own present queue holds the Smoothness frames.
+    const QUEUED: VideoSinkCaps = VideoSinkCaps::FEED_ONLY;
+    /// A sink that paces its pictures on its audio plane.
+    const ON_PLANE: VideoSinkCaps = VideoSinkCaps {
+        plane_paced: true,
+        ..VideoSinkCaps::FEED_ONLY
+    };
+
     /// Three series must cover the same frames or MADs don't compare: excluding an event's
     /// successor would break the next frame's delta (a gap, then a regular frame: src=100, due=0).
     #[test]
     fn every_cadence_series_counts_the_same_intervals() {
         const I: u64 = 16_666_666;
-        let mut p = Pacing::new(I, PresentPriority::Latency, false);
+        let mut p = Pacing::new(I, PresentPriority::Latency, QUEUED);
         let mut pts = 0u64;
         let mut now = 0u64;
         let feed = |p: &mut Pacing, pts: u64, now: u64| {
@@ -484,7 +498,7 @@ mod tests {
     #[test]
     fn a_gap_does_not_suppress_the_next_intervals_mapped_delta() {
         const I: u64 = 8_333_333;
-        let mut p = Pacing::new(I, PresentPriority::Latency, false);
+        let mut p = Pacing::new(I, PresentPriority::Latency, QUEUED);
         let (mut pts, mut now) = (0u64, 0u64);
         for i in 0..100 {
             let step = if i % 2 == 0 { 15 * I } else { I };
@@ -504,7 +518,7 @@ mod tests {
     fn a_new_source_rate_repaces_without_rewinding() {
         const SIXTY: u64 = 16_666_667;
         const ONE_TWENTY: u64 = 8_333_333;
-        let mut p = Pacing::new(SIXTY, PresentPriority::Smooth { buffer: 2 }, false);
+        let mut p = Pacing::new(SIXTY, PresentPriority::Smooth { buffer: 2 }, ON_PLANE);
         let mut last = 0;
         for i in 0..10 {
             last = p.map(i * SIXTY, i * SIXTY);
@@ -521,6 +535,59 @@ mod tests {
             let stamp = p.map(base + i * ONE_TWENTY, base + i * ONE_TWENTY);
             assert!(stamp >= last, "stamp {i} went back after the retime");
             last = stamp;
+        }
+    }
+
+    /// A burst of pictures shares slots only where the decoder paces on its audio plane: a
+    /// sink with its own present queue keeps the source's stamps.
+    #[test]
+    fn only_a_plane_paced_sink_snaps_smoothness_to_the_slot_grid() {
+        const I: u64 = 8_333_333;
+        const MS: u64 = 1_000_000;
+        let clamps = |caps, priority| {
+            let mut p = Pacing::new(I, priority, caps);
+            for ms in [0, 5, 17, 25, 50, 51, 52] {
+                p.map(ms * MS, ms * MS);
+            }
+            (p.grid.is_some(), p.take_trace().grid_clamps)
+        };
+        for buffer in 1..=3 {
+            let smooth = PresentPriority::Smooth { buffer };
+            assert_eq!(
+                clamps(QUEUED, smooth),
+                (false, 0),
+                "{buffer} frame(s), queued"
+            );
+            assert!(
+                clamps(ON_PLANE, smooth).0,
+                "{buffer} frame(s), on the plane"
+            );
+        }
+        assert_eq!(
+            clamps(ON_PLANE, PresentPriority::Smooth { buffer: 1 }),
+            (true, 1)
+        );
+        assert_eq!(clamps(ON_PLANE, PresentPriority::Latency), (false, 0));
+    }
+
+    /// A decoder that holds each picture to its stamp is stamped on arrival under the latency
+    /// intent, and holds nothing; Smoothness keeps the mapped stamp on it.
+    #[test]
+    fn a_held_stamp_is_an_arrival_stamp_only_under_the_latency_intent() {
+        const I: u64 = 16_666_667;
+        for plane_paced in [false, true] {
+            let caps = VideoSinkCaps {
+                holds_pts: true,
+                plane_paced,
+                ..VideoSinkCaps::FEED_ONLY
+            };
+            let latency = Pacing::new(I, PresentPriority::Latency, caps);
+            assert!(latency.arrival);
+            assert_eq!(latency.health().cushion_ns, 0);
+            for buffer in 1..=3 {
+                let smooth = Pacing::new(I, PresentPriority::Smooth { buffer }, caps);
+                assert!(!smooth.arrival, "{buffer} frame(s), plane {plane_paced}");
+            }
         }
     }
 

@@ -149,7 +149,8 @@ impl VideoStage {
         let stream_hz = cfg.stream_hz.max(1);
         let audio_plane = sink.audio_plane();
         let caps = sink.caps();
-        let paced = sink.clock().is_some();
+        // A decoder that paces on its audio plane paces nothing without one.
+        let paced = sink.clock().is_some() && (!caps.plane_paced || audio_plane.is_some());
         let priority = match cfg.present_priority {
             PresentPriority::Smooth { .. } if !paced => {
                 tracing::warn!("smoothness unavailable: decoder has no paced audio/video timeline");
@@ -157,11 +158,7 @@ impl VideoStage {
             }
             p => p,
         };
-        let pacing = Pacing::new(
-            1_000_000_000 / u64::from(stream_hz),
-            priority,
-            caps.holds_pts,
-        );
+        let pacing = Pacing::new(1_000_000_000 / u64::from(stream_hz), priority, caps);
         let timing = FeedTiming::new(cfg.report_decode_latency);
         let recovery = Recovery::new(Arc::clone(&stats));
         tracing::info!(?priority, stream_hz, "video presentation");
@@ -488,7 +485,7 @@ mod tests {
 
     use punktfunk_core::packet::{FLAG_SOF, USER_FLAG_RECOVERY_ANCHOR, USER_FLAG_RECOVERY_POINT};
 
-    use crate::core::media::{MediaClock, NotReady};
+    use crate::core::media::{AudioFormat, AudioSink, MediaClock, NotReady, Samples};
 
     /// Hand-driven clock for deterministic mapping. Without it, sink reports no clock.
     #[derive(Default)]
@@ -514,6 +511,28 @@ mod tests {
         }
     }
 
+    /// An audio plane that only exists: the stage reads its presence and its lead.
+    struct FakePlane;
+
+    impl AudioSink for FakePlane {
+        fn name(&self) -> &'static str {
+            "fake-plane"
+        }
+        fn format(&self) -> AudioFormat {
+            AudioFormat::Opus { channels: 2 }
+        }
+        fn feed(&self, _samples: Samples<'_>, _host_pts_ns: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl AudioPlane for FakePlane {
+        fn lead_ms(&self) -> i64 {
+            0
+        }
+        fn run_keepalive(&self, _stop: &AtomicBool, _route: &'static str) {}
+    }
+
     /// Test decoder. Takes pieces, accepts/refuses per test config, reports depth, records stamps.
     struct FakeSink {
         depth: Cell<Option<u32>>,
@@ -524,6 +543,7 @@ mod tests {
         /// Whether the sink offers its clock; without one Smoothness falls back to Latency.
         clocked: bool,
         intra_only: bool,
+        plane_paced: bool,
         plane: Option<Arc<dyn AudioPlane>>,
     }
 
@@ -536,6 +556,7 @@ mod tests {
                 clock: Arc::new(FakeClock::default()),
                 clocked: true,
                 intra_only: false,
+                plane_paced: false,
                 plane: None,
             }
         }
@@ -551,6 +572,7 @@ mod tests {
                 pts: true,
                 partial_au: true,
                 intra_only: self.intra_only,
+                plane_paced: self.plane_paced,
                 ..VideoSinkCaps::FEED_ONLY
             }
         }
@@ -1083,6 +1105,41 @@ mod tests {
         assert!(
             paced > bare,
             "the clocked stage reserved the budget: {paced} vs {bare}"
+        );
+        assert!(
+            paced - bare >= 2 * 16_666_666,
+            "two stream periods of extra lead"
+        );
+    }
+
+    /// A decoder that paces on its audio plane paces nothing without one: Smoothness needs the
+    /// plane there, and then adds its budget.
+    #[test]
+    fn smoothness_on_a_plane_paced_sink_needs_its_plane() {
+        let budget = PresentPriority::Smooth { buffer: 2 };
+        let bare = harness_with(
+            FakeSink {
+                plane_paced: true,
+                ..FakeSink::default()
+            },
+            budget,
+        );
+        let paced = harness_with(
+            FakeSink {
+                plane_paced: true,
+                plane: Some(Arc::new(FakePlane)),
+                ..FakeSink::default()
+            },
+            budget,
+        );
+        let cushion = |mut h: Harness| {
+            h.stage.submit(&frame(1, None, true, false));
+            h.stage.pacing_health().cushion_ns
+        };
+        let (bare, paced) = (cushion(bare), cushion(paced));
+        assert!(
+            paced > bare,
+            "the plane-backed stage reserved the budget: {paced} vs {bare}"
         );
         assert!(
             paced - bare >= 2 * 16_666_666,
