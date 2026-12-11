@@ -930,6 +930,7 @@
 	"logs_export_all": "Export all",
 	"logs_export_all_working": "Collecting…",
 	"logs_export_all_failed": "Couldn't assemble the export",
+	"logs_report_problem": "Report a problem",
 	"logs_empty_plugins": "No plugin output yet. Plugin logs appear here once the plugin runner starts.",
 	"logs_follow": "Follow",
 	"logs_pause": "Pause",
