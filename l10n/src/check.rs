@@ -517,6 +517,32 @@ fn policy(rules: &Rules, file: &File, source: bool) -> Vec<String> {
     out
 }
 
+/// The apostrophe each language writes between two letters, and the one it never writes there.
+const APOSTROPHE: [(&str, char, char); 3] =
+    [("en", '\'', '’'), ("fr", '’', '\''), ("it", '’', '\'')];
+
+/// `mark` between two letters; a placeholder's brace counts as a letter.
+fn apostrophe(text: &str, mark: char) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.windows(3).any(|w| {
+        w[1] == mark
+            && (w[0].is_alphabetic() || w[0] == '}')
+            && (w[2].is_alphabetic() || w[2] == '{')
+    })
+}
+
+/// writing.md's style rules, in every language of every part.
+fn style(file: &File) -> Vec<String> {
+    let Some((_, right, wrong)) = APOSTROPHE.iter().find(|(lang, ..)| *lang == file.lang) else {
+        return Vec::new();
+    };
+    file.entries
+        .iter()
+        .filter(|e| e.msg.texts().iter().any(|t| apostrophe(t, *wrong)))
+        .map(|e| format!("{}: {}: write the apostrophe as {right}", file.path, e.key))
+        .collect()
+}
+
 /// `markdown` over one file of a part an Apple app reads.
 fn markdown_in(rules: &Rules, file: &File) -> Vec<String> {
     let mut out = Vec::new();
@@ -729,6 +755,9 @@ pub fn run(root: &Path) -> Report {
         }
         let own = rules.as_ref().and_then(|r| r.own(&part.name));
         let files = || std::iter::once(&part.source).chain(&part.translations);
+        for file in files() {
+            problems.extend(style(file));
+        }
         if part.ts_only {
             if let Some(own) = &own {
                 for file in files() {
@@ -921,6 +950,37 @@ mod tests {
         assert!(unused_in(&host, &seen, &[]).is_empty());
         let generated = [part("apple", &[("apple_usage_microphone", "1")], &[])];
         assert!(unused_in(&generated, &seen, &[]).is_empty());
+    }
+
+    #[test]
+    fn each_language_writes_one_apostrophe() {
+        let en = file(
+            "messages/a/en.json",
+            "en",
+            &[
+                ("a_ok", "Couldn't reach {host}'s desk"),
+                ("a_bad", "{host}’s desk"),
+            ],
+        );
+        assert_eq!(
+            style(&en),
+            ["messages/a/en.json: a_bad: write the apostrophe as '"]
+        );
+        let fr = file(
+            "messages/a/fr.json",
+            "fr",
+            &[("a_ok", "L’hôte de {host}"), ("a_bad", "l'{host}")],
+        );
+        assert_eq!(
+            style(&fr),
+            ["messages/a/fr.json: a_bad: write the apostrophe as ’"]
+        );
+        let de = file(
+            "messages/a/de.json",
+            "de",
+            &[("a_quoted", "Die Netzwerke '{names}' sind")],
+        );
+        assert!(style(&de).is_empty());
     }
 
     #[test]

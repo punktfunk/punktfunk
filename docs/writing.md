@@ -415,6 +415,7 @@ Good: `Select the card to pair it.`
 - Sentence case everywhere. Mac menu-bar items and App Intents titles keep Apple's title case.
   Bad: `Copy Link` Good: `Copy link`
 - US spelling. Bad: `No colour` Good: `No color`
+- An apostrophe is `'` in English, `’` in French and Italian. `pf-l10n check` fails on the other.
 - Units: `Mbit/s`, `Gbit/s`, `ms`, `Hz`, `GB`. Bad: `Bitrate in Mbps`
   Good: `Bitrate in Mbit/s`
 - A hint or a body ends each sentence with a period; a label or an option does not. An error
