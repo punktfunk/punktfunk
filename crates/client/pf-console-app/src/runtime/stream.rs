@@ -408,6 +408,8 @@ pub(super) fn run(app: &mut App, launch: ConnectOutcome) -> StreamOutcome {
                 .unwrap_or(StreamOutcome::ReturnToMenu(Some(why)));
         }
     };
+    // A test run copies the log into its bundle while the stream still runs.
+    let _no_file_writes = app.test_run.is_none().then(crate::logger::no_file_writes);
     let mut budget = Redial::default();
     loop {
         match stream(app, &connected, &settings, &target) {

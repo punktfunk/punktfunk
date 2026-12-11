@@ -82,8 +82,26 @@ impl Drop for FlushOnDrop {
     }
 }
 
+/// While this lives the log file takes no write: its lines wait in memory and go to the file
+/// when it drops. One at a time; a stream holds it.
+pub struct NoFileWrites;
+
+/// Keeps the log's lines out of the file until the returned value drops.
+pub fn no_file_writes() -> NoFileWrites {
+    sink::hold_writes(true);
+    NoFileWrites
+}
+
+impl Drop for NoFileWrites {
+    fn drop(&mut self) {
+        sink::hold_writes(false);
+    }
+}
+
 /// Drains queued lines to the sink and stops the writer thread. Later events are dropped.
+/// Lines a stream held go to the file with them.
 pub fn flush() {
+    sink::hold_writes(false);
     let guards = std::mem::take(
         &mut *GUARD
             .lock()
