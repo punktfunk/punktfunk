@@ -79,5 +79,14 @@
 	"browser_notice_no_hdr": "Notice over the stream when HDR was asked for and the browser cannot show it.",
 	"browser_codec_fallback": "Notice over the stream after a codec fallback. from, to = codec names, e.g. 'AV1', 'H.264'.",
 	"browser_codec_fallback_pinned": "Notice after a codec fallback that overrides the player's Video codec choice. from, to = codec names.",
-	"browser_exit_menu": "Exit hint at stream start on a touch screen. 'Menu' and 'End stream' name the toolbar button and the quick-menu row: use their translations."
+	"browser_exit_menu": "Exit hint at stream start on a touch screen. 'Menu' and 'End stream' name the toolbar button and the quick-menu row: use their translations.",
+	"browser_unsupported_title": "Heading of the error sheet when the page can't start its engine in this browser. The reason follows below it.",
+	"browser_action_not_granted": "Under a host action this device may not run: its access level leaves the action out. 'it' is the action.",
+	"browser_action_not_on_host": "Under a host action the host doesn't offer, when it gives no reason of its own.",
+	"browser_action_done": "Note in the host actions sheet after the host accepted an action such as sleep or restart.",
+	"browser_log_sent": "Note in the host actions sheet after this page's log reached the host. {id}: the upload's id, letters and digits.",
+	"browser_host_actions": "Label of the library's button that opens the host actions sheet (sleep, restart, send logs).",
+	"browser_host_actions_body": "Under the host's name at the top of the host actions sheet.",
+	"browser_leave_console": "Button in a corner of console mode, for a mouse: back to the page's own screens.",
+	"browser_loading": "What a screen reader says for the page's spinner."
 }

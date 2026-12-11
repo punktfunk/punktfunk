@@ -117,6 +117,7 @@
 	"console_ring_reset_toast": "Actions rapides réinitialisées",
 	"console_hint_lift": "Soulever",
 	"console_hint_put_down": "Poser",
+	"console_keyboard_prompt": "Texte à saisir sur l’hôte",
 	"console_hint_drop_here": "Déposer ici",
 	"console_hint_toggle": "Basculer",
 	"console_hint_page": "Page",

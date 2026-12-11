@@ -117,6 +117,7 @@
 	"console_ring_reset_toast": "Quick actions reset",
 	"console_hint_lift": "Lift",
 	"console_hint_put_down": "Put down",
+	"console_keyboard_prompt": "Text to type on the host",
 	"console_hint_drop_here": "Drop here",
 	"console_hint_toggle": "Toggle",
 	"console_hint_page": "Page",

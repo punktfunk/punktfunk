@@ -117,6 +117,7 @@
 	"console_ring_reset_toast": "Schnellaktionen zurückgesetzt",
 	"console_hint_lift": "Anheben",
 	"console_hint_put_down": "Ablegen",
+	"console_keyboard_prompt": "Text, der auf dem Host eingegeben wird",
 	"console_hint_drop_here": "Hier ablegen",
 	"console_hint_toggle": "Umschalten",
 	"console_hint_page": "Blättern",

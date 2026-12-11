@@ -150,5 +150,14 @@
 	"browser_notice_no_hdr": "Dieser Browser kann kein HDR-Video anzeigen, daher läuft der Stream in SDR.",
 	"browser_codec_fallback": "Dieser Browser kann {from} nicht dekodieren, daher nutzt der Stream {to}.",
 	"browser_codec_fallback_pinned": "Dieser Browser kann {from} nicht dekodieren, daher nutzt der Stream {to} statt des von dir gewählten Codecs.",
-	"browser_exit_menu": "Zum Verlassen öffne „Menü“ und wähle „Stream beenden“"
+	"browser_exit_menu": "Zum Verlassen öffne „Menü“ und wähle „Stream beenden“",
+	"browser_unsupported_title": "Dieser Browser kann den Client nicht ausführen",
+	"browser_action_not_granted": "Der Zugriff dieses Geräts umfasst das nicht",
+	"browser_action_not_on_host": "Auf diesem Host nicht verfügbar",
+	"browser_action_done": "Erledigt. Der Host führt es jetzt aus und beendet vorher jeden Stream.",
+	"browser_log_sent": "Gesendet. Die Web-Konsole des Hosts führt es unter diesem Gerät als {id}.",
+	"browser_host_actions": "Host-Aktionen",
+	"browser_host_actions_body": "Was dieses Gerät auf dem Host tun darf.",
+	"browser_leave_console": "Konsolenmodus verlassen",
+	"browser_loading": "Wird geladen"
 }

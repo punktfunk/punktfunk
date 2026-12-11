@@ -138,5 +138,14 @@
 	"browser_notice_no_hdr": "Este navegador não consegue exibir vídeo HDR, então a transmissão está em SDR.",
 	"browser_codec_fallback": "Este navegador não consegue decodificar {from}, então a transmissão usa {to}.",
 	"browser_codec_fallback_pinned": "Este navegador não consegue decodificar {from}, então a transmissão usa {to} em vez do codec que você escolheu.",
-	"browser_exit_menu": "Abra o Menu e escolha Encerrar transmissão para sair"
+	"browser_exit_menu": "Abra o Menu e escolha Encerrar transmissão para sair",
+	"browser_unsupported_title": "Este navegador não consegue executar o cliente",
+	"browser_action_not_granted": "O acesso deste dispositivo não inclui isso",
+	"browser_action_not_on_host": "Indisponível neste host",
+	"browser_action_done": "Pronto. O host está fazendo isso agora e antes encerra todas as transmissões.",
+	"browser_log_sent": "Enviado. O console web do host o lista neste dispositivo como {id}.",
+	"browser_host_actions": "Ações do host",
+	"browser_host_actions_body": "O que este dispositivo pode fazer no host.",
+	"browser_leave_console": "Sair do modo console",
+	"browser_loading": "Carregando"
 }

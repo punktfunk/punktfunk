@@ -107,6 +107,7 @@
 	"console_ring_reset_toast": "Toast after the ring is reset to the default.",
 	"console_hint_lift": "Hint-bar verb in the ring editor: pick a button up to move it.",
 	"console_hint_put_down": "Hint-bar verb in the ring editor: put a lifted button back.",
+	"console_keyboard_prompt": "Guide line in the console's own keyboard (Switch) while the player types text for the host.",
 	"console_hint_drop_here": "Hint-bar verb in the ring editor: drop the lifted button on this slot, swapping the two.",
 	"console_hint_toggle": "Hint-bar verb: switch the focused row on or off.",
 	"console_hint_page": "Hint-bar label for the left/right arrows: scroll a page.",
