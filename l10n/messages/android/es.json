@@ -107,6 +107,8 @@
 	"android_companion_group_leave": "Salir",
 	"android_companion_armed_a11y": "Pulsa de nuevo para confirmar",
 	"android_key_held_a11y": "Mantenida",
+	"android_key_symbols_a11y": "Símbolos",
+	"android_key_letters_a11y": "Letras",
 	"android_companion_trackpad_hint": "Toca para hacer clic. Desliza dos dedos para desplazarte. Toca con dos dedos para hacer clic derecho.",
 	"android_companion_show_controller": "Mostrar el mando",
 	"android_pad_group_gamepads": "Mandos",

@@ -152,7 +152,8 @@ class ScreenshotTest {
         CompanionScene(io.unom.punktfunk.CompanionPage.ACTIONS)
     }
 
-    // The keyboard page: five rows on the Thor's panel, the function row above them on the add-on's.
+    // The keyboard page: the phone-style letters on the Thor's panel, the desktop rows under the
+    // function row on the add-on's.
     @Test
     @Config(sdk = [36], qualifiers = "w472dp-h411dp-xxhdpi")
     fun companionKeyboard() = shootRoot("companion-keyboard", statusBar = false) {

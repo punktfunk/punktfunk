@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -61,7 +63,7 @@ internal val F_ROW: List<Key> = (1..12).map { k("F$it") }
 /** The rows, in US order; punctuation carries its `VK_OEM_*` code, the rest comes from the chord table. */
 internal val KEY_ROWS: List<List<Key>> = listOf(
     listOf(k("Esc", 1.5f), k("`", 0xC0)) + "1234567890".map { k("$it") } +
-        // The one symbol here: the word does not fit a Thor's row, and every phone keyboard uses it.
+        // The one symbol here: the word does not fit a narrow page's row, and every phone keyboard uses it.
         listOf(k("-", 0xBD), k("=", 0xBB), k("⌫", 0x08, 2f)),
     listOf(k("Tab", 1.5f)) + "qwertyuiop".map { k("$it") } + listOf(k("[", 0xDB), k("]", 0xDD), k("\\", 0xDC, 1.5f)),
     listOf(k("Caps", 0x14, 1.75f)) + "asdfghjkl".map { k("$it") } + listOf(k(";", 0xBA), k("'", 0xDE), k("Enter", 2.25f)),
@@ -71,6 +73,36 @@ internal val KEY_ROWS: List<List<Key>> = listOf(
         mod("Ctrl", 1.5f), mod("Win", 1.25f), mod("Alt", 1.25f), k("Space", 0x20, 6f), mod("Alt", 1.25f),
         mod("Ctrl", 1.5f), k("←", 0x25), k("↓", 0x28), k("→", 0x27),
     ),
+)
+
+/** The key in [KEY_ROWS] with [legend], [weight] units wide. */
+private fun desktopKey(legend: String, weight: Float = 1f) = KEY_ROWS.flatten().first { it.legend == legend }.copy(weight = weight)
+
+/** Swaps a narrow page between [LETTERS] and [SYMBOLS]. It sends nothing to the host. */
+private val LAYER_KEY = Key("", 0, weight = 1.5f)
+
+private val BOTTOM_ROW = listOf(LAYER_KEY, desktopKey("Ctrl", 1.25f), desktopKey(","), desktopKey("Space", 3.75f)) +
+    listOf(desktopKey("."), desktopKey("Enter", 1.5f))
+
+/**
+ * A narrow page's two layers, in a phone keyboard's shape: ten units a row, so a letter on a
+ * Thor's panel is about 34 dp wide, not the desktop rows' 19. Between them they hold every key of
+ * [KEY_ROWS]. Shift, ⌫ and the bottom row keep their places on both layers.
+ */
+internal val LETTERS: List<List<Key>> = listOf(
+    "1234567890".map { desktopKey("$it") },
+    "qwertyuiop".map { desktopKey("$it") },
+    "asdfghjkl'".map { desktopKey("$it") },
+    listOf(desktopKey("Shift", 1.5f)) + "zxcvbnm".map { desktopKey("$it") } + desktopKey("⌫", 1.5f),
+    BOTTOM_ROW,
+)
+
+internal val SYMBOLS: List<List<Key>> = listOf(
+    "1234567890".map { desktopKey("$it") },
+    listOf(desktopKey("Esc")) + "`-=[]\\;'/".map { desktopKey("$it") },
+    listOf("Tab", "Caps", "Win", "Alt").map { desktopKey(it, 2.5f) },
+    listOf(desktopKey("Shift", 1.5f)) + "←↑↓→".map { desktopKey("$it", 1.75f) } + desktopKey("⌫", 1.5f),
+    BOTTOM_ROW,
 )
 
 /** Ctrl, Alt, Shift and Win: the keys that latch. */
@@ -188,39 +220,66 @@ internal class RowButton(
     }
 }
 
-/** The page needs this much width for the function row; below it the five rows stand alone. */
-private val F_ROW_WIDTH = 560.dp
-
 /**
- * The key grid. [sink] takes every edge; a key goes down at the touch and up at the lift, and the
- * page's [KeyLatch] lets every modifier go when the page leaves.
+ * The key grid: the function row over [KEY_ROWS] from [WIDE], [LETTERS] or [SYMBOLS] below it.
+ * [sink] takes every edge. A key goes down at the touch and up at the lift, or when a layer swap
+ * takes its cap from under the finger. The page's [KeyLatch] lets every modifier go when the
+ * page leaves, and a latched modifier stays latched across a layer swap.
  */
 @Composable
 internal fun CompanionKeyboard(sink: KeySink, haptics: ConsoleHaptics, modifier: Modifier = Modifier) {
     val out by rememberUpdatedState(sink)
     val latch = remember { KeyLatch { vk, down -> out.key(vk, down) } }
+    var symbols by remember { mutableStateOf(false) }
+    val layerName = stringResource(if (symbols) R.string.android_key_letters_a11y else R.string.android_key_symbols_a11y)
     DisposableEffect(latch) { onDispose { latch.release() } }
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val rows = if (maxWidth >= F_ROW_WIDTH) listOf(F_ROW) + KEY_ROWS else KEY_ROWS
+        val rows = when {
+            maxWidth >= WIDE -> listOf(F_ROW) + KEY_ROWS
+            symbols -> SYMBOLS
+            else -> LETTERS
+        }
         Column(Modifier.fillMaxSize().padding(start = 4.dp, end = 12.dp, bottom = 12.dp)) {
             for (row in rows) {
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     for (key in row) {
-                        KeyCap(
-                            key,
-                            armed = key.vk in latch.latched,
-                            modifier = Modifier.weight(key.weight).fillMaxHeight().padding(2.dp)
-                                .pointerInput(key) {
+                        val place = Modifier.weight(key.weight).fillMaxHeight().padding(2.dp)
+                        if (key === LAYER_KEY) {
+                            val swap = place
+                                .clearAndSetSemantics {
+                                    contentDescription = layerName
+                                    role = Role.Button
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            haptics.tick()
+                                            symbols = !symbols
+                                        },
+                                    )
+                                }
+                            Cap(armed = false, modifier = swap) {
+                                Text(if (symbols) "ABC" else "#+=", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            }
+                        } else {
+                            KeyCap(
+                                key,
+                                armed = key.vk in latch.latched,
+                                modifier = place.pointerInput(key) {
                                     detectTapGestures(
                                         onPress = {
                                             haptics.tick()
                                             latch.press(key)
-                                            tryAwaitRelease()
-                                            latch.lift(key)
+                                            try {
+                                                tryAwaitRelease()
+                                            } finally {
+                                                latch.lift(key)
+                                            }
                                         },
                                     )
                                 },
-                        )
+                            )
+                        }
                     }
                 }
             }

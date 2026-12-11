@@ -184,8 +184,11 @@ private val SESSION_SLOTS = listOf(
 )
 private val EXIT_SLOTS = listOf(SlotId.DisconnectLinger, SlotId.EndStream)
 
-/** From this width a page lays out in two columns: the add-on's 768 dp, a fold half; never a Thor's 472. */
-private val WIDE: Dp = 560.dp
+/**
+ * From this width a page lays out in two columns and the keyboard is a desktop one: the add-on's
+ * 768 dp, a fold half; never a Thor's 472.
+ */
+internal val WIDE: Dp = 560.dp
 
 /** The content's side padding: the rail carries its own on the left. */
 private val PAGE_PADDING = PaddingValues(start = 4.dp, end = 16.dp)
