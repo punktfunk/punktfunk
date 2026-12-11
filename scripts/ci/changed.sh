@@ -147,7 +147,7 @@ self_test() {
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check host 'crates/host/punktfunk-host/src/main.rs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
-    # The rust job runs `pf-l10n check` over the message files.
+    # The rust job runs pf-l10n's tests over the message files.
     check messages 'l10n/messages/client/en.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workspace-tool 'tools/loss-harness/src/main.rs' \

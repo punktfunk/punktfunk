@@ -227,8 +227,8 @@ struct ControllerTestView: View {
         _ g: GCExtendedGamepad, controller: GCController?
     ) -> InputSnapshot {
         var buttons: [(String, Bool)] = [
-            ("A", g.buttonA.isPressed), ("B", g.buttonB.isPressed),
-            ("X", g.buttonX.isPressed), ("Y", g.buttonY.isPressed),
+            ("A", g.button(at: .a).isPressed), ("B", g.button(at: .b).isPressed),
+            ("X", g.button(at: .x).isPressed), ("Y", g.button(at: .y).isPressed),
             ("LB", g.leftShoulder.isPressed), ("RB", g.rightShoulder.isPressed),
             ("L3", g.leftThumbstickButton?.isPressed ?? false),
             ("R3", g.rightThumbstickButton?.isPressed ?? false),

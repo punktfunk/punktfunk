@@ -5,9 +5,10 @@ import SwiftUI
 #if os(iOS) || os(visionOS) || os(macOS) || os(tvOS)
 import GameController
 
-/// The glyph a button wears in a legend: the ACTIVE controller's own (Xbox "A", DualSense ✕, …)
-/// via `sfSymbolsName` while one is attached, else the glyph of the last pad this device ever saw
-/// (`GamepadManager.lastKnownKind` → `GamepadGlyphs`), else the caller's generic fallback.
+/// The glyph a button wears in a legend: the ACTIVE controller's own (Xbox "A", DualSense ✕, …),
+/// read off the button at that place (`button(at:)`) while one is attached, else the glyph of
+/// the last pad this device ever saw (`GamepadManager.lastKnownKind` → `GamepadGlyphs`), else the
+/// caller's generic fallback.
 ///
 /// The middle rung keeps a DualSense user's ✕/◯ legends when the pad dozes off and `active`
 /// goes nil. On tvOS the middle rung is the Siri Remote instead: a role the remote has no
@@ -17,10 +18,12 @@ func buttonGlyph(
     _ button: KeyPath<GCExtendedGamepad, GCControllerButtonInput>, fallback: String
 ) -> String {
     let manager = GamepadManager.shared
-    if let live = manager.active?.controller.extendedGamepad?[keyPath: button].sfSymbolsName {
+    let role = GamepadButtonRole(keyPath: button)
+    if let g = manager.active?.controller.extendedGamepad,
+       let live = (role.map { g.button(at: $0) } ?? g[keyPath: button]).sfSymbolsName {
         return live
     }
-    guard let role = GamepadButtonRole(keyPath: button) else { return fallback }
+    guard let role else { return fallback }
     #if os(tvOS)
     return GamepadGlyphs.remoteSymbol(role) ?? ""
     #else

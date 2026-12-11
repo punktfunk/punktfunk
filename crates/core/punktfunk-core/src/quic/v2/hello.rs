@@ -621,11 +621,11 @@ pub struct ServerHello {
     pub rollover: Option<[u8; 32]>,
 }
 
-#[cfg(feature = "quic")]
 impl ServerHello {
     /// Whether this answer stays inside what a client offered: a mode and picture in reach,
-    /// and a codec from `video_codecs`, the client's `Hello::video_codecs`.
-    pub(crate) fn within_offer(&self, video_codecs: u8) -> bool {
+    /// and a codec from `video_codecs`, the client's `Hello::video_codecs`. Every client asks
+    /// before it sizes a decoder from the answer, the browser too, which builds without `quic`.
+    pub fn within_offer(&self, video_codecs: u8) -> bool {
         let w = &self.welcome;
         w.mode.in_reach()
             && crate::config::picture_in_reach(self.picture)
@@ -1010,7 +1010,6 @@ mod tests {
 
     /// A client takes a host's answer only with a mode and picture in reach and a codec it
     /// offered. A client that offered no codec byte decodes HEVC.
-    #[cfg(feature = "quic")]
     #[test]
     fn a_welcome_outside_the_offer_is_refused() {
         let mut sh = ServerHello::from_body(&Fields::new().bytes(1, &[7; 16]).into_body()).unwrap();

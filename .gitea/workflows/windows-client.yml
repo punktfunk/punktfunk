@@ -56,7 +56,10 @@
 #   punktfunk-client-setup_<arch>.exe   — per-user installer exe, the DEFAULT download
 #                                         (stable path Steam can launch: overlay + Big Picture work)
 #   punktfunk-client-windows_<arch>-portable.zip — the same file set, no installer
-#   punktfunk-client-windows_<arch>.msix — kept for Microsoft Store compatibility
+#   punktfunk-client-windows_<arch>.msix — the signed MSIX for direct install
+#   punktfunk-client-windows_<arch>_store.msix — unsigned, under the Partner Center identity, for
+#                                         upload to the Microsoft Store. Packed only when the three
+#                                         MSSTORE_* repo variables are set; never on the Release.
 #
 # Registry (public, unom org): https://git.unom.io/unom/-/packages  (generic group)
 # Packaging internals: clients/windows/packaging/README.md.
@@ -375,6 +378,10 @@ jobs:
           # Legacy self-signed path, kept as the fallback for builds without Azure access.
           MSIX_CERT_PFX_B64: ${{ secrets.MSIX_CERT_PFX_B64 }}
           MSIX_CERT_PASSWORD: ${{ secrets.MSIX_CERT_PASSWORD }}
+          # The Store package's identity, copied from Partner Center's Product identity page.
+          MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
         run: |
           & clients/windows/packaging/pack-msix.ps1 `
             -Version $env:MSIX_VERSION -Arch ${{ matrix.arch }} `
@@ -447,7 +454,8 @@ jobs:
           # The installer + portable zip (the default download; docs point at these alias URLs).
           if ($env:CLIENT_SETUP_PATH) { $aliasNames[$env:CLIENT_SETUP_PATH] = "punktfunk-client-setup_${{ matrix.arch }}.exe" }
           if ($env:CLIENT_ZIP_PATH) { $aliasNames[$env:CLIENT_ZIP_PATH] = "$($env:PKG)_${{ matrix.arch }}-portable.zip" }
-          $files = @($env:MSIX_PATH, $env:MSIX_CER_PATH, $env:CLIENT_SETUP_PATH, $env:CLIENT_ZIP_PATH) | Where-Object { $_ -and (Test-Path $_) }
+          if ($env:MSIX_STORE_PATH) { $aliasNames[$env:MSIX_STORE_PATH] = "$($env:PKG)_${{ matrix.arch }}_store.msix" }
+          $files = @($env:MSIX_PATH, $env:MSIX_CER_PATH, $env:CLIENT_SETUP_PATH, $env:CLIENT_ZIP_PATH, $env:MSIX_STORE_PATH) | Where-Object { $_ -and (Test-Path $_) }
           if (-not $files) { throw "pack produced no artifacts to publish" }
           function Put($f, $url) {
             # The generic registry makes a versioned path immutable and 409s a re-upload, so a tag

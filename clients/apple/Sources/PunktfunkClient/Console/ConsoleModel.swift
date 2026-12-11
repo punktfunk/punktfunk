@@ -410,7 +410,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
         guard let g = m.active?.controller.extendedGamepad else { return }
         let buttons: [(String, GCControllerButtonInput?)] = [
-            ("A", g.buttonA), ("B", g.buttonB), ("X", g.buttonX), ("Y", g.buttonY),
+            ("A", g.button(at: .a)), ("B", g.button(at: .b)), ("X", g.button(at: .x)),
+            ("Y", g.button(at: .y)),
             ("LB", g.leftShoulder), ("RB", g.rightShoulder),
             ("LT", g.leftTrigger), ("RT", g.rightTrigger),
             ("Back", g.buttonOptions), ("Start", g.buttonMenu), ("Guide", g.buttonHome),

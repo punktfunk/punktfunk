@@ -71,7 +71,6 @@
 	"android_keycapture_service_description": "Permite que uma transmissão capture todos os atalhos de teclado, inclusive Alt+Tab e a tecla Windows. As teclas vão apenas para o computador de onde você transmite, e somente enquanto uma transmissão estiver na tela; fora de uma transmissão, todas as teclas passam direto, sem alteração. Nada é armazenado.",
 	"android_remote_pointer_hint": "Ponteiro remoto — {select} clica · {play_pause} clica com o botão direito · segure {select} para sair",
 	"android_controls_remote_pointer": "Começar ou parar de usar o controle remoto como mouse",
-	"android_grant_expired": "Seu acesso a este host expirou.",
 	"android_keepalive_streaming": "Streaming",
 	"android_keepalive_background": "Streaming em segundo plano",
 	"android_keepalive_end_now": "Encerrar agora",

@@ -8,7 +8,8 @@ registry — canary on every `main` push that touches the client, stable on `vX.
 |---|---|
 | `punktfunk-client-setup_<arch>.exe` | **The default download.** Per-user, no-UAC, into `%LOCALAPPDATA%\Programs\Punktfunk`. |
 | `punktfunk-client-windows_<arch>-portable.zip` | The same signed file set, nothing registered. |
-| `punktfunk-client-windows_<arch>.msix` | Kept for Microsoft Store compatibility. |
+| `punktfunk-client-windows_<arch>.msix` | The signed MSIX, for direct install. |
+| `punktfunk-client-windows_<arch>_store.msix` | Unsigned, for Microsoft Store upload. Registry only, never on the Release. |
 
 `pack-msix.ps1` assembles `layout/` and packs the MSIX; `pack-client-installer.ps1` consumes that
 same layout for the installer and zip, signing the four exes individually — the MSIX only signs its
@@ -76,6 +77,32 @@ Two things about Azure mode are easy to get wrong:
   is Name + Publisher. After signing, the script reads the signature back off the `.msix` and fails
   on any drift. Changing it makes a *different* package — existing installs must be uninstalled, not
   upgraded.
+
+## Microsoft Store
+
+The Store package is the same signed layout under the identity Partner Center assigns to the
+reserved name. Copy the three values from **Product management → Product identity** into repo
+variables; once all three are set, every pack also writes `_store.msix`:
+
+| Repo variable | Partner Center field |
+|---|---|
+| `MSSTORE_IDENTITY_NAME` | Package/Identity/Name |
+| `MSSTORE_PUBLISHER` | Package/Identity/Publisher (`CN=<GUID>`) |
+| `MSSTORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+
+The Store signs the package on publish, so the container stays unsigned. The exes and SDL3.dll
+inside keep their Azure signatures. The Store rejects a version whose first part is 0, so the Store
+package's major is ours plus one: `v0.49.0` ships as `1.49.0.0`, `v1.0.0` as `2.0.0.0`.
+
+Upload both arches' `_store.msix` from a tag run, from
+`…/generic/punktfunk-client-windows/<version>/`, to one submission. The Store identity is a
+different package from `io.unom.punktfunk`, so a direct MSIX install and a Store install sit side
+by side as two apps. A Store install has the MSIX limits above: Steam
+cannot add it as a non-Steam game or inject its overlay. The listing says so and links the
+install docs.
+
+The listing copy and the submission answers that stay the same between releases, such as the
+capability justification and the category, are in [`../store/listing.md`](../store/listing.md).
 
 ## Building locally
 

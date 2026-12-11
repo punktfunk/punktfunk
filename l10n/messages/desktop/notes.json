@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "Body of the wake wait on the desktop shells. host: the host's name.",
 	"desktop_dial_waking_unnamed": "Headline while a host with no known name wakes.",
 	"desktop_hosts_added_click": "Toast after adding a host on the desktop. host: its name or address.",
-	"desktop_hosts_preset_hint": "Under the preset picker in the edit-host sheet. “Connect with” names the card menu's item; keep it the same as that item.",
 	"desktop_hosts_save_failed": "reason: the file error, English.",
 	"desktop_link_unpaired_host": "A link named a host this device has not paired with. host: its name or address.",
 	"desktop_pair_arm_title": "Title of the box that says where the PIN comes from.",
@@ -21,12 +20,6 @@
 	"desktop_shortcut_added_body": "Notice. {name} is the launcher entry's name (host, or host · preset).",
 	"desktop_shortcut_failed": "Notice. {reason} is an English error from the file system.",
 	"desktop_hostcard_mgmt_port_default": "The management port when none is set. {port} is the default port number.",
-	"desktop_hostcard_badge_pin": "Badge on a found host: it pairs with a PIN.",
-	"desktop_hostcard_badge_open": "Badge on a found host: it can be trusted on first use, without a PIN.",
-	"desktop_hostcard_badge_trusted": "Badge on a saved host trusted on first use, without a PIN.",
-	"desktop_hostcard_pin_tiles": "Submenu: pin a card (a shortcut to this host with one preset).",
-	"desktop_hostcard_pin_tile": "Submenu item. {preset} is the preset's name.",
-	"desktop_hostcard_unpin_tile": "Submenu item. {preset} is the preset's name.",
 	"desktop_speedtest_title_host": "Speed test page title. {host} is the host's name; the dot is a separator.",
 	"desktop_speedtest_burst_body": "Caption while measuring. {host} is the host's name.",
 	"desktop_speedtest_measured": "Caption under the measured figure when there was no steady round.",
@@ -126,6 +119,5 @@
 	"desktop_disconnecting": "Linux banner while the last streams close.",
 	"desktop_notice_amd_hdr_driver": "Windows toast once per HDR stream on an old AMD driver. version = the driver's four-part version, e.g. '32.0.12033.0'.",
 	"desktop_hosts_field_mac_hint": "Tooltip on the Wake-on-LAN MAC row of the add and edit host forms.",
-	"desktop_hosts_preset": "Header of the preset picker in the Windows host editor, above the list of presets.",
 	"desktop_shortcut_description": "Description stored in a Windows shortcut (.lnk) to a host, shown in its tooltip. label = the host's name."
 }

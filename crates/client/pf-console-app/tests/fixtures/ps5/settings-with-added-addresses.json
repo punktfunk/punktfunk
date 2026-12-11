@@ -1,0 +1,140 @@
+{
+  "settings": {
+    "width": 2560,
+    "height": 1440,
+    "refresh_hz": 120,
+    "bitrate_kbps": 65000,
+    "pyrowave_bpp": 1.5,
+    "render_scale": 1.25,
+    "video_fit": "crop",
+    "screens": "this",
+    "gamepad": "dualsense",
+    "gamepad_forwarding": false,
+    "forward_pad": "",
+    "system_buttons": "auto",
+    "guide_gesture": "auto",
+    "compositor": "auto",
+    "touch_mode": "pointer",
+    "mouse_mode": "capture",
+    "inhibit_shortcuts": false,
+    "mic_enabled": true,
+    "echo_cancel": true,
+    "audio_channels": 6,
+    "audio_format": "lossless48",
+    "keep_host_audio": false,
+    "codec": "pyrowave",
+    "decoder": "auto",
+    "adapter": "",
+    "enable_444": false,
+    "hdr_enabled": false,
+    "ten_bit_sdr": true,
+    "present_priority": "smooth",
+    "smooth_buffer": 3,
+    "vsync": false,
+    "allow_vrr": true,
+    "show_stats": true,
+    "advanced_stats": true,
+    "hud_placement": "",
+    "stats_scale_pct": 125,
+    "exit_hint": false,
+    "keep_awake": false,
+    "show_advanced": true,
+    "fullscreen_on_stream": true,
+    "ui_palette": "violet",
+    "follow_os_theme": true,
+    "reduce_motion": true,
+    "library_sort": "title",
+    "library_view": "shelf",
+    "library_sections": "desktops,-recent,games",
+    "start_in": "library",
+    "default_host": "6f1c2d3e-4a5b-4c6d-8e7f-a1b2c3d4e5f6",
+    "auto_wake": false,
+    "invert_scroll": true,
+    "overlay_actions": "",
+    "shortcuts": "",
+    "speaker_device": "Headset",
+    "mic_device": "Headset mic",
+    "pad_rumble": false,
+    "pad_haptics": false,
+    "pad_speaker": "off",
+    "match_window": false,
+    "last_window_w": 0,
+    "last_window_h": 0,
+    "pads": {
+      "054c:0ce6:DualSense Wireless Controller": {
+        "speaker_volume": 40
+      }
+    }
+  },
+  "known_hosts": [
+    {
+      "added_addrs": [
+        {
+          "addr": "desk.example.net",
+          "port": 47989
+        },
+        {
+          "addr": "100.64.0.9",
+          "port": 47990
+        }
+      ],
+      "addr": "192.168.1.20",
+      "advert_name": "DESK-PC",
+      "clipboard_sync": true,
+      "fp_hex": "10171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9",
+      "game_presets": {
+        "steam:570": "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d"
+      },
+      "game_profiles": {
+        "steam:570": "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d"
+      },
+      "id": "6f1c2d3e-4a5b-4c6d-8e7f-a1b2c3d4e5f6",
+      "keep_addr": true,
+      "last_used": 1765400000,
+      "mac": [
+        "aa:bb:cc:dd:ee:01"
+      ],
+      "mgmt_port": 47991,
+      "name": "Desk",
+      "os": "windows",
+      "paired": true,
+      "pinned_presets": [
+        "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d"
+      ],
+      "pinned_profiles": [
+        "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d"
+      ],
+      "port": 47989,
+      "pq_confirmed": true,
+      "pq_pin": "80878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b5259",
+      "preset_id": "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "prev_addrs": [
+        "192.168.1.18",
+        "100.64.0.7"
+      ],
+      "profile": {
+        "avatar": "/api/v1/profiles/seat-2/avatar",
+        "display_name": "Kid",
+        "id": "seat-2",
+        "remember": true
+      },
+      "profile_id": "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "wol_auto": true,
+      "exit_action": "sleep"
+    }
+  ],
+  "version": "0.2.0",
+  "profiles": [
+    {
+      "id": "3b9d8c7a-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+      "name": "Couch",
+      "accent": "#7c5cff",
+      "overrides": {
+        "bitrate_kbps": 40000,
+        "codec": "hevc",
+        "present_priority": "smooth",
+        "smooth_buffer": 2
+      }
+    }
+  ]
+}

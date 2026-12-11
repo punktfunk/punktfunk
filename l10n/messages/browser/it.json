@@ -108,8 +108,6 @@
 	"browser_ring_mic_unsupported": "Non disponibile in questo browser",
 	"browser_ring_menu_hint_tv": "{remote} sul telecomando, oppure {pad} su un controller",
 	"browser_ring_menu_hint": "{keys}, oppure {pad} su un controller",
-	"browser_controls_open_menu_pad": "Apri il menu delle azioni rapide (controller)",
-	"browser_controls_release_pad": "Rilascia l’input oppure tieni premuto per disconnetterti (controller)",
 	"browser_stats_scale_pct_hint": "Ridimensiona l’overlay delle statistiche, in aggiunta allo zoom del browser.",
 	"browser_resolution_window": "Segui la finestra",
 	"browser_custom_size_hint": "Larghezza × altezza in pixel. La modifica si applica quando esci dal campo.",

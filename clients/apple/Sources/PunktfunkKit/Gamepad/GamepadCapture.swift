@@ -81,7 +81,7 @@ public final class GamepadCapture {
         /// The element behind each wire grip on this pad (`GamepadCapture.grips`). A pad's
         /// elements never change while it is connected.
         let grips: [UInt32: String]
-        /// Share and the grips as `buttonMask` reads them (`GamepadCapture.named`).
+        /// The face buttons, Share and the grips as `buttonMask` reads them (`GamepadCapture.named`).
         let named: [(bit: UInt32, button: GCControllerButtonInput)]
         init(controller: GCController, pad: UInt32, pref: PunktfunkConnection.GamepadType,
              engine: Shortcuts.Engine) {
@@ -144,9 +144,9 @@ public final class GamepadCapture {
         grips { profile.buttons[$0] != nil }
     }
 
-    /// The buttons a profile has no property for, each with its wire bit: the grips, and Share,
-    /// the wire's misc1. Share is a button apart from View: a pad that reports one physical
-    /// button as both sends back + misc1.
+    /// The buttons a pad reads by element, each with its wire bit: the four face buttons by place
+    /// (`button(at:)`), the grips, and Share, the wire's misc1. Share is a button apart from View:
+    /// a pad that reports one physical button as both sends back + misc1.
     ///
     /// Looked up once per pad and kept. Reading `buttons` copies the profile's whole dictionary,
     /// about 6 µs, and `buttonMask` runs on every report: five lookups there are a quarter of
@@ -155,14 +155,25 @@ public final class GamepadCapture {
         let buttons = g.buttons
         var names = grips { buttons[$0] != nil }
         names[GamepadWire.misc1] = GCInputButtonShare
-        return names.compactMap { bit, name in buttons[name].map { (bit, $0) } }
+        let faces: [(bit: UInt32, button: GCControllerButtonInput)] = faceRoles.map { bit, role in
+            (bit, g.button(at: role))
+        }
+        return faces + names.compactMap { bit, name in buttons[name].map { (bit, $0) } }
     }
+
+    /// The wire's face bits by place.
+    private static let faceRoles: [(bit: UInt32, role: GamepadButtonRole)] = [
+        (GamepadWire.a, .a), (GamepadWire.b, .b), (GamepadWire.x, .x), (GamepadWire.y, .y),
+    ]
 
     /// The wire buttons a profile holds, the guide aside: what the Shortcuts page records.
     public static func heldButtons(_ g: GCExtendedGamepad) -> UInt32 { buttonMask(g, named: named(on: g)) }
 
     /// The SF Symbol `controller` prints on the button for wire bit `bit`, or nil.
     public static func symbol(for bit: UInt32, on controller: GCController?) -> String? {
+        if let g = controller?.extendedGamepad, let role = faceRoles.first(where: { $0.bit == bit })?.role {
+            return g.button(at: role).sfSymbolsName
+        }
         guard let profile = controller?.physicalInputProfile,
               let alias = elements[bit] ?? grips(on: profile)[bit] else { return nil }
         if let dpad = profile.dpads[alias] {
@@ -788,10 +799,7 @@ public final class GamepadCapture {
         if g.rightShoulder.isPressed { b |= GamepadWire.rightShoulder }
         // guide (Home/PS) is NOT read here — the Home button's pressedChangedHandler feeds it
         // (`homeChanged`); the legacy `buttonHome` element is unreliable. See `attach`.
-        if g.buttonA.isPressed { b |= GamepadWire.a }
-        if g.buttonB.isPressed { b |= GamepadWire.b }
-        if g.buttonX.isPressed { b |= GamepadWire.x }
-        if g.buttonY.isPressed { b |= GamepadWire.y }
+        // The face buttons are in `named`, by place.
         if Self.touchpad(g)?.button.isPressed == true {
             b |= GamepadWire.touchpadClick
         }

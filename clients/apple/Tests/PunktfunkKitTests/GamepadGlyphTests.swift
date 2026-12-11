@@ -100,4 +100,16 @@ final class GamepadGlyphTests: XCTestCase {
         // falls through to the caller's own fallback rather than guessing.
         XCTAssertNil(GamepadButtonRole(keyPath: \.leftTrigger))
     }
+
+    /// GameController names a Switch Pro's buttons by print: its `buttonA` wears `a.circle`. The
+    /// button read at each place must wear the Nintendo glyph for that place.
+    func testPrintedPadReadsEachPlaceAsTheNintendoGlyph() {
+        let print: [KeyPath<GCExtendedGamepad, GCControllerButtonInput>: String] = [
+            \.buttonA: "a.circle", \.buttonB: "b.circle", \.buttonX: "x.circle", \.buttonY: "y.circle",
+        ]
+        for role in [GamepadButtonRole.a, .b, .x, .y] {
+            XCTAssertEqual(print[role.keyPath(printed: true)], GamepadGlyphs.symbol(role, for: .switchPro))
+            XCTAssertEqual(GamepadButtonRole(keyPath: role.keyPath(printed: false)), role)
+        }
+    }
 }

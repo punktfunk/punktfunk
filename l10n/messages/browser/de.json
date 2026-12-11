@@ -126,8 +126,6 @@
 	"browser_ring_mic_unsupported": "In diesem Browser nicht verfügbar",
 	"browser_ring_menu_hint_tv": "{remote} auf der Fernbedienung oder {pad} am Controller",
 	"browser_ring_menu_hint": "{keys} oder {pad} am Controller",
-	"browser_controls_open_menu_pad": "Schnellaktionen-Menü öffnen (Controller)",
-	"browser_controls_release_pad": "Eingabe freigeben oder zum Trennen halten (Controller)",
 	"browser_stats_scale_pct_hint": "Skaliert das Statistik-Overlay, zusätzlich zum Zoom des Browsers.",
 	"browser_resolution_window": "Wie das Fenster",
 	"browser_custom_size_hint": "Breite × Höhe in Pixeln. Eine Änderung gilt, sobald du das Feld verlässt.",

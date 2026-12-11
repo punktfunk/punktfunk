@@ -599,6 +599,12 @@ pub struct ConnectParams {
     pub gamepad: GamepadPref,
     /// Encoder rate in kbps; `0` = host default, and the only value that arms ABR.
     pub bitrate_kbps: u32,
+    /// Automatic bitrate's ceiling in Mbit/s, for a device that can't take more. `None` or
+    /// zero reads `PUNKTFUNK_ABR_MAX_MBPS`.
+    pub abr_max_mbps: Option<u32>,
+    /// Automatic bitrate's capacity probe target in kbit/s. `None` or zero reads
+    /// `PUNKTFUNK_ABR_PROBE_KBPS`.
+    pub abr_probe_kbps: Option<u32>,
     /// PyroWave quality in hundredths of a bit per pixel
     /// ([`crate::quic::EXT_TAG_PYROWAVE_QUALITY`]); `0` leaves the host's own.
     pub pyrowave_bpp_x100: u16,
@@ -742,6 +748,8 @@ impl ConnectParams {
             compositor: CompositorPref::Auto,
             gamepad: GamepadPref::Auto,
             bitrate_kbps: 0,
+            abr_max_mbps: None,
+            abr_probe_kbps: None,
             pyrowave_bpp_x100: 0,
             slices: 0,
             video_caps: 0,

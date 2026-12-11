@@ -215,6 +215,7 @@ pub fn advert_from_txt<'a>(
 }
 
 /// Untrusted mDNS `os=` TXT, cut to at most five lowercase `[a-z0-9._-]` tokens of 32.
+/// A token of dots alone names nothing and is dropped, as an empty one is, before the count.
 /// Empty is an older host that does not advertise `os`.
 pub fn sanitize_os(raw: &str) -> String {
     let tokens: Vec<String> = raw
@@ -228,7 +229,7 @@ pub fn sanitize_os(raw: &str) -> String {
                 .take(32)
                 .collect::<String>()
         })
-        .filter(|t| !t.is_empty())
+        .filter(|t| t.bytes().any(|b| b != b'.'))
         .take(5)
         .collect();
     tokens.join("/")
@@ -434,5 +435,21 @@ mod tests {
         let long = "x".repeat(80);
         assert_eq!(sanitize_os(&long), "x".repeat(32));
         assert_eq!(sanitize_os("a/b/c/d/e/f/g"), "a/b/c/d/e");
+    }
+
+    /// A token of dots alone is no OS and does not count toward the five; a dot beside a
+    /// letter or a digit stays.
+    #[test]
+    fn sanitize_drops_a_token_of_dots_alone() {
+        for (raw, want) in [
+            ("..", ""),
+            ("linux/../fedora", "linux/fedora"),
+            ("./linux/...", "linux"),
+            ("linux/.!./arch", "linux/arch"),
+            ("../a/b/c/d/e/f", "a/b/c/d/e"),
+            ("linux/.hidden/v1.2", "linux/.hidden/v1.2"),
+        ] {
+            assert_eq!(sanitize_os(raw), want, "{raw:?}");
+        }
     }
 }

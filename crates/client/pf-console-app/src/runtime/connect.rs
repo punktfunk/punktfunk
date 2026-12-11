@@ -1,0 +1,494 @@
+//! A launch on its way to a stream: the connect thread, what it dialled, and the plan for
+//! leaving the title afterwards.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use anyhow::{Context, Result};
+use pf_client_core::library::GameOverrides;
+use punktfunk_core::client::PqPin;
+use punktfunk_core::config::{CompositorPref, Mode};
+use punktfunk_core::quic::v2::hello::ScreenWish;
+
+use super::App;
+use crate::core::model::{ConnectTarget, Persisted};
+use crate::core::settings::ConsoleSettings;
+use crate::platform::PadKind;
+use crate::service::Service;
+use crate::services::power::ExitPlan;
+use crate::services::store::console::ConsoleStore;
+use crate::services::store::{self, shared};
+use crate::session;
+use crate::session::timeline::queued_present_priority;
+
+/// A connect in flight. Dropping it cancels the attempt and winds a landed session down off the
+/// calling thread.
+pub(super) struct PendingConnect {
+    handle: Option<std::thread::JoinHandle<Result<session::Connected>>>,
+    attempt: Arc<session::ConnectAttempt>,
+}
+
+impl PendingConnect {
+    pub(super) fn is_finished(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    /// The connect's result, and what its dial changed of the host's ML-DSA-87 pin, which is
+    /// kept whether the connect landed or not.
+    pub(super) fn join(mut self) -> (Result<session::Connected>, Option<PqPin>) {
+        let joined = self.handle.take().expect("pending connect handle").join();
+        let connected =
+            joined.unwrap_or_else(|_| Err(anyhow::anyhow!("the connect thread panicked")));
+        (connected, self.attempt.pq_pin())
+    }
+}
+
+impl Drop for PendingConnect {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        self.attempt.cancel();
+        let joiner = std::thread::spawn(move || {
+            if let Ok(Ok(connected)) = handle.join() {
+                super::teardown(connected);
+            }
+        });
+        let mut abandoned = ABANDONED.lock().unwrap_or_else(PoisonError::into_inner);
+        abandoned.retain(|j| !j.is_finished());
+        abandoned.push(joiner);
+    }
+}
+
+/// Joiners left by dropped connects. Only the exit waits on them: the host refuses a power
+/// action while a session it holds for us is still live.
+static ABANDONED: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+pub(super) fn await_abandoned() {
+    let abandoned = std::mem::take(&mut *ABANDONED.lock().unwrap_or_else(PoisonError::into_inner));
+    for joiner in abandoned {
+        let _ = joiner.join();
+    }
+}
+
+/// A launch handed from the menu to the stream loop.
+pub(super) struct ConnectOutcome {
+    pub connected: Result<session::Connected>,
+    /// What was dialled, so a lost link can be dialled again.
+    pub target: ConnectTarget,
+    pub settings: store::Settings,
+}
+
+/// Whether the document's size says "Native" (`0`): the stream then follows the console's output.
+pub(super) fn follows_output(settings: &store::Settings) -> bool {
+    settings.match_window || settings.width == 0 || settings.height == 0
+}
+
+/// The mode to ask for: the document's explicit pick, or the console's own output where it
+/// says "Native" (`0`). A Native rate is the output's exact one, 119.88 Hz say; a picked rate
+/// is whole hertz. The host refuses a 0×0 request.
+pub(super) fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
+    let explicit = !follows_output(settings);
+    let native_rate = settings.refresh_hz == 0;
+    let whole = Mode {
+        width: if explicit {
+            settings.width
+        } else {
+            native.width
+        },
+        height: if explicit {
+            settings.height
+        } else {
+            native.height
+        },
+        refresh_hz: if native_rate {
+            native.refresh_hz
+        } else {
+            settings.refresh_hz
+        },
+        refresh_mhz: 0,
+    };
+    if native_rate {
+        whole.stating(native.refresh_mhz)
+    } else {
+        whole
+    }
+}
+
+/// [`stream_mode`] with what the host set for the launched game fitted to this console's output:
+/// its lines and rate never go above the panel, and the size never above the codec's wall.
+pub(super) fn launch_mode(
+    settings: &store::Settings,
+    native: Mode,
+    overrides: Option<&GameOverrides>,
+) -> Mode {
+    let mode = stream_mode(settings, native);
+    let Some(overrides) = overrides else {
+        return mode;
+    };
+    let wall = punktfunk_core::render_scale::max_dimension(&settings.codec);
+    punktfunk_core::game_overrides::fit(mode, native, overrides, wall)
+}
+
+/// Starts the connect on its own thread, with this console's automatic-bitrate limits.
+pub(super) fn spawn(
+    app: &App,
+    target: ConnectTarget,
+    settings: store::Settings,
+    native: Mode,
+) -> Result<PendingConnect> {
+    let attempt = Arc::new(session::ConnectAttempt::default());
+    let worker_attempt = attempt.clone();
+    let media = app.media.clone();
+    let identity = app.identity.clone();
+    let (abr_max_mbps, abr_probe_kbps) = (app.title.abr_max_mbps, app.title.abr_probe_kbps);
+    std::thread::Builder::new()
+        .name("pf-connect".into())
+        .spawn(move || {
+            let mode = launch_mode(&settings, native, target.overrides.as_ref());
+            tracing::info!(
+                "requesting {}x{}@{}",
+                mode.width,
+                mode.height,
+                mode.refresh_hz
+            );
+            session::connect(
+                &session::ConnectParams {
+                    host: target.host,
+                    port: target.port,
+                    mode,
+                    bitrate_kbps: settings.bitrate_kbps,
+                    abr_max_mbps,
+                    abr_probe_kbps,
+                    pyrowave_bpp_x100: settings.pyrowave_bpp_x100(),
+                    hdr_enabled: settings.hdr_enabled,
+                    ten_bit_sdr: settings.ten_bit_sdr,
+                    audio_channels: settings.audio_channels,
+                    identity,
+                    pin: Some(target.fingerprint),
+                    pq: target.pq,
+                    offer_pq: target.saved,
+                    launch: target.launch,
+                    profile: target.profile,
+                    timeout: crate::services::budget::CONNECT,
+                    codec: settings.codec_pref(),
+                    compositor: CompositorPref::from_name(&settings.compositor)
+                        .unwrap_or(CompositorPref::Auto),
+                    gamepad_type: settings.gamepad_type(),
+                    // Pad-only: the host draws the cursor.
+                    cursor_capture: true,
+                    // Bit 0 is haptics, where the audio route plays them: the settings' haptics
+                    // row is not offered on a console whose every pad has coils.
+                    pad_audio_caps: u8::from(media.audio.haptics()),
+                    present_priority: queued_present_priority(&settings),
+                    // A spelling the wire can't carry is no wish.
+                    screen_wish: ScreenWish::parse(&settings.host_screen),
+                },
+                &media,
+                &worker_attempt,
+            )
+        })
+        .map(|handle| PendingConnect {
+            handle: Some(handle),
+            attempt,
+        })
+        .context("spawn connect thread")
+}
+
+/// What the console committed to launch.
+pub(super) struct Launch {
+    pub addr: String,
+    pub port: u16,
+    pub fp_hex: String,
+    pub launch: Option<String>,
+    pub preset: Option<String>,
+    pub profile: Option<String>,
+    /// What the host set for the game, from the library it was picked in.
+    pub overrides: Option<GameOverrides>,
+}
+
+/// A connect in flight with what it dialled and the session settings.
+pub(super) type Started = (PendingConnect, ConnectTarget, store::Settings);
+
+/// Resolves a launch against the document and starts its connect. `pad` is the first pad in
+/// hand, which "Automatic" names as the session's default kind.
+pub(super) fn start(
+    store: &Arc<ConsoleStore>,
+    app: &App,
+    want: Launch,
+    native: Mode,
+    overlay: Option<&pf_client_core::presets::SettingsOverlay>,
+    pad: Option<PadKind>,
+) -> Result<Started> {
+    let state = store.snapshot();
+    let settings = session_settings(&state, &want, overlay, pad);
+    let target = target(&state, want)?;
+    let handle = spawn(app, target.clone(), settings.clone(), native)?;
+    Ok((handle, target, settings))
+}
+
+/// The settings a launch streams with: the host's and the preset's, a test run's overlay, then
+/// what the host set for the game. "Automatic" names `pad`, the first pad in hand, last.
+fn session_settings(
+    state: &Persisted,
+    want: &Launch,
+    overlay: Option<&pf_client_core::presets::SettingsOverlay>,
+    pad: Option<PadKind>,
+) -> store::Settings {
+    let mut settings = shared::launch_settings(
+        state,
+        &want.fp_hex,
+        &want.addr,
+        want.port,
+        want.launch.as_deref(),
+        want.preset.as_deref(),
+    );
+    if let Some(overlay) = overlay {
+        settings = overlay.apply(&settings);
+        settings.clamp_to_caps();
+        tracing::info!(
+            "test run: settings for this run codec={} bitrate_kbps={} {}x{}@{} pyrowave_bpp={} hdr={}",
+            settings.codec,
+            settings.bitrate_kbps,
+            settings.width,
+            settings.height,
+            settings.refresh_hz,
+            settings.pyrowave_bpp,
+            settings.hdr_enabled,
+        );
+    }
+    // The game's HDR and pad replace the player's before the pad in hand resolves "Automatic".
+    if let Some(overrides) = &want.overrides {
+        settings.apply_game_overrides(overrides);
+    }
+    if let Some(pad) = pad {
+        settings.set_gamepad_type(super::pads::resolve_kind(settings.gamepad_type(), pad));
+    }
+    settings
+}
+
+/// What a launch dials: the pin of the record the shell's row names ([`shared::resolve`]), else
+/// the one the shell sent, and the ML-DSA-87 pin of the record that pin names.
+fn target(state: &Persisted, want: Launch) -> Result<ConnectTarget> {
+    let known = shared::resolve(&state.known_hosts, &want.fp_hex, &want.addr, want.port)
+        .map(|i| &state.known_hosts[i]);
+    let fingerprint = known
+        .and_then(crate::core::model::KnownHost::fingerprint)
+        .or_else(|| shared::parse_fp(&want.fp_hex))
+        .context("that host isn't paired with this console yet")?;
+    Ok(ConnectTarget {
+        host: want.addr,
+        port: want.port,
+        fingerprint,
+        launch: want.launch,
+        profile: want.profile,
+        pq: state.pq_of(&fingerprint),
+        saved: state.known_hosts.iter().any(|h| h.is_named(&fingerprint)),
+        overrides: want.overrides,
+    })
+}
+
+/// What to do on the way out to `host`, the one streamed last: only a host that answered its
+/// last reachability check, since a host already down costs the whole budget. The plan names the
+/// host; its certificates are read when it runs, so a pin a later dial kept is used.
+pub(super) fn exit_plan(
+    service: &Service,
+    identity: &(String, String),
+    host: Option<[u8; 32]>,
+) -> Option<ExitPlan> {
+    let state = service.store.snapshot();
+    let known = state.named(&host?)?;
+    known.exit_action.action_id()?;
+    if !service.is_online(known) {
+        tracing::debug!("exit action skipped: {} was not reachable", known.addr);
+        return None;
+    }
+    Some(ExitPlan {
+        addr: known.addr.clone(),
+        mgmt_port: known
+            .mgmt_port
+            .unwrap_or(crate::services::library::DEFAULT_MGMT_PORT),
+        identity: identity.clone(),
+        name: known.fingerprint()?,
+        action: known.exit_action,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::GamepadType;
+    use pf_client_core::trust::hex;
+
+    fn record(addr: &str, fp: u8) -> crate::core::model::KnownHost {
+        let mut h = crate::core::model::KnownHost {
+            shared: pf_client_core::trust::KnownHost {
+                addr: addr.into(),
+                port: 9777,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        h.set_fingerprint([fp; 32]);
+        h
+    }
+
+    fn want(addr: &str, fp_hex: String) -> Launch {
+        Launch {
+            addr: addr.into(),
+            port: 9777,
+            fp_hex,
+            launch: None,
+            preset: None,
+            profile: None,
+            overrides: None,
+        }
+    }
+
+    /// A launch dials the record's ML-DSA-87 pin beside its name; a record without one, none.
+    #[test]
+    fn a_target_carries_the_records_pin() {
+        let pin = PqPin::Confirmed([7; 32]);
+        let mut state = Persisted {
+            known_hosts: vec![record("10.0.0.2", 0x11), record("10.0.0.3", 0x22)],
+            ..Persisted::default()
+        };
+        state.known_hosts[0].set_pq(Some(pin));
+        let dialed = target(&state, want("10.0.0.2", String::new())).unwrap();
+        assert_eq!((dialed.fingerprint, dialed.pq), ([0x11; 32], Some(pin)));
+        assert!(dialed.saved);
+        let unpinned = target(&state, want("10.0.0.3", String::new())).unwrap();
+        assert_eq!((unpinned.pq, unpinned.saved), (None, true));
+        assert!(target(&state, want("10.0.0.9", String::new())).is_err());
+        let unsaved = target(&state, want("10.0.0.9", hex(&[0x33; 32]))).unwrap();
+        assert_eq!(
+            (unsaved.fingerprint, unsaved.pq, unsaved.saved),
+            ([0x33; 32], None, false)
+        );
+    }
+
+    /// A row's pin finds its record wherever the row says it is. Another pin at the record's
+    /// address is another host: a dual-boot box's other system.
+    #[test]
+    fn a_target_is_found_by_its_pin_wherever_the_row_says() {
+        let mut state = Persisted::default();
+        let mut host = record("10.0.0.2", 1);
+        host.set_pq(Some(PqPin::Confirmed([2; 32])));
+        state.known_hosts.push(host);
+        let found = target(&state, want("10.0.0.7", hex(&[1; 32]))).unwrap();
+        assert_eq!(
+            (found.fingerprint, found.pq, found.saved),
+            ([1; 32], Some(PqPin::Confirmed([2; 32])), true),
+        );
+        let sibling = target(&state, want("10.0.0.2", hex(&[3; 32]))).unwrap();
+        assert_eq!(
+            (sibling.fingerprint, sibling.pq, sibling.saved),
+            ([3; 32], None, false)
+        );
+    }
+
+    /// What the host set for a game fits the console's output: its lines and rate, never above
+    /// the panel. A game with nothing set dials the output.
+    #[test]
+    fn a_games_own_size_and_rate_fit_the_output() {
+        let output = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        let settings = store::Settings::default();
+        let set = |lines, hz| GameOverrides {
+            lines: Some(lines),
+            hz: Some(hz),
+            ..GameOverrides::default()
+        };
+        assert_eq!(launch_mode(&settings, output, None), output);
+        assert_eq!(
+            launch_mode(&settings, output, Some(&set(720, 30))),
+            Mode {
+                width: 1280,
+                height: 720,
+                refresh_hz: 30,
+                refresh_mhz: 0,
+            }
+        );
+        assert_eq!(
+            launch_mode(&settings, output, Some(&set(2160, 120))),
+            output
+        );
+    }
+
+    /// The host's HDR and pad for a game replace the player's, and "Automatic" names the pad in
+    /// hand only where the game set no pad.
+    #[test]
+    fn a_games_own_hdr_and_pad_replace_the_players() {
+        let mut state = Persisted::default();
+        state.settings.hdr_enabled = true;
+        let game = GameOverrides {
+            hdr: Some(false),
+            gamepad: Some("xboxone".into()),
+            ..GameOverrides::default()
+        };
+        let launch = Launch {
+            overrides: Some(game),
+            ..want("10.0.0.2", String::new())
+        };
+        let set = session_settings(&state, &launch, None, Some(PadKind::DualSense));
+        assert!(!set.hdr_enabled);
+        assert_eq!(set.gamepad_type(), GamepadType::XboxOne);
+        let own = session_settings(
+            &state,
+            &want("10.0.0.2", String::new()),
+            None,
+            Some(PadKind::DualSense),
+        );
+        assert!(own.hdr_enabled);
+        assert_eq!(own.gamepad_type(), GamepadType::DualSense);
+    }
+
+    /// A 119.88 Hz output is asked for as that under Native, at any size; a picked rate is whole.
+    #[test]
+    fn a_native_rate_is_the_outputs_exact_one() {
+        let output = Mode::exact(3840, 2160, 119_880);
+        let mut s = store::Settings::default();
+        assert_eq!(stream_mode(&s, output).millihz(), 119_880);
+        s.width = 1920;
+        s.height = 1080;
+        let sized = stream_mode(&s, output);
+        assert_eq!(
+            (sized.width, sized.refresh_hz, sized.millihz()),
+            (1920, 120, 119_880)
+        );
+        s.refresh_hz = 60;
+        assert_eq!(stream_mode(&s, output).millihz(), 60_000);
+    }
+
+    /// "Native" (0) dials the console's output; an explicit pick dials itself.
+    #[test]
+    fn a_native_mode_dials_the_output() {
+        for (width, height, refresh_hz) in [(1280, 720, 60), (3840, 2160, 120)] {
+            let output = Mode {
+                width,
+                height,
+                refresh_hz,
+                refresh_mhz: 0,
+            };
+            let mut s = store::Settings::default();
+            assert_eq!(stream_mode(&s, output), output);
+            s.width = 1920;
+            s.height = 1080;
+            s.refresh_hz = 60;
+            assert_eq!(
+                stream_mode(&s, output),
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                }
+            );
+        }
+    }
+}
