@@ -10,9 +10,10 @@ use punktfunk_core::client::{NativeClient, PairedHost, PqPin, PqTrust};
 use punktfunk_core::quic::endpoint;
 use punktfunk_core::PunktfunkError;
 
-/// [`load_or_create_identity_in`] this client's config folder.
+/// [`load_or_create_identity_in`] this client's config folder, which is owner-only (0700 on
+/// Unix) too: the folder is this client's own.
 pub fn load_or_create_identity() -> Result<(String, String)> {
-    load_or_create_identity_in(&config_dir()?)
+    identity_in(&config_dir()?, P256, Folder::Own)
 }
 
 /// [`load_or_create_pq_identity_in`] this client's config folder, read once a process.
@@ -21,30 +22,38 @@ pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
     if let Some(pq) = PQ.get() {
         return Ok(pq);
     }
-    let pq = load_or_create_pq_identity_in(&config_dir()?)?;
+    let pq = identity_in(&config_dir()?, MLDSA87, Folder::Own)?;
     Ok(PQ.get_or_init(|| pq))
 }
 
 /// The persistent mTLS identity in `dir`, generated once and presented on every connect.
 ///
-/// The private key is owner-only wherever the directory is. Unix uses mode 0600 and makes a
-/// new pair's folder 0700, unless its file system has no permission bits. Windows drops
-/// inherited ACEs and grants the owner, including when `PUNKTFUNK_CONFIG_DIR` points outside
-/// `%APPDATA%`.
+/// The private key is owner-only wherever the directory is: Unix uses mode 0600, unless its
+/// file system has no permission bits. Windows drops inherited ACEs and grants the owner,
+/// including when `PUNKTFUNK_CONFIG_DIR` points outside `%APPDATA%`. `dir` keeps its mode: a
+/// TV app's data folder is its install folder, which the launcher reads.
 ///
 /// A missing pair, or one no connect can present (a PEM cut short by a crash or a full disk,
 /// a key that does not belong to its certificate), is replaced: it could never have connected.
 /// A file that exists but can't be read is an error, and the pair stays. One process at a
 /// time reads or writes the pair, so none sees another's half-written key.
 pub fn load_or_create_identity_in(dir: &std::path::Path) -> Result<(String, String)> {
-    identity_in(dir, P256)
+    identity_in(dir, P256, Folder::Callers)
 }
 
 /// This client's ML-DSA-87 identity in `dir`, made once beside the P-256 pair and kept the
 /// same way. A host holds it as this client's pin once it answered the offer. Reads the files
 /// on every call.
 pub fn load_or_create_pq_identity_in(dir: &std::path::Path) -> Result<(String, String)> {
-    identity_in(dir, MLDSA87)
+    identity_in(dir, MLDSA87, Folder::Callers)
+}
+
+/// Whose folder an identity lives in: this client's config folder, locked owner-only beside
+/// the key, or a folder the caller hands in, which keeps its mode.
+#[derive(Clone, Copy, PartialEq)]
+enum Folder {
+    Own,
+    Callers,
 }
 
 /// An identity's certificate file, key file, and how a missing pair is made.
@@ -162,7 +171,11 @@ fn pq_offer() -> Option<(&'static str, &'static str)> {
 /// [`StoreLock`] holds nothing, and two first calls would each write half a pair.
 static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(String, String)> {
+fn identity_in(
+    dir: &std::path::Path,
+    (cert, key, generate): Pair,
+    folder: Folder,
+) -> Result<(String, String)> {
     let (cp, kp) = (dir.join(cert), dir.join(key));
     std::fs::create_dir_all(dir)?;
     let _making = MAKING
@@ -177,16 +190,18 @@ fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(St
             // a read-only store still returns the key it already has. Windows keys only
             // ever lived in the per-user `%APPDATA%`, so nothing there needs a re-lock.
             #[cfg(unix)]
-            lock_identity_perms(dir, &kp);
+            lock_identity_perms((folder == Folder::Own).then_some(dir), &kp);
             return Ok((c, k));
         }
         tracing::warn!(cert = %cp.display(), "client identity unusable — generating a new one");
     }
     let (c, k) = generate().map_err(|e| anyhow!("generate identity: {e}"))?;
-    // Unix: the directory is 0700 before the key is written. Windows locks the key
+    // Unix: this client's own folder is 0700 before the key is written. Windows locks the key
     // file alone in `write_private_key`; the directory keeps the ACL it came with.
+    #[cfg(not(unix))]
+    let _ = folder;
     #[cfg(unix)]
-    {
+    if folder == Folder::Own {
         use std::os::unix::fs::PermissionsExt;
         let owner_only = std::fs::Permissions::from_mode(0o700);
         unless_no_permission_bits(std::fs::set_permissions(dir, owner_only))?;
@@ -282,12 +297,14 @@ fn restrict_to_owner(path: &std::path::Path) -> Result<()> {
     run_icacls(path, &["/inheritance:r", "/grant:r", "*S-1-3-4:(F)"])
 }
 
-/// Best-effort dir 0700 / key 0600 on an existing store. Errors ignored: this never
-/// loosens perms, so a failure leaves what was already there.
+/// Best-effort key 0600, and dir 0700 when the folder is this client's own, on an existing
+/// store. Errors ignored: this never loosens perms, so a failure leaves what was already there.
 #[cfg(unix)]
-fn lock_identity_perms(dir: &std::path::Path, key: &std::path::Path) {
+fn lock_identity_perms(dir: Option<&std::path::Path>, key: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    if let Some(dir) = dir {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
     let _ = std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600));
 }
 
@@ -530,17 +547,17 @@ mod tests {
     fn a_torn_key_is_replaced_not_returned() {
         let dir = std::env::temp_dir().join(format!("pf-client-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let first = identity_in(&dir, P256).unwrap();
+        let first = identity_in(&dir, P256, Folder::Own).unwrap();
         assert_eq!(
-            identity_in(&dir, P256).unwrap(),
+            identity_in(&dir, P256, Folder::Own).unwrap(),
             first,
             "a whole pair is kept"
         );
         std::fs::write(dir.join("client-key.pem"), "").unwrap();
-        let second = identity_in(&dir, P256).unwrap();
+        let second = identity_in(&dir, P256, Folder::Own).unwrap();
         assert_ne!(second, first);
         assert_eq!(
-            identity_in(&dir, P256).unwrap(),
+            identity_in(&dir, P256, Folder::Own).unwrap(),
             second,
             "and the new pair is whole"
         );
@@ -554,16 +571,21 @@ mod tests {
         let dir = crate::presets::tests::scratch_dir("identity-mismatch");
         let other = crate::presets::tests::scratch_dir("identity-mismatch-other");
         for pair in [P256, MLDSA87] {
-            let first = identity_in(&dir, pair).unwrap();
+            let first = identity_in(&dir, pair, Folder::Own).unwrap();
             std::fs::write(dir.join(pair.1), "-----BEGIN PRIVATE KEY-----\n").unwrap();
-            let second = identity_in(&dir, pair).unwrap();
+            let second = identity_in(&dir, pair, Folder::Own).unwrap();
             assert_ne!(second, first, "{}", pair.0);
-            let (_, foreign_key) = identity_in(&other, pair).unwrap();
+            let (_, foreign_key) = identity_in(&other, pair, Folder::Own).unwrap();
             std::fs::write(dir.join(pair.1), &foreign_key).unwrap();
-            let third = identity_in(&dir, pair).unwrap();
+            let third = identity_in(&dir, pair, Folder::Own).unwrap();
             assert_ne!(third.0, second.0, "{}", pair.0);
             assert_ne!(third.1, foreign_key, "{}", pair.0);
-            assert_eq!(identity_in(&dir, pair).unwrap(), third, "{}", pair.0);
+            assert_eq!(
+                identity_in(&dir, pair, Folder::Own).unwrap(),
+                third,
+                "{}",
+                pair.0
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
@@ -609,9 +631,29 @@ mod tests {
         let dir = crate::presets::tests::scratch_dir("identity-unreadable");
         std::fs::create_dir_all(dir.join("client-key.pem")).unwrap();
         std::fs::write(dir.join("client-cert.pem"), "cert").unwrap();
-        assert!(identity_in(&dir, P256).is_err());
+        assert!(identity_in(&dir, P256, Folder::Own).is_err());
         let cert = std::fs::read_to_string(dir.join("client-cert.pem")).unwrap();
         assert_eq!(cert, "cert");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder the caller hands in keeps its mode, on a first run and on every load after;
+    /// the key in it is still owner-only. A TV app's data folder is the folder its launcher
+    /// reads the app from.
+    #[cfg(unix)]
+    #[test]
+    fn a_callers_folder_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::presets::tests::scratch_dir("identity-callers-folder");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for _ in 0..2 {
+            load_or_create_identity_in(&dir).unwrap();
+            load_or_create_pq_identity_in(&dir).unwrap();
+            assert_eq!(mode(&dir), 0o755);
+            assert_eq!(mode(&dir.join("client-key.pem")), 0o600);
+            assert_eq!(mode(&dir.join("client-mldsa87-key.pem")), 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
