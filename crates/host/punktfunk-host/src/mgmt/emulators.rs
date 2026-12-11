@@ -259,7 +259,7 @@ pub(crate) async fn prepare_emulator(
     if let Some(p) = req.platform.as_deref()
         && !valid_platform(p)
     {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let plugin = who.map(|Extension(w)| w.0);
     let firmware = match req.firmware_dir.as_deref() {
@@ -662,9 +662,9 @@ async fn seat_saves(
         return Ok(None);
     };
     if pf_paths::seat::box_library_dir().is_some() {
-        return Err(api_error(
+        return Err(api_error_coded(
             StatusCode::CONFLICT,
-            "A seat host answers for its own saves; ask the host with the plugins",
+            "emulator_saves_on_seat_host",
         ));
     }
     let seat = st.app.profiles.get().and_then(|profiles| {
@@ -677,12 +677,7 @@ async fn seat_saves(
                 _ => None,
             })
     });
-    let no_seat = || {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "That profile has no seat on this box",
-        )
-    };
+    let no_seat = || api_error_coded(StatusCode::NOT_FOUND, "emulator_profile_no_seat");
     let Some(seat) = seat else {
         return Err(no_seat());
     };
@@ -746,7 +741,7 @@ pub(crate) async fn get_emulator_firmware(
     Query(q): Query<PlatformQuery>,
 ) -> Response {
     if !valid_platform(&q.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -760,10 +755,7 @@ pub(crate) async fn get_emulator_firmware(
     match checked {
         Ok(Some(Ok(status))) => Json(status.map(firmware_view)).into_response(),
         Ok(Some(Err(e))) => hermir_err(&e, Code("emulator_firmware_not_checked")),
-        Ok(None) => api_error(
-            StatusCode::NOT_FOUND,
-            "That seat hasn't checked this platform's firmware yet",
-        ),
+        Ok(None) => api_error_coded(StatusCode::NOT_FOUND, "emulator_seat_firmware_unchecked"),
         Err(r) => r,
     }
 }
@@ -1130,7 +1122,7 @@ pub(crate) async fn get_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&q.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1217,7 +1209,7 @@ pub(crate) async fn export_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1351,7 +1343,7 @@ pub(crate) async fn import_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1486,10 +1478,10 @@ pub(crate) async fn install_emulator_content(
         return refused;
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     if !matches!(req.kind.as_str(), "update" | "dlc") {
-        return api_error(StatusCode::BAD_REQUEST, "The kind is `update` or `dlc`");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_kind_invalid");
     }
     let plugin = who.map(|Extension(w)| w.0);
     let named = req.files.clone();

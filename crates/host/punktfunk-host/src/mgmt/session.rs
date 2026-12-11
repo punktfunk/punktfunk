@@ -188,17 +188,11 @@ pub(crate) async fn set_session_access(
         (None, Some(level)) => match super::native::grants_for_level(level) {
             Some(g) => g,
             None => {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Access level must be full, controller or view.",
-                )
+                return api_error_coded(StatusCode::BAD_REQUEST, "session_access_level_invalid")
             }
         },
         (None, None) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "Send an access level or a grants mask.",
-            )
+            return api_error_coded(StatusCode::BAD_REQUEST, "session_access_level_missing")
         }
     };
     let Some(controls) = crate::session_status::controls(id) else {

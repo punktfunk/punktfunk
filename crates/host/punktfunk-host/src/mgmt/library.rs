@@ -1027,12 +1027,7 @@ fn not_the_plugins_row(
     }
     let row = crate::library::get_custom(id)?;
     let own = who.is_some_and(|Extension(PluginIdentity(me))| row.provider == Some(me));
-    (!own).then(|| {
-        api_error(
-            StatusCode::FORBIDDEN,
-            "A plugin can change only the library rows it publishes.",
-        )
-    })
+    (!own).then(|| api_error_coded(StatusCode::FORBIDDEN, "library_entries_publisher_only"))
 }
 
 /// A seat host's own titles, as the box may see them

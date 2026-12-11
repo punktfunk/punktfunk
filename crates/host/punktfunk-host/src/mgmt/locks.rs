@@ -280,7 +280,7 @@ pub(crate) async fn lock_profile(
     let fps: Vec<String> = asked.iter().map(|f| f.to_ascii_lowercase()).collect();
     let too_many = fps.len() > pf_seats::unlock::MAX_DEVICES;
     if too_many || !fps.iter().all(|f| pf_seats::unlock::valid_fingerprint(f)) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     if pin
         .as_deref()
@@ -462,7 +462,7 @@ pub(crate) async fn add_profile_device(
 ) -> Response {
     let fp = body.fingerprint.to_ascii_lowercase();
     if !pf_seats::unlock::valid_fingerprint(&fp) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     let profiles = match lockable(&st, &id).await {
         Ok(profiles) => profiles,

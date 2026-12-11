@@ -296,7 +296,7 @@ pub(crate) async fn set_display_settings(ApiJson(body): ApiJson<serde_json::Valu
     let serde_json::Value::Object(mut body) = body else {
         return api_error(
             StatusCode::BAD_REQUEST,
-            "Couldn't read the display policy — it isn't a JSON object",
+            "read the display policy: not a JSON object",
         );
     };
     // The overlay map never rides the policy object. A console that fetched
@@ -306,11 +306,7 @@ pub(crate) async fn set_display_settings(ApiJson(body): ApiJson<serde_json::Valu
         .remove("clients")
         .is_some_and(|c| c != serde_json::json!({}))
     {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "Per-device display settings are saved on their own — this request carried them \
-             with the host policy.",
-        );
+        return api_error_coded(StatusCode::BAD_REQUEST, "display_clients_with_policy");
     }
     // The layout in effect: a named preset decides it over the stored field.
     let manual = || {
@@ -373,7 +369,7 @@ fn write(body: serde_json::Map<String, serde_json::Value>) -> Option<Response> {
     if let Some(e) = malformed {
         return Some(api_error(
             StatusCode::BAD_REQUEST,
-            &format!("Couldn't read the display policy — {e}"),
+            &format!("read the display policy: {e}"),
         ));
     }
     if let Err(e) = stored {

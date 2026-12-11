@@ -1882,10 +1882,7 @@ pub(crate) async fn unlock_challenge(
     Path(id): Path<String>,
 ) -> Response {
     let Some(Extension(PairedDevice(fp))) = device else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "Only a paired device asks for its own unlock challenge.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "unlock_challenge_device_only");
     };
     let seat = match person_seat(&st, &id).await {
         Ok(Some(seat)) => seat,
@@ -1973,7 +1970,7 @@ pub(crate) async fn sign_out_profile_device(
     Path((id, fingerprint)): Path<(String, String)>,
 ) -> Response {
     if !pf_seats::unlock::valid_fingerprint(&fingerprint) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     sign_out(&st, &id, Some(fingerprint)).await
 }

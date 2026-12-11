@@ -155,10 +155,7 @@ fn store_err(e: std::io::Error, what: &str) -> Response {
             "there is no pending request for that path",
         ),
         std::io::ErrorKind::InvalidInput => api_error(StatusCode::BAD_REQUEST, &e.to_string()),
-        _ => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("Couldn't {what} — {e}"),
-        ),
+        _ => api_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what}: {e}")),
     }
 }
 

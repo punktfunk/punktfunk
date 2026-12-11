@@ -191,6 +191,8 @@ struct Sent {
     /// Each code a site sends with an English sentence beside it: the code, the sentence as
     /// the string it makes, and the file.
     beside: BTreeSet<(String, String, String)>,
+    /// Each uncoded error text: the file and the string it makes.
+    uncoded: BTreeSet<(String, String)>,
 }
 
 /// A string literal's text as the string it makes: a line continuation and `\n` resolved.
@@ -297,6 +299,25 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
             }
         }
     }
+    // `api_error(status, "text")` and `api_error(status, &format!("text"))`: the first literal
+    // of the call, when nothing but its first argument and `format!(` comes before it.
+    for name in ["api_error(", "ApiError::plain("] {
+        for at in calls(name) {
+            let Some(&(start, _, text)) = lits.iter().find(|(start, ..)| *start >= at) else {
+                continue;
+            };
+            let gap = src[at..start].trim_end();
+            let mut depth = 0;
+            let closed = gap.chars().any(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth < 0
+            });
+            let direct = gap.is_empty() || gap.ends_with(',') || gap.ends_with("format!(");
+            if !closed && direct && !gap.contains([';', '{', '}']) {
+                sent.uncoded.insert((rel.to_string(), unescape(text)));
+            }
+        }
+    }
     for name in ["blocking(", "worker_stopped("] {
         for at in calls(name) {
             if let Some(k) = literal_at(at) {
@@ -395,6 +416,21 @@ fn no_english_beside_a_code() {
     );
 }
 
+/// An error with no code is developer text, a lowercase phrase naming what failed. A sentence
+/// for a person is a message with a code, so an uncoded text never starts with a capital.
+#[test]
+fn no_uncoded_error_reads_as_a_sentence() {
+    let sent = sent_by_sources();
+    let sentences: Vec<_> = sent
+        .uncoded
+        .iter()
+        .filter(|(_, text)| text.starts_with(char::is_uppercase))
+        .map(|(file, text)| format!("{file}: {text:?}"))
+        .collect();
+    assert!(sentences.is_empty(), "uncoded sentences: {sentences:#?}");
+    assert!(sent.uncoded.len() > 80, "the scan found the sites");
+}
+
 /// Each `{name}` a message declares is among the params the host sends with it.
 #[test]
 fn a_worded_launch_fills_every_placeholder() {
@@ -430,6 +466,8 @@ mod tests { fn c() { ApiError::coded("test_only"); } }
 fn d() { ApiError::coded("after_tests"); }
 fn e() -> Code { Code("held_in_a_value") }
 fn f() -> ErrorCode { ErrorCode("not_a_code") }
+fn g() { api_error(StatusCode::OK, "Plain text"); api_error(s, &format!("Formatted {x}")); }
+fn h() { api_error(s, &e.to_string()); other("Not an error"); }
 "##;
     let mut sent = Sent::default();
     scan("x.rs", src, &mut sent);
@@ -443,6 +481,8 @@ fn f() -> ErrorCode { ErrorCode("not_a_code") }
         ]
     );
     assert!(sent.beside.is_empty());
+    let uncoded: Vec<_> = sent.uncoded.iter().map(|u| u.1.as_str()).collect();
+    assert_eq!(uncoded, ["Formatted {x}", "Plain text"]);
 }
 
 /// A sentence written beside a code is found at each shape that carries one.
