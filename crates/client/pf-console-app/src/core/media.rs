@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use punktfunk_core::quic;
+use punktfunk_core::reanchor::DecoderClass;
 
 /// Feed refused: the decoder is still opening. Distinct from a decode error.
 #[derive(Debug)]
@@ -40,6 +41,13 @@ pub struct VideoSinkCaps {
     pub intra_only: bool,
     /// Decoder holds each frame until its stamp; others present on arrival whatever the stamp.
     pub holds_pts: bool,
+    /// How the decoder treats an AU that names a picture it does not hold. After a loss the
+    /// stage admits AUs by it (`reanchor::AuAdmission`).
+    pub decoder_class: DecoderClass,
+    /// An intra-refresh wave heals this decoder. The code that opens the decoder tells the host
+    /// (`NativeClient::set_wave_heals`); on `false` the host answers a loss it cannot anchor with
+    /// a keyframe.
+    pub wave_heals: bool,
 }
 
 impl VideoSinkCaps {
@@ -50,6 +58,8 @@ impl VideoSinkCaps {
         flush: false,
         intra_only: false,
         holds_pts: false,
+        decoder_class: DecoderClass::Strict,
+        wave_heals: false,
     };
 }
 
