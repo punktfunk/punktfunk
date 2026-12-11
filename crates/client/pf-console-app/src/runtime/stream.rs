@@ -1341,7 +1341,7 @@ mod tests {
 
     /// The dial steps the console's own kinds, then the shared order over this client's rows.
     #[test]
-    fn the_dial_steps_the_types_this_client_offers() {
+    fn the_dial_steps_the_consoles_own_pads_first() {
         let walk = |own: &[GamepadType]| {
             let mut seen = vec![GamepadType::Auto];
             let mut kind = next_on_dial(GamepadType::Auto, own);
