@@ -435,9 +435,19 @@ pub fn default_backend() -> Backend {
             ),
         }
     }
-    // Explicit compositor pick (per connect / mid-stream) outranks the desktop sniff.
     let compositor = pf_host_config::config().compositor.clone();
-    if let Some(c) = compositor.as_deref() {
+    backend_for_pin_or_desktop(compositor.as_deref(), || {
+        let desktop = pf_host_config::session::current_desktop().unwrap_or_default();
+        desktop.to_ascii_uppercase()
+    })
+}
+
+/// The backend the `PUNKTFUNK_COMPOSITOR` pin names, else the one the session's uppercased
+/// desktop name implies. `desktop` is read only when the pin names no backend.
+#[cfg(target_os = "linux")]
+fn backend_for_pin_or_desktop(pin: Option<&str>, desktop: impl FnOnce() -> String) -> Backend {
+    // Explicit compositor pick (per connect / mid-stream) outranks the desktop sniff.
+    if let Some(c) = pin {
         let c = c.trim();
         if c.eq_ignore_ascii_case("gamescope") {
             return Backend::GamescopeEi;
@@ -463,8 +473,7 @@ pub fn default_backend() -> Backend {
         }
         // mutter (GNOME) falls through to the desktop check below.
     }
-    let desktop = pf_host_config::session::current_desktop().unwrap_or_default();
-    let d = desktop.to_ascii_uppercase();
+    let d = desktop();
     if d.contains("KDE") {
         Backend::KwinFakeInput
     } else if d.contains("UMBRIEL") {
@@ -950,24 +959,25 @@ fn ei_source_for(seat_host: bool, compositor: EisCompositor) -> libei::EiSource 
 /// [`ei_source_for`] this host: the compositor the host pinned, else the session's desktop.
 #[cfg(target_os = "linux")]
 fn libei_ei_source() -> libei::EiSource {
-    let config = pf_host_config::config();
-    let pinned = |name: &str| {
-        config
-            .compositor
-            .as_deref()
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(name))
-    };
     let desktop = pf_host_config::session::current_desktop()
         .unwrap_or_default()
         .to_ascii_uppercase();
-    let compositor = if pinned("mutter") || desktop.contains("GNOME") {
+    let compositor = eis_compositor_for(pf_host_config::config().compositor.as_deref(), &desktop);
+    ei_source_for(pf_paths::seat::role().is_seat_host(), compositor)
+}
+
+/// The [`EisCompositor`] for the `PUNKTFUNK_COMPOSITOR` pin and the uppercased desktop name.
+/// A pin or a desktop that names Mutter wins over one that names KWin.
+#[cfg(target_os = "linux")]
+fn eis_compositor_for(pin: Option<&str>, desktop: &str) -> EisCompositor {
+    let pinned = |name: &str| pin.is_some_and(|v| v.trim().eq_ignore_ascii_case(name));
+    if pinned("mutter") || desktop.contains("GNOME") {
         EisCompositor::Mutter
     } else if pinned("kwin") || desktop.contains("KDE") {
         EisCompositor::Kwin
     } else {
         EisCompositor::Other
-    };
-    ei_source_for(pf_paths::seat::role().is_seat_host(), compositor)
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
