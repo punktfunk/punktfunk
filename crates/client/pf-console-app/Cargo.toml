@@ -27,6 +27,9 @@ rustls = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # A client ships its third-party notices deflated; the Licences screen inflates them.
 miniz_oxide = "0.8"
+# The display seam hands the UI a canvas. pf-console-ui's line, so the prebuilt archive's key
+# does not move.
+skia-safe = { version = "0.158", features = ["textlayout"] }
 
 [dev-dependencies]
 # `en-XA`, the pseudo-language the tests word in to find text that does not come from pf-l10n.

@@ -11,6 +11,7 @@
 
 pub mod core;
 pub mod logger;
+pub mod platform;
 pub mod service;
 pub mod services;
 pub mod session;
