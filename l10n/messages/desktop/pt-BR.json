@@ -183,5 +183,8 @@
 	"desktop_disconnecting": "Desconectando…",
 	"desktop_notice_amd_hdr_driver": "Este driver gráfico AMD ({version}) pode exibir HDR como uma imagem verde. Atualize-o para o AMD Software 25.9.1 ou mais recente, ou defina Decodificador de vídeo como Direct3D 11 em Configurações.",
 	"desktop_hosts_field_mac_hint": "Usado para ativar o host quando ele está em suspensão. Detectado automaticamente com o host ligado. Separe vários com vírgulas.",
-	"desktop_shortcut_description": "Transmissão de {label}"
+	"desktop_shortcut_description": "Transmissão de {label}",
+	"desktop_session_identity_failed": "Não foi possível carregar a identidade deste dispositivo",
+	"desktop_session_settings_failed": "Não foi possível carregar as configurações desta transmissão",
+	"desktop_session_unlock_failed": "Não foi possível passar o login do perfil para a transmissão"
 }

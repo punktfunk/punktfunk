@@ -196,5 +196,8 @@
 	"desktop_disconnecting": "Disconnecting…",
 	"desktop_notice_amd_hdr_driver": "This AMD graphics driver ({version}) can show HDR as a green picture. Update it to AMD Software 25.9.1 or newer, or set Video decoder to Direct3D 11 in Settings.",
 	"desktop_hosts_field_mac_hint": "Used to wake the host from sleep. Detected automatically while the host is on. Separate several with commas.",
-	"desktop_shortcut_description": "Stream from {label}"
+	"desktop_shortcut_description": "Stream from {label}",
+	"desktop_session_identity_failed": "Couldn't load this device's identity",
+	"desktop_session_settings_failed": "Couldn't load this stream's settings",
+	"desktop_session_unlock_failed": "Couldn't pass the profile's sign-in to the stream"
 }

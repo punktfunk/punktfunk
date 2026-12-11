@@ -999,7 +999,7 @@ mod session_main {
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "loading the client identity");
                 emit(SessionLine::Error {
-                    msg: "this device's client key didn't load",
+                    msg: pf_l10n::desktop::desktop_session_identity_failed(),
                     trust_rejected: None,
                     refused: None,
                 });
@@ -1022,7 +1022,7 @@ mod session_main {
                 Err(e) => {
                     tracing::error!(error = %e, path = %path.display(), "reading the resolved spec");
                     emit(SessionLine::Error {
-                        msg: "this stream's settings didn't load",
+                        msg: pf_l10n::desktop::desktop_session_settings_failed(),
                         trust_rejected: None,
                         refused: None,
                     });
@@ -1060,9 +1060,7 @@ mod session_main {
             .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
         let Some(pin) = pin else {
             emit(SessionLine::Error {
-                msg: &format!(
-                    "{addr}:{port} isn't paired with this device yet. Pair it to continue."
-                ),
+                msg: &pf_l10n::desktop::desktop_link_unpaired_host(&format!("{addr}:{port}")),
                 trust_rejected: Some(true),
                 refused: None,
             });
@@ -1148,7 +1146,7 @@ mod session_main {
                 Err(e) => {
                     tracing::error!(error = %e, "reading the profile unlock");
                     emit(SessionLine::Error {
-                        msg: "the profile's sign-in didn't reach the stream",
+                        msg: pf_l10n::desktop::desktop_session_unlock_failed(),
                         trust_rejected: None,
                         refused: None,
                     });
@@ -1223,7 +1221,7 @@ mod session_main {
             Err(e) => {
                 tracing::error!(error = %format!("{e:#}"), "running the presenter");
                 emit(SessionLine::Error {
-                    msg: "the stream window didn't start",
+                    msg: pf_l10n::client::dial_session_not_started(),
                     trust_rejected: None,
                     refused: None,
                 });
