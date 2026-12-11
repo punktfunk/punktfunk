@@ -745,7 +745,6 @@
 	"settings_title": "Ajustes",
 	"settings_language": "Idioma",
 	"common_loading": "Cargando…",
-	"common_error": "Algo salió mal.",
 	"common_confirm": "Confirmar",
 	"common_unauthorized": "Tu sesión expiró. Abriendo la página de inicio de sesión…",
 	"login_title": "Iniciar sesión",

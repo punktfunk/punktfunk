@@ -831,7 +831,6 @@
 	"settings_title": "Settings",
 	"settings_language": "Language",
 	"common_loading": "Loading…",
-	"common_error": "Something went wrong.",
 	"common_confirm": "Confirm",
 	"common_unauthorized": "Your sign-in expired. Opening the sign-in page…",
 	"login_title": "Sign in",

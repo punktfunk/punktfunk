@@ -617,7 +617,6 @@
 	"settings_title": "Heading of the console's own Settings page: language, appearance, network access, navigation, sign-out.",
 	"settings_language": "Card title on the Settings page, above one button per language (their codes, such as EN, DE).",
 	"common_loading": "Text under a spinner while a page or card loads; also the spinner's screen-reader label.",
-	"common_error": "Generic error line in a failed card or dialog when the host gave no reason.",
 	"common_confirm": "Button that confirms a dialog's action when the dialog has no more specific verb.",
 	"common_unauthorized": "Error line shown instead of a page's content when the console login has expired; the page then redirects to sign-in.",
 	"login_title": "Card title of the sign-in page.",

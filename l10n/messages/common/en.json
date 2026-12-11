@@ -46,5 +46,6 @@
 	"pairing_pending_code": "Device code",
 	"pairing_pending_code_hint": "Compare it with the code on the device, if it shows one.",
 	"setting_clipboard": "Shared clipboard",
-	"setting_tray_autostart": "Tray autostart"
+	"setting_tray_autostart": "Tray autostart",
+	"common_error": "Something went wrong."
 }

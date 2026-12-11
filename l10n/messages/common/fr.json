@@ -46,5 +46,6 @@
 	"pairing_pending_code": "Code de l’appareil",
 	"pairing_pending_code_hint": "Comparez-le au code affiché sur l’appareil, s’il en affiche un.",
 	"setting_clipboard": "Presse-papiers partagé",
-	"setting_tray_autostart": "Icône de la zone de notification au démarrage"
+	"setting_tray_autostart": "Icône de la zone de notification au démarrage",
+	"common_error": "Une erreur s’est produite."
 }

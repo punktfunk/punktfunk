@@ -739,7 +739,6 @@
 	"settings_title": "Paramètres",
 	"settings_language": "Langue",
 	"common_loading": "Chargement…",
-	"common_error": "Une erreur s’est produite.",
 	"common_confirm": "Confirmer",
 	"common_unauthorized": "Votre session a expiré. Ouverture de la page de connexion…",
 	"login_title": "Connexion",

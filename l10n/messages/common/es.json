@@ -46,5 +46,6 @@
 	"pairing_pending_code": "Código del dispositivo",
 	"pairing_pending_code_hint": "Compáralo con el código del dispositivo, si muestra uno.",
 	"setting_clipboard": "Portapapeles compartido",
-	"setting_tray_autostart": "Inicio automático en bandeja del sistema"
+	"setting_tray_autostart": "Inicio automático en bandeja del sistema",
+	"common_error": "Algo salió mal."
 }
