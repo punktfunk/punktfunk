@@ -126,7 +126,7 @@
 	"android_pad_puck_dongle": "Dongle Puck (USB)",
 	"android_pad_sc_captured": "Capturée. L’hôte voit une vraie manette {name} : Steam sur l’hôte peut donc utiliser ses pavés tactiles, son gyroscope et son retour haptique.",
 	"android_pad_rumble_sent": "Vibration envoyée à la manette.",
-	"android_pad_rumble_unreachable": "Impossible de joindre la manette.",
+	"android_pad_rumble_unreachable": "Impossible de joindre la manette",
 	"android_pad_test_rumble": "Tester les vibrations",
 	"android_pad_needs_usb": "Accès USB requis pour la capture.",
 	"android_pad_grant_usb": "Accorder l’accès USB",
@@ -168,7 +168,7 @@
 	"android_pad_grant_usb_first": "Accordez d’abord l’accès USB.",
 	"android_pad_detail_captured": "capturée",
 	"android_launcher_saved": "Fichier de lancement enregistré.",
-	"android_launcher_save_failed": "Impossible d’enregistrer le fichier de lancement.",
+	"android_launcher_save_failed": "Impossible d’enregistrer le fichier de lancement",
 	"android_launcher_files_saved": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],
@@ -178,10 +178,10 @@
 			"n=other": "{count} fichiers de lancement enregistrés."
 		}
 	}],
-	"android_launcher_files_failed": "Impossible d’enregistrer tous les fichiers de lancement.",
+	"android_launcher_files_failed": "Impossible d’enregistrer tous les fichiers de lancement",
 	"android_launcher_files_none": "Les jeux de cet hôte ne sont pas encore chargés sur cet appareil. Ouvrez ses jeux, puis réessayez.",
-	"android_save_dialog_failed": "Impossible d’ouvrir une boîte de dialogue d’enregistrement sur cet appareil.",
-	"android_link_file_unreadable": "Impossible de lire un lien Punktfunk dans ce fichier.",
+	"android_save_dialog_failed": "Impossible d’ouvrir une boîte de dialogue d’enregistrement sur cet appareil",
+	"android_link_file_unreadable": "Impossible de lire un lien Punktfunk dans ce fichier",
 	"android_link_pair_first": "Associez d’abord cet appareil à {host}. Un lien ne peut pas effectuer l’association.",
 	"android_link_by_id_only": "Ce lien désigne {host} par son nom ou son adresse, qu’une autre app pourrait usurper. Ouvrez l’hôte depuis la liste.",
 	"android_link_host_unpaired": "Ce lien pointe vers un hôte auquel cet appareil n’est pas associé.",

@@ -805,7 +805,7 @@ fn window(
 /// The refusal for a title the host started nothing for.
 fn not_started(title: &str) -> LaunchOutcome {
     use punktfunk_core::quic::LaunchOutcomeKind;
-    let text = format!("Couldn't start {title} — this host had nothing to run for it.");
+    let text = format!("Couldn't start {title} — this host had nothing to run for it");
     LaunchOutcome::new(LaunchOutcomeKind::Refused, &text)
         .worded("launch_nothing_to_run", &[("title", title)])
 }

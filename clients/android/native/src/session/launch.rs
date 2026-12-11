@@ -60,7 +60,7 @@ mod tests {
     /// that gave the player a game, or that the host said nothing about, reaches it as nothing.
     #[test]
     fn a_refused_launch_carries_the_hosts_sentence() {
-        let hidden = "Couldn't start that game \u{2014} it isn't in this host's library anymore.";
+        let hidden = "Couldn't start that game \u{2014} it isn't in this host's library anymore";
         let refused =
             LaunchOutcome::new(Kind::Refused, hidden).worded("launch_title_not_in_library", &[]);
         assert_eq!(
@@ -69,7 +69,7 @@ mod tests {
         );
         let closed = LaunchOutcome::new(
             Kind::Failed,
-            "Couldn't start Quail \u{2014} it closed again after 4 s.",
+            "Couldn't start Quail \u{2014} it closed again after 4 s",
         )
         .worded(
             "launch_closed_at_once",

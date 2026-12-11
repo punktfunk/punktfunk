@@ -517,6 +517,61 @@ fn policy(rules: &Rules, file: &File, source: bool) -> Vec<String> {
     out
 }
 
+/// The apostrophe each language writes between two letters, and the one it never writes there.
+const APOSTROPHE: [(&str, char, char); 3] =
+    [("en", '\'', '’'), ("fr", '’', '\''), ("it", '’', '\'')];
+
+/// `mark` between two letters; a placeholder's brace counts as a letter.
+fn apostrophe(text: &str, mark: char) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.windows(3).any(|w| {
+        w[1] == mark
+            && (w[0].is_alphabetic() || w[0] == '}')
+            && (w[2].is_alphabetic() || w[2] == '{')
+    })
+}
+
+/// How a lone error sentence starts (writing.md §4).
+const ERROR_LEADS: [&str; 4] = ["Couldn't", "Can't", "Wrong", "Something went wrong"];
+
+/// One sentence: no stop with more text after it.
+fn lone(text: &str) -> bool {
+    !text.trim_end().char_indices().any(|(i, c)| {
+        matches!(c, '.' | '!' | '?' | '…')
+            && text[i + c.len_utf8()..].starts_with(char::is_whitespace)
+    })
+}
+
+/// writing.md's style rules, in every language of every part. `source` is the part's English:
+/// a key whose English is a lone error sentence ends without a full stop in every language.
+fn style(source: &File, file: &File) -> Vec<String> {
+    let mark = APOSTROPHE.iter().find(|(lang, ..)| *lang == file.lang);
+    let mut out = Vec::new();
+    for e in &file.entries {
+        let texts = e.msg.texts();
+        if let Some((_, right, wrong)) = mark {
+            if texts.iter().any(|t| apostrophe(t, *wrong)) {
+                out.push(format!(
+                    "{}: {}: write the apostrophe as {right}",
+                    file.path, e.key
+                ));
+            }
+        }
+        let error = source.get(&e.key).is_some_and(|m| {
+            m.texts()
+                .iter()
+                .any(|t| lone(t) && ERROR_LEADS.iter().any(|l| t.starts_with(l)))
+        });
+        if error && texts.iter().any(|t| lone(t) && t.ends_with('.')) {
+            out.push(format!(
+                "{}: {}: a lone error sentence ends without a full stop (writing.md §4)",
+                file.path, e.key
+            ));
+        }
+    }
+    out
+}
+
 /// `markdown` over one file of a part an Apple app reads.
 fn markdown_in(rules: &Rules, file: &File) -> Vec<String> {
     let mut out = Vec::new();
@@ -729,6 +784,9 @@ pub fn run(root: &Path) -> Report {
         }
         let own = rules.as_ref().and_then(|r| r.own(&part.name));
         let files = || std::iter::once(&part.source).chain(&part.translations);
+        for file in files() {
+            problems.extend(style(&part.source, file));
+        }
         if part.ts_only {
             if let Some(own) = &own {
                 for file in files() {
@@ -921,6 +979,65 @@ mod tests {
         assert!(unused_in(&host, &seen, &[]).is_empty());
         let generated = [part("apple", &[("apple_usage_microphone", "1")], &[])];
         assert!(unused_in(&generated, &seen, &[]).is_empty());
+    }
+
+    #[test]
+    fn each_language_writes_one_apostrophe() {
+        let en = file(
+            "messages/a/en.json",
+            "en",
+            &[
+                ("a_ok", "Couldn't reach {host}'s desk"),
+                ("a_bad", "{host}’s desk"),
+            ],
+        );
+        assert_eq!(
+            style(&en, &en),
+            ["messages/a/en.json: a_bad: write the apostrophe as '"]
+        );
+        let fr = file(
+            "messages/a/fr.json",
+            "fr",
+            &[("a_ok", "L’hôte de {host}"), ("a_bad", "l'{host}")],
+        );
+        assert_eq!(
+            style(&en, &fr),
+            ["messages/a/fr.json: a_bad: write the apostrophe as ’"]
+        );
+        let de = file(
+            "messages/a/de.json",
+            "de",
+            &[("a_quoted", "Die Netzwerke '{names}' sind")],
+        );
+        assert!(style(&en, &de).is_empty());
+    }
+
+    #[test]
+    fn a_lone_error_sentence_has_no_full_stop() {
+        let en = file(
+            "messages/a/en.json",
+            "en",
+            &[
+                ("a_lone", "Couldn't reach {host}."),
+                ("a_two", "Couldn't reach it. Wake it first."),
+                ("a_ok", "Couldn't reach it"),
+            ],
+        );
+        let de = file(
+            "messages/a/de.json",
+            "de",
+            &[
+                ("a_lone", "{host} war nicht erreichbar."),
+                ("a_ok", "Nicht erreichbar"),
+            ],
+        );
+        let said = |path: &str| {
+            format!(
+                "{path}: a_lone: a lone error sentence ends without a full stop (writing.md §4)"
+            )
+        };
+        assert_eq!(style(&en, &en), [said("messages/a/en.json")]);
+        assert_eq!(style(&en, &de), [said("messages/a/de.json")]);
     }
 
     #[test]

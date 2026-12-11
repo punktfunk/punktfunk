@@ -119,7 +119,7 @@ final class HostTextTests: XCTestCase {
     func testALaunchVerdictIsWordedFromItsLines() {
         XCTAssertEqual(
             HostText.launch(lines: "launch_closed_at_once\nThe host's English.\ntitle\tQuail\nseconds\t4"),
-            "Couldn't start Quail — it closed again after 4 s.")
+            "Couldn't start Quail — it closed again after 4 s")
         XCTAssertEqual(HostText.launch(lines: "\nNothing to run."), "Nothing to run.")
         XCTAssertEqual(
             HostText.launch(lines: "launch_from_a_newer_host\nThe host's English."), "The host's English.")

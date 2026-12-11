@@ -121,11 +121,11 @@ class HostTextTest {
         fun launch(id: String, params: String) =
             HostText.launch("""{"id":"$id","message":"The host's English.","params":$params}""")!!.words(res)
         assertEquals(
-            "Couldn't start that game — it isn't in this host's library anymore.",
+            "Couldn't start that game — it isn't in this host's library anymore",
             launch("launch_title_not_in_library", "{}"),
         )
         assertEquals(
-            "Couldn't start Quail — it closed again after 4 s.",
+            "Couldn't start Quail — it closed again after 4 s",
             launch("launch_closed_at_once", """{"seconds":"4","title":"Quail"}"""),
         )
         assertEquals("The host's English.", launch("launch_from_a_newer_host", "{}"))

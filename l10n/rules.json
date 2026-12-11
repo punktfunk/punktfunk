@@ -159,6 +159,7 @@
     "library_install_eta_soon": "the web console reads no client message",
     "emulators_remove": "removing an emulator uninstalls it",
     "stats_stage_send": "a stage's name, a noun",
-    "wizard_done_next": "a heading over the next steps"
+    "wizard_done_next": "a heading over the next steps",
+    "games_end_failed": "Decky reads no web message, and common holds no sentence"
   }
 }

@@ -254,7 +254,7 @@ mod tests {
         let second = Some(&ScreenWish::Second);
         assert_eq!(
             start_line(false, second, echo(RoleReason::NotAllowed)).as_deref(),
-            Some("Couldn't use Second screen — only the host's owner can change the screen for this device.")
+            Some("Couldn't use Second screen — only the host's owner can change the screen for this device")
         );
         assert_eq!(start_line(false, second, echo(RoleReason::AsAsked)), None);
         assert_eq!(start_line(false, second, None), None, "an older host");
@@ -277,7 +277,7 @@ mod tests {
         let known = failed("launch_closed_at_once");
         assert_eq!(
             launch_notice(&known).as_deref(),
-            Some("Couldn't start Quail \u{2014} it closed again after 4 s.")
+            Some("Couldn't start Quail \u{2014} it closed again after 4 s")
         );
         pf_l10n::with_language("en-XA", || {
             let said = launch_notice(&known).unwrap();
@@ -302,7 +302,7 @@ mod tests {
         );
         assert_eq!(
             launch_refusal(&closed).as_deref(),
-            Some("Couldn't start Quail \u{2014} it closed again after 4 s.")
+            Some("Couldn't start Quail \u{2014} it closed again after 4 s")
         );
         let refused = LaunchOutcome::new(Kind::Refused, "Dota 2 is already running elsewhere.");
         assert_eq!(
