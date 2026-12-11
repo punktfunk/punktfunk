@@ -91,3 +91,44 @@ impl AuParts {
         self.abandoned |= self.open.take().is_some();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use punktfunk_core::session::FramePart;
+
+    fn piece(index: u32, first: bool, last: bool, offset: u32) -> WireFrame<'static> {
+        WireFrame {
+            data: &[0; 4],
+            pts_ns: 0,
+            index,
+            part: Some(FramePart {
+                offset,
+                first,
+                last,
+            }),
+            flags: 0,
+            gap: 0,
+            feed: Default::default(),
+        }
+    }
+
+    /// A piece off its AU's next byte breaks that AU: the rest of it never reaches the decoder,
+    /// and the next AU is fed as one behind a loss, which the stage counts as a gap.
+    #[test]
+    fn a_broken_au_discards_its_rest_and_marks_the_next_as_lost() {
+        let mut p = AuParts::default();
+        let step = |p: &mut AuParts, frame| match p.step(&frame, true) {
+            PartStep::Feed {
+                partial,
+                lost_parts,
+            } => Some((partial, lost_parts)),
+            PartStep::Discard => None,
+        };
+        assert_eq!(step(&mut p, piece(1, true, false, 0)), Some((true, false)));
+        assert_eq!(step(&mut p, piece(1, false, false, 99)), None);
+        assert_eq!(step(&mut p, piece(1, false, true, 8)), None);
+        assert_eq!(step(&mut p, piece(2, true, true, 0)), Some((false, true)));
+        assert_eq!(step(&mut p, piece(3, true, true, 0)), Some((false, false)));
+    }
+}
