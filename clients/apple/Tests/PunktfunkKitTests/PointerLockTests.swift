@@ -31,14 +31,22 @@ final class PointerLockTests: XCTestCase {
         XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 10), noScene), .none)
     }
 
-    /// The drop re-ask is a backstop; a grant revoked at once re-asks once a second.
+    /// Drop re-asks run once a second. A drop sooner waits for its slot instead of being lost,
+    /// and later drops fold into the one waiting.
     func testDropReasksAreOneASecond() {
         var lock = PointerLock()
         XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 10), unlocked), .reaskNextTurn)
+        XCTAssertEqual(lock.step(.reask, unlocked), .beginEdge)
+        XCTAssertEqual(lock.step(.edgeEnded, unlocked), .endEdge)
+        XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 10.25), unlocked), .reaskAfter(0.75))
         XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 10.5), unlocked), .none)
-        XCTAssertEqual(
-            lock.step(.lockChanged(ours: true, at: 10 + PointerLock.dropGap), unlocked),
-            .reaskNextTurn)
+        XCTAssertEqual(lock.step(.dropReaskDue, unlocked), .beginEdge)
+        XCTAssertEqual(lock.step(.edgeEnded, unlocked), .endEdge)
+        XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 11.5), unlocked), .reaskAfter(0.5))
+        var held = unlocked
+        held.granted = true
+        XCTAssertEqual(lock.step(.dropReaskDue, held), .none)
+        XCTAssertEqual(lock.step(.lockChanged(ours: true, at: 13), unlocked), .reaskNextTurn)
     }
 
     /// A click up while captured but unlocked asks for the lock back.

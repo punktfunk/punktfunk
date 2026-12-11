@@ -12,7 +12,9 @@ import Foundation
 struct PointerLock: Equatable {
     /// Long enough for UIKit to push the false pass to the scene before the true one follows.
     static let edgeHold: TimeInterval = 0.05
-    /// A grant SpringBoard revokes at once would re-ask on every revoke; one a second bounds it.
+    /// Drop re-asks run at most once a second, so a grant SpringBoard revokes at once never
+    /// loops faster. A drop sooner waits for its slot: iPadOS drops the lock on every mouse
+    /// connect or disconnect, and a mouse that changes twice within a second keeps it.
     static let dropGap: TimeInterval = 1
 
     /// What the controller reads live at each event.
@@ -35,6 +37,8 @@ struct PointerLock: Equatable {
         case lockChanged(ours: Bool, at: TimeInterval)
         /// `edgeHold` ran out.
         case edgeEnded
+        /// A drop re-ask waiting for its `dropGap` slot is due.
+        case dropReaskDue
     }
 
     enum Action: Equatable {
@@ -47,12 +51,16 @@ struct PointerLock: Equatable {
         /// Step `.reask` on the next main-queue turn: a deliberate release clears `captured`
         /// first, so it is never fought.
         case reaskNextTurn
+        /// Step `.dropReaskDue` after this many seconds, when the drop's `dropGap` slot opens.
+        case reaskAfter(TimeInterval)
     }
 
     /// A re-ask holds `prefersPointerLocked` at false until its edge ends.
     private(set) var edgeInFlight = false
-    /// When the last drop re-ask was scheduled.
+    /// When the last drop re-ask runs or ran.
     private var lastDropReask: TimeInterval = -.infinity
+    /// A drop re-ask waits for its slot; later drops fold into it.
+    private var dropReaskPending = false
     /// The window filled its screen at the last layout pass (assumed so until one says otherwise).
     private var filledScreen = true
 
@@ -73,13 +81,20 @@ struct PointerLock: Equatable {
             filledScreen = fills
             return refilled ? reask(facts) : .none
         case .lockChanged(let ours, let now):
-            guard ours, facts.wanted, facts.granted == false, now - lastDropReask >= Self.dropGap
-            else { return .none }
-            lastDropReask = now
-            return .reaskNextTurn
+            guard ours, facts.wanted, facts.granted == false, !dropReaskPending else {
+                return .none
+            }
+            let due = max(now, lastDropReask + Self.dropGap)
+            lastDropReask = due
+            guard due > now else { return .reaskNextTurn }
+            dropReaskPending = true
+            return .reaskAfter(due - now)
         case .edgeEnded:
             edgeInFlight = false
             return .endEdge
+        case .dropReaskDue:
+            dropReaskPending = false
+            return reask(facts)
         }
     }
 

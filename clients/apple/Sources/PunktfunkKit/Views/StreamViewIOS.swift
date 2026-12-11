@@ -1451,6 +1451,10 @@ public final class StreamViewController: StreamViewControllerBase {
             setNeedsUpdateOfPrefersPointerLocked()
         case .reaskNextTurn:
             DispatchQueue.main.async { [weak self] in self?.stepPointerLock(.reask) }
+        case .reaskAfter(let delay):
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.stepPointerLock(.dropReaskDue)
+            }
         }
     }
     #endif
