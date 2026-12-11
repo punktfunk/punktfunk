@@ -190,7 +190,29 @@ impl Records {
 
 /// The first re-query; each later one waits twice as long, up to [`QUERY_MAX`].
 const QUERY_FIRST: Duration = Duration::from_secs(1);
-pub const QUERY_MAX: Duration = Duration::from_secs(16);
+const QUERY_MAX: Duration = Duration::from_secs(16);
+
+/// How long an advert counts after it was last heard. [`Discovery`] re-asks at least every
+/// 16 s (`QUERY_MAX`) and a live host answers each time, so three missed answers mean it left.
+pub const ADVERT_FOR: Duration = Duration::from_secs(3 * QUERY_MAX.as_secs());
+
+/// Folds what a poll resolved into the adverts heard so far, one per address and port, each
+/// stamped `now`, and drops every advert not heard for [`ADVERT_FOR`]. `true` when the list
+/// changed.
+pub fn hear(
+    heard: &mut Vec<(DiscoveredHost, Instant)>,
+    arrived: Vec<DiscoveredHost>,
+    now: Instant,
+) -> bool {
+    let changed = !arrived.is_empty();
+    for host in arrived {
+        heard.retain(|(d, _)| (d.addr.as_str(), d.port) != (host.addr.as_str(), host.port));
+        heard.push((host, now));
+    }
+    let before = heard.len();
+    heard.retain(|(_, at)| now.saturating_duration_since(*at) < ADVERT_FOR);
+    changed | (heard.len() != before)
+}
 
 /// A running browse for punktfunk hosts, drained from the menu tick. No thread of its own:
 /// each [`poll`](Self::poll) reads what has arrived and re-asks when due. What keeps discovery
@@ -433,5 +455,42 @@ mod tests {
     fn a_zero_management_port_reads_as_absent() {
         assert_eq!(resolve(&["mgmt=0"])[0].mgmt_port, None);
         assert_eq!(resolve(&["mgmt=47990"])[0].mgmt_port, Some(47990));
+    }
+
+    /// One advert per address, as a fresh resolve gives it.
+    fn advert_at(ip: [u8; 4]) -> DiscoveredHost {
+        advert(
+            "PC._punktfunk._udp.local.",
+            9777,
+            &[Ipv4Addr::from(ip)],
+            |_| None,
+        )
+        .unwrap()
+    }
+
+    /// A host that answers every query stays listed; one that stopped answering drops off once
+    /// three query periods pass without it.
+    #[test]
+    fn an_advert_not_heard_for_three_query_periods_drops_off() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let (desk, couch) = (advert_at([192, 168, 0, 9]), advert_at([192, 168, 0, 10]));
+        let mut heard = Vec::new();
+        assert!(hear(&mut heard, vec![desk.clone(), couch], at(0)));
+        assert!(hear(&mut heard, vec![desk.clone()], at(16)));
+        assert!(hear(&mut heard, vec![desk.clone()], at(32)));
+        assert!(
+            !hear(&mut heard, Vec::new(), at(47)),
+            "within three periods both count"
+        );
+        assert_eq!(heard.len(), 2);
+        assert!(
+            hear(&mut heard, Vec::new(), at(48)),
+            "the host that left drops off"
+        );
+        let addrs: Vec<&str> = heard.iter().map(|(d, _)| d.addr.as_str()).collect();
+        assert_eq!(addrs, ["192.168.0.9"]);
+        assert!(hear(&mut heard, vec![desk], at(48)));
+        assert_eq!(heard.len(), 1, "a host heard again replaces its own advert");
     }
 }
