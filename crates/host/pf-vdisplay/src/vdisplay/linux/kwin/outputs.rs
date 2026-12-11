@@ -140,7 +140,8 @@ pub(crate) fn resolve<I, K>(
 pub(crate) struct Row {
     pub name: Option<String>,
     pub enabled: bool,
-    /// KWin's output priority; 1 is the primary. `None` when the half does not report it.
+    /// KWin's output priority; 1 is the primary. The in-process half reads it from before our
+    /// output appeared. `None` when the half does not report it.
     pub priority: Option<u32>,
     /// Rect in KWin's logical space; `None` without a current mode.
     pub rect: Option<Rect>,
