@@ -70,11 +70,17 @@ pub struct Client {
 pub trait Browse {
     /// The adverts heard since the last call.
     fn poll(&mut self) -> Vec<DiscoveredHost>;
-    /// When the browse now under way began, once it has had time to hear every host that is up:
-    /// an advert not heard since then is gone. `None` ages an advert out
-    /// [`discovery::ADVERT_FOR`] after it was last heard.
-    fn settled(&self) -> Option<Instant> {
-        None
+    /// Folds what a poll heard into the live adverts, each with when it was last heard, and
+    /// drops the ones gone stale; `true` when the list changed. By default an advert goes
+    /// [`discovery::ADVERT_FOR`] after it was last heard ([`discovery::hear`]). A browse that
+    /// starts over on a timer drops instead what its settled round did not hear.
+    fn hear(
+        &self,
+        heard: &mut Vec<(DiscoveredHost, Instant)>,
+        arrived: Vec<DiscoveredHost>,
+        now: Instant,
+    ) -> bool {
+        discovery::hear(heard, arrived, now)
     }
     /// Starts looking for hosts from scratch: the player asked.
     fn rescan(&mut self) {}
@@ -224,7 +230,6 @@ impl Service {
             return;
         };
         let arrived = browse.poll();
-        let settled = browse.settled();
         for host in &arrived {
             self.store.edit(|state| {
                 let mut changed = false;
@@ -234,11 +239,7 @@ impl Service {
                 changed
             });
         }
-        let now = Instant::now();
-        self.rows_dirty |= match settled {
-            None => discovery::hear(&mut self.discovered, arrived, now),
-            Some(since) => hear_settled(&mut self.discovered, arrived, now, since),
-        };
+        self.rows_dirty |= browse.hear(&mut self.discovered, arrived, Instant::now());
     }
 
     /// Hands the shell fresh rows when an input changed: the document (its revision, bumped by
@@ -485,25 +486,6 @@ impl Service {
         }
         games.get(game).cloned()
     }
-}
-
-/// [`discovery::hear`] for a browse that settles: folds `arrived` into `heard`, one per address
-/// and port, each stamped `now`, and drops every advert not heard since `since`. `true` when
-/// the list changed.
-fn hear_settled(
-    heard: &mut Vec<(DiscoveredHost, Instant)>,
-    arrived: Vec<DiscoveredHost>,
-    now: Instant,
-    since: Instant,
-) -> bool {
-    let changed = !arrived.is_empty();
-    for host in arrived {
-        heard.retain(|(d, _)| (d.addr.as_str(), d.port) != (host.addr.as_str(), host.port));
-        heard.push((host, now));
-    }
-    let before = heard.len();
-    heard.retain(|(_, at)| *at >= since);
-    changed | (heard.len() != before)
 }
 
 /// The Licences screen's text: the client's deflated notices, inflated.

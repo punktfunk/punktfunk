@@ -40,8 +40,20 @@ impl Browse for Scripted {
     fn poll(&mut self) -> Vec<DiscoveredHost> {
         std::mem::take(&mut self.0.borrow_mut().adverts)
     }
-    fn settled(&self) -> Option<Instant> {
-        self.0.borrow().settled
+    /// The crate's rule, and once a round has settled, an advert it did not hear is gone.
+    fn hear(
+        &self,
+        heard: &mut Vec<(DiscoveredHost, Instant)>,
+        arrived: Vec<DiscoveredHost>,
+        now: Instant,
+    ) -> bool {
+        let changed = crate::services::discovery::hear(heard, arrived, now);
+        let Some(since) = self.0.borrow().settled else {
+            return changed;
+        };
+        let before = heard.len();
+        heard.retain(|(_, at)| *at >= since);
+        changed | (heard.len() != before)
     }
     fn rescan(&mut self) {
         self.0.borrow_mut().rescans += 1;
@@ -607,8 +619,8 @@ fn the_host_connected_last_leads_the_recent_order() {
 }
 
 /// The crate's browse asks again every 16 s at most, so an advert not heard for three of those
-/// leaves the carousel: a host that went to sleep reads offline. A browse that settles drops
-/// every advert its settled round has not heard, whatever its age.
+/// leaves the carousel: a host that went to sleep reads offline. A browse with a rule of its own
+/// decides instead.
 #[test]
 fn an_advert_not_heard_again_leaves_the_carousel() {
     let mut run = Run::new(hosts(vec![paired("Desk", "100.64.0.7", PIN)]));
