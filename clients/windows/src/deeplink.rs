@@ -370,11 +370,11 @@ fn desktop_dir() -> Result<std::path::PathBuf, String> {
     // CoTaskMem allocation, copied out before it is freed exactly once.
     unsafe {
         let p = SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, None)
-            .map_err(|e| format!("Desktop folder: {e}"))?;
+            .map_err(|e| format!("desktop folder: {e}"))?;
         let path = p.to_string();
         CoTaskMemFree(p.0.cast());
         path.map(std::path::PathBuf::from)
-            .map_err(|e| format!("Desktop folder: {e}"))
+            .map_err(|e| format!("desktop folder: {e}"))
     }
 }
 
