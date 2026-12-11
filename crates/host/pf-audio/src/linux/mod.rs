@@ -440,8 +440,10 @@ fn spa_position_names(channels: u32) -> String {
 ///
 /// * `factory.name` + no `object.linger`: pipewire-pulse `module-null-sink`;
 ///   lifetime is this connection — a crash leaves no ghost sink.
-/// * `audio.rate`/`channels`/`position`: session format, making
-///   [`probe_capture_rate`]'s `Declared` honest.
+/// * `audio.rate`/`channels`/`position`: session format.
+/// * **`node.force-rate` = `audio.rate`**: the group's clock runs at the session rate, making
+///   [`probe_capture_rate`]'s `Declared` honest. Unforced it runs at 48 kHz (stock
+///   `allowed-rates`) or an app's rate, and the quantum below, in clock frames, stretches.
 /// * **`node.force-quantum`, not `node.latency`**: a driver's quantum is the
 ///   smallest follower `node.latency`, then rounded down to a power of two.
 ///   A 240-frame (5 ms) ask is served as 128 on stock Linux. This key skips
@@ -464,6 +466,7 @@ fn null_sink_props(name: &str, channels: u32, rate_hz: u32) -> Vec<(&'static str
         ("audio.position", spa_position_names(channels)),
         ("priority.session", "50".to_string()),
         ("session.suspend-timeout-seconds", "0".to_string()),
+        ("node.force-rate", rate_hz.to_string()),
         (
             "node.force-quantum",
             capture_quantum_frames(rate_hz).to_string(),
@@ -1546,6 +1549,7 @@ mod tests {
         );
         assert_eq!(get("audio.channels"), Some("6"));
         assert_eq!(get("audio.rate"), Some("48000"));
+        assert_eq!(get("node.force-rate"), Some("48000"));
         assert_eq!(get("audio.position"), Some("[ FL FR FC LFE RL RR ]"));
         // The 5 ms ask, in the one form PipeWire will not round down to 128.
         assert_eq!(get("node.force-quantum"), Some("240"));
@@ -1555,7 +1559,7 @@ mod tests {
         // priority would clock other people's driver-less groups.
         assert_eq!(get("object.linger"), None);
         assert_eq!(get("priority.driver"), None);
-        // Quantum is a latency, so it scales with the rate (5 ms either way).
+        // The clock runs at the session rate and the quantum scales with it: 5 ms either way.
         let hi = null_sink_props("punktfunk-speaker-42-1", 2, 96_000);
         let hi_get = |k: &str| {
             hi.iter()
@@ -1563,6 +1567,7 @@ mod tests {
                 .map(|(_, v)| v.as_str())
         };
         assert_eq!(hi_get("audio.rate"), Some("96000"));
+        assert_eq!(hi_get("node.force-rate"), Some("96000"));
         assert_eq!(hi_get("node.force-quantum"), Some("480"));
     }
 
