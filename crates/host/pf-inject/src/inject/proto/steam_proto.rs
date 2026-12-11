@@ -250,9 +250,10 @@ impl SteamState {
         s
     }
 
-    /// Fold a Deck button/stick frame over `prev`. Trackpads, motion and pad clicks arrive on
-    /// the rich plane and survive it. Clicks are their own fields, not `buttons`: the serializer
-    /// ORs them with the frame's `RPAD_CLICK`, so keeping them cannot strand wire BTN_TOUCHPAD.
+    /// Fold a Deck button/stick frame over `prev`. Trackpads with their pressure, motion and pad
+    /// clicks arrive on the rich plane and survive it. Clicks are their own fields, not `buttons`:
+    /// the serializer ORs them with the frame's `RPAD_CLICK`, so keeping them cannot strand wire
+    /// BTN_TOUCHPAD.
     pub fn merge_frame(prev: &SteamState, f: &GamepadFrame) -> SteamState {
         let mut s = SteamState::from_gamepad(
             f.buttons,
@@ -267,6 +268,8 @@ impl SteamState {
         s.rpad_y = prev.rpad_y;
         s.lpad_x = prev.lpad_x;
         s.lpad_y = prev.lpad_y;
+        s.lpad_pressure = prev.lpad_pressure;
+        s.rpad_pressure = prev.rpad_pressure;
         s.gyro = prev.gyro;
         s.accel = prev.accel;
         s.buttons |= prev.buttons & (btn::RPAD_TOUCH | btn::LPAD_TOUCH);
@@ -279,6 +282,7 @@ impl SteamState {
     /// analogue); left pad is [`RichInput::TouchpadEx`]. Wire Y is screen
     /// convention (+down); Deck raw is stick convention (+up, centre origin)
     /// so Y is negated here. Leaving it through inverts both trackpads.
+    /// Pressure is the pad's raw force reading: Steam makes a Deck pad click from it.
     pub fn apply_rich(&mut self, rich: RichInput) {
         /// Screen +down → Deck +up. Saturating: `-32768` has no i16 negation.
         fn flip_y(y: i16) -> i16 {
@@ -303,6 +307,7 @@ impl SteamState {
                 click,
                 x,
                 y,
+                pressure,
                 ..
             } => {
                 // surface 1 = left pad; 0 (single) and 2 = right. Y flipped to +up.
@@ -312,11 +317,13 @@ impl SteamState {
                     self.lpad_click = click;
                     self.lpad_x = x;
                     self.lpad_y = flip_y(y);
+                    self.lpad_pressure = pressure;
                 } else {
                     self.press(btn::RPAD_TOUCH, touch);
                     self.rpad_click = click;
                     self.rpad_x = x;
                     self.rpad_y = flip_y(y);
+                    self.rpad_pressure = pressure;
                 }
             }
             // A raw report is never typed state: [`ScState`] mirrors it, the Deck has none.
@@ -1030,6 +1037,29 @@ mod tests {
         serialize_deck_state(&mut r, &merged, 0);
         let serialized = u64::from_le_bytes(r[8..16].try_into().unwrap());
         assert_ne!(serialized & btn::LPAD_CLICK, 0);
+    }
+
+    /// A Deck pad's raw force reaches report bytes 56..60 and survives a button frame. Steam
+    /// clicks the pad from it.
+    #[test]
+    fn pad_pressure_survives_a_button_frame() {
+        let mut held = SteamState::neutral();
+        for (surface, pressure) in [(1, 3000), (2, 12000)] {
+            held.apply_rich(RichInput::TouchpadEx {
+                pad: 0,
+                surface,
+                finger: 0,
+                touch: true,
+                click: false,
+                x: 0,
+                y: 0,
+                pressure,
+            });
+        }
+        let st = SteamState::merge_frame(&held, &GamepadFrame::default());
+        let r = DeckEncoder::default().encode(&st);
+        assert_eq!(&r[56..58], &3000u16.to_le_bytes());
+        assert_eq!(&r[58..60], &12000u16.to_le_bytes());
     }
 
     /// The SC's low button bits are the Deck's: each shared wire button lands on the same bit
