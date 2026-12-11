@@ -139,8 +139,8 @@ pub(crate) struct ClientShared {
     pub(crate) access_deadline_unix: AtomicU64,
     /// Mid-session [`crate::reject::RejectReason`] close code; `0` = none.
     pub(crate) end_reject_code: AtomicU32,
-    /// The host's own sentence for that close. Set once, only with non-empty text.
-    pub(crate) end_reject_said: std::sync::OnceLock<String>,
+    /// What the host said with that close. Set once, only when it said something.
+    pub(crate) end_reject_said: std::sync::OnceLock<crate::quic::Refused>,
     /// A frame reached the embedder: the host got as far as streaming.
     pub(crate) streamed: AtomicBool,
     /// AU memory the embedder installed and the pump has not yet handed its session
@@ -358,23 +358,56 @@ pub(crate) struct WorkerArgs {
     pub(crate) ready_tx: std::sync::mpsc::Sender<Result<Negotiated>>,
 }
 
-/// The host's stated rejection and the sentence it sent with it, if the connection
-/// closed with a typed application code. `None` for local errors, bare/legacy closes
-/// (including our own `LocallyClosed`), and transport failures — those keep their
-/// original error.
+/// The host's stated rejection and what it said with it, if the connection closed with a
+/// typed application code. `None` for local errors, bare/legacy closes (including our own
+/// `LocallyClosed`), and transport failures — those keep their original error.
 ///
-/// The sentence is empty whenever the host had no wording of its own; the caller
-/// falls back to ours. See [`sanitize_reason`] for why it is not taken as sent.
-pub(crate) fn reject_from_close(
+/// The sentence is empty whenever the host had no wording of its own; the caller falls back
+/// to ours. See [`sanitize_reason`] for why it is not taken as sent. The message id and its
+/// values come from the host's [`refusal_frame`], when it sent one for this code.
+pub(crate) async fn reject_from_close(
     conn: &quinn::Connection,
-) -> Option<(crate::reject::RejectReason, String)> {
-    match conn.close_reason()? {
-        quinn::ConnectionError::ApplicationClosed(ac) => u32::try_from(u64::from(ac.error_code))
-            .ok()
-            .and_then(crate::reject::RejectReason::from_close_code)
-            .map(|r| (r, said_beyond(r, sanitize_reason(&ac.reason)))),
-        _ => None,
-    }
+) -> Option<(crate::reject::RejectReason, crate::quic::Refused)> {
+    let quinn::ConnectionError::ApplicationClosed(ac) = conn.close_reason()? else {
+        return None;
+    };
+    let code = u32::try_from(u64::from(ac.error_code)).ok()?;
+    let r = crate::reject::RejectReason::from_close_code(code)?;
+    let said = crate::quic::Refused {
+        code,
+        reason: said_beyond(r, sanitize_reason(&ac.reason)),
+        ..Default::default()
+    };
+    let Some(frame) = refusal_frame(conn).await.filter(|f| f.code == code) else {
+        return Some((r, said));
+    };
+    let params: Vec<(&str, &str)> = frame
+        .reason_params
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    Some((r, said.worded(&frame.reason_id, &params)))
+}
+
+/// The `Refused` frame a host sent on its own [`STREAM_REFUSAL`] stream before it closed,
+/// when the stream is already here. Read after the close, in one poll: an older host sends
+/// none, and nothing waits for it.
+///
+/// [`STREAM_REFUSAL`]: crate::quic::v2::registry::STREAM_REFUSAL
+async fn refusal_frame(conn: &quinn::Connection) -> Option<crate::quic::Refused> {
+    use crate::quic::v2::{io, msg, registry};
+    let read = async {
+        let mut uni = conn.accept_uni().await.ok()?;
+        if io::read_stream_type(&mut uni).await.ok()? != registry::STREAM_REFUSAL {
+            return None;
+        }
+        let (ty, body) = io::read_one_frame(&mut uni).await.ok()?;
+        msg::decode::<crate::quic::Refused>(ty, &body).ok()
+    };
+    tokio::time::timeout(std::time::Duration::ZERO, read)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// `said` without the stock sentence of `reason`'s code, which the host sends for a plain
@@ -406,8 +439,70 @@ pub(crate) fn sanitize_reason(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod reason_tests {
-    use super::{said_beyond, sanitize_reason};
+    use super::{reject_from_close, said_beyond, sanitize_reason};
+    use crate::quic::Refused;
     use crate::reject::RejectReason;
+
+    const MISSING: &str = "The host is set to stream the monitor DP-9, which isn't connected.";
+
+    /// Refuses one connect with `SetupFailed` and [`MISSING`], first sending `frame` on a
+    /// refusal stream as a host does; what the client reads after the close.
+    async fn refused_with(frame: Option<Refused>) -> Option<(RejectReason, Refused)> {
+        use crate::quic::v2::{io, msg::V2Message, registry};
+        let (_s, _c, host, client) = crate::quic::test_util::connect_pair().await;
+        if let Some(frame) = frame {
+            let mut uni = host.open_uni().await.unwrap();
+            io::write_stream_type(&mut uni, registry::STREAM_REFUSAL)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut uni, &frame.encode_v2())
+                .await
+                .unwrap();
+            uni.finish().unwrap();
+            let acked = uni.stopped();
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(300), acked).await;
+        }
+        let code = RejectReason::SetupFailed.close_code();
+        host.close(code.into(), MISSING.as_bytes());
+        client.closed().await;
+        reject_from_close(&client).await
+    }
+
+    fn missing(code: u32, monitor: &str) -> Refused {
+        Refused {
+            code,
+            reason: MISSING.into(),
+            ..Default::default()
+        }
+        .worded("close_monitor_missing", &[("monitor", monitor)])
+    }
+
+    #[tokio::test]
+    async fn a_refusal_stream_names_the_message_and_its_values() {
+        let code = RejectReason::SetupFailed.close_code();
+        for _ in 0..10 {
+            let (r, said) = refused_with(Some(missing(code, "DP-9"))).await.unwrap();
+            assert_eq!(r, RejectReason::SetupFailed);
+            assert_eq!(said, missing(code, "DP-9"));
+        }
+        let hostile = refused_with(Some(missing(code, "DP-9\u{1b}[2J"))).await;
+        assert_eq!(hostile.unwrap().1, missing(code, "DP-9[2J"));
+    }
+
+    #[tokio::test]
+    async fn a_close_without_its_frame_is_read_from_the_close() {
+        let code = RejectReason::SetupFailed.close_code();
+        let plain = Refused {
+            code,
+            reason: MISSING.into(),
+            ..Default::default()
+        };
+        let older_host = refused_with(None).await.unwrap();
+        assert_eq!(older_host, (RejectReason::SetupFailed, plain.clone()));
+        let busy = RejectReason::Busy.close_code();
+        let another_code = refused_with(Some(missing(busy, "DP-9"))).await.unwrap();
+        assert_eq!(another_code, (RejectReason::SetupFailed, plain));
+    }
 
     #[test]
     fn a_stock_sentence_is_the_codes_not_the_hosts() {

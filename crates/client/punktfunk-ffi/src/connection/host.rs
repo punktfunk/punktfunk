@@ -363,7 +363,7 @@ pub unsafe extern "C" fn punktfunk_connection_end_reject(
     with_conn!(c => {
         let value = match c.inner.end_reject() {
             Some(reason) => {
-                punktfunk_core::error::PunktfunkError::Rejected(reason, String::new()).status() as i32
+                punktfunk_core::error::PunktfunkError::Rejected(reason, Default::default()).status() as i32
             }
             None => 0,
         };

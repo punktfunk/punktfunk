@@ -1377,7 +1377,7 @@ unsafe fn connect_ex_impl(
             Err(e) => {
                 set_status(e.status());
                 let said = match &e {
-                    punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
+                    punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.reason.clone(),
                     _ => String::new(),
                 };
                 REFUSAL.with(|r| *r.borrow_mut() = said);

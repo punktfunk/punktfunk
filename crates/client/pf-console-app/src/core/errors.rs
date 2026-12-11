@@ -10,7 +10,9 @@ use punktfunk_core::PunktfunkError;
 /// sentence knows more than its reason code, so `trust` lets it win.
 fn connect_message(err: &PunktfunkError) -> String {
     match err {
-        PunktfunkError::Rejected(reason, said) => trust::reject_message(*reason, Some(said)),
+        PunktfunkError::Rejected(reason, said) => {
+            trust::reject_message(*reason, Some(&said.reason))
+        }
         PunktfunkError::Timeout => client::error_host_timeout().into(),
         PunktfunkError::Io(e) => {
             tracing::warn!(error = %e, "host unreachable");
@@ -54,7 +56,7 @@ mod tests {
     #[test]
     fn every_failure_reads_the_language() {
         let errors = [
-            PunktfunkError::Rejected(RejectReason::Busy, String::new()),
+            PunktfunkError::Rejected(RejectReason::Busy, Default::default()),
             PunktfunkError::Timeout,
             PunktfunkError::Io(std::io::ErrorKind::NotFound.into()),
             PunktfunkError::Closed,
@@ -84,16 +86,25 @@ mod tests {
 
     #[test]
     fn a_hosts_own_sentence_wins_over_the_reason_line() {
-        let said = PunktfunkError::Rejected(RejectReason::NoSeat, "Seat 2 is in use.".into());
-        assert_eq!(connect_message(&said), "Seat 2 is in use.");
-        let silent = PunktfunkError::Rejected(RejectReason::NoSeat, " ".into());
+        let rejected = |text: &str| {
+            let said = punktfunk_core::quic::Refused {
+                reason: text.into(),
+                ..Default::default()
+            };
+            PunktfunkError::Rejected(RejectReason::NoSeat, said)
+        };
+        assert_eq!(
+            connect_message(&rejected("Seat 2 is in use.")),
+            "Seat 2 is in use."
+        );
+        let silent = rejected(" ");
         assert_eq!(connect_message(&silent), "All seats are taken.");
     }
 
     #[test]
     fn a_refusal_reads_the_cores_sentence() {
         for &r in RejectReason::ALL {
-            let err = PunktfunkError::Rejected(r, String::new());
+            let err = PunktfunkError::Rejected(r, Default::default());
             assert_eq!(
                 connect_message(&err),
                 trust::connect_reject_message(r),

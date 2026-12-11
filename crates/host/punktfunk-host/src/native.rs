@@ -975,8 +975,8 @@ pub(crate) enum Served {
 }
 
 /// A close reason a person reads: its English, the host message it is (`close_*`,
-/// `reject_*`, `apierr_*`; empty for none), and that message's placeholder values. The
-/// native close carries the English alone; a browser's `Refused` frame carries all three.
+/// `reject_*`, `apierr_*`; empty for none), and that message's placeholder values. The close
+/// carries the English alone; the `Refused` frame before it carries all three.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     pub(crate) text: String,
@@ -999,19 +999,35 @@ impl Said {
         self
     }
 
-    /// The `Refused` frame a browser reads for a close with `code` and these words.
+    /// The `Refused` frame a client reads for a close with `code` and these words, the
+    /// English cut to the wire's bound.
     pub(crate) fn refused(&self, code: u32) -> punktfunk_core::quic::Refused {
         let params: Vec<(&str, &str)> = self
             .params
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
+        let mut cut = self
+            .text
+            .len()
+            .min(punktfunk_core::quic::REFUSED_REASON_MAX);
+        while !self.text.is_char_boundary(cut) {
+            cut -= 1;
+        }
         punktfunk_core::quic::Refused {
             code,
-            reason: self.text.clone(),
+            reason: self.text[..cut].to_string(),
             ..Default::default()
         }
         .worded(&self.id, &params)
+    }
+
+    /// Whether these words name a message other than `code`'s own `reject_*`, which a native
+    /// client words from the code alone.
+    pub(crate) fn says_more(&self, code: u32) -> bool {
+        let own = punktfunk_core::reject::RejectReason::from_close_code(code)
+            .map(|reason| reason.message_id());
+        !self.id.is_empty() && own.as_deref() != Some(self.id.as_str())
     }
 }
 

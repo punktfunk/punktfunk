@@ -797,7 +797,7 @@ fn dial(
             // Host said why it turned us away — show that verbatim: "denied on the
             // host" and "timed out" call for different next steps.
             PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said))
+                crate::trust::reject_message(reason, Some(&said.reason))
             }
             other => {
                 tracing::warn!(error = %other, "connect failed");

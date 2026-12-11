@@ -193,6 +193,9 @@ pub const STREAM_INPUT: u64 = 0x01;
 pub const STREAM_TRANSFER: u64 = 0x02;
 /// Bidirectional, one per request: the management API.
 pub const STREAM_MANAGEMENT: u64 = 0x03;
+/// Host → client, unidirectional, one per refusal: the [`MSG_REFUSED`] frame that words the
+/// close that follows. A client that never accepts it still reads the close.
+pub const STREAM_REFUSAL: u64 = 0x04;
 
 // Datagram kinds: the first varint of every QUIC (and WebTransport) datagram. An unknown kind
 // is dropped and counted.
@@ -301,6 +304,7 @@ mod tests {
         ("STREAM_INPUT", STREAM_INPUT),
         ("STREAM_TRANSFER", STREAM_TRANSFER),
         ("STREAM_MANAGEMENT", STREAM_MANAGEMENT),
+        ("STREAM_REFUSAL", STREAM_REFUSAL),
     ];
 
     const DGRAMS: &[(&str, u64)] = &[

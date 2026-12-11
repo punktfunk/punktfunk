@@ -253,7 +253,7 @@ impl Ceremony<'_> {
                 .map_err(|e| match endpoint::refused_alpn(&e) {
                     true => PunktfunkError::Rejected(
                         crate::reject::RejectReason::WireVersionMismatch,
-                        String::new(),
+                        Default::default(),
                     ),
                     false => PunktfunkError::Io(std::io::Error::other(e.to_string())),
                 })?;
@@ -270,7 +270,7 @@ impl Ceremony<'_> {
                         )
                         .await;
                     }
-                    Err(match reject_from_close(&conn) {
+                    Err(match reject_from_close(&conn).await {
                         Some((r, said)) => PunktfunkError::Rejected(r, said),
                         None => e,
                     })
@@ -388,7 +388,7 @@ impl Knock<'_> {
                     } else if endpoint::refused_alpn(&e) {
                         PunktfunkError::Rejected(
                             crate::reject::RejectReason::WireVersionMismatch,
-                            String::new(),
+                            Default::default(),
                         )
                     } else {
                         PunktfunkError::Io(std::io::Error::other(e.to_string()))
@@ -407,7 +407,7 @@ impl Knock<'_> {
                     if access_granted(&conn) {
                         return Ok(Knocked::Granted);
                     }
-                    Err(match reject_from_close(&conn) {
+                    Err(match reject_from_close(&conn).await {
                         Some((r, said)) => PunktfunkError::Rejected(r, said),
                         None => e,
                     })

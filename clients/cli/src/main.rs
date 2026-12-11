@@ -2747,7 +2747,7 @@ from the config directory for a true factory reset."
             };
             let refused = json(PunktfunkError::Rejected(
                 RejectReason::PairingNotArmed,
-                String::new(),
+                Default::default(),
             ));
             assert_eq!(
                 refused,

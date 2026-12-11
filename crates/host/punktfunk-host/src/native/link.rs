@@ -337,10 +337,16 @@ impl SessionLink {
         self.refuse_said(code, &super::Said::new("", reason)).await;
     }
 
-    /// [`Self::refuse`] with words a browser also reads by their message id.
+    /// [`Self::refuse`] with words a client also reads by their message id, from a `Refused`
+    /// frame sent before the close. A browser always gets one. A native client gets one when
+    /// the words say more than the code ([`super::Said::says_more`]).
     pub(crate) async fn refuse_said(&self, code: u32, said: &super::Said) {
-        if let SessionLink::Web(c, ..) = self {
-            crate::webtransport::refuse(c, said.refused(code)).await;
+        match self {
+            SessionLink::Web(c, ..) => crate::webtransport::refuse(c, said.refused(code)).await,
+            SessionLink::QuicV2(c, _) if said.says_more(code) => {
+                say_refusal(c, &said.refused(code)).await;
+            }
+            SessionLink::QuicV2(..) => {}
         }
         self.close(code, said.text.as_bytes());
     }
@@ -464,6 +470,24 @@ impl SessionLink {
     pub(crate) fn is_web(&self) -> bool {
         matches!(self, SessionLink::Web(..))
     }
+}
+
+/// Sends `refused` on a [`STREAM_REFUSAL`] stream, then waits until the client's transport has
+/// acknowledged it, 300 ms at most: the close that follows carries no retransmit. A client
+/// that never accepts the stream still acknowledges it.
+///
+/// [`STREAM_REFUSAL`]: punktfunk_core::quic::v2::registry::STREAM_REFUSAL
+async fn say_refusal(conn: &quinn::Connection, refused: &punktfunk_core::quic::Refused) {
+    use punktfunk_core::quic::v2::{io, msg::V2Message, registry};
+    let said = async {
+        let mut uni = conn.open_uni().await?;
+        io::write_stream_type(&mut uni, registry::STREAM_REFUSAL).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut uni, &refused.encode_v2()).await?;
+        uni.finish()?;
+        let _ = uni.stopped().await;
+        anyhow::Ok(())
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(300), said).await;
 }
 
 /// What became of one datagram.

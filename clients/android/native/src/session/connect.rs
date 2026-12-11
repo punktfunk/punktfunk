@@ -32,7 +32,7 @@ static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
 fn error_token(e: &punktfunk_core::error::PunktfunkError) -> (&str, &str) {
     use punktfunk_core::error::PunktfunkError as E;
     match e {
-        E::Rejected(r, said) => (r.as_str(), said.as_str()),
+        E::Rejected(r, said) => (r.as_str(), said.reason.as_str()),
         E::Crypto => ("crypto", ""),
         E::Timeout => ("timeout", ""),
         E::Io(_) => ("io", ""),
@@ -1640,7 +1640,11 @@ mod decoder_tests {
     const TRANSPORT_TOKENS: [&str; 4] = ["crypto", "timeout", "io", "error"];
 
     fn rejected(reason: RejectReason, said: &str) -> PunktfunkError {
-        PunktfunkError::Rejected(reason, said.to_string())
+        let said = punktfunk_core::quic::Refused {
+            reason: said.to_string(),
+            ..Default::default()
+        };
+        PunktfunkError::Rejected(reason, said)
     }
 
     #[test]

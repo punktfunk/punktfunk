@@ -49,7 +49,7 @@ pub fn pair_error_message(err: &punktfunk_core::PunktfunkError) -> String {
     use punktfunk_core::PunktfunkError as E;
     match err {
         E::Crypto => pf_l10n::client::pair_wrong_pin().into(),
-        E::Rejected(reason, said) => reject_message(*reason, Some(said)),
+        E::Rejected(reason, said) => reject_message(*reason, Some(&said.reason)),
         E::Timeout => pf_l10n::client::error_host_timeout().into(),
         E::Io(_) => pf_l10n::client::error_host_unreachable().into(),
         other => {
