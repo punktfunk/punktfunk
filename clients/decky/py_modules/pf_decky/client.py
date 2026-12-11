@@ -289,6 +289,19 @@ def _stdout_json(out: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _said(out: str, err: str) -> dict:
+    """What a verb that acts told us, under ``--json``: ``{outcome, reason?}``, the id the panel
+    words and the cause in the CLI's own words. From a client too old for the flag, or a failure
+    before the verb ran, only its last line is left: ``{notice}``."""
+    data = _stdout_json(out)
+    outcome = data.get("outcome")
+    if isinstance(outcome, str):
+        reason = data.get("reason")
+        return {"outcome": outcome, **({"reason": reason} if isinstance(reason, str) else {})}
+    lines = (out.strip() or err.strip()).splitlines()
+    return {"notice": lines[-1] if lines else ""}
+
+
 _REJECT_TOKEN = re.compile(r"[a-z]+(-[a-z]+)*")
 
 
@@ -507,18 +520,17 @@ _ACTION_ID = re.compile(r"[a-z0-9][a-z0-9._:-]{0,63}")
 
 
 async def run_action(ref: str, action_id: str) -> dict:
-    """Run one of the host's actions (``punktfunk actions <host-ref> --run ID``): ``{ok, notice}``,
-    the notice the CLI's sentence either way. A flag-shaped ref or a malformed id is ``{ok:
-    False, error: "unresolved"}`` with no notice, never handed to the CLI."""
+    """Run one of the host's actions (``punktfunk actions <host-ref> --run ID --json``): ``{ok,
+    outcome, reason?}``, the outcome ``sent`` or ``failed``, else ``{ok, notice}`` (see
+    :func:`_said`). A flag-shaped ref or a malformed id is ``{ok: False, error: "unresolved"}``,
+    never handed to the CLI."""
     ref, action_id = str(ref).strip(), str(action_id).strip()
     if not ref or ref.startswith("-") or not _ACTION_ID.fullmatch(action_id):
         return {"ok": False, "error": "unresolved"}
-    rc, out, err = await _run_cli(["actions", ref, "--run", action_id], timeout=20.0)
-    lines = (out.strip() or err.strip()).splitlines()
-    notice = lines[-1] if lines else ""
+    rc, out, err = await _run_cli(["actions", ref, "--run", action_id, "--json"], timeout=20.0)
     if rc == 0:
-        return {"ok": True, "notice": notice}
-    return {"ok": False, "error": _cli_error(rc), "notice": notice}
+        return {"ok": True, **_said(out, err)}
+    return {"ok": False, "error": _cli_error(rc), **_said(out, err)}
 
 
 async def screens(ref: str) -> dict:

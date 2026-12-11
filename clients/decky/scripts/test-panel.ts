@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import type { ScreenRow, UpdateInfo } from "../src/backend.ts";
 import { type HostView, needsPair, splitByAccess } from "../src/hosts/model.ts";
-import { rowMenu, rowStatus, screenPress, sharedNames, streamIsUp } from "../src/panel/model.ts";
+import {
+  actionSaid,
+  endGameSaid,
+  rowMenu,
+  rowStatus,
+  screenPress,
+  sharedNames,
+  streamIsUp,
+} from "../src/panel/model.ts";
 import { checkOutcome, updateBanner } from "../src/update/model.ts";
 
 const host = (o: Partial<HostView>): HostView => ({
@@ -81,6 +89,29 @@ assert.equal(screenPress(screenRow({})), "pick");
 assert.equal(screenPress(screenRow({ checked: true })), "current");
 assert.equal(screenPress(screenRow({ kind: "monitor", pickable: false, in_use_by: "Deck" })), "greyed");
 assert.equal(screenPress(screenRow({ checked: true, pickable: false })), "greyed", "the host decides");
+
+// A host action is worded by the CLI's outcome id; only a client too old to send one has its own
+// sentence shown, and a failure with no cause says it is unavailable.
+assert.equal(actionSaid({ ok: true, outcome: "sent" }), "sent");
+assert.equal(actionSaid({ ok: true, notice: "desk accepted it." }), "sent");
+assert.equal(actionSaid({ ok: false, error: "unreachable", outcome: "failed", reason: "the host refused it (409)" }), "failed");
+assert.equal(actionSaid({ ok: false, error: "unreachable", outcome: "failed" }), "unavailable");
+assert.equal(actionSaid({ ok: false, error: "unreachable", notice: "Sleep failed — 409" }), "sentence");
+assert.equal(actionSaid({ ok: false, error: "client-unavailable" }), "unavailable");
+assert.equal(actionSaid(null), "unavailable");
+
+// An end-game answer: each outcome id has its own words; no outcome falls back to the CLI's
+// sentence, then to what the exit code says.
+for (const outcome of ["ended", "not_running", "unsupported", "expired"] as const) {
+  assert.equal(endGameSaid({ ok: outcome === "ended" || outcome === "not_running", outcome }), outcome);
+}
+assert.equal(endGameSaid({ ok: false, error: "2", outcome: "failed", reason: "the host refused the request (500)" }), "failed");
+assert.equal(endGameSaid({ ok: false, error: "2", outcome: "failed" }), "refused", "a failure with no cause");
+assert.equal(endGameSaid({ ok: false, error: "3", notice: "This device's access to the host has expired." }), "sentence");
+assert.equal(endGameSaid({ ok: true }), "ended");
+assert.equal(endGameSaid({ ok: false, error: "unresolved" }), "unresolved");
+assert.equal(endGameSaid({ ok: false, error: "2" }), "refused");
+assert.equal(endGameSaid(null), "unreachable");
 
 // Streaming is up on either arm: the socket, or our shortcut still waking its host.
 assert.equal(streamIsUp(false, false), false);

@@ -110,20 +110,20 @@ async def stream_running() -> dict:
 async def end_game(ref: str, game_id: str) -> dict:
     """End a title this device launched on the host (``punktfunk end-game <ref> --game ID``).
 
-    ``{ok: True, notice}`` once the game is gone, ended now or already stopped (exit 5). Anything
-    else is ``{ok: False, error: <exit code>, notice}``, the notice being the CLI's own sentence.
-    A ref or id starting with ``-`` is refused as ``{ok: False, error: "unresolved"}``, with no
-    notice, never handed to the CLI as a flag.
+    ``{ok: True, outcome}`` once the game is gone, ended now (``ended``) or already stopped
+    (``not_running``, exit 5). Anything else is ``{ok: False, error: <exit code>, outcome,
+    reason?}``, the outcome ``unsupported``, ``expired`` or ``failed``. A client too old for
+    ``--json`` leaves ``{notice}``, its own sentence, in place of the outcome (see
+    :func:`client._said`). A ref or id starting with ``-`` is refused as ``{ok: False, error:
+    "unresolved"}``, never handed to the CLI as a flag.
     """
     ref, game_id = str(ref).strip(), str(game_id).strip()
     if not ref or ref.startswith("-") or not game_id or game_id.startswith("-"):
         return {"ok": False, "error": "unresolved"}
-    rc, out, err = await client._run_cli(["end-game", ref, "--game", game_id], timeout=20.0)
-    lines = (out.strip() or err.strip()).splitlines()
-    notice = lines[-1] if lines else ""
+    rc, out, err = await client._run_cli(["end-game", ref, "--game", game_id, "--json"], timeout=20.0)
     if rc in (0, 5):
-        return {"ok": True, "notice": notice}
-    return {"ok": False, "error": str(rc), "notice": notice}
+        return {"ok": True, **client._said(out, err)}
+    return {"ok": False, "error": str(rc), **client._said(out, err)}
 
 
 async def host_action(action: str) -> dict:
