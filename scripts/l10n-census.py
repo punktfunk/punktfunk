@@ -2,7 +2,7 @@
 """
 Punktfunk text census: the text a person reads that does not come from l10n/messages yet.
 
-Usage:  python3 scripts/l10n-census.py <repo-root> [--check | --update]
+Usage:  python3 scripts/l10n-census.py <repo-root> [--check | --update] [--surface NAME=DIR ...]
 
 It reads the files git lists (tracked, or untracked and not ignored), so a generated `L10n.swift`
 or `strings.xml` on disk never counts.
@@ -12,6 +12,10 @@ ratchet for a surface that is half moved to messages: a count may fall, never ri
 fails when a surface counts more than scripts/ci/l10n-census/<surface>.txt and prints the
 literals that its .list does not hold. `--update` rewrites both files. With no flag it prints
 the counts. docs/l10n.md says how to move text.
+
+`--surface NAME=DIR` scans DIR of <repo-root> as surface NAME, with its baseline in
+<repo-root>/scripts/ci/l10n-census/. Given, it replaces this repo's own surfaces: a client repo
+runs this script from its pin of Punktfunk against its own tree and its own baseline.
 
 A small tokenizer per language (Rust, Swift, Kotlin, TypeScript) skips comments, test code,
 attributes, and the arguments of log, print, panic, assert and error-context calls. What is
@@ -43,11 +47,14 @@ SURFACES = {
     "hostui": ["packaging/macos/HostUI/Sources"],
     "setup": ["crates/install/punktfunk-setup/src"],
     "setup-win": ["crates/install/punktfunk-setup-win/src"],
+    "session": ["clients/session/src"],
+    "console-app": ["crates/client/pf-console-app/src"],
+    "web": ["web/src", "web/server"],
 }
 BASELINE_DIR = "scripts/ci/l10n-census"
 LANGS = {".rs": "rust", ".swift": "swift", ".kt": "kotlin", ".ts": "ts", ".tsx": "tsx"}
 SKIP_DIRS = {"target", "build", ".build", "node_modules", "tests", "Tests", "test", "androidTest",
-             "__tests__"}
+             "__tests__", "stories"}
 # Never translated and not in the glossary: stores, platforms, other products, fonts.
 EXTRA_NAMES = ["Steam", "Moonlight", "Sunshine", "Apollo", "Decky", "Apple TV", "macOS", "iOS",
                "iPadOS", "tvOS", "Android", "Fire TV", "Windows", "Linux", "GNOME", "KDE Plasma",
@@ -174,8 +181,9 @@ def ts_template(src, i):
             return k + 1, "".join(out)
 
 
-def jsx_tag_ends(toks):
-    """Whether the `>` about to be read closes a JSX tag, judged from the tokens before it."""
+def jsx_tag_start(toks):
+    """The index of the `<` that opens the JSX tag the `>` about to be read closes, judged from
+    the tokens before it; None when that `>` closes no tag."""
     depth = 0
     for k in range(len(toks) - 1, max(-1, len(toks) - 400), -1):
         kind, t, _ = toks[k]
@@ -185,18 +193,19 @@ def jsx_tag_ends(toks):
             depth += 1
         elif t in "([{":
             if depth == 0:
-                return False
+                return None
             depth -= 1
         elif t == ";" and depth == 0:
-            return False
+            return None
         elif t == "<" and depth == 0:
             nxt = toks[k + 1] if k + 1 < len(toks) else None
             if nxt is not None and nxt[0] != "id" and nxt[1] not in "/>":
-                return False
+                return None
             prev = toks[k - 1] if k else None
-            return (prev is None or (prev[0] == "p" and prev[1] not in ")]")
-                    or (prev[0] == "id" and prev[1] == "return"))
-    return False
+            opens = (prev is None or (prev[0] == "p" and prev[1] not in ")]")
+                     or (prev[0] == "id" and prev[1] == "return"))
+            return k if opens else None
+    return None
 
 
 def lex(src, lang, i=0, stop=False):
@@ -207,6 +216,8 @@ def lex(src, lang, i=0, stop=False):
     toks, n, depth = [], len(src), 0
     rust, swift, kotlin = lang == "rust", lang == "swift", lang == "kotlin"
     ts = lang in ("ts", "tsx")
+    # JSX elements open in each bracket: text follows a `>` only where the bracket holds one.
+    elements = [0]
     while True:
         i = SPACE.match(src, i).end()
         if i >= n:
@@ -275,10 +286,13 @@ def lex(src, lang, i=0, stop=False):
             if m:
                 i = m.end()
                 continue
-        if lang == "tsx" and c == ">" and src[i - 1:i] not in ("=", "-") and jsx_tag_ends(toks):
+        start = jsx_tag_start(toks) if lang == "tsx" and c == ">" and src[i - 1:i] not in "=-" else None
+        if start is not None:
+            closing = toks[start + 1][1] == "/" if start + 1 < len(toks) else False
+            elements[-1] = max(0, elements[-1] + (-1 if closing else 0 if toks[-1][1] == "/" else 1))
             toks.append(("p", ">", i))
-            run = JSX_RUN.match(src, i + 1)
-            if re.search(r"[A-Za-z]", run.group()):
+            run = JSX_RUN.match(src, i + 1) if elements[-1] else None
+            if run and re.search(r"[A-Za-z]", run.group()):
                 toks.append(("jsx", run.group().strip(), i + 1))
                 i = run.end()
             else:
@@ -287,6 +301,10 @@ def lex(src, lang, i=0, stop=False):
         m = TOKEN.match(src, i)
         t = m.group()
         kind = "id" if (t[0].isalpha() or t[0] == "_") else "num" if t[0].isdigit() else "p"
+        if kind == "p" and t in "([{":
+            elements.append(0)
+        elif kind == "p" and t in ")]}" and len(elements) > 1:
+            elements.pop()
         if stop and kind == "p":
             if t in "([{":
                 depth += 1
@@ -497,20 +515,27 @@ def surface_files(repo, roots):
                 test_only.update(os.path.join(base, m) for m in CFG_TEST_MOD.findall(f.read()))
     return [p for p in found
             if os.path.basename(p) != "tests.rs" and not p.endswith(("Tests.swift", ".test.ts",
-                                                                      ".test.tsx"))
+                                                                      ".test.tsx", ".harness.ts"))
             and not any(p == t + ".rs" or p.startswith(t + os.sep) for t in test_only)]
 
 
 def glossary_names(repo):
-    with open(os.path.join(repo, "l10n/glossary.json"), encoding="utf-8") as f:
-        return json.load(f).get("never_translate", []) + EXTRA_NAMES
+    """Names that never translate: the glossary of `repo`, else of the checkout this script is
+    in, which is what a client repo scanning its own tree has."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    for root in (repo, here):
+        path = os.path.join(root, "l10n/glossary.json")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                return json.load(f).get("never_translate", []) + EXTRA_NAMES
+    return EXTRA_NAMES
 
 
-def census(repo):
+def census(repo, surfaces=None):
     """{surface: sorted ["path\ttext"]} and {surface: ["path:line: text"]} for printing."""
     names = name_pattern(glossary_names(repo))
     lists, located = {}, {}
-    for surface, roots in SURFACES.items():
+    for surface, roots in (SURFACES if surfaces is None else surfaces).items():
         rows = []
         for p in surface_files(repo, roots):
             rel = os.path.relpath(p, repo).replace(os.sep, "/")
@@ -550,9 +575,19 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="fail when a surface rose")
     mode.add_argument("--update", action="store_true", help="rewrite the baselines")
+    ap.add_argument("--surface", action="append", default=[], metavar="NAME=DIR",
+                    help="scan DIR of repo as surface NAME instead of this repo's own surfaces")
     args = ap.parse_args()
     repo = os.path.abspath(args.repo)
-    lists, located = census(repo)
+    surfaces = None
+    if args.surface:
+        surfaces = {}
+        for spec in args.surface:
+            name, _, root = spec.partition("=")
+            if not (name and root.strip("/")):
+                ap.error(f"--surface wants NAME=DIR, not {spec!r}")
+            surfaces[name] = [root.rstrip("/")]
+    lists, located = census(repo, surfaces)
     if args.update:
         os.makedirs(os.path.join(repo, BASELINE_DIR), exist_ok=True)
         for surface, rows in lists.items():

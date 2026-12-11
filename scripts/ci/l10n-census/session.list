@@ -1,0 +1,2 @@
+clients/session/src/console.rs	Demo Host
+clients/session/src/main.rs	{addr}:{port} isn't paired with this device yet. Pair it to continue.

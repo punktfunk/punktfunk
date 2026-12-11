@@ -6,6 +6,7 @@ Run: python3 scripts/l10n-census-test.py
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -135,6 +136,19 @@ class TypeScript(unittest.TestCase):
                          ["Arm pairing on the host (its console), then enter the PIN."])
 
 
+    def test_text_follows_a_tag_only_inside_an_element(self):
+        src = """
+            const A = () => (<div>{name}</div>);
+            /** Docs that read like a sentence here. */
+            const B: FC<Props> = () => (cond ? (<b>{x}</b>) : (
+              // Nothing to show here, said as a comment.
+              <i>{y}</i>
+            ));
+            const C = () => (<p>Keep these words</p>);
+        """
+        self.assertEqual(texts(src, "tsx"), ["Keep these words"])
+
+
 class Prose(unittest.TestCase):
     def check(self, text):
         return census.is_prose(text, NAMES)
@@ -172,6 +186,41 @@ class Tree(unittest.TestCase):
             put("app/Tests/HomeTests.swift")
             rows = [os.path.relpath(p, repo) for p in census.surface_files(repo, ["app"])]
             self.assertEqual(rows, ["app/Home.swift"])
+
+
+class Surfaces(unittest.TestCase):
+    def repo(self):
+        repo = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(repo, ignore_errors=True))
+        for rel, text in {"app/Home.rs": 'fn f() { label("Connect to host"); }',
+                          "app/stories/Demo.tsx": 'const d = "Demo host name";',
+                          "app/Pad.harness.ts": 'const p = "Fake pad here";'}.items():
+            path = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        return repo
+
+    def run_cli(self, repo, *args):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "l10n-census.py")
+        return subprocess.run([sys.executable, script, repo, *args], capture_output=True, text=True)
+
+    def test_a_tree_without_a_glossary_scans_under_its_own_name(self):
+        lists, _ = census.census(self.repo(), {"mine": ["app"]})
+        self.assertEqual(lists, {"mine": ["app/Home.rs\tConnect to host"]})
+
+    def test_surface_replaces_the_surfaces_and_keeps_its_baseline_in_the_scanned_repo(self):
+        repo = self.repo()
+        mine = os.path.join(repo, census.BASELINE_DIR, "mine")
+        self.assertEqual(self.run_cli(repo, "--surface", "mine=app", "--check").returncode, 1)
+        self.assertEqual(self.run_cli(repo, "--surface", "mine=app", "--update").returncode, 0)
+        with open(mine + ".txt", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "1\n")
+        self.assertEqual(sorted(os.listdir(os.path.dirname(mine))), ["mine.list", "mine.txt"])
+        self.assertEqual(self.run_cli(repo, "--surface", "mine=app", "--check").returncode, 0)
+
+    def test_a_malformed_surface_is_refused(self):
+        self.assertEqual(self.run_cli(self.repo(), "--surface", "mine").returncode, 2)
 
 
 class Ratchet(unittest.TestCase):

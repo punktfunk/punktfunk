@@ -1,0 +1,7 @@
+crates/client/pf-console-app/src/core/perf.rs	(+{} past the window)
+crates/client/pf-console-app/src/platform/fake.rs	Fake console
+crates/client/pf-console-app/src/runtime/menu.rs	Joy-Con (L)
+crates/client/pf-console-app/src/runtime/menu.rs	Joy-Con (R)
+crates/client/pf-console-app/src/runtime/menu.rs	Pro Controller
+crates/client/pf-console-app/src/runtime/stream.rs	{} pictures over {}s
+crates/client/pf-console-app/src/service/logs.rs	{build} — client log bundle {previous}{log}
