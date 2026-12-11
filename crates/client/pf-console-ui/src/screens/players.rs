@@ -226,7 +226,7 @@ impl ScreenView for PlayersScreen {
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         Some(match self.focused(ctx) {
             Target::Pad(i) => format!("{}, {}", ctx.pads[i].name, pad_detail(&ctx.pads[i])),
-            Target::NoPads => pf_l10n::console::console_pad_none_connected_a11y().into(),
+            Target::NoPads => pf_l10n::client::ring_no_controller().into(),
             Target::Others => others_lines(&self.others).0,
             Target::Grants => pf_l10n::console::console_pad_grants_card_a11y().into(),
         })
@@ -818,7 +818,7 @@ mod tests {
         );
         assert_eq!(
             s.announcement(&ctx).as_deref(),
-            Some("No controller connected")
+            Some("No controller is connected")
         );
         assert!(
             s.foot(&ctx).is_some(),

@@ -212,7 +212,6 @@
 	"console_pad_ds_haptics": "Prueba háptica del DualSense",
 	"console_pad_grant": "Conceder",
 	"console_pad_test": "Probar",
-	"console_pad_none_connected_a11y": "Ningún mando conectado",
 	"console_pad_grants_card_a11y": "¿No aparece el mando? Abre la lista de accesos",
 	"console_pad_grants_card_title": "¿No aparece?",
 	"console_pad_grants_card_line": "Algunos necesitan acceso primero",

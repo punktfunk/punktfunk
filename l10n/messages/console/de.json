@@ -218,7 +218,6 @@
 	"console_pad_ds_haptics": "DualSense-Haptiktest",
 	"console_pad_grant": "Erlauben",
 	"console_pad_test": "Testen",
-	"console_pad_none_connected_a11y": "Kein Controller verbunden",
 	"console_pad_grants_card_a11y": "Controller fehlt? Öffnet die Zugriffsliste",
 	"console_pad_grants_card_title": "Nicht dabei?",
 	"console_pad_grants_card_line": "Manche brauchen erst Zugriff",

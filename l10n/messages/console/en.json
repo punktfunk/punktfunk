@@ -218,7 +218,6 @@
 	"console_pad_ds_haptics": "DualSense haptics self-test",
 	"console_pad_grant": "Grant",
 	"console_pad_test": "Test",
-	"console_pad_none_connected_a11y": "No controller connected",
 	"console_pad_grants_card_a11y": "Controller not showing? Opens the access list",
 	"console_pad_grants_card_title": "Not showing?",
 	"console_pad_grants_card_line": "Some need access first",
