@@ -158,9 +158,16 @@ fn pq_offer() -> Option<(&'static str, &'static str)> {
     Some((&pq.0, &pq.1))
 }
 
+/// One thread at a time in this process: where the file system has no locks (Horizon),
+/// [`StoreLock`] holds nothing, and two first calls would each write half a pair.
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn identity_in(dir: &std::path::Path, (cert, key, generate): Pair) -> Result<(String, String)> {
     let (cp, kp) = (dir.join(cert), dir.join(key));
     std::fs::create_dir_all(dir)?;
+    let _making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _lock = StoreLock::take(&kp);
     if let (Some(c), Some(k)) = (read_pem(&cp)?, read_pem(&kp)?) {
         // The client config every connect builds: both PEMs parse, the key is its cert's.
