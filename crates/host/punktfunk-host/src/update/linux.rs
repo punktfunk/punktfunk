@@ -164,7 +164,7 @@ pub(super) fn run_apply_steamos(
     target_version: &str,
     serial: u64,
     stage: &dyn Fn(&'static str),
-) -> Result<(), (&'static str, String)> {
+) -> Result<(), jobs::ApplyFailed> {
     let home = std::env::var("HOME").map_err(|_| ("applying", "no $HOME".to_string()))?;
     let script = std::path::Path::new(&home).join("punktfunk/scripts/steamdeck/update.sh");
     if !script.exists() {
@@ -174,7 +174,8 @@ pub(super) fn run_apply_steamos(
                 "{} not found — is this the Deck on-device install?",
                 script.display()
             ),
-        ));
+        )
+            .into());
     }
     let log = pf_paths::config_dir()
         .join("logs")
@@ -216,17 +217,17 @@ pub(super) fn run_apply_steamos(
         Ok(s) if s.success() => {}
         Ok(s) => {
             let _ = std::fs::remove_file(jobs::intent_path());
-            return Err(("applying", format!("systemd-run exited {s}")));
+            return Err(("applying", format!("systemd-run exited {s}")).into());
         }
         Err(e) => {
             let _ = std::fs::remove_file(jobs::intent_path());
-            return Err(("applying", format!("launch systemd-run: {e}")));
+            return Err(("applying", format!("launch systemd-run: {e}")).into());
         }
     }
     stage("applying");
 
     // The script's last step queues our restart, so the unit ends before this process does.
-    let deadline = Instant::now() + Duration::from_secs(90 * 60);
+    let deadline = Instant::now() + Duration::from_secs(jobs::REBUILD_SECS);
     loop {
         std::thread::sleep(Duration::from_secs(5));
         let state = capture(pf_host_config::session::export_to(
@@ -245,7 +246,8 @@ pub(super) fn run_apply_steamos(
                              ends here; see {}",
                             log.display()
                         ),
-                    ));
+                    )
+                        .into());
                 }
             }
             _ if std::fs::read_to_string(&status).is_ok_and(|s| s.trim() == "0") => {
@@ -255,10 +257,15 @@ pub(super) fn run_apply_steamos(
             // Non-zero, unreadable or missing status: the build failed or the unit was killed.
             _ => {
                 let _ = std::fs::remove_file(jobs::intent_path());
-                return Err((
-                    "applying",
-                    format!("the source rebuild failed — see {}", log.display()),
-                ));
+                return Err(jobs::ApplyFailed {
+                    code: Some("rebuild_failed".into()),
+                    log_path: Some(log.display().to_string()),
+                    ..(
+                        "applying",
+                        format!("the source rebuild failed — see {}", log.display()),
+                    )
+                        .into()
+                });
             }
         }
     }

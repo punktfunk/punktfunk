@@ -19,6 +19,9 @@ use std::path::{Path, PathBuf};
 /// Past this, a restart without the new version is a failed apply — never silent.
 pub(crate) const APPLY_GRACE_SECS: u64 = 10 * 60;
 
+/// How long a Deck rebuild may run. Past this, an intent with no exit status has failed.
+pub(crate) const REBUILD_SECS: u64 = 90 * 60;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct IntentRecord {
     pub from: String,
@@ -28,9 +31,9 @@ pub(crate) struct IntentRecord {
     /// Ties a result to exact installer bytes.
     pub installer_sha256: String,
     pub log_path: String,
-    /// Source rebuild (Steam Deck `update.sh`). Version equality proves nothing —
-    /// the workspace version only moves on bumps. Presence of this intent at boot
-    /// is the success signal: the script restarts the host only after install.
+    /// Source rebuild (Steam Deck `update.sh`). Version equality proves nothing: the workspace
+    /// version only moves on bumps. The exit status the wrapper writes beside `log_path`
+    /// decides it.
     #[serde(default)]
     pub source_build: bool,
 }
@@ -157,26 +160,53 @@ pub(crate) enum Reconciled {
     Failed(ResultRecord),
 }
 
-/// No I/O: current version and wall clock versus the intent.
+/// The exit status a Deck rebuild's wrapper wrote beside its log; `None` while the rebuild
+/// runs, or after it was killed.
+pub(crate) fn rebuild_status(intent: &IntentRecord) -> Option<String> {
+    let status = Path::new(&intent.log_path).with_extension("status");
+    intent
+        .source_build
+        .then(|| std::fs::read_to_string(status).ok())
+        .flatten()
+}
+
+/// No I/O: current version, wall clock and a Deck rebuild's [`rebuild_status`] versus the intent.
 pub(crate) fn reconcile(
     intent: Option<IntentRecord>,
     current_version: &str,
     now_unix: u64,
+    rebuild_status: Option<&str>,
 ) -> Reconciled {
     let Some(intent) = intent else {
         return Reconciled::None;
     };
+    let age = now_unix.saturating_sub(intent.started_unix);
     if intent.source_build {
-        // Presence at boot is success. `to` is the running version; a rebuild may keep it.
-        return Reconciled::Success(ResultRecord {
-            ok: true,
+        let detail = match rebuild_status.map(str::trim) {
+            // `to` is the running version; a rebuild may keep it.
+            Some("0") => {
+                return Reconciled::Success(ResultRecord {
+                    ok: true,
+                    from: intent.from,
+                    to: current_version.to_string(),
+                    finished_unix: now_unix,
+                    log_path: Some(intent.log_path),
+                    ..Default::default()
+                })
+            }
+            None if age < REBUILD_SECS => return Reconciled::StillApplying,
+            Some(code) => format!("the source rebuild exited {code}"),
+            None => "the source rebuild stopped before it finished".to_string(),
+        };
+        return Reconciled::Failed(ResultRecord {
+            ok: false,
             from: intent.from,
-            to: current_version.to_string(),
+            to: intent.to,
             finished_unix: now_unix,
-            stage: None,
-            error: None,
+            stage: Some("applying".into()),
+            error: Some(detail),
             log_path: Some(intent.log_path),
-            staged: false,
+            error_code: Some("rebuild_failed".into()),
             ..Default::default()
         });
     }
@@ -193,7 +223,7 @@ pub(crate) fn reconcile(
             ..Default::default()
         });
     }
-    if now_unix.saturating_sub(intent.started_unix) < APPLY_GRACE_SECS {
+    if age < APPLY_GRACE_SECS {
         return Reconciled::StillApplying;
     }
     Reconciled::Failed(ResultRecord {
@@ -214,9 +244,31 @@ pub(crate) fn reconcile(
     })
 }
 
+/// Whether a stored result still describes this install, now running `current`. A staged
+/// update is over once the box runs anything else; any other result, once neither version runs.
+pub(crate) fn result_still_current(result: &ResultRecord, current: &str) -> bool {
+    result.from == current || (!result.staged && result.to == current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reboot into a staged update, or an update made by hand, retires the stored result.
+    #[test]
+    fn a_result_lasts_while_it_names_the_running_version() {
+        let result = |from: &str, to: &str, staged| ResultRecord {
+            from: from.into(),
+            to: to.into(),
+            staged,
+            ..Default::default()
+        };
+        assert!(result_still_current(&result("1", "2", true), "1"));
+        assert!(!result_still_current(&result("1", "2", true), "2"));
+        assert!(result_still_current(&result("1", "2", false), "2"));
+        assert!(result_still_current(&result("1", "2", false), "1"));
+        assert!(!result_still_current(&result("1", "2", false), "3"));
+    }
 
     /// Every stage the installer leg fails in names a message; the stage itself stays as detail.
     #[test]
@@ -259,7 +311,7 @@ mod tests {
         let mut i = intent(0);
         i.source_build = true;
         // Rebuild without a bump: still success, and `to` is what runs, not the manifest label.
-        match reconcile(Some(i), "0.23.100", 10_000_000) {
+        match reconcile(Some(i), "0.23.100", 10_000_000, Some("0\n")) {
             Reconciled::Success(r) => {
                 assert!(r.ok);
                 assert_eq!(r.to, "0.23.100");
@@ -268,15 +320,32 @@ mod tests {
         }
     }
 
+    /// A host that restarts while its Deck rebuild runs waits for the rebuild's exit status.
+    #[test]
+    fn a_source_build_without_its_status_is_still_running_until_its_window_ends() {
+        let mut i = intent(1000);
+        i.source_build = true;
+        let at = |now, status| reconcile(Some(i.clone()), "0.23.100", now, status);
+        assert_eq!(at(1000 + REBUILD_SECS - 1, None), Reconciled::StillApplying);
+        for (now, status) in [(1000 + REBUILD_SECS, None), (1001, Some("2"))] {
+            match at(now, status) {
+                Reconciled::Failed(r) => {
+                    assert_eq!(r.error_code.as_deref(), Some("rebuild_failed"))
+                }
+                other => panic!("expected failure, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn no_intent_is_none() {
-        assert_eq!(reconcile(None, "0.23.100", 1000), Reconciled::None);
+        assert_eq!(reconcile(None, "0.23.100", 1000, None), Reconciled::None);
     }
 
     #[test]
     fn target_version_is_success_regardless_of_age() {
         for now in [1, 10_000_000] {
-            match reconcile(Some(intent(0)), "0.23.200", now) {
+            match reconcile(Some(intent(0)), "0.23.200", now, None) {
                 Reconciled::Success(r) => {
                     assert!(r.ok);
                     assert_eq!(r.to, "0.23.200");
@@ -290,14 +359,24 @@ mod tests {
     #[test]
     fn fresh_intent_old_version_is_still_applying() {
         assert_eq!(
-            reconcile(Some(intent(1000)), "0.23.100", 1000 + APPLY_GRACE_SECS - 1),
+            reconcile(
+                Some(intent(1000)),
+                "0.23.100",
+                1000 + APPLY_GRACE_SECS - 1,
+                None
+            ),
             Reconciled::StillApplying
         );
     }
 
     #[test]
     fn stale_intent_old_version_is_failure_with_log() {
-        match reconcile(Some(intent(1000)), "0.23.100", 1000 + APPLY_GRACE_SECS) {
+        match reconcile(
+            Some(intent(1000)),
+            "0.23.100",
+            1000 + APPLY_GRACE_SECS,
+            None,
+        ) {
             Reconciled::Failed(r) => {
                 assert!(!r.ok);
                 assert_eq!(r.stage.as_deref(), Some("restarting"));

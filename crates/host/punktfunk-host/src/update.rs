@@ -484,11 +484,7 @@ pub(crate) fn start_apply(force: bool, session_active: bool) -> Result<(), Apply
         // Fresh intent + old version is still an apply in flight. Reconcile
         // owns it; do not start a second job under it.
         if matches!(
-            jobs::reconcile(
-                jobs::read_intent(&jobs::intent_path()),
-                crate::version::get(),
-                crate::clock::unix_secs_u64()
-            ),
+            reconcile_now(jobs::read_intent(&jobs::intent_path())),
             jobs::Reconciled::StillApplying
         ) {
             return Err(ApplyError::JobRunning);
@@ -556,7 +552,6 @@ pub(crate) fn start_apply(force: bool, session_active: bool) -> Result<(), Apply
                     // The script queued our restart; boot reconcile writes the outcome.
                     linux::run_apply_steamos(&target_version, serial, &stage)
                         .map(|()| PostApply::AwaitRestart)
-                        .map_err(jobs::ApplyFailed::from)
                 } else {
                     // Staged / nothing-to-do wrote a durable result; in-place
                     // wrote the intent and queued restart. Either way the
@@ -577,6 +572,7 @@ pub(crate) fn start_apply(force: bool, session_active: bool) -> Result<(), Apply
             }
             Ok(PostApply::Done) => {
                 runtime().lock().unwrap().job = None;
+                await_own_restart();
             }
             Err(failed) => {
                 let record = jobs::ResultRecord {
@@ -609,14 +605,29 @@ enum PostApply {
     Done,
 }
 
-/// Close an intent left by a previous apply. Call once from `mgmt::run`
-/// before the API serves.
+/// [`jobs::reconcile`] now, with this process's version and a Deck rebuild's exit status.
+fn reconcile_now(intent: Option<jobs::IntentRecord>) -> jobs::Reconciled {
+    let status = intent.as_ref().and_then(jobs::rebuild_status);
+    let now = crate::clock::unix_secs_u64();
+    jobs::reconcile(intent, crate::version::get(), now, status.as_deref())
+}
+
+/// Close an intent left by a previous apply, and drop a stored result that no longer names the
+/// running version. Called from `mgmt::run` before the API serves, then again by
+/// [`reconcile_when_due`] while an apply is still in flight.
 pub(crate) fn reconcile_at_boot() {
+    let result = jobs::result_path();
+    if jobs::read_result(&result)
+        .is_some_and(|r| !jobs::result_still_current(&r, crate::version::get()))
+    {
+        let _ = std::fs::remove_file(&result);
+    }
     let path = jobs::intent_path();
-    let intent = jobs::read_intent(&path);
-    match jobs::reconcile(intent, crate::version::get(), crate::clock::unix_secs_u64()) {
-        jobs::Reconciled::None | jobs::Reconciled::StillApplying => {}
+    match reconcile_now(jobs::read_intent(&path)) {
+        jobs::Reconciled::None => {}
+        jobs::Reconciled::StillApplying => reconcile_when_due(),
         jobs::Reconciled::Success(record) => {
+            runtime().lock().unwrap().job = None;
             tracing::info!(from = %record.from, to = %record.to, "host update applied");
             let _ = jobs::write_json_atomic(&jobs::result_path(), &record);
             let _ = std::fs::remove_file(&path);
@@ -626,6 +637,7 @@ pub(crate) fn reconcile_at_boot() {
             });
         }
         jobs::Reconciled::Failed(record) => {
+            runtime().lock().unwrap().job = None;
             tracing::warn!(
                 from = %record.from,
                 to = %record.to,
@@ -636,6 +648,47 @@ pub(crate) fn reconcile_at_boot() {
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+/// Seconds until the intent on disk is due: its grace window, or a Deck rebuild's longer one.
+fn intent_due_in() -> Option<u64> {
+    let intent = jobs::read_intent(&jobs::intent_path())?;
+    let window = if intent.source_build {
+        jobs::REBUILD_SECS
+    } else {
+        jobs::APPLY_GRACE_SECS
+    };
+    Some((intent.started_unix + window).saturating_sub(crate::clock::unix_secs_u64()) + 1)
+}
+
+/// Reconcile again once the intent is due, so a host that came back on its old version shows
+/// the failure without waiting for its next start.
+fn reconcile_when_due() {
+    let Some(wait) = intent_due_in() else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(wait));
+        reconcile_at_boot();
+    });
+}
+
+/// The helper leg installed a new build and queued this process's restart. A process still
+/// alive when the intent is due never restarted: that is recorded, not left to go stale.
+fn await_own_restart() {
+    let Some(wait) = intent_due_in() else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(wait));
+        let path = jobs::intent_path();
+        if let jobs::Reconciled::Failed(record) = reconcile_now(jobs::read_intent(&path)) {
+            tracing::warn!(to = %record.to, "host update installed, but the host never restarted");
+            let record = jobs::ResultRecord {
+                error: Some(format!("the host never restarted onto {}", record.to)),
+                error_code: Some("not_restarted".into()),
+                ..record
+            };
+            let _ = jobs::write_json_atomic(&jobs::result_path(), &record);
+            let _ = std::fs::remove_file(&path);
+        }
+    });
 }
 
 pub(crate) struct Snapshot {
@@ -660,11 +713,7 @@ impl Snapshot {
             return None;
         }
         let intent = jobs::read_intent(&jobs::intent_path())?;
-        match jobs::reconcile(
-            Some(intent.clone()),
-            crate::version::get(),
-            crate::clock::unix_secs_u64(),
-        ) {
+        match reconcile_now(Some(intent.clone())) {
             jobs::Reconciled::StillApplying => Some(intent),
             _ => None,
         }
