@@ -150,6 +150,11 @@ fn is_phrase(key: &str) -> bool {
     key.starts_with("apple_shortcut_") && key.ends_with("_phrase")
 }
 
+/// Whether this generator writes `key` into a system catalog, where no Swift source names it.
+pub fn reads(key: &str) -> bool {
+    is_phrase(key) || USAGE.iter().any(|(k, _)| *k == key)
+}
+
 /// The plain text of a message a system table takes; a plural has no place there.
 fn plain<'a>(row: &Row, c: &'a Compiled) -> Result<&'a [Ix], String> {
     match c {

@@ -108,8 +108,6 @@
 	"browser_ring_mic_unsupported": "Indisponível neste navegador",
 	"browser_ring_menu_hint_tv": "{remote} no controle remoto ou {pad} em um controle",
 	"browser_ring_menu_hint": "{keys} ou {pad} em um controle",
-	"browser_controls_open_menu_pad": "Abrir o menu de ações rápidas (controle)",
-	"browser_controls_release_pad": "Liberar entrada ou segurar para desconectar (controle)",
 	"browser_stats_scale_pct_hint": "Define o tamanho da sobreposição de estatísticas, somado ao zoom do navegador.",
 	"browser_resolution_window": "Acompanhar a janela",
 	"browser_custom_size_hint": "Largura × altura em pixels. A alteração vale quando você sai do campo.",

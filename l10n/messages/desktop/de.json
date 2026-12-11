@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "Warten, bis „{host}“ online ist…",
 	"desktop_dial_waking_unnamed": "Der Host wird geweckt…",
 	"desktop_hosts_added_click": "{host} hinzugefügt. Klicke darauf, um zu verbinden.",
-	"desktop_hosts_preset_hint": "Diese Einstellungen gelten, wenn du auf diesen Host klickst. Andere nutzt du einmalig über „Verbinden mit“ im Menü der Karte.",
 	"desktop_hosts_save_failed": "Der Host konnte nicht gespeichert werden – {reason}",
 	"desktop_link_unpaired_host": "{host} ist noch nicht mit diesem Gerät gekoppelt. Kopple ihn, um fortzufahren.",
 	"desktop_pair_arm_title": "PIN vom Host holen",
@@ -48,12 +47,6 @@
 	"desktop_hostcard_no_presets": "Noch keine Voreinstellungen",
 	"desktop_hostcard_no_presets_hint": "Leg in den Einstellungen eine an, um mit anderen Einstellungen zu verbinden.",
 	"desktop_hostcard_connect_with_hint": "Diese Einstellungen gelten, wenn du auf die Karte dieses Hosts klickst.",
-	"desktop_hostcard_badge_pin": "PIN",
-	"desktop_hostcard_badge_open": "Offen",
-	"desktop_hostcard_badge_trusted": "Vertraut",
-	"desktop_hostcard_pin_tiles": "Karten anheften",
-	"desktop_hostcard_pin_tile": "Karte anheften: {preset}",
-	"desktop_hostcard_unpin_tile": "Karte lösen: {preset}",
 	"desktop_speedtest_title_host": "Netzwerk-Geschwindigkeitstest · {host}",
 	"desktop_speedtest_measuring_short": "Wird gemessen…",
 	"desktop_speedtest_burst_body": "{host} schickt gerade kurz Testdaten an dieses Gerät.",
@@ -203,6 +196,5 @@
 	"desktop_disconnecting": "Wird getrennt…",
 	"desktop_notice_amd_hdr_driver": "Dieser AMD-Grafiktreiber ({version}) kann HDR als grünes Bild zeigen. Aktualisiere ihn auf AMD Software 25.9.1 oder neuer, oder stelle in den Einstellungen „Video-Decoder“ auf Direct3D 11.",
 	"desktop_hosts_field_mac_hint": "Damit weckst du den Host aus dem Ruhezustand. Wird automatisch erkannt, solange der Host an ist. Trenne mehrere durch Kommas.",
-	"desktop_hosts_preset": "Voreinstellung",
 	"desktop_shortcut_description": "Von {label} streamen"
 }

@@ -126,8 +126,6 @@
 	"browser_ring_mic_unsupported": "Not in this browser",
 	"browser_ring_menu_hint_tv": "{remote} on the remote, or {pad} on a controller",
 	"browser_ring_menu_hint": "{keys}, or {pad} on a controller",
-	"browser_controls_open_menu_pad": "Open the quick actions menu (controller)",
-	"browser_controls_release_pad": "Release input, or hold to disconnect (controller)",
 	"browser_stats_scale_pct_hint": "Sizes the statistics overlay, on top of the browser's zoom.",
 	"browser_resolution_window": "Follow the window",
 	"browser_custom_size_hint": "Width × height in pixels. A change applies when you leave the field.",

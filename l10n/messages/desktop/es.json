@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "Esperando a que «{host}» esté en línea…",
 	"desktop_dial_waking_unnamed": "Activando el host…",
 	"desktop_hosts_added_click": "Se ha añadido {host}. Haz clic en él para conectar.",
-	"desktop_hosts_preset_hint": "Los ajustes que se usan al hacer clic en este host. Para usar otros solo una vez, elige «Conectar con» en el menú de la tarjeta.",
 	"desktop_hosts_save_failed": "No se pudo guardar el host — {reason}",
 	"desktop_link_unpaired_host": "{host} aún no está emparejado con este dispositivo. Emparéjalo para continuar.",
 	"desktop_pair_arm_title": "Obtén un PIN del host",
@@ -48,12 +47,6 @@
 	"desktop_hostcard_no_presets": "Aún no hay preajustes",
 	"desktop_hostcard_no_presets_hint": "Crea uno en Ajustes para conectar con otros ajustes.",
 	"desktop_hostcard_connect_with_hint": "Los ajustes que se usan al hacer clic en la tarjeta de este host.",
-	"desktop_hostcard_badge_pin": "PIN",
-	"desktop_hostcard_badge_open": "Abierto",
-	"desktop_hostcard_badge_trusted": "De confianza",
-	"desktop_hostcard_pin_tiles": "Fijar tarjetas",
-	"desktop_hostcard_pin_tile": "Fijar tarjeta: {preset}",
-	"desktop_hostcard_unpin_tile": "Dejar de fijar tarjeta: {preset}",
 	"desktop_speedtest_title_host": "Prueba de velocidad de red · {host}",
 	"desktop_speedtest_measuring_short": "Midiendo…",
 	"desktop_speedtest_burst_body": "{host} está enviando una breve ráfaga de datos de prueba a este dispositivo.",
@@ -190,6 +183,5 @@
 	"desktop_disconnecting": "Desconectando…",
 	"desktop_notice_amd_hdr_driver": "Este controlador gráfico de AMD ({version}) puede mostrar el HDR como una imagen verde. Actualízalo a AMD Software 25.9.1 o posterior, o, en Ajustes, pon «Decodificador de vídeo» en Direct3D 11.",
 	"desktop_hosts_field_mac_hint": "Sirve para activar el host suspendido. La dirección se detecta sola con el host encendido. Separa varias con comas.",
-	"desktop_hosts_preset": "Preajuste",
 	"desktop_shortcut_description": "Transmitir desde {label}"
 }

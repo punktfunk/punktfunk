@@ -3,10 +3,10 @@
 //! TypeScript-only parts get the key and placeholder rules, and the length budget when
 //! `budgets.parts` gives them one; Paraglide owns the rest.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-use crate::apple::camel;
+use crate::apple::{self, camel};
 use crate::catalog::{self, Catalog, File, Message, Part};
 use crate::json::{self, Json};
 use crate::plural;
@@ -26,6 +26,8 @@ pub struct Rules {
     debt: Vec<String>,
     /// `parts.apple`: the parts an Apple app reads, where SwiftUI renders Markdown.
     apple: Vec<String>,
+    /// `read_elsewhere`: a key, or a prefix ending in `_`, and the repository that reads it.
+    elsewhere: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -101,6 +103,17 @@ impl Rules {
             .and_then(|p| p.get("apple"))
             .and_then(Json::as_strs)
             .unwrap_or_default();
+        let elsewhere = match v.get("read_elsewhere") {
+            None => Vec::new(),
+            Some(o) => o
+                .as_obj()
+                .and_then(|o| {
+                    o.iter()
+                        .map(|(k, repo)| Some((k.clone(), repo.as_str()?.to_owned())))
+                        .collect()
+                })
+                .ok_or("read_elsewhere maps a key, or a prefix ending in _, to a repository")?,
+        };
         Ok(Rules {
             roles,
             label,
@@ -110,6 +123,7 @@ impl Rules {
             retired,
             debt,
             apple,
+            elsewhere,
         })
     }
 
@@ -378,6 +392,24 @@ fn stale_debt(rules: &Rules, parts: &[Part]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a `read_elsewhere` entry covers `key`: the key itself, or a prefix ending in `_`.
+fn covers(entry: &str, key: &str) -> bool {
+    match entry.strip_suffix('_') {
+        Some(_) => key.starts_with(entry),
+        None => key == entry,
+    }
+}
+
+fn stale_elsewhere(rules: &Rules, parts: &[Part]) -> Vec<String> {
+    let keys = parts.iter().flat_map(|p| &p.source.entries);
+    rules
+        .elsewhere
+        .iter()
+        .filter(|(entry, _)| !keys.clone().any(|e| covers(entry, &e.key)))
+        .map(|(entry, _)| format!("rules.json: read_elsewhere: {entry}: no key has this name"))
+        .collect()
+}
+
 fn glossary(root: &Path) -> Vec<String> {
     let v = match std::fs::read_to_string(root.join("glossary.json")) {
         Ok(text) => json::parse(&text),
@@ -484,63 +516,110 @@ fn missing(cat: &Catalog) -> Vec<String> {
 }
 
 /// File extensions whose text can name a message: Rust `key()`, Kotlin and XML `R.string.key`
-/// or `@string/key`, Swift `L10n.camelKey`, TypeScript `m.key(`.
-const SOURCES: [&str; 9] = ["rs", "kt", "java", "swift", "ts", "tsx", "js", "jsx", "xml"];
+/// or `@string/key`, Swift `L10n.camelKey`, TypeScript `m.key(`, a packaging script's key.
+const SOURCES: [&str; 10] = [
+    "rs", "kt", "java", "swift", "ts", "tsx", "js", "jsx", "xml", "sh",
+];
 
-/// Keys of `source` that no text in `texts` names as a whole word, snake_case or camelCase,
-/// one line each. A key built at run time is listed too; the list is a lead, not a verdict.
-fn unused_in<'a>(parts: &[Part], texts: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::new();
+/// Keys of `parts` that a text in `texts` names as a whole word, snake_case or camelCase.
+fn named<'p>(parts: &'p [Part], texts: &[String]) -> BTreeSet<&'p str> {
     let mut want: BTreeMap<String, &str> = BTreeMap::new();
     for e in parts.iter().flat_map(|p| &p.source.entries) {
         want.insert(e.key.clone(), &e.key);
         want.insert(camel(&e.key), &e.key);
     }
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    for text in texts {
-        for token in text.split(|c| !word(c)) {
-            if let Some(key) = want.get(token) {
-                seen.insert(*key);
-            }
-        }
-    }
+    texts
+        .iter()
+        .flat_map(|t| t.split(|c| !word(c)))
+        .filter_map(|token| want.get(token).copied())
+        .collect()
+}
+
+/// The part whose ids the host builds from a code at run time; its `message_ids` test owns it.
+const HOST: &str = "host";
+
+/// Keys of `parts` that `seen` lacks, no `read_elsewhere` entry covers and the Apple generator
+/// does not read, one line each. The host's part is left to the host.
+fn unused_in(parts: &[Part], seen: &BTreeSet<&str>, elsewhere: &[(String, String)]) -> Vec<String> {
+    let read = |key: &str| {
+        seen.contains(key) || apple::reads(key) || elsewhere.iter().any(|(e, _)| covers(e, key))
+    };
     let mut out = Vec::new();
-    for part in parts {
-        for e in &part.source.entries {
-            if !seen.contains(e.key.as_str()) {
-                out.push(format!("{}: {}", part.source.path, e.key));
-            }
+    for part in parts.iter().filter(|p| p.name != HOST) {
+        for e in part.source.entries.iter().filter(|e| !read(&e.key)) {
+            out.push(format!(
+                "{}: {}: no source file names this key; delete it in every language",
+                part.source.path, e.key
+            ));
         }
     }
     out
 }
 
-/// The messages no tracked source file names (`check --unused`). It reads the repository the
-/// l10n directory sits in, outside `l10n/` itself, as `git ls-files` lists it.
-pub fn unused(root: &Path) -> Result<Vec<String>, String> {
-    let (cat, _) = catalog::load(root, false);
-    let repo = root.parent().ok_or("the l10n directory has no parent")?;
+/// The text of each file `git ls-files` lists in `dir` that can name a message, outside `skip`.
+fn tracked(dir: &Path, skip: Option<&Path>) -> Result<Vec<String>, String> {
     let listed = std::process::Command::new("git")
         .arg("-C")
-        .arg(repo)
+        .arg(dir)
         .args(["ls-files", "-z"])
         .output()
-        .map_err(|e| format!("run git ls-files: {e}"))?;
+        .map_err(|e| format!("run git ls-files in {}: {e}", dir.display()))?;
     if !listed.status.success() {
-        return Err("git ls-files failed".into());
+        return Err(format!("git ls-files in {} failed", dir.display()));
     }
-    let own = root.strip_prefix(repo).unwrap_or(root);
-    let texts: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+    Ok(String::from_utf8_lossy(&listed.stdout)
         .split('\0')
         .map(Path::new)
-        .filter(|p| !p.starts_with(own))
+        .filter(|p| skip.is_none_or(|s| !p.starts_with(s)))
         .filter(|p| {
             let ext = p.extension().and_then(|e| e.to_str());
             ext.is_some_and(|e| SOURCES.contains(&e))
         })
-        .filter_map(|p| std::fs::read_to_string(repo.join(p)).ok())
-        .collect();
-    Ok(unused_in(&cat.parts, texts.iter().map(String::as_str)))
+        .filter_map(|p| std::fs::read_to_string(dir.join(p)).ok())
+        .collect())
+}
+
+/// The messages no tracked source file names. It reads the repository the l10n directory sits
+/// in, outside `l10n/` itself, as `git ls-files` lists it. A key built at run time is listed too:
+/// name it whole where it is built.
+pub fn unused(root: &Path) -> Result<Vec<String>, String> {
+    let (cat, _) = catalog::load(root, true);
+    let repo = root.parent().ok_or("the l10n directory has no parent")?;
+    let texts = tracked(repo, Some(root.strip_prefix(repo).unwrap_or(root)))?;
+    let elsewhere = Rules::from_json(&cat.rules)
+        .map(|r| r.elsewhere)
+        .unwrap_or_default();
+    Ok(unused_in(
+        &cat.parts,
+        &named(&cat.parts, &texts),
+        &elsewhere,
+    ))
+}
+
+/// The keys `read_elsewhere` covers that no tracked file in `dirs` names, one line each
+/// (`check --also`). Run it with the checkouts of the repositories the entries name.
+pub fn also(root: &Path, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let (cat, _) = catalog::load(root, true);
+    let rules = Rules::from_json(&cat.rules)?;
+    let mut texts = Vec::new();
+    for dir in dirs {
+        texts.extend(tracked(dir, None)?);
+    }
+    let seen = named(&cat.parts, &texts);
+    let mut out = Vec::new();
+    for e in cat.parts.iter().flat_map(|p| &p.source.entries) {
+        let Some((_, repo)) = rules.elsewhere.iter().find(|(x, _)| covers(x, &e.key)) else {
+            continue;
+        };
+        if !seen.contains(e.key.as_str()) {
+            out.push(format!(
+                "rules.json: read_elsewhere: {}: no file in the --also folders names it, though {repo} reads it",
+                e.key
+            ));
+        }
+    }
+    Ok(out)
 }
 
 pub struct Report {
@@ -565,6 +644,7 @@ pub fn run(root: &Path) -> Report {
     };
     if let Some(rules) = &rules {
         problems.extend(stale_debt(rules, &cat.parts));
+        problems.extend(stale_elsewhere(rules, &cat.parts));
     }
     for part in &cat.parts {
         for tr in &part.translations {
@@ -756,10 +836,41 @@ mod tests {
             "let t = client::a_rust();",
             "Text(L10n.aSwift)",
             "m.a_part_extra()",
-        ];
+        ]
+        .map(String::from);
+        let seen = named(&parts, &sources);
+        let line = |k: &str| {
+            format!("messages/a/en.json: {k}: no source file names this key; delete it in every language")
+        };
         assert_eq!(
-            unused_in(&parts, sources.into_iter()),
-            ["messages/a/en.json: a_none", "messages/a/en.json: a_part"]
+            unused_in(&parts, &seen, &[]),
+            [line("a_none"), line("a_part")]
+        );
+        let elsewhere = [("a_none".into(), "r".into()), ("a_p_".into(), "r".into())];
+        assert_eq!(unused_in(&parts, &seen, &elsewhere), [line("a_part")]);
+        let host = [part("host", &[("apierr_x", "1")], &[])];
+        assert!(unused_in(&host, &seen, &[]).is_empty());
+        let generated = [part("apple", &[("apple_usage_microphone", "1")], &[])];
+        assert!(unused_in(&generated, &seen, &[]).is_empty());
+    }
+
+    #[test]
+    fn every_key_is_read() {
+        let lines = unused(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert!(lines.is_empty(), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn elsewhere_covers_a_key_or_a_prefix() {
+        assert!(covers("a_x", "a_x"));
+        assert!(!covers("a_x", "a_x_y"));
+        assert!(covers("a_", "a_x_y"));
+        assert!(!covers("a_", "b_a_x"));
+        let mut r = rules();
+        r.elsewhere = vec![("a_x".into(), "r".into()), ("b_".into(), "r".into())];
+        assert_eq!(
+            stale_elsewhere(&r, &[part("a", &[("a_x", "x")], &[])]),
+            ["rules.json: read_elsewhere: b_: no key has this name"]
         );
     }
 
