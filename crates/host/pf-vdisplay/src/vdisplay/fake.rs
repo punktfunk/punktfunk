@@ -45,6 +45,7 @@ pub(crate) enum Call {
     ScaleHeads(Vec<String>),
     TakeTopologyRestore,
     Undo(crate::topology_journal::Undo),
+    SleepHeads(Vec<String>),
     SetFirstInGroup(bool),
     KeptDisplayAlive(u32),
     ResizeKept(Option<String>, Mode),
@@ -440,6 +441,11 @@ impl VirtualDisplay for FakeDisplay {
         if self.answer(|s| s.fail_undo.as_ref() == Some(undo)) {
             anyhow::bail!("scripted to fail");
         }
+        Ok(())
+    }
+
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        self.log(Call::SleepHeads(names.to_vec()));
         Ok(())
     }
 

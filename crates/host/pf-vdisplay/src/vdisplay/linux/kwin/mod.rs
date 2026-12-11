@@ -133,7 +133,8 @@ impl KwinDisplay {
     /// KWin may apply a stored setup for the new monitor set that already has physicals
     /// disabled — so a post-create enumerate can miss them. The snapshot is the only
     /// unpolluted read: `Exclusive` journals it with the plan; other topologies
-    /// [`reenable_stranded`]. `sess` is this create's [`mgmt::watch`].
+    /// [`reenable_stranded`]. `asleep` is the heads powered off before create, which
+    /// `Exclusive` journals as such. `sess` is this create's [`mgmt::watch`].
     fn apply_topology(
         &mut self,
         sess: Option<&mut mgmt::Session>,
@@ -141,6 +142,7 @@ impl KwinDisplay {
         our_prefix: &str,
         dims: (u32, u32),
         pre_enabled: &[(String, String)],
+        asleep: &[String],
     ) {
         use crate::policy::Topology;
         // The session's topology, else this display's device's: both are set before `create`.
@@ -151,7 +153,7 @@ impl KwinDisplay {
         };
         let mut seqs = Vec::new();
         let journal_plan =
-            |plan: &[(String, String)]| seqs.extend(journal_heads(plan, pre_enabled));
+            |plan: &[(String, String)]| seqs.extend(journal_heads(plan, pre_enabled, asleep));
         outputs::topology(sess, name, our_prefix, dims, kind, journal_plan);
         // Extend and Primary promise the physicals stay lit; undo KWin switching them off
         // in reaction to our output appearing.
@@ -214,6 +216,11 @@ impl VirtualDisplay for KwinDisplay {
 
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {
         outputs::list()
+    }
+
+    /// KWin wakes a screen on its own input, whoever powered it off.
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::panel_dpms::kwin_sleep_heads(names)
     }
 
     /// Heads come back at their journaled mode, and leave [`HELD_DARK`] first so the
@@ -356,6 +363,14 @@ impl VirtualDisplay for KwinDisplay {
         // Snapshot enabled physicals before our output exists: create changes the
         // monitor set and KWin may disable them. Later reads can already be polluted.
         let pre_enabled = enabled_physicals();
+        // KWin lights every screen when a new output appears, so the power state is read here.
+        let exclusive = crate::create_topology(self.topology, self.client_fp)
+            == crate::policy::Topology::Exclusive;
+        let asleep = if exclusive {
+            crate::panel_dpms::kwin_dark_heads()
+        } else {
+            Vec::new()
+        };
         // Bound before our output exists: a mode switch's predecessor shares our name,
         // UUID and restored mode, and only this connection tells the two apart.
         let mut mgmt = crate::kwin::mgmt::watch();
@@ -449,7 +464,14 @@ impl VirtualDisplay for KwinDisplay {
         };
         // Before the topology: it places outputs by their scaled size.
         fit_scale(mgmt.as_mut(), &our_prefix, final_dims, self.display_mm);
-        self.apply_topology(mgmt.as_mut(), &name, &our_prefix, final_dims, &pre_enabled);
+        self.apply_topology(
+            mgmt.as_mut(),
+            &name,
+            &our_prefix,
+            final_dims,
+            &pre_enabled,
+            &asleep,
+        );
         let mut out = VirtualOutput::owned(
             node_id,
             Some((final_dims.0, final_dims.1, achieved_hz)),
@@ -581,12 +603,17 @@ fn reenable_later(expected: Vec<(String, String)>, wave: &'static str, abort_if_
 static HELD_DARK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Journal the `exclusive` restore list ([`union_restore`] of `plan` and `pre_enabled`), each
-/// head at the mode KWin puts back, before the disable, and hold those heads dark
-/// ([`HELD_DARK`]). `None` when there is nothing to restore.
-fn journal_heads(plan: &[(String, String)], pre_enabled: &[(String, String)]) -> Option<u64> {
+/// head at the mode KWin puts back and marked if it is one of `asleep`, before the disable,
+/// and hold those heads dark ([`HELD_DARK`]). `None` when there is nothing to restore.
+fn journal_heads(
+    plan: &[(String, String)],
+    pre_enabled: &[(String, String)],
+    asleep: &[String],
+) -> Option<u64> {
     let heads: Vec<Head> = union_restore(plan.to_vec(), pre_enabled)
         .into_iter()
         .map(|(name, mode)| Head {
+            asleep: asleep.contains(&name),
             name,
             mode: (!mode.is_empty()).then_some(mode),
             at: None,

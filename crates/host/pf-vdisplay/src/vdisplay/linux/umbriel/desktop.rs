@@ -211,6 +211,7 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                     .find(|(n, _)| n == name)
                     .map(|(_, m)| m.clone()),
                 at: None,
+                asleep: false,
             })
             .collect();
         pending.push(journal::push("umbriel", Undo::EnableHeads { heads }))

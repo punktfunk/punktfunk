@@ -482,6 +482,11 @@ impl VirtualDisplay for HyprlandDisplay {
         disable_head(name)
     }
 
+    /// DPMS off for heads journaled as asleep: [`input_wakes_dpms`] held when they were.
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        names.iter().try_for_each(|n| sleep_one(n))
+    }
+
     /// A reload put a head at scale 1 before its own watcher re-issued its rule: the rule takes
     /// the recorded scale again, so a later pass does not read 1 as a scale set by hand.
     fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
@@ -920,6 +925,20 @@ pub(crate) fn dpms_one(name: &str, want_on: bool) -> Result<bool> {
     }
 }
 
+/// DPMS off for `name`, dispatched whatever it reads now. A head comes back from a disable
+/// still off, and only the dispatch arms Hyprland's wake on input ([`input_wakes_dpms`]).
+fn sleep_one(name: &str) -> Result<()> {
+    hyprctl_dispatch_both(
+        &["dispatch", "dpms", "off", name],
+        &lua_dpms_expr(name, false),
+    )
+    .with_context(|| format!("dpms dispatch for {name}"))?;
+    match monitor_dpms(name) {
+        Some(false) => Ok(()),
+        now => bail!("hyprland accepted dpms off for {name} but it reads {now:?}"),
+    }
+}
+
 /// Lua-config-manager DPMS expression. Pure so a test pins the shape. `hl.dsp.dpms`
 /// reads only a table (0.55–0.57): any other argument toggles every enabled head.
 fn lua_dpms_expr(name: &str, on: bool) -> String {
@@ -1305,8 +1324,9 @@ fn lua_workspace_focus_expr(ws: &str) -> String {
 
 /// Disable the heads an `exclusive` session darkens ([`crate::monitors::disable_for_exclusive`]),
 /// with the plan journaled onto `pending` before the first goes dark: a planned head that
-/// refused is lit, so its undo is a no-op. `managed` is [`is_managed_output`], so a
-/// concurrent session is never blacked out; `keep_monitors` stays lit.
+/// refused is lit, so its undo is a no-op. A head in DPMS off is journaled as asleep where
+/// input wakes it ([`input_wakes_dpms`]). `managed` is [`is_managed_output`], so a concurrent
+/// session is never blacked out; `keep_monitors` stays lit.
 fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
     let keep = crate::policy::prefs().get().keep_monitors;
     crate::monitors::disable_for_exclusive(
@@ -1319,8 +1339,41 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
             disable_head(name)
         },
         focus_output,
-        |plan| pending.push(journal::push_heads("hyprland", plan)),
+        |plan| {
+            let dark: Vec<bool> = (plan.iter())
+                .map(|name| monitor_dpms(name) == Some(false))
+                .collect();
+            let wakes = dark.contains(&true) && input_wakes_dpms();
+            let heads = (plan.iter().zip(dark))
+                .map(|(name, dark)| Head {
+                    name: name.clone(),
+                    mode: None,
+                    at: None,
+                    asleep: dark && wakes,
+                })
+                .collect();
+            pending.push(journal::push("hyprland", Undo::EnableHeads { heads }))
+        },
     );
+}
+
+/// Does Hyprland wake a blanked monitor on a key press and on pointer motion? Both `misc`
+/// options default to off, and then only a `dpms on` dispatch wakes one.
+fn input_wakes_dpms() -> bool {
+    [
+        "misc:key_press_enables_dpms",
+        "misc:mouse_move_enables_dpms",
+    ]
+    .iter()
+    .all(|option| hyprctl_json(&["getoption", option]).is_ok_and(|reply| option_on(&reply)))
+}
+
+/// Is a `getoption` reply switched on? The value is `int` under hyprlang and `bool` under Lua.
+fn option_on(reply: &serde_json::Value) -> bool {
+    let int = || reply.get("int").and_then(|v| v.as_i64()).map(|v| v != 0);
+    (reply.get("bool").and_then(|v| v.as_bool()))
+        .or_else(int)
+        .unwrap_or(false)
 }
 
 /// The Hyprland `hyprctl` talks to, as its instance signature: what a journal entry records
@@ -1402,8 +1455,9 @@ fn head_is_enabled(name: &str) -> Result<Option<bool>> {
 /// only when one of `heads` is disabled. It answers `ok` for "config parsed": the journal reads
 /// the heads back, and one the operator's own config disables stays dark there.
 ///
-/// Input does not wake a blanked head, so each one still listed with DPMS off goes through
-/// [`dpms_one`]; a lit or unplugged head gets no dispatch.
+/// Each head still listed with DPMS off goes through [`dpms_one`], since a gamescope stream
+/// blanked it and input may not wake it. A lit or unplugged head gets no dispatch, and neither
+/// does one journaled as asleep before the stream.
 fn restore_heads(heads: &[Head]) -> Result<()> {
     for Head { name, .. } in heads {
         if head_is_enabled(name)? == Some(false) {
@@ -1412,8 +1466,8 @@ fn restore_heads(heads: &[Head]) -> Result<()> {
         }
     }
     let mut dark = Vec::new();
-    for Head { name, .. } in heads {
-        if monitor_dpms(name) == Some(false) {
+    for Head { name, asleep, .. } in heads {
+        if !asleep && monitor_dpms(name) == Some(false) {
             if let Err(e) = dpms_one(name, true) {
                 dark.push(format!("{name} ({e:#})"));
             }
@@ -2181,6 +2235,24 @@ mod tests {
         // The `contains` trap: the word is in the DATA, not the event name.
         assert!(!is_config_reload("activewindowv2>>title: configreloaded"));
         assert!(!is_config_reload("workspace>>configreloaded"));
+    }
+
+    #[test]
+    fn a_getoption_reply_is_read_in_both_config_eras() {
+        let on = |json| option_on(&serde_json::from_str(json).unwrap());
+        assert!(on(
+            r#"{"option":"misc:key_press_enables_dpms","int":1,"set":true}"#
+        ));
+        assert!(on(
+            r#"{"option":"misc:key_press_enables_dpms","bool":true,"set":true}"#
+        ));
+        assert!(!on(
+            r#"{"option":"misc:key_press_enables_dpms","int":0,"set":false}"#
+        ));
+        assert!(!on(
+            r#"{"option":"misc:key_press_enables_dpms","bool":false}"#
+        ));
+        assert!(!on(r#"{"error":"no such option"}"#));
     }
 
     /// `hl.dsp.dpms` reads a table and nothing else. Positional strings answer `ok`

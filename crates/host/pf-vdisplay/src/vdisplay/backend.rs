@@ -478,6 +478,12 @@ pub trait VirtualDisplay: Send {
     fn undo(&mut self, undo: &crate::topology_journal::Undo) -> Result<()> {
         anyhow::bail!("no undo in {} for {undo:?}", self.name())
     }
+    /// Power off the heads `names`, which were asleep before the stream and are enabled again.
+    /// Only a backend whose desk wakes on its own input records a head as asleep, so only that
+    /// one is asked. Default: nothing to do.
+    fn sleep_heads(&mut self, _names: &[String]) -> Result<()> {
+        Ok(())
+    }
     /// Every head the compositor lists, disabled ones included: what the journal reads back
     /// after an undo. Default: this backend lists none.
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {

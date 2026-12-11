@@ -271,6 +271,17 @@ pub(crate) fn heads_to_darken(
         .collect()
 }
 
+/// The heads of `asleep` to put back to sleep after a stream: the ones listed and enabled
+/// again. `None` while a managed output is listed: a stream still has the desk, and its
+/// screens stay as they are.
+pub(crate) fn heads_to_sleep(asleep: &[String], listed: &[PhysicalMonitor]) -> Option<Vec<String>> {
+    if listed.iter().any(|m| m.managed) {
+        return None;
+    }
+    let back = |name: &&String| listed.iter().any(|m| m.connector == **name && m.enabled);
+    Some(asleep.iter().filter(back).cloned().collect())
+}
+
 /// How long a head's disable, or the call that undoes it, has to show in the compositor's
 /// listing. A miss is reported, never assumed.
 pub(crate) const DISABLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
@@ -518,6 +529,21 @@ mod tests {
             heads_to_darken(&heads, "PF-1-1", &["hdmi-a-1".into()]),
             ["DP-1"]
         );
+    }
+
+    /// A head asleep before the stream is slept again once it is enabled, and never while a
+    /// managed output is listed.
+    #[test]
+    fn only_a_head_that_is_back_on_a_free_desk_is_put_to_sleep() {
+        let asleep = ["DP-1".to_string(), "DP-3".to_string(), "DP-9".to_string()];
+        let mut off = mon("DP-3");
+        off.enabled = false;
+        let desk = [mon("DP-1"), mon("HDMI-A-1"), off];
+        assert_eq!(heads_to_sleep(&asleep, &desk), Some(vec!["DP-1".into()]));
+        let mut sibling = mon("PF-1-2");
+        sibling.managed = true;
+        assert_eq!(heads_to_sleep(&asleep, &[mon("DP-1"), sibling]), None);
+        assert_eq!(heads_to_sleep(&[], &desk), Some(Vec::new()));
     }
 
     /// Only heads the primitive accepted come back; the whole plan is journaled before the

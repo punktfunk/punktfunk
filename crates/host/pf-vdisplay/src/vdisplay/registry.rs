@@ -1939,13 +1939,17 @@ mod linux {
 
     /// Run an emptied group's journaled undos through a fresh backend of its kind, before its
     /// output drops. No backend to open (the compositor is gone) leaves them in the journal
-    /// for a later reclaim.
+    /// for a later reclaim. Heads that were asleep before the stream go back to sleep once
+    /// that output is gone ([`crate::topology_journal::sleep_later`]).
     fn run_undo(backend: &'static str, seqs: &[u64]) {
         if seqs.is_empty() {
             return;
         }
         match crate::backend_by_id(backend) {
-            Some(mut b) => crate::topology_journal::apply(seqs, &mut *b),
+            Some(mut b) => {
+                let asleep = crate::topology_journal::apply(seqs, &mut *b);
+                crate::topology_journal::sleep_later(backend, asleep);
+            }
             None => tracing::warn!(
                 backend,
                 ?seqs,

@@ -284,6 +284,7 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                     name: name.clone(),
                     mode: s.map(|(_, m, _)| m.clone()),
                     at: s.map(|(.., at)| *at),
+                    asleep: false,
                 }
             })
             .collect();
