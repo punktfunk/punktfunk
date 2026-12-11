@@ -18,7 +18,7 @@ use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
 use pf_client_core::shortcuts::{resolve, Action, Device};
 use pf_console_ui::theme;
 use pf_console_ui::widgets::{KeyMsg, Keyboard};
-use punktfunk_core::client::{NativeClient, PunktfunkEndReason};
+use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
 use punktfunk_core::hud::StatsVerbosity;
 use punktfunk_core::input::{InputEvent, InputKind, PadMouseMode};
 use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
@@ -42,8 +42,6 @@ use crate::session::{Connected, InputSender};
 const INPUT_PERIOD: Duration = Duration::from_millis(4);
 /// Feedback events handled per input tick, so a flood cannot starve the pads.
 const FEEDBACK_BUDGET: usize = 32;
-/// Redials after a lost link, and how long each may take.
-const RECONNECTS: u32 = 3;
 /// Backspace and Return on the host's keyboard.
 const VK_BACK: u32 = 0x08;
 const VK_RETURN: u32 = 0x0D;
@@ -392,7 +390,8 @@ enum Next {
     Redial,
 }
 
-/// Runs one launch until it ends, redialling a lost link.
+/// Runs one launch until it ends. A lost link dials the host again on the shared [`Redial`]
+/// budget; once it is spent the menu says why the stream ended.
 pub(super) fn run(app: &mut App, launch: ConnectOutcome) -> StreamOutcome {
     let ConnectOutcome {
         connected,
@@ -409,45 +408,60 @@ pub(super) fn run(app: &mut App, launch: ConnectOutcome) -> StreamOutcome {
                 .unwrap_or(StreamOutcome::ReturnToMenu(Some(why)));
         }
     };
-    let mut redials = 0;
+    let mut budget = Redial::default();
     loop {
         match stream(app, &connected, &settings, &target) {
             Next::End(outcome) => {
                 super::teardown(connected);
                 return outcome;
             }
-            Next::Redial if redials < RECONNECTS => {
-                redials += 1;
-                super::teardown(connected);
-                tracing::info!("link lost — redial {redials} of {RECONNECTS}");
-                match redial(app, &mut target, &settings) {
-                    Some(c) => connected = c,
-                    None => {
-                        return StreamOutcome::ReturnToMenu(Some(
-                            pf_l10n::client::ended_lost().into(),
-                        ))
-                    }
-                }
-            }
             Next::Redial => {
                 let why = connected.end_message();
                 super::teardown(connected);
-                return StreamOutcome::ReturnToMenu(Some(why));
+                let dialed = redial_until(&mut budget, |wait, tries| {
+                    tracing::info!("link lost — redial {tries} in {} s", wait.as_secs());
+                    redial(app, &mut target, &settings, wait)
+                });
+                let Some(c) = dialed else {
+                    return StreamOutcome::ReturnToMenu(Some(why));
+                };
+                budget.streamed(Instant::now());
+                connected = c;
             }
         }
     }
 }
 
-/// Dials the same target again, drawing a plain frame while it waits. What the dial changed of
-/// the host's ML-DSA-87 pin is saved and dialed from here on, however the dial ended.
+/// Dials until one dial connects or `budget` is spent. `dial` gets the wait the budget handed
+/// out and the count of tries so far, this one included.
+fn redial_until<C>(
+    budget: &mut Redial,
+    mut dial: impl FnMut(Duration, u32) -> Option<C>,
+) -> Option<C> {
+    loop {
+        let wait = budget.next(Instant::now())?;
+        if let Some(connected) = dial(wait, budget.asked()) {
+            return Some(connected);
+        }
+    }
+}
+
+/// Waits `wait`, then dials the same target again, drawing a plain frame meanwhile. What the
+/// dial changed of the host's ML-DSA-87 pin is saved and dialed from here on, however the dial
+/// ended.
 fn redial(
     app: &mut App,
     target: &mut crate::core::model::ConnectTarget,
     settings: &crate::services::store::Settings,
+    wait: Duration,
 ) -> Option<Connected> {
+    app.display.set_stream(false, Fit::Contain);
+    let waited = Instant::now();
+    while waited.elapsed() < wait {
+        let _ = app.display.frame(&mut |_| {});
+    }
     let native = super::menu::native_mode(app);
     let pending = connect::spawn(app, target.clone(), settings.clone(), native).ok()?;
-    app.display.set_stream(false, Fit::Contain);
     while !pending.is_finished() {
         let _ = app.display.frame(&mut |_| {});
     }
@@ -1208,6 +1222,34 @@ fn end_test_run(app: &mut App, ok: bool, detail: &str) -> Option<StreamOutcome> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lost link redials after 0, 1, 2, 4 and 8 s, and a dial that fails asks for the next
+    /// wait instead of ending the stream.
+    #[test]
+    fn a_lost_link_redials_on_the_shared_schedule_until_one_connects() {
+        let mut budget = Redial::default();
+        let mut waits = Vec::new();
+        let never = redial_until(&mut budget, |wait, _| {
+            waits.push(wait.as_secs());
+            None::<()>
+        });
+        assert_eq!(never, None);
+        assert_eq!(waits, [0, 1, 2, 4, 8]);
+
+        let mut budget = Redial::default();
+        let third = redial_until(&mut budget, |_, tries| (tries == 3).then_some(tries));
+        assert_eq!(third, Some(3));
+        let mut waits = Vec::new();
+        redial_until(&mut budget, |wait, _| {
+            waits.push(wait.as_secs());
+            None::<()>
+        });
+        assert_eq!(
+            waits,
+            [4, 8],
+            "a stream that fell again at once goes on with the budget"
+        );
+    }
 
     /// The dial steps the console's own kinds, then the shared order over this client's rows.
     #[test]
