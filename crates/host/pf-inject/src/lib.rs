@@ -999,6 +999,206 @@ mod ei_source_tests {
     }
 }
 
+/// The compositor pin and the desktop name, as the injector reads them.
+#[cfg(all(test, target_os = "linux"))]
+mod pin_tests {
+    use super::*;
+
+    /// The desktop names the sniff and the EIS pick are asked about.
+    const DESKTOPS: &[&str] = &[
+        "KDE",
+        "GNOME",
+        "ubuntu:GNOME",
+        "niri:GNOME",
+        "X-Cinnamon",
+        "X-Cinnamon:GNOME-Flashback",
+        "sway",
+        "scroll",
+        "Hyprland",
+        "niri",
+        "umbriel",
+        "mango",
+        "gamescope",
+        "XFCE",
+        "kde",
+    ];
+
+    /// The backend a pin and a desktop pick; the caller uppercases the desktop.
+    fn backend(pin: Option<&str>, desktop: &str) -> Backend {
+        backend_for_pin_or_desktop(pin, || desktop.to_ascii_uppercase())
+    }
+
+    /// Every spelling the pin ladder answers for: the backend it names, or `None` where the pin
+    /// falls through to the desktop sniff.
+    #[test]
+    fn the_pin_ladder_answers_every_spelling_as_it_does_today() {
+        use Backend::*;
+        let rows: &[(&str, Option<Backend>)] = &[
+            ("kwin", Some(KwinFakeInput)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("kde", None),
+            ("plasma", None),
+            // accident: this reader has no arm for mutter, and its alias, so the desktop decides
+            ("mutter", None),
+            ("gnome", None),
+            ("wlroots", Some(WlrVirtual)),
+            ("sway", Some(WlrVirtual)),
+            // accident: one alias set is decided (the union), until then this reader refuses both
+            ("wlr", None),
+            ("river", None),
+            ("hyprland", Some(WlrVirtual)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("hypr", None),
+            ("niri", Some(WlrVirtual)),
+            ("biri", Some(WlrVirtual)),
+            ("umbriel", Some(WlrLayout)),
+            ("mango", Some(WlrVirtual)),
+            ("mangowm", Some(WlrVirtual)),
+            ("mangowc", Some(WlrVirtual)),
+            ("gamescope", Some(GamescopeEi)),
+            // wanted: these four are wire values; a pin names a backend or nothing
+            ("auto", None),
+            ("detect", None),
+            ("default", None),
+            ("windows", None),
+            ("KWin", Some(KwinFakeInput)),
+            (" kwin ", Some(KwinFakeInput)),
+            ("nope", None),
+        ];
+        for (spelling, want) in rows {
+            for desktop in DESKTOPS {
+                let got = backend(Some(spelling), desktop);
+                match want {
+                    Some(named) => assert_eq!(got, *named, "{spelling:?} on {desktop:?}"),
+                    None => assert_eq!(got, backend(None, desktop), "{spelling:?} on {desktop:?}"),
+                }
+            }
+        }
+    }
+
+    /// The desktop sniff, for a session whose pin names no backend.
+    #[test]
+    fn the_desktop_sniff_answers_every_desktop_name_as_it_does_today() {
+        use Backend::*;
+        let rows: &[(&str, Backend)] = &[
+            ("KDE", KwinFakeInput),
+            ("GNOME", Libei),
+            ("ubuntu:GNOME", Libei),
+            // wanted: niri is read before GNOME, as a niri session may say both
+            ("niri:GNOME", WlrVirtual),
+            ("X-Cinnamon", WlrVirtual),
+            // accident: this sniff has no Cinnamon guard, so a desktop that also says GNOME reads
+            // as GNOME and the other sniff refuses it
+            ("X-Cinnamon:GNOME-Flashback", Libei),
+            ("sway", WlrVirtual),
+            ("scroll", WlrVirtual),
+            ("Hyprland", WlrVirtual),
+            ("niri", WlrVirtual),
+            ("umbriel", WlrLayout),
+            ("mango", WlrVirtual),
+            // accident: detection stores `gamescope` for a Game Mode session and no arm reads it
+            ("gamescope", WlrVirtual),
+            ("XFCE", WlrVirtual),
+            ("kde", KwinFakeInput),
+        ];
+        assert_eq!(rows.len(), DESKTOPS.len());
+        for (desktop, want) in rows {
+            assert_eq!(backend(None, desktop), *want, "{desktop:?}");
+        }
+    }
+
+    /// A pin outranks the desktop, and the desktop is read only when the pin names no backend.
+    #[test]
+    fn a_pin_that_names_a_backend_skips_the_desktop() {
+        let got = backend_for_pin_or_desktop(Some("kwin"), || unreachable!("the pin decided"));
+        assert_eq!(got, Backend::KwinFakeInput);
+    }
+
+    fn eis(pin: Option<&str>, desktop: &str) -> EisCompositor {
+        eis_compositor_for(pin, &desktop.to_ascii_uppercase())
+    }
+
+    /// Every spelling the libei pick answers for, on a desktop that names neither KWin nor Mutter.
+    #[test]
+    fn the_eis_pick_answers_every_pin_spelling_as_it_does_today() {
+        use EisCompositor::*;
+        let rows: &[(&str, EisCompositor)] = &[
+            ("kwin", Kwin),
+            // accident: one alias set is decided (the union), until then this reader takes no
+            // alias, so the rows below that another reader takes answer `Other`
+            ("kde", Other),
+            ("plasma", Other),
+            ("mutter", Mutter),
+            ("gnome", Other),
+            ("wlroots", Other),
+            ("sway", Other),
+            ("wlr", Other),
+            ("river", Other),
+            ("hyprland", Other),
+            ("hypr", Other),
+            ("niri", Other),
+            ("biri", Other),
+            ("umbriel", Other),
+            ("mango", Other),
+            ("mangowm", Other),
+            ("mangowc", Other),
+            ("gamescope", Other),
+            ("auto", Other),
+            ("detect", Other),
+            ("default", Other),
+            ("windows", Other),
+            ("KWin", Kwin),
+            (" kwin ", Kwin),
+            ("nope", Other),
+        ];
+        for (spelling, want) in rows {
+            assert_eq!(eis(Some(spelling), "XFCE"), *want, "{spelling:?}");
+        }
+    }
+
+    /// The desktop half of the libei pick, with no pin.
+    #[test]
+    fn the_eis_pick_answers_every_desktop_name_as_it_does_today() {
+        use EisCompositor::*;
+        let rows: &[(&str, EisCompositor)] = &[
+            ("KDE", Kwin),
+            ("GNOME", Mutter),
+            ("ubuntu:GNOME", Mutter),
+            // accident: this pick has no niri guard, so a niri session that also says GNOME reads
+            // as GNOME and the other sniffs read it as niri
+            ("niri:GNOME", Mutter),
+            ("X-Cinnamon", Other),
+            // accident: this pick has no Cinnamon guard, as the pin ladder's sniff has none
+            ("X-Cinnamon:GNOME-Flashback", Mutter),
+            ("sway", Other),
+            ("scroll", Other),
+            ("Hyprland", Other),
+            ("niri", Other),
+            ("umbriel", Other),
+            ("mango", Other),
+            ("gamescope", Other),
+            ("XFCE", Other),
+            ("kde", Kwin),
+        ];
+        assert_eq!(rows.len(), DESKTOPS.len());
+        for (desktop, want) in rows {
+            assert_eq!(eis(None, desktop), *want, "{desktop:?}");
+        }
+    }
+
+    /// Mutter is checked before KWin, so a desktop or a pin that names Mutter wins.
+    #[test]
+    fn a_mutter_desktop_outranks_a_kwin_pin_in_the_eis_pick() {
+        use EisCompositor::*;
+        // accident: the pin ladder lets a pin outrank the desktop, and here GNOME outranks a
+        // kwin pin
+        assert_eq!(eis(Some("kwin"), "GNOME"), Mutter);
+        assert_eq!(eis(Some("mutter"), "KDE"), Mutter);
+        assert_eq!(eis(Some("kwin"), "KDE"), Kwin);
+        assert_eq!(eis(Some("mutter"), "GNOME"), Mutter);
+    }
+}
+
 /// Which process serves a Windows devnode (`pf_driver_proto::gamepad::ChannelProof`).
 /// Unforgeable; the sealed pad channel duplicates DATA from it instead of a
 /// LocalService-writable mailbox.
