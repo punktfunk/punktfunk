@@ -1,0 +1,141 @@
+{
+  "settings": {
+    "width": 0,
+    "height": 0,
+    "refresh_hz": 0,
+    "bitrate_kbps": 0,
+    "pyrowave_bpp": 1.6,
+    "render_scale": 1.0,
+    "video_fit": "fit",
+    "screens": "this",
+    "gamepad": "auto",
+    "gamepad_forwarding": true,
+    "forward_pad": "",
+    "system_buttons": "auto",
+    "guide_gesture": "auto",
+    "compositor": "auto",
+    "touch_mode": "trackpad",
+    "mouse_mode": "capture",
+    "inhibit_shortcuts": true,
+    "mic_enabled": false,
+    "echo_cancel": true,
+    "audio_channels": 2,
+    "audio_format": "opus",
+    "keep_host_audio": false,
+    "codec": "auto",
+    "decoder": "auto",
+    "adapter": "",
+    "enable_444": false,
+    "hdr_enabled": true,
+    "ten_bit_sdr": false,
+    "present_priority": "latency",
+    "smooth_buffer": 0,
+    "vsync": true,
+    "allow_vrr": true,
+    "show_stats": true,
+    "advanced_stats": false,
+    "hud_placement": "",
+    "stats_scale_pct": 100,
+    "exit_hint": true,
+    "keep_awake": true,
+    "show_advanced": false,
+    "fullscreen_on_stream": true,
+    "ui_palette": "violet",
+    "follow_os_theme": true,
+    "reduce_motion": false,
+    "library_sort": "",
+    "library_view": "",
+    "library_sections": "",
+    "start_in": "",
+    "default_host": "8ad42775-39af-5859-baa8-21cd7fc9a861",
+    "auto_wake": true,
+    "invert_scroll": false,
+    "overlay_actions": "",
+    "shortcuts": "",
+    "speaker_device": "",
+    "mic_device": "",
+    "pad_rumble": true,
+    "pad_haptics": true,
+    "pad_speaker": "pad",
+    "match_window": false,
+    "last_window_w": 0,
+    "last_window_h": 0
+  },
+  "known_hosts": [
+    {
+      "addr": "192.168.1.20",
+      "clipboard_sync": false,
+      "fp_hex": "446c5d77e0454ab1238e59d238219dccbdec7034974da272f50f2e65de82de2a",
+      "id": "530e5c84-9f29-525c-99ff-740369266d65",
+      "last_used": null,
+      "mac": [],
+      "name": "Desk PC",
+      "os": "windows",
+      "paired": true,
+      "port": 47990,
+      "pq_confirmed": true,
+      "pq_pin": "7551220014a1955c4f6907fb43da27573afcb15cf5f93186822840df967ab975",
+      "preset_id": "couch",
+      "profile_id": "couch",
+      "wol_auto": false,
+      "exit_action": "none"
+    },
+    {
+      "addr": "192.168.1.30",
+      "clipboard_sync": false,
+      "fp_hex": "c003841c8ee375eb9b0a2e4cee42fb8f08e04649ef626f04eff70c74b63e00a7",
+      "id": "c875ab3c-39e3-55ed-b560-3402ff35eb6e",
+      "last_used": null,
+      "mac": [],
+      "name": "Laptop",
+      "paired": true,
+      "port": 47990,
+      "wol_auto": false,
+      "exit_action": "none"
+    },
+    {
+      "addr": "100.64.0.2",
+      "clipboard_sync": false,
+      "fp_hex": "446c5d77e0454ab1238e59d238219dccbdec7034974da272f50f2e65de82de2a",
+      "game_presets": {
+        "steam:730": "couch"
+      },
+      "game_profiles": {
+        "steam:730": "couch"
+      },
+      "id": "8ad42775-39af-5859-baa8-21cd7fc9a861",
+      "last_used": null,
+      "mac": [
+        "aa:bb:cc:dd:ee:ff"
+      ],
+      "mgmt_port": 47991,
+      "name": "Desk PC",
+      "os": "windows",
+      "paired": true,
+      "port": 47990,
+      "prev_addrs": [
+        "100.64.0.9"
+      ],
+      "wol_auto": true,
+      "exit_action": "sleep"
+    }
+  ],
+  "selected_host": [
+    "100.64.0.2",
+    47990
+  ],
+  "version": "1.3.1",
+  "profiles": [
+    {
+      "id": "couch",
+      "name": "Couch",
+      "accent": "#7c3aed",
+      "overrides": {
+        "bitrate_kbps": 12000,
+        "codec": "h264",
+        "present_priority": "smooth",
+        "smooth_buffer": 3
+      }
+    }
+  ]
+}

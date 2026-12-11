@@ -29,15 +29,18 @@ fn path() -> PathBuf {
 /// so one bad read never replaces every pairing with defaults.
 static UNREADABLE: AtomicBool = AtomicBool::new(false);
 
-/// Loads the whole persisted document, migrated ([`shared::migrate_mouse_mode`]) and stamped.
+/// Loads the whole persisted document, migrated and stamped. A host saved once per address
+/// folds into one record ([`Persisted::fold_twin_hosts`]), and a TV's document turns to Desktop
+/// mouse mode once ([`shared::migrate_mouse_mode`]); either change is saved with the stamp.
 /// Absent, unreadable and unparseable all answer with defaults: a bad file must not take the
 /// app down.
 pub fn load() -> Persisted {
     let (state, readable) = read(&path());
     UNREADABLE.store(!readable, Ordering::Relaxed);
     let mut state = state.unwrap_or_default();
+    let folded = state.fold_twin_hosts();
     let migrated = shared::migrate_mouse_mode(&mut state);
-    stamp_version(&mut state, migrated);
+    stamp_version(&mut state, folded || migrated);
     // A document written by another client can hold picks this device cannot present.
     state.settings.clamp_to_caps();
     state
