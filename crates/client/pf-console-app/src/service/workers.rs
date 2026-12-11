@@ -96,20 +96,16 @@ impl Service {
         let p256_cert = self.identity.0.clone();
         let console = self.handles.console.clone();
         let picked = self.picked_tx.clone();
-        std::thread::Builder::new()
-            .name("pf-console-screen".into())
-            .spawn(move || {
-                if let Err(why) = screens::put_pick(&addr, mgmt, &p256_cert, &identity, pin, &pick)
-                {
-                    tracing::warn!("console: screen pick {pick:?} refused: {why}");
-                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
-                }
-                // Whatever the answer, the rows may have moved. A miss keeps the old ones up.
-                if let Some(rows) = screens::fetch(&addr, mgmt, &identity, pin) {
-                    let _ = picked.send((fp_hex, rows));
-                }
-            })
-            .ok();
+        spawn("pf-console-screen", move || {
+            if let Err(why) = screens::put_pick(&addr, mgmt, &p256_cert, &identity, pin, &pick) {
+                tracing::warn!("console: screen pick {pick:?} refused: {why}");
+                console.set_notice(pf_l10n::client::hostcard_action_failed(&label, why));
+            }
+            // Whatever the answer, the rows may have moved. A miss keeps the old ones up.
+            if let Some(rows) = screens::fetch(&addr, mgmt, &identity, pin) {
+                let _ = picked.send((fp_hex, rows));
+            }
+        });
     }
 
     /// Answers under `req`: the model drops a list or phase for any fetch but the one the shell
@@ -250,23 +246,20 @@ impl Service {
         let (tx, rx) = std::sync::mpsc::channel();
         self.pair = Some(rx);
         let identity = self.identity.clone();
-        std::thread::Builder::new()
-            .name("pf-console-pair".into())
-            .spawn(move || {
-                let result = ask(&addr, port, &identity);
-                // A failed send just means the ceremony was cancelled and nobody is listening.
-                let _ = tx.send(PairOutcome {
-                    req,
-                    name,
-                    addr,
-                    port,
-                    mgmt_port,
-                    mac,
-                    os,
-                    result,
-                });
-            })
-            .ok();
+        spawn("pf-console-pair", move || {
+            let result = ask(&addr, port, &identity);
+            // A failed send just means the ceremony was cancelled and nobody is listening.
+            let _ = tx.send(PairOutcome {
+                req,
+                name,
+                addr,
+                port,
+                mgmt_port,
+                mac,
+                os,
+                result,
+            });
+        });
     }
 
     pub(super) fn drain_pair(&mut self) {
@@ -333,15 +326,12 @@ impl Service {
     pub(super) fn save_host(&mut self, name: String, addr: String, port: u16) {
         let edit = HostEdit::typed(name, addr, port);
         let tx = self.typed_tx.clone();
-        std::thread::Builder::new()
-            .name("pf-console-typed".into())
-            .spawn(move || {
-                let addr = edit.addr.as_deref().unwrap_or_default();
-                let port = edit.port.unwrap_or_default();
-                let who = NativeClient::probe_identity(addr, port, trust::ADD_PROBE_TIMEOUT);
-                let _ = tx.send((edit, who.map(|fp| trust::hex(&fp))));
-            })
-            .ok();
+        spawn("pf-console-typed", move || {
+            let addr = edit.addr.as_deref().unwrap_or_default();
+            let port = edit.port.unwrap_or_default();
+            let who = NativeClient::probe_identity(addr, port, trust::ADD_PROBE_TIMEOUT);
+            let _ = tx.send((edit, who.map(|fp| trust::hex(&fp))));
+        });
     }
 
     pub(super) fn start_sweep(&mut self) {
@@ -380,44 +370,41 @@ impl Service {
         // One thread for the whole sweep, one host after another: the host count is a
         // handful, and a thread per host would spike a console's few cores for a presence
         // dot. A host's own addresses are asked together (`trust::ask_known`), a few at most.
-        std::thread::Builder::new()
-            .name("pf-console-sweep".into())
-            .spawn(move || {
-                for t in targets {
-                    let advert = |_: &trust::KnownHost| t.advert.clone();
-                    let asked = std::slice::from_ref(&t.host);
-                    let found =
-                        (trust::ask_known(asked, &advert, budget::PROBE).pop()).unwrap_or_default();
-                    let online = found.at.is_some();
-                    let at = found
-                        .at
-                        .as_ref()
-                        .map_or(t.host.addr.as_str(), |(addr, _)| addr);
-                    // Only a paired host that answered has anything to say about power or
-                    // screens, and only that pairing's own access mask decides it.
-                    let asks = online && t.fingerprint.is_some();
-                    let (identity, pin) = store::mgmt_certs(&p256, t.fingerprint, t.pq);
-                    let rights = asks
-                        .then(|| power::probe_rights(at, t.mgmt, identity, pin).ok())
-                        .flatten();
-                    let screens =
-                        (asks && t.screens_due).then(|| screens::fetch(at, t.mgmt, identity, pin));
-                    if tx
-                        .send(Swept {
-                            key: t.key,
-                            online,
-                            rights,
-                            screens,
-                            asked: t.host,
-                            found,
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
+        spawn("pf-console-sweep", move || {
+            for t in targets {
+                let advert = |_: &trust::KnownHost| t.advert.clone();
+                let asked = std::slice::from_ref(&t.host);
+                let found =
+                    (trust::ask_known(asked, &advert, budget::PROBE).pop()).unwrap_or_default();
+                let online = found.at.is_some();
+                let at = found
+                    .at
+                    .as_ref()
+                    .map_or(t.host.addr.as_str(), |(addr, _)| addr);
+                // Only a paired host that answered has anything to say about power or
+                // screens, and only that pairing's own access mask decides it.
+                let asks = online && t.fingerprint.is_some();
+                let (identity, pin) = store::mgmt_certs(&p256, t.fingerprint, t.pq);
+                let rights = asks
+                    .then(|| power::probe_rights(at, t.mgmt, identity, pin).ok())
+                    .flatten();
+                let screens =
+                    (asks && t.screens_due).then(|| screens::fetch(at, t.mgmt, identity, pin));
+                if tx
+                    .send(Swept {
+                        key: t.key,
+                        online,
+                        rights,
+                        screens,
+                        asked: t.host,
+                        found,
+                    })
+                    .is_err()
+                {
+                    return;
                 }
-            })
-            .ok();
+            }
+        });
     }
 
     pub(super) fn drain_sweep(&mut self) {
@@ -519,23 +506,20 @@ impl Service {
         let console = self.handles.console.clone();
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
-        std::thread::Builder::new()
-            .name("pf-console-hostaction".into())
-            .spawn(move || {
-                match power::invoke(&addr, mgmt, &identity, pin, &action_id, budget::REQUEST) {
-                    Ok(()) => {
-                        tracing::info!("console: {host_name} accepted {action_id}");
-                        console.set_notice(pf_l10n::client::hostcard_action_sent_body(
-                            &host_name, &label,
-                        ));
-                    }
-                    Err(e) => {
-                        tracing::warn!("console: {host_name} refused {action_id}: {e}");
-                        console.set_notice(pf_l10n::client::hostcard_action_failed(&label, e));
-                    }
+        spawn("pf-console-hostaction", move || {
+            match power::invoke(&addr, mgmt, &identity, pin, &action_id, budget::REQUEST) {
+                Ok(()) => {
+                    tracing::info!("console: {host_name} accepted {action_id}");
+                    console.set_notice(pf_l10n::client::hostcard_action_sent_body(
+                        &host_name, &label,
+                    ));
                 }
-            })
-            .ok();
+                Err(e) => {
+                    tracing::warn!("console: {host_name} refused {action_id}: {e}");
+                    console.set_notice(pf_l10n::client::hostcard_action_failed(&label, e));
+                }
+            }
+        });
     }
 
     /// Upload this console's log to one host.
@@ -554,13 +538,10 @@ impl Service {
         };
         let build = self.client.build.clone();
         let console = self.handles.console.clone();
-        std::thread::Builder::new()
-            .name("pf-console-sendlogs".into())
-            .spawn(move || {
-                let (Ok(line) | Err(line)) = upload_to_host(&target, &build);
-                console.set_notice(line);
-            })
-            .ok();
+        spawn("pf-console-sendlogs", move || {
+            let (Ok(line) | Err(line)) = upload_to_host(&target, &build);
+            console.set_notice(line);
+        });
     }
 
     /// Measure the path to one host and report phases. Shell has already raised takeover. Only a
@@ -582,36 +563,33 @@ impl Service {
         let held = pin.and_then(|name| self.store.with(|s| s.named(&name).map(|h| h.pq())));
         let kept = self.pq_kept_tx.clone();
         let console = self.handles.console.clone();
-        std::thread::Builder::new()
-            .name("pf-console-speedtest".into())
-            .spawn(move || {
-                // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
-                console.advance_speed(&key, SpeedPhase::Measuring);
-                let pq = held.map_or(Ok(None), |held| {
-                    trust::pq_trust_of(store::pq_identity_or_log(), held)
-                });
-                let client = pq.context("speed test connect").and_then(|pq| {
-                    let timeout = budget::SPEED_TEST;
-                    dial_speed_probe(&addr, port, identity, pin, pq, video_caps, timeout)
-                });
-                let phase = match client {
-                    Ok(client) => {
-                        if let (Some(name), Some(changed)) = (pin, client.pq_pin) {
-                            let _ = kept.send((name, changed));
-                        }
-                        run_speed_probe(&client, |kbps| {
-                            console.advance_speed(&key, SpeedPhase::Progress { kbps });
-                        })
+        spawn("pf-console-speedtest", move || {
+            // `Measuring` raises the takeover; every poll after it feeds the shell's graph.
+            console.advance_speed(&key, SpeedPhase::Measuring);
+            let pq = held.map_or(Ok(None), |held| {
+                trust::pq_trust_of(store::pq_identity_or_log(), held)
+            });
+            let client = pq.context("speed test connect").and_then(|pq| {
+                let timeout = budget::SPEED_TEST;
+                dial_speed_probe(&addr, port, identity, pin, pq, video_caps, timeout)
+            });
+            let phase = match client {
+                Ok(client) => {
+                    if let (Some(name), Some(changed)) = (pin, client.pq_pin) {
+                        let _ = kept.send((name, changed));
                     }
-                    Err(e) => {
-                        tracing::warn!("console: speed test on {host_name} failed: {e:#}");
-                        let start_failed = pf_l10n::client::speedtest_start_failed();
-                        SpeedPhase::Failed(crate::core::errors::friendly(&e, start_failed))
-                    }
-                };
-                console.advance_speed(&key, phase);
-            })
-            .ok();
+                    run_speed_probe(&client, |kbps| {
+                        console.advance_speed(&key, SpeedPhase::Progress { kbps });
+                    })
+                }
+                Err(e) => {
+                    tracing::warn!("console: speed test on {host_name} failed: {e:#}");
+                    let start_failed = pf_l10n::client::speedtest_start_failed();
+                    SpeedPhase::Failed(crate::core::errors::friendly(&e, start_failed))
+                }
+            };
+            console.advance_speed(&key, phase);
+        });
     }
 
     /// The box's profiles for the picker, answered under its pin off the menu thread. The shell
@@ -625,20 +603,17 @@ impl Service {
             return;
         };
         let (identity, pin) = self.mgmt_certs(name);
-        std::thread::Builder::new()
-            .name("pf-console-profiles".into())
-            .spawn(move || {
-                let answer = match profiles::fetch(&addr, mgmt, &identity, pin) {
-                    Ok(Some(listed)) => ProfilesAnswer::Listed(listed),
-                    Ok(None) => ProfilesAnswer::NoProfiles,
-                    Err(e) => {
-                        tracing::info!(%addr, error = ?e, "console: profile list did not load");
-                        ProfilesAnswer::Failed(e.phrase())
-                    }
-                };
-                console.set_profiles(&fp_hex, answer);
-            })
-            .ok();
+        spawn("pf-console-profiles", move || {
+            let answer = match profiles::fetch(&addr, mgmt, &identity, pin) {
+                Ok(Some(listed)) => ProfilesAnswer::Listed(listed),
+                Ok(None) => ProfilesAnswer::NoProfiles,
+                Err(e) => {
+                    tracing::info!(%addr, error = ?e, "console: profile list did not load");
+                    ProfilesAnswer::Failed(e.phrase())
+                }
+            };
+            console.set_profiles(&fp_hex, answer);
+        });
     }
 
     /// A profile's picture for the faces the shell draws: this console's copy, then the host's.
@@ -651,16 +626,13 @@ impl Service {
         let (identity, pin) = self.mgmt_certs(name);
         let dir = crate::services::art::picture_dir(fp_hex);
         let console = self.handles.console.clone();
-        std::thread::Builder::new()
-            .name("pf-console-avatar".into())
-            .spawn(move || {
-                let read = || profiles::fetch_picture(&addr, mgmt, &identity, pin, &url);
-                let show = |bytes| console.set_avatar(&url, bytes);
-                if let Err(e) = profiles::load_picture(&dir, &url, read, show) {
-                    tracing::debug!("console: picture {url}: {e:?}");
-                }
-            })
-            .ok();
+        spawn("pf-console-avatar", move || {
+            let read = || profiles::fetch_picture(&addr, mgmt, &identity, pin, &url);
+            let show = |bytes| console.set_avatar(&url, bytes);
+            if let Err(e) = profiles::load_picture(&dir, &url, read, show) {
+                tracing::debug!("console: picture {url}: {e:?}");
+            }
+        });
     }
 
     /// Start a profile's stopped seat. The shell polls the list until it is up; a seat that does
@@ -671,22 +643,27 @@ impl Service {
         };
         let (identity, pin) = self.mgmt_certs(name);
         let console = self.handles.console.clone();
-        std::thread::Builder::new()
-            .name("pf-console-wakeseat".into())
-            .spawn(move || {
-                if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
-                    tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
-                    // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
-                    // only, so here it is the host's refusal.
-                    let answer = match e {
-                        LibraryError::NotPaired => SeatWake::Refused,
-                        e => SeatWake::Failed(e.phrase()),
-                    };
-                    console.set_seat_wake(&fp_hex, &id, answer);
-                }
-            })
-            .ok();
+        spawn("pf-console-wakeseat", move || {
+            if let Err(e) = profiles::wake(&addr, mgmt, &identity, pin, &id) {
+                tracing::info!(%addr, %id, error = ?e, "console: profile seat did not wake");
+                // `classify` files a 403 as `NotPaired`. The shell wakes seats on paired hosts
+                // only, so here it is the host's refusal.
+                let answer = match e {
+                    LibraryError::NotPaired => SeatWake::Refused,
+                    e => SeatWake::Failed(e.phrase()),
+                };
+                console.set_seat_wake(&fp_hex, &id, answer);
+            }
+        });
     }
+}
+
+/// Runs `work` on a thread named `name`. A thread that can't start drops its work.
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(work)
+        .ok();
 }
 
 /// The wake-and-wait loop: re-send the magic packet every 6 s, probe once a second, give up at
@@ -703,46 +680,43 @@ fn spawn_wake(
     req: RequestKey,
     cancel: Arc<AtomicBool>,
 ) {
-    std::thread::Builder::new()
-        .name("pf-console-wake".into())
-        .spawn(move || {
-            let last_ip = row.addr.parse::<Ipv4Addr>().ok();
-            let started = Instant::now();
-            let mut last_packet: Option<Instant> = None;
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    return;
-                }
-                let elapsed = started.elapsed();
-                let timed_out = elapsed >= WAKE_TIMEOUT;
-                if !timed_out && last_packet.is_none_or(|t| t.elapsed() >= WAKE_RESEND_EVERY) {
-                    wol::wake_and_log(&macs, last_ip, &row.name);
-                    last_packet = Some(Instant::now());
-                }
-                let online = NativeClient::probe(&row.addr, row.port, budget::PROBE);
-                // Again after the probe, which blocks for up to `budget::PROBE` — where a cancel
-                // against a sleeping host almost always lands.
-                if cancel.load(Ordering::SeqCst) {
-                    return;
-                }
-                handles.console.set_wake(Some(WakeStatus {
-                    req: req.clone(),
-                    key: row.key.clone(),
-                    name: row.name.clone(),
-                    seconds: elapsed.as_secs() as u32,
-                    timed_out,
-                    online,
-                    then_connect,
-                }));
-                if online || timed_out {
-                    // Awake → the shell connects and cancels; timed out → the card waits for
-                    // Try Again, which spawns a fresh one. Either way this thread is done.
-                    return;
-                }
-                std::thread::sleep(Duration::from_secs(1));
+    spawn("pf-console-wake", move || {
+        let last_ip = row.addr.parse::<Ipv4Addr>().ok();
+        let started = Instant::now();
+        let mut last_packet: Option<Instant> = None;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return;
             }
-        })
-        .ok();
+            let elapsed = started.elapsed();
+            let timed_out = elapsed >= WAKE_TIMEOUT;
+            if !timed_out && last_packet.is_none_or(|t| t.elapsed() >= WAKE_RESEND_EVERY) {
+                wol::wake_and_log(&macs, last_ip, &row.name);
+                last_packet = Some(Instant::now());
+            }
+            let online = NativeClient::probe(&row.addr, row.port, budget::PROBE);
+            // Again after the probe, which blocks for up to `budget::PROBE` — where a cancel
+            // against a sleeping host almost always lands.
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            handles.console.set_wake(Some(WakeStatus {
+                req: req.clone(),
+                key: row.key.clone(),
+                name: row.name.clone(),
+                seconds: elapsed.as_secs() as u32,
+                timed_out,
+                online,
+                then_connect,
+            }));
+            if online || timed_out {
+                // Awake → the shell connects and cancels; timed out → the card waits for
+                // Try Again, which spawns a fresh one. Either way this thread is done.
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
 }
 
 /// Fetch every title's poster in the background and hand the shell its bytes. One agent for
@@ -768,68 +742,65 @@ fn spawn_art(
     let (tx, rx) = std::sync::mpsc::sync_channel(8);
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
-    std::thread::Builder::new()
-        .name("pf-console-art".into())
-        .spawn(move || {
-            let Ok(agent) = library::agent(&identity, pin) else {
-                return;
-            };
-            let mut cache = crate::services::art::CoverCache::new(&addr, port);
-            let mut fetch = |game: &GameEntry| {
-                cache.cached(&game.id).or_else(|| {
-                    // Portrait, then header, then hero.
-                    [&game.art.portrait, &game.art.header, &game.art.hero]
-                        .into_iter()
-                        .flatten()
-                        .find_map(|path| match library::fetch_art(&agent, &addr, mgmt, path) {
-                            // What the cache kept, not what came over the wire; bytes nothing
-                            // here can decode fall through to the next kind of art.
-                            Ok(bytes) => cache.store(&game.id, bytes),
-                            Err(e) => {
-                                tracing::debug!("console: art {path} for {}: {e}", game.id);
-                                None
-                            }
-                        })
-                })
-            };
-            // False once the shelf moved on: its channel closed, or it was cancelled.
-            let send = |id: String, bytes: Vec<u8>| {
-                !worker_cancel.load(Ordering::Relaxed) && tx.send((id, bytes)).is_ok()
-            };
-            let mut missed = Vec::new();
-            for game in games {
-                if worker_cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                match fetch(&game) {
-                    Some(bytes) => {
-                        if !send(game.id, bytes) {
-                            return;
+    spawn("pf-console-art", move || {
+        let Ok(agent) = library::agent(&identity, pin) else {
+            return;
+        };
+        let mut cache = crate::services::art::CoverCache::new(&addr, port);
+        let mut fetch = |game: &GameEntry| {
+            cache.cached(&game.id).or_else(|| {
+                // Portrait, then header, then hero.
+                [&game.art.portrait, &game.art.header, &game.art.hero]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|path| match library::fetch_art(&agent, &addr, mgmt, path) {
+                        // What the cache kept, not what came over the wire; bytes nothing
+                        // here can decode fall through to the next kind of art.
+                        Ok(bytes) => cache.store(&game.id, bytes),
+                        Err(e) => {
+                            tracing::debug!("console: art {path} for {}: {e}", game.id);
+                            None
                         }
-                    }
-                    None => missed.push(game),
-                }
-            }
-            // A cover no candidate answered gets one more pass once the rest are in: a Wi-Fi
-            // hiccup must not leave a title blank for the session.
-            missed.retain(|g| {
-                [&g.art.portrait, &g.art.header, &g.art.hero]
-                    .iter()
-                    .any(|p| p.is_some())
-            });
-            if missed.is_empty() {
+                    })
+            })
+        };
+        // False once the shelf moved on: its channel closed, or it was cancelled.
+        let send = |id: String, bytes: Vec<u8>| {
+            !worker_cancel.load(Ordering::Relaxed) && tx.send((id, bytes)).is_ok()
+        };
+        let mut missed = Vec::new();
+        for game in games {
+            if worker_cancel.load(Ordering::Relaxed) {
                 return;
             }
-            std::thread::sleep(ART_RETRY_AFTER);
-            for game in missed {
-                if let Some(bytes) = fetch(&game) {
+            match fetch(&game) {
+                Some(bytes) => {
                     if !send(game.id, bytes) {
                         return;
                     }
                 }
+                None => missed.push(game),
             }
-        })
-        .ok();
+        }
+        // A cover no candidate answered gets one more pass once the rest are in: a Wi-Fi
+        // hiccup must not leave a title blank for the session.
+        missed.retain(|g| {
+            [&g.art.portrait, &g.art.header, &g.art.hero]
+                .iter()
+                .any(|p| p.is_some())
+        });
+        if missed.is_empty() {
+            return;
+        }
+        std::thread::sleep(ART_RETRY_AFTER);
+        for game in missed {
+            if let Some(bytes) = fetch(&game) {
+                if !send(game.id, bytes) {
+                    return;
+                }
+            }
+        }
+    });
     ArtReceiver { rx, cancelled }
 }
 
