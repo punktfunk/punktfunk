@@ -18,6 +18,7 @@ enum SettingsOptions {
         ("Hyprland", 5),
         ("niri", 7),
         ("Umbriel", 8),
+        ("mango", 9),
         ("wlroots (Sway / River)", 2),
         ("gamescope", 4),
     ]

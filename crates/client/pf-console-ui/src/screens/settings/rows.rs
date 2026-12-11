@@ -1214,13 +1214,14 @@ fn bitrate_rungs(platform: crate::platform::Platform) -> usize {
         .position(|b| *b > ceiling)
         .unwrap_or(BITRATES.len())
 }
-const COMPOSITORS: [(&str, Label); 8] = [
+const COMPOSITORS: [(&str, Label); 9] = [
     ("auto", m::player_compositor_auto),
     ("kwin", || "KWin (KDE Plasma)"),
     ("mutter", || "Mutter (GNOME)"),
     ("hyprland", || "Hyprland"),
     ("niri", || "niri"),
     ("umbriel", || "Umbriel"),
+    ("mango", || "mango"),
     ("wlroots", || "wlroots (Sway, River)"),
     ("gamescope", || "gamescope"),
 ];

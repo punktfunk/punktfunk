@@ -12978,7 +12978,7 @@
           },
           "id": {
             "type": "string",
-            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel`);\npass to `--compositor`."
+            "description": "Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);\npass to `--compositor`."
           },
           "label": {
             "type": "string"

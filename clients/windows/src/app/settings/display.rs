@@ -80,6 +80,7 @@ const COMPOSITORS: &[(&str, Label)] = &[
     ("hyprland", || "Hyprland"),
     ("niri", || "niri"),
     ("umbriel", || "Umbriel"),
+    ("mango", || "mango"),
     ("wlroots", || "wlroots (Sway, River)"),
     ("gamescope", || "gamescope"),
 ];

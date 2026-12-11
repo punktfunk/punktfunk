@@ -121,5 +121,6 @@ final class GamepadMotionReachTests: XCTestCase {
         XCTAssertEqual(Comp(name: " detect "), .auto)
         XCTAssertEqual(Comp(name: "biri"), .niri)
         XCTAssertEqual(Comp(name: "Umbriel"), .umbriel)
+        XCTAssertEqual(Comp(name: "mangowm"), .mango)
     }
 }
