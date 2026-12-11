@@ -113,7 +113,7 @@ pub struct SessionParams {
     /// [`WAKE_REDIAL_PAUSE`](punktfunk_core::reject::WAKE_REDIAL_PAUSE) before dialing.
     pub settle_until: Option<Instant>,
     /// How long the pump waits before it dials. A redial after [`SessionEvent::Lost`] waits
-    /// out `PunktfunkEndReason::redial_delay`; zero on any other dial.
+    /// out the stream's `punktfunk_core::client::Redial`; zero on any other dial.
     pub redial_wait: Duration,
     /// Presenter raises this when it can't display the decoder's hardware frames. The pump
     /// demotes the decoder off that rung and re-requests a keyframe. Decode still succeeds
@@ -383,9 +383,9 @@ pub enum SessionEvent {
         refused: Option<punktfunk_core::reject::RejectReason>,
     },
     Ended(Option<String>),
-    /// The link died mid-session (`PunktfunkEndReason::Lost`). Terminal like [`Self::Ended`],
-    /// whose sentence it carries; the embedder redials on `PunktfunkEndReason::redial_delay`'s
-    /// schedule, and one that does not ends as for [`Self::Ended`].
+    /// The link died mid-session (`PunktfunkEndClass::Lost`). Terminal like [`Self::Ended`],
+    /// whose sentence it carries; the embedder redials on its `punktfunk_core::client::Redial`,
+    /// and one that does not ends as for [`Self::Ended`].
     Lost(Option<String>),
     /// The host answered but couldn't start the stream, and [`SessionParams::not_ready`] held.
     /// Terminal; the embedder dials again on the same params with `settle_until` set
@@ -1807,26 +1807,24 @@ impl Pump {
         }
     }
 
-    /// The connector closed. `None` means normal finish to every embedder; only an
-    /// ending that went wrong carries a message.
+    /// The connector closed, read as its [`end_class`](NativeClient::end_class). `None` means
+    /// normal finish to every embedder; only an ending that went wrong carries a message. A
+    /// typed close names itself, in the host's sentence when it sent one.
     fn on_closed(&mut self) -> Option<String> {
-        use punktfunk_core::client::PunktfunkEndReason as End;
-        // A typed mid-session rejection names itself — access expiry would
-        // otherwise file under HostError as "the host ended with an error".
-        if let Some(reason) = self.connector.end_reject() {
-            self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
-            return Some(crate::trust::reject_message(
-                reason,
-                self.connector.end_reject_said(),
-            ));
-        }
-        match self.connector.end_reason() {
-            End::GameExited => None,
-            End::Local | End::HostEnded => None,
+        use punktfunk_core::client::PunktfunkEndClass as End;
+        match self.connector.end_class() {
+            End::AccessExpired | End::Rejected => {
+                let reason = self.connector.end_reject()?;
+                self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
+                Some(crate::trust::reject_message(
+                    reason,
+                    self.connector.end_reject_said(),
+                ))
+            }
+            End::GameExited | End::Local | End::HostEnded => None,
             End::HostError => Some(pf_l10n::client::ended_host_error().to_string()),
             End::Lost => Some(pf_l10n::client::ended_lost().to_string()),
-            // No verdict: the close raced the read.
-            End::None => Some(pf_l10n::client::ended_closed().to_string()),
+            End::Unknown => Some(pf_l10n::client::ended_closed().to_string()),
         }
     }
 
@@ -1876,8 +1874,7 @@ impl Pump {
                 .set_au_memory(Arc::new(punktfunk_core::au::HeapPool::default()));
         }
         self.keep_pq_pin();
-        let lost = self.connector.end_reason() == punktfunk_core::client::PunktfunkEndReason::Lost
-            && self.connector.end_reject().is_none();
+        let lost = self.connector.end_class() == punktfunk_core::client::PunktfunkEndClass::Lost;
         let last = match self.codec_fallback.take() {
             Some(ev) => ev,
             None if self.not_ready => SessionEvent::HostNotReady(end.unwrap_or_default()),
