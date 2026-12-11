@@ -1,9 +1,10 @@
 import { toast } from "@unom/ui/toast";
-import { Download } from "lucide-react";
+import { Download, MessageSquareWarning } from "lucide-react";
 import { type FC, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/fetcher";
 import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
-import { useGetHostInfo } from "@/api/gen/host/host";
+import { useListGpus } from "@/api/gen/gpu/gpu";
+import { useGetHostInfo, useListCompositors } from "@/api/gen/host/host";
 import { useListProfiles } from "@/api/gen/profiles/profiles";
 import { isFullSeat } from "@/api/seat";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import {
 	shareLogs,
 } from "./export";
 import { LogsCard, type SourceChoice } from "./LogsCard";
+import { reportUrl } from "./report";
 import {
 	deviceSource,
 	HOST_SOURCE,
@@ -60,6 +62,9 @@ export const SectionLogs: FC = () => {
 	// Every seat with a host of its own: its log is a source like the box's, one chip each.
 	const profiles = useListProfiles({ query: { retry: false } });
 	const info = useGetHostInfo();
+	// What the "Report a problem" link fills into the bug form; it works without them.
+	const compositors = useListCompositors({ query: { retry: false } });
+	const gpus = useListGpus({ query: { retry: false } });
 	const seats = useMemo<SeatSource[]>(
 		() =>
 			(profiles.data ?? [])
@@ -206,10 +211,22 @@ export const SectionLogs: FC = () => {
 		<LogsView
 			checks={<ChecksSection />}
 			actions={
-				<Button variant="outline" onClick={onExportAll} disabled={exporting}>
-					<Download className="size-4" />
-					{exporting ? m.logs_export_all_working() : m.logs_export_all()}
-				</Button>
+				<div className="flex flex-wrap gap-2">
+					<Button asChild variant="outline">
+						<a
+							href={reportUrl(info.data, compositors.data, gpus.data)}
+							target="_blank"
+							rel="noreferrer"
+						>
+							<MessageSquareWarning className="size-4" />
+							{m.logs_report_problem()}
+						</a>
+					</Button>
+					<Button variant="outline" onClick={onExportAll} disabled={exporting}>
+						<Download className="size-4" />
+						{exporting ? m.logs_export_all_working() : m.logs_export_all()}
+					</Button>
+				</div>
 			}
 			viewer={
 				<LogsCard
