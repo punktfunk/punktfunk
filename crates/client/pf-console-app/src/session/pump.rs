@@ -472,7 +472,8 @@ impl VideoPump {
 /// What a delivery asks of the decoder, from the mode it runs at and the mode core reports now.
 #[derive(Debug, PartialEq, Eq)]
 struct ModeStep {
-    /// A new decoder from this frame on.
+    /// A new decoder from this frame on: the format moved, or the picture's size did, which a
+    /// decoder is opened for.
     reopen: bool,
     /// The host now delivers this rate: the open decoder is re-paced, since a refresh keeps the
     /// format.
@@ -481,7 +482,7 @@ struct ModeStep {
 
 fn mode_step(open: Mode, live: Mode, new_format: bool) -> ModeStep {
     ModeStep {
-        reopen: new_format,
+        reopen: new_format || (live.width, live.height) != (open.width, open.height),
         repace: (live.refresh_hz != open.refresh_hz).then_some(live.refresh_hz),
     }
 }
@@ -637,5 +638,35 @@ mod tests {
                 repace: None
             }
         );
+    }
+
+    /// A new picture size opens a new decoder, and a new rate with it re-paces that decoder.
+    #[test]
+    fn a_new_stream_size_opens_a_new_decoder() {
+        let smaller = Mode {
+            width: 1280,
+            height: 720,
+            ..SIXTY
+        };
+        let step = mode_step(SIXTY, smaller, false);
+        assert_eq!(
+            step,
+            ModeStep {
+                reopen: true,
+                repace: None
+            }
+        );
+        let smaller_at_thirty = Mode {
+            refresh_hz: 30,
+            ..smaller
+        };
+        assert_eq!(
+            mode_step(SIXTY, smaller_at_thirty, false),
+            ModeStep {
+                reopen: true,
+                repace: Some(30)
+            }
+        );
+        assert!(mode_step(SIXTY, SIXTY, true).reopen, "a new format");
     }
 }
