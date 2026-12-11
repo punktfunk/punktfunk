@@ -343,22 +343,16 @@ pub fn available() -> Vec<Compositor> {
     }
 }
 
-/// Backend named by an explicit `PUNKTFUNK_COMPOSITOR` pin, aliases included.
+/// Backend named by an explicit `PUNKTFUNK_COMPOSITOR` pin, in every spelling
+/// [`CompositorPref::from_name`](punktfunk_core::CompositorPref::from_name) takes. The wire's
+/// `auto`, `detect`, `default` and `windows` name no backend.
 /// [`detect`] errors on `None`; [`available`] ignores a typo.
 fn compositor_from_pin(v: &str) -> Option<Compositor> {
-    Some(match v.trim().to_ascii_lowercase().as_str() {
-        "kwin" | "kde" | "plasma" => Compositor::Kwin,
-        // `hyprland` is its own backend; `wlroots`/`sway`/`wlr` stay wlroots-proper.
-        "hyprland" | "hypr" => Compositor::Hyprland,
-        // biri is the niri fork with virtual outputs; one backend serves both.
-        "niri" | "biri" => Compositor::Niri,
-        "umbriel" => Compositor::Umbriel,
-        "mango" | "mangowm" | "mangowc" => Compositor::Mango,
-        "wlroots" | "sway" | "wlr" | "river" => Compositor::Wlroots,
-        "mutter" | "gnome" => Compositor::Mutter,
-        "gamescope" => Compositor::Gamescope,
-        _ => return None,
-    })
+    use punktfunk_core::CompositorPref as P;
+    match P::from_name(v)? {
+        P::Auto | P::Windows => None,
+        named => Compositor::from_pref(named),
+    }
 }
 
 /// Serializes this crate's process-env reads against its env writers.
@@ -432,7 +426,6 @@ pub fn in_use() -> Option<Compositor> {
 /// There is no working desktop value; name the gamescope route instead.
 #[cfg(target_os = "linux")]
 fn unknown_pin_error(v: &str) -> anyhow::Error {
-    const ACCEPTED: &str = "kwin|gamescope|mutter|wlroots|hyprland|niri|umbriel|mango";
     if matches!(
         v.trim().to_ascii_lowercase().as_str(),
         "cinnamon" | "muffin"
@@ -444,7 +437,13 @@ fn unknown_pin_error(v: &str) -> anyhow::Error {
              https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
         );
     }
-    anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({ACCEPTED})")
+    let accepted = punktfunk_core::CompositorPref::ALL
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|name| compositor_from_pin(name).is_some())
+        .collect::<Vec<_>>()
+        .join("|");
+    anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({accepted})")
 }
 
 /// Last-resort `XDG_CURRENT_DESKTOP` sniff as a pure function of the (uppercased)

@@ -40,11 +40,8 @@ fn has_desktop() -> bool {
 
 /// Whether the `PUNKTFUNK_COMPOSITOR` pin names KWin, in any spelling a pin takes.
 fn pin_names_desktop(pin: Option<&str>) -> bool {
-    pin.is_some_and(|p| {
-        ["kwin", "kde", "plasma"]
-            .iter()
-            .any(|n| p.trim().eq_ignore_ascii_case(n))
-    })
+    use punktfunk_core::config::CompositorPref;
+    pin.and_then(CompositorPref::from_name) == Some(CompositorPref::Kwin)
 }
 
 /// A session's place among the followers. Dropping it, at the session's end, leaves.

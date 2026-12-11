@@ -65,17 +65,10 @@ fn config_path() -> Option<std::path::PathBuf> {
 /// The backend an entry's `compositor` names, in every spelling a pin takes. `None` for a name
 /// that picks no backend, and the entry auto-detects.
 fn parse_compositor(s: &str) -> Option<crate::vdisplay::Compositor> {
-    use crate::vdisplay::Compositor::*;
-    match s.trim().to_ascii_lowercase().as_str() {
-        "kwin" | "kde" | "plasma" => Some(Kwin),
-        "mutter" | "gnome" => Some(Mutter),
-        "gamescope" => Some(Gamescope),
-        "hyprland" | "hypr" => Some(Hyprland),
-        "niri" | "biri" => Some(Niri),
-        "umbriel" => Some(Umbriel),
-        "mango" | "mangowm" | "mangowc" => Some(Mango),
-        "wlroots" | "sway" | "river" | "wlr" => Some(Wlroots),
-        _ => None,
+    use punktfunk_core::config::CompositorPref as P;
+    match P::from_name(s)? {
+        P::Auto | P::Windows => None,
+        named => crate::vdisplay::Compositor::from_pref(named),
     }
 }
 

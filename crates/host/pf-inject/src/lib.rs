@@ -446,27 +446,19 @@ pub fn default_backend() -> Backend {
 /// desktop name implies. `desktop` is read only when the pin names no backend.
 #[cfg(target_os = "linux")]
 fn backend_for_pin_or_desktop(pin: Option<&str>, desktop: impl FnOnce() -> String) -> Backend {
+    use punktfunk_core::CompositorPref as C;
     // Explicit compositor pick (per connect / mid-stream) outranks the desktop sniff.
-    if let Some(c) = pin {
-        let names = |spellings: &[&str]| spellings.iter().any(|s| c.trim().eq_ignore_ascii_case(s));
-        if names(&["gamescope"]) {
-            return Backend::GamescopeEi;
+    if let Some(pref) = pin.and_then(C::from_name) {
+        match pref {
+            C::Gamescope => return Backend::GamescopeEi,
+            C::Kwin => return Backend::KwinFakeInput,
+            // Hyprland, niri and mango serve the wlr virtual-input protocols, as sway and river
+            // do.
+            C::Wlroots | C::Hyprland | C::Niri | C::Mango => return Backend::WlrVirtual,
+            C::Umbriel => return Backend::WlrLayout,
+            // Mutter reads the desktop below, as a pin that names no backend does.
+            C::Mutter | C::Auto | C::Windows => {}
         }
-        if names(&["kwin", "kde", "plasma"]) {
-            return Backend::KwinFakeInput;
-        }
-        // Hyprland, niri and mango serve the wlr virtual-input protocols, as sway and river do.
-        if names(&[
-            "wlroots", "sway", "river", "wlr", "hyprland", "hypr", "niri", "biri", "mango",
-            "mangowm", "mangowc",
-        ]) {
-            return Backend::WlrVirtual;
-        }
-        if names(&["umbriel"]) {
-            return Backend::WlrLayout;
-        }
-        // mutter and gnome fall through to the desktop check below, as a pin that names no
-        // backend does.
     }
     let d = desktop();
     if d.contains("KDE") {
@@ -965,12 +957,22 @@ fn libei_ei_source() -> libei::EiSource {
 /// A pin or a desktop that names Mutter wins over one that names KWin.
 #[cfg(target_os = "linux")]
 fn eis_compositor_for(pin: Option<&str>, desktop: &str) -> EisCompositor {
-    let pinned = |names: &[&str]| {
-        pin.is_some_and(|v| names.iter().any(|n| v.trim().eq_ignore_ascii_case(n)))
-    };
-    if pinned(&["mutter", "gnome"]) || desktop.contains("GNOME") {
+    use punktfunk_core::CompositorPref as C;
+    let pinned = pin.and_then(C::from_name).map(|pref| match pref {
+        C::Mutter => EisCompositor::Mutter,
+        C::Kwin => EisCompositor::Kwin,
+        C::Auto
+        | C::Gamescope
+        | C::Wlroots
+        | C::Hyprland
+        | C::Niri
+        | C::Umbriel
+        | C::Mango
+        | C::Windows => EisCompositor::Other,
+    });
+    if pinned == Some(EisCompositor::Mutter) || desktop.contains("GNOME") {
         EisCompositor::Mutter
-    } else if pinned(&["kwin", "kde", "plasma"]) || desktop.contains("KDE") {
+    } else if pinned == Some(EisCompositor::Kwin) || desktop.contains("KDE") {
         EisCompositor::Kwin
     } else {
         EisCompositor::Other
