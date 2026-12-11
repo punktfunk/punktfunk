@@ -1505,4 +1505,455 @@ mod tests {
             [Compositor::Kwin, Compositor::Mutter, Compositor::Windows]
         );
     }
+
+    /// What each compositor that exists on a Linux build answers, one row each. A row holds
+    /// today's answer; a comment names the rule where a row differs from its neighbours.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_compositor_answers_as_it_does_today() {
+        use Compositor::*;
+
+        enum Rates {
+            Fixed(bool),
+            /// Asked of the installed gamescope build or display driver, under this backend name.
+            Probed(&'static str),
+        }
+        struct Row {
+            compositor: Compositor,
+            needs_live_session: bool,
+            honours_keep_monitors: bool,
+            fractional_rates: Rates,
+            has_primary: bool,
+            places_launch_workspace: bool,
+            applies_device_scale: bool,
+            label: &'static str,
+            id: &'static str,
+            /// Index in `Compositor::all()`, `None` where the list leaves it out.
+            position: Option<usize>,
+            input_backend: &'static str,
+            names_ours_conclusively: bool,
+            /// The session kind a live instance shows as, and whether that is a desktop kind.
+            session: Option<(ActiveKind, bool)>,
+            restarts_portal: bool,
+            shares_capture: bool,
+            nested_on_spawn: bool,
+        }
+
+        let rows = [
+            Row {
+                compositor: Kwin,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: true,
+                places_launch_workspace: false,
+                // wanted: KWin gives every virtual output streamed alone one shared scale
+                applies_device_scale: false,
+                label: "KWin / KDE Plasma",
+                id: "kwin",
+                position: Some(0),
+                input_backend: "kwin",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopKde, true)),
+                restarts_portal: true,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Gamescope,
+                // wanted: the one compositor the host starts from nothing
+                needs_live_session: false,
+                // wanted: its darken is a panel hold, not the list
+                honours_keep_monitors: false,
+                fractional_rates: Rates::Probed("gamescope"),
+                has_primary: false,
+                places_launch_workspace: false,
+                applies_device_scale: false,
+                label: "gamescope",
+                id: "gamescope",
+                // accident: gamescope sits second here and in no other list's order
+                position: Some(1),
+                input_backend: "gamescope",
+                // wanted: it reports only the real DRM head, so a name proves nothing
+                names_ours_conclusively: false,
+                session: Some((ActiveKind::Gaming, false)),
+                restarts_portal: false,
+                // wanted: one PipeWire stream per spawn
+                shares_capture: true,
+                nested_on_spawn: true,
+            },
+            Row {
+                compositor: Mutter,
+                needs_live_session: true,
+                // wanted: Mutter's sole-monitor config never reads the list
+                honours_keep_monitors: false,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: true,
+                places_launch_workspace: false,
+                // wanted: the scale order stays per compositor, and Mutter applies the device's
+                applies_device_scale: true,
+                label: "Mutter / GNOME",
+                id: "mutter",
+                position: Some(2),
+                // wanted: neither fake_input nor wlr virtual input, so libei
+                input_backend: "libei",
+                // wanted: Mutter has no distinguishing output name
+                names_ours_conclusively: false,
+                session: Some((ActiveKind::DesktopGnome, true)),
+                // wanted: GNOME uses Mutter's direct EIS, so no portal reads the environment
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Wlroots,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                // wanted: a tiling desktop only focuses the streamed screen
+                has_primary: false,
+                places_launch_workspace: true,
+                applies_device_scale: false,
+                // accident: River is named, and the backend speaks only sway's IPC
+                label: "wlroots (Sway / River)",
+                id: "wlroots",
+                position: Some(3),
+                input_backend: "wlr",
+                // wanted: sway's `HEADLESS-N` includes its own
+                names_ours_conclusively: false,
+                session: Some((ActiveKind::DesktopWlroots, true)),
+                // unexplained: it casts through a portal as Hyprland does and gets no restart
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Hyprland,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: false,
+                places_launch_workspace: true,
+                applies_device_scale: false,
+                label: "Hyprland",
+                id: "hyprland",
+                position: Some(4),
+                input_backend: "wlr",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopHyprland, true)),
+                // accident: unreachable today, callers only switch to KWin or GNOME
+                restarts_portal: true,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Niri,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: false,
+                places_launch_workspace: true,
+                // wanted: the scale order stays per compositor, and niri applies the device's
+                applies_device_scale: true,
+                label: "niri",
+                id: "niri",
+                position: Some(5),
+                input_backend: "wlr",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopNiri, true)),
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Umbriel,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: false,
+                places_launch_workspace: true,
+                applies_device_scale: false,
+                label: "Umbriel",
+                id: "umbriel",
+                position: Some(6),
+                // wanted: it maps absolute motion over the whole layout
+                input_backend: "wlr-layout",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopUmbriel, true)),
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Mango,
+                needs_live_session: true,
+                honours_keep_monitors: true,
+                fractional_rates: Rates::Fixed(true),
+                has_primary: false,
+                places_launch_workspace: true,
+                applies_device_scale: false,
+                label: "mango",
+                id: "mango",
+                position: Some(7),
+                input_backend: "wlr",
+                names_ours_conclusively: true,
+                session: Some((ActiveKind::DesktopMango, true)),
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+            Row {
+                compositor: Windows,
+                needs_live_session: true,
+                // wanted: the display driver never reads the list
+                honours_keep_monitors: false,
+                // wanted: its answer is what the installed driver runs
+                fractional_rates: Rates::Probed("pf-vdisplay"),
+                has_primary: true,
+                places_launch_workspace: false,
+                applies_device_scale: false,
+                label: "Windows virtual display",
+                id: "windows",
+                // wanted: `all()` lists the Linux backends only
+                position: None,
+                input_backend: "windows",
+                names_ours_conclusively: true,
+                // wanted: no Linux session shows as Windows
+                session: None,
+                restarts_portal: false,
+                shares_capture: false,
+                nested_on_spawn: false,
+            },
+        ];
+
+        for c in Compositor::all() {
+            assert!(rows.iter().any(|r| r.compositor == c), "{c:?} has no row");
+        }
+        for r in &rows {
+            let c = r.compositor;
+            assert_eq!(c.needs_live_session(), r.needs_live_session, "{c:?}");
+            assert_eq!(c.honours_keep_monitors(), r.honours_keep_monitors, "{c:?}");
+            match r.fractional_rates {
+                Rates::Fixed(want) => assert_eq!(c.runs_fractional_rates(), want, "{c:?}"),
+                Rates::Probed(name) => {
+                    assert_eq!(
+                        c.runs_fractional_rates(),
+                        runs_fractional_rates(name),
+                        "{c:?}"
+                    )
+                }
+            }
+            assert_eq!(c.has_primary(), r.has_primary, "{c:?}");
+            assert_eq!(
+                c.places_launch_workspace(),
+                r.places_launch_workspace,
+                "{c:?}"
+            );
+            assert_eq!(c.applies_device_scale(), r.applies_device_scale, "{c:?}");
+            assert_eq!(c.label(), r.label, "{c:?}");
+            assert_eq!(c.id(), r.id, "{c:?}");
+            let position = Compositor::all().iter().position(|&x| x == c);
+            assert_eq!(position, r.position, "{c:?} in all()");
+            assert_eq!(input_backend_id(c), r.input_backend, "{c:?}");
+            assert_eq!(
+                mirror::names_ours_conclusively(c),
+                r.names_ours_conclusively,
+                "{c:?}"
+            );
+            if let Some((kind, desktop)) = r.session {
+                assert_eq!(compositor_for_kind(kind), Some(c), "{kind:?}");
+                assert_eq!(session::is_desktop_kind(kind), desktop, "{kind:?}");
+            }
+            assert_eq!(
+                !session::portal_units_to_restart(c).is_empty(),
+                r.restarts_portal,
+                "{c:?} portal restart"
+            );
+            assert_eq!(
+                admission::shares_capture(Some(c)),
+                r.shares_capture,
+                "{c:?}"
+            );
+            assert_eq!(
+                launch_is_nested(c, Some(&GamescopeRoute::Spawn)),
+                r.nested_on_spawn,
+                "{c:?}"
+            );
+            if c != Gamescope {
+                assert!(resolve_gamescope_route(c, false).is_none(), "{c:?}");
+            }
+        }
+        assert!(!admission::shares_capture(None));
+    }
+
+    /// The `/compositors` list is `all()`, in this order.
+    #[test]
+    fn the_compositor_list_keeps_its_order() {
+        use Compositor::*;
+        assert_eq!(
+            Compositor::all(),
+            [Kwin, Gamescope, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango]
+        );
+    }
+
+    /// The by-name form of the fractional-rate answer, for a caller that holds only a name.
+    #[test]
+    fn the_fractional_rate_check_by_name_answers_as_it_does_today() {
+        for name in [
+            "kwin", "mutter", "wlroots", "hyprland", "niri", "umbriel", "mango",
+        ] {
+            assert!(runs_fractional_rates(name), "{name}");
+        }
+        // wanted: a mirror and macOS take whole hertz, as does any name this list leaves out
+        for name in ["mirror", "macos", "nope"] {
+            assert!(!runs_fractional_rates(name), "{name}");
+        }
+    }
+
+    /// Each backend that builds without a running compositor names itself as its compositor's id.
+    /// The Windows backend (`pf-vdisplay`) opens the display driver and the macOS one (`macos`)
+    /// needs a Mac, so neither is built here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_backend_names_itself_by_its_compositors_id() {
+        use Compositor::*;
+        for (c, name) in [
+            (Kwin, "kwin"),
+            (Gamescope, "gamescope"),
+            (Mutter, "mutter"),
+            (Wlroots, "wlroots"),
+            (Hyprland, "hyprland"),
+            (Niri, "niri"),
+            (Umbriel, "umbriel"),
+            (Mango, "mango"),
+        ] {
+            let backend = backend(c).expect("a backend with no compositor to reach");
+            assert_eq!(backend.name(), name, "{c:?}");
+            // The journal replays a backend by `id()`; a name that differs opens nothing.
+            assert_eq!(backend.name(), c.id(), "{c:?}");
+        }
+    }
+
+    /// The process names a live session is read from, with the priority a desktop wins by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_name_makes_its_session_kind_live() {
+        use ActiveKind as K;
+        let rows: &[(&str, Option<(ActiveKind, u8)>)] = &[
+            ("gamescope", Some((K::Gaming, 1))),
+            ("gamescope-wl", Some((K::Gaming, 1))),
+            ("kwin_wayland", Some((K::DesktopKde, 4))),
+            ("gnome-shell", Some((K::DesktopGnome, 4))),
+            ("sway", Some((K::DesktopWlroots, 4))),
+            ("river", Some((K::DesktopWlroots, 4))),
+            ("scroll", Some((K::DesktopWlroots, 4))),
+            ("Hyprland", Some((K::DesktopHyprland, 4))),
+            ("hyprland", Some((K::DesktopHyprland, 4))),
+            ("niri", Some((K::DesktopNiri, 4))),
+            ("biri", Some((K::DesktopNiri, 4))),
+            ("umbriel", Some((K::DesktopUmbriel, 4))),
+            ("mango", Some((K::DesktopMango, 4))),
+            // wanted: any other process makes no session live
+            ("plasmashell", None),
+            ("Xorg", None),
+        ];
+        for (comm, want) in rows {
+            assert_eq!(session::kind_for_comm(comm), *want, "{comm}");
+        }
+    }
+
+    /// The last-resort desktop sniff, as `detect` calls it: on the uppercased desktop name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_desktop_sniff_reads_each_desktop_name() {
+        use Compositor::*;
+        let rows: &[(&str, Option<Compositor>)] = &[
+            ("KDE", Some(Kwin)),
+            ("GNOME", Some(Mutter)),
+            ("ubuntu:GNOME", Some(Mutter)),
+            // wanted: niri is read before GNOME, as a niri session may say both
+            ("niri:GNOME", Some(Niri)),
+            // wanted: Cinnamon has no virtual-output API and is refused ahead of GNOME
+            ("X-Cinnamon", None),
+            ("X-Cinnamon:GNOME-Flashback", None),
+            ("sway", Some(Wlroots)),
+            ("scroll", Some(Wlroots)),
+            ("Hyprland", Some(Hyprland)),
+            ("niri", Some(Niri)),
+            ("umbriel", Some(Umbriel)),
+            ("mango", Some(Mango)),
+            // accident: detection stores `gamescope` for a Game Mode session and no arm reads it
+            ("gamescope", None),
+            ("XFCE", None),
+            ("kde", Some(Kwin)),
+        ];
+        for (desktop, want) in rows {
+            let got = compositor_from_xdg(&desktop.to_ascii_uppercase()).ok();
+            assert_eq!(got, *want, "{desktop:?}");
+        }
+    }
+
+    /// Every spelling the pin reader answers for. It takes the full alias set; each other
+    /// reader refuses some of it and marks the spelling it refuses.
+    #[test]
+    fn a_pin_answers_every_spelling_as_it_does_today() {
+        use Compositor::*;
+        let rows: &[(&str, Option<Compositor>)] = &[
+            ("kwin", Some(Kwin)),
+            ("kde", Some(Kwin)),
+            ("plasma", Some(Kwin)),
+            ("mutter", Some(Mutter)),
+            ("gnome", Some(Mutter)),
+            ("wlroots", Some(Wlroots)),
+            ("sway", Some(Wlroots)),
+            ("wlr", Some(Wlroots)),
+            ("river", Some(Wlroots)),
+            ("hyprland", Some(Hyprland)),
+            ("hypr", Some(Hyprland)),
+            ("niri", Some(Niri)),
+            ("biri", Some(Niri)),
+            ("umbriel", Some(Umbriel)),
+            ("mango", Some(Mango)),
+            ("mangowm", Some(Mango)),
+            ("mangowc", Some(Mango)),
+            ("gamescope", Some(Gamescope)),
+            // wanted: these four are wire values; a pin names a backend or nothing
+            ("auto", None),
+            ("detect", None),
+            ("default", None),
+            ("windows", None),
+            ("KWin", Some(Kwin)),
+            (" kwin ", Some(Kwin)),
+            ("nope", None),
+        ];
+        for (spelling, want) in rows {
+            assert_eq!(compositor_from_pin(spelling), *want, "{spelling:?}");
+        }
+    }
+
+    /// The error for a pin that names no backend lists each backend once, by its own name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pin_error_lists_each_backend_by_one_name() {
+        let message = unknown_pin_error("nope").to_string();
+        let list = message
+            .rsplit_once('(')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .expect("the message ends in a parenthesised list");
+        // accident: this order matches no other list's
+        let want = [
+            "kwin",
+            "wlroots",
+            "hyprland",
+            "mutter",
+            "gamescope",
+            "niri",
+            "umbriel",
+            "mango",
+        ];
+        assert_eq!(list.split('|').collect::<Vec<_>>(), want);
+        for name in want {
+            assert!(compositor_from_pin(name).is_some(), "{name}");
+        }
+    }
 }

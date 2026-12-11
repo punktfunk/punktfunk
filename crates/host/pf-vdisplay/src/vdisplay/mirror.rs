@@ -457,6 +457,26 @@ mod tests {
         assert!(names_ours_conclusively(Compositor::Windows));
     }
 
+    /// A mirror is named `mirror` whichever compositor produces it, and its producer is that
+    /// compositor's id.
+    #[test]
+    fn a_mirror_is_named_mirror_on_every_compositor() {
+        for (compositor, producer) in [
+            (Compositor::Kwin, "kwin"),
+            (Compositor::Gamescope, "gamescope"),
+            (Compositor::Mutter, "mutter"),
+            (Compositor::Wlroots, "wlroots"),
+            (Compositor::Hyprland, "hyprland"),
+            (Compositor::Niri, "niri"),
+            (Compositor::Umbriel, "umbriel"),
+            (Compositor::Mango, "mango"),
+            (Compositor::Windows, "windows"),
+        ] {
+            let mirror = MirrorDisplay::new(compositor, "DP-1".into()).unwrap();
+            assert_eq!((mirror.name(), mirror.producer()), ("mirror", producer));
+        }
+    }
+
     /// `ownership` is asked before `create` reports it; both must say External.
     #[test]
     fn a_mirrored_head_is_never_registry_poolable() {
