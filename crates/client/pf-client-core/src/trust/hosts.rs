@@ -2291,6 +2291,28 @@ pub(crate) mod tests {
         assert_eq!(h.mgmt_port, Some(47992));
     }
 
+    /// `wake_mac` in `clients/shared/advert-vectors.json`, which Apple and Android replay too.
+    #[test]
+    fn an_advert_teaches_a_wake_mac_and_never_replaces_one() {
+        let raw = include_str!("../../../../../clients/shared/advert-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let macs = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m.as_str().unwrap().to_string())
+                .collect()
+        };
+        for row in file["wake_mac"].as_array().unwrap() {
+            let mut h = KnownHost {
+                mac: macs(&row["saved"]),
+                ..Default::default()
+            };
+            apply_advert(&mut h, "", &macs(&row["advert"]), "", None);
+            assert_eq!(h.mac, macs(&row["expect"]), "{}", row["name"]);
+        }
+    }
+
     /// An advertised address never moves a pinned card: two machines sharing a hostname
     /// hand each other's IPs to both adverts. It waits in `prev_addrs` for `probe_known`.
     #[test]

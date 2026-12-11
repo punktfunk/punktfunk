@@ -362,14 +362,12 @@ final class HostStore: ObservableObject {
         return hosts.first { $0.id == kept }
     }
 
-    /// Learn/refresh this host's Wake-on-LAN MAC(s) from its live advert (called while the host is
-    /// awake, so the client can wake it once it sleeps). No-op when unchanged, so it doesn't churn
-    /// UserDefaults on every discovery tick.
+    /// Learn this host's Wake-on-LAN MAC(s) from its live advert (`StoredHost.learnMacs`). No-op
+    /// when nothing changes, so it doesn't churn UserDefaults on every discovery tick.
     func updateMacs(_ hostID: UUID, macs: [String]) {
-        guard !macs.isEmpty,
-              let i = hosts.firstIndex(where: { $0.id == hostID }),
-              hosts[i].macAddresses != macs else { return }
-        hosts[i].macAddresses = macs
+        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        var host = hosts[i]
+        if host.learnMacs(macs) { hosts[i] = host }
     }
 
     /// Re-point this host at the address it just answered at, keeping the one it leaves in

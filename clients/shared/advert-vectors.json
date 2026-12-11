@@ -1,5 +1,5 @@
 {
-  "$comment": "What a client makes of an mDNS advert, replayed by pf-client-core (discovery::same_host, os::sanitize_os, os::os_icon_tokens), the Apple AdvertVectorTests and the Android AdvertVectorTest. `match`: a saved host and an advert are one machine when both carry a fingerprint and the two agree without regard to case, whatever their addresses; when either has none, when address and port agree. `rollover`: the saved host also holds the host's ML-DSA-87 pin `pq` once its pin moved, and the advert carries the host's `pq`; they are one machine when the `fp` pair or the `pq` pair agree, two when a pair with both sides disagrees and none agrees, and when neither pair has both sides, address and port decide. `os_chain`: the untrusted `os` TXT value cut to at most five lowercase [a-z0-9._-] tokens of 32 characters; a token with nothing left is dropped before the cap counts. `os_icon_tokens`: the sanitized chain most-specific-first, with macos read as apple and steamos as steam.",
+  "$comment": "What a client makes of an mDNS advert, replayed by pf-client-core (discovery::same_host, os::sanitize_os, os::os_icon_tokens), the Apple AdvertVectorTests and the Android AdvertVectorTest. `match`: a saved host and an advert are one machine when both carry a fingerprint and the two agree without regard to case, whatever their addresses; when either has none, when address and port agree. `rollover`: the saved host also holds the host's ML-DSA-87 pin `pq` once its pin moved, and the advert carries the host's `pq`; they are one machine when the `fp` pair or the `pq` pair agree, two when a pair with both sides disagrees and none agrees, and when neither pair has both sides, address and port decide. `os_chain`: the untrusted `os` TXT value cut to at most five lowercase [a-z0-9._-] tokens of 32 characters; a token with nothing left is dropped before the cap counts. `os_icon_tokens`: the sanitized chain most-specific-first, with macos read as apple and steamos as steam. `wake_mac`: the wake MACs a saved host keeps after an advert. An advert teaches a host with none and never replaces saved ones: the fingerprint it matched on is broadcast in clear, and a sleeping host sends no advert to correct a wrong MAC.",
   "version": 1,
   "match": [
     { "name": "same pin, same address", "saved": { "fp": "ab12", "addr": "10.0.0.2", "port": 9777 }, "advert": { "fp": "ab12", "addr": "10.0.0.2", "port": 9777 }, "same": true },
@@ -49,5 +49,10 @@
     { "chain": "Linux/Fe do!ra", "expect": ["fedora", "linux"] },
     { "chain": "!!!", "expect": [] },
     { "chain": "", "expect": [] }
+  ],
+  "wake_mac": [
+    { "name": "a host with no MAC learns the advert's", "saved": [], "advert": ["aa:bb:cc:dd:ee:ff"], "expect": ["aa:bb:cc:dd:ee:ff"] },
+    { "name": "a saved MAC keeps whatever the advert says", "saved": ["aa:bb:cc:dd:ee:ff"], "advert": ["11:22:33:44:55:66"], "expect": ["aa:bb:cc:dd:ee:ff"] },
+    { "name": "an advert without a MAC changes nothing", "saved": ["aa:bb:cc:dd:ee:ff"], "advert": [], "expect": ["aa:bb:cc:dd:ee:ff"] }
   ]
 }

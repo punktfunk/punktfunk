@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -387,7 +388,7 @@ fun App(forceGamepadUi: Boolean = false) {
                 // ended — a clean end is no toast, an abnormal one says why (the desktop shell's
                 // exact contract). A redial says it itself.
                 if (skiaConsole) {
-                    SkiaConsole.sessionEnded(abnormalEndMessage(reason).takeIf { redialSpec == null })
+                    SkiaConsole.sessionEnded(abnormalEndMessage(context, reason).takeIf { redialSpec == null })
                 }
                 owner.end(active.handle)
                 if (redialSpec != null) {
@@ -452,12 +453,15 @@ fun App(forceGamepadUi: Boolean = false) {
  */
 private const val PAD_RETURN_MS = 3_000L
 
-/** What the console toasts when a session ends; null for a clean end. */
-private fun abnormalEndMessage(reason: SessionEndReason): String? = when (reason) {
+/**
+ * What the console toasts when a session ends: the desktop console's sentence for a host error or a
+ * lost link, else null.
+ */
+internal fun abnormalEndMessage(context: Context, reason: SessionEndReason): String? = when (reason) {
     SessionEndReason.NONE, SessionEndReason.LOCAL,
     SessionEndReason.GAME_EXITED, SessionEndReason.HOST_ENDED -> null
-    SessionEndReason.HOST_ERROR -> "the host reported an error"
-    SessionEndReason.LOST -> "the connection was lost"
+    SessionEndReason.HOST_ERROR -> context.getString(R.string.ended_host_error)
+    SessionEndReason.LOST -> context.getString(R.string.ended_lost)
 }
 
 /**

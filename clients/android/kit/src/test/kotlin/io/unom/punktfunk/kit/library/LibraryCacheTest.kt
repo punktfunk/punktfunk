@@ -20,6 +20,7 @@ class LibraryCacheTest {
         genres = listOf("Racing"),
         stats = GameStats(lastPlayedUnixMs = 1_757_160_000_000, playTimeMs = 5_400_000, launchCount = 12),
         overrides = GameOverrides(name = "1080p60 DualSense", lines = 1080, hz = 60, hdr = false, gamepad = "dualsense"),
+        install = TitleInstall("missing", sizeBytes = 26_000_000_000, freeBytes = 90_000_000_000),
     )
 
     @Test

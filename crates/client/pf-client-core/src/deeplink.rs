@@ -611,6 +611,25 @@ mod tests {
         }
     }
 
+    /// The `for_host` rows: what each emitter writes for a saved host and a library id.
+    #[test]
+    fn shared_for_host_vectors() {
+        let raw = include_str!("../../../../clients/shared/deeplink-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for case in file["for_host"].as_array().expect("for_host array") {
+            let (name, h) = (case["name"].as_str().unwrap(), &case["host"]);
+            let known = KnownHost {
+                id: Some(h["id"].as_str().unwrap().into()),
+                addr: h["addr"].as_str().unwrap().into(),
+                port: h["port"].as_u64().unwrap() as u16,
+                fp_hex: h["fp"].as_str().unwrap_or_default().into(),
+                ..Default::default()
+            };
+            let link = DeepLink::for_host(&known, case["launch"].as_str(), case["preset"].as_str());
+            assert_eq!(link.to_url(), case["emit"].as_str().unwrap(), "{name}");
+        }
+    }
+
     /// Codes, not just `Err`, are the shared vocabulary with the vector file and the ports.
     #[test]
     fn refusals_are_specific() {

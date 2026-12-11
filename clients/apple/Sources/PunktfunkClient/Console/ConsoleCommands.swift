@@ -135,9 +135,7 @@ extension ConsoleModel {
                 fp: a["fp_hex"] as? String ?? "", appID: a["app_id"] as? String ?? "",
                 title: a["title"] as? String ?? "", action: action)
         case .hostAction:
-            hostAction(
-                fp: a["fp_hex"] as? String ?? "", id: a["action_id"] as? String ?? "",
-                label: a["label"] as? String ?? "")
+            hostAction(fp: a["fp_hex"] as? String ?? "", id: a["action_id"] as? String ?? "")
         case .setScreen:
             setScreen(
                 fp: a["fp_hex"] as? String ?? "", mgmt: port(a["mgmt"]),
@@ -757,13 +755,14 @@ extension ConsoleModel {
         }
     }
 
-    private func hostAction(fp: String, id: String, label: String) {
+    /// The notice is `HostPower.invoke`'s sentence, the one the host card shows.
+    private func hostAction(fp: String, id: String) {
         guard let host = host(fp: fp, addr: "", port: 0),
             let action = power.actions(for: host).first(where: { $0.id == id })
         else { return }
         Task { [weak self] in
             guard let outcome = await self?.power.invoke(action, on: host) else { return }
-            self?.notice(outcome.ok ? "\(label) sent." : outcome.message)
+            self?.notice(outcome.message)
         }
     }
 }

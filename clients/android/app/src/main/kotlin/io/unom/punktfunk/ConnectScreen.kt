@@ -130,10 +130,7 @@ fun ConnectScreen(
             discovered.forEach { dh ->
                 val kh = saved.firstOrNull { it.matches(dh) } ?: return@forEach
                 if (knownHostStore.learnName(kh, dh.name)) any = true
-                if (dh.mac.isNotEmpty() && kh.mac != dh.mac) {
-                    knownHostStore.learnMac(kh, dh.mac)
-                    any = true
-                }
+                if (knownHostStore.learnMac(kh, dh.mac)) any = true
                 // Same for the OS-identity chain, so the card's icon survives the host sleeping.
                 if (dh.os.isNotEmpty() && kh.os != dh.os) {
                     knownHostStore.learnOs(kh, dh.os)

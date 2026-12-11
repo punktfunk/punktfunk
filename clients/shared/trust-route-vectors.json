@@ -1,0 +1,23 @@
+{
+  "$comment": "Where a connect goes before it dials, replayed by pf-client-core (connect::trust_route) and the Android TrustRouteVectorTest. `saved` is the device's host list; every address is at port 9777. `advert` is the fingerprint the connect asks for: null for a typed address, \"\" for a card saved without a pin, else the advert's pin. `route`: `pinned` dials the saved pin `fp` silently; `changed` is a new fingerprint where another is pinned, which pairs by PIN only, even under pair=optional; `offer_tofu` offers to trust `fp` on first use, only when the host advertised pair=optional; `needs_pairing` offers a PIN or a request for access. A card without a pin holds no pin, so a fingerprint arriving at one is a new host, not a changed one.",
+  "version": 1,
+  "saved": [
+    {"name": "Desk", "addr": "10.0.0.2", "fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "Typed", "addr": "10.0.0.3", "fp": ""}
+  ],
+  "cases": [
+    {"name": "a pinned host dials", "advert": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "addr": "10.0.0.2", "pair_optional": false, "route": "pinned", "fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "a pinned host at a new lease dials", "advert": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "addr": "10.0.0.9", "pair_optional": false, "route": "pinned", "fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "a new fingerprint where another is pinned pairs by PIN, even under pair=optional", "advert": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "addr": "10.0.0.2", "pair_optional": true, "route": "changed"},
+    {"name": "a new fingerprint where another is pinned pairs by PIN", "advert": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "addr": "10.0.0.2", "pair_optional": false, "route": "changed"},
+    {"name": "a new host advertising pair=optional is offered trust on first use", "advert": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "addr": "10.0.0.9", "pair_optional": true, "route": "offer_tofu", "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+    {"name": "a new host that requires pairing pairs", "advert": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "addr": "10.0.0.9", "pair_optional": false, "route": "needs_pairing"},
+    {"name": "a card without a pin holds none to change", "advert": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "addr": "10.0.0.3", "pair_optional": true, "route": "offer_tofu", "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+    {"name": "a new host at a card without a pin that requires pairing pairs", "advert": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "addr": "10.0.0.3", "pair_optional": false, "route": "needs_pairing"},
+    {"name": "a card saved without a pin never borrows the pin at its address", "advert": "", "addr": "10.0.0.2", "pair_optional": false, "route": "needs_pairing"},
+    {"name": "a card saved without a pin pairs", "advert": "", "addr": "10.0.0.3", "pair_optional": true, "route": "needs_pairing"},
+    {"name": "a typed address takes the pin saved there", "advert": null, "addr": "10.0.0.2", "pair_optional": false, "route": "pinned", "fp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"name": "a typed address at a card without a pin pairs", "advert": null, "addr": "10.0.0.3", "pair_optional": false, "route": "needs_pairing"},
+    {"name": "a typed address with nothing saved there pairs", "advert": null, "addr": "10.0.0.9", "pair_optional": true, "route": "needs_pairing"}
+  ]
+}

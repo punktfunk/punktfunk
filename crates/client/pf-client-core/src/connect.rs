@@ -953,38 +953,35 @@ pub(crate) mod tests {
         }
     }
 
-    /// A stored pin dials; a new fingerprint where another is pinned asks for a PIN even
-    /// under `pair=optional`; a placeholder holds no pin to change.
+    /// `clients/shared/trust-route-vectors.json`, which the Android client replays too.
     #[test]
-    fn trust_route_sends_a_changed_fingerprint_to_the_pin() {
-        use TrustRoute::*;
-        let (desk, other, fresh) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
-        let (desk, other, fresh) = (desk.as_str(), other.as_str(), fresh.as_str());
+    fn trust_route_follows_the_shared_vectors() {
+        let raw = include_str!("../../../../clients/shared/trust-route-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let s = |v: &serde_json::Value| v.as_str().unwrap().to_string();
         let known = KnownHosts {
-            hosts: vec![
-                host("Desk", "10.0.0.2", "1", desk),
-                host("Typed", "10.0.0.3", "2", ""),
-            ],
+            hosts: (file["saved"].as_array().unwrap().iter().enumerate())
+                .map(|(i, h)| host(&s(&h["name"]), &s(&h["addr"]), &i.to_string(), &s(&h["fp"])))
+                .collect(),
         };
-        for (fp, addr, optional, want) in [
-            (Some(desk), "10.0.0.2", false, Pinned(desk.into())),
-            (Some(desk), "10.0.0.9", false, Pinned(desk.into())), // a moved lease
-            (Some(other), "10.0.0.2", true, FingerprintChanged),
-            (Some(other), "10.0.0.2", false, FingerprintChanged),
-            (Some(fresh), "10.0.0.9", true, OfferTofu(fresh.into())),
-            (Some(fresh), "10.0.0.9", false, NeedsPairing),
-            (Some(fresh), "10.0.0.3", true, OfferTofu(fresh.into())),
-            (Some(fresh), "10.0.0.3", false, NeedsPairing),
-            // A card saved without a pin never borrows the one pinned at its address.
-            (Some(""), "10.0.0.2", false, NeedsPairing),
-            (Some(""), "10.0.0.3", true, NeedsPairing),
-            // A typed address takes whatever is pinned there.
-            (None, "10.0.0.2", false, Pinned(desk.into())),
-            (None, "10.0.0.3", false, NeedsPairing),
-            (None, "10.0.0.9", true, NeedsPairing),
-        ] {
-            let got = trust_route(&known, fp, addr, 9777, optional);
-            assert_eq!(got, want, "{fp:?} at {addr}, optional {optional}");
+        for case in file["cases"].as_array().unwrap() {
+            let fp = case["fp"].as_str().map(str::to_string);
+            let want = match case["route"].as_str().unwrap() {
+                "pinned" => TrustRoute::Pinned(fp.unwrap()),
+                "changed" => TrustRoute::FingerprintChanged,
+                "offer_tofu" => TrustRoute::OfferTofu(fp.unwrap()),
+                "needs_pairing" => TrustRoute::NeedsPairing,
+                other => panic!("unknown route {other}"),
+            };
+            let optional = case["pair_optional"].as_bool().unwrap();
+            let got = trust_route(
+                &known,
+                case["advert"].as_str(),
+                &s(&case["addr"]),
+                9777,
+                optional,
+            );
+            assert_eq!(got, want, "{}", case["name"]);
         }
     }
 

@@ -87,7 +87,7 @@ object Keymap {
         // Whitespace / editing
         KeyEvent.KEYCODE_DEL -> 0x08 // Backspace (Android KEYCODE_DEL == backspace)
         KeyEvent.KEYCODE_TAB -> 0x09
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x0D
+        KeyEvent.KEYCODE_ENTER -> 0x0D
         KeyEvent.KEYCODE_ESCAPE -> 0x1B
         KeyEvent.KEYCODE_SPACE -> 0x20
         KeyEvent.KEYCODE_CAPS_LOCK -> 0x14
@@ -136,6 +136,7 @@ object Keymap {
         KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> 0x6D
         KeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E
         KeyEvent.KEYCODE_NUMPAD_DIVIDE -> 0x6F
+        KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x6C // VK_SEPARATOR: the host maps it to KEY_KPENTER
 
         // OEM punctuation (US-layout positional)
         KeyEvent.KEYCODE_SEMICOLON -> 0xBA

@@ -1,5 +1,6 @@
 import XCTest
 
+import PunktfunkKit
 import PunktfunkShared
 
 /// `clients/shared/game-override-vectors.json` against `GameOverrides.fit`: the rows core and the
@@ -46,6 +47,38 @@ final class GameOverrideVectorsTests: XCTestCase {
         XCTAssertEqual(got.height, UInt32.max - 1)
         XCTAssertEqual(got.width, UInt32.max - 1)
         XCTAssertEqual(got.hz, 120)
+    }
+
+    /// `host_line`: the parts of the "Host: …" line in the order every client joins them.
+    func testTheHostLineJoinsInTheSharedOrder() throws {
+        struct Row: Decodable {
+            let name: String
+            let overrides: GameOverrides
+            let parts: [String]
+        }
+        struct File: Decodable {
+            // swiftlint:disable:next identifier_name
+            let host_line: [Row]
+        }
+        let file = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.vectorFileURL))
+        XCTAssertFalse(file.host_line.isEmpty)
+        for row in file.host_line {
+            let o = row.overrides
+            let parts = try row.parts.map { part -> String in
+                switch part {
+                case "name": return try XCTUnwrap(o.name)
+                case "mode": return "\(try XCTUnwrap(o.lines))p\(try XCTUnwrap(o.hz))"
+                case "hdr":
+                    return String(localized: try XCTUnwrap(o.hdr)
+                        ? L10n.libHostOverrideHdrOn : L10n.libHostOverrideHdrOff)
+                case "gamepad":
+                    return try XCTUnwrap(
+                        o.gamepad.flatMap(PunktfunkConnection.GamepadType.init(name:))?.padName)
+                default: throw XCTSkip("unknown part \(part)")
+                }
+            }
+            XCTAssertEqual(o.summary, parts.joined(separator: ", "), row.name)
+        }
     }
 
     func testEmptyMeansNothingSet() {

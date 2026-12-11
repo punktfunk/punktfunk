@@ -2775,6 +2775,31 @@ mod tests {
         assert_eq!(host_line(&beyond), None, "the option alone shows nothing");
     }
 
+    /// `host_line` in `clients/shared/game-override-vectors.json`: the order every client joins.
+    #[test]
+    fn the_host_line_joins_in_the_shared_order() {
+        let raw = include_str!("../../../../clients/shared/game-override-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for row in file["host_line"].as_array().unwrap() {
+            let o: GameOverrides = serde_json::from_value(row["overrides"].clone()).unwrap();
+            let part = |p: &str| match p {
+                "name" => o.name.clone(),
+                "mode" => Some(format!("{}p{}", o.lines.unwrap(), o.hz.unwrap())),
+                "hdr" => override_value(&o, "hdr_enabled"),
+                "gamepad" => override_value(&o, "gamepad"),
+                _ => panic!("unknown part {p}"),
+            };
+            let parts: Vec<String> = row["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| part(p.as_str().unwrap()).unwrap())
+                .collect();
+            let want = pf_l10n::client::lib_host_override(parts.join(", "));
+            assert_eq!(host_line(&o), Some(want), "{}", row["name"]);
+        }
+    }
+
     /// A catalog entry keeps the host's overrides through the cache's write and read.
     #[test]
     fn a_game_entry_round_trips_its_overrides() {

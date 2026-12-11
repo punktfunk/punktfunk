@@ -1,5 +1,5 @@
 {
-  "$comment": "Cross-language contract for the punktfunk:// grammar (design/client-deep-links.md §2). The Rust (crates/client/pf-client-core/src/deeplink.rs), Swift (PunktfunkShared/DeepLink.swift) and Kotlin parsers each run every case in their own test suite, so the three cannot drift into three different security postures. `expect` fields absent from a case must parse as absent; `emit` is the canonical URL the parsed link must serialise back to (note that pf:// never round-trips — it is an accepted input alias, never an output). `error` is the stable refusal code, not a message. `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules; a parser that does not read `pq` yet skips this list.",
+  "$comment": "Cross-language contract for the punktfunk:// grammar (design/client-deep-links.md §2). The Rust (crates/client/pf-client-core/src/deeplink.rs), Swift (PunktfunkShared/DeepLink.swift) and Kotlin parsers each run every case in their own test suite, so the three cannot drift into three different security postures. `expect` fields absent from a case must parse as absent; `emit` is the canonical URL the parsed link must serialise back to (note that pf:// never round-trips — it is an accepted input alias, never an output). `error` is the stable refusal code, not a message. `profile` is the pre-rename spelling of `preset`: it still parses (`preset` wins wherever it sits), and emitters write both so an older parser keeps the preset. `as` names the profile to play as (design/profiles-and-seats.md §10.2). `rollover`: cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`, under the same rules; a parser that does not read `pq` yet skips this list. `for_host`: the link an emitter writes for a saved host (`host`) and a library id (`launch`); the desktop tile's id is no title, so its link is the host's.",
   "version": 2,
   "cases": [
     {
@@ -433,6 +433,21 @@
       "name": "pq-not-hex",
       "url": "punktfunk://connect/11111111-2222-4333-8444-555555555555?pq=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
       "error": "bad-fingerprint"
+    }
+  ],
+  "for_host": [
+    {
+      "name": "a title",
+      "host": {"id": "11111111-2222-4333-8444-555555555555", "addr": "192.168.1.50", "port": 7777, "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+      "launch": "steam:570",
+      "preset": "aaaaaaaaaaaa",
+      "emit": "punktfunk://connect/11111111-2222-4333-8444-555555555555?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&host=192.168.1.50:7777&launch=steam:570&preset=aaaaaaaaaaaa&profile=aaaaaaaaaaaa"
+    },
+    {
+      "name": "the desktop tile is the host",
+      "host": {"id": "11111111-2222-4333-8444-555555555555", "addr": "192.168.1.50", "port": 7777, "fp": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+      "launch": "\u0000desktop",
+      "emit": "punktfunk://connect/11111111-2222-4333-8444-555555555555?fp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&host=192.168.1.50:7777"
     }
   ]
 }

@@ -67,6 +67,18 @@ class DeepLinkVectorTest {
         }
     }
 
+    @Test
+    fun everyForHostRowAgrees() {
+        for (case in vectors.getJSONArray("for_host").objects()) {
+            val h = case.getJSONObject("host")
+            val host = KnownHost(
+                h.getString("addr"), h.getInt("port"), "", h.optString("fp"), paired = true, id = h.getString("id"),
+            )
+            val link = DeepLinks.forHost(host, case.optStringOrNull("launch"), case.optStringOrNull("preset"))
+            assertEquals(case.getString("name"), case.getString("emit"), link.toUrl())
+        }
+    }
+
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
     private fun JSONObject.optStringOrNull(key: String): String? =

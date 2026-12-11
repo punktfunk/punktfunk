@@ -353,17 +353,35 @@ pub fn wayland_candidates(wire: &str) -> &'static [&'static str] {
     }
 }
 
+/// KeePassXC and other KDE-aware password managers add this type to a secret copy.
+#[cfg(target_os = "linux")]
+const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+
+/// Whether `raw` offers a copy a password manager marked secret. Klipper drops it the same way.
+#[cfg(target_os = "linux")]
+fn secret(raw: &[String]) -> bool {
+    raw.iter().any(|m| m == SECRET_HINT)
+}
+
+/// The type to read `wire` as. A secret copy reads as none.
 #[cfg(target_os = "linux")]
 pub fn pick_wayland_mime(wire: &str, available: &[String]) -> Option<String> {
+    if secret(available) {
+        return None;
+    }
     wayland_candidates(wire)
         .iter()
         .find(|c| available.iter().any(|a| a == *c))
         .map(|c| c.to_string())
 }
 
+/// The wire kinds `raw` offers, aliases folded. A secret copy offers none.
 #[cfg(target_os = "linux")]
 pub fn offer_wire_mimes(raw: &[String]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
+    if secret(raw) {
+        return out;
+    }
     for m in raw {
         if let Some(wire) = wayland_to_wire(m) {
             if !out.contains(&wire) {
@@ -496,6 +514,17 @@ mod tests {
             "text/html".to_string(),
         ];
         assert_eq!(offer_wire_mimes(&raw), vec![WIRE_TEXT, WIRE_HTML]);
+    }
+
+    /// A copy a password manager marked secret offers nothing and reads nothing.
+    #[test]
+    fn a_secret_copy_offers_nothing() {
+        let raw = vec![
+            "text/plain".to_string(),
+            "x-kde-passwordManagerHint".to_string(),
+        ];
+        assert!(offer_wire_mimes(&raw).is_empty());
+        assert_eq!(pick_wayland_mime(WIRE_TEXT, &raw), None);
     }
 
     #[test]

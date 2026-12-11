@@ -796,8 +796,9 @@ fun pictureSizeMm(context: Context, mode: Pair<Int, Int>, fit: String, secondScr
  * request. The safe-area sentinel is checked first because it resolves BOTH axes together — it is one
  * mode, not an independent width and height, and mixing half of it with a native height would ask
  * for a size neither sentinel means. Either sentinel's size stays within the video decoder
- * ([decodable]). [spanned] is the pair's kept layout unless the stream knows a live one; with
- * [secondScreen] off the pair does not exist and this screen's mode stands.
+ * ([decodable]). A native refresh under 30 Hz reads 30, as `pf-client-core`'s `stream_mode`.
+ * [spanned] is the pair's kept layout unless the stream knows a live one; with [secondScreen] off
+ * the pair does not exist and this screen's mode stands.
  */
 fun Settings.effectiveMode(context: Context, spanned: Boolean = pictureSpanned(context)): Triple<Int, Int, Int> {
     val base = decodable(
@@ -809,7 +810,7 @@ fun Settings.effectiveMode(context: Context, spanned: Boolean = pictureSpanned(c
     )
     val w = if (width > 0) width else base.first
     val h = if (height > 0) height else base.second
-    val hz = if (hz > 0) hz else base.third
+    val hz = if (hz > 0) hz else base.third.coerceAtLeast(30)
     return Triple(w, h, hz)
 }
 

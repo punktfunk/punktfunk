@@ -130,13 +130,12 @@ public struct LibraryGroup: Hashable, Sendable {
 }
 
 public enum LibraryCollation {
-    /// The desktop tile's id. No shelf in the app carries the tile: the Library tab lists desktops
-    /// in their own section, and only the shot gallery builds a `desktopEntry`. The `\0` prefix
-    /// is the desktop console's (`pf-client-core`'s `DESKTOP_ID`): a host title id is a store
-    /// reference, and none of them can start with a NUL.
+    /// The desktop tile's id (`DeepLink.desktopID`). No shelf in the app carries the tile: the
+    /// Library tab lists desktops in their own section, and only the shot gallery builds a
+    /// `desktopEntry`.
     ///
     /// Presentation only. It is never persisted, never fetched, and never grouped.
-    public static let desktopID = "\u{0}desktop"
+    public static let desktopID = DeepLink.desktopID
 
     /// The mark that tile draws (`pf-client-core`'s `DESKTOP_ICON`). A Lucide name on the shells
     /// that carry that set; `launcherIconImage` maps it to this platform's own symbol.
