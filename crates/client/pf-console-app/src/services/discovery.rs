@@ -5,71 +5,30 @@ use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
 
+use punktfunk_core::discovery::advert_from_txt;
+pub use punktfunk_core::discovery::DiscoveredHost;
+
 /// mDNS service type punktfunk hosts advertise.
 const SERVICE_TYPE: &str = "_punktfunk._udp.local.";
 
 const MDNS_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 0, 0, 251), 5353);
 
-#[derive(Clone, Debug)]
-pub struct DiscoveredHost {
-    pub name: String,
-    pub addr: String,
-    pub port: u16,
-    /// Management API port from mDNS (None → `library::DEFAULT_MGMT_PORT`).
-    pub mgmt_port: Option<u16>,
-    /// Wake-on-LAN MACs from mDNS (learned while awake, persisted to `KnownHost`).
-    pub mac: Vec<String>,
-    /// Generic-to-specific OS identity chain, such as `linux/fedora/bazzite`.
-    pub os: String,
-    /// The advertised certificate fingerprint, lowercase hex; empty without one. An advert is
-    /// unauthenticated: only the host's approval of this console makes it a pairing.
-    pub fp_hex: String,
-}
-
-/// Trims an advertised OS chain to something bounded and predictable: lowercase, at most five
-/// tokens of 32 characters, nothing outside [`paths::is_asset_char`]'s charset. Nothing
-/// downstream trusts a host's strings, and this one is matched against packaged mark names.
-fn sanitize_os(raw: &str) -> String {
-    raw.to_lowercase()
-        .split('/')
-        .filter_map(|token| {
-            let token: String = token
-                .chars()
-                .filter(|c| crate::services::paths::is_asset_char(*c))
-                .take(32)
-                .collect();
-            // A token of dots alone names nothing (and was once a path segment).
-            (!token.is_empty() && token.bytes().any(|b| b != b'.')).then_some(token)
-        })
-        .take(5)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// The advert's TXT fields as the record keeps them: management port, wake MACs, OS chain.
-/// Nothing here is trusted — a bad port reads as absent and the chain is bounded.
-fn txt_fields(
-    mgmt: Option<&str>,
-    mac: Option<&str>,
-    os: Option<&str>,
-) -> (Option<u16>, Vec<String>, String) {
-    (
-        mgmt.and_then(|v| v.parse().ok()),
-        mac.unwrap_or("")
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
-        sanitize_os(os.unwrap_or("")),
-    )
-}
-
-/// The `fp` TXT value as canonical hex, or empty when it is not 32 bytes of hex.
-fn advertised_fp(fp: Option<&str>) -> String {
+/// The host one resolved advert describes, by core's parse ([`advert_from_txt`]), with the
+/// fingerprint kept only as 32 bytes of lowercase hex. `None` for another service sharing the
+/// type, or an advert with no IPv4 address. An advert is unauthenticated: only the host's
+/// approval of this console makes it a pairing.
+pub fn advert<'a>(
+    fullname: &str,
+    port: u16,
+    v4: &[Ipv4Addr],
+    txt: impl Fn(&str) -> Option<&'a str>,
+) -> Option<DiscoveredHost> {
     use crate::services::store::shared;
-    fp.and_then(shared::parse_fp)
+    let mut host = advert_from_txt(fullname, port, v4, txt)?;
+    host.fp_hex = shared::parse_fp(&host.fp_hex)
         .map(shared::hex)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Some(host)
 }
 
 /// The question every round asks: PTR for [`SERVICE_TYPE`], class IN with the unicast-response
@@ -205,8 +164,8 @@ impl Records {
         Some(())
     }
 
-    /// Every advertised instance the records resolve to an address and a port, as
-    /// `(instance, host)`.
+    /// Every advertised instance the records resolve to an IPv4 address and a port and core's
+    /// parse takes for a punktfunk host, as `(instance, host)`.
     fn hosts(&self) -> Vec<(String, DiscoveredHost)> {
         let service = SERVICE_TYPE.to_ascii_lowercase();
         let mut out = Vec::new();
@@ -219,28 +178,11 @@ impl Records {
                 continue;
             };
             let candidates = self.a.get(target).map(Vec::as_slice).unwrap_or_default();
-            let empty = HashMap::new();
-            let txt = self.txt.get(&key).unwrap_or(&empty);
-            let get = |k: &str| txt.get(k).map(String::as_str);
-            // Advisory TXT: the host names which address its advert is for. The ranking is
-            // `punktfunk_core::discovery`'s, shared with the desktop and Android clients.
-            let declared = get("addr").and_then(|v| v.parse().ok());
-            let Some(addr) = punktfunk_core::discovery::pick_host_addr(candidates, declared) else {
-                continue;
-            };
-            let (mgmt_port, mac, os) = txt_fields(get("mgmt"), get("mac"), get("os"));
-            out.push((
-                key,
-                DiscoveredHost {
-                    name: instance.split('.').next().unwrap_or("?").to_string(),
-                    addr: addr.to_string(),
-                    port: *port,
-                    mgmt_port,
-                    mac,
-                    os,
-                    fp_hex: advertised_fp(get("fp")),
-                },
-            ));
+            let txt = self.txt.get(&key);
+            let get = |k: &str| txt?.get(k).map(String::as_str);
+            if let Some(host) = advert(instance, *port, candidates, get) {
+                out.push((key, host));
+            }
         }
         out
     }
@@ -345,29 +287,39 @@ mod tests {
     /// the mark charset, MACs split on commas with blanks dropped, a bad port reads as absent.
     #[test]
     fn txt_fields_are_bounded_and_never_trusted() {
-        let (mgmt, mac, os) = txt_fields(
-            Some("47990"),
-            Some("aa:bb:cc:dd:ee:ff, , 11:22:33:44:55:66"),
-            Some("Linux/Fedora/Bazzite"),
-        );
-        assert_eq!(mgmt, Some(47990));
-        assert_eq!(mac, vec!["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"]);
-        assert_eq!(os, "linux/fedora/bazzite");
-        let (mgmt, mac, os) = txt_fields(Some("port"), None, Some("a/b/c/d/e/f/g"));
-        assert_eq!(mgmt, None);
-        assert!(mac.is_empty());
-        assert_eq!(os, "a/b/c/d/e", "five tokens at most");
-        assert_eq!(sanitize_os("../Win dows!//"), "windows");
-        assert_eq!(sanitize_os(&"x".repeat(40)), "x".repeat(32));
+        let h = &resolve(&[
+            "mgmt=47990",
+            "mac=aa:bb:cc:dd:ee:ff, , 11:22:33:44:55:66",
+            "os=Linux/Fedora/Bazzite",
+        ])[0];
+        assert_eq!(h.mgmt_port, Some(47990));
+        assert_eq!(h.mac, vec!["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"]);
+        assert_eq!(h.os, "linux/fedora/bazzite");
+        let h = &resolve(&["mgmt=port", "os=a/b/c/d/e/f/g"])[0];
+        assert_eq!(h.mgmt_port, None);
+        assert!(h.mac.is_empty());
+        assert_eq!(h.os, "a/b/c/d/e", "five tokens at most");
+        assert_eq!(resolve(&["os=../Win dows!//"])[0].os, "windows");
+        let long = format!("os={}", "x".repeat(40));
+        assert_eq!(resolve(&[&long])[0].os, "x".repeat(32));
     }
 
     #[test]
     fn advertised_fp_is_canonical_or_empty() {
         let fp = "0C619FF7FCFBD520CC58909DEBF62500A79835877013728AC40C3EC1554A7D3B";
-        assert_eq!(advertised_fp(Some(fp)), fp.to_lowercase());
-        assert_eq!(advertised_fp(Some("0c61")), "");
-        assert_eq!(advertised_fp(Some(&"zz".repeat(32))), "");
-        assert_eq!(advertised_fp(None), "");
+        let fp_of = |txt: &str| resolve(&[txt])[0].fp_hex.clone();
+        assert_eq!(fp_of(&format!("fp={fp}")), fp.to_lowercase());
+        assert_eq!(fp_of("fp=0c61"), "");
+        assert_eq!(fp_of(&format!("fp={}", "zz".repeat(32))), "");
+        assert_eq!(fp_of("odd"), "");
+    }
+
+    /// The host's ML-DSA-87 pin travels with the advert, so a saved host that rolled over to
+    /// it is still recognised.
+    #[test]
+    fn an_advert_carries_the_post_quantum_pin() {
+        let pq = "ab".repeat(32);
+        assert_eq!(resolve(&[&format!("pq={pq}")])[0].pq_hex, pq);
     }
 
     /// A legacy-unicast query with our service name: ID 0, one question, PTR, IN plus the
@@ -391,6 +343,11 @@ mod tests {
     /// A legacy unicast answer as mdns-sd sends one: the question echoed, the PTR, then SRV,
     /// TXT and A as additionals, names compressed against earlier ones.
     fn answer() -> Vec<u8> {
+        answer_with(&["mgmt=47990", "os=Linux", "addr=192.168.0.9", "odd"])
+    }
+
+    /// [`answer`] with these TXT strings.
+    fn answer_with(txt: &[&str]) -> Vec<u8> {
         let mut m = vec![0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 3];
         // Question at 12: "_punktfunk._udp.local." PTR.
         m.extend_from_slice(b"\x0a_punktfunk\x04_udp\x05local\x00");
@@ -404,12 +361,11 @@ mod tests {
         let instance = [0xc0, instance_at as u8];
         let target_at = m.len() + 2 + 10 + 6;
         record(&mut m, &instance, 33, &srv);
-        record(
-            &mut m,
-            &instance,
-            16,
-            b"\x0amgmt=47990\x08os=Linux\x10addr=192.168.0.9\x03odd",
-        );
+        let txt: Vec<u8> = txt
+            .iter()
+            .flat_map(|s| std::iter::once(s.len() as u8).chain(s.bytes()))
+            .collect();
+        record(&mut m, &instance, 16, &txt);
         record(&mut m, &[0xc0, target_at as u8], 1, &[192, 168, 0, 9]);
         m
     }
@@ -453,5 +409,29 @@ mod tests {
         assert!(r.hosts().is_empty());
         r.add(&a);
         assert_eq!(r.hosts().len(), 1);
+    }
+
+    /// The hosts one answer with these TXT strings resolves to.
+    fn resolve(txt: &[&str]) -> Vec<DiscoveredHost> {
+        let mut r = Records::default();
+        r.add(&answer_with(txt));
+        r.hosts().into_iter().map(|(_, host)| host).collect()
+    }
+
+    /// Another service sharing the type is no host; a punktfunk `proto`, or none from an older
+    /// host, is.
+    #[test]
+    fn an_advert_of_another_protocol_is_no_host() {
+        assert!(resolve(&["proto=sunshine/1"]).is_empty());
+        for proto in ["proto=punktfunk/2", "proto=punktfunk/1", "odd"] {
+            assert_eq!(resolve(&[proto]).len(), 1, "{proto}");
+        }
+    }
+
+    /// Port 0 names no management API: the record keeps the port it has, or the default.
+    #[test]
+    fn a_zero_management_port_reads_as_absent() {
+        assert_eq!(resolve(&["mgmt=0"])[0].mgmt_port, None);
+        assert_eq!(resolve(&["mgmt=47990"])[0].mgmt_port, Some(47990));
     }
 }
