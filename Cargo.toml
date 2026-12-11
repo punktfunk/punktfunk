@@ -135,7 +135,8 @@ quinn = { version = "0.11", default-features = false, features = [
 ] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
-ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# `~3.6`: core's pinned transport uses ureq's `unversioned` API, which a minor release can change.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 # `windows` stays at a microsoft/windows-rs commit: past 58217a690 it projects Win32 with
 # pointer + count for a slice and out-params for return values, which the D3D11 decode path
