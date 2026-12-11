@@ -147,7 +147,7 @@ export const GameRow = memo(function GameRow({
 						variant="ghost"
 						size="icon"
 						className="size-8"
-						aria-label={m.library_delete()}
+						aria-label={m.common_delete()}
 						disabled={deleting}
 						onClick={() => onDelete(game)}
 					>

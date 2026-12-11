@@ -263,7 +263,7 @@ class ProfileUnlockTest {
         assertTrue(asked.all { it.pin })
         // A short PIN is asked again in the prompt's words; the host's refusal shows as it came.
         assertEquals(
-            listOf(null, say(R.string.unlock_pin_error_shape), Say.Text("That isn't this profile's PIN.")),
+            listOf(null, say(R.string.apierr_profile_pin_invalid), Say.Text("That isn't this profile's PIN.")),
             asked.map { it.error },
         )
         val pin = sent.single()

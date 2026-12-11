@@ -274,8 +274,8 @@ export const GameCard = memo(function GameCard({
 						variant="secondary"
 						size="icon"
 						className="size-7 bg-background/80 backdrop-blur"
-						aria-label={m.library_delete()}
-						title={m.library_delete()}
+						aria-label={m.common_delete()}
+						title={m.common_delete()}
 						disabled={deleting}
 						onClick={() => onDelete(game)}
 					>

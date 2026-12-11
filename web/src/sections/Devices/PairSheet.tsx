@@ -280,7 +280,7 @@ export const NativePairingBody: FC<{
 						disabled={isDisarming}
 						onClick={onDisarm}
 					>
-						{m.pairing_native_cancel()}
+						{m.common_cancel()}
 					</Button>
 				</motion.div>
 			) : (

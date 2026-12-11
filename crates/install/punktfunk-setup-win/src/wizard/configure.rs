@@ -139,7 +139,7 @@ fn config_row(w: &Wizard, cx: &ViewContext<Wizard>, field: Field) -> View {
                 .children((
                     ComboBox::new()
                         .items_source([
-                            tools::wizard_bind_keep(),
+                            tools::wizard_keep_setting(),
                             tools::wizard_bind_loopback(),
                             tools::wizard_bind_lan(),
                             tools::wizard_bind_address(),

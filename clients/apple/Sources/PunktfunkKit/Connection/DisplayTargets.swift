@@ -309,7 +309,7 @@ public struct DisplayTargets: Codable, Hashable, Sendable {
     /// Why nothing in ``rows`` can be picked: the settings file, else the missing grant.
     public var note: String? {
         if locked { return String(localized: L10n.screenLockedHint) }
-        return mayChoose ? nil : String(localized: L10n.screenHostDecides)
+        return mayChoose ? nil : String(localized: L10n.apierrScreenChoiceNotGranted)
     }
 
     /// The Screen section. With `role`: the offered roles as only, main, second, then the

@@ -35,7 +35,6 @@
 	"android_ring_screens_note": "Consoles portables à deux écrans : panneau en bas, image en bas ou sur les deux",
 	"android_ring_keyboard_not_granted": "L’hôte n’autorise pas la saisie au clavier pendant ce streaming",
 	"android_ring_send_text_unsupported": "Cet hôte ne prend pas en charge la saisie de texte",
-	"android_send_text_title": "Envoyer du texte",
 	"android_hdr_unsupported_hint": "Cet écran ne peut pas afficher le HDR10 : les flux restent donc en SDR.",
 	"android_ten_bit_sdr_hdr_hint": "Le HDR est déjà diffusé en 10 bits.",
 	"android_codec_auto_av1_hint": "Automatique privilégie l’AV1 sur cet appareil.",
@@ -104,7 +103,6 @@
 	"android_companion_group_session": "Streaming",
 	"android_companion_group_host": "Hôte",
 	"android_companion_group_leave": "Quitter",
-	"android_companion_armed_a11y": "Appuyez à nouveau pour confirmer",
 	"android_key_held_a11y": "Maintenue",
 	"android_key_symbols_a11y": "Symboles",
 	"android_key_letters_a11y": "Lettres",
@@ -169,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "Le test haptique nécessite une manette DualSense.",
 	"android_pad_grant_usb_first": "Accordez d’abord l’accès USB.",
 	"android_pad_detail_captured": "capturée",
-	"android_already_streaming": "Un streaming est déjà en cours. Terminez-le d’abord.",
 	"android_launcher_saved": "Fichier de lancement enregistré.",
 	"android_launcher_save_failed": "Impossible d’enregistrer le fichier de lancement.",
 	"android_launcher_files_saved": [{

@@ -46,7 +46,7 @@ impl std::fmt::Display for LibraryError {
         use pf_l10n::console as m;
         match self {
             Self::NotPaired => f.write_str(m::console_lib_not_paired()),
-            Self::PinMismatch => f.write_str(m::console_lib_pin_changed()),
+            Self::PinMismatch => f.write_str(pf_l10n::client::dial_fingerprint_changed()),
             Self::Http(code) => f.write_str(&m::console_lib_http(code)),
             Self::Unreachable(_) => f.write_str(m::console_lib_unreachable()),
             Self::Timeout(_) => f.write_str(m::console_lib_timeout()),

@@ -1110,7 +1110,7 @@ impl Shell {
             .filter(|(fp, id, _)| *fp == w.intent.fp_hex && *id == w.id);
         if let Some((.., wake)) = wake {
             let line = match wake {
-                SeatWake::Refused => pf_l10n::client::profile_wake_refused().into(),
+                SeatWake::Refused => pf_l10n::host::apierr_device_not_allowed_to_wake_seat().into(),
                 SeatWake::Failed(why) => pf_l10n::client::profile_wake_failed(&w.name, why),
             };
             return self.show_toast_kind(line, ToastKind::Error);

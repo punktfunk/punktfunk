@@ -247,7 +247,7 @@ const ListControl: FC<ControlProps> = ({
 					variant="outline"
 					disabled={disabled || !draft.trim()}
 				>
-					{m.host_settings_add()}
+					{m.common_add()}
 				</Button>
 			</form>
 		</div>

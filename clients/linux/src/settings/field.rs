@@ -224,7 +224,7 @@ impl Binder {
         if failed && !self.warned.replace(true) {
             if let Some(d) = self.dialog.upgrade() {
                 d.add_toast(adw::Toast::new(
-                    pf_l10n::desktop::desktop_prefs_not_saved_toast(),
+                    pf_l10n::desktop::desktop_store_unsaved_body(),
                 ));
             }
         }

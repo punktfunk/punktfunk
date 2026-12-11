@@ -35,7 +35,6 @@
 	"android_ring_screens_note": "Handhelds mit zwei Bildschirmen: Panel unten, Bild unten oder über beide",
 	"android_ring_keyboard_not_granted": "Der Host lässt in diesem Stream keine Tastatureingaben zu",
 	"android_ring_send_text_unsupported": "Dieser Host nimmt keinen getippten Text an",
-	"android_send_text_title": "Text senden",
 	"android_hdr_unsupported_hint": "Dieser Bildschirm kann kein HDR10 darstellen, deshalb bleiben Streams in SDR.",
 	"android_ten_bit_sdr_hdr_hint": "HDR wird bereits mit 10 Bit gestreamt.",
 	"android_codec_auto_av1_hint": "Automatisch bevorzugt auf diesem Gerät AV1.",
@@ -104,7 +103,6 @@
 	"android_companion_group_session": "Stream",
 	"android_companion_group_host": "Host",
 	"android_companion_group_leave": "Verlassen",
-	"android_companion_armed_a11y": "Zum Bestätigen erneut drücken",
 	"android_key_held_a11y": "Eingerastet",
 	"android_key_symbols_a11y": "Symbole",
 	"android_key_letters_a11y": "Buchstaben",
@@ -175,7 +173,6 @@
 	"android_pad_ds4_no_haptics": "Der Haptiktest braucht einen DualSense.",
 	"android_pad_grant_usb_first": "Erlaube zuerst den USB-Zugriff.",
 	"android_pad_detail_captured": "erfasst",
-	"android_already_streaming": "Es läuft schon ein Stream. Beende ihn zuerst.",
 	"android_launcher_saved": "Starterdatei gespeichert.",
 	"android_launcher_save_failed": "Die Starterdatei konnte nicht gespeichert werden.",
 	"android_launcher_files_saved": [{

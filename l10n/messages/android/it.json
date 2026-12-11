@@ -35,7 +35,6 @@
 	"android_ring_screens_note": "Dispositivi portatili a doppio schermo: pannello sotto, immagine sotto o su entrambi",
 	"android_ring_keyboard_not_granted": "L’host non consente l’input da tastiera durante questo streaming",
 	"android_ring_send_text_unsupported": "Questo host non accetta testo digitato",
-	"android_send_text_title": "Invia testo",
 	"android_hdr_unsupported_hint": "Questo schermo non può mostrare HDR10, quindi lo streaming resta in SDR.",
 	"android_ten_bit_sdr_hdr_hint": "L’HDR viene già trasmesso a 10 bit.",
 	"android_codec_auto_av1_hint": "Su questo dispositivo Automatico preferisce AV1.",
@@ -104,7 +103,6 @@
 	"android_companion_group_session": "Streaming",
 	"android_companion_group_host": "Host",
 	"android_companion_group_leave": "Esci",
-	"android_companion_armed_a11y": "Premi di nuovo per confermare",
 	"android_key_held_a11y": "Tenuto premuto",
 	"android_key_symbols_a11y": "Simboli",
 	"android_key_letters_a11y": "Lettere",
@@ -169,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "Il test del feedback aptico richiede un DualSense.",
 	"android_pad_grant_usb_first": "Concedi prima l’accesso USB.",
 	"android_pad_detail_captured": "acquisito",
-	"android_already_streaming": "C’è già uno streaming in corso. Terminalo prima.",
 	"android_launcher_saved": "File di avvio salvato.",
 	"android_launcher_save_failed": "Impossibile salvare il file di avvio.",
 	"android_launcher_files_saved": [{

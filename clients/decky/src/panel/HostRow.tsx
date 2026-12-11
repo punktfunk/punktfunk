@@ -244,7 +244,7 @@ function screenNote(s: Screens): string | null {
     case "locked":
       return t("screen_locked_hint");
     case "host_decides":
-      return t("screen_host_decides");
+      return t("apierr_screen_choice_not_granted");
     case "preset":
       return t("screen_preset_decides", { preset: s.preset ?? "" });
     default:

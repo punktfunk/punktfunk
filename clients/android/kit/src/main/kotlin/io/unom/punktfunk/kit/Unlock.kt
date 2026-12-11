@@ -64,7 +64,7 @@ fun pinDigits(typed: CharArray): ByteArray? {
 
 /** The line under the PIN field when [pinDigits] refused what was typed, [empty] or not. */
 fun pinError(empty: Boolean): Say =
-    say(if (empty) R.string.unlock_pin_error_empty else R.string.unlock_pin_error_shape)
+    say(if (empty) R.string.unlock_pin_error_empty else R.string.apierr_profile_pin_invalid)
 
 /** An id `enumerate` can list: 1 to 64 of `[A-Za-z0-9_-]`. It names a URL path and a message. */
 fun isProfileId(id: String): Boolean = PROFILE_ID.matches(id)

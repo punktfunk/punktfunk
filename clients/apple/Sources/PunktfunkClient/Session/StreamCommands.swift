@@ -107,7 +107,7 @@ struct StreamCommands: Commands {
             .keyboardShortcut("f", modifiers: [.control, .command])
             #endif
             Divider()
-            Button(L10n.appleMenuDisconnect) { session?.disconnect() }
+            Button(L10n.commonDisconnect) { session?.disconnect() }
                 .keyboardShortcut(chord("d"))
                 .disabled(session?.isStreaming != true)
         }

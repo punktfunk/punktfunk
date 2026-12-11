@@ -11,7 +11,6 @@
 	"browser_dial_reaching": "Buscando el host",
 	"browser_dial_starting_stream": "Iniciando la transmisión",
 	"browser_error_title": "Algo ha salido mal",
-	"browser_gate_failed_title": "No se pudo iniciar la transmisión",
 	"browser_host_https": "Un host de Punktfunk solo responde por https",
 	"browser_host_status": "El host respondió con un error ({status})",
 	"browser_legacy_identity": "Este host aún usa una identidad antigua, con la que un navegador no puede emparejarse. Cambiar a la nueva implica desemparejar sus otros dispositivos, reiniciar el host y volver a emparejarlos.",
@@ -43,7 +42,6 @@
 	"browser_nav_console": "Interfaz para mando",
 	"browser_nav_console_hint": "Pensada para televisor y mando",
 	"browser_hostcard_stream_desktop": "Transmitir escritorio",
-	"browser_hostcard_rename": "Cambiar nombre",
 	"browser_hostcard_rename_a11y": "Nombre de {address}",
 	"browser_hostcard_rename_hint": "{save_key} para guardar, {cancel_key} para cancelar",
 	"browser_hostcard_wake_a11y": "Activar {host}",
@@ -70,31 +68,12 @@
 	"browser_announce_trust_a11y": "Este no es el host con el que se emparejó este navegador",
 	"browser_announce_link_a11y": "Un enlace pide conectarse a {name}",
 	"browser_announce_library_loading_a11y": "Cargando la biblioteca",
-	"browser_announce_titles_a11y": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} juego",
-			"n=many": "{count} juegos",
-			"n=other": "{count} juegos"
-		}
-	}],
 	"browser_announce_streaming_a11y": "Transmitiendo",
 	"browser_announce_settings_a11y": "Ajustes",
 	"browser_lib_running_now": "En ejecución ahora: {title}",
-	"browser_lib_title_count": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} juego",
-			"n=many": "{count} juegos",
-			"n=other": "{count} juegos"
-		}
-	}],
 	"browser_lib_search_a11y": "Buscar en la biblioteca",
 	"browser_lib_not_connected": "Sin conexión con {host}",
 	"browser_lib_not_connected_this_host": "Sin conexión con este host",
-	"browser_lib_connect": "Conectar",
 	"browser_lib_load_failed_desktop": "{why} Aun así puedes transmitir el escritorio.",
 	"browser_ring_menu_a11y": "Acciones rápidas",
 	"browser_ring_fullscreen": "Pantalla completa",
@@ -112,7 +91,6 @@
 	"browser_resolution_window": "Seguir la ventana",
 	"browser_custom_size_hint": "Ancho × alto en píxeles. Se aplica al salir del campo.",
 	"browser_resize_stream": "Seguir los cambios de tamaño de la ventana",
-	"browser_resize_stream_hint": "La transmisión cambia de tamaño con la ventana. Cada cambio interrumpe la imagen un momento.",
 	"browser_video_backend": "Renderizador de vídeo",
 	"browser_video_backend_auto": "Automático",
 	"browser_video_backend_hint": "Automático usa WebGPU si el navegador lo admite. Si ya se reprodujo una transmisión, recarga la página para aplicar el cambio.",

@@ -122,7 +122,7 @@ struct PunktfunkShortcuts: AppShortcutsProvider {
                 "Connect to \(\.$host) in \(.applicationName)",
                 "Stream \(\.$host) with \(.applicationName)",
             ],
-            shortTitle: LocalizedStringResource("apple_shortcut_connect_short", defaultValue: "Connect"), systemImageName: "play.tv.fill")
+            shortTitle: LocalizedStringResource("common_connect", defaultValue: "Connect"), systemImageName: "play.tv.fill")
         AppShortcut(
             intent: OpenLibraryIntent(),
             phrases: [

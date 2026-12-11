@@ -37,12 +37,12 @@ const Demo = ({
 				? {
 						title: m.library_delete_confirm(),
 						description: m.library_delete_body(),
-						confirmLabel: m.library_delete(),
+						confirmLabel: m.common_delete(),
 						destructive: true,
 					}
 				: {
 						title: m.display_preset_delete_confirm(),
-						confirmLabel: m.display_preset_delete(),
+						confirmLabel: m.common_delete(),
 					},
 		);
 		setAnswer(String(ok));

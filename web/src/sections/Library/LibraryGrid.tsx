@@ -141,7 +141,7 @@ export const LibraryGridSection: FC<{
 		const ok = await confirm({
 			title: m.library_delete_confirm(),
 			description: m.library_delete_body(),
-			confirmLabel: m.library_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (!ok) return;
@@ -162,7 +162,7 @@ export const LibraryGridSection: FC<{
 		const ok = await confirm({
 			title: m.library_delete_confirm(),
 			description: m.library_delete_body(),
-			confirmLabel: m.library_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (!ok || !profile) return;

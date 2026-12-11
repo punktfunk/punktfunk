@@ -410,7 +410,9 @@ pub fn waking_line(display_name: &str) -> String {
 /// seat (403) as its own sentence, any other failure under the desk it was for.
 pub fn wake_failed(display_name: &str, e: &crate::library::LibraryError) -> String {
     match e {
-        crate::library::LibraryError::Http(403) => pf_l10n::client::profile_wake_refused().into(),
+        crate::library::LibraryError::Http(403) => {
+            pf_l10n::host::apierr_device_not_allowed_to_wake_seat().into()
+        }
         e => pf_l10n::client::profile_wake_failed(display_name, e),
     }
 }

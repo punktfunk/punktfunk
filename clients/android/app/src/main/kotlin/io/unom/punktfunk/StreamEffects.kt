@@ -266,7 +266,7 @@ internal fun SessionWatchEffect(
                 if (end == SessionEndClass.REJECTED && wakeRedial()) return@LaunchedEffect
                 // A lost link's redial says what happens next; this only says why the picture went.
                 if (end == SessionEndClass.LOST) {
-                    Toast.makeText(context, context.getString(R.string.ended_lost_reconnecting), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, context.getString(R.string.notice_reconnecting), Toast.LENGTH_SHORT).show()
                 } else {
                     endedLine(context, handle, end)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
                 }

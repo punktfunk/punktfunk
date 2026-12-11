@@ -286,7 +286,7 @@ const Automation: FC = () => {
 											disabled={save.isPending}
 											onClick={() => (person ? saveOwn() : setConfirming(true))}
 										>
-											{m.display_save()}
+											{m.common_save()}
 										</Button>
 									</div>
 								</motion.div>
@@ -309,7 +309,7 @@ const Automation: FC = () => {
 				id="automation-password"
 				title={m.automation_confirm_title()}
 				body={m.automation_confirm_body()}
-				submitLabel={m.display_save()}
+				submitLabel={m.common_save()}
 				failedText={m.automation_save_failed()}
 				onSubmit={commit}
 				onClose={() => setConfirming(false)}

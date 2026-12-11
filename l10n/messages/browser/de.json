@@ -11,7 +11,6 @@
 	"browser_dial_reaching": "Host wird gesucht",
 	"browser_dial_starting_stream": "Stream wird gestartet",
 	"browser_error_title": "Etwas ist schiefgelaufen",
-	"browser_gate_failed_title": "Der Stream ließ sich nicht starten",
 	"browser_host_https": "Ein Punktfunk-Host antwortet nur über https",
 	"browser_host_status": "Der Host hat mit einem Fehler geantwortet ({status})",
 	"browser_legacy_identity": "Dieser Host nutzt noch eine ältere Identität, mit der sich kein Browser koppeln kann. Für den Wechsel zur neuen musst du seine anderen Geräte entkoppeln, den Host neu starten und sie erneut koppeln.",
@@ -43,7 +42,6 @@
 	"browser_nav_console": "Controller-Oberfläche",
 	"browser_nav_console_hint": "Für Fernseher und Controller gemacht",
 	"browser_hostcard_stream_desktop": "Desktop streamen",
-	"browser_hostcard_rename": "Umbenennen",
 	"browser_hostcard_rename_a11y": "Name für {address}",
 	"browser_hostcard_rename_hint": "{save_key} zum Speichern, {cancel_key} zum Abbrechen",
 	"browser_hostcard_wake_a11y": "{host} aufwecken",
@@ -76,43 +74,12 @@
 	"browser_announce_trust_a11y": "Das ist nicht der Host, mit dem dieser Browser gekoppelt ist",
 	"browser_announce_link_a11y": "Ein Link möchte eine Verbindung zu {name} herstellen",
 	"browser_announce_library_loading_a11y": "Bibliothek wird geladen",
-	"browser_announce_titles_a11y": [
-		{
-			"declarations": [
-				"input count",
-				"local n = count: plural"
-			],
-			"selectors": [
-				"n"
-			],
-			"match": {
-				"n=one": "{count} Spiel",
-				"n=other": "{count} Spiele"
-			}
-		}
-	],
 	"browser_announce_streaming_a11y": "Stream läuft",
 	"browser_announce_settings_a11y": "Einstellungen",
 	"browser_lib_running_now": "Läuft gerade: {title}",
-	"browser_lib_title_count": [
-		{
-			"declarations": [
-				"input count",
-				"local n = count: plural"
-			],
-			"selectors": [
-				"n"
-			],
-			"match": {
-				"n=one": "{count} Spiel",
-				"n=other": "{count} Spiele"
-			}
-		}
-	],
 	"browser_lib_search_a11y": "Bibliothek durchsuchen",
 	"browser_lib_not_connected": "Nicht mit {host} verbunden",
 	"browser_lib_not_connected_this_host": "Nicht mit diesem Host verbunden",
-	"browser_lib_connect": "Verbinden",
 	"browser_lib_load_failed_desktop": "{why} Den Desktop kannst du trotzdem streamen.",
 	"browser_ring_menu_a11y": "Schnellaktionen",
 	"browser_ring_fullscreen": "Vollbild",
@@ -130,7 +97,6 @@
 	"browser_resolution_window": "Wie das Fenster",
 	"browser_custom_size_hint": "Breite × Höhe in Pixeln. Eine Änderung gilt, sobald du das Feld verlässt.",
 	"browser_resize_stream": "Fenstergröße folgen",
-	"browser_resize_stream_hint": "Der Stream passt seine Größe an das Fenster an. Jede Größenänderung unterbricht das Bild kurz.",
 	"browser_video_backend": "Video-Renderer",
 	"browser_video_backend_auto": "Automatisch",
 	"browser_video_backend_hint": "Automatisch nutzt WebGPU, wenn der Browser es unterstützt. Lief schon ein Stream, lade die Seite neu, damit eine Änderung greift.",

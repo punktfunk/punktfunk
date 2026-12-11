@@ -220,7 +220,7 @@ const PluginTab: FC<{
 					disabled={!dirty || saving || draft === null}
 					onClick={save}
 				>
-					{m.library_save()}
+					{m.common_save()}
 				</Button>
 			</div>
 			<HandOverDialog
@@ -228,7 +228,7 @@ const PluginTab: FC<{
 				id={`plugin-game-password-${plugin.id}`}
 				plugin={plugin.title}
 				paths={asking?.handover.grant ?? []}
-				submitLabel={m.library_save()}
+				submitLabel={m.common_save()}
 				onSubmit={async (password) => {
 					if (asking) await put(asking.value, asking.handover, password);
 				}}

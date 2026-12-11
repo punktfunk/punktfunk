@@ -53,7 +53,7 @@ export const ClientLogsSection: FC<{
 		const ok = await confirm({
 			title: m.client_logs_delete_confirm(),
 			description: m.client_logs_delete_body(),
-			confirmLabel: m.client_logs_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (!ok) return;
@@ -180,8 +180,8 @@ export const ClientLogsCard: FC<{
 													<Button
 														variant="ghost"
 														size="icon"
-														aria-label={m.client_logs_delete()}
-														title={m.client_logs_delete()}
+														aria-label={m.common_delete()}
+														title={m.common_delete()}
 														disabled={isDeleting}
 														onClick={() => onDelete(r.id)}
 													>

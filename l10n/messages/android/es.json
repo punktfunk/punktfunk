@@ -35,7 +35,6 @@
 	"android_ring_screens_note": "Consolas portátiles de doble pantalla: el panel abajo, la imagen abajo o en ambas",
 	"android_ring_keyboard_not_granted": "El host no permite la entrada de teclado en esta transmisión",
 	"android_ring_send_text_unsupported": "Este host no admite la escritura de texto",
-	"android_send_text_title": "Enviar texto",
 	"android_hdr_unsupported_hint": "Esta pantalla no puede mostrar HDR10, así que las transmisiones se quedan en SDR.",
 	"android_ten_bit_sdr_hdr_hint": "HDR ya se transmite en 10 bits.",
 	"android_codec_auto_av1_hint": "En este dispositivo, Automático prefiere AV1.",
@@ -104,7 +103,6 @@
 	"android_companion_group_session": "Transmisión",
 	"android_companion_group_host": "Host",
 	"android_companion_group_leave": "Salir",
-	"android_companion_armed_a11y": "Pulsa de nuevo para confirmar",
 	"android_key_held_a11y": "Mantenida",
 	"android_key_symbols_a11y": "Símbolos",
 	"android_key_letters_a11y": "Letras",
@@ -169,7 +167,6 @@
 	"android_pad_ds4_no_haptics": "La prueba de háptica requiere un DualSense.",
 	"android_pad_grant_usb_first": "Concede primero el acceso USB.",
 	"android_pad_detail_captured": "capturado",
-	"android_already_streaming": "Ya hay una transmisión en curso. Finalízala primero.",
 	"android_launcher_saved": "Archivo de lanzador guardado.",
 	"android_launcher_save_failed": "No se pudo guardar el archivo de lanzador.",
 	"android_launcher_files_saved": [{
