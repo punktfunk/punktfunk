@@ -62,8 +62,10 @@ impl Write for Sink {
                 file.flush()?;
                 if *written >= MAX_LOG_BYTES {
                     rotate(path);
-                    *file = BufWriter::new(open_fresh(path)?);
+                    // Reset first: a reopen that fails must not rotate again on every flush, or
+                    // the previous run's log goes.
                     *written = 0;
+                    *file = BufWriter::new(open_fresh(path)?);
                 }
                 Ok(())
             }
@@ -260,7 +262,11 @@ pub(super) fn latest_log_file(files: &LogFiles) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod previous_run_tests {
-    use super::{log_file_path, numbered, previous_log_file, prune_other_builds, LogFiles};
+    use super::{
+        log_file_path, numbered, previous_log_file, prune_other_builds, LogFiles, Sink,
+        MAX_LOG_BYTES,
+    };
+    use std::io::{BufWriter, Write};
     use std::path::Path;
 
     fn files(dir: &Path) -> LogFiles {
@@ -330,5 +336,34 @@ mod previous_run_tests {
             "only this app's log files are touched"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A full log that cannot be reopened leaves the count at zero, so the next flush does not
+    /// shift the previous run's log down the ring, and three more would not drop it.
+    #[test]
+    fn a_failed_reopen_does_not_rotate_again_on_the_next_flush() {
+        let root = std::env::temp_dir().join(format!("pf-log-reopen-{}", std::process::id()));
+        let dir = root.join("logs");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = dir.join("app.log");
+        let mut sink = Sink::File {
+            file: BufWriter::new(std::fs::File::create(root.join("held.log")).unwrap()),
+            written: MAX_LOG_BYTES,
+            path: path.clone(),
+        };
+        assert!(
+            sink.flush().is_err(),
+            "the folder is gone, so the reopen fails"
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = numbered(&path, 1);
+        std::fs::write(&previous, "the previous run\n").unwrap();
+        sink.flush().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&previous).ok().as_deref(),
+            Some("the previous run\n"),
+            "the previous run stays at .1"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
