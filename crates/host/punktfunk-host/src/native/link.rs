@@ -342,13 +342,12 @@ impl SessionLink {
     /// the words say more than the code ([`super::Said::says_more`]).
     pub(crate) async fn refuse_said(&self, code: u32, said: &super::Said) {
         match self {
-            SessionLink::Web(c, ..) => crate::webtransport::refuse(c, said.refused(code)).await,
-            SessionLink::QuicV2(c, _) if said.says_more(code) => {
-                say_refusal(c, &said.refused(code)).await;
+            SessionLink::Web(c, ..) => {
+                crate::webtransport::refuse(c, said.refused(code)).await;
+                self.close(code, said.text.as_bytes());
             }
-            SessionLink::QuicV2(..) => {}
+            SessionLink::QuicV2(c, _) => refuse_native(c, code, said).await,
         }
-        self.close(code, said.text.as_bytes());
     }
 
     /// Resolves when the peer is gone.
@@ -470,6 +469,14 @@ impl SessionLink {
     pub(crate) fn is_web(&self) -> bool {
         matches!(self, SessionLink::Web(..))
     }
+}
+
+/// [`SessionLink::refuse_said`] on a native connection.
+pub(crate) async fn refuse_native(conn: &quinn::Connection, code: u32, said: &super::Said) {
+    if said.says_more(code) {
+        say_refusal(conn, &said.refused(code)).await;
+    }
+    conn.close(code.into(), said.text.as_bytes());
 }
 
 /// Sends `refused` on a [`STREAM_REFUSAL`] stream, then waits until the client's transport has

@@ -651,16 +651,12 @@ async fn serve_connection(
         Ok(Served::Access) => tracing::info!(%peer, "access request answered"),
         Err(e) => {
             // Typed setup-failed close so the client does not see a bare mid-frame drop.
-            // First-wins: a gate that already closed, or a peer close, makes this a no-op. The
-            // reason bytes are read by a person: the user sentence; the chain stays in the log.
+            // First-wins: a gate that already closed, or a peer close, makes this a no-op. A
+            // person reads the user sentence and its message; the chain stays in the log.
             let detail = format!("{e:#}");
-            conn_err.close(
-                punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE.into(),
-                setup_failed_sentence(&e)
-                    .unwrap_or_default()
-                    .text
-                    .as_bytes(),
-            );
+            let said = setup_failed_sentence(&e).unwrap_or_default();
+            let code = punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE;
+            link::refuse_native(&conn_err, code, &said).await;
             tracing::warn!(%peer, error = %detail, "session ended with error")
         }
     }

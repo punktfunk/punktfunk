@@ -3334,7 +3334,7 @@ type Armed = Option<([u8; 32], Option<crate::lifecycle::Lifecycle>)>;
 static FAIL_AT_LAUNCH: std::sync::Mutex<Armed> = std::sync::Mutex::new(None);
 
 /// The session's injected failure: the armed device's session fails here, after its planes
-/// started. Keyed by fingerprint, so no other test's session is touched.
+/// started, as a dark display. Keyed by fingerprint, so no other test's session is touched.
 pub(super) fn fail_at_launch(
     conn: &link::SessionLink,
     life: &crate::lifecycle::Lifecycle,
@@ -3343,14 +3343,15 @@ pub(super) fn fail_at_launch(
     match armed.as_mut() {
         Some((fp, seen)) if conn.peer_fingerprint() == Some(*fp) => {
             *seen = Some(life.clone());
-            anyhow::bail!("injected launch failure")
+            Err(anyhow::Error::new(pf_vdisplay::DisplayAsleep).context("injected launch failure"))
         }
         _ => Ok(()),
     }
 }
 
 /// A session that fails once its input thread and watchers run is torn down like any other:
-/// ended as the host's error, its threads joined, and the client hears a typed setup failure.
+/// ended as the host's error, its threads joined, and the client hears a typed setup failure
+/// and the message that says why.
 #[test]
 fn a_session_that_fails_after_its_planes_start() {
     let _registry = crate::session_status::tests::registry_lock();
@@ -3384,13 +3385,14 @@ fn a_session_that_fails_after_its_planes_start() {
         .enable_all()
         .build()
         .unwrap();
-    let code = rt.block_on(async {
+    let (code, frame) = rt.block_on(async {
         let (conn, _send, _recv, _welcome, _media) =
             raw_session(19796, (cert.as_str(), key.as_str())).await;
         // The close follows the teardown, which may wait its whole join grace for a thread.
-        tokio::time::timeout(HANG, closed_app_code(&conn))
+        let code = tokio::time::timeout(HANG, closed_app_code(&conn))
             .await
-            .expect("the host closes the failed session")
+            .expect("the host closes the failed session");
+        (code, refusal_frame(&conn).await)
     });
     host.join().unwrap().unwrap();
     let life = FAIL_AT_LAUNCH
@@ -3400,6 +3402,8 @@ fn a_session_that_fails_after_its_planes_start() {
         .and_then(|(_, life)| life)
         .expect("the session reached its launch");
     assert_eq!(code, punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE);
+    let id = frame.map(|frame| frame.reason_id);
+    assert_eq!(id.as_deref(), Some("close_display_asleep"));
     assert_eq!(life.reason(), Some(SessionEndReason::HostError));
     assert_eq!(life.phase(), Phase::Done, "the teardown joined its threads");
 }
