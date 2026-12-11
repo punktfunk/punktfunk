@@ -370,16 +370,6 @@ pub struct Motion {
     pub sampling_number: u64,
 }
 
-/// Which sensor turns pad 0 while the console is played handheld.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HandheldGyro {
-    /// The console's own sensor, at the middle of what the player turns.
-    #[default]
-    Console,
-    /// The attached right Joy-Con's, at the console's edge.
-    Controller,
-}
-
 /// One finger on the console's own screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchPoint {
@@ -430,9 +420,6 @@ pub trait Pads: Send {
     fn motion(&mut self, _slot: u8) -> Option<Motion> {
         None
     }
-
-    /// Which sensor [`Self::motion`] reads for pad 0 while handheld, from the next sample on.
-    fn set_handheld_gyro(&mut self, _gyro: HandheldGyro) {}
 
     /// A stream starts with `settings`, before its first poll. Pads with a setting of their own,
     /// a handheld gyro say, read it here; the stream reads none of it.
