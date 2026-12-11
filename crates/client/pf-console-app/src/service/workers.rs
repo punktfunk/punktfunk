@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
+use pf_client_core::host_list::same_host;
 use pf_client_core::trust::{self, Answered, HostEdit};
 use pf_console_ui::{
     ConsoleHandles, HostRow, LibraryPhase, PairPhase, PairStatus, ProfilesAnswer, RequestKey,
@@ -205,7 +206,7 @@ impl Service {
         let saved = state.known_hosts.iter().find(|h| {
             h.addr == addr
                 && h.port == port
-                && advert.map_or(h.fp_hex.is_empty(), |d| rows::same_host(h, d))
+                && advert.map_or(h.fp_hex.is_empty(), |d| same_host(h, d))
         });
         let name = saved
             .map(|h| h.name.clone())
@@ -344,7 +345,7 @@ impl Service {
                     .screens
                     .get(&key)
                     .is_none_or(|(at, _)| at.elapsed() >= screens::REFRESH_FLOOR);
-                let advert = self.adverts().find(|d| rows::same_host(h, d));
+                let advert = self.adverts().find(|d| same_host(h, d));
                 SweepTarget {
                     key,
                     host: h.shared.clone(),

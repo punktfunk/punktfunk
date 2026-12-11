@@ -511,21 +511,47 @@ fn a_typed_address_is_stored_bare() {
     assert_eq!(typed("192.168.1.20"), ("192.168.1.20".into(), 9777));
 }
 
-/// A host saved at its VPN address is the one advertising at home, not a second card.
-/// With no pin on the record, the address decides.
+/// A host saved at its VPN address is the one advertising at home, not a second card, and
+/// the other system of a dual-boot box at the saved address is a card of its own. With no pin
+/// on the record, the address decides.
 #[test]
 fn an_advert_is_its_saved_host_by_pin_wherever_it_is() {
-    let pin = "ab".repeat(32);
-    let advert = advert("192.168.1.9", &pin);
-    let mut saved = KnownHost::default();
-    (saved.addr, saved.port, saved.fp_hex) = ("100.64.0.7".into(), 9777, pin);
-    assert!(super::rows::same_host(&saved, &advert));
-    saved.fp_hex = "cd".repeat(32);
-    saved.addr = "192.168.1.9".into();
-    assert!(
-        !super::rows::same_host(&saved, &advert),
-        "the other system at that address"
-    );
-    saved.fp_hex.clear();
-    assert!(super::rows::same_host(&saved, &advert));
+    let cards = |saved: KnownHost, heard: DiscoveredHost| {
+        let mut run = Run::new(hosts(vec![saved]));
+        run.air.borrow_mut().adverts = vec![heard];
+        run.serve();
+        run.service.rows().len()
+    };
+    let home = advert("192.168.1.9", &hex(PIN));
+    assert_eq!(cards(paired("Desk", "100.64.0.7", PIN), home.clone()), 1);
+    assert_eq!(cards(paired("Desk", "192.168.1.9", OTHER), home.clone()), 2);
+    let mut typed = KnownHost::default();
+    (typed.addr, typed.port) = ("192.168.1.9".into(), 9777);
+    assert_eq!(cards(typed, home), 1);
+}
+
+/// The post-quantum pin names a host as the P-256 one does: an advert carrying only the
+/// ML-DSA-87 pin of a saved host lights that host's card wherever it is, and one carrying
+/// another ML-DSA-87 pin at the saved address is another host, with a card of its own.
+#[test]
+fn an_advert_is_its_saved_host_by_the_post_quantum_pin() {
+    let mut desk = paired("Desk", "100.64.0.7", PIN);
+    desk.set_pq(Some(PqPin::Confirmed([0xcd; 32])));
+    let mut run = Run::new(hosts(vec![desk.clone()]));
+    let mut away = advert("192.0.2.7", "");
+    away.pq_hex = desk.pq_pin.clone();
+    run.air.borrow_mut().adverts = vec![away];
+    run.serve();
+    let rows = run.service.rows();
+    assert_eq!(rows.len(), 1, "no second card");
+    assert!(rows[0].online);
+
+    let mut run = Run::new(hosts(vec![desk]));
+    let mut other = advert("100.64.0.7", "");
+    other.pq_hex = hex([0xef; 32]);
+    run.air.borrow_mut().adverts = vec![other];
+    run.serve();
+    let rows = run.service.rows();
+    assert_eq!(rows.len(), 2, "another host at the saved address");
+    assert!(!rows[0].online);
 }

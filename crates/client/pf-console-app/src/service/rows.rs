@@ -1,5 +1,6 @@
 //! The rows the shell reads: the saved hosts with their live state, their pinned profile
 //! cards, the hosts only advertised, and a library in the shell's terms.
+use pf_client_core::host_list::same_host;
 use pf_console_ui::{HostAction, HostRow, LibraryGame};
 
 use super::Service;
@@ -177,15 +178,6 @@ impl Service {
                 .copied()
                 .unwrap_or(false)
     }
-}
-
-/// Whether a saved record and a live advert are the same host. Two known pins settle it,
-/// wherever each is: a host saved at its VPN address advertises at its address on this
-/// network, and a dual-boot box's two systems share one address. The address decides only
-/// when a side has no pin.
-pub(super) fn same_host(h: &KnownHost, d: &DiscoveredHost) -> bool {
-    h.names(&d.fp_hex, "")
-        .unwrap_or((h.addr.as_str(), h.port) == (d.addr.as_str(), d.port))
 }
 
 /// A catalog profile as the shell's chip.

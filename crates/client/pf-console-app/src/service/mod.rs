@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pf_client_core::display_targets::{Pick, Targets};
+use pf_client_core::host_list::same_host;
 use pf_client_core::library::GameOverrides;
 use pf_client_core::trust::{self, Answered, HostEdit};
 use pf_console_ui::{ConsoleCmd, ConsoleHandles, RequestKey};
@@ -227,11 +228,7 @@ impl Service {
         for host in &arrived {
             self.store.edit(|state| {
                 let mut changed = false;
-                for h in state
-                    .known_hosts
-                    .iter_mut()
-                    .filter(|h| rows::same_host(h, host))
-                {
+                for h in state.known_hosts.iter_mut().filter(|h| same_host(h, host)) {
                     changed |= records::learn_advert(h, host);
                 }
                 changed
