@@ -8,7 +8,8 @@
 //! the audio will play in the host's capture clock, next to where the video is. That only
 //! measures: the offset goes to the stats line and the `audio[10s]` line, and the ring is not
 //! steered by it. The same line splits the underruns by whether the audio before them was
-//! silent, and counts the host's pauses.
+//! silent, and counts the host's pauses, the frames concealed while the wire was quiet and the
+//! quiets whose packets then came late.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -24,11 +25,12 @@ use punktfunk_core::client::NativeClient;
 use crate::core::media::{AudioFormat, AudioSink, Samples};
 use crate::platform::AudioPort;
 
-/// No base target: the policy's floor (one 5.33 ms `AudioOut` grain plus a packet) is the depth,
-/// and only underruns grow it. The ceilings and the de-prime stay WASAPI's, so a Wi-Fi link still
-/// has room to grow; a clean link never reaches them.
+/// The base is the policy's floor, one 5 ms `AudioOut` grain plus a packet, so a clean link
+/// plays at it and the first step of growth already deepens the ring. Underruns and packets
+/// late for concealed audio grow it. The ceilings and the de-prime stay WASAPI's, so a Wi-Fi
+/// link has room to grow.
 const TUNING: JitterTuning = JitterTuning {
-    base_target_ms: 0,
+    base_target_ms: 10,
     headroom_ms: 15,
     ..JitterTuning::WASAPI
 };
@@ -100,6 +102,13 @@ impl Ring {
             window: Window::default(),
         }
     }
+
+    /// The ring was too shallow for a quiet whose packets came after all: the policy grows its
+    /// target, and those packets stay in the ring as the depth that covers the next one.
+    fn late_packets(&mut self) {
+        self.window.late += 1;
+        self.policy.note_late_packets();
+    }
 }
 
 /// One [`WINDOW`] of what the route did, filled by both threads under the ring's lock.
@@ -115,6 +124,10 @@ struct Window {
     depth_min_ms: Option<u32>,
     depth_max_ms: u32,
     packets: u32,
+    /// Frames concealed for a quiet wire: audio no packet carried.
+    concealed: u32,
+    /// Quiets whose packets came after all: the concealment over them was not needed.
+    late: u32,
     pauses: u32,
     longest_gap: Duration,
     /// Unsmoothed A/V offsets, ms: positive is audio late.
@@ -242,6 +255,28 @@ impl AudioSink for AudioOutSink {
         Ok(())
     }
 
+    /// Into the ring like a packet, but leaves the window's packets, gaps and A/V placement to
+    /// the wire, so a concealed stall still shows as one.
+    fn conceal(&self, samples: Samples<'_>) -> Result<()> {
+        let Samples::F32(pcm) = samples else {
+            bail!("the port plays PCM, not Opus");
+        };
+        let mut ring = self.shared.ring.lock().expect("audio ring poisoned");
+        ring.window.concealed += 1;
+        ring.samples.extend(pcm.iter().copied());
+        drop(ring);
+        self.shared.fed.notify_one();
+        Ok(())
+    }
+
+    fn late_packets(&self) {
+        self.shared
+            .ring
+            .lock()
+            .expect("audio ring poisoned")
+            .late_packets();
+    }
+
     fn depth_ms(&self) -> Option<i64> {
         Some(i64::from(
             self.shared
@@ -327,7 +362,7 @@ fn log_window(w: &Window, took: Duration, target_ms: u32, offset_ms: i32, queued
         _ => "a/v not measured, no picture on the glass".to_string(),
     };
     tracing::info!(
-        "audio[{:.0}s]: {} grains, {} priming; underruns {} silent, {} audible; {} sheds, {} inserts; depth {}-{} ms, target {target_ms} ms, device queue {} ms; {} packets, {} pauses over {} ms, longest gap {} ms; {av}",
+        "audio[{:.0}s]: {} grains, {} priming; underruns {} silent, {} audible; {} sheds, {} inserts; depth {}-{} ms, target {target_ms} ms, device queue {} ms; {} packets, {} concealed, {} quiets late, {} pauses over {} ms, longest gap {} ms; {av}",
         took.as_secs_f64(),
         w.grains,
         w.priming,
@@ -339,6 +374,8 @@ fn log_window(w: &Window, took: Duration, target_ms: u32, offset_ms: i32, queued
         w.depth_max_ms,
         queued_frames / (crate::session::audio::SAMPLE_RATE / 1000) as usize,
         w.packets,
+        w.concealed,
+        w.late,
         w.pauses,
         PAUSE.as_millis(),
         w.longest_gap.as_millis(),
@@ -387,9 +424,207 @@ fn fill(ring: &mut Ring, grain: &mut [f32], underruns: &AtomicU64) {
 
 #[cfg(test)]
 mod tests {
+    use punktfunk_core::audio::AudioLayout;
+
     use super::*;
     use crate::platform::fake::FakeAudio;
     use crate::platform::AudioOut;
+    use crate::session::audio::AudioStage;
+
+    /// The console's grain: one 5 ms frame, stereo.
+    const GRAIN: usize = 240 * 2;
+
+    /// [`AudioOutSink`]'s ring without its writer thread, so a test reads each grain itself.
+    struct Stepped {
+        ring: Mutex<Ring>,
+        underruns: AtomicU64,
+    }
+
+    impl AudioSink for Stepped {
+        fn name(&self) -> &'static str {
+            "stepped"
+        }
+
+        fn format(&self) -> AudioFormat {
+            AudioFormat::PcmF32 {
+                channels: 2,
+                sample_rate: crate::session::audio::SAMPLE_RATE,
+            }
+        }
+
+        fn feed(&self, samples: Samples<'_>, _host_pts_ns: u64) -> Result<()> {
+            let Samples::F32(pcm) = samples else {
+                bail!("the port plays PCM, not Opus");
+            };
+            self.ring
+                .lock()
+                .unwrap()
+                .samples
+                .extend(pcm.iter().copied());
+            Ok(())
+        }
+
+        fn conceal(&self, samples: Samples<'_>) -> Result<()> {
+            let Samples::F32(pcm) = samples else {
+                bail!("the port plays PCM, not Opus");
+            };
+            let mut ring = self.ring.lock().unwrap();
+            ring.window.concealed += 1;
+            ring.samples.extend(pcm.iter().copied());
+            Ok(())
+        }
+
+        fn late_packets(&self) {
+            self.ring.lock().unwrap().late_packets();
+        }
+
+        fn depth_ms(&self) -> Option<i64> {
+            Some(i64::from(self.ring.lock().unwrap().depth_ms))
+        }
+    }
+
+    /// What one run left behind.
+    struct Run {
+        underruns: u64,
+        concealed: u32,
+        /// Samples in the ring after each step.
+        depths: Vec<usize>,
+        /// Frames concealed and grains shed up to each step.
+        patched: Vec<(u32, u32)>,
+        target_ms: u32,
+    }
+
+    impl Run {
+        /// Frames concealed and grains shed from `step` to the end.
+        fn patched_from(&self, step: usize) -> (u32, u32) {
+            let (concealed, sheds) = self.patched[self.patched.len() - 1];
+            (
+                concealed - self.patched[step].0,
+                sheds - self.patched[step].1,
+            )
+        }
+    }
+
+    /// `steps` of 5 ms: one grain read, then the packets `arrivals` gives for that step (by
+    /// sequence), or, with `ticks`, the pump's quiet tick when none came.
+    fn run(steps: u32, arrivals: impl Fn(u32) -> Vec<u32>, ticks: bool) -> Run {
+        let sink = Arc::new(Stepped {
+            ring: Mutex::new(Ring::new(2)),
+            underruns: AtomicU64::new(0),
+        });
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder =
+            opus::Encoder::new(48_000, opus::Channels::Stereo, opus::Application::LowDelay)
+                .unwrap();
+        let mut out = [0u8; 1500];
+        let tone = [0.25f32; GRAIN];
+        let mut grain = [0f32; GRAIN];
+        let start = Instant::now();
+        let (mut depths, mut patched) = (Vec::new(), Vec::new());
+        for step in 0..steps {
+            fill(&mut sink.ring.lock().unwrap(), &mut grain, &sink.underruns);
+            let now = start + Duration::from_millis(5 * u64::from(step));
+            let packets = arrivals(step);
+            for &seq in &packets {
+                let n = encoder.encode_float(&tone, &mut out).unwrap();
+                let pts_ns = 1_000_000_000 + u64::from(seq) * 5_000_000;
+                stage.play(seq, pts_ns, &out[..n], now).unwrap();
+            }
+            if packets.is_empty() && ticks {
+                stage.quiet(now).unwrap();
+            }
+            let ring = sink.ring.lock().unwrap();
+            depths.push(ring.samples.len());
+            patched.push((ring.window.concealed, ring.window.sheds));
+        }
+        let ring = sink.ring.lock().unwrap();
+        Run {
+            underruns: sink.underruns.load(Ordering::Relaxed),
+            concealed: ring.window.concealed,
+            depths,
+            patched,
+            target_ms: ring.policy.target_ms(),
+        }
+    }
+
+    /// A packet every 5 ms but for a 100 ms stall, whose packets are lost or, with `late`, all
+    /// arrive when it ends.
+    fn stall(late: bool) -> impl Fn(u32) -> Vec<u32> {
+        move |step| match step {
+            40..60 => vec![],
+            60 if late => (40..=60).collect(),
+            _ => vec![step],
+        }
+    }
+
+    /// A stall of lost packets is concealed rather than underrun, and the ring leaves it no
+    /// deeper; left to drain, the same stall underruns and the ring stays deeper.
+    #[test]
+    fn a_stall_is_concealed_and_leaves_the_ring_no_deeper() {
+        let concealed = run(2_000, stall(false), true);
+        assert_eq!(concealed.underruns, 0);
+        // The first 5 ms of quiet is under core's threshold.
+        assert_eq!(concealed.concealed, 19);
+        assert!(concealed.depths[1_999] <= concealed.depths[39]);
+        let drained = run(2_000, stall(false), false);
+        assert!(drained.underruns > 0);
+        assert!(drained.depths[1_999] > drained.depths[39]);
+    }
+
+    /// A concealed stall whose packets all arrive when it ends: no underrun, and the target
+    /// takes one step for half a minute. The surplus is shed to the top of the band over the
+    /// target, so the ring rests two steps over its depth before the stall, then one.
+    #[test]
+    fn a_late_stall_deepens_the_ring_for_half_a_minute() {
+        let concealed = run(8_000, stall(true), true);
+        assert_eq!(concealed.underruns, 0);
+        assert!(run(2_000, stall(true), false).underruns > 0);
+        let step = GRAIN * 2;
+        assert_eq!(concealed.depths[1_999], concealed.depths[39] + 2 * step);
+        assert_eq!(concealed.depths[7_999], concealed.depths[39] + step);
+        assert_eq!(concealed.target_ms, TUNING.base_target_ms);
+    }
+
+    /// A packet every 5 ms, but every 2 s the wire holds 25 ms of them and delivers them
+    /// together. Nothing is lost.
+    fn clumps(step: u32) -> Vec<u32> {
+        match step % 400 {
+            100..105 => vec![],
+            105 => (step - 5..=step).collect(),
+            _ => vec![step],
+        }
+    }
+
+    /// A link that delivers in clumps is concealed and shed while the ring learns it. After
+    /// that the ring holds a clump, and the second minute's thirty clumps cost a shrink probe
+    /// or two.
+    #[test]
+    fn a_link_that_delivers_in_clumps_stops_being_patched() {
+        let learned = run(24_000, clumps, true);
+        assert_eq!(learned.underruns, 0);
+        assert!(learned.target_ms > TUNING.base_target_ms);
+        let (concealed, sheds) = learned.patched_from(12_000);
+        assert!(
+            concealed <= 6 && sheds <= 6,
+            "{concealed} concealed, {sheds} sheds"
+        );
+    }
+
+    /// A steady stream, or one arriving in pairs, never goes quiet long enough to conceal.
+    #[test]
+    fn ordinary_streams_are_untouched() {
+        let steady = |step| vec![step];
+        let pairs = |step: u32| match step {
+            0 => vec![0],
+            s if s % 2 == 1 => vec![],
+            s => vec![s - 1, s],
+        };
+        for wire in [&steady as &dyn Fn(u32) -> Vec<u32>, &pairs] {
+            let ticked = run(400, wire, true);
+            assert_eq!((ticked.concealed, ticked.underruns), (0, 0));
+            assert_eq!(ticked.depths, run(400, wire, false).depths);
+        }
+    }
 
     /// Fed audio comes out of the port in whole grains, primed before the first non-silent one.
     #[test]

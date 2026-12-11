@@ -30,7 +30,8 @@ pub struct AudioStage {
     gaps: AudioGapTracker,
     /// Conceals a wire gone quiet, which `gaps` only sees once a later packet arrives.
     drought: DroughtConceal,
-    last_packet: Instant,
+    /// When the last packet arrived; `None` before the first, when there is nothing to conceal from.
+    last_packet: Option<Instant>,
     /// Concealment frames then the packet, filled only when there was concealment.
     f32: Vec<f32>,
     /// Samples in `pcm` from the last decode.
@@ -65,7 +66,7 @@ impl AudioStage {
             channels: wire.channels as usize,
             gaps: AudioGapTracker::new(),
             drought: crate::session::audio_out::playout(channels).drought(),
-            last_packet: Instant::now(),
+            last_packet: None,
             f32: Vec::with_capacity(SAMPLES_PER_FRAME * MAX_CHANNELS * 2),
             last: 0,
             pcm: Box::new([0.0; SAMPLES_PER_FRAME * MAX_CHANNELS]),
@@ -85,18 +86,13 @@ impl AudioStage {
             .iter()
             .fold(0f32, |m, &s| m.max(s.abs()))
     }
-}
 
-impl AudioFeed for AudioStage {
-    fn sink_name(&self) -> &'static str {
-        self.sink.name()
-    }
-
-    /// One packet, concealment included, into the sink. Concealment fills the hole BEFORE the
-    /// packet, so it is stamped that many milliseconds earlier than the packet. Frames
-    /// [`Self::quiet`] already played are not concealed twice.
-    fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8]) -> Result<()> {
-        self.last_packet = Instant::now();
+    /// One packet arriving at `now`, concealment included, into the sink. Concealment fills the
+    /// hole BEFORE the packet, so it is stamped that many milliseconds earlier than the packet.
+    /// Frames [`Self::quiet`] already played for that hole are not concealed again, and the
+    /// sink is told when their packets came after all. A muted session feeds silence.
+    pub fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8], now: Instant) -> Result<()> {
+        self.last_packet = Some(now);
         let Self {
             decoder,
             f32,
@@ -110,7 +106,12 @@ impl AudioFeed for AudioStage {
             ..
         } = self;
         let channels = *channels;
-        let missing = gaps.missing_before(seq).saturating_sub(drought.packet());
+        let concealed = drought.packet();
+        let lost = gaps.missing_before(seq);
+        if drought.arrived_late(concealed, lost) {
+            sink.late_packets();
+        }
+        let missing = lost.saturating_sub(concealed);
         f32.clear();
         // A concealment frame gets exactly one frame of buffer: with no packet libopus takes
         // `out.len() / channels` as the frame size and rejects an illegal one.
@@ -144,20 +145,19 @@ impl AudioFeed for AudioStage {
         sink.feed(Samples::F32(f32), stamp(0))
     }
 
-    /// Plays silence in place of the stream until told otherwise. The decoder keeps its state.
-    fn set_muted(&mut self, muted: bool) {
-        self.muted = muted;
-    }
-
-    /// Nothing arrived for a packet's length: one concealed frame if the ring is draining with
-    /// the wire, bounded so a dead stream goes silent. Called once a packet, so it keeps pace
-    /// with playout. A sink that reports no depth is never concealed for.
-    fn quiet(&mut self) -> Result<()> {
-        let depth_ms = self
-            .sink
-            .depth_ms()
-            .map_or(u32::MAX, |ms| ms.clamp(0, i64::from(u32::MAX)) as u32);
-        if self.last == 0 || !self.drought.conceal(self.last_packet.elapsed(), depth_ms) {
+    /// No packet this tick: one concealed frame once the wire has been quiet and the ring is
+    /// running out, both on core's thresholds and within its budget. Called once a frame, so
+    /// concealment keeps pace with playout. A sink that reports no depth is never concealed for,
+    /// and a muted session conceals with silence.
+    pub fn quiet(&mut self, now: Instant) -> Result<()> {
+        let (Some(last_packet), Some(depth_ms)) = (self.last_packet, self.sink.depth_ms()) else {
+            return Ok(());
+        };
+        let depth_ms = u32::try_from(depth_ms.max(0)).unwrap_or(u32::MAX);
+        if !self
+            .drought
+            .conceal(now.saturating_duration_since(last_packet), depth_ms)
+        {
             return Ok(());
         }
         let width = SAMPLES_PER_FRAME * self.channels;
@@ -165,11 +165,26 @@ impl AudioFeed for AudioStage {
             .decoder
             .decode_float(&[], &mut self.pcm[..width], false)
             .map_err(|e| anyhow::anyhow!("opus decode: {e}"))?;
-        self.last = frames * self.channels;
+        let concealed = &mut self.pcm[..frames * self.channels];
         if self.muted {
-            self.pcm[..self.last].fill(0.0);
+            concealed.fill(0.0);
         }
-        self.sink.feed(Samples::F32(&self.pcm[..self.last]), 0)
+        self.sink.conceal(Samples::F32(concealed))
+    }
+}
+
+/// The audio pump's view: packets and quiet ticks arrive now, on the pump's thread.
+impl AudioFeed for AudioStage {
+    fn sink_name(&self) -> &'static str {
+        self.sink.name()
+    }
+
+    fn play(&mut self, seq: u32, pts_ns: u64, payload: &[u8]) -> Result<()> {
+        Self::play(self, seq, pts_ns, payload, Instant::now())
+    }
+
+    fn quiet(&mut self) -> Result<()> {
+        Self::quiet(self, Instant::now())
     }
 
     fn status(&mut self) -> String {
@@ -185,17 +200,31 @@ impl AudioFeed for AudioStage {
             self.peak(),
         )
     }
+
+    fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
 
     use super::*;
     use crate::core::media::AudioFormat;
 
-    /// Keeps every buffer it is fed, with its stamp, and reports an empty queue.
-    struct Recorder(Mutex<Vec<(usize, u64)>>, u8);
+    /// Keeps every stereo buffer it is given, with its stamp (`None` for concealment), reports
+    /// a fixed queue depth, and counts the times it is told of late packets.
+    struct Recorder(Mutex<Vec<(usize, Option<u64>)>>, Option<i64>, AtomicU32);
+
+    fn recorder(depth_ms: Option<i64>) -> Arc<Recorder> {
+        Arc::new(Recorder(
+            Mutex::new(Vec::new()),
+            depth_ms,
+            AtomicU32::new(0),
+        ))
+    }
 
     impl AudioSink for Recorder {
         fn name(&self) -> &'static str {
@@ -204,21 +233,33 @@ mod tests {
 
         fn format(&self) -> AudioFormat {
             AudioFormat::PcmF32 {
-                channels: self.1,
+                channels: 2,
                 sample_rate: SAMPLE_RATE,
             }
         }
 
         fn feed(&self, samples: Samples<'_>, host_pts_ns: u64) -> Result<()> {
             let Samples::F32(pcm) = samples else {
-                panic!("the stage feeds PCM");
+                bail!("the recorder takes PCM, not Opus");
             };
-            self.0.lock().unwrap().push((pcm.len(), host_pts_ns));
+            self.0.lock().unwrap().push((pcm.len(), Some(host_pts_ns)));
             Ok(())
         }
 
+        fn conceal(&self, samples: Samples<'_>) -> Result<()> {
+            let Samples::F32(pcm) = samples else {
+                bail!("the recorder takes PCM, not Opus");
+            };
+            self.0.lock().unwrap().push((pcm.len(), None));
+            Ok(())
+        }
+
+        fn late_packets(&self) {
+            self.2.fetch_add(1, Ordering::Relaxed);
+        }
+
         fn depth_ms(&self) -> Option<i64> {
-            Some(0)
+            self.1
         }
     }
 
@@ -232,7 +273,7 @@ mod tests {
     /// A lost packet comes out as one concealed frame ahead of the next, stamped 5 ms earlier.
     #[test]
     fn a_gap_is_concealed_before_the_next_packet() {
-        let sink = Arc::new(Recorder(Mutex::new(Vec::new()), 2));
+        let sink = recorder(None);
         let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
         let mut encoder = opus::Encoder::new(
             SAMPLE_RATE,
@@ -240,19 +281,24 @@ mod tests {
             opus::Application::LowDelay,
         )
         .unwrap();
-        stage.play(0, 100_000_000, &packet(&mut encoder)).unwrap();
-        stage.play(2, 110_000_000, &packet(&mut encoder)).unwrap();
+        let now = Instant::now();
+        stage
+            .play(0, 100_000_000, &packet(&mut encoder), now)
+            .unwrap();
+        stage
+            .play(2, 110_000_000, &packet(&mut encoder), now)
+            .unwrap();
         let fed = sink.0.lock().unwrap().clone();
-        assert_eq!(fed[0], (SAMPLES_PER_FRAME * 2, 100_000_000));
-        assert_eq!(fed[1], (SAMPLES_PER_FRAME * 2 * 2, 105_000_000));
+        assert_eq!(fed[0], (SAMPLES_PER_FRAME * 2, Some(100_000_000)));
+        assert_eq!(fed[1], (SAMPLES_PER_FRAME * 2 * 2, Some(105_000_000)));
         assert!(stage.peak() > 0.0);
     }
 
-    /// A quiet wire is concealed once it has lasted two frames, and the packet that ends it does
-    /// not conceal those frames again.
+    /// A wire quiet for two frames over an empty ring is concealed a frame a tick, and the
+    /// packet that ends it conceals only the lost frames still owed.
     #[test]
-    fn a_drought_is_concealed_while_it_lasts_and_not_again_after() {
-        let sink = Arc::new(Recorder(Mutex::new(Vec::new()), 2));
+    fn a_quiet_wire_is_concealed_while_it_lasts_and_not_again_after() {
+        let sink = recorder(Some(0));
         let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
         let mut encoder = opus::Encoder::new(
             SAMPLE_RATE,
@@ -260,34 +306,166 @@ mod tests {
             opus::Application::LowDelay,
         )
         .unwrap();
-        stage.quiet().unwrap();
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let frame = SAMPLES_PER_FRAME * 2;
+        stage.quiet(at(50)).unwrap();
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "nothing to conceal from yet"
         );
-        stage.play(0, 100_000_000, &packet(&mut encoder)).unwrap();
-        stage.quiet().unwrap();
+        stage
+            .play(0, 100_000_000, &packet(&mut encoder), t0)
+            .unwrap();
+        stage.quiet(at(5)).unwrap();
         assert_eq!(
             sink.0.lock().unwrap().len(),
             1,
-            "one packet's silence is not a drought"
+            "one frame of quiet is ordinary jitter"
         );
-        std::thread::sleep(std::time::Duration::from_millis(12));
-        stage.quiet().unwrap();
-        assert_eq!(sink.0.lock().unwrap().len(), 2);
-        assert_eq!(stage.concealed_ms(), 5);
-        stage.play(2, 110_000_000, &packet(&mut encoder)).unwrap();
+        stage.quiet(at(10)).unwrap();
+        stage.quiet(at(15)).unwrap();
+        assert_eq!(sink.0.lock().unwrap()[1..], [(frame, None), (frame, None)]);
+        // Seq 1 to 3 were lost; two of them are already in the ring.
+        stage
+            .play(4, 120_000_000, &packet(&mut encoder), at(20))
+            .unwrap();
+        assert_eq!(sink.0.lock().unwrap()[3], (frame * 2, Some(115_000_000)));
+        // A packet that ends the quiet with no gap conceals nothing more.
+        stage.quiet(at(30)).unwrap();
+        stage.quiet(at(35)).unwrap();
+        stage
+            .play(5, 125_000_000, &packet(&mut encoder), at(36))
+            .unwrap();
+        assert_eq!(sink.0.lock().unwrap()[6], (frame, Some(125_000_000)));
+    }
+
+    /// Packets that come for frames already concealed are late, and the sink hears of it
+    /// once. Frames concealed for packets that never come are loss, and it hears nothing.
+    #[test]
+    fn packets_for_concealed_frames_are_reported_late() {
+        let sink = recorder(Some(0));
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder = opus::Encoder::new(
+            SAMPLE_RATE,
+            opus::Channels::Stereo,
+            opus::Application::LowDelay,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let late = || sink.2.load(Ordering::Relaxed);
+        stage
+            .play(0, 100_000_000, &packet(&mut encoder), t0)
+            .unwrap();
+        stage.quiet(at(10)).unwrap();
+        stage.quiet(at(15)).unwrap();
+        // Seq 1 and 2 never came: the two concealed frames stood in for them.
+        stage
+            .play(3, 115_000_000, &packet(&mut encoder), at(20))
+            .unwrap();
+        assert_eq!(late(), 0);
+        stage.quiet(at(30)).unwrap();
+        stage.quiet(at(35)).unwrap();
+        // Seq 4 was only held back: both concealed frames were for audio that came.
+        stage
+            .play(4, 120_000_000, &packet(&mut encoder), at(36))
+            .unwrap();
+        assert_eq!(late(), 1);
+        stage
+            .play(5, 125_000_000, &packet(&mut encoder), at(36))
+            .unwrap();
+        assert_eq!(late(), 1, "the packets behind it are in time");
+    }
+
+    /// A ring deep enough to cover the quiet plays it out: concealing would only add depth.
+    #[test]
+    fn a_deep_ring_is_not_concealed_for() {
+        let sink = recorder(Some(40));
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder = opus::Encoder::new(
+            SAMPLE_RATE,
+            opus::Channels::Stereo,
+            opus::Application::LowDelay,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        stage
+            .play(0, 100_000_000, &packet(&mut encoder), t0)
+            .unwrap();
+        for ms in (10..200).step_by(5) {
+            stage
+                .quiet(t0 + std::time::Duration::from_millis(ms))
+                .unwrap();
+        }
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+    }
+
+    /// A muted session plays silence for packets and concealment alike.
+    #[test]
+    fn a_muted_session_plays_silence() {
+        let sink = Arc::new(Silence(Mutex::new(Vec::new())));
+        let mut stage = AudioStage::new(sink.clone(), 2, AudioLayout::Standard.wire()).unwrap();
+        let mut encoder = opus::Encoder::new(
+            SAMPLE_RATE,
+            opus::Channels::Stereo,
+            opus::Application::LowDelay,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        AudioFeed::set_muted(&mut stage, true);
+        stage
+            .play(0, 100_000_000, &packet(&mut encoder), t0)
+            .unwrap();
+        stage
+            .play(2, 110_000_000, &packet(&mut encoder), t0)
+            .unwrap();
+        stage
+            .quiet(t0 + std::time::Duration::from_millis(20))
+            .unwrap();
         assert_eq!(
-            sink.0.lock().unwrap()[2],
-            (SAMPLES_PER_FRAME * 2, 110_000_000),
-            "the lost packet was the concealed frame"
+            *sink.0.lock().unwrap(),
+            [false, false, false],
+            "every buffer silent"
         );
+    }
+
+    /// Records whether each buffer it is given holds any sound; reports an empty ring.
+    struct Silence(Mutex<Vec<bool>>);
+
+    impl AudioSink for Silence {
+        fn name(&self) -> &'static str {
+            "silence"
+        }
+
+        fn format(&self) -> AudioFormat {
+            AudioFormat::PcmF32 {
+                channels: 2,
+                sample_rate: SAMPLE_RATE,
+            }
+        }
+
+        fn feed(&self, samples: Samples<'_>, _host_pts_ns: u64) -> Result<()> {
+            self.conceal(samples)
+        }
+
+        fn conceal(&self, samples: Samples<'_>) -> Result<()> {
+            let Samples::F32(pcm) = samples else {
+                bail!("the recorder takes PCM, not Opus");
+            };
+            self.0.lock().unwrap().push(pcm.iter().any(|s| *s != 0.0));
+            Ok(())
+        }
+
+        fn depth_ms(&self) -> Option<i64> {
+            Some(0)
+        }
     }
 
     /// A width the sink does not play, or a layout this build does not know, is refused.
     #[test]
     fn mismatches_are_refused() {
-        let stereo = Arc::new(Recorder(Mutex::new(Vec::new()), 2));
+        let stereo = recorder(None);
         assert!(AudioStage::new(stereo.clone(), 6, AudioLayout::Standard.wire()).is_err());
         assert!(AudioStage::new(stereo, 2, 9).is_err());
     }
