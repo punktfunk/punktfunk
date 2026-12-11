@@ -252,10 +252,13 @@ pub trait AudioPort: Send {
     }
 }
 
+/// Pads a platform reports at once: each [`PadSample::slot`] is below this.
+pub const PAD_SLOTS: usize = 4;
+
 /// One pad's state at one instant, already in punktfunk's wire vocabulary.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PadSample {
-    /// Stable slot, 0..4: one per signed-in user.
+    /// Stable slot, below [`PAD_SLOTS`]: one per signed-in user.
     pub slot: u8,
     pub kind: PadKind,
     /// `punktfunk_core::input::gamepad::BTN_*` bits.
