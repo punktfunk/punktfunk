@@ -605,3 +605,28 @@ fn the_host_connected_last_leads_the_recent_order() {
     pf_client_core::host_order::arrange(&mut rows, &settings);
     assert_eq!(names(&rows), ["Study", "Desk"]);
 }
+
+/// The crate's browse asks again every 16 s at most, so an advert not heard for three of those
+/// leaves the carousel: a host that went to sleep reads offline. A browse that settles drops
+/// every advert its settled round has not heard, whatever its age.
+#[test]
+fn an_advert_not_heard_again_leaves_the_carousel() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "100.64.0.7", PIN)]));
+    let now = Instant::now();
+    let quiet = now - crate::services::discovery::ADVERT_FOR - std::time::Duration::from_secs(1);
+    run.service.discovered = vec![
+        (advert("192.0.2.7", &hex(PIN)), quiet),
+        (advert("192.0.2.8", &hex(OTHER)), now),
+    ];
+    run.serve();
+    let rows = run.service.rows();
+    assert!(!rows[0].online, "the saved host went quiet");
+    assert_eq!(rows.len(), 2, "the other advert is fresh");
+
+    run.air.borrow_mut().settled = Some(Instant::now());
+    run.serve();
+    assert_eq!(run.service.rows().len(), 1);
+    run.air.borrow_mut().adverts = vec![advert("192.0.2.8", &hex(OTHER))];
+    run.serve();
+    assert_eq!(run.service.rows().len(), 2, "heard in the settled round");
+}
