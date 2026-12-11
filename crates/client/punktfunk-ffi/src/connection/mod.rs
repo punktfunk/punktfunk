@@ -749,6 +749,33 @@ const _: () = {
     );
 };
 
+#[cfg(test)]
+mod compositor_constants {
+    use super::*;
+    use punktfunk_core::config::CompositorPref;
+
+    /// Each `PUNKTFUNK_COMPOSITOR_*` constant is its row's wire byte. The `match` has no
+    /// wildcard, so a row without a constant stops the build.
+    #[test]
+    fn ffi_constants_cover_every_pref() {
+        for &pref in CompositorPref::ALL {
+            let constant = match pref {
+                CompositorPref::Auto => PUNKTFUNK_COMPOSITOR_AUTO,
+                CompositorPref::Kwin => PUNKTFUNK_COMPOSITOR_KWIN,
+                CompositorPref::Wlroots => PUNKTFUNK_COMPOSITOR_WLROOTS,
+                CompositorPref::Mutter => PUNKTFUNK_COMPOSITOR_MUTTER,
+                CompositorPref::Gamescope => PUNKTFUNK_COMPOSITOR_GAMESCOPE,
+                CompositorPref::Hyprland => PUNKTFUNK_COMPOSITOR_HYPRLAND,
+                CompositorPref::Windows => PUNKTFUNK_COMPOSITOR_WINDOWS,
+                CompositorPref::Niri => PUNKTFUNK_COMPOSITOR_NIRI,
+                CompositorPref::Umbriel => PUNKTFUNK_COMPOSITOR_UMBRIEL,
+                CompositorPref::Mango => PUNKTFUNK_COMPOSITOR_MANGO,
+            };
+            assert_eq!(constant, u32::from(pref.to_u8()), "{pref:?}");
+        }
+    }
+}
+
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;

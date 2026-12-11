@@ -1077,6 +1077,28 @@ mod tests {
         }
     }
 
+    /// The clients' compositor picker offers every row a player may ask for, and no other.
+    #[test]
+    fn catalog_lists_every_pref() {
+        use std::collections::BTreeSet;
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../clients/shared/settings-catalog.json"
+        ));
+        let file: serde_json::Value = serde_json::from_str(raw).expect("catalog parses");
+        let setting = (file["settings"].as_array().expect("settings").iter())
+            .find(|s| s["key"] == "compositor")
+            .expect("compositor setting");
+        let offered: BTreeSet<&str> = (setting["options"].as_array().expect("options").iter())
+            .map(|o| o.as_str().expect("option is a string"))
+            .collect();
+        let pickable: BTreeSet<&str> = (CompositorPref::ALL.iter())
+            .filter(|p| p.pickable())
+            .map(|p| p.as_str())
+            .collect();
+        assert_eq!(offered, pickable);
+    }
+
     /// Every spelling a compositor is named by. Every reader of a pin takes every one of them.
     #[test]
     fn from_name_answers_every_spelling_as_it_does_today() {
