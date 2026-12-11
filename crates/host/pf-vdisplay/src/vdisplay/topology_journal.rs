@@ -510,7 +510,8 @@ mod linux {
     /// first, each through the backend `open` builds for its name. No backend (unknown name, or
     /// its compositor is not up), or a head it names that is not listed, keeps the entry, and a
     /// file with nothing undone is not rewritten. Heads asleep before the dead host's stream
-    /// are put back to sleep. Cheap with nothing there: one listing.
+    /// are put back to sleep, unless the box rebooted since. Cheap with nothing there: one
+    /// listing.
     pub(crate) fn reclaim(open: &dyn Fn(&str) -> Option<Box<dyn VirtualDisplay>>) {
         reclaim_in(&dir(), open)
     }
@@ -545,7 +546,8 @@ mod linux {
                     .with_context(|| format!("no {} backend to run the undo", e.backend))?;
                 backend.undo(&e.undo)?;
                 let back = settled(&*backend, &e.undo, crate::monitors::DISABLE_BUDGET)?.is_empty();
-                if back {
+                // A reboot since lit the desk afresh: only this boot's sleep is put back.
+                if back && doc.owner.boot_id == me.boot_id {
                     asleep.push((e.backend.clone(), asleep_of(&e.undo)));
                 }
                 Ok(back)
@@ -855,26 +857,33 @@ mod linux {
         }
 
         /// A dead host's head that was asleep before its stream is re-enabled, then put back
-        /// to sleep; one that was lit is only re-enabled.
+        /// to sleep; one that was lit is only re-enabled. After a reboot nothing is slept.
         #[test]
         fn a_dead_hosts_sleeping_head_is_asleep_again() {
-            let dir = scratch("asleep");
-            let mut j = Journal::open(&dir);
-            j.push("fake", heads(&["HDMI-A-1"]));
-            j.push("fake", asleep(&["DP-1"]));
-            died(&mut j);
-            let fake = lit_desk("fake");
-            reclaim_in(&dir, &|_| Some(fake.boxed()));
-            assert_eq!(
-                fake.take_calls(),
-                [
+            for rebooted in [false, true] {
+                let dir = scratch("asleep");
+                let mut j = Journal::open(&dir);
+                j.push("fake", heads(&["HDMI-A-1"]));
+                j.push("fake", asleep(&["DP-1"]));
+                if rebooted {
+                    died(&mut j);
+                } else {
+                    j.doc.owner.start = 0;
+                    j.persist();
+                }
+                let fake = lit_desk("fake");
+                reclaim_in(&dir, &|_| Some(fake.boxed()));
+                let mut calls = vec![
                     Call::Undo(asleep(&["DP-1"])),
                     Call::Undo(heads(&["HDMI-A-1"])),
-                    slept(&["DP-1"]),
-                ]
-            );
-            assert_eq!(files(&dir), 0);
-            let _ = std::fs::remove_dir_all(&dir);
+                ];
+                if !rebooted {
+                    calls.push(slept(&["DP-1"]));
+                }
+                assert_eq!(fake.take_calls(), calls, "rebooted: {rebooted}");
+                assert_eq!(files(&dir), 0);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// The sleep waits for the group's own output to leave the listing, and a managed
