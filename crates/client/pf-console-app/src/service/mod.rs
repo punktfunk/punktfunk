@@ -471,10 +471,10 @@ impl Service {
     }
 
     /// The identity and pin a management call to the host named `name` goes out with, from the
-    /// pin its record holds ([`store::mgmt_certs`]). No name: P-256, unpinned.
-    fn mgmt_certs(&self, name: Option<[u8; 32]>) -> ((String, String), Option<[u8; 32]>) {
-        let held = name.and_then(|name| self.store.with(|s| s.pq_of(&name)));
-        let (identity, pin) = store::mgmt_certs(&self.identity, name, held);
+    /// pin its record holds ([`store::mgmt_certs`]).
+    fn mgmt_certs(&self, name: [u8; 32]) -> ((String, String), Option<[u8; 32]>) {
+        let held = self.store.with(|s| s.pq_of(&name));
+        let (identity, pin) = store::mgmt_certs(&self.identity, Some(name), held);
         (identity.clone(), pin)
     }
 

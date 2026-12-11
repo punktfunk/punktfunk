@@ -92,7 +92,7 @@ impl Service {
         let Some(name) = shared::parse_fp(&fp_hex) else {
             return;
         };
-        let (identity, pin) = self.mgmt_certs(Some(name));
+        let (identity, pin) = self.mgmt_certs(name);
         let p256_cert = self.identity.0.clone();
         let console = self.handles.console.clone();
         let picked = self.picked_tx.clone();
@@ -113,7 +113,7 @@ impl Service {
     }
 
     /// Answers under `req`: the model drops a list or phase for any fetch but the one the shell
-    /// is on. A row with no name asks on P-256, unpinned.
+    /// is on. A row with no pin is not paired, and its library is not asked for.
     pub(super) fn fetch_library(
         &mut self,
         addr: &str,
@@ -126,7 +126,17 @@ impl Service {
         self.handles.library.begin_fetch();
         // Dropping the old receivers cancels them.
         self.art = None;
-        let (identity, pin) = self.mgmt_certs(shared::parse_fp(fp_hex));
+        // Unpinned, this console's certificate and the covers' fetches go to whoever answers.
+        let Some(name) = shared::parse_fp(fp_hex) else {
+            let phase = LibraryPhase::Error {
+                title: pf_l10n::client::lib_load_failed().into(),
+                body: LibraryError::NotPaired.to_string(),
+                can_retry: false,
+            };
+            self.handles.library.set_phase(&req, phase);
+            return;
+        };
+        let (identity, pin) = self.mgmt_certs(name);
         let rx =
             library::load_games_async(addr.to_string(), port, mgmt, identity, pin, budget::REQUEST);
         self.games = Some((req, rx));
@@ -498,7 +508,11 @@ impl Service {
         action_id: String,
         label: String,
     ) {
-        let (identity, pin) = self.mgmt_certs(shared::parse_fp(fp_hex));
+        // The shell offers power rows on paired hosts only, so a missing pin is a stale row.
+        let Some(name) = shared::parse_fp(fp_hex) else {
+            return;
+        };
+        let (identity, pin) = self.mgmt_certs(name);
         let console = self.handles.console.clone();
         // A 202 is the last word: the host ends every session and acts a second later, so
         // there is nothing to poll and nothing to undo.
@@ -527,7 +541,7 @@ impl Service {
         let Some(name) = shared::parse_fp(fp_hex) else {
             return;
         };
-        let (identity, pin) = self.mgmt_certs(Some(name));
+        let (identity, pin) = self.mgmt_certs(name);
         let target = HostTarget {
             name: host_name,
             addr,
@@ -607,7 +621,7 @@ impl Service {
             console.set_profiles(&fp_hex, ProfilesAnswer::Failed(not_paired));
             return;
         };
-        let (identity, pin) = self.mgmt_certs(Some(name));
+        let (identity, pin) = self.mgmt_certs(name);
         std::thread::Builder::new()
             .name("pf-console-profiles".into())
             .spawn(move || {
@@ -631,7 +645,7 @@ impl Service {
         let Some(name) = shared::parse_fp(fp_hex) else {
             return;
         };
-        let (identity, pin) = self.mgmt_certs(Some(name));
+        let (identity, pin) = self.mgmt_certs(name);
         let dir = crate::services::art::picture_dir(fp_hex);
         let console = self.handles.console.clone();
         std::thread::Builder::new()
@@ -652,7 +666,7 @@ impl Service {
         let Some(name) = shared::parse_fp(&fp_hex) else {
             return;
         };
-        let (identity, pin) = self.mgmt_certs(Some(name));
+        let (identity, pin) = self.mgmt_certs(name);
         let console = self.handles.console.clone();
         std::thread::Builder::new()
             .name("pf-console-wakeseat".into())

@@ -671,3 +671,33 @@ fn a_loaded_library_lights_the_system_that_answered() {
     let online: Vec<_> = run.service.rows().iter().map(|r| r.online).collect();
     assert_eq!(online, [false, true]);
 }
+
+/// A row with no pin is not paired: its library is refused at once, with no Retry, and nothing
+/// goes out to whoever answers at its address.
+#[test]
+fn an_unpinned_row_asks_the_network_nothing() {
+    let mut typed = KnownHost::default();
+    (typed.addr, typed.port) = ("192.0.2.7".into(), 9777);
+    let mut run = Run::new(hosts(vec![typed]));
+    let req = RequestKey {
+        host: "192.0.2.7:9777".into(),
+        epoch: 5,
+    };
+    run.handles.library.begin_for_test(&req);
+    run.send(ConsoleCmd::FetchLibrary {
+        addr: "192.0.2.7".into(),
+        port: 9777,
+        mgmt: 47990,
+        fp_hex: String::new(),
+        req,
+    });
+    assert!(run.service.games.is_none(), "no fetch in flight");
+    let (phase, _) = run.handles.library.shelf_for_test();
+    assert!(matches!(
+        phase,
+        LibraryPhase::Error {
+            can_retry: false,
+            ..
+        }
+    ));
+}
