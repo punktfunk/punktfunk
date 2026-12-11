@@ -29,6 +29,13 @@ class KeymapTest {
         assertEquals(0xBD, Keymap.evdevToVk(12)) // KEY_MINUS (QWERTZ: ß) → VK_OEM_MINUS
     }
 
+    /** Keypad Enter is its own key on the host (core's `KEY_KPENTER → VK_SEPARATOR`), not Enter. */
+    @Test
+    fun keypadEnterIsNotEnter() {
+        assertEquals(0x0D, Keymap.toVk(KeyEvent.KEYCODE_ENTER))
+        assertEquals(0x6C, Keymap.toVk(KeyEvent.KEYCODE_NUMPAD_ENTER))
+    }
+
     /**
      * Exactly the 48 typing-area keys are covered (10 digits + 26 letters + 12 OEM) with unique
      * VKs; everything else (nav, F-row, modifiers, gamepad buttons at 0x100+) falls through to
