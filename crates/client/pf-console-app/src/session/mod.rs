@@ -3,5 +3,6 @@
 pub mod probe;
 pub mod stage;
 mod stats;
+pub mod timeline;
 
 pub use stats::StreamStats;
