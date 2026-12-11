@@ -65,16 +65,19 @@ export function useUpdate() {
 	const nextWait = nextJobWait(Boolean(s?.job), applying, wait, Date.now());
 	if (nextWait !== wait) setWait(nextWait);
 
+	// A check that changes nothing on screen still answers, or the click looks dead.
 	const checkNow = () =>
 		check.mutate(undefined, {
 			onSuccess: (fresh) => {
 				qc.setQueryData(getGetUpdateStatusQueryKey(), fresh);
+				if (fresh.manifest && !fresh.available && !fresh.last_error) {
+					toast.success(m.update_up_to_date());
+				}
 			},
-			// The host throttles repeat checks (429); say the check was skipped and why, or the
-			// click looks dead.
+			// The host's own words for a throttled check; a bare 429 gets the generic line.
 			onError: (e) =>
 				toast.error(
-					e instanceof ApiError && e.status === 429
+					!apiErrorCode(e) && e instanceof ApiError && e.status === 429
 						? m.update_apply_throttled()
 						: (apiErrorMessage(e) ?? m.update_error()),
 				),
@@ -121,7 +124,7 @@ export function updateLine(u: Update): string | undefined {
 	if (!s) return undefined;
 	if (u.applying || jobRunning(s, u.wait)) return m.host_updating();
 	if (s.available) return m.update_available_badge();
-	return s.manifest ? m.host_up_to_date() : undefined;
+	return s.manifest && !s.last_error ? m.host_up_to_date() : undefined;
 }
 
 /**
@@ -214,24 +217,38 @@ export const UpdateCard: FC<{
 							{body.panel.kind === "progress" ? (
 								<ApplyProgress
 									status={body.status}
+									windows={body.status.install_kind === "windows-installer"}
 									reconnecting={view.pollFailing}
 									timedOut={view.timedOut}
 									snapshotStale={view.pollFailing}
 									onGiveUp={onGiveUp}
 								/>
 							) : body.panel.kind === "apply" ? (
-								<div className="space-y-2">
-									<p className="text-sm text-muted-foreground">
-										{m.update_apply_ready({
-											version: body.status.manifest?.version ?? "",
-										})}
-									</p>
-									<CommandLine command={body.status.channel_hint} />
-								</div>
+								<p className="text-sm text-muted-foreground">
+									{m.update_apply_ready({
+										version: body.status.manifest?.version ?? "",
+									})}
+								</p>
 							) : body.panel.kind === "how-to" ? (
 								<div className="space-y-2">
-									<p className="text-sm">{m.update_how()}</p>
-									<CommandLine command={body.status.channel_hint} />
+									{body.status.install_kind === "mac-app" ? (
+										<>
+											<p className="text-sm">{m.update_how_mac()}</p>
+											<a
+												href={body.status.channel_hint}
+												target="_blank"
+												rel="noreferrer"
+												className="block break-all text-sm underline underline-offset-2"
+											>
+												{body.status.channel_hint}
+											</a>
+										</>
+									) : (
+										<>
+											<p className="text-sm">{m.update_how()}</p>
+											<CommandLine command={body.status.channel_hint} />
+										</>
+									)}
 									{body.panel.optInHint && (
 										<>
 											<p className="pt-2 text-sm text-muted-foreground">
@@ -354,12 +371,14 @@ const ApplyButton: FC<{
 /** The in-flight panel: download progress → applying → restarting → reconnecting. */
 const ApplyProgress: FC<{
 	status: UpdateStatus;
+	/** Only the Windows installer writes the log the timeout names. */
+	windows: boolean;
 	reconnecting: boolean;
 	timedOut: boolean;
 	/** The rendered snapshot can no longer be refreshed — its `job` may describe a vanished host. */
 	snapshotStale: boolean;
 	onGiveUp: () => void;
-}> = ({ status, reconnecting, timedOut, snapshotStale, onGiveUp }) => {
+}> = ({ status, windows, reconnecting, timedOut, snapshotStale, onGiveUp }) => {
 	const job = status.job;
 	const pct =
 		job?.total_bytes && job.total_bytes > 0
@@ -404,7 +423,11 @@ const ApplyProgress: FC<{
 			    explains. A stale snapshot's job does not count as seeing one. */}
 			{timedOut && (!job || snapshotStale) && (
 				<div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-					<p>{m.update_apply_timeout()}</p>
+					<p>
+						{windows
+							? m.update_apply_timeout()
+							: m.update_apply_timeout_service()}
+					</p>
 					{/* Without this the card stays in "applying" until a status that may never
 					    arrive, and the operator cannot re-check. */}
 					<Button variant="outline" size="sm" onClick={onGiveUp}>
@@ -421,7 +444,8 @@ const ApplyProgress: FC<{
  *
  * Equal versions mean the apply changed nothing. A source build says that in its own
  * words: it has no package source to be behind, and its version carries the commit,
- * so equal really does mean the checkout never moved.
+ * so equal really does mean the checkout never moved. Only the Windows installer writes an
+ * installer log; elsewhere the log is the helper's journal or the Deck's rebuild log.
  */
 const LastResult: FC<{
 	result: NonNullable<UpdateStatus["last_result"]>;
@@ -440,12 +464,15 @@ const LastResult: FC<{
 	) : (
 		<div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
 			<p className="font-medium text-destructive">
-				{m.update_result_failed({ to: result.to, stage: result.stage ?? "?" })}
+				{m.update_result_failed({ to: result.to })}
 			</p>
 			{result.error && <p>{updateError(result)}</p>}
 			{result.log_path && (
 				<p className="text-xs text-muted-foreground">
-					{m.update_result_log()} <code>{result.log_path}</code>
+					{kind === "windows-installer"
+						? m.update_result_log()
+						: m.update_result_log_other()}{" "}
+					<code>{result.log_path}</code>
 				</p>
 			)}
 		</div>
