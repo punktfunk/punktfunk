@@ -46,6 +46,8 @@ pub mod parameter_sets;
 pub mod smoke_pattern;
 // How long AMF, QSV and Media Foundation wait for an AU, and how far a reset escalates.
 pub mod stall;
+// The rate budget an AMD firmware may carry unspent, and when to re-initialize for it.
+pub mod unspent;
 // Shared loss-recovery env knobs. Defaults and API clamps stay per-backend.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod policy;

@@ -13,6 +13,9 @@
 pub struct VcnFirmware {
     /// Hardware generation: 5 on an RX 9000.
     pub ip_major: u32,
+    /// The chip's VCN as the kernel discovered it, `major << 16 | minor << 8 | revision`.
+    /// Zero on a kernel that does not report it.
+    pub ip_version: u32,
     pub dec: u32,
     pub enc_minor: u32,
     pub revision: u32,
@@ -32,14 +35,26 @@ impl VcnFirmware {
     /// The first firmware whose EFC converts every pair on VCN 5 (Mesa's `have_efc_range_bug`).
     pub const EFC_FIXED: (u32, u32, u32) = (9, 13, 38);
 
+    /// The Steam Deck's VCN, 3.0.2.
+    pub const VAN_GOGH: u32 = 3 << 16 | 2;
+
     /// `ver` is `AMDGPU_INFO_FW_VCN`'s.
     pub(crate) fn decode(ip_major: u32, ver: u32) -> Self {
         VcnFirmware {
             ip_major,
+            ip_version: 0,
             dec: (ver >> 24) & 0xf,
             enc_minor: (ver >> 12) & 0xff,
             revision: ver & 0xfff,
         }
+    }
+
+    /// A VCN before generation 4 carries unspent rate budget until its rate control breaks
+    /// ([`crate::unspent`]). A Van Gogh on encode firmware 1.27 or older runs the same modes
+    /// without a break, so it is left out.
+    pub fn carries_unspent(self) -> bool {
+        let clean = self.ip_version == Self::VAN_GOGH && self.enc_minor <= 27;
+        self.ip_major < 4 && !clean
     }
 
     /// This firmware gets two of the four pairs wrong.
@@ -122,7 +137,10 @@ pub(crate) fn query(node: &std::path::Path) -> Option<VcnFirmware> {
     if !ask(FW_VERSION, [FW_VCN, 0, 0, 0], &mut fw) || fw[0] == 0 {
         return None;
     }
-    Some(VcnFirmware::decode(ip_major, fw[0]))
+    Some(VcnFirmware {
+        ip_version: ip[7] & 0x00ff_ffff,
+        ..VcnFirmware::decode(ip_major, fw[0])
+    })
 }
 
 #[cfg(test)]
@@ -141,11 +159,28 @@ mod tests {
         assert_eq!(VcnFirmware::decode(5, 0x0910_d021).to_string(), "9.13.33");
     }
 
+    #[test]
+    fn a_vcn_before_generation_4_carries_unspent_budget() {
+        let carries = [1, 2, 3, 4, 5].map(|major| VcnFirmware::decode(major, 1).carries_unspent());
+        assert_eq!(carries, [true, true, true, false, false]);
+        let van_gogh = |enc_minor| VcnFirmware {
+            ip_version: VcnFirmware::VAN_GOGH,
+            enc_minor,
+            ..VcnFirmware::decode(3, 0)
+        };
+        assert!(
+            !van_gogh(27).carries_unspent(),
+            "the Steam Deck as measured"
+        );
+        assert!(van_gogh(33).carries_unspent());
+    }
+
     /// Mesa's `check_vcn_fw_version(info, 9, 13, 38)`, on VCN 5 and up only.
     #[test]
     fn only_vcn_5_firmware_before_9_13_38_converts_two_pairs() {
         let fw = |ip, dec, enc, rev| VcnFirmware {
             ip_major: ip,
+            ip_version: 0,
             dec,
             enc_minor: enc,
             revision: rev,

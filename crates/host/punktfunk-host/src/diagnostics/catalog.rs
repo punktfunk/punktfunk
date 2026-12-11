@@ -1787,6 +1787,7 @@ mod tests {
     fn old_vcn_5_firmware_warns_with_the_fixed_version() {
         let fw = |ip_major, revision| crate::encode::VcnFirmware {
             ip_major,
+            ip_version: 0,
             dec: 9,
             enc_minor: 13,
             revision,

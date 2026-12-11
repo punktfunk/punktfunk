@@ -28,6 +28,7 @@ use crate::env_knobs::Knobs;
 use crate::rfi::{
     self, plan_slot_recovery, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, WaveMark,
 };
+use crate::unspent::Unspent;
 
 /// Slots a session keeps: how far back a recovery anchor may reach. A report
 /// names frames the client missed two frames ago and spends a round trip
@@ -68,6 +69,9 @@ pub struct NativeVaapiEncoder {
     recovery: Recovery,
     /// The host's wire index minus the session's own picture count.
     wire_offset: i64,
+    /// The host's index for the picture being submitted, until `submit` has a session to
+    /// measure [`Self::wire_offset`] against: a reopened session counts from zero.
+    wire_index: Option<u32>,
     frames: u64,
     /// One [`PendingMeta`] per picture the session holds, in encode order —
     /// `poll` pairs a collected picture back with its meta.
@@ -81,6 +85,12 @@ pub struct NativeVaapiEncoder {
     crop: Option<[u32; 4]>,
     /// `PUNKTFUNK_VAAPI_DUMP=<file>`: every access unit, appended, for a decoder to look at.
     dump: Option<std::fs::File>,
+    /// What the firmware may carry unspent since the session opened, on a VCN that carries
+    /// any ([`crate::VcnFirmware::carries_unspent`]). The session is CBR with no filler.
+    rate_unspent: Option<Unspent>,
+    /// Access units collected ahead of a planned reopen, oldest first. `poll` hands them out
+    /// before the new session's.
+    drained: VecDeque<EncodedFrame>,
 }
 
 impl NativeVaapiEncoder {
@@ -151,6 +161,7 @@ impl NativeVaapiEncoder {
             kept: rfi::Kept::default(),
             recovery: Recovery::default(),
             wire_offset: 0,
+            wire_index: None,
             frames: 0,
             meta: VecDeque::new(),
             pipelined: false,
@@ -160,6 +171,8 @@ impl NativeVaapiEncoder {
                 .vaapi_dump
                 .as_deref()
                 .and_then(|p| std::fs::File::create(p).ok()),
+            rate_unspent: None,
+            drained: VecDeque::new(),
         };
         this.open_session()?;
         tracing::info!(
@@ -169,6 +182,7 @@ impl NativeVaapiEncoder {
             fps,
             bitrate_bps,
             slots = params.slots,
+            reopens_on_a_count = this.rate_unspent.is_some(),
             "native VAAPI encode session open"
         );
         Ok(this)
@@ -187,7 +201,79 @@ impl NativeVaapiEncoder {
         session.set_au_buffers(crate::au_pool::take);
         self.session = Some(session);
         self.force_kf = true;
+        self.rate_unspent = crate::vcn_firmware::query(&node)
+            .filter(|vcn| vcn.carries_unspent())
+            .map(|_| Unspent::new(true));
         Ok(())
+    }
+
+    /// Drop the session; the next submit reopens it with an IDR.
+    fn drop_session(&mut self) {
+        self.session = None;
+        self.meta.clear();
+        self.anchor = None;
+        self.recovery = Recovery::default();
+        self.force_kf = true;
+    }
+
+    /// Reopen before the firmware's unspent budget overflows: only a new context initializes
+    /// its rate control. The pictures in flight are collected first and wait in `drained`,
+    /// because the host pairs each access unit with a frame by order.
+    fn reopen_if_due(&mut self) -> Result<()> {
+        if !self.rate_unspent.is_some_and(|u| u.due()) {
+            return Ok(());
+        }
+        while !self.meta.is_empty() {
+            let Some(au) = self.collect(true)? else {
+                return Ok(());
+            };
+            self.drained.push_back(au);
+        }
+        tracing::info!(
+            bits = self.rate_unspent.map(|u| u.bits()),
+            "VAAPI rate control carries unspent budget near its limit — reopening the session"
+        );
+        self.drop_session();
+        Ok(())
+    }
+
+    /// Collect the oldest finished picture. `wait` waits the driver's surface out; without
+    /// it an encode still running yields `None`.
+    fn collect(&mut self, wait: bool) -> Result<Option<EncodedFrame>> {
+        let Some(session) = &mut self.session else {
+            return Ok(None);
+        };
+        let Some(pic) = session.collect(wait)? else {
+            return Ok(None);
+        };
+        // The hold rides `meta` through `collect`: the producer stays locked out of
+        // the source dmabuf until the encode that read it has synced.
+        let PendingMeta {
+            pts_ns,
+            mark,
+            source_hold: _hold,
+        } = self
+            .meta
+            .pop_front()
+            .expect("every enqueued picture queued its meta");
+        if let Some(f) = &mut self.dump {
+            use std::io::Write as _;
+            let _ = f.write_all(&pic.bytes);
+        }
+        if let Some(unspent) = &mut self.rate_unspent {
+            let fps = (self.params.fps_num / self.params.fps_den.max(1)).max(1);
+            let budget = u64::from(self.params.bitrate_bps / fps);
+            unspent.note(budget, pic.bytes.len() as u64 * 8);
+        }
+        Ok(Some(EncodedFrame {
+            data: pic.bytes,
+            pts_ns,
+            keyframe: pic.is_idr,
+            recovery_anchor: pic.recovery_anchor,
+            recovery_point: mark.point() && !pic.is_idr,
+            recovery_close: mark.close() && !pic.is_idr,
+            chunk_aligned: false,
+        }))
     }
 }
 
@@ -814,10 +900,14 @@ impl Encoder for NativeVaapiEncoder {
             self.params.width,
             self.params.height
         );
+        self.reopen_if_due()?;
         if self.session.is_none() {
             self.open_session()?;
         }
         let session = self.session.as_mut().expect("opened above");
+        if let Some(wire_index) = self.wire_index.take() {
+            self.wire_offset = i64::from(wire_index) - session.next_wire();
+        }
         let source_hold = match &frame.payload {
             FramePayload::Cpu(_) => {
                 let staged = self.ingest.stage(frame, Target::AsCaptured)?;
@@ -917,9 +1007,7 @@ impl Encoder for NativeVaapiEncoder {
     /// The session numbers pictures from zero; the host's index is that plus an
     /// offset, re-learnt on every submit so a rebuild cannot desync the two.
     fn submit_indexed(&mut self, frame: &CapturedFrame, wire_index: u32) -> Result<()> {
-        if let Some(s) = &self.session {
-            self.wire_offset = i64::from(wire_index) - s.next_wire();
-        }
+        self.wire_index = Some(wire_index);
         self.submit(frame)
     }
 
@@ -1035,39 +1123,14 @@ impl Encoder for NativeVaapiEncoder {
         }
     }
 
-    /// Collect the oldest finished picture. Sync mode waits the driver's surface
-    /// out; `pipelined` probes it, so an encode still running yields `None` and
-    /// the AU rides a tick behind instead of holding the loop.
+    /// The oldest finished picture. Sync mode waits the driver's surface out; `pipelined`
+    /// probes it, so an encode still running yields `None` and the AU rides a tick behind
+    /// instead of holding the loop.
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
-        let Some(session) = &mut self.session else {
-            return Ok(None);
-        };
-        let Some(pic) = session.collect(!self.pipelined)? else {
-            return Ok(None);
-        };
-        // The hold rides `meta` through `collect`: the producer stays locked out of
-        // the source dmabuf until the encode that read it has synced.
-        let PendingMeta {
-            pts_ns,
-            mark,
-            source_hold: _hold,
-        } = self
-            .meta
-            .pop_front()
-            .expect("every enqueued picture queued its meta");
-        if let Some(f) = &mut self.dump {
-            use std::io::Write as _;
-            let _ = f.write_all(&pic.bytes);
+        if let Some(au) = self.drained.pop_front() {
+            return Ok(Some(au));
         }
-        Ok(Some(EncodedFrame {
-            data: pic.bytes,
-            pts_ns,
-            keyframe: pic.is_idr,
-            recovery_anchor: pic.recovery_anchor,
-            recovery_point: mark.point() && !pic.is_idr,
-            recovery_close: mark.close() && !pic.is_idr,
-            chunk_aligned: false,
-        }))
+        self.collect(!self.pipelined)
     }
 
     /// Probe instead of wait: under contention the AU rides a tick behind rather
@@ -1077,13 +1140,10 @@ impl Encoder for NativeVaapiEncoder {
         self.pipelined
     }
 
-    /// Drop the session; the next submit reopens it with an IDR.
+    /// Drop the session and what it owed; the next submit reopens it with an IDR.
     fn reset(&mut self) -> bool {
-        self.session = None;
-        self.meta.clear();
-        self.anchor = None;
-        self.recovery = Recovery::default();
-        self.force_kf = true;
+        self.drained.clear();
+        self.drop_session();
         true
     }
 
@@ -1353,6 +1413,47 @@ mod tests {
             "a rebuild starts with an IDR"
         );
     }
+    /// A planned reopen on real silicon: the pictures in flight come out first and in
+    /// order, the new session opens on an IDR and counts from zero, and none is lost.
+    ///
+    /// `cargo test -p pf-encode native_vaapi_planned_reopen -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real VAAPI device"]
+    fn native_vaapi_planned_reopen() {
+        let (w, h) = (320u32, 240u32);
+        let mut enc = NativeVaapiEncoder::open(
+            Codec::H264,
+            w,
+            h,
+            60,
+            4_000_000,
+            8,
+            ChromaFormat::Yuv420,
+            false,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open");
+        for i in 0..2u32 {
+            enc.submit_indexed(&scroll_frame(w, h, i), 100 + i)
+                .expect("submit");
+        }
+        let mut due = Unspent::new(true);
+        while !due.due() {
+            due.note(1 << 24, 0);
+        }
+        enc.rate_unspent = Some(due);
+        enc.submit_indexed(&scroll_frame(w, h, 2), 102)
+            .expect("submit");
+        assert_eq!(enc.wire_offset, 102, "the new session counts from zero");
+        assert!(!enc.rate_unspent.is_some_and(|u| u.due()));
+        let mut keys = Vec::new();
+        while let Some(au) = enc.poll().expect("poll") {
+            keys.push(au.keyframe);
+        }
+        assert_eq!(keys, [true, false, true]);
+    }
+
     /// BGRX frame `i` of `smoke_pattern::scroll_pattern`: rows band by luma and move `i`
     /// frames' worth (down by default), so the encoder must reach for rows above to predict it.
     fn scroll_frame(w: u32, h: u32, i: u32) -> CapturedFrame {

@@ -17,6 +17,7 @@ use super::{ChromaFormat, Codec, EncodedFrame, Encoder, EncoderCaps};
 use crate::ltr::{LtrMirror, LtrStep, NUM_LTR_SLOTS};
 use crate::retrieve::{AuQueue, RetrieveThread};
 use crate::stall::{poll_budget_ms, Rebuild, Stall};
+use crate::unspent::Unspent;
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use std::collections::VecDeque;
@@ -275,6 +276,8 @@ struct CodecProps {
     rc_method: &'static HSTRING,
     /// `RATE_CONTROL_METHOD_CBR` — 1 on AVC, **3** on HEVC and AV1.
     rc_cbr: i64,
+    /// `RATE_CONTROL_METHOD_LATENCY_CONSTRAINED_VBR` — 3 on AVC, **1** on HEVC and AV1.
+    rc_lcvbr: i64,
     target_bitrate: &'static HSTRING,
     peak_bitrate: &'static HSTRING,
     vbv_size: &'static HSTRING,
@@ -358,6 +361,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             usage: h!("Usage"),
             rc_method: h!("RateControlMethod"),
             rc_cbr: 1,
+            rc_lcvbr: 3,
             target_bitrate: h!("TargetBitrate"),
             peak_bitrate: h!("PeakBitrate"),
             vbv_size: h!("VBVBufferSize"),
@@ -398,6 +402,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             usage: h!("HevcUsage"),
             rc_method: h!("HevcRateControlMethod"),
             rc_cbr: 3,
+            rc_lcvbr: 1,
             target_bitrate: h!("HevcTargetBitrate"),
             peak_bitrate: h!("HevcPeakBitrate"),
             vbv_size: h!("HevcVBVBufferSize"),
@@ -438,6 +443,7 @@ fn codec_props(codec: Codec) -> CodecProps {
             usage: h!("Av1Usage"),
             rc_method: h!("Av1RateControlMethod"),
             rc_cbr: 3,
+            rc_lcvbr: 1,
             target_bitrate: h!("Av1TargetBitrate"),
             peak_bitrate: h!("Av1PeakBitrate"),
             vbv_size: h!("Av1VBVBufferSize"),
@@ -1068,6 +1074,9 @@ struct Live {
     ltr_keep: bool,
     /// The long-term slots this `Init` marked.
     ltr: LtrMirror,
+    /// What the firmware may carry unspent since this `Init`, on an adapter that carries any
+    /// ([`AmfEncoder::carries_unspent`]).
+    unspent: Option<Unspent>,
 }
 
 pub struct AmfEncoder {
@@ -1090,6 +1099,10 @@ pub struct AmfEncoder {
     /// Lazy from the first frame's device; rebuilt on capturer-device change.
     inner: Option<Inner>,
     bound_device: isize,
+    /// The bound adapter has no AV1 encoder, so its VCN is older than generation 4 and its
+    /// rate control carries unspent budget ([`Unspent`]). AMF has no generation query. A probe
+    /// that fails for another reason reads the same, and costs a keyframe every 20 minutes.
+    carries_unspent: bool,
     frame_idx: i64,
     force_kf: bool,
     /// Static HDR mastering metadata; pushed as `*InHDRMetadata` when it changes.
@@ -1177,6 +1190,7 @@ impl AmfEncoder {
             full_range: true,
             inner: None,
             bound_device: 0,
+            carries_unspent: false,
             frame_idx: 0,
             force_kf: false,
             hdr_meta: None,
@@ -1221,7 +1235,20 @@ impl AmfEncoder {
             AmfVariant::from_i64(usage_from_knobs(self.codec)),
             true,
         )?;
-        comp.set_prop(p.rc_method, AmfVariant::from_i64(p.rc_cbr), true)?;
+        // Latency-constrained VBR carries a twentieth of what CBR does and holds the same
+        // frame sizes, so the re-`Init` for it comes every 20 minutes at 20 Mbit/s, not every
+        // minute of calm picture. CBR where the driver refuses it.
+        let lcvbr = self.carries_unspent
+            && comp.set_prop(p.rc_method, AmfVariant::from_i64(p.rc_lcvbr), false)?;
+        if !lcvbr {
+            comp.set_prop(p.rc_method, AmfVariant::from_i64(p.rc_cbr), true)?;
+        }
+        if self.carries_unspent {
+            tracing::info!(
+                lcvbr,
+                "AMF adapter has no AV1 encoder — its rate control is re-initialized on a count"
+            );
+        }
         let ask = self.bitrate_bps.min(i64::MAX as u64) as i64;
         let Some(bps) = comp.set_rate(p.target_bitrate, ask, &self.rate_ceiling) else {
             bail!(
@@ -1433,6 +1460,7 @@ impl AmfEncoder {
             ltr_active,
             ltr_keep,
             ltr: LtrMirror::default(),
+            unspent: self.carries_unspent.then(|| Unspent::new(!lcvbr)),
         })
     }
 
@@ -1467,6 +1495,9 @@ impl AmfEncoder {
         // `ctx`, which drops first.
         let r = unsafe { ctx.init_dx11(Some(device)) };
         amf_ok(r, "AMF InitDX11 (capturer device)")?;
+        // Before the component, so the probe's own encoder is gone when this one opens.
+        self.carries_unspent =
+            self.codec != Codec::Av1 && !probe_open_on(device, Codec::Av1, false);
         let mut comp = lib.create_component(&ctx, self.props.component)?;
         let live = self.apply_static_props(&comp)?;
         let blocking = set_query_timeout(&comp, self.props.query_timeout);
@@ -1721,6 +1752,20 @@ impl AmfEncoder {
             captured.format,
             self.input
         );
+        // Re-`Init` before the unspent budget overflows, on a submit with no AU owed or
+        // waiting: a re-`Init` forfeits those, and the session loop pairs each AU with a frame
+        // by order. This frame opens the new `Init`, so it is the forced IDR.
+        let due = self.inner.as_ref().is_some_and(|i| {
+            let q = i.retrieve.q.lock();
+            i.live.unspent.is_some_and(|u| u.due()) && q.pending.is_empty() && q.ready.is_empty()
+        });
+        if let Some(inner) = self.inner.take_if(|_| due) {
+            tracing::info!(
+                bits = inner.live.unspent.map(|u| u.bits()),
+                "AMF rate control carries unspent budget near its limit — re-Init"
+            );
+            self.reinit(inner);
+        }
         self.ensure_inner(&frame.device)?;
         let cur_idx = self.frame_idx;
         // An `Init`'s first submit must be a forced IDR. Use its own count, not
@@ -1931,6 +1976,68 @@ impl AmfEncoder {
     }
 }
 
+impl AmfEncoder {
+    /// Flush + Terminate + re-Init on the same context. It replaces [`Live`] and the retrieve
+    /// thread whole, and the AUs the old `Init` owed are gone. `inner` is taken out of `self`
+    /// so the rebuild can borrow `self` beside it, and put back only once it is live again:
+    /// on a failure it drops, and the next submit opens a fresh context.
+    fn reinit(&mut self, mut inner: Inner) {
+        // Stop and join before Terminate: the retrieve thread is inside `QueryOutput` on this
+        // very component, and a re-Init under it would run against a terminated one.
+        inner.retrieve.thread.stop_and_join();
+
+        // The format the frames arrive in, as at the open: re-Init'd as NV12, a BGRA session
+        // takes every surface and never returns an access unit.
+        let fmt = input_formats(self.input).map(|(fmt, _)| fmt);
+        let mut blocking = false;
+        // The joined thread dropped its clone, so this is the only reference.
+        let rebuilt = match Arc::get_mut(&mut inner.comp) {
+            Some(comp) => {
+                // Legal on a wedge; results ignored.
+                comp.flush();
+                comp.terminate();
+                match (self.apply_static_props(comp), fmt) {
+                    (Ok(live), Some(fmt)) => {
+                        blocking = set_query_timeout(comp, self.props.query_timeout);
+                        let init = comp.init(fmt, self.width as i32, self.height as i32);
+                        (init == sys::AMF_OK).then_some(live)
+                    }
+                    _ => None,
+                }
+            }
+            // Unreachable once joined; a failed rebuild tears the context down.
+            None => None,
+        };
+        if let Some(live) = rebuilt {
+            // After Terminate, so VCN reads none of the old `Init`'s textures any more.
+            inner.live = live;
+            // The component is live again, so it needs its retrieve thread back. Without one no
+            // AU would ever be taken off it and the rebuild would read as a second wedge.
+            match Retrieve::start(Arc::clone(&inner.comp), &self.props, blocking) {
+                Ok(r) => {
+                    inner.retrieve = r;
+                    self.inner = Some(inner);
+                    tracing::info!(
+                        "AMF encoder rebuilt in place (Terminate + re-Init on the same context)"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "AMF rebuilt but its retrieve thread would not start — reopening lazily"
+                    );
+                    drop(inner);
+                    self.bound_device = 0;
+                }
+            }
+        } else {
+            tracing::warn!("AMF in-place re-Init failed — full context teardown, reopening lazily");
+            drop(inner);
+            self.bound_device = 0;
+        }
+    }
+}
+
 impl Encoder for AmfEncoder {
     fn submit(&mut self, captured: &CapturedFrame) -> Result<()> {
         let submitted = self.try_submit(captured);
@@ -2030,12 +2137,16 @@ impl Encoder for AmfEncoder {
     /// the watchdog arbitrates a real wedge. Any AU proves this context encodes, which ends
     /// the no-output streak.
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
-        let Some(inner) = self.inner.as_ref() else {
+        let Some(inner) = self.inner.as_mut() else {
             return Ok(None);
         };
         let au = inner.retrieve.q.take_ready(poll_budget_ms(self.fps))?;
-        if au.is_some() {
+        if let Some(au) = &au {
             self.stall = Stall::Clear;
+            if let Some(unspent) = &mut inner.live.unspent {
+                let budget = self.bitrate_bps / u64::from(self.fps.max(1));
+                unspent.note(budget, au.data.len() as u64 * 8);
+            }
         }
         Ok(au)
     }
@@ -2062,16 +2173,14 @@ impl Encoder for AmfEncoder {
         );
     }
 
-    /// Stall recovery: Flush + Terminate + re-Init on the same context, or the context torn
-    /// down when [`Stall::reset`] says reopen. A re-Init replaces [`Live`] and the retrieve
-    /// thread whole. Fail → drop `inner` so the next submit rebuilds lazily. Owed AUs
-    /// forfeited; next frame is a forced IDR.
+    /// Stall recovery: a re-Init on the same context ([`AmfEncoder::reinit`]), or the context
+    /// torn down when [`Stall::reset`] says reopen. Owed AUs forfeited; next frame is a forced
+    /// IDR.
     fn reset(&mut self) -> bool {
         self.force_kf = true;
         let (stall, rebuild) = self.stall.reset();
         self.stall = stall;
-        // Taken so the rebuild can borrow `self` beside it; put back only once it is live again.
-        let Some(mut inner) = self.inner.take() else {
+        let Some(inner) = self.inner.take() else {
             return true; // next submit rebuilds lazily
         };
         if rebuild == Rebuild::Reopen {
@@ -2083,59 +2192,7 @@ impl Encoder for AmfEncoder {
             self.bound_device = 0;
             return true;
         }
-        // Stop and join before Terminate: the retrieve thread is inside `QueryOutput` on this
-        // very component, and a re-Init under it would run against a terminated one.
-        inner.retrieve.thread.stop_and_join();
-
-        // The format the frames arrive in, as at the open: re-Init'd as NV12, a BGRA session
-        // takes every surface and never returns an access unit.
-        let fmt = input_formats(self.input).map(|(fmt, _)| fmt);
-        let mut blocking = false;
-        // The joined thread dropped its clone, so this is the only reference.
-        let rebuilt = match Arc::get_mut(&mut inner.comp) {
-            Some(comp) => {
-                // Legal on a wedge; results ignored.
-                comp.flush();
-                comp.terminate();
-                match (self.apply_static_props(comp), fmt) {
-                    (Ok(live), Some(fmt)) => {
-                        blocking = set_query_timeout(comp, self.props.query_timeout);
-                        let init = comp.init(fmt, self.width as i32, self.height as i32);
-                        (init == sys::AMF_OK).then_some(live)
-                    }
-                    _ => None,
-                }
-            }
-            // Unreachable once joined; a failed rebuild tears the context down.
-            None => None,
-        };
-        if let Some(live) = rebuilt {
-            // After Terminate, so VCN reads none of the old `Init`'s textures any more.
-            inner.live = live;
-            // The component is live again, so it needs its retrieve thread back. Without one no
-            // AU would ever be taken off it and the rebuild would read as a second wedge.
-            match Retrieve::start(Arc::clone(&inner.comp), &self.props, blocking) {
-                Ok(r) => {
-                    inner.retrieve = r;
-                    self.inner = Some(inner);
-                    tracing::info!(
-                        "AMF encoder rebuilt in place (Terminate + re-Init on the same context)"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %format!("{e:#}"),
-                        "AMF rebuilt but its retrieve thread would not start — reopening lazily"
-                    );
-                    drop(inner);
-                    self.bound_device = 0;
-                }
-            }
-        } else {
-            tracing::warn!("AMF in-place re-Init failed — full context teardown, reopening lazily");
-            drop(inner);
-            self.bound_device = 0;
-        }
+        self.reinit(inner);
         true
     }
 
