@@ -70,7 +70,7 @@ export const RecordingsSection: FC<{
 					qc.invalidateQueries({ queryKey: getStatsRecordingsListQueryKey() });
 				},
 				onError: (e) =>
-					toast.error(apiErrorMessage(e) ?? m.stats_delete_failed()),
+					toast.error(apiErrorMessage(e) ?? m.apierr_recording_not_deleted()),
 			},
 		);
 	};

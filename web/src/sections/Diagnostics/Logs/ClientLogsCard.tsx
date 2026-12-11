@@ -65,7 +65,7 @@ export const ClientLogsSection: FC<{
 					qc.invalidateQueries({ queryKey: getClientLogsListQueryKey() });
 				},
 				onError: (e) =>
-					toast.error(apiErrorMessage(e) ?? m.client_logs_delete_failed()),
+					toast.error(apiErrorMessage(e) ?? m.apierr_log_bundle_not_deleted()),
 			},
 		);
 	};
