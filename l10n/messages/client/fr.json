@@ -151,7 +151,6 @@
 		}
 	}],
 	"unlock_pin_error_empty": "Saisissez le PIN.",
-	"unlock_pin_error_shape": "Un PIN comporte de 4 à 8 chiffres.",
 	"unlock_pin_intro": "Saisissez le PIN de ce profil sur {host}.",
 	"unlock_pin_placeholder": "De 4 à 8 chiffres",
 	"unlock_sign_in": "Se connecter",
@@ -536,7 +535,6 @@
 	"ended_host_error": "L’hôte a mis fin au streaming à cause d’une erreur",
 	"ended_lost": "Connexion perdue",
 	"ended_closed": "L’hôte a fermé la connexion.",
-	"ended_lost_reconnecting": "Connexion perdue. Reconnexion…",
 	"link_home_screen": "Ajouter à l’écran d’accueil",
 	"link_launcher_file": "Enregistrer un fichier de lancement…",
 	"link_launcher_files": "Enregistrer les fichiers de lancement…",
@@ -752,7 +750,6 @@
 	"shortcuts_fires_hold": "Maintien",
 	"shortcuts_record": "Enregistrer",
 	"shortcuts_record_prompt": "Appuyez maintenant sur les boutons ou les touches",
-	"shortcuts_choose": "Choisir",
 	"shortcuts_add": "Ajouter un raccourci",
 	"shortcuts_reset": "Rétablir par défaut",
 	"shortcuts_remove": "Supprimer",

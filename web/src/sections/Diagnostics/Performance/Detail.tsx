@@ -61,7 +61,7 @@ export const DetailCard: FC<{
 					<Button
 						variant="ghost"
 						size="icon"
-						aria-label={m.stats_close()}
+						aria-label={m.common_close()}
 						onClick={onClose}
 					>
 						<X className="size-4" />

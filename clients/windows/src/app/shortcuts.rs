@@ -540,7 +540,7 @@ fn editor(
     }
     tools.push({
         let (ui, set_ui) = (ui.clone(), set_ui.clone());
-        choice(client::shortcuts_choose(), d.choosing, move || {
+        choice(pf_l10n::common::common_choose(), d.choosing, move || {
             edit(&ui, &set_ui, |d| {
                 d.choosing = !d.choosing;
                 d.recording = false;

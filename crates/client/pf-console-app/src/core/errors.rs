@@ -17,7 +17,7 @@ fn connect_message(err: &PunktfunkError) -> String {
             client::error_host_unreachable().into()
         }
         PunktfunkError::Closed => console::console_error_host_closed().into(),
-        other => console::console_error_connect_failed_detail(other),
+        other => client::dial_connect_failed(other),
     }
 }
 

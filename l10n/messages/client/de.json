@@ -139,7 +139,6 @@
 		}
 	}],
 	"unlock_pin_error_empty": "Gib die PIN ein.",
-	"unlock_pin_error_shape": "Eine PIN hat 4 bis 8 Ziffern.",
 	"unlock_pin_intro": "Gib die PIN für dieses Profil auf {host} ein.",
 	"unlock_pin_placeholder": "4 bis 8 Ziffern",
 	"unlock_sign_in": "Anmelden",
@@ -555,7 +554,6 @@
 	"ended_host_error": "Der Host hat den Stream wegen eines Fehlers beendet",
 	"ended_lost": "Verbindung verloren",
 	"ended_closed": "Der Host hat die Verbindung geschlossen.",
-	"ended_lost_reconnecting": "Verbindung verloren. Wird neu verbunden…",
 	"link_home_screen": "Zum Startbildschirm hinzufügen",
 	"link_launcher_file": "Starterdatei speichern…",
 	"link_launcher_files": "Starterdateien speichern…",
@@ -771,7 +769,6 @@
 	"shortcuts_fires_hold": "Halten",
 	"shortcuts_record": "Aufnehmen",
 	"shortcuts_record_prompt": "Drücke jetzt die Tasten",
-	"shortcuts_choose": "Auswählen",
 	"shortcuts_add": "Kurzbefehl hinzufügen",
 	"shortcuts_reset": "Auf Standard zurücksetzen",
 	"shortcuts_remove": "Entfernen",

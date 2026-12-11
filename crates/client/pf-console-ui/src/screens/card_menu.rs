@@ -194,7 +194,7 @@ impl Section {
             Section::Pairing => pf_l10n::client::hostcard_section_pairing(),
             Section::Power => pf_l10n::client::hostcard_section_power(),
             Section::Logs => pf_l10n::client::hostcard_section_logs(),
-            Section::Remove => pf_l10n::console::console_section_remove(),
+            Section::Remove => pf_l10n::common::common_remove(),
         }
     }
 }
@@ -864,7 +864,7 @@ impl CardMenu {
                         fx.copy = Some(url);
                         fx.toast = Some(pf_l10n::client::hostcard_link_copied().into());
                     }
-                    None => fx.toast = Some(pf_l10n::console::console_card_not_saved_body().into()),
+                    None => fx.toast = Some(pf_l10n::client::lib_host_not_saved().into()),
                 }
                 fx.pop();
             }
@@ -878,7 +878,7 @@ impl CardMenu {
                             _ => OverlayAction::SaveLauncherFile { url, title },
                         });
                     }
-                    None => fx.toast = Some(pf_l10n::console::console_card_not_saved_body().into()),
+                    None => fx.toast = Some(pf_l10n::client::lib_host_not_saved().into()),
                 }
                 fx.pop();
             }
@@ -886,7 +886,7 @@ impl CardMenu {
             Action::LauncherFiles => {
                 match self.link(store) {
                     Some(url) => fx.action = Some(OverlayAction::SaveLauncherFiles { url }),
-                    None => fx.toast = Some(pf_l10n::console::console_card_not_saved_body().into()),
+                    None => fx.toast = Some(pf_l10n::client::lib_host_not_saved().into()),
                 }
                 fx.pop();
             }
@@ -1203,7 +1203,7 @@ impl ScreenView for CardMenu {
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         vec![
-            Hint::new(HintKey::Confirm, pf_l10n::console::console_hint_choose()),
+            Hint::new(HintKey::Confirm, pf_l10n::common::common_choose()),
             Hint::new(HintKey::Back, pf_l10n::common::common_close()),
         ]
     }

@@ -217,7 +217,7 @@ export const SectionDisplays: FC = () => {
 	const removePreset = async (p: CustomPreset) => {
 		const ok = await confirm({
 			title: m.display_preset_delete_confirm(),
-			confirmLabel: m.display_preset_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (ok) deletePreset.mutate({ id: p.id }, { onSuccess: invalidate });

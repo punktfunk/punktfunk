@@ -558,7 +558,7 @@ impl ShortcutRowScreen {
                 r.note = self.line.clone();
                 r
             }
-            Field::Choose => RowSpec::action(c::shortcuts_choose(), true),
+            Field::Choose => RowSpec::action(pf_l10n::common::common_choose(), true),
             Field::Modifier(i) => {
                 let on = matches!(&self.draft.trigger,
                     Trigger::Key { modifiers, .. } if modifiers.iter().any(|m| m == MODIFIERS[i]));
@@ -1040,9 +1040,10 @@ impl ScreenView for ShortcutRowScreen {
         let field = self.fields(ctx).get(self.list.cursor).copied();
         let mut hints = Vec::with_capacity(3);
         match field {
-            Some(Field::Does) => {
-                hints.push(Hint::new(HintKey::Confirm, con::console_hint_change()))
-            }
+            Some(Field::Does) => hints.push(Hint::new(
+                HintKey::Confirm,
+                pf_l10n::common::common_change(),
+            )),
             Some(Field::Press)
                 if matches!(self.draft.trigger, Trigger::Pad { .. }) && Self::can_record(ctx) =>
             {

@@ -506,7 +506,7 @@ impl ScreenView for RingEditorScreen {
                     (con::console_hint_drop_here(), put_down, put_down)
                 } else {
                     (
-                        con::console_hint_change(),
+                        pf_l10n::common::common_change(),
                         con::console_hint_lift(),
                         m::common_back(),
                     )

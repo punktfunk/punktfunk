@@ -67,7 +67,7 @@ export const SectionDevices: FC = () => {
 						disabled={native.isDisarming}
 						onClick={native.onDisarm}
 					>
-						{m.pairing_native_cancel()}
+						{m.common_cancel()}
 					</Button>
 				}
 			/>

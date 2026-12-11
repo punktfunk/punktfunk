@@ -11,7 +11,6 @@
 	"browser_dial_reaching": "Recherche de l’hôte",
 	"browser_dial_starting_stream": "Démarrage du streaming",
 	"browser_error_title": "Une erreur s’est produite",
-	"browser_gate_failed_title": "Impossible de démarrer le streaming",
 	"browser_host_https": "Un hôte Punktfunk ne répond qu’en https",
 	"browser_host_status": "L’hôte a renvoyé une erreur ({status})",
 	"browser_legacy_identity": "Cet hôte utilise encore une ancienne identité, avec laquelle un navigateur ne peut pas s’associer. Pour passer à la nouvelle, il faut dissocier ses autres appareils, redémarrer l’hôte, puis les associer de nouveau.",
@@ -43,7 +42,6 @@
 	"browser_nav_console": "Interface manette",
 	"browser_nav_console_hint": "Conçue pour un téléviseur et une manette",
 	"browser_hostcard_stream_desktop": "Diffuser le bureau",
-	"browser_hostcard_rename": "Renommer",
 	"browser_hostcard_rename_a11y": "Nom de {address}",
 	"browser_hostcard_rename_hint": "{save_key} pour enregistrer, {cancel_key} pour annuler",
 	"browser_hostcard_wake_a11y": "Réveiller {host}",
@@ -70,31 +68,12 @@
 	"browser_announce_trust_a11y": "Ce n’est pas l’hôte auquel ce navigateur est associé",
 	"browser_announce_link_a11y": "Un lien demande de se connecter à {name}",
 	"browser_announce_library_loading_a11y": "Chargement de la bibliothèque",
-	"browser_announce_titles_a11y": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} jeu",
-			"n=many": "{count} jeux",
-			"n=other": "{count} jeux"
-		}
-	}],
 	"browser_announce_streaming_a11y": "Streaming en cours",
 	"browser_announce_settings_a11y": "Paramètres",
 	"browser_lib_running_now": "En cours : {title}",
-	"browser_lib_title_count": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} jeu",
-			"n=many": "{count} jeux",
-			"n=other": "{count} jeux"
-		}
-	}],
 	"browser_lib_search_a11y": "Rechercher dans la bibliothèque",
 	"browser_lib_not_connected": "Non connecté à {host}",
 	"browser_lib_not_connected_this_host": "Non connecté à cet hôte",
-	"browser_lib_connect": "Se connecter",
 	"browser_lib_load_failed_desktop": "{why} Vous pouvez toujours diffuser le bureau.",
 	"browser_ring_menu_a11y": "Actions rapides",
 	"browser_ring_fullscreen": "Plein écran",

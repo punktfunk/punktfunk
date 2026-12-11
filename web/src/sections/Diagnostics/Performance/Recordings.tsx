@@ -58,7 +58,7 @@ export const RecordingsSection: FC<{
 		const ok = await confirm({
 			title: m.stats_delete_confirm(),
 			description: m.stats_delete_body(),
-			confirmLabel: m.stats_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (!ok) return;
@@ -275,7 +275,7 @@ export const RecordingsCard: FC<{
 																		onSelect: () => onDownload(r.id),
 																	},
 																	{
-																		label: m.stats_delete(),
+																		label: m.common_delete(),
 																		icon: <Trash2 />,
 																		iconOnly: true,
 																		destructive: true,

@@ -250,7 +250,7 @@ private struct ShortcutSheet: View {
                     }
                 }
                 .disabled(recorder.active)
-                Button(L10n.shortcutsChoose) { choosing = true }
+                Button(L10n.commonChoose) { choosing = true }
             }
             #if os(iOS) || os(visionOS)
             if recorder.active { KeyCatcher { recorder.key(modifiers: $0, vk: $1) }.frame(height: 0) }
@@ -518,7 +518,7 @@ private struct ChooseGrid: View {
             #if os(macOS)
             .formStyle(.grouped)
             #endif
-            .navigationTitle(L10n.shortcutsChoose)
+            .navigationTitle(L10n.commonChoose)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.commonCancel) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

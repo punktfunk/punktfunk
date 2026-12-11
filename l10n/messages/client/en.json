@@ -163,7 +163,6 @@
 		}
 	],
 	"unlock_pin_error_empty": "Enter the PIN.",
-	"unlock_pin_error_shape": "A PIN is 4 to 8 digits.",
 	"unlock_pin_intro": "Enter the PIN for this profile on {host}.",
 	"unlock_pin_placeholder": "4 to 8 digits",
 	"unlock_sign_in": "Sign in",
@@ -579,7 +578,6 @@
 	"ended_host_error": "The host ended the stream because of an error",
 	"ended_lost": "Connection lost",
 	"ended_closed": "The host closed the connection.",
-	"ended_lost_reconnecting": "Connection lost. Reconnecting…",
 	"link_home_screen": "Add to home screen",
 	"link_launcher_file": "Save launcher file…",
 	"link_launcher_files": "Save launcher files…",
@@ -795,7 +793,6 @@
 	"shortcuts_fires_hold": "Hold",
 	"shortcuts_record": "Record",
 	"shortcuts_record_prompt": "Press the buttons or keys now",
-	"shortcuts_choose": "Choose",
 	"shortcuts_add": "Add shortcut",
 	"shortcuts_reset": "Reset to defaults",
 	"shortcuts_remove": "Remove",

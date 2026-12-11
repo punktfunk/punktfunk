@@ -283,7 +283,7 @@ private fun ShortcutSheet(
                     Text(stringResource(R.string.shortcuts_record))
                 }
                 OutlinedButton(onClick = { recording = false; choosing = !choosing }) {
-                    Text(stringResource(R.string.shortcuts_choose))
+                    Text(stringResource(R.string.common_choose))
                 }
             }
             // Fires on: keys are presses; one button is a hold.

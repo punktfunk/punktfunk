@@ -11,7 +11,6 @@
 	"browser_dial_reaching": "Ricerca dell’host",
 	"browser_dial_starting_stream": "Avvio dello streaming",
 	"browser_error_title": "Si è verificato un errore",
-	"browser_gate_failed_title": "Impossibile avviare lo streaming",
 	"browser_host_https": "Un host Punktfunk risponde solo tramite https",
 	"browser_host_status": "L’host ha risposto con un errore ({status})",
 	"browser_legacy_identity": "Questo host usa ancora una vecchia identità, con cui un browser non può associarsi. Per passare a quella nuova devi dissociare i suoi altri dispositivi, riavviare l’host e associarli di nuovo.",
@@ -43,7 +42,6 @@
 	"browser_nav_console": "Interfaccia per controller",
 	"browser_nav_console_hint": "Pensata per TV e controller",
 	"browser_hostcard_stream_desktop": "Trasmetti il desktop",
-	"browser_hostcard_rename": "Rinomina",
 	"browser_hostcard_rename_a11y": "Nome per {address}",
 	"browser_hostcard_rename_hint": "{save_key} per salvare, {cancel_key} per annullare",
 	"browser_hostcard_wake_a11y": "Riattiva {host}",
@@ -70,31 +68,12 @@
 	"browser_announce_trust_a11y": "Questo non è l’host associato a questo browser",
 	"browser_announce_link_a11y": "Un link chiede di connettersi a {name}",
 	"browser_announce_library_loading_a11y": "Caricamento della libreria",
-	"browser_announce_titles_a11y": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} gioco",
-			"n=many": "{count} giochi",
-			"n=other": "{count} giochi"
-		}
-	}],
 	"browser_announce_streaming_a11y": "Streaming",
 	"browser_announce_settings_a11y": "Impostazioni",
 	"browser_lib_running_now": "In esecuzione: {title}",
-	"browser_lib_title_count": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} gioco",
-			"n=many": "{count} giochi",
-			"n=other": "{count} giochi"
-		}
-	}],
 	"browser_lib_search_a11y": "Cerca nella libreria",
 	"browser_lib_not_connected": "Non connesso a {host}",
 	"browser_lib_not_connected_this_host": "Non connesso a questo host",
-	"browser_lib_connect": "Connetti",
 	"browser_lib_load_failed_desktop": "{why} Puoi comunque trasmettere il desktop.",
 	"browser_ring_menu_a11y": "Azioni rapide",
 	"browser_ring_fullscreen": "Schermo intero",

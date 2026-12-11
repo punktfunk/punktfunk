@@ -148,7 +148,7 @@ export const BehaviourPicker: FC<BehaviourPickerProps> = ({
 										onSelect: () => onUpdatePreset(p),
 									},
 									{
-										label: m.display_preset_delete(),
+										label: m.common_delete(),
 										icon: <Trash2 />,
 										iconOnly: true,
 										destructive: true,

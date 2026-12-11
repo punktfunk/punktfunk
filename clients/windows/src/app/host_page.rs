@@ -209,7 +209,7 @@ fn commit(
             Some(HostRef::of(h))
         });
         svc.bump_hosts.call(());
-        r.map_err(|e| desktop::desktop_hostcard_save_failed(format!("{e:#}")))
+        r.map_err(|e| desktop::desktop_hosts_save_failed(format!("{e:#}")))
     });
     match saved {
         Err(sentence) => svc.set_status.call(sentence),
@@ -1040,7 +1040,7 @@ fn confirm_dialog(
                 Some(Confirm::Unpair) => {
                     if let Err(e) = orchestrate::unpair_host(|known| who.index(known)) {
                         svc.set_status
-                            .call(desktop::desktop_hostcard_save_failed(format!("{e:#}")));
+                            .call(desktop::desktop_hosts_save_failed(format!("{e:#}")));
                     }
                     svc.bump_hosts.call(());
                 }

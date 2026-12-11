@@ -846,7 +846,7 @@ impl ScreenView for ProfilesScreen {
         }
         if switch {
             let on = self.remember;
-            let label = pf_l10n::console::console_profile_remember();
+            let label = pf_l10n::client::profile_remember_device();
             let w = f64::from(fonts.measure(label, W::SemiBold, 15.0 * k)) + 92.0 * k;
             let r = Rect::from_xywh(
                 ((width - w) / 2.0) as f32,
@@ -969,7 +969,7 @@ fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, 
     let (x, cy) = (f64::from(r.left) + 20.0 * k, f64::from(r.center_y()));
     fonts.draw(
         canvas,
-        pf_l10n::console::console_profile_remember(),
+        pf_l10n::client::profile_remember_device(),
         x,
         cy + size * 0.36,
         W::SemiBold,

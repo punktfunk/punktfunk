@@ -66,7 +66,7 @@ class UnlockVectorsTest {
                 assertArrayEquals("$c", sent.toByteArray(Charsets.US_ASCII), pinDigits(typed))
             } else {
                 assertNull("$c", pinDigits(typed))
-                val line = if (c.getString("error") == "empty") R.string.unlock_pin_error_empty else R.string.unlock_pin_error_shape
+                val line = if (c.getString("error") == "empty") R.string.unlock_pin_error_empty else R.string.apierr_profile_pin_invalid
                 assertEquals("$c", say(line), pinError(typed.isEmpty()))
             }
         }

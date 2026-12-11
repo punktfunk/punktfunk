@@ -151,7 +151,6 @@
 		}
 	}],
 	"unlock_pin_error_empty": "Digite o PIN.",
-	"unlock_pin_error_shape": "O PIN tem de 4 a 8 dígitos.",
 	"unlock_pin_intro": "Digite o PIN deste perfil em {host}.",
 	"unlock_pin_placeholder": "De 4 a 8 dígitos",
 	"unlock_sign_in": "Entrar",
@@ -536,7 +535,6 @@
 	"ended_host_error": "O host encerrou a transmissão por causa de um erro",
 	"ended_lost": "Conexão perdida",
 	"ended_closed": "O host fechou a conexão.",
-	"ended_lost_reconnecting": "Conexão perdida. Reconectando…",
 	"link_home_screen": "Adicionar à tela inicial",
 	"link_launcher_file": "Salvar arquivo de inicialização…",
 	"link_launcher_files": "Salvar arquivos de inicialização…",
@@ -752,7 +750,6 @@
 	"shortcuts_fires_hold": "Segurar",
 	"shortcuts_record": "Gravar",
 	"shortcuts_record_prompt": "Pressione os botões ou teclas agora",
-	"shortcuts_choose": "Escolher",
 	"shortcuts_add": "Adicionar atalho",
 	"shortcuts_reset": "Redefinir para os padrões",
 	"shortcuts_remove": "Remover",

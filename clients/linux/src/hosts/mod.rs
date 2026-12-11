@@ -269,7 +269,7 @@ impl SimpleComponent for HostsPage {
         // the title is plain text.
         let banner = adw::Banner::new("");
         banner.set_use_markup(false);
-        banner.set_button_label(Some(desktop::desktop_banner_dismiss()));
+        banner.set_button_label(Some(pf_l10n::common::common_dismiss()));
         banner.connect_button_clicked(|b| b.set_revealed(false));
 
         let (arrange, sort, group) = arrange_menu(&store);

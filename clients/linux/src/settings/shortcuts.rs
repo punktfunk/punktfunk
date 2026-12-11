@@ -485,7 +485,7 @@ fn editor_page(shared: &Shared, editing: Option<usize>) -> adw::NavigationPage {
         .valign(gtk::Align::Center)
         .build();
     let choose = gtk::Button::builder()
-        .label(client::shortcuts_choose())
+        .label(pf_l10n::common::common_choose())
         .valign(gtk::Align::Center)
         .build();
     press.add_suffix(&record);
