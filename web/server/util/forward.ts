@@ -47,6 +47,7 @@ export async function mgmtFetch(
 		throw createError({
 			statusCode: 502,
 			statusMessage: "management API unreachable",
+			data: { code: "host_unreachable" },
 			cause,
 		});
 	}

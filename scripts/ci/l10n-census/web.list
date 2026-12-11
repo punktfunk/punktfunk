@@ -1,0 +1,29 @@
+web/server/middleware/auth.ts	{}; frame-ancestors {}; object-src 'none'; base-uri 'self'
+web/server/routes/api/v1/events/relay.post.ts	Only the box's door relays events. The console has none to put on the bus.
+web/server/routes/api/v1/game/handoff.post.ts	Only a Steam entry hands a launch to the host. The console starts no game in Steam.
+web/server/routes/api/v1/game/handoff/[token].post.ts	Only a Steam entry reports on its launch. The console started none.
+web/server/routes/api/v1/game/holds/[token]/release.post.ts	Only the box's door releases a launch hold. The console holds no launch.
+web/server/routes/api/v1/library/own.put.ts	Only the box's door stores a seat's own titles. The console has none to send.
+web/server/routes/api/v1/plugins/[id].put.ts	The console can't register a plugin. Install it from the Plugins page instead.
+web/server/routes/api/v1/steam/entries.put.ts	Only the Decky plugin stores the Steam entries it made. The console makes none.
+web/server/util/gates.ts	a setting, a label, or a Windows password the caller already holds: no command, device or identity in it
+web/server/util/gates.ts	makes a seat but admits no device; removing one is gated. A Windows password it carries is one the caller already holds
+web/server/util/loginThrottle.ts	, locked out for {} s
+web/server/util/personApi.ts	That host didn't answer. Try again in a moment.
+web/server/util/pluginPage.ts	GET, HEAD, POST, PUT, PATCH, DELETE
+web/src/api/fetcher.ts	API error {}
+web/src/components/command-palette.tsx	Ctrl K
+web/src/sections/Diagnostics/Controllers/padArt.ts	HORIPAD for Steam
+web/src/sections/Diagnostics/Controllers/padArt.ts	Joy-Con pair
+web/src/sections/Diagnostics/Controllers/padArt.ts	Steam Controller
+web/src/sections/Diagnostics/Controllers/padArt.ts	Steam Controller (2026)
+web/src/sections/Diagnostics/Controllers/padArt.ts	Switch 2 Pro Controller
+web/src/sections/Diagnostics/Controllers/padArt.ts	Switch Pro Controller
+web/src/sections/Diagnostics/Controllers/padArt.ts	Xbox Elite Series 2
+web/src/sections/Diagnostics/Controllers/padArt.ts	Xbox Wireless Controller
+web/src/sections/Diagnostics/Logs/export.ts	DEVICE BUNDLE — {} ({}), received {}
+web/src/sections/Diagnostics/Logs/export.ts	Device timestamps come from each device's own clock and may differ from the host's.
+web/src/sections/Diagnostics/Logs/export.ts	HOST AND PLUGIN LOG
+web/src/sections/Diagnostics/Logs/export.ts	No checks reported.
+web/src/sections/Diagnostics/Logs/export.ts	No entries.
+web/src/sections/Diagnostics/Logs/export.ts	This host has no diagnostics route (it predates the checks API).

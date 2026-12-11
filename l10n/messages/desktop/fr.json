@@ -183,5 +183,8 @@
 	"desktop_disconnecting": "Déconnexion…",
 	"desktop_notice_amd_hdr_driver": "Ce pilote graphique AMD ({version}) peut afficher une image verte en HDR. Mettez-le à jour vers AMD Software 25.9.1 ou plus récent, ou réglez « Décodeur vidéo » sur Direct3D 11 dans Paramètres.",
 	"desktop_hosts_field_mac_hint": "Sert à réveiller l’hôte. L’adresse est détectée automatiquement quand l’hôte est allumé. Séparez-en plusieurs par des virgules.",
-	"desktop_shortcut_description": "Diffuser depuis {label}"
+	"desktop_shortcut_description": "Diffuser depuis {label}",
+	"desktop_session_identity_failed": "Impossible de charger l’identité de cet appareil",
+	"desktop_session_settings_failed": "Impossible de charger les paramètres de ce streaming",
+	"desktop_session_unlock_failed": "Impossible de transmettre la connexion du profil au streaming"
 }

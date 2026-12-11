@@ -274,7 +274,7 @@ struct StreamScene: View {
                         Color.white.opacity(0.06),
                         in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                     .overlay {
-                        Label("Trackpad", systemImage: "hand.point.up.left")
+                        Label(L10n.playerTouchModeTrackpad, systemImage: "hand.point.up.left")
                             .font(.geist(13, relativeTo: .footnote))
                             .foregroundStyle(.white.opacity(0.45))
                             .allowsHitTesting(false)

@@ -119,5 +119,8 @@
 	"desktop_disconnecting": "Linux banner while the last streams close.",
 	"desktop_notice_amd_hdr_driver": "Windows toast once per HDR stream on an old AMD driver. version = the driver's four-part version, e.g. '32.0.12033.0'.",
 	"desktop_hosts_field_mac_hint": "Tooltip on the Wake-on-LAN MAC row of the add and edit host forms.",
-	"desktop_shortcut_description": "Description stored in a Windows shortcut (.lnk) to a host, shown in its tooltip. label = the host's name."
+	"desktop_shortcut_description": "Description stored in a Windows shortcut (.lnk) to a host, shown in its tooltip. label = the host's name.",
+	"desktop_session_identity_failed": "Banner when the stream window can't read the key that pairs this device.",
+	"desktop_session_settings_failed": "Banner when the stream window can't read the settings the app resolved for this stream.",
+	"desktop_session_unlock_failed": "Banner when the password or PIN the player entered for a profile never reached the stream window."
 }

@@ -1837,5 +1837,9 @@
 	"person_emulators_description_own": "Emuladores em que seus jogos são executados, a partir de cópias que você já tem.",
 	"person_store_subtitle": "Instale e remova os plugins executados na sua área de trabalho.",
 	"person_store_install_external_note": "A unom não revisou este plugin. Ele é verificado quanto a adulterações, mas roda na sua área de trabalho, como você.",
-	"person_store_update_all_external_note": "Alguns destes vêm de catálogos que a unom não revisou ({sources}). Eles são executados na sua área de trabalho, como você."
+	"person_store_update_all_external_note": "Alguns destes vêm de catálogos que a unom não revisou ({sources}). Eles são executados na sua área de trabalho, como você.",
+	"refusal_host_unreachable": "Não foi possível alcançar o host. Verifique se ele está em execução.",
+	"refusal_host_token_missing": "O console não tem um token de gerenciamento para o host. Defina PUNKTFUNK_MGMT_TOKEN e reinicie o console.",
+	"refusal_host_token_rejected": "O host não aceitou o token de gerenciamento do console. Verifique PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "Nenhuma senha do console foi definida"
 }

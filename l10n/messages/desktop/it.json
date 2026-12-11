@@ -183,5 +183,8 @@
 	"desktop_disconnecting": "Disconnessione in corso…",
 	"desktop_notice_amd_hdr_driver": "Con questo driver grafico AMD ({version}) l’HDR può apparire come un’immagine verde. Aggiornalo ad AMD Software 25.9.1 o versioni successive, oppure imposta “Decoder video” su Direct3D 11 in Impostazioni.",
 	"desktop_hosts_field_mac_hint": "Serve a riattivare l’host dalla sospensione. Viene rilevato in automatico quando l’host è acceso. Separa più indirizzi con virgole.",
-	"desktop_shortcut_description": "Streaming da {label}"
+	"desktop_shortcut_description": "Streaming da {label}",
+	"desktop_session_identity_failed": "Impossibile caricare l’identità di questo dispositivo",
+	"desktop_session_settings_failed": "Impossibile caricare le impostazioni di questo streaming",
+	"desktop_session_unlock_failed": "Impossibile passare l’accesso del profilo allo streaming"
 }

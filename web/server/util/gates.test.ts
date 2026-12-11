@@ -216,6 +216,9 @@ describe.each(
 		const send = await mount(route);
 		const refused = await send(asks);
 		expect(refused.status).toBe(503);
+		expect((await refused.json()).data).toEqual({
+			code: "auth_not_configured",
+		});
 		expect(calls).toEqual([]);
 		const res = await send({ ...(passes as object), password: "typed" });
 		expect(res.status).toBe(200);

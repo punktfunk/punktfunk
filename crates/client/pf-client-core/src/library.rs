@@ -1155,6 +1155,17 @@ impl GameEnd {
         }
     }
 
+    /// The outcome as an id, for a plugin that words it in its own language.
+    pub fn id(&self) -> &'static str {
+        match self {
+            GameEnd::Ended => "ended",
+            GameEnd::NotRunning => "not_running",
+            GameEnd::Unsupported => "unsupported",
+            GameEnd::Expired => "expired",
+            GameEnd::Failed(_) => "failed",
+        }
+    }
+
     /// The player-facing line. The Swift, Kotlin and web clients use the same words.
     pub fn notice(&self, title: &str) -> String {
         use pf_l10n::client as m;
@@ -2425,6 +2436,23 @@ mod tests {
         assert_eq!(
             GameEnd::NotRunning.notice("Hades"),
             "Hades isn't running anymore."
+        );
+    }
+
+    /// A plugin words each outcome by its id; no two share one.
+    #[test]
+    fn a_game_end_has_an_id_for_each_outcome() {
+        let all = [
+            GameEnd::Ended,
+            GameEnd::NotRunning,
+            GameEnd::Unsupported,
+            GameEnd::Expired,
+            GameEnd::Failed("why".into()),
+        ];
+        let ids: Vec<_> = all.iter().map(GameEnd::id).collect();
+        assert_eq!(
+            ids,
+            ["ended", "not_running", "unsupported", "expired", "failed"]
         );
     }
 

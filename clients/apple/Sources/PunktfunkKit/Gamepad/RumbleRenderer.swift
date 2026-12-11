@@ -2,6 +2,7 @@ import CoreHaptics
 import Foundation
 import GameController
 import os
+import PunktfunkShared
 
 private let log = ClientLog(category: "gamepad")
 
@@ -478,7 +479,7 @@ final class RumbleRenderer: @unchecked Sendable {
             // the controller changes; latch off (retarget clears it) and say so once.
             log.info("rumble: active controller exposes no haptics engine — rumble unavailable")
             broken = true
-            reportHealth("This controller exposes no rumble engine to apps on this OS.")
+            reportHealth(String(localized: L10n.applePadtestHealthNoEngine))
             return
         }
         let localities = haptics.supportedLocalities
@@ -535,9 +536,7 @@ final class RumbleRenderer: @unchecked Sendable {
             // One failure is a hiccup; repeated ones are the wedged-service signature (every
             // XPC connection to gamecontrollerd.haptics breaks — no app on the device can
             // rumble until it relaunches). Say so instead of failing silently.
-            reportHealth(
-                "The system haptics service is refusing connections — no app can rumble a "
-                    + "controller right now. Rebooting the device usually clears it.")
+            reportHealth(String(localized: L10n.applePadtestHealthService))
         }
     }
 
@@ -549,7 +548,7 @@ final class RumbleRenderer: @unchecked Sendable {
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
             log.info("rumble: this device has no haptic actuator — device rumble unavailable")
             broken = true
-            reportHealth("This device has no haptic actuator.")
+            reportHealth(String(localized: L10n.applePadtestHealthNoActuator))
             return
         }
         do {
@@ -705,7 +704,7 @@ final class RumbleRenderer: @unchecked Sendable {
                 // rebuilds it. Health is reported so the state is visible rather than silent.
                 log.error("rumble: HID write failed — dropping the handle, falling back")
                 closeHID()
-                reportHealth("Lost the direct connection to this DualSense; using the system path.")
+                reportHealth(String(localized: L10n.applePadtestHealthHidLost))
                 return false
             }
         }

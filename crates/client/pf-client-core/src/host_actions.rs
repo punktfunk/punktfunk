@@ -125,9 +125,31 @@ pub fn invoke(
     }
 }
 
-/// [`invoke`] with the sentence every shell shows, in `Ok` or `Err` by outcome. The cached
-/// rows go first: whatever the host said about itself is about to be wrong. A 202 is the
-/// last word, so there is nothing to poll.
+/// [`invoke`] after the cached rows go: whatever the host said about itself is about to be
+/// wrong. A 202 is the last word, so there is nothing to poll.
+#[cfg(fetch)]
+pub fn attempt(
+    host_name: &str,
+    addr: &str,
+    mgmt_port: u16,
+    stream_port: u16,
+    identity: &(String, String),
+    fp_hex: &str,
+    action_id: &str,
+) -> Result<(), crate::library::LibraryError> {
+    invalidate(fp_hex);
+    let pin = crate::trust::parse_hex32(fp_hex);
+    let done = invoke(addr, mgmt_port, stream_port, identity, pin, action_id);
+    match &done {
+        Ok(()) => tracing::info!(host = %host_name, action = %action_id, "host action accepted"),
+        Err(e) => {
+            tracing::warn!(host = %host_name, action = %action_id, error = %e, "host action refused");
+        }
+    }
+    done
+}
+
+/// [`attempt`] with the sentence every shell shows, in `Ok` or `Err` by outcome.
 #[cfg(fetch)]
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -140,17 +162,17 @@ pub fn run(
     action_id: &str,
     label: &str,
 ) -> Result<String, String> {
-    invalidate(fp_hex);
-    let pin = crate::trust::parse_hex32(fp_hex);
-    match invoke(addr, mgmt_port, stream_port, identity, pin, action_id) {
-        Ok(()) => {
-            tracing::info!(host = %host_name, action = %action_id, "host action accepted");
-            Ok(pf_l10n::client::hostcard_action_sent_body(host_name, label))
-        }
-        Err(e) => {
-            tracing::warn!(host = %host_name, action = %action_id, error = %e, "host action refused");
-            Err(pf_l10n::client::hostcard_action_failed(label, e))
-        }
+    match attempt(
+        host_name,
+        addr,
+        mgmt_port,
+        stream_port,
+        identity,
+        fp_hex,
+        action_id,
+    ) {
+        Ok(()) => Ok(pf_l10n::client::hostcard_action_sent_body(host_name, label)),
+        Err(e) => Err(pf_l10n::client::hostcard_action_failed(label, e)),
     }
 }
 

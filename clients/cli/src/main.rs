@@ -62,7 +62,7 @@ punktfunk — the Punktfunk client, headless
   punktfunk default-host [<host-ref>] [--clear]
   punktfunk wake <host-ref> [--wait]
   punktfunk library [<host-ref>] [--json]
-  punktfunk end-game [<host-ref>] --game ID
+  punktfunk end-game [<host-ref>] --game ID [--json]
   punktfunk actions [<host-ref>] [--json] [--run ID]
   punktfunk screen [<host-ref>] [--json] [--pick ID]
   punktfunk launch [<host-ref>] [--game ID] [--preset REF] [--as PROFILE]
@@ -198,11 +198,12 @@ exits 5 when there is none."
             }
             "end-game" => {
                 "\
-punktfunk end-game [<host-ref>] --game ID — end a title this device launched
+punktfunk end-game [<host-ref>] --game ID [--json] — end a title this device launched
 
 Asks the host to close the game, live stream included. The host ends only a
 title this device launched; one another device started stays up. Prints the
-outcome on stdout.
+outcome on stdout; --json prints {\"outcome\",\"reason\"} instead, the outcome one
+of ended, not_running, unsupported, expired, failed, for a plugin to word.
 
 Exit 0 when it ended, 5 when the host had nothing of it running, 3 when this
 device's access expired, 2 when the host couldn't be asked or is too old,
@@ -220,7 +221,8 @@ none. Needs a paired host (exit 6 otherwise).
 
   --run ID   run one, by id (`power.sleep`, `power.reboot`, …). The host ends
              every stream and acts about a second later. Prints the outcome on
-             stdout; exit 0 when the host accepted it, 2 when it didn't."
+             stdout; exit 0 when the host accepted it, 2 when it didn't. With
+             --json: {\"outcome\",\"reason\"}, the outcome sent or failed."
             }
             "screen" => {
                 "\
@@ -1177,9 +1179,15 @@ from the config directory for a true factory reset."
         }
     }
 
-    /// `end-game [<host-ref>] --game ID` — close a title this device launched on the host.
+    /// `--json` on a verb that acts: the outcome as an id a plugin words in its own language,
+    /// and `reason`, the cause in this process's words when the host or the network gave one.
+    fn outcome_json(outcome: &str, reason: Option<&str>) -> serde_json::Value {
+        serde_json::json!({ "outcome": outcome, "reason": reason.map(shown) })
+    }
+
+    /// `end-game [<host-ref>] --game ID [--json]` — close a title this device launched on the host.
     fn end_game_cmd(args: &[String]) -> u8 {
-        let usage = "punktfunk end-game [<host-ref>] --game ID";
+        let usage = "punktfunk end-game [<host-ref>] --game ID [--json]";
         let Some(game) = value(args, "--game") else {
             eprintln!("usage: {usage}");
             return UNRESOLVED;
@@ -1212,7 +1220,15 @@ from the config directory for a true factory reset."
             Some(pin),
             &game,
         );
-        println!("{}", shown(&outcome.notice(&game)));
+        if has(args, "--json") {
+            let why = match &outcome {
+                library::GameEnd::Failed(why) => Some(why.as_str()),
+                _ => None,
+            };
+            println!("{}", outcome_json(outcome.id(), why));
+        } else {
+            println!("{}", shown(&outcome.notice(&game)));
+        }
         match outcome {
             library::GameEnd::Ended => OK,
             library::GameEnd::NotRunning => UNRESOLVED,
@@ -1255,6 +1271,23 @@ from the config directory for a true factory reset."
             if !id_ok {
                 eprintln!("no action called \"{id}\"");
                 return UNRESOLVED;
+            }
+            if has(args, "--json") {
+                let done = host_actions::attempt(
+                    &host.name,
+                    addr,
+                    mgmt,
+                    host.port,
+                    &identity,
+                    &host.fp_hex,
+                    &id,
+                );
+                let (outcome, reason) = match &done {
+                    Ok(()) => ("sent", None),
+                    Err(e) => ("failed", Some(e.to_string())),
+                };
+                println!("{}", outcome_json(outcome, reason.as_deref()));
+                return if done.is_ok() { OK } else { CONNECT_FAILED };
             }
             let label = host_actions::known_label(&id).unwrap_or(id.as_str());
             let said = host_actions::run(
@@ -2793,6 +2826,19 @@ from the config directory for a true factory reset."
             assert_eq!(v["note"], serde_json::Value::Null);
             assert_eq!(v["preset"], serde_json::Value::Null);
             assert_eq!(v["may_choose"], true);
+        }
+
+        /// `outcome` is the id a plugin words; `reason` is the cause alone, and a control
+        /// character in it never reaches the plugin's toast.
+        #[test]
+        fn outcome_json_carries_an_id_and_a_clean_reason() {
+            let v = outcome_json("failed", Some("the host\u{1b} refused it (409)"));
+            assert_eq!(v["outcome"], "failed");
+            assert_eq!(v["reason"], "the host refused it (409)");
+            assert_eq!(
+                outcome_json("sent", None)["reason"],
+                serde_json::Value::Null
+            );
         }
 
         /// `note` names who decides as a code, in the order the card says it.

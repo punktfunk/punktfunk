@@ -2,7 +2,7 @@
 // under plain node. Each function returns a kind; the sections turn kinds into words, which keeps
 // every `t("…")` literal where the l10n test reads it. The host split lives beside `needsPair` in
 // hosts/model.ts and the update rows beside the update predicates in update/model.ts.
-import type { ScreenRow } from "../backend";
+import type { CliResult, Said, ScreenRow } from "../backend";
 import type { HostView } from "../hosts/model";
 
 export type RowStatus = "online" | "offline" | "offline-wakes";
@@ -46,6 +46,48 @@ export function rowMenu(
 export function screenPress(row: ScreenRow): "pick" | "current" | "greyed" {
   if (!row.pickable) return "greyed";
   return row.checked ? "current" : "pick";
+}
+
+/**
+ * What a host action's answer says: it was `sent`, it `failed` with a cause, a client too old to
+ * send an outcome id gave its own `sentence`, or there is nothing to say but `unavailable`.
+ */
+export function actionSaid(r: (CliResult & Said) | null): "sent" | "failed" | "sentence" | "unavailable" {
+  if (r?.ok) return "sent";
+  if (r?.outcome === "failed" && r.reason) return "failed";
+  return r?.notice ? "sentence" : "unavailable";
+}
+
+/**
+ * What an end-game answer says: an outcome of the CLI's own, a client too old to send one gave
+ * its `sentence`, else the plugin has only that the app was `unreachable`, the game
+ * `unresolved`, or the end `refused`. A `failed` outcome with no cause is `refused`.
+ */
+export type EndGameSaid =
+  | "ended"
+  | "not_running"
+  | "unsupported"
+  | "expired"
+  | "failed"
+  | "sentence"
+  | "unreachable"
+  | "unresolved"
+  | "refused";
+
+export function endGameSaid(r: (CliResult & Said) | null): EndGameSaid {
+  if (r === null) return "unreachable";
+  switch (r.outcome) {
+    case "ended":
+    case "not_running":
+    case "unsupported":
+    case "expired":
+      return r.outcome;
+    case "failed":
+      return r.reason ? "failed" : "refused";
+  }
+  if (r.notice) return "sentence";
+  if (r.ok) return "ended";
+  return r.error === "unresolved" ? "unresolved" : "refused";
 }
 
 /**

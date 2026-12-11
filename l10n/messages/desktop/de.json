@@ -196,5 +196,8 @@
 	"desktop_disconnecting": "Wird getrennt…",
 	"desktop_notice_amd_hdr_driver": "Dieser AMD-Grafiktreiber ({version}) kann HDR als grünes Bild zeigen. Aktualisiere ihn auf AMD Software 25.9.1 oder neuer, oder stelle in den Einstellungen „Video-Decoder“ auf Direct3D 11.",
 	"desktop_hosts_field_mac_hint": "Damit weckst du den Host aus dem Ruhezustand. Wird automatisch erkannt, solange der Host an ist. Trenne mehrere durch Kommas.",
-	"desktop_shortcut_description": "Von {label} streamen"
+	"desktop_shortcut_description": "Von {label} streamen",
+	"desktop_session_identity_failed": "Die Identität dieses Geräts konnte nicht geladen werden",
+	"desktop_session_settings_failed": "Die Einstellungen dieses Streams konnten nicht geladen werden",
+	"desktop_session_unlock_failed": "Die Anmeldung des Profils konnte nicht an den Stream übergeben werden"
 }

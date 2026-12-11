@@ -1837,5 +1837,9 @@
 	"person_emulators_description_own": "Les émulateurs dans lesquels vos jeux s’exécutent, à partir de copies que vous avez déjà.",
 	"person_store_subtitle": "Installez et supprimez les plugins qui s’exécutent sur votre bureau.",
 	"person_store_install_external_note": "unom n’a pas examiné ce plugin. Son intégrité est vérifiée, mais il s’exécute sur votre bureau, sous votre identité.",
-	"person_store_update_all_external_note": "Certains viennent de catalogues non examinés par unom ({sources}). Ils s’exécutent sur votre bureau, sous votre identité."
+	"person_store_update_all_external_note": "Certains viennent de catalogues non examinés par unom ({sources}). Ils s’exécutent sur votre bureau, sous votre identité.",
+	"refusal_host_unreachable": "Impossible de joindre l’hôte. Vérifiez qu’il est en cours d’exécution.",
+	"refusal_host_token_missing": "La console n’a aucun jeton de gestion pour l’hôte. Définissez PUNKTFUNK_MGMT_TOKEN et redémarrez la console.",
+	"refusal_host_token_rejected": "L’hôte n’a pas accepté le jeton de gestion de la console. Vérifiez PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "Aucun mot de passe de la console n’est défini"
 }

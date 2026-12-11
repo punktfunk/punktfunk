@@ -89,6 +89,17 @@ export interface CliResult {
   detail?: string;
 }
 
+/**
+ * What a verb that acts answered under `--json`: `outcome` is the CLI's id for what happened and
+ * `reason` its cause, in the CLI's own words. A client too old to send an id leaves `notice`, its
+ * sentence, which is English from a service.
+ */
+export interface Said {
+  outcome?: string;
+  reason?: string;
+  notice?: string;
+}
+
 export interface DiscoverResult extends CliResult {
   hosts?: DiscoveredHost[];
 }
@@ -249,11 +260,8 @@ export interface ActionsResult extends CliResult {
 
 /** The host's actions this Deck's access grants. A host that is off lists none. */
 export const actions = callable<[ref: string], ActionsResult>("actions");
-/** Run one by id. `notice` is the CLI's sentence either way. */
-export const runAction = callable<
-  [ref: string, actionId: string],
-  { ok: boolean; error?: string; notice?: string }
->("run_action");
+/** Run one by id. `outcome` is `sent` or `failed`. */
+export const runAction = callable<[ref: string, actionId: string], CliResult & Said>("run_action");
 /** Wake a saved host and wait for it (`WAKE_TIMEOUT_SECS` in pf-client-core). `unresolved`: no
  *  MAC is known. */
 export const wake = callable<[ref: string], CliResult>("wake");
@@ -387,11 +395,8 @@ export const hostAction = callable<[action: string], { ok: boolean; error?: stri
   "host_action",
 );
 // End a title this device launched on the host (`punktfunk end-game`). `ok` when it is gone;
-// `notice` is the CLI's sentence either way.
-export const endGame = callable<
-  [ref: string, gameId: string],
-  { ok: boolean; error?: string; notice?: string }
->("end_game");
+// `outcome` is `ended`, `not_running`, `unsupported`, `expired` or `failed`.
+export const endGame = callable<[ref: string, gameId: string], CliResult & Said>("end_game");
 export const checkUpdate = callable<[force: boolean], UpdateInfo>("check_update");
 // Update the client by whichever route its install supports: `flatpak update` in its scope for
 // the flatpak, `punktfunk-client --apply-update` (the packaged root helper) for a one-tap-capable

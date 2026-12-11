@@ -385,6 +385,25 @@ client._exec = _real_exec
 check("end game: a flag-shaped ref is unresolved, with no English notice",
       asyncio.run(main.Plugin().end_game("--exec", "steam:570")) == {"ok": False, "error": "unresolved"})
 
+# ---- end_game: the outcome id comes back, and a client too old for --json leaves its sentence --
+seen = []
+for rc, out, want in [
+    (0, '{"outcome": "ended", "reason": null}', {"ok": True, "outcome": "ended"}),
+    (5, '{"outcome": "not_running", "reason": null}', {"ok": True, "outcome": "not_running"}),
+    (3, '{"outcome": "expired", "reason": null}', {"ok": False, "error": "3", "outcome": "expired"}),
+    (2, '{"outcome": "failed", "reason": "the host refused the request (500)"}',
+     {"ok": False, "error": "2", "outcome": "failed", "reason": "the host refused the request (500)"}),
+    (0, "Ended Hades.\n", {"ok": True, "notice": "Ended Hades."}),
+]:
+    async def _end(args, timeout=20.0, stdin_text=None, rc=rc, out=out):
+        seen.append(args)
+        return rc, out, ""
+
+    client._run_cli = _end
+    check(f"end game: exit {rc} reads {want}", asyncio.run(main.Plugin().end_game("2f1c-desk", "steam:570")) == want)
+check("end game: argv is `end-game <ref> --game <id> --json`",
+      seen[0] == ["end-game", "2f1c-desk", "--game", "steam:570", "--json"])
+
 # ---- wake / actions / run_action: argv shapes, and nothing flag-shaped reaches the CLI ------
 seen: list = []
 
@@ -410,14 +429,20 @@ got = asyncio.run(main.Plugin().actions("2f1c-desk"))
 check("actions: argv is `actions <ref> --json`", seen[-1][0] == ["actions", "2f1c-desk", "--json"])
 check("actions: rows merged under ok", got["ok"] is True and got["actions"][0]["id"] == "power.sleep")
 
-client._run_cli = _cli_answers(0, "desk: Sleep host — on its way\n")
+client._run_cli = _cli_answers(0, '{"outcome": "sent", "reason": null}\n')
 got = asyncio.run(main.Plugin().run_action("2f1c-desk", "power.sleep"))
-check("run action: argv is `actions <ref> --run <id>`",
-      seen[-1][0] == ["actions", "2f1c-desk", "--run", "power.sleep"])
-check("run action: the CLI's sentence comes back", got == {"ok": True, "notice": "desk: Sleep host — on its way"})
+check("run action: argv is `actions <ref> --run <id> --json`",
+      seen[-1][0] == ["actions", "2f1c-desk", "--run", "power.sleep", "--json"])
+check("run action: the outcome id comes back, with no sentence", got == {"ok": True, "outcome": "sent"})
+client._run_cli = _cli_answers(2, '{"outcome": "failed", "reason": "the host refused the request (409)"}\n')
+got = asyncio.run(main.Plugin().run_action("2f1c-desk", "power.sleep"))
+check("run action: a refusal comes back as an id and its cause",
+      got == {"ok": False, "error": "unreachable", "outcome": "failed",
+              "reason": "the host refused the request (409)"})
 client._run_cli = _cli_answers(2, "Sleep host failed — the host refused it (409)\n")
 got = asyncio.run(main.Plugin().run_action("2f1c-desk", "power.sleep"))
-check("run action: a refusal keeps its sentence", got["ok"] is False and "409" in got["notice"])
+check("run action: a client too old for --json leaves its sentence",
+      got == {"ok": False, "error": "unreachable", "notice": "Sleep host failed — the host refused it (409)"})
 
 client._run_cli = _cli_answers(0, '{"rows": [{"id": "only", "checked": true}], "note": null}')
 got = asyncio.run(main.Plugin().screens("2f1c-desk"))

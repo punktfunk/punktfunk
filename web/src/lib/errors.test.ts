@@ -15,6 +15,31 @@ test("reads the host's error and the BFF's thrown refusal alike", () => {
 	);
 });
 
+test("words a refusal the console's own server threw from its code", () => {
+	const refused = (code: string) =>
+		new ApiError(
+			502,
+			{
+				error: true,
+				statusMessage: "management API unreachable",
+				data: { code },
+			},
+			"",
+		);
+	expect(apiErrorMessage(refused("host_unreachable"))).toBe(
+		"Couldn't reach the host. Check that it's running.",
+	);
+	overwriteGetLocale(() => "de");
+	expect(apiErrorMessage(refused("host_unreachable"))).toBe(
+		"Der Host ist nicht erreichbar. Prüfe, ob er läuft.",
+	);
+	// A code this build has no message for, and a code that aims at another message, read the
+	// status text.
+	for (const code of ["from_a_newer_console", "../x", "login_error"]) {
+		expect(apiErrorMessage(refused(code))).toBe("management API unreachable");
+	}
+});
+
 const WRONG = {
 	error: "That isn't mia's password.",
 	code: "credential_wrong",
