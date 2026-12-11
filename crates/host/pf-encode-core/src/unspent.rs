@@ -5,8 +5,8 @@
 //!
 //! Under CBR a calm picture leaves almost its whole budget. Under a VBR mode the firmware
 //! carries a twentieth of the budget, whatever the picture. A backend keeps an [`Unspent`] per
-//! initialization and re-initializes when it is [`Unspent::due`]. Pure, so its tests run
-//! wherever this crate builds.
+//! initialization and re-initializes when it is [`Unspent::due`]: AMF on Windows, VAAPI and
+//! Vulkan Video on Linux. Pure, so its tests run wherever this crate builds.
 
 /// Half the firmware's limit: the other half covers a firmware that carries faster than the
 /// one measured.
@@ -33,6 +33,11 @@ impl Unspent {
             true => budget_bits.saturating_sub(spent_bits).max(vbr),
             false => vbr,
         };
+    }
+
+    /// The encoder was initialized again.
+    pub fn restart(&mut self) {
+        self.bits = 0;
     }
 
     /// The bits counted so far.

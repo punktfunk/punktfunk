@@ -395,6 +395,33 @@ fn dump_smoke(aus: &[crate::EncodedFrame], ext: &str) {
     );
 }
 
+/// A planned restart on real silicon: the frames in flight come out first and in order, the
+/// next frame is an IDR, and none is lost.
+#[test]
+#[ignore = "needs a real VK_KHR_video_encode_h265 device"]
+fn vulkan_planned_restart() {
+    let (w, h) = (256u32, 256u32);
+    let mut enc =
+        VulkanVideoEncoder::open_opts(Codec::H265, w, h, 60, 10_000_000, false).expect("open");
+    let frame = |i: u32| cpu_frame_scroll(w, h, u64::from(i) * 16_666_667, i);
+    for i in 0..2 {
+        enc.submit_indexed(&frame(i), i).expect("submit");
+    }
+    let mut due = crate::unspent::Unspent::new(false);
+    while !due.due() {
+        due.note(1 << 28, 0);
+    }
+    enc.rate_unspent = Some(due);
+    enc.submit_indexed(&frame(2), 2).expect("submit");
+    assert!(!enc.rate_unspent.is_some_and(|u| u.due()));
+    enc.flush().expect("flush");
+    let mut keys = Vec::new();
+    while let Some(au) = enc.poll().expect("poll") {
+        keys.push(au.keyframe);
+    }
+    assert_eq!(keys, [true, false, true]);
+}
+
 /// HEVC smoke. `#[ignore]`d: needs a real `VK_KHR_video_encode_h265` device.
 #[test]
 #[ignore = "needs a real VK_KHR_video_encode_h265 device (run on the RADV host, not the build box)"]

@@ -30,6 +30,7 @@ use crate::env_knobs::Knobs;
 use crate::rfi::{
     plan_frame, FramePlan, FrameRef, MidWave, Pending, Recovery, RecoveryPolicy, Wave,
 };
+use crate::unspent::Unspent;
 use crate::{Codec, EncodedFrame, Encoder, EncoderCaps};
 use anyhow::{bail, ensure, Context, Result};
 use ash::vk;
@@ -1331,6 +1332,9 @@ pub struct VulkanVideoEncoder {
     /// frame, advanced in `post_submit_bookkeeping`. An IDR or an anchor P abandons it.
     wave: Option<Wave>,
 
+    /// What the firmware may carry unspent since the last RESET, on a VCN that carries any
+    /// ([`crate::VcnFirmware::carries_unspent`]).
+    rate_unspent: Option<Unspent>,
     /// Rate not yet installed. Next `record_submit` emits `ENCODE_RATE_CONTROL` (or folds it
     /// into the first frame's RESET+RC), then promotes it into `bitrate` — which must keep
     /// naming the session's current state (every begin-coding declares it).
@@ -1742,6 +1746,14 @@ impl VulkanVideoEncoder {
             bitrate,
             hw_max_bitrate,
         );
+        let rate_unspent = build::vcn_firmware_of(&instance, pd)
+            .filter(|vcn| vcn.carries_unspent())
+            .map(|_| Unspent::new(rc_mode == vk::VideoEncodeRateControlModeFlagsKHR::CBR));
+        if rate_unspent.is_some() {
+            tracing::info!(
+                "vulkan-encode: VCN before generation 4 — the stream restarts on a count"
+            );
+        }
         // Enable `VK_EXT_queue_family_foreign` when advertised so dmabuf-acquire FOREIGN src
         // is spec-legal.
         let foreign_ok =
@@ -2085,6 +2097,7 @@ impl VulkanVideoEncoder {
             reframe: None,
             intra_refresh,
             wave: None,
+            rate_unspent,
             pending_bitrate: None,
             width: w,
             height: h,
@@ -2612,6 +2625,10 @@ impl VulkanVideoEncoder {
                     let done = self.read_slot(s)?;
                     self.note_phase(PHASE_READ, t0.elapsed());
                     self.phases.frames += 1;
+                    if let Some(unspent) = &mut self.rate_unspent {
+                        let budget = self.bitrate / u64::from(self.fps.max(1));
+                        unspent.note(budget, done.data.len() as u64 * 8);
+                    }
                     self.pending.push_back(done);
                     self.report_phases();
                 }
@@ -2628,6 +2645,20 @@ impl VulkanVideoEncoder {
     /// Pipelined, the slot's fence goes to the fence waiter.
     unsafe fn enqueue(&mut self, frame: &CapturedFrame, wire: i64) -> Result<()> {
         self.switch_for_cursor(frame)?;
+        // Restart before the firmware's unspent budget overflows: the RESET the next frame
+        // records initializes its rate control. The frames in flight are read into `pending`
+        // first, because the host pairs each access unit with a frame by order.
+        if self.rate_unspent.is_some_and(|u| u.due()) {
+            while let Some(&slot) = self.ring.in_flight().front() {
+                let answer = self.wait_slot(slot);
+                self.on_fence(slot, answer, |e| fence_error(slot, e, "restart"))?;
+            }
+            tracing::info!(
+                bits = self.rate_unspent.map(|u| u.bits()),
+                "vulkan-encode: rate control carries unspent budget near its limit — restart"
+            );
+            self.restart_stream();
+        }
         let slot = 'acquire: loop {
             for act in self.ring.step(Observation::Acquire) {
                 match act {
@@ -2700,6 +2731,24 @@ fn fence_error(slot: usize, e: vk::Result, verb: &str) -> anyhow::Error {
          wedged; failing the {verb} so the session can reset",
         ENCODE_FENCE_TIMEOUT_NS / 1_000_000
     )
+}
+
+impl VulkanVideoEncoder {
+    /// The next frame opens the stream again: RESET, RC install and an IDR on empty
+    /// references. Nothing may be in flight. A pending retarget survives, folded into that
+    /// frame's RC install.
+    fn restart_stream(&mut self) {
+        self.first_frame = true;
+        self.force_kf = false;
+        self.pending_loss = None;
+        self.wave = None;
+        self.poc = 0;
+        self.slot_wire.iter_mut().for_each(|s| *s = -1);
+        self.slot_poc.iter_mut().for_each(|s| *s = -1);
+        if let Some(unspent) = &mut self.rate_unspent {
+            unspent.restart();
+        }
+    }
 }
 
 impl Encoder for VulkanVideoEncoder {
@@ -2875,14 +2924,7 @@ impl Encoder for VulkanVideoEncoder {
         for f in &mut self.frames {
             f.src_hold = None;
         }
-        self.first_frame = true;
-        self.force_kf = false;
-        self.pending_loss = None;
-        self.wave = None;
-        self.poc = 0;
-        self.slot_wire.iter_mut().for_each(|s| *s = -1);
-        self.slot_poc.iter_mut().for_each(|s| *s = -1);
-        // Pending retarget survives: the restart's first frame folds it into RESET + RC install.
+        self.restart_stream();
         true
     }
 
