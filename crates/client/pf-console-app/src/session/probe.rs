@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use punktfunk_core::client::{NativeClient, PqTrust, ProbeOutcome};
+use punktfunk_core::client::{ConnectParams, NativeClient, PqTrust, ProbeOutcome};
 use punktfunk_core::config::Mode;
 use punktfunk_core::{quic, PunktfunkError};
 
@@ -17,17 +17,33 @@ use punktfunk_core::{quic, PunktfunkError};
 /// `pq` is this device's ML-DSA-87 offer, given only on a dial pinned to a saved record: the
 /// pin the host answers with ([`NativeClient::pq_pin`]) is kept there.
 ///
-/// `video_caps` matches a real session's (AES-GCM, which the console's CPU accelerates):
-/// `punktfunk-core` counts delivered bytes after decrypt, so the probe measures the cipher a
-/// stream uses.
+/// `video_caps` is what the caller's own streams offer. Core counts delivered bytes after
+/// decrypt, so the test measures the cipher a stream uses: a device without AES hardware
+/// passes [`quic::VIDEO_CAP_CHACHA20`] and the others pass `0`.
 pub fn dial_speed_probe(
     host: &str,
     port: u16,
     identity: (String, String),
     pin: Option<[u8; 32]>,
     pq: Option<PqTrust>,
+    video_caps: u8,
     timeout: Duration,
 ) -> Result<NativeClient> {
+    NativeClient::connect(dial_params(
+        host, port, identity, pin, pq, video_caps, timeout,
+    ))
+    .context("speed test connect")
+}
+
+fn dial_params(
+    host: &str,
+    port: u16,
+    identity: (String, String),
+    pin: Option<[u8; 32]>,
+    pq: Option<PqTrust>,
+    video_caps: u8,
+    timeout: Duration,
+) -> ConnectParams {
     // The negotiated mode is irrelevant here (immediately dropped); a small 720p request keeps
     // the host from doing needless 4K/HEVC setup for a connection we close at once.
     let mode = Mode {
@@ -36,18 +52,17 @@ pub fn dial_speed_probe(
         refresh_hz: 60,
         refresh_mhz: 0,
     };
-    NativeClient::connect(punktfunk_core::client::ConnectParams {
+    ConnectParams {
         // Not 0: zero arms core's own startup capacity probe, which shares the one
         // `ProbeState` slot with ours. A pinned rate disarms it; nothing decodes here.
         bitrate_kbps: PROBE_SESSION_BITRATE_KBPS,
-        video_caps: 0,
+        video_caps,
         video_codecs: quic::CODEC_HEVC | quic::CODEC_H264,
         pin,
         identity: Some(identity),
         pq,
-        ..punktfunk_core::client::ConnectParams::new(host, port, mode, timeout)
-    })
-    .context("speed test connect")
+        ..ConnectParams::new(host, port, mode, timeout)
+    }
 }
 
 /// What the host is asked to burst during a speed test, and for how long.
@@ -208,6 +223,30 @@ pub fn run_speed_probe(
                  saturate the link the result has to come back over — try again, or use a wired \
                  connection."
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(video_caps: u8) -> ConnectParams {
+        dial_params(
+            "192.0.2.1",
+            47984,
+            (String::new(), String::new()),
+            None,
+            None,
+            video_caps,
+            Duration::from_secs(1),
+        )
+    }
+
+    #[test]
+    fn the_dial_offers_the_video_caps_its_caller_streams_with() {
+        for caps in [0, quic::VIDEO_CAP_CHACHA20] {
+            assert_eq!(params(caps).video_caps, caps);
         }
     }
 }
