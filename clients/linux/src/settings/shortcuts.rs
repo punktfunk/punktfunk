@@ -405,7 +405,8 @@ fn problem(c: Conflict, rest: &Shortcuts, cand: &Binding, cfg: &OverlayConfig) -
             action_text(&rest.bindings[j].action, cfg).0,
         ),
         Conflict::SinglePress => client::shortcuts_one_button_hold().into(),
-        Conflict::NoModifier | Conflict::NoKey => client::shortcuts_needs_modifier().into(),
+        Conflict::NoKey => client::ring_shortcut_pick_key_first().into(),
+        Conflict::NoModifier => client::shortcuts_needs_modifier().into(),
     }
 }
 
@@ -902,6 +903,17 @@ mod tests {
         assert_eq!(
             problem(Conflict::NoModifier, &without(&s, None), &bare, &cfg),
             "Add Ctrl, Alt or Shift"
+        );
+        // Modifiers alone name no key: the player picks one first.
+        let keyless = Binding {
+            trigger: key_trigger(&["ctrl".into()], ""),
+            action: Action::Ring,
+        };
+        let err = place(without(&s, None), None, keyless.clone()).unwrap_err();
+        assert_eq!(err, Conflict::NoKey);
+        assert_eq!(
+            problem(err, &without(&s, None), &keyless, &cfg),
+            "Pick a key first"
         );
     }
 
